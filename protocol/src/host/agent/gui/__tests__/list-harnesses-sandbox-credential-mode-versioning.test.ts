@@ -31,13 +31,12 @@ const BASE_ROW = {
 };
 
 describe("agent.gui.listHarnesses@10.1 registry binding", () => {
-  it("declares 10.1 as the head line, with 10.0 below it", () => {
+  it("declares 10.1 with 10.0 below it", () => {
     expect(agentGuiListHarnessesV101.schemaVersion).toEqual({
       major: 10,
       minor: 1,
     });
     const head = hostRpcRegistry["agent.gui.listHarnesses"][10];
-    expect(head.latestMinor).toBe(1);
     expect(head.versions[1].contract).toBe(agentGuiListHarnessesV101);
     expect(head.versions[0].contract).toBe(agentGuiListHarnessesV100);
   });

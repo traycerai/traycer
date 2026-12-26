@@ -1,4 +1,10 @@
-import { useCallback, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { PanelsTopLeft, TextQuote } from "lucide-react";
 import {
   useArtifactExpanded,
@@ -11,6 +17,7 @@ import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/h
 import type { ChatAttachmentScopeValue } from "@/components/chat/chat-attachment-scope-context";
 import { ArtifactPagesFrame } from "@/components/html-artifact/artifact-pages-frame";
 import { HtmlArtifactCommentSurface } from "@/components/html-artifact/html-artifact-comment-surface";
+import { SpriteSheetPreviewAction } from "@/components/html-artifact/sprite-sheet-preview-action";
 import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-links";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
 import { useChatCollapsibleTileInstanceId } from "@/stores/chats/chat-find-force-store-context";
@@ -23,12 +30,58 @@ import { useHtmlArtifactVersion } from "@/hooks/epic/use-epic-html-artifact-vers
 import type { PagePlacement } from "@/hooks/epic/use-index-artifact-content";
 import type { CardPick } from "./artifact-row-state";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { SandboxSize, SandboxStatus } from "@/lib/sandbox/bridge-host";
+import { cn } from "@/lib/utils";
 
 const MIN_PAGE_HEIGHT_PX = 80;
 const MAX_PAGE_HEIGHT_PX = 4000;
+
+/** How much of an artifact a phone's chat shows, upright and on its side. */
+const PHONE_PREVIEW_HEIGHT_PX = 240;
+const PHONE_SIDEWAYS_PREVIEW_HEIGHT_PX = 140;
+
+/** How long a page keeps one height before its card gives up unused room. */
+const HEIGHT_SETTLE_MS = 500;
+
+/**
+ * The height each phone card's page settled at, by its tool call. A card
+ * scrolled out of the chat unmounts, and one scrolled back to has its height at
+ * once.
+ */
+const settledHeights = new Map<string, number>();
+
+/**
+ * The room a phone's card keeps for its page. Most pages fill the preview, so
+ * it is the whole preview until a shorter page has settled: a page still
+ * arriving, or drawing itself after its load, does not move the chat.
+ */
+function useRoomKept(
+  toolCallId: string,
+  height: number | null,
+  previewHeight: number | null,
+): number {
+  const settled = useDebouncedValue(
+    previewHeight === null ? null : height,
+    HEIGHT_SETTLE_MS,
+  );
+  useEffect(() => {
+    if (settled !== null) settledHeights.set(toolCallId, settled);
+  }, [toolCallId, settled]);
+  if (previewHeight === null) return 0;
+  return Math.min(previewHeight, settled ?? previewHeight);
+}
+
+function usePreviewHeight(): number | null {
+  const phone = useIsMobileViewport();
+  const sideways = useShortLandscape();
+  if (!phone) return null;
+  return sideways ? PHONE_SIDEWAYS_PREVIEW_HEIGHT_PX : PHONE_PREVIEW_HEIGHT_PX;
+}
 
 export type ArtifactFrameSource = Extract<SandboxSource, { kind: "artifact" }>;
 
@@ -86,9 +139,13 @@ export function ArtifactRowBody(props: {
   readonly pick: CardPick;
   readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
 }) {
-  const { view } = props;
+  const { view, toolCallId } = props;
   const viewTabId = useEpicViewTabId();
-  const [height, setHeight] = useState(MIN_PAGE_HEIGHT_PX);
+  const previewHeight = usePreviewHeight();
+  // `null` until the page has measured itself.
+  const [height, setHeight] = useState<number | null>(() =>
+    previewHeight === null ? null : (settledHeights.get(toolCallId) ?? null),
+  );
   const [crashedSource, setCrashedSource] = useState<SandboxSource | null>(
     null,
   );
@@ -106,6 +163,7 @@ export function ArtifactRowBody(props: {
       Math.min(MAX_PAGE_HEIGHT_PX, Math.max(MIN_PAGE_HEIGHT_PX, size.height)),
     );
   }, []);
+  const roomKept = useRoomKept(toolCallId, height, previewHeight);
 
   let content: ReactNode;
   if (view.kind === "version-unavailable") {
@@ -139,7 +197,7 @@ export function ArtifactRowBody(props: {
           size="sm"
           onClick={() => {
             setCrashedSource(null);
-            setHeight(MIN_PAGE_HEIGHT_PX);
+            setHeight(null);
             setGeneration((value) => value + 1);
           }}
         >
@@ -151,13 +209,14 @@ export function ArtifactRowBody(props: {
     content = (
       <CardPage
         key={generation}
-        toolCallId={props.toolCallId}
+        toolCallId={toolCallId}
         stamp={props.stamp}
         scope={props.scope}
         viewTabId={viewTabId}
         view={view}
         pick={props.pick}
-        height={height}
+        height={height ?? MIN_PAGE_HEIGHT_PX}
+        previewHeight={previewHeight}
         onSize={handleSize}
         onStatus={handleStatus}
         onPick={props.onPick}
@@ -165,13 +224,29 @@ export function ArtifactRowBody(props: {
     );
   }
 
+  const showsPage = view.kind === "page" || view.kind === "loading";
+  const cut =
+    view.kind === "page" &&
+    previewHeight !== null &&
+    height !== null &&
+    height > previewHeight;
   return (
     <figure
       aria-label={`Artifact: ${props.stamp.title}`}
       data-testid="artifact-row"
       data-find-skip=""
       data-quote-exclude=""
-      className="m-0 flex w-full flex-col"
+      className={cn(
+        "m-0 flex min-h-(--room-kept) w-full flex-col",
+        // With a line above the page, the preview is still no taller.
+        cut && "max-h-(--preview-height) overflow-clip",
+      )}
+      style={
+        {
+          "--room-kept": `${String(showsPage ? roomKept : 0)}px`,
+          "--preview-height": `${String(previewHeight ?? 0)}px`,
+        } as CSSProperties
+      }
     >
       {content}
     </figure>
@@ -191,11 +266,13 @@ function CardPage(props: {
   readonly view: CardPageView;
   readonly pick: CardPick;
   readonly height: number;
+  /** Where a phone's chat cuts a longer page; `null` shows all of it. */
+  readonly previewHeight: number | null;
   readonly onSize: (size: SandboxSize) => void;
   readonly onStatus: (status: SandboxStatus) => void;
   readonly onPick: (version: HtmlArtifactVersionSelection | null) => void;
 }) {
-  const { stamp, scope, viewTabId, view } = props;
+  const { stamp, scope, viewTabId, view, previewHeight } = props;
   const { source, selected } = view;
   const tileInstanceId = useChatCollapsibleTileInstanceId();
   const caption =
@@ -204,13 +281,39 @@ function CardPage(props: {
         Showing latest
       </figcaption>
     ) : null;
-  const actions = (
-    <InlineArtifactActions
-      source={source}
-      scope={scope}
-      title={stamp.title}
+  const phone = useIsMobileViewport();
+  const artifact: CardArtifact = {
+    id: source.artifactId,
+    type: "html",
+    name: stamp.title,
+    hostId: scope.hostId,
+  };
+  const open = useOpenCardArtifact(scope.epicId, artifact, selected);
+  const cut = previewHeight !== null && props.height > previewHeight;
+  const height = cut ? previewHeight : props.height;
+  const openArtifact = (
+    <OpenArtifactButton
+      epicId={scope.epicId}
+      artifact={artifact}
       htmlVersion={selected}
+      onOpen={open}
     />
+  );
+  // A phone's card is a preview: everything else is on the artifact's own tile.
+  const actions = phone ? (
+    openArtifact
+  ) : (
+    <>
+      {view.html && selected === null ? (
+        <SpriteSheetPreviewAction taskId={scope.epicId} source={source} />
+      ) : null}
+      <HtmlArtifactDownloadButton
+        source={source}
+        title={stamp.title}
+        hostId={scope.hostId}
+      />
+      {openArtifact}
+    </>
   );
   if (viewTabId !== null) {
     // One surface whatever version is on show, so moving between versions,
@@ -234,18 +337,21 @@ function CardPage(props: {
           viewTabId={viewTabId}
           source={source}
           caption={caption}
-          height={props.height}
+          height={height}
+          onCutPress={cut ? open : undefined}
           className="w-full"
           onSize={props.onSize}
           onStatus={props.onStatus}
           toolbarControls={
             <>
-              <CardVersionActions
-                scope={scope}
-                stamp={stamp}
-                view={view}
-                onPick={props.onPick}
-              />
+              {phone ? null : (
+                <CardVersionActions
+                  scope={scope}
+                  stamp={stamp}
+                  view={view}
+                  onPick={props.onPick}
+                />
+              )}
               {actions}
             </>
           }
@@ -268,7 +374,8 @@ function CardPage(props: {
           source={source}
           title={stamp.title}
           className="w-full"
-          height={props.height}
+          height={height}
+          onCutPress={cut ? open : undefined}
           commenting={false}
           onCommentPage={null}
           onSize={props.onSize}
@@ -357,89 +464,111 @@ function CardVersionActions(props: {
   );
 }
 
-function InlineArtifactActions(props: {
-  readonly source: ArtifactFrameSource;
-  readonly scope: ChatAttachmentScopeValue;
-  readonly title: string;
-  /**
-   * The version Open in panel opens the tile on, clicked or dragged: the one
-   * this card shows, or `null` (Latest) when that is the artifact's current
-   * version, so the tile reads as Latest and follows the next save instead of
-   * freezing on the bundle that happened to be current at the click.
-   */
-  readonly htmlVersion: HtmlArtifactVersionSelection | null;
-}) {
+/** The artifact a card shows, as the tile it opens names it. */
+interface CardArtifact {
+  readonly id: string;
+  readonly type: "html";
+  readonly name: string;
+  readonly hostId: string;
+}
+
+/**
+ * Opens the tile on `htmlVersion`: the version the card shows, or `null`
+ * (Latest) when that is the artifact's current version, so the tile reads as
+ * Latest and follows the next save instead of freezing on the bundle that
+ * happened to be current at the click.
+ */
+function useOpenCardArtifact(
+  epicId: string,
+  artifact: CardArtifact,
+  htmlVersion: HtmlArtifactVersionSelection | null,
+): () => void {
   const { openTile } = useEpicTileNavigation();
-  const coarsePointer = useCoarsePointer();
+  return () =>
+    openTile(
+      {
+        node: {
+          ...artifact,
+          instanceId: crypto.randomUUID(),
+          ...(htmlVersion === null ? {} : { htmlVersion }),
+        },
+        target: { epicId },
+        gesture: "explicit",
+        modifiers: null,
+        placement: null,
+        // One tile per artifact, like every other opener. A tile that is
+        // already open adopts this card's version on the hit, Latest included
+        // (`executeTileOpen`), so it shows what the card shows.
+        dedupe: true,
+        source: "direct_ui",
+        adoptHtmlVersion: true,
+      },
+      "user",
+    );
+}
+
+function OpenArtifactButton(props: {
+  readonly epicId: string;
+  readonly artifact: CardArtifact;
+  /** The version the tile opens on when the button is dragged to a pane. */
+  readonly htmlVersion: HtmlArtifactVersionSelection | null;
+  readonly onOpen: () => void;
+}) {
+  const { artifact } = props;
+  const look = useOpenButtonLook(artifact.name);
   const viewTabId = useEpicViewTabId();
   // The expanded view covers the panes, so a drag would have nowhere to land.
   const expanded = useArtifactExpanded();
-  const artifact = {
-    id: props.source.artifactId,
-    type: "html" as const,
-    name: props.title,
-    hostId: props.scope.hostId,
-  };
   const { isDraggable, setNodeRef, listeners, isDragging } =
     useArtifactDragSource({
-      epicId: props.scope.epicId,
+      epicId: props.epicId,
       viewTabId,
       identity: { ...artifact, shownHtmlVersion: props.htmlVersion },
       enabled: !expanded,
     });
   const grabCursor = isDragging ? "cursor-grabbing" : "cursor-grab";
   return (
-    <>
-      <HtmlArtifactDownloadButton
-        source={props.source}
-        title={props.title}
-        hostId={props.scope.hostId}
-      />
-      <TooltipWrapper
-        label="Open in panel"
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
+    <TooltipWrapper
+      label="Open in panel"
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Button
+        ref={setNodeRef}
+        {...listeners}
+        // Enter and Space open the tile. The root KeyboardSensor's listener
+        // would make them start a drag instead.
+        onKeyDown={undefined}
+        type="button"
+        variant={look.variant}
+        size={look.size}
+        className={isDraggable ? grabCursor : undefined}
+        aria-label={look.label}
+        onClick={props.onOpen}
       >
-        <Button
-          ref={setNodeRef}
-          {...listeners}
-          // Enter and Space open the tile. The root KeyboardSensor's listener
-          // would make them start a drag instead.
-          onKeyDown={undefined}
-          type="button"
-          variant="ghost"
-          size={coarsePointer ? "icon-touch" : "icon-sm"}
-          className={isDraggable ? grabCursor : undefined}
-          aria-label="Open in panel"
-          onClick={() => {
-            openTile(
-              {
-                node: {
-                  ...artifact,
-                  instanceId: crypto.randomUUID(),
-                  ...(props.htmlVersion === null
-                    ? {}
-                    : { htmlVersion: props.htmlVersion }),
-                },
-                target: { epicId: props.scope.epicId },
-                gesture: "explicit",
-                modifiers: null,
-                placement: null,
-                // One tile per artifact, like every other opener. A tile that
-                // is already open adopts this card's version on the hit, Latest
-                // included (`executeTileOpen`), so it shows what the card shows.
-                dedupe: true,
-                source: "direct_ui",
-                adoptHtmlVersion: true,
-              },
-              "user",
-            );
-          }}
-        >
-          <PanelsTopLeft className="size-4" />
-        </Button>
-      </TooltipWrapper>
-    </>
+        <PanelsTopLeft className="size-4" />
+        {look.text}
+      </Button>
+    </TooltipWrapper>
   );
+}
+
+/** One of a row of icons, or on a phone the one button over the preview. */
+function useOpenButtonLook(title: string) {
+  const phone = useIsMobileViewport();
+  const coarsePointer = useCoarsePointer();
+  if (phone)
+    return {
+      variant: "outline",
+      size: "sm",
+      label: `Open ${title}`,
+      text: "Open",
+    } as const;
+  return {
+    variant: "ghost",
+    size: coarsePointer ? "icon-touch" : "icon-sm",
+    label: "Open in panel",
+    text: null,
+  } as const;
 }

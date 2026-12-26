@@ -8,15 +8,21 @@
 export {
   buildChatFindRows,
   buildSubagentChatFindRows,
+  threadOpeningFindRow,
   subagentChatFindRowId,
   chatFindSubagentChatTaskUnitId,
   chatFindSubagentChatResultUnitId,
-  markdownToChatSearchText,
   chatFindMessageContentUnitId,
   chatFindReplyQuoteUnitId,
+  chatFindMessageSenderUnitId,
+  chatFindOmittedFilesUnitId,
+  chatFindAnnotationsUnitId,
+  chatFindNextStepsUnitId,
   chatFindSegmentUnitId,
+  chatFindConnectorLineUnitId,
+  chatFindBackgroundCommandUnitId,
+  chatFindGoalUnitId,
   chatFindToolImageGalleryUnitId,
-  chatFindActivityGroupSummaryUnitId,
   chatFindActivityGroupChildHeaderUnitId,
   chatFindSubagentHeaderUnitId,
   chatFindSubagentBodyUnitId,
@@ -25,6 +31,7 @@ export {
   chatFindA2AReceivedBodyUnitId,
   type ChatFindRow,
   type ChatFindUnit,
+  type ChatFindUnitReading,
 } from "@/components/chat/chat-find-projection";
 
 export {

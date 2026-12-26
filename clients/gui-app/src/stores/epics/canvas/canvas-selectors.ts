@@ -146,7 +146,8 @@ export function useEpicArtifactRecords(
 export interface TileRefLivenessCheck {
   readonly hasLiveRecord: (id: string) => boolean;
   readonly isCloudKnown: (id: string) => boolean;
-  readonly recordListAuthorizesChatAbsence: boolean;
+  /** Whether a chat with no record is gone, as far as the caller's act needs (`chatGoneFact`). */
+  readonly isChatGone: (id: string) => boolean;
 }
 
 /**
@@ -199,7 +200,7 @@ export function isTileRefRecordLive(
   if (hasLiveRecord(ref.id)) return true;
   if (ref.type !== "chat") return false;
   if (isCloudKnown(ref.id)) return true;
-  return !liveness.recordListAuthorizesChatAbsence;
+  return !liveness.isChatGone(ref.id);
 }
 
 export function makeSelectEpicCanvas(tabId: string | undefined) {
@@ -486,6 +487,34 @@ export function usePaneTabRefs(
         return refs.length === 0 ? EMPTY_TILE_REFS : refs;
       },
     [pane, tabId],
+  );
+  return useEpicCanvasStore(useShallow(selector));
+}
+
+/**
+ * Every open tab payload across `panes` in tree order, subscribed with shallow
+ * comparison. Used by the side-by-side merged single-pane view so all tabs from
+ * every underlying pane render in one strip without mutating the split tree.
+ */
+export function useMergedPaneTabRefs(
+  tabId: string | undefined,
+  panes: ReadonlyArray<TilePane>,
+): ReadonlyArray<EpicCanvasTileRef> {
+  const selector = useMemo(
+    () =>
+      (state: EpicCanvasStore): ReadonlyArray<EpicCanvasTileRef> => {
+        if (tabId === undefined) return EMPTY_TILE_REFS;
+        const canvas = state.canvasByTabId[tabId];
+        if (canvas === undefined) return EMPTY_TILE_REFS;
+        const refs = panes.flatMap((pane) =>
+          pane.tabInstanceIds.flatMap((instanceId) => {
+            const ref = canvas.tilesByInstanceId[instanceId];
+            return ref === undefined ? [] : [ref];
+          }),
+        );
+        return refs.length === 0 ? EMPTY_TILE_REFS : refs;
+      },
+    [panes, tabId],
   );
   return useEpicCanvasStore(useShallow(selector));
 }

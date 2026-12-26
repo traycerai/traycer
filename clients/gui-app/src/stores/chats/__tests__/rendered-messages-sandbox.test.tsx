@@ -1,3 +1,4 @@
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { describe, expect, it } from "vitest";
 import type { ToolCallSandboxCreated } from "@traycer/protocol/persistence/epic/content-blocks";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
@@ -41,13 +42,12 @@ function projected(sandbox: ToolCallSandboxCreated | null) {
       promotedToolBlockIds: new Set(),
       hideReasoning: false,
     }).map((item) => item.kind),
-    findText: buildChatFindRows(messages, "sandbox-find-tile", new Set(), {
-      hideReasoning: false,
-      queuePauseReasonProtocolSupported: null,
-      splitLongTurns: true,
-      drawnReplyQuote: null,
-      isBotConversationRow: () => false,
-    }).flatMap((row) => row.units.map((unit) => unit.text)),
+    findText: buildChatFindRows(
+      messages,
+      "sandbox-find-tile",
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    ).flatMap((row) => row.units.map((unit) => unit.text)),
   };
 }
 

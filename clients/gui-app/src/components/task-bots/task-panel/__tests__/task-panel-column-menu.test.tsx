@@ -12,6 +12,10 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  TaskActionControl,
+  type TaskActionSurface,
+} from "@/components/epic-canvas/panels/task-action-control";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
@@ -24,6 +28,11 @@ import {
   TaskPanelDrawerFrontItemsContext,
 } from "../task-panel-drawer-context";
 import { TaskPanelMoreMenu } from "../task-panel";
+import { setTaskTitleAction } from "@/lib/layout/arrangement-gestures";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 /**
@@ -36,6 +45,8 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 const state = vi.hoisted(() => ({
   severity: "steady" as "steady" | "warning" | "danger",
   paused: false,
+  /** The computer has a dashboard, which its Usage is a tab of. */
+  hasDashboard: true,
   exportMutate: vi.fn(),
 }));
 
@@ -76,6 +87,7 @@ vi.mock("@/lib/epic-selectors", async () => {
   return {
     ...actual,
     useEpicSnapshotLoaded: () => true,
+    useEpicShown: () => true,
     useEpicDurabilityView: () => ({
       kind: "stated" as const,
       status: state.paused ? ("paused" as const) : ("protected" as const),
@@ -100,23 +112,38 @@ vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", async () => {
   const { Dialog, DialogContent, DialogTitle } =
     await import("@/components/ui/dialog");
   return {
-    TaskDashboardAction: (props: { readonly onSelect: () => void }) => (
-      <DropdownMenuItem
-        data-testid="task-dashboard-menu-item"
-        onSelect={props.onSelect}
-      >
-        Dashboard
-      </DropdownMenuItem>
+    TaskDashboardAction: (props: {
+      readonly surface: TaskActionSurface;
+      readonly onSelect: () => void;
+    }) =>
+      state.hasDashboard ? (
+        <TaskActionControl
+          id="dashboard"
+          surface={props.surface}
+          menuTestId="task-dashboard-menu-item"
+          disabled={false}
+          count={0}
+          onSelect={props.onSelect}
+        />
+      ) : null,
+    TaskDashboardMenuDialog: (props: {
+      readonly onOpenChange: (open: boolean) => void;
+    }) => (
+      <Dialog open onOpenChange={props.onOpenChange}>
+        <DialogContent data-testid="dashboard-dialog">
+          <DialogTitle>Dashboard</DialogTitle>
+        </DialogContent>
+      </Dialog>
     ),
-    TaskDashboardMenuDialog: () => <div data-testid="dashboard-dialog" />,
-    EpicUsageMenuItem: (props: { readonly onSelect: () => void }) => (
-      <DropdownMenuItem
-        data-testid="epic-usage-menu-item"
-        onSelect={props.onSelect}
-      >
-        Usage
-      </DropdownMenuItem>
-    ),
+    EpicUsageMenuItem: (props: { readonly onSelect: () => void }) =>
+      state.hasDashboard ? null : (
+        <DropdownMenuItem
+          data-testid="epic-usage-menu-item"
+          onSelect={props.onSelect}
+        >
+          Usage
+        </DropdownMenuItem>
+      ),
     EpicUsageMenuDialog: (props: {
       readonly open: boolean;
       readonly onOpenChange: (open: boolean) => void;
@@ -132,13 +159,18 @@ vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", async () => {
 });
 
 vi.mock("@/components/epic-canvas/panels/epic-sweep-action", () => ({
-  EpicSweepMenuItem: (props: { readonly onSelect: () => void }) => (
-    <DropdownMenuItem
-      data-testid="epic-sweep-menu-item"
+  EpicSweepAction: (props: {
+    readonly surface: TaskActionSurface;
+    readonly onSelect: () => void;
+  }) => (
+    <TaskActionControl
+      id="cleanUpWorktrees"
+      surface={props.surface}
+      menuTestId="epic-sweep-menu-item"
+      disabled={false}
+      count={0}
       onSelect={props.onSelect}
-    >
-      Clean up worktrees
-    </DropdownMenuItem>
+    />
   ),
   EpicSweepMenuFlow: (props: { readonly open: boolean }) =>
     props.open ? <div data-testid="sweep-flow" /> : null,
@@ -207,7 +239,7 @@ function renderMenu(drawer: boolean): RenderResult {
   const tree = (
     <TooltipProvider>
       <EpicSessionContext value={handle}>
-        <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+        <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow={!drawer} />
       </EpicSessionContext>
     </TooltipProvider>
   );
@@ -238,7 +270,9 @@ async function openMenu(): Promise<HTMLElement> {
 beforeEach(() => {
   state.severity = "steady";
   state.paused = false;
+  state.hasDashboard = true;
   state.exportMutate.mockReset();
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
 
 afterEach(() => {
@@ -248,7 +282,7 @@ afterEach(() => {
 });
 
 describe("the task menu in the desktop column's header", () => {
-  it("offers the status line, then Dashboard, Usage and Clean up worktrees, then the music, and none of the removed entries", async () => {
+  it("offers the status line, then Dashboard and Clean up worktrees, then the music, and none of the removed entries", async () => {
     renderMenu(false);
     const menu = await openMenu();
 
@@ -256,7 +290,6 @@ describe("the task menu in the desktop column's header", () => {
       "epic-connection-status",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",
@@ -284,7 +317,6 @@ describe("the task menu in the desktop column's header", () => {
       "epic-durability-export-menu-item",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",
@@ -341,6 +373,7 @@ describe("the task menu in the desktop column's header", () => {
   });
 
   it("opens Usage asynchronously and starts the cleanup flow from Clean up worktrees", async () => {
+    state.hasDashboard = false;
     renderMenu(false);
     await openMenu();
     const user = userEvent.setup();
@@ -361,7 +394,29 @@ describe("the task menu in the desktop column's header", () => {
     await screen.findByTestId("sweep-flow");
   });
 
+  it("opens the Dashboard dialog and the cleanup flow from the buttons beside the title, and returns focus to the one pressed", async () => {
+    act(() => {
+      setTaskTitleAction("dashboard", true);
+      setTaskTitleAction("cleanUpWorktrees", true);
+    });
+    renderMenu(false);
+    const user = userEvent.setup();
+    const dashboard = screen.getByRole("button", { name: "Dashboard" });
+
+    await user.click(dashboard);
+    await screen.findByTestId("dashboard-dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(dashboard);
+
+    await user.click(
+      screen.getByRole("button", { name: "Clean up worktrees" }),
+    );
+    await screen.findByTestId("sweep-flow");
+  });
+
   it("returns focus to More after the Usage dialog closes", async () => {
+    state.hasDashboard = false;
     renderMenu(false);
     const user = userEvent.setup();
     await openMenu();
@@ -415,7 +470,7 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -428,7 +483,7 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -441,7 +496,7 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={ensureSessionHandle()}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -483,7 +538,7 @@ describe("the dot on the menu's button", () => {
     view.rerender(
       <TooltipProvider>
         <EpicSessionContext value={handle}>
-          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+          <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" titleRow />
         </EpicSessionContext>
       </TooltipProvider>,
     );
@@ -576,7 +631,7 @@ describe("the dot on the menu's button", () => {
 });
 
 describe("the phone drawer's menu", () => {
-  it("keeps its entries: the status line, the chat in front's item, then Dashboard, Usage, Clean up worktrees and the music", async () => {
+  it("keeps its entries: the status line, the chat in front's item, then Dashboard, Clean up worktrees and the music", async () => {
     holdWrites(makeWrite("write-1", "pending"));
     state.paused = true;
     renderMenu(true);
@@ -589,7 +644,6 @@ describe("the phone drawer's menu", () => {
       "front-item",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",
@@ -628,7 +682,11 @@ describe("the phone drawer's menu", () => {
         >
           <TooltipProvider>
             <EpicSessionContext value={handle}>
-              <TaskPanelMoreMenu epicId="epic-1" tabId="tab-1" />
+              <TaskPanelMoreMenu
+                epicId="epic-1"
+                tabId="tab-1"
+                titleRow={false}
+              />
             </EpicSessionContext>
           </TooltipProvider>
         </TaskPanelDrawerFrontItemsContext>

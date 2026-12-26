@@ -31,7 +31,8 @@ import {
 import { invalidateTaskLists } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
-import { useFocusStopAgent } from "@/hooks/home-focus/use-focus-stop-agent-mutation";
+import { useStopAgentOnHost } from "@/hooks/agent/use-stop-agent-on-host";
+import { useFollowMovedTask } from "@/hooks/task-move/use-follow-moved-task";
 import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
 import {
   movedChatOwnersOf,
@@ -68,6 +69,7 @@ import {
   useTaskMoveDialogStore,
   type WaitingTaskMoveRequest,
 } from "@/stores/task-move/task-move-dialog-store";
+import { tellMoveOnce } from "@/stores/task-move/task-move-told-store";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
 import { TaskMoveRequestBarView } from "./task-move-request";
 
@@ -107,6 +109,7 @@ function WorkingDots(): ReactNode {
 
 /** Task-scoped progress modal shown while a move is running. */
 export function TaskMoveMovingView(props: {
+  readonly taskId: string;
   readonly model: TaskMoveMovingModel;
   readonly slowLines: ReadonlyArray<string>;
   readonly cancelling: boolean;
@@ -157,6 +160,7 @@ export function TaskMoveMovingView(props: {
                 <BotMascot
                   chatId={row.chatId}
                   appearance={row.appearance}
+                  taskId={props.taskId}
                   size="xs"
                 />
                 <p className="truncate font-medium">{row.title}</p>
@@ -377,6 +381,7 @@ export function TaskMoveObserver(props: {
   usePublishedRequest(epicId, move, surroundings);
   usePublishedCompletedMove(epicId, move, surroundings);
   useWatchedMoveEnd(epicId, move, surroundings.toName);
+  useFollowMovedTask(epicId, surroundings.toName);
   useMovedTabSwap({
     epicId,
     move,
@@ -391,15 +396,7 @@ export function TaskMoveObserver(props: {
  * watching lives in `TaskMoveControllerHost` so evicting this surface never
  * drops `frozenTasks` or stops move completion watching.
  */
-export function TaskMoveLayer(props: {
-  readonly epicId: string;
-  readonly active: boolean;
-}): ReactNode {
-  if (!props.active) return null;
-  return <TaskMoveLayerSurface epicId={props.epicId} />;
-}
-
-function TaskMoveLayerSurface(props: { readonly epicId: string }): ReactNode {
+export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
   const move = useTaskMove(epicId);
   const moveKey =
@@ -442,6 +439,7 @@ function TaskMoveActiveSurface(props: {
   return (
     <TaskMoveSurfaceLayer>
       <TaskMoveMovingView
+        taskId={props.epicId}
         model={props.movingModel}
         slowLines={taskMoveSlowLines(props.move, props.surroundings, slow)}
         cancelling={moving.cancelling}
@@ -513,7 +511,7 @@ function useMovingActions(
   readonly stoppingChatId: string | null;
 } {
   const setMoveHidden = useTaskMoveDialogStore((state) => state.setMoveHidden);
-  const stop = useFocusStopAgent();
+  const stop = useStopAgentOnHost();
   const send = useTaskMoveSendMutation((answer) => {
     if (answer.kind === "refused") {
       toast(taskMoveRefusalSentence(answer.code, surroundings.toName));
@@ -816,7 +814,9 @@ function useWatchedMoveEnd(
     setMoveEnd(epicId, move.moveId, "told");
     if (move.state === "done") {
       rereadMovedTask(queryClient, epicId, userId);
-      toast(`Moved to ${toName}`);
+      tellMoveOnce(userId, epicId, move.moveId, () => {
+        toast(`Moved to ${toName}`);
+      });
     } else if (move.state === "cancelled") {
       toast(taskMoveEndedLine(move, toName));
     }

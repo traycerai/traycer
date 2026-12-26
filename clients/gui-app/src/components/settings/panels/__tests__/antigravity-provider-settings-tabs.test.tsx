@@ -240,6 +240,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
               setProfileRecordEnabled: vi.fn(() =>
                 Promise.resolve({ kind: "ok" as const }),
               ),
+              getIdentityGeneration: () => 1,
               chosenSignIn: () => ({
                 identityGeneration: 1,
                 accountGeneration: 0,
@@ -274,6 +275,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
               setProfileRecordEnabled: vi.fn(() =>
                 Promise.resolve({ kind: "ok" as const }),
               ),
+              getIdentityGeneration: () => 1,
               chosenSignIn: () => ({
                 identityGeneration: 1,
                 accountGeneration: 0,

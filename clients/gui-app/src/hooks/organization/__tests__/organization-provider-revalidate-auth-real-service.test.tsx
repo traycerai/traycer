@@ -264,6 +264,7 @@ const mocks = vi.hoisted(() => {
   const client = {
     getActiveHostId: () => identity.hostId,
     getRequestContextUserId: () => identity.userId,
+    onChange: () => () => undefined,
   };
   const toastInfo = vi.fn();
   const authService: { current: unknown } = { current: null };

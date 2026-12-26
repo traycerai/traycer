@@ -38,14 +38,15 @@ const NONE: AddressedEnvironment = { environmentId: null, resolved: true };
 
 /**
  * authn lists a host under one environment only. `resolved` is false while that
- * is unknown; a secrets read naming no environment fails.
+ * is unknown; a secrets read naming no environment fails. `"at-once"` asks for
+ * the list again on every mount, also soon after it failed.
  */
 export function useHostOwnEnvironment(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string | null,
-  enabled: boolean,
+  enabled: boolean | "at-once" | "on-mount",
 ): HostPlacement {
-  const asking = enabled && client !== null && hostId !== null;
+  const asking = enabled !== false && client !== null && hostId !== null;
   const statusSupported = useHostMethodSupport(hostId, "environment.status");
   const status = useEnvironmentStatusQuery(hostId, {
     client,
@@ -57,13 +58,13 @@ export function useHostOwnEnvironment(
   const onTeam = asking && principal?.kind === "team";
   const listAsked = onTeam || onPersonal;
   const environments = useEnvironmentListQuery(
-    onPersonal ? "personal" : onTeam,
+    listReadOf(onPersonal, onTeam, enabled),
   );
   const listed = environmentReadData(environments);
   const { personalId, teamIds } = placementIds(listed?.environments);
   const personalMissing =
     onPersonal && listed !== undefined && personalId === null;
-  const hostLists = useEnvironmentHostLists(teamIds, onTeam);
+  const hostLists = useEnvironmentHostLists(teamIds, onTeam, "listed");
   const { isError: statusFailed, refetch: refetchStatus } = status;
   const { isError: listFailed, refetch: refetchList } = environments;
   const { retryFailed: retryHostLists } = hostLists;
@@ -105,6 +106,18 @@ export function useHostOwnEnvironment(
   });
   const local = knownLocal(statusSupported, status.isError, principal);
   return { ...own, failed, local, retry };
+}
+
+function listReadOf(
+  onPersonal: boolean,
+  onTeam: boolean,
+  mode: boolean | "at-once" | "on-mount",
+) {
+  if (onPersonal) {
+    if (mode === "on-mount") return "personal-on-mount";
+    return mode === "at-once" ? "personal-at-once" : "personal";
+  }
+  return onTeam && mode;
 }
 
 function knownLocal(

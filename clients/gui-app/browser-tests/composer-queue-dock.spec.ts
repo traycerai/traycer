@@ -17,7 +17,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // the tile's own `lowerSurfaceFrame` decision of whether the composer tucks
 // into the dock (`lib/chat/chat-lower-scroll-budget.ts`, unit-tested in
 // `lib/chat/__tests__/chat-lower-scroll-budget.test.ts`) - with real key
-// input, in the Compact and Default presets. Todo is the fixture's other dock
+// input, in the Compact and Detailed presets. Todo is the fixture's other dock
 // member, so the queue is always read beside a surface that folds into a pill
 // in Compact.
 //
@@ -34,7 +34,7 @@ test.use({
   colorScheme: "light",
 });
 
-const PRESETS = ["compact", "default"] as const;
+const PRESETS = ["compact", "detailed"] as const;
 type Preset = (typeof PRESETS)[number];
 
 // Sub-pixel layout, compared at a pixel.
@@ -503,7 +503,7 @@ for (const [width, sender] of [
     page,
   }) => {
     await page.setViewportSize({ width, height: 700 });
-    await openDock(page, "default");
+    await openDock(page, "detailed");
     const replyText = JSON.stringify(
       "A long reply to review with plenty of words that runs past one line so the clamp becomes visible. Additional details at the end.",
     );

@@ -786,7 +786,8 @@ test.describe("the canvas at the top placement", () => {
 
 /**
  * The regions the sample scene draws, in the order the assertions walk them.
- * The three it does not draw (`homeTab`, `usageLimits`, `resourceMonitor`)
+ * The three it does not draw (`tracyTab`, `usageLimits`,
+ * `resourceMonitor`)
  * are shell chrome the app column draws outside the sample tab, which this
  * fixture has no host for. `railArtifacts`, `railBrowsers` and
  * `railPullRequests` are inside their stacks' group icons, and `railFileTree`
@@ -823,6 +824,7 @@ const CANVAS_REGIONS = [
   "access",
   "model",
   "mic",
+  "call",
 ];
 
 async function mountedRegions(page: Page): Promise<readonly string[]> {

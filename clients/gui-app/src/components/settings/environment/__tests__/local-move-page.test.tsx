@@ -104,7 +104,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return { useHostOptions: () => options };
 });
 function renderPage(
-  section: "mcp-servers" | "skills" | "sandboxes" | "storage",
+  section: "secrets" | "mcp-servers" | "skills" | "sandboxes" | "storage",
   status: EnvironmentStatusResponseV14,
 ): void {
   const { client } = buildEnvironmentClient({
@@ -155,6 +155,18 @@ afterEach(() => {
 
 describe("LocalMovePageOr", () => {
   it.each([
+    [
+      "mcp-servers",
+      "Connectors",
+      "Connectors are kept in an environment, not on a computer.",
+      "Move Old laptop to Personal to use Personal's connectors here. Old laptop's own MCP servers are under Providers.",
+    ],
+    [
+      "secrets",
+      "Secrets",
+      "Secrets are kept in an environment, not on a computer.",
+      "Move Old laptop to Personal to see Personal's secrets here.",
+    ],
     [
       "sandboxes",
       "Sandboxes",
@@ -273,23 +285,11 @@ describe("LocalMovePageOr", () => {
     ).toBeNull();
   });
 
-  it("keeps the real panel for a non-Local pick, Connectors on Local, and an unrelated section", () => {
+  it("keeps the real panel for a non-Local pick and for an unrelated section on Local", () => {
     useSettingsEnvironmentPickStore.setState({ pick: { kind: "personal" } });
     render(
       <QueryClientProvider client={new QueryClient()}>
         <LocalMovePageOr section="sandboxes">
-          <p data-testid="normal-settings-panel">Real section panel</p>
-        </LocalMovePageOr>
-      </QueryClientProvider>,
-    );
-    expect(screen.getByTestId("normal-settings-panel")).toBeTruthy();
-    cleanup();
-    useSettingsEnvironmentPickStore.setState({
-      pick: { kind: "local", hostId: HOST_ID, hostName: "Old laptop" },
-    });
-    render(
-      <QueryClientProvider client={new QueryClient()}>
-        <LocalMovePageOr section="mcp-servers">
           <p data-testid="normal-settings-panel">Real section panel</p>
         </LocalMovePageOr>
       </QueryClientProvider>,

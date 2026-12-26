@@ -4,7 +4,9 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
+  type WriteStream,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +24,25 @@ import {
   sha256,
   startFaultServer,
 } from "./fault-server-test-helpers";
+
+// Hands a test the writer a download opens.
+const writers = vi.hoisted(() => ({
+  onOpen: null as ((writer: WriteStream) => void) | null,
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    createWriteStream: (
+      ...args: Parameters<typeof actual.createWriteStream>
+    ) => {
+      const writer = actual.createWriteStream(...args);
+      writers.onOpen?.(writer);
+      return writer;
+    },
+  };
+});
 
 const RESOURCE_URL = "https://registry.example.test/host.tar.gz";
 // Retry tests keep production watchdogs frozen and advance only backoffs that
@@ -51,6 +72,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   globalThis.fetch = originalFetch;
+  writers.onOpen = null;
   vi.useRealTimers();
   await Promise.all(
     faultServers.splice(0).map((server) => closeFaultServer(server)),
@@ -981,6 +1003,84 @@ describe("downloadToFile resume and integrity policy", () => {
     SETTLE_RETRY_TEST_TIMEOUT_MS,
   );
 });
+
+// Every write to /dev/full fails with ENOSPC, as on a disk with no room.
+describe.skipIf(process.platform !== "linux")(
+  "downloadToFile onto a full disk",
+  () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    async function downloadToFullDisk(
+      body: () => ReadableStream<Uint8Array>,
+      expected: string,
+    ): Promise<{ requests: string[]; error: unknown }> {
+      const destPath = join(workDir, "host.tar.gz");
+      symlinkSync("/dev/full", destPath);
+      const requests: string[] = [];
+      globalThis.fetch = vi.fn(async (input, init) => {
+        requests.push(new Request(input, init).url);
+        return response(body(), 200, {});
+      });
+      const error = await settleRetryTimers(
+        downloadToFile({
+          ...downloadOptions(destPath, expected),
+          mirrorUrls: ["https://mirror.example.test/host.tar.gz"],
+        }),
+      ).then(
+        () => null,
+        (cause: unknown) => cause,
+      );
+      return { requests, error };
+    }
+
+    it("stops at the first request, with no second try and no second origin", async () => {
+      const expected = "a".repeat(1_000_000);
+
+      const { requests, error } = await downloadToFullDisk(
+        () =>
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(expected));
+              controller.close();
+            },
+          }),
+        expected,
+      );
+
+      expect(error).toMatchObject({ code: "ENOSPC" });
+      expect(requests).toEqual([RESOURCE_URL]);
+    });
+
+    it("rejects when a small write fails while the next chunk is awaited", async () => {
+      // The second chunk arrives only once the writer has closed on its error.
+      const closed = new Promise<void>((resolve) => {
+        writers.onOpen = (writer) => writer.once("close", () => resolve());
+      });
+      let chunks = 0;
+
+      const { requests, error } = await downloadToFullDisk(
+        () =>
+          new ReadableStream(
+            {
+              async pull(controller) {
+                chunks += 1;
+                if (chunks === 2) await closed;
+                controller.enqueue(new TextEncoder().encode("abc"));
+                if (chunks === 2) controller.close();
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+        "abcabc",
+      );
+
+      expect(error).toMatchObject({ code: "ENOSPC" });
+      expect(requests).toEqual([RESOURCE_URL]);
+    });
+  },
+);
 
 describe("fetch watchdogs and heartbeat semantics", () => {
   it("fails closed when connect/redirect/TTFB never produces a response", async () => {

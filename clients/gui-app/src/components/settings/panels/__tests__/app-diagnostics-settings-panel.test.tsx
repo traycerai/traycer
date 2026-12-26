@@ -789,6 +789,7 @@ describe("<AppDiagnosticsSettingsPanel />", () => {
         soundtrackRecordingOffered: false,
         soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       },
       document.body,
     );
@@ -812,6 +813,7 @@ describe("<AppDiagnosticsSettingsPanel />", () => {
         soundtrackRecordingOffered: false,
         soundtrackSetPiecesOffered: false,
         soundtrackOn: false,
+        tracyOn: false,
       },
       document.body,
     );

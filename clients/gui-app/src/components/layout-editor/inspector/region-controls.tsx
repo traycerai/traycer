@@ -74,7 +74,7 @@ export function RegionDisplayControl(props: {
   const regionValues = values[regionId];
   const hidden = regionValuesHidden(regionValues);
   const narrow = useIsMobileViewport();
-  if (!regionHasDisplayControl(regionId, narrow)) return null;
+  if (!regionHasDisplayControl(regionId)) return null;
   const ariaLabel = `${facts.name} display`;
 
   // A phone has no rail: a panel switched off there moves into the tab

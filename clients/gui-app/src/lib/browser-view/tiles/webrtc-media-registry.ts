@@ -158,8 +158,15 @@ export interface MediaPeerHandlers {
  * rather than a patched global.
  */
 export interface MediaPeer {
-  /** setRemoteDescription(offer) -> createAnswer -> setLocalDescription. */
-  answerOffer(sdp: string): Promise<string>;
+  /**
+   * setRemoteDescription(offer) -> createAnswer -> setLocalDescription. A
+   * re-offer brings `renewedServers`, which the connection gathers with from
+   * here on; `null` keeps the ones it was created with.
+   */
+  answerOffer(
+    sdp: string,
+    renewedServers: readonly MediaIceServer[] | null,
+  ): Promise<string>;
   addRemoteCandidate(candidate: WebrtcIceCandidate): Promise<void>;
   /**
    * Passthrough to `RTCPeerConnection.getStats()` - the registry
@@ -314,6 +321,7 @@ const CONNECTION_FAILED_GRACE_MS =
 interface RoundOffer {
   readonly sdp: string;
   readonly port: WebrtcSignalPort;
+  readonly iceServers: readonly MediaIceServer[];
 }
 
 /** State of a peer, including the offer currently using it. */
@@ -348,8 +356,24 @@ interface ActiveRound {
   flushAnswer: (() => void) | null;
 }
 
+export interface RelayPeer {
+  readonly entry: BrowserMediaEntry;
+  readonly cancel: () => void;
+  readonly promote: (stream: MediaStream) => boolean;
+}
+
+export interface BrowserMediaLease {
+  readonly entry: BrowserMediaEntry;
+  readonly prepareRelay: (
+    port: WebrtcSignalPort,
+    replacesNegotiationId: number,
+  ) => RelayPeer | null;
+  readonly release: () => void;
+}
+
 interface RegistryRecord {
   readonly entry: BrowserMediaEntry;
+  readonly prepareRelay: BrowserMediaLease["prepareRelay"];
   readonly dispose: () => void;
   refCount: number;
   closeTimer: number | null;
@@ -396,7 +420,7 @@ export function browserMediaKeyId(key: BrowserViewNativeTabKey): string {
 export function acquireBrowserMediaEntry(input: {
   readonly key: BrowserViewNativeTabKey;
   readonly createPeer: MediaPeerFactory;
-}): { readonly entry: BrowserMediaEntry; readonly release: () => void } {
+}): BrowserMediaLease {
   const keyId = browserMediaKeyId(input.key);
   const existing = records.get(keyId);
   const record = existing ?? createRecord(input.createPeer);
@@ -411,6 +435,7 @@ export function acquireBrowserMediaEntry(input: {
   let released = false;
   return {
     entry: record.entry,
+    prepareRelay: record.prepareRelay,
     release: () => {
       if (released) return;
       released = true;
@@ -431,7 +456,92 @@ export function activeBrowserMediaKeyIds(): readonly string[] {
   return [...records.keys()];
 }
 
+/** Refcounts and subscribers belong to the tab. Each peer owns its signaling,
+ * timers and channels until the already playing replacement is published. */
 function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
+  const listeners = new Set<() => void>();
+  const notify = (): void => {
+    for (const listener of listeners) listener();
+  };
+  let current = createPlayback(createPeer);
+  let unsubscribe = current.entry.subscribe(notify);
+  let pending: Playback | null = null;
+  const cancel = (): void => {
+    const previous = pending;
+    pending = null;
+    previous?.dispose();
+  };
+  return {
+    refCount: 0,
+    closeTimer: null,
+    entry: {
+      getSnapshot: () => current.entry.getSnapshot(),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      acceptOffer: (offer) => current.entry.acceptOffer(offer),
+      acceptRemoteCandidate: (candidate) =>
+        current.entry.acceptRemoteCandidate(candidate),
+      reportFirstDecodedFrame: () => current.entry.reportFirstDecodedFrame(),
+      withdrawDecodedFrame: (port, source) =>
+        current.entry.withdrawDecodedFrame(port, source),
+      setSignalingHeld: (port, held) =>
+        current.entry.setSignalingHeld(port, held),
+      reportFailure: (reason) => current.entry.reportFailure(reason),
+      retireRound: (port, reason) => current.entry.retireRound(port, reason),
+      detachPort: (port) => current.entry.detachPort(port),
+      getStats: () => current.entry.getStats(),
+      sendInput: (label, payload) => current.entry.sendInput(label, payload),
+    },
+    prepareRelay: (port, replacesNegotiationId) => {
+      if (pending !== null || !current.owns(port, replacesNegotiationId))
+        return null;
+      const serving = current;
+      const next = createPlayback(createPeer);
+      pending = next;
+      return {
+        entry: next.entry,
+        cancel: () => {
+          if (pending === next) cancel();
+        },
+        promote: (stream) => {
+          if (
+            pending !== next ||
+            current !== serving ||
+            !serving.owns(port, replacesNegotiationId) ||
+            !next.presented(port, stream)
+          )
+            return false;
+          pending = null;
+          unsubscribe();
+          current = next;
+          unsubscribe = current.entry.subscribe(notify);
+          notify();
+          serving.dispose();
+          return true;
+        },
+      };
+    },
+    dispose: () => {
+      unsubscribe();
+      listeners.clear();
+      cancel();
+      current.dispose();
+    },
+  };
+}
+
+interface Playback {
+  readonly entry: BrowserMediaEntry;
+  readonly owns: (port: WebrtcSignalPort, id: number) => boolean;
+  readonly presented: (port: WebrtcSignalPort, stream: MediaStream) => boolean;
+  readonly dispose: () => void;
+}
+
+function createPlayback(createPeer: MediaPeerFactory): Playback {
   const listeners = new Set<() => void>();
   let snapshot: BrowserMediaSnapshot = {
     phase: "idle",
@@ -581,7 +691,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
    */
   const negotiateRound = (started: ActiveRound, restarting: boolean): void => {
     const offer = started.offer;
-    const { port, sdp } = offer;
+    const { port, sdp, iceServers } = offer;
 
     const isCurrent = (): boolean =>
       round === started && started.offer === offer && negotiationPort === port;
@@ -590,7 +700,10 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
       if (!isCurrent()) return;
       started.answeringOffer = offer;
       try {
-        const answerSdp = await started.peer.answerOffer(sdp);
+        const answerSdp = await started.peer.answerOffer(
+          sdp,
+          restarting ? iceServers : null,
+        );
         if (!isCurrent()) return;
         started.remoteReady = true;
         for (const candidate of started.pendingCandidates.splice(0)) {
@@ -660,7 +773,7 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
       const currentId =
         negotiationPort === null ? null : snapshot.negotiationId;
       if (currentId !== null && negotiationId < currentId) return;
-      const offer: RoundOffer = { sdp, port };
+      const offer: RoundOffer = { sdp, port, iceServers };
       if (round !== null && negotiationId === currentId) {
         // Blocker fix: the staleness guard used to drop
         // this outright, silently swallowing the host's same-id ICE-restart
@@ -893,8 +1006,27 @@ function createRecord(createPeer: MediaPeerFactory): RegistryRecord {
 
   return {
     entry,
-    refCount: 0,
-    closeTimer: null,
+    owns: (port, id) =>
+      negotiationPort === port &&
+      round?.negotiationId === id &&
+      round.reportedLive &&
+      !heldPorts.has(port),
+    presented: (port, stream) => {
+      if (
+        negotiationPort !== port ||
+        round === null ||
+        !round.answerSent ||
+        heldPorts.has(port) ||
+        snapshot.stream !== stream ||
+        !INPUT_CHANNEL_LABELS.every((label) =>
+          round?.channels.get(label)?.isOpen(),
+        )
+      )
+        return false;
+      round.decodedFrame = "decoded";
+      round.reportedLive = true;
+      return true;
+    },
     dispose: () => {
       closeChannels();
       if (round !== null) clearFlushTimer(round);
@@ -1005,6 +1137,20 @@ function preferH264IfCapable(
 }
 
 /**
+ * The host-delivered set (STUN + minted TURN) takes precedence; the literal is
+ * only the fallback for a host with no TURN configured - and for an older host
+ * that sends no `sdpOffer.iceServers` at all.
+ */
+function rtcIceServers(iceServers: readonly MediaIceServer[]): RTCIceServer[] {
+  if (iceServers.length === 0) return [{ urls: BROWSER_SCREENCAST_STUN_URL }];
+  return iceServers.map((server) => ({
+    urls: [...server.urls],
+    ...(server.username === null ? {} : { username: server.username }),
+    ...(server.credential === null ? {} : { credential: server.credential }),
+  }));
+}
+
+/**
  * The real peer. Adapting `RTCPeerConnection` here rather than exposing it is
  * what keeps the registry above DOM-free: track-death detection, the
  * end-of-candidates sentinel and track stopping all live in this function.
@@ -1014,19 +1160,7 @@ export function createBrowserMediaPeer(
   iceServers: readonly MediaIceServer[],
 ): MediaPeer {
   const connection = new RTCPeerConnection({
-    // The host-delivered set (STUN + minted TURN) takes precedence; this
-    // literal is only the fallback for a host with no TURN configured - and
-    // for an older host that sends no `sdpOffer.iceServers` at all.
-    iceServers:
-      iceServers.length === 0
-        ? [{ urls: BROWSER_SCREENCAST_STUN_URL }]
-        : iceServers.map((server) => ({
-            urls: [...server.urls],
-            ...(server.username === null ? {} : { username: server.username }),
-            ...(server.credential === null
-              ? {}
-              : { credential: server.credential }),
-          })),
+    iceServers: rtcIceServers(iceServers),
   });
   let stream: MediaStream | null = null;
   /** A4/F6: the video receiver, captured here so the stats sampler can tune its `jitterBufferTarget`. */
@@ -1115,7 +1249,11 @@ export function createBrowserMediaPeer(
   };
 
   return {
-    answerOffer: async (sdp) => {
+    answerOffer: async (sdp, renewedServers) => {
+      if (renewedServers !== null)
+        connection.setConfiguration({
+          iceServers: rtcIceServers(renewedServers),
+        });
       await connection.setRemoteDescription({ type: "offer", sdp });
       preferH264IfCapable(connection, sdp);
       const answer = await connection.createAnswer();

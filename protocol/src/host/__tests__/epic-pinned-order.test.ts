@@ -72,7 +72,7 @@ describe("epic.listPinned@1.0 schemas", () => {
     expect(atMax.tasks).toHaveLength(PINNED_TASKS_MAX);
   });
 
-  it.each(["-1", "01", "", OVER_MAX_SIGNED_BIGINT, 7])(
+  it.each(["abc", "-1", "01", "", OVER_MAX_SIGNED_BIGINT, 7])(
     "rejects invalid list response version %j",
     (version) => {
       expect(

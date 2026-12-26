@@ -27,6 +27,7 @@ import {
   type Renderer,
   withdrawOpening,
 } from "./mirrored-draft-delivery-test-support";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A keystroke authors the edit to main, and main projects the record back to
@@ -106,6 +107,7 @@ async function openWindow(
             draftTarget,
             scope,
             profileUserId: target.accountId,
+            supplyFiles: supplyWithNoComputer,
             getDraftBlobBridgeSupported,
             isQueueEditOpen,
           });

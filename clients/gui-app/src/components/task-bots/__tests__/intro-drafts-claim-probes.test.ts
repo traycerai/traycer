@@ -33,6 +33,8 @@ vi.mock("@/lib/mobile-app", async (importOriginal) => ({
 }));
 vi.mock("@/lib/composer/composer-host-snapshot", () => ({
   readComposerHostIdSnapshot: () => "host-a",
+  readComposerPickSnapshot: () => "host-a",
+  readComposerPlacementSnapshot: () => ({ hostId: "host-a", byRule: false }),
 }));
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -145,10 +147,7 @@ describe("New task that resumed a synced draft with text", () => {
     store.closeDraft(personalId);
     const synced = "synced-with-text";
     applyLandingHostDocuments([landingDocument(synced, 3, "synced words")]);
-    useLandingDraftStore.setState({
-      resumeDraftId: synced,
-      activeDraftId: synced,
-    });
+    useLandingDraftStore.getState().openDraft(synced);
 
     press();
     expect(row(synced)?.intro).toBeUndefined();

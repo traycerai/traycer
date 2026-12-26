@@ -74,6 +74,8 @@ export interface SettingsAvailabilityContext {
   readonly soundtrackSetPiecesOffered: boolean;
   /** `soundtrackEnabled`, subscribed: a row that needs Music on follows it. */
   readonly soundtrackOn: boolean;
+  /** `tracyEnabled`, subscribed: Tracy's layout choices follow her switch. */
+  readonly tracyOn: boolean;
 }
 
 /** Rendered in every shell. */
@@ -152,6 +154,16 @@ export function isPlaybackControlsRowAvailable(
 }
 
 /**
+ * Layout › Top bar ▸ Tracy: with Tracy off there is no row of hers to place.
+ * The choice made for it stays as it was.
+ */
+export function isTracyTabRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return context.tracyOn;
+}
+
+/**
  * Prevent sleep — its only consumer holds an OS power-save blocker through
  * the desktop power bridge, which the mobile app does not have.
  */
@@ -190,6 +202,16 @@ export function isDesktopLayoutRowAvailable(
 }
 
 /**
+ * Layout › Composer ▸ Access: the phone layout's composer draws Access one
+ * way, so there the row would have nothing to choose.
+ */
+export function isAccessRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return !context.phoneLayout;
+}
+
+/**
  * Layout › Customize layout - the canvas editor, and every door that offers it
  * by name. It needs a window wider than the phone layout ever draws
  * (`LAYOUT_EDITOR_MIN_WIDTH`), and the installed app is a phone-layout product
@@ -200,6 +222,16 @@ export function isLayoutEditorAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
   return !context.mobileApp;
+}
+
+/**
+ * Start page & tools › Diff viewer ▸ Diff layout: the phone layout draws every
+ * diff in one column whatever is chosen, so there the row would decide nothing.
+ */
+export function isDiffLayoutRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return !context.phoneLayout;
 }
 
 /** General › Agent feedback — the desktop feature-settings bridge. */

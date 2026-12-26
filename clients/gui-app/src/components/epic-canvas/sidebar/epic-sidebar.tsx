@@ -1,5 +1,14 @@
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useFirstChatPending } from "@/components/epic-canvas/first-chat-pending";
 import {
+  useSnapshotLoading,
+  useSnapshotShown,
+} from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  FirstArtifactPageContext,
   useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
 } from "./artifact-index-selection-context";
@@ -18,6 +27,7 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
   BotsRailAdd,
   BotsRailBody,
+  WaitingBotsRail,
   BotsRailCount,
 } from "@/components/task-bots/task-panel/task-rail-bodies";
 /**
@@ -83,6 +93,7 @@ import {
 import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import {
   describeBlockedChatWrites,
@@ -119,6 +130,7 @@ import {
 import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { OpeningList } from "@/components/task-bots/task-panel/task-panel-parts";
 import { ArtifactsPanelSkeleton } from "@/components/epic-canvas/skeletons/artifacts-panel-skeleton";
 import { CommentsPanelSkeleton } from "@/components/epic-canvas/skeletons/comments-panel-skeleton";
 import { FileTreePanelSkeleton } from "@/components/epic-canvas/skeletons/file-tree-panel-skeleton";
@@ -138,6 +150,8 @@ import {
   type RootCreatePanelId,
 } from "@/stores/epics/left-panel-store";
 import { type LeftPanelId, type RailPanelId } from "@/lib/left-panel-ids";
+import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
+import { useOpenPanelSearch } from "@/components/epic-canvas/sidebar/use-open-panel-search";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -181,7 +195,11 @@ import {
 } from "@/lib/epic-tree-cascade";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasArtifactRecords,
+} from "@/lib/registries/artifact-index-seam";
+import { artifactSubtreeIds } from "@/stores/epics/open-epic/artifact-record";
 import { captureDeleteConfirmation } from "@/stores/epics/open-epic/runtime/epic-write-adoption-baseline";
 import { isEditableRole, mutationDisabledHint } from "@/lib/epic-permissions";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
@@ -215,7 +233,7 @@ import {
   type EpicNodeKind,
 } from "@/lib/artifacts/node-display";
 import { useArtifactSearchAvailable } from "@/components/epic-canvas/sidebar/artifact-search-availability";
-import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
+import { usePanelHeaderSearchQuery } from "@/stores/epics/panel-header-search-store";
 import {
   usePanelHeaderMenuOpen,
   usePanelHeaderMenuStore,
@@ -573,9 +591,18 @@ const botsRailSlots = (
   slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add" | "Actions">,
 ): LeftPanelModeSlots => ({
   live: { ...slots, Subtitle: null },
-  opening: {},
-  loading: emptyLoadingSlots(GenericLoadingPanelBody),
+  opening: { Add: WaitingBotAdd },
+  loading: {
+    ...emptyLoadingSlots(WaitingBotsRail),
+    Add: WaitingBotAdd,
+    Actions: BotsPanelActions,
+  },
 });
+
+// New bot would queue the action until a session existed. Filtering is local.
+function WaitingBotAdd(props: LeftPanelHeaderSlotProps) {
+  return <BotsRailAdd {...props} disabled />;
+}
 
 /** The Bots header's filter: whose threads, and archived bots. */
 function BotsPanelActions(props: LeftPanelHeaderSlotProps) {
@@ -634,7 +661,10 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<RailPanelId, LeftPanelModeSlots>> = {
       ...emptyLoadingSlots(EmptyArtifacts),
       Actions: OpeningArtifactActions,
     },
-    loading: emptyLoadingSlots(ArtifactsLoadingPanelBody),
+    loading: {
+      ...emptyLoadingSlots(ArtifactsLoadingPanelBody),
+      Actions: OpeningArtifactActions,
+    },
   },
   "git-diff": {
     live: {
@@ -814,11 +844,13 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
     selectPrScopeHasItems(canvasHostId, epicId),
   );
   const visibilityOverrideById = usePanelVisibilityOverrides();
+  const assistantTask = useIsAssistantTask(epicId);
   const { localHostRunsSimulators, hasSimulatorRecords } =
     useSimulatorPanelAvailability();
   const availabilityContext = useMemo<LeftPanelAvailabilityContext>(
     () =>
       retainDisplayedPrPanel(rail, activePanelId, {
+        assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact,
         hasPullRequests,
@@ -829,6 +861,7 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
     [
       rail,
       activePanelId,
+      assistantTask,
       commentsPanelRevealed,
       hasActiveCommentableArtifact,
       hasPullRequests,
@@ -880,11 +913,13 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
     selectPrScopeHasItems(canvasHostId, epicId),
   );
   const visibilityOverrideById = usePanelVisibilityOverrides();
+  const assistantTask = useIsAssistantTask(epicId);
   const { localHostRunsSimulators, hasSimulatorRecords } =
     useSimulatorPanelAvailability();
   const availabilityContext = useMemo<LeftPanelAvailabilityContext>(
     () =>
       retainDisplayedPrPanel(rail, activePanelId, {
+        assistantTask,
         commentsPanelRevealed,
         hasActiveCommentableArtifact: false,
         hasPullRequests,
@@ -895,6 +930,7 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
     [
       rail,
       activePanelId,
+      assistantTask,
       commentsPanelRevealed,
       hasPullRequests,
       localHostRunsSimulators,
@@ -931,28 +967,42 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
 /**
  * One rail panel on its own, its header over its body, exactly as the desktop
  * column draws a panel the rail does not stack. The phone's task drawer shows
- * Agents and Artifacts through it, so they read as they do on desktop.
+ * Artifacts through it, so it reads as it does on desktop, without the
+ * collapse: the drawer's tabs already show one panel at a time.
  */
 export function EpicLeftPanelLoneSection(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly panelId: RailPanelId;
+  readonly loading?: boolean;
 }): ReactNode {
   const definitions = usePanelDefinitions(props.epicId);
   return (
     <LeftPanelSection
       epicId={props.epicId}
       tabId={props.tabId}
-      panel={getLeftPanelDefinition(definitions, props.panelId)}
+      panel={getLeftPanelDefinition(
+        props.loading ? EPIC_LEFT_PANEL_LOADING_DEFINITIONS_BY_ID : definitions,
+        props.panelId,
+      )}
       collapsible={false}
       collapsed={false}
     />
   );
 }
 
-function PanelBodyDropRegion(props: { readonly children: ReactNode }) {
+function PanelBodyDropRegion(props: {
+  readonly children: ReactNode;
+  readonly covered?: boolean;
+}) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div
+      inert={props.covered}
+      className={cn(
+        "flex min-h-0 flex-1 flex-col overflow-hidden",
+        props.covered && "invisible",
+      )}
+    >
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">
         {props.children}
       </div>
@@ -987,8 +1037,7 @@ export function LeftPanelBody(props: {
   const { epicId, tabId, panels } = props;
   const top = panels[0].id;
   const topCollapsed = useEpicLeftPanelStore(
-    (s) =>
-      collapsesAlone(top) && s.panelSectionCollapsedByPanelId[top] === true,
+    (s) => s.panelSectionCollapsedByPanelId[top] === true,
   );
   const bodyDropData = useMemo<EpicCanvasDropTargetData>(
     () => ({
@@ -1022,11 +1071,7 @@ export function LeftPanelBody(props: {
           epicId={epicId}
           tabId={tabId}
           panel={panels[0]}
-          // A lone panel IS the sidebar body, so only Bots is collapsible in
-          // it, and a flag left in a record by a pair the user has since
-          // taken apart is inert on any other panel rather than obeyed
-          // (L-157).
-          collapsible={collapsesAlone(top)}
+          collapsible
           collapsed={topCollapsed}
         />
       )}
@@ -1039,14 +1084,6 @@ export function LeftPanelBody(props: {
       )}
     </div>
   );
-}
-
-/**
- * Whether a panel's section collapses with no other section open: Bots does,
- * and its own chevron opens it again.
- */
-function collapsesAlone(panelId: RailPanelId): boolean {
-  return panelId === "bots";
 }
 
 /**
@@ -1088,8 +1125,9 @@ function useLeftPanelBodyDropCue(
  *
  * A COLLAPSED section hands its space to the open members rather than leaving
  * a gap: it goes `flex-none` at its header height, and the handles and
- * weights are the open members' alone. A lone panel has no other member to hand
- * its space to, so of those only Bots collapses (`collapsesAlone`).
+ * weights are the open members' alone. Every member can collapse, the last
+ * open one too: the column is then its headers over empty space, and each
+ * header's chevron opens its section again.
  */
 const SECTION_SPLIT_GROUP_ID = "epic-left-panel-sections";
 /** Old `minSize="2rem"` floor, now enforced by the custom handle. */
@@ -1110,23 +1148,8 @@ function StackedPanelSections(props: {
   const collapsedById = useEpicLeftPanelStore(
     (s) => s.panelSectionCollapsedByPanelId,
   );
-  // At least one member of a stack without Bots is open, whatever the flags
-  // say (L-170, L-181). The flags are per panel and outlive the stack:
-  // unstacking or hiding the one member that was open leaves a stack of
-  // members that were all collapsed, and drawing that as title rows over an
-  // empty column is the state the last-open rule exists to rule out. The top
-  // member opens in that case; its flag is left alone, so the rule costs
-  // nothing once another member opens. A stack with Bots needs no opening:
-  // Bots collapses last too.
-  const { collapsedFlags, expanded, fractions, referenceSum } = useMemo(() => {
-    const opensTop = panels.every(
-      (panel) => collapsedById[panel.id] === true && !collapsesAlone(panel.id),
-    );
-    const flags = panels.map(
-      (panel, index) =>
-        collapsedById[panel.id] === true && !(opensTop && index === 0),
-    );
-    const open = panels.filter((_panel, index) => !flags[index]);
+  const { expanded, fractions, referenceSum } = useMemo(() => {
+    const open = panels.filter((panel) => collapsedById[panel.id] !== true);
     const fallback = 100 / open.length;
     const weights = open.map((panel) => {
       const stored = weightsByPanelId[panel.id];
@@ -1135,7 +1158,6 @@ function StackedPanelSections(props: {
     });
     const sum = weights.reduce((acc, weight) => acc + weight, 0);
     return {
-      collapsedFlags: flags,
       expanded: open,
       fractions: weights.map((weight) => weight / sum),
       referenceSum: sum,
@@ -1152,11 +1174,6 @@ function StackedPanelSections(props: {
     },
     [expanded, referenceSum, setPanelSectionWeights],
   );
-  // Whether this member may be collapsed: never the last expanded one of the
-  // stack, unless it is Bots (L-170, L-181). A member that is collapsed keeps
-  // its control, because that control is its Expand.
-  const collapsibleFor = (panelId: RailPanelId, collapsed: boolean): boolean =>
-    collapsed || expanded.length > 1 || collapsesAlone(panelId);
   // The open members split the column on their stored weights with a handle
   // between each two; a collapsed member is its header alone, drawn inside
   // the split child of the open member above it (or ahead of the split when
@@ -1164,15 +1181,15 @@ function StackedPanelSections(props: {
   // and resizes only open members.
   const leading: ReactNode[] = [];
   const groups: { panel: LeftPanelDefinition; trailing: ReactNode[] }[] = [];
-  panels.forEach((panel, index) => {
-    const collapsed = collapsedFlags[index];
+  panels.forEach((panel) => {
+    const collapsed = collapsedById[panel.id] === true;
     const section = (
       <LeftPanelSection
         key={panel.id}
         epicId={epicId}
         tabId={tabId}
         panel={panel}
-        collapsible={collapsibleFor(panel.id, collapsed)}
+        collapsible
         collapsed={collapsed}
       />
     );
@@ -1217,11 +1234,11 @@ function LeftPanelSection(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly panel: LeftPanelDefinition;
-  /** Whether this section offers a collapse control at all (L-157, L-170). */
+  /** False only in the phone's drawer, where a section is a tab of its own. */
   readonly collapsible: boolean;
   readonly collapsed: boolean;
 }) {
-  const index = useArtifactIndexSession();
+  const index = useArtifactIndexDisplaySession();
   const projected = useMaybeEpicStore(
     projectionHasArtifactRecords,
     projectionHasArtifactRecords(null),
@@ -1276,18 +1293,65 @@ function LeftPanelSection(props: {
   );
 }
 
-function LeftPanelSectionContent(props: {
+interface SectionProps {
   readonly epicId: string;
   readonly tabId: string;
   readonly panel: LeftPanelDefinition;
   readonly collapsible: boolean;
   readonly collapsed: boolean;
-}) {
-  const Body = props.panel.Body;
-  // Both facts are decided by the BODY, which is the only thing that can see
-  // the stack: whether this section may be collapsed at all, and whether it
-  // is. Only Bots collapses alone (L-157) or as the last expanded member of a
-  // stack (L-170).
+}
+
+function LeftPanelSectionContent(props: SectionProps) {
+  if (props.panel.Body === ArtifactsPanelBody)
+    return <ArtifactSection {...props} />;
+  return <PanelSection {...props} />;
+}
+
+function ArtifactSection(props: SectionProps) {
+  const chatPending = useFirstChatPending(props.epicId, props.tabId);
+  const index = useSidebarArtifactIndexTree();
+  const projected = useMaybeEpicStore(
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
+  );
+  const shown = useSnapshotShown();
+  const { snapshotFetchError } = useSnapshotLoading();
+  const opening = useNewTaskHandoff(props.epicId);
+  const [presented, setPresented] = useState<
+    NonNullable<typeof index>["session"] | null
+  >(null);
+  if (index !== null) {
+    const empty = index.tree.rootTotal === 0;
+    const pending =
+      index.pendingCreates.size > 0 || index.outstandingCreateCount > 0;
+    // A folded section has no viewport to report its first page. Keep the
+    // header usable so Search can open it and start the page request.
+    const waiting =
+      !props.collapsed && !empty && !pending && presented !== index.session;
+    return (
+      <FirstArtifactPageContext value={waiting ? setPresented : null}>
+        <PanelSection {...props} waiting={chatPending || waiting} measure />
+      </FirstArtifactPageContext>
+    );
+  }
+  const waiting =
+    snapshotFetchError === null && (!projected || (!shown && opening === null));
+  return <PanelSection {...props} waiting={chatPending || waiting} />;
+}
+
+function PanelSection(
+  props: SectionProps & {
+    readonly waiting?: boolean;
+    readonly measure?: boolean;
+  },
+) {
+  const panel = props.waiting
+    ? getLeftPanelDefinition(
+        EPIC_LEFT_PANEL_LOADING_DEFINITIONS_BY_ID,
+        props.panel.id,
+      )
+    : props.panel;
+  const Body = props.measure ? props.panel.Body : panel.Body;
   const collapsed = props.collapsed;
   return (
     <section
@@ -1301,17 +1365,43 @@ function LeftPanelSectionContent(props: {
       <LeftPanelSectionHeader
         epicId={props.epicId}
         tabId={props.tabId}
-        panel={props.panel}
+        panel={panel}
         collapsible={props.collapsible}
         collapsed={collapsed}
       />
-      {collapsed ? null : (
-        <PanelBodyDropRegion>
-          <Body epicId={props.epicId} tabId={props.tabId} />
-        </PanelBodyDropRegion>
-      )}
+      {!collapsed && <SectionBody {...props} Body={Body} />}
       <PanelSectionDropLine tabId={props.tabId} panelId={props.panel.id} />
     </section>
+  );
+}
+
+// Keep the index reader laid out while covered, so it requests the
+// visible page even when the root total arrives before the rows.
+function SectionBody(
+  props: SectionProps & {
+    readonly Body: LeftPanelDefinition["Body"];
+    readonly waiting?: boolean;
+    readonly measure?: boolean;
+  },
+) {
+  const Body = props.Body;
+  const body = (
+    <PanelBodyDropRegion
+      covered={props.measure === true && props.waiting === true}
+    >
+      <Body epicId={props.epicId} tabId={props.tabId} />
+    </PanelBodyDropRegion>
+  );
+  if (!props.measure) return body;
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {body}
+      {props.waiting ? (
+        <div className="absolute inset-0 flex flex-col">
+          <PanelBodyDropRegion>{ARTIFACTS_PANEL_SKELETON}</PanelBodyDropRegion>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -1398,10 +1488,12 @@ function ArtifactsPanelBody(props: LeftPanelBodyProps) {
   const handoff = useNewTaskHandoff(props.epicId);
   const index = useSidebarArtifactIndexTree();
   const projected = useMaybeEpicStore(
-    projectionHasArtifactRecords,
-    projectionHasArtifactRecords(null),
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
   );
-  if (index === null && !projected) return ARTIFACTS_PANEL_SKELETON;
+  const { snapshotFetchError } = useSnapshotLoading();
+  if (index === null && !projected && snapshotFetchError === null)
+    return ARTIFACTS_PANEL_SKELETON;
   const tree = (
     <SidebarReparentPanelDropZone
       epicId={props.epicId}
@@ -1437,7 +1529,7 @@ function CommentsPanelBody(props: LeftPanelBodyProps) {
 }
 
 function ArtifactsLoadingPanelBody(): ReactNode {
-  return ARTIFACTS_PANEL_SKELETON;
+  return <OpeningList list="artifacts">{ARTIFACTS_PANEL_SKELETON}</OpeningList>;
 }
 
 function CommentsLoadingPanelBody(): ReactNode {
@@ -1835,8 +1927,17 @@ function SidebarBulkDeleteController(props: {
       closeDeleteDialog();
       return;
     }
-    targets.forEach((target) => {
-      markArtifactSelfDeleted(target.id);
+    const deleteArtifactsSnapshot =
+      confirmedArtifacts ?? epicHandle.store.getState().artifacts;
+    const markedIdsByTarget = targets.map((target) =>
+      target.kind === "artifact"
+        ? artifactSubtreeIds(deleteArtifactsSnapshot, target.id)
+        : [target.id],
+    );
+    markedIdsByTarget.forEach((ids) => {
+      ids.forEach((id) => {
+        markArtifactSelfDeleted(id);
+      });
     });
     setDeletePending(true);
     const agentHostId = (target: (typeof targets)[number]): string | null =>
@@ -1931,11 +2032,18 @@ function SidebarBulkDeleteController(props: {
         const successfulIds = targets.flatMap((target, index) =>
           results[index].status === "fulfilled" ? [target.id] : [],
         );
+        const successfulArtifactSubtreeIds = new Set(
+          targets.flatMap((target, index) =>
+            target.kind === "artifact" && results[index].status === "fulfilled"
+              ? markedIdsByTarget[index]
+              : [],
+          ),
+        );
         pruneRecoveryTiles(
           (tile, epicId) =>
             epicId === props.epicId &&
             tile.type !== "chat" &&
-            successfulIds.includes(tile.id),
+            successfulArtifactSubtreeIds.has(tile.id),
         );
         const hasUnresolvedSelection = results.some(
           (result) => result.status === "rejected",
@@ -1972,9 +2080,11 @@ function SidebarBulkDeleteController(props: {
             "user",
           );
         }
-        targets.forEach((target, index) => {
+        targets.forEach((_target, index) => {
           if (results[index].status === "rejected") {
-            unmarkArtifactSelfDeleted(target.id);
+            markedIdsByTarget[index].forEach((id) => {
+              unmarkArtifactSelfDeleted(id);
+            });
           }
         });
         clearSelectedIds(successfulIds);
@@ -2418,7 +2528,7 @@ function PanelHeaderMoreMenuTrigger(props: {
 
 function useHeaderMenu(
   tabId: string,
-  panelId: LeftPanelId,
+  panelId: RailPanelId,
 ): {
   readonly open: boolean;
   readonly handleOpenChange: (open: boolean) => void;
@@ -2426,7 +2536,7 @@ function useHeaderMenu(
 } {
   const open = usePanelHeaderMenuOpen(tabId, panelId, "more");
   const setMenuOpen = usePanelHeaderMenuStore((state) => state.setMenuOpen);
-  const openSearch = usePanelHeaderSearchStore((state) => state.openSearch);
+  const openSearch = useOpenPanelSearch(tabId, panelId);
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
       setMenuOpen(tabId, panelId, "more", nextOpen);
@@ -2439,9 +2549,20 @@ function useHeaderMenu(
   // its trigger, taking the caret out of the search input.
   const openPanelSearch = useCallback(() => {
     setMenuOpen(tabId, panelId, "more", false);
-    openSearch(tabId, panelId, "");
+    openSearch();
   }, [openSearch, panelId, setMenuOpen, tabId]);
   return { open, handleOpenChange, openPanelSearch };
+}
+
+/**
+ * Whether a search or a type filter shows its results where the tree was, so
+ * the actions on the tree's rows would reach rows nobody can see. The filter is
+ * the task's, so another tab can set it while rows are being selected here.
+ */
+function useArtifactTreeHidden(epicId: string, tabId: string): boolean {
+  const typeFiltered = useArtifactTypeFilter(epicId).length > 0;
+  const query = usePanelHeaderSearchQuery(tabId, "artifacts");
+  return typeFiltered || query.trim().length > 0;
 }
 
 function ArtifactHeaderMoreMenu(props: {
@@ -2453,9 +2574,12 @@ function ArtifactHeaderMoreMenu(props: {
   readonly enterSelection: () => void;
 }) {
   const searchAvailable = useArtifactSearchAvailable();
-  const filtered = useArtifactTypeFilter(props.epicId).length > 0;
+  const treeHidden = useArtifactTreeHidden(props.epicId, props.tabId);
   const menu = useHeaderMenu(props.tabId, "artifacts");
   const placement = useHeaderMenuPlacement();
+  // Collapse all and Select act on the tree's rows, which a folded section
+  // does not draw.
+  const folded = use(PanelSectionFoldedContext);
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
@@ -2483,12 +2607,15 @@ function ArtifactHeaderMoreMenu(props: {
           </DropdownMenuItem>
         ) : null}
         <DeletedArtifactsOpenMenuItem epicId={props.epicId} />
-        <DropdownMenuItem disabled={filtered} onSelect={props.onCollapseAll}>
+        <DropdownMenuItem
+          disabled={treeHidden || folded}
+          onSelect={props.onCollapseAll}
+        >
           <CopyMinus className="size-4" />
           Collapse all
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={filtered || !props.canSelect}
+          disabled={treeHidden || folded || !props.canSelect}
           onSelect={props.enterSelection}
         >
           <ListChecks className="size-4" />
@@ -2501,23 +2628,25 @@ function ArtifactHeaderMoreMenu(props: {
 
 function OpeningArtifactActions(props: LeftPanelHeaderSlotProps) {
   return (
-    <div inert className="flex items-center gap-0.5">
-      <Button
-        type="button"
-        disabled
-        variant="muted"
-        size="icon-sm"
-        retainEnabledAppearance
-        aria-label="Add artifact"
-      >
-        <Plus className="size-4" />
-      </Button>
-      <DropdownMenu>
-        <PanelHeaderMoreMenuTrigger
-          label="More artifact actions"
-          testId="epic-sidebar-more-artifacts"
-        />
-      </DropdownMenu>
+    <div className="flex items-center gap-0.5">
+      <div inert className="flex items-center gap-0.5 opacity-50">
+        <Button
+          type="button"
+          disabled
+          variant="muted"
+          size="icon-sm"
+          retainEnabledAppearance
+          aria-label="Add artifact"
+        >
+          <Plus className="size-4" />
+        </Button>
+        <DropdownMenu>
+          <PanelHeaderMoreMenuTrigger
+            label="More artifact actions"
+            testId="epic-sidebar-more-artifacts"
+          />
+        </DropdownMenu>
+      </div>
       <ArtifactSortMenu epicId={props.epicId} tabId={props.tabId} />
     </div>
   );
@@ -2540,7 +2669,10 @@ function ArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
 function LegacyArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const selection = useSidebarBulkSelection();
   const collapseAll = useCollapseAllPanelAction(props.tabId, "artifacts");
-  if (selection.selectionMode) return <SidebarBulkSelectionActions />;
+  if (selection.selectionMode)
+    return (
+      <SidebarBulkSelectionActions epicId={props.epicId} tabId={props.tabId} />
+    );
   return (
     <ArtifactHeaderActions
       {...props}
@@ -2553,10 +2685,14 @@ function LegacyArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
 
 function IndexedArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const index = useSidebarArtifactIndexTree();
+  const active = useArtifactIndexSession();
   const role = useEpicPermissionRole();
   const connection = useEpicConnectionStatus();
-  if (index === null) return null;
-  if (index.state.active) return <SidebarBulkSelectionActions />;
+  if (index === null || active !== index.session) return null;
+  if (index.state.active)
+    return (
+      <SidebarBulkSelectionActions epicId={props.epicId} tabId={props.tabId} />
+    );
   return (
     <ArtifactHeaderActions
       {...props}
@@ -2648,13 +2784,13 @@ function useBulkDeleteUnavailable(
   return { unavailable, readUnavailable };
 }
 
-function SidebarBulkSelectionActions() {
+function SidebarBulkSelectionActions(props: LeftPanelSlotProps) {
   const lane = useArtifactIndexSelection();
-  if (lane !== null) return <IndexedBulkSelectionActions />;
-  return <LegacyBulkSelectionActions />;
+  if (lane !== null) return <IndexedBulkSelectionActions {...props} />;
+  return <LegacyBulkSelectionActions {...props} />;
 }
 
-function IndexedBulkSelectionActions() {
+function IndexedBulkSelectionActions(props: LeftPanelSlotProps) {
   const requestDelete = use(IndexedBulkDeleteRequestContext);
   const selection = useArtifactIndexSelection();
   const index = useSidebarArtifactIndexTree();
@@ -2665,6 +2801,8 @@ function IndexedBulkSelectionActions() {
   return (
     <div className="flex items-center gap-0.5">
       <BulkSelectionHeaderControls
+        epicId={props.epicId}
+        tabId={props.tabId}
         selectedCount={selection.selectedCount}
         allSelected={index.allSelected}
         canSelect={canMutate}
@@ -2698,7 +2836,7 @@ function IndexedBulkSelectionActions() {
   );
 }
 
-function LegacyBulkSelectionActions() {
+function LegacyBulkSelectionActions(props: LeftPanelSlotProps) {
   const placement = useColumnOverlayPlacement("row") ?? {
     side: undefined,
     align: "end" as const,
@@ -2738,6 +2876,8 @@ function LegacyBulkSelectionActions() {
   return (
     <div className="flex items-center gap-0.5">
       <BulkSelectionHeaderControls
+        epicId={props.epicId}
+        tabId={props.tabId}
         selectedCount={selection.selectedCount}
         allSelected={selection.allVisibleSelected}
         canSelect={selection.canSelect}
@@ -2801,6 +2941,8 @@ function LegacyBulkSelectionActions() {
 }
 
 function BulkSelectionHeaderControls(props: {
+  readonly epicId: string;
+  readonly tabId: string;
   readonly selectedCount: number;
   readonly allSelected: boolean;
   readonly canSelect: boolean;
@@ -2808,6 +2950,7 @@ function BulkSelectionHeaderControls(props: {
   readonly cancelDisabled: boolean;
   readonly cancelSelection: () => void;
 }) {
+  const treeHidden = useArtifactTreeHidden(props.epicId, props.tabId);
   return (
     <>
       <span
@@ -2821,7 +2964,7 @@ function BulkSelectionHeaderControls(props: {
         type="button"
         variant="ghost"
         size="xs"
-        disabled={!props.canSelect}
+        disabled={!props.canSelect || treeHidden}
         onClick={props.onToggleAll}
       >
         {props.allSelected ? "Deselect all" : "Select all"}

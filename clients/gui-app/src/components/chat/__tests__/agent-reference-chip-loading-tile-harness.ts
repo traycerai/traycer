@@ -1,7 +1,7 @@
 /**
- * A chip for an agent whose live tile is mounted in the visible header but has
- * no current baseline (loading or reconnecting) selects that tile at once, and
- * judges what it then shows against the agent the chip named.
+ * A chip for an agent whose tile is open in the visible header but shows no
+ * current baseline (loading, reconnecting, or not mounted) selects that tile at
+ * once, and judges what it then shows against the agent the chip named.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement, type ReactNode } from "react";
@@ -165,6 +165,8 @@ vi.mock("@/hooks/host/use-host-stream-client-for", async (importOriginal) => ({
 // here, and a factory that omits one throws on access.
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
+  const { NO_CONNECTOR_ACCOUNT } =
+    await import("@/components/epic-canvas/__tests__/chat-tile-queue-edit-captures");
   return {
     ...actual,
     useAuthService: () => ({
@@ -174,6 +176,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
     useHostBinding: () => ({
       hostClient: activeHostClient,
       directory: hostDirectory,
+      auth: NO_CONNECTOR_ACCOUNT,
     }),
     useHostClient: () => activeHostClient,
     useHostDirectory: () => hostDirectory,
@@ -182,6 +185,8 @@ vi.mock("@/lib/host", async (importOriginal) => {
 
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  const { NO_CONNECTOR_ACCOUNT } =
+    await import("@/components/epic-canvas/__tests__/chat-tile-queue-edit-captures");
   return {
     ...actual,
     useAuthService: () => ({
@@ -191,6 +196,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
     useHostBinding: () => ({
       hostClient: activeHostClient,
       directory: hostDirectory,
+      auth: NO_CONNECTOR_ACCOUNT,
     }),
     useHostClient: () => activeHostClient,
     // A separate export from `useHostClient`; the real one needs a provider.
@@ -210,6 +216,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useRemoteSessionPollReadiness: () => false,
+  isListedHostOffline: () => false,
   useHostReachability: (hostId: string) => {
     return { status: "reachable" as const, hostLabel: hostId };
   },
@@ -556,7 +563,7 @@ export function chatTiles(): Array<[string, string | undefined]> {
   );
 }
 
-type TileState = "loaded" | "loading" | "reconnecting";
+type TileState = "loaded" | "loading" | "reconnecting" | "unmounted";
 
 /**
  * The chat's tile mounted live in `TARGET`, in the state asked for, then hidden:
@@ -594,6 +601,7 @@ export async function mountHiddenTile(input: {
   });
   openHeader(TARGET, TASK);
   tile();
+  if (input.state === "unmounted") showSpec();
 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -653,9 +661,11 @@ export async function mountHiddenTile(input: {
     });
   });
   listAs(handle, AGENT_ID);
-  await waitFor(() => expect(chatStreams).toHaveLength(1));
+  if (input.state !== "unmounted")
+    await waitFor(() => expect(chatStreams).toHaveLength(1));
   const stream = chatStreams[0];
-  if (input.state === "loading") expect(readOwner()).toBeNull();
+  if (input.state === "loading" || input.state === "unmounted")
+    expect(readOwner()).toBeNull();
   else await waitFor(() => expect(readOwner()).toBe(OWNER));
   if (input.behind === "pane") {
     showSpec();

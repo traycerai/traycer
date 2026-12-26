@@ -6,7 +6,6 @@ import {
   samePublishedHostProcess,
   type HostPidMetadata,
 } from "../host/pid-metadata";
-import { requireHostRpcCapabilityAtEndpoint } from "../internal/host-rpc";
 import {
   getPublishedProcessIdentityVerdict,
   type PublishedProcessIdentityVerdict,
@@ -95,6 +94,8 @@ export function withGuardedHostStop<T>(
         if (force) {
           await verify(false);
           try {
+            const { requireHostRpcCapabilityAtEndpoint } =
+              await import("../internal/host-rpc");
             await requireHostRpcCapabilityAtEndpoint(
               { hostId: host.hostId, websocketUrl: host.websocketUrl },
               GUARDED_HOST_STOP_CAPABILITY,

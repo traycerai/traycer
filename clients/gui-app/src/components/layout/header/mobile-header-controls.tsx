@@ -10,6 +10,9 @@ export function MobileHeaderControls(props: {
 }): ReactNode {
   const column = useStatusColumn();
   const keyboard = useNativeKeyboardOpen();
+  const setNotificationSlot = useMobileHeaderStore(
+    (state) => state.setRailNotificationSlot,
+  );
   const setNewTaskSlot = useMobileHeaderStore((state) => state.setNewTaskSlot);
   const setSlot = useMobileHeaderStore((state) => state.setRailSlot);
   const rail = column && !keyboard;
@@ -22,6 +25,7 @@ export function MobileHeaderControls(props: {
           : "contents"
       }
     >
+      {rail ? <div ref={setNotificationSlot} className="contents" /> : null}
       {props.children}
       {rail && props.tabId !== null ? (
         <div

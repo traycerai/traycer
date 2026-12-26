@@ -98,13 +98,24 @@ describe("teamEnvironmentOwnership", () => {
     ).toBe("other");
   });
 
+  it("is other for a person's id before the list has answered", () => {
+    expect(
+      teamEnvironmentOwnership({
+        ownerHostIsTeamSandbox: false,
+        listApplies: true,
+        environments: undefined,
+        ownerUserId: "some-collaborator",
+      }),
+    ).toBe("other");
+  });
+
   it("is unknown while the list applies but has not answered and no row says team", () => {
     expect(
       teamEnvironmentOwnership({
         ownerHostIsTeamSandbox: false,
         listApplies: true,
         environments: undefined,
-        ownerUserId: "env-team-1",
+        ownerUserId: "env_team",
       }),
     ).toBe("unknown");
     expect(

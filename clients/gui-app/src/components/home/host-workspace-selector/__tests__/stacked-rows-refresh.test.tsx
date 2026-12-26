@@ -483,10 +483,11 @@ function renderStackedStaging(surfaceKey: string): void {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ActiveHostWorkspaceControls
+          folderless={false}
           sandboxStaging={{
             surfaceKey,
             task: null,
-            openTerminalInstead: null,
+            stageAction: null,
           }}
           disabled={false}
           stagingKey={{
@@ -527,6 +528,7 @@ function renderControls(layout: "inline" | "stacked"): {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <ActiveHostWorkspaceControls
+          folderless={false}
           sandboxStaging={null}
           disabled={false}
           stagingKey={{

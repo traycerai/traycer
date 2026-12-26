@@ -8,7 +8,11 @@ import {
   useSecretValueDraft,
 } from "@/components/settings/secrets/use-secret-value-draft";
 import { Button } from "@/components/ui/button";
-import { SECRET_REPLACE_ANYWAY_LABEL } from "@/lib/sandboxes/secrets-page-copy";
+import { SecretComputersCustodyLine } from "@/components/settings/secrets/secret-computers-lines";
+import {
+  SECRET_REPLACE_ANYWAY_LABEL,
+  type SecretAudience,
+} from "@/lib/sandboxes/secrets-page-copy";
 
 /**
  * Replace value inside a key's own row: one Value field with its show-value
@@ -25,6 +29,7 @@ export function SecretRowReplaceForm(props: {
   /** Locked through every write on the row, this one included. */
   readonly locked: boolean;
   readonly problem: string | null;
+  readonly audience: SecretAudience;
   readonly onClearProblem: () => void;
   readonly onReplace: (value: string, expectedVersionId: string) => void;
   readonly onCancel: () => void;
@@ -96,6 +101,7 @@ export function SecretRowReplaceForm(props: {
           {props.anyway ? SECRET_REPLACE_ANYWAY_LABEL : "Save"}
         </SecretsFormSubmit>
       </div>
+      <SecretComputersCustodyLine audience={props.audience} />
       {props.problem === null ? null : (
         <p
           id={problemId}

@@ -8,13 +8,12 @@ import {
   hostWorkItemsAttentionResponseSchema,
   hostWorkItemsReadResponseSchema,
   WORK_ITEM_HISTORY_MAX,
-  type WorkItemHistoryEntry,
-  type WorkItemSummary,
 } from "@traycer/protocol/host/factory-dashboard/work-items";
 import {
   DEFAULT_FACTORY_DASHBOARD_WIDGETS,
   factoryWidgetSchema,
 } from "@traycer/protocol/host/factory-dashboard/widgets";
+import { WORK_ITEM, workItemHistoryEntry } from "./factory-dashboard-fixtures";
 
 type Query = HostFactoryMetricsRequest["queries"][number];
 
@@ -236,36 +235,13 @@ describe("factory dashboard schemas", () => {
   });
 });
 
-const ITEM: WorkItemSummary = {
-  itemId: "item-0",
-  version: 1,
-  kind: "answer",
-  title: "Answer",
-  purpose: null,
-  producer: {
-    epicId: "epic-1",
-    botId: null,
-    agentId: "agent-1",
-    agentKind: "bot",
-  },
-  status: "delivered",
-  labels: [],
-  result: null,
-  createdAt: 1,
-  updatedAt: 2,
-  firstDeliveredAt: 2,
-  iterationCount: 0,
-  reports: { pending: 1, confirmedOpen: 0, resolved: 0, dismissed: 0 },
-  quality: "reported",
-};
-
 function attentionResponse(itemIds: readonly string[]) {
   return {
     asOfAt: 10,
     staleAfterMs: 604_800_000,
     counts: { confirmedOpen: 0, pendingReport: 1, stale: 0, total: 1 },
     items: itemIds.map((itemId) => ({
-      item: { ...ITEM, itemId },
+      item: { ...WORK_ITEM, itemId },
       reasons: ["pending_report"],
       waitingSince: 2,
     })),
@@ -325,23 +301,12 @@ describe("work item attention schemas", () => {
 });
 
 describe("work item read schema", () => {
-  function entry(version: number): WorkItemHistoryEntry {
-    return {
-      version,
-      transition: "iterate",
-      actorKind: "bot",
-      actorEpicId: "epic-1",
-      statusAfter: "delivered",
-      occurredAt: version,
-      iterationCounted: true,
-      ref: null,
-    };
-  }
-
   function readResponse(length: number) {
     return {
-      item: ITEM,
-      history: Array.from({ length }, (_, index) => entry(index + 1)),
+      item: WORK_ITEM,
+      history: Array.from({ length }, (_, index) =>
+        workItemHistoryEntry(index + 1),
+      ),
       historyTotal: length,
     };
   }

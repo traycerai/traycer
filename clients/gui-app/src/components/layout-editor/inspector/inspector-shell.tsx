@@ -64,7 +64,7 @@ const DOCK_MODES: ReadonlyArray<{
  * the relay slot and the scrollable body the caller supplies.
  *
  * The dock is its one host. L-03's "one form, two hosts" is about the form,
- * which `Settings > Layout` draws inside its own shell; Undo, Redo, the dock
+ * which Settings' Layout tab draws inside its own shell; Undo, Redo, the dock
  * menu and Done are the instrument panel's.
  */
 export function InspectorShell(props: InspectorShellProps): ReactNode {

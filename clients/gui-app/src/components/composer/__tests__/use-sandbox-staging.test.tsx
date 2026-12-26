@@ -1,5 +1,6 @@
 import { usePoolSandboxDefault } from "@/components/composer/use-pool-sandbox-default";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import {
@@ -21,6 +22,15 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AuthService } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host";
+import {
+  accountFactsOverride,
+  resetAccountFacts,
+} from "@/hooks/host/__tests__/new-task-host-seams";
+import {
+  VIEWER,
+  computerOption,
+} from "@/lib/composer/__tests__/new-task-host-fixture";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT } from "@traycer/protocol/host/sandbox-control";
@@ -70,12 +80,6 @@ import {
   type SandboxStaging,
 } from "@/components/composer/use-sandbox-staging";
 import { useSampledNow } from "@/lib/relative-time";
-import { ConsequencesBlock } from "@/components/composer/consequences-block";
-import {
-  SandboxSetupLine,
-  type SandboxSetupLineActions,
-  type SandboxSetupLineFacts,
-} from "@/components/composer/sandbox-setup-line";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import type {
   HostScopeOption,
@@ -101,7 +105,6 @@ import type {
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   SANDBOXES_CANT_BE_CREATED,
-  USE_THESE_SETTINGS,
   WAKE_STRING_MEMORY,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
@@ -128,9 +131,6 @@ import {
   WINDOW_SURFACE_KEY,
 } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 
-const WINDOWS_SANDBOX_LIMITATION =
-  "Windows sandboxes have no desktop or Computer Use.";
-
 const mocks = vi.hoisted(() => ({
   user: null as AuthenticatedUser | null,
   catalogue: null as SandboxCatalogue | null,
@@ -140,8 +140,6 @@ const mocks = vi.hoisted(() => ({
   defaults: {} as Record<string, SandboxConfigurationDefaults>,
   costs: null as UserSandboxCost | null,
   openSettings: vi.fn<(opts: { readonly section: string | null }) => void>(),
-  /** Whether the directory has a row for the composer's host. */
-  directoryNamesHost: true,
   teamBalancesMc: new Map<string, number>(),
 }));
 
@@ -154,6 +152,19 @@ vi.mock(
     useTeamBundleBalances: () => (teamId: string) =>
       mocks.teamBalancesMc.get(teamId) ?? null,
   }),
+);
+
+// The real order for a new task runs over the stores; only the account
+// reads that need the app's providers are replaced.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
+vi.mock("@/lib/composer/new-bot-account-facts", async (importOriginal) =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newAccountFactsModule(await importOriginal()),
 );
 
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
@@ -184,6 +195,7 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-registered-host-environment-statuses", () => ({
+  useRegisteredHostEnvironmentAnswers: () => mocks.registeredStatuses,
   useRegisteredHostEnvironmentStatuses: () => ({
     statuses: mocks.registeredStatuses,
     failedHostIds: new Set(),
@@ -207,9 +219,11 @@ vi.mock("@/hooks/use-epic-store", async (importOriginal) => ({
   ) =>
     selector({
       chats: {
+        allIds: ["agent-26"],
         byId: {
           "agent-26": {
             id: "agent-26",
+            hostId: null,
             title: "Create Sandbox e2e-sbx-agent26",
           },
         },
@@ -220,23 +234,6 @@ vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
   useConfigurationBillingUrl: () => "https://example.test/billing",
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
-vi.mock("@/components/settings/host-scope/use-host-options", async () => {
-  const { hostOptionsFixture, hostScopeOptionFixture } =
-    await import("@/components/settings/host-scope/host-scope-fixture");
-  const named = hostOptionsFixture({
-    hosts: [
-      hostScopeOptionFixture({
-        hostId: "laptop",
-        name: "Laptop",
-        isLocalMachine: false,
-      }),
-    ],
-  });
-  const unlisted = hostOptionsFixture({ hosts: [] });
-  return {
-    useHostOptions: () => (mocks.directoryNamesHost ? named : unlisted),
-  };
-});
 vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: mocks.openSettings }),
 }));
@@ -244,8 +241,13 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 /** The query client the shape sheet's readiness read needs, one per mounted tree. */
 function QueryProviders(props: { readonly children: ReactNode }): ReactNode {
   const [client] = useState(() => new QueryClient());
+  const [runnerHost] = useState(() => createFakeRunnerHost({}));
   return (
-    <QueryClientProvider client={client}>{props.children}</QueryClientProvider>
+    <RunnerHostContext.Provider value={runnerHost}>
+      <QueryClientProvider client={client}>
+        {props.children}
+      </QueryClientProvider>
+    </RunnerHostContext.Provider>
   );
 }
 
@@ -290,26 +292,6 @@ const PROVIDER: SandboxCatalogueProvider = {
 };
 
 const CATALOGUE: SandboxCatalogue = { providers: [PROVIDER] };
-
-/** A provider that creates Windows in the same region, on the same bounds. */
-const WINDOWS_PROVIDER: SandboxCatalogueProvider = {
-  ...PROVIDER,
-  provider: "gce-windows",
-  os: ["windows"],
-};
-
-function renderStagedConsequences(): void {
-  const { consequences, chooseAnotherHostLabel } = staging();
-  if (consequences === null) throw new Error("nothing was staged");
-  render(
-    <ConsequencesBlock
-      input={consequences}
-      onMoveFirst={null}
-      onOpenTerminalInstead={null}
-      chooseAnotherHostLabel={chooseAnotherHostLabel}
-    />,
-  );
-}
 
 const DEFAULT_SHAPE: StageShape = {
   os: "linux",
@@ -406,7 +388,7 @@ function Harness(props: {
         : {
             surfaceKey: props.surfaceKey,
             task: null,
-            openTerminalInstead: null,
+            stageAction: null,
           },
     memoryHostId: MEMORY_HOST,
     hosts: props.hosts,
@@ -432,7 +414,7 @@ function StagingPickerHarness(props: {
     surface: {
       surfaceKey: SURFACE,
       task: null,
-      openTerminalInstead: () => undefined,
+      stageAction: "send",
     },
     memoryHostId: MEMORY_HOST,
     hosts: props.hosts,
@@ -477,33 +459,6 @@ function mountStagingPicker(hosts: readonly HostScopeOption[]): SandboxStaging {
   return staging();
 }
 
-function ConsequencesHarness(props: {
-  readonly hosts: readonly HostScopeOption[];
-}) {
-  const result = useSandboxStaging({
-    surface: {
-      surfaceKey: SURFACE,
-      task: null,
-      openTerminalInstead: null,
-    },
-    memoryHostId: MEMORY_HOST,
-    hosts: props.hosts,
-  });
-  useEffect(() => {
-    latest = result;
-  }, [result]);
-  if (result === null || result.consequences === null) return null;
-  return (
-    <ConsequencesBlock
-      input={result.consequences}
-      onMoveFirst={null}
-      onOpenTerminalInstead={null}
-      onChooseAnotherHost={() => undefined}
-      chooseAnotherHostLabel={result.chooseAnotherHostLabel}
-    />
-  );
-}
-
 function staging(): SandboxStaging {
   if (latest === null) throw new Error("the surface staged nothing");
   return latest;
@@ -528,7 +483,6 @@ beforeEach(() => {
   mocks.defaults = {};
   mocks.costs = null;
   mocks.openSettings.mockClear();
-  mocks.directoryNamesHost = true;
   mocks.teamBalancesMc = new Map();
   useStagedSandboxStore.setState({ bySurface: {} });
   usePendingSandboxSendStore.setState({ sends: {} });
@@ -536,24 +490,42 @@ beforeEach(() => {
     byHost: {},
     lastConfigurationByHost: {},
   });
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: { userId: "u1", username: "ada" },
-  });
+  signInAs("u1", "ada");
   latest = null;
 });
 
 afterEach(() => {
   cleanup();
-  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  resetAccountFacts();
+  useAuthStore.setState({
+    status: "signed-out",
+    contextMetadata: null,
+    profile: null,
+  });
 });
+
+/** The signed-in account, as the context and the profile the fleet is matched against. */
+function signInAs(userId: string, username: string): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId, username },
+    profile: { userId, userName: username, email: "", avatarUrl: null },
+  });
+}
+
+/** What the landing composer feeds `usePoolSandboxDefault`: the host it resolved cannot take work, and the order for a new task names none. */
+function useLandingSuggestion(draftId: string | null): boolean {
+  const pin = useLandingDraftHostPin(draftId);
+  const unavailable = usePoolComputerUnavailable(pin.resolvedHostId);
+  return unavailable && pin.nothingCanTake;
+}
 
 function PoolPicker(props: {
   readonly hasDraft: boolean;
   readonly computer: HostScopeOption;
   readonly landingDraftId: string | null;
 }) {
-  const unavailable = usePoolComputerUnavailable(null);
+  const unavailable = useLandingSuggestion(props.landingDraftId);
   usePoolSandboxDefault({
     hosts: [props.computer],
     surfaceKey: SURFACE,
@@ -562,6 +534,7 @@ function PoolPicker(props: {
     pinnedHostId: null,
     unavailable,
     hasDraft: props.hasDraft,
+    thisComputerAllowed: true,
   });
   return <StagingPickerHarness hosts={[]} />;
 }
@@ -586,17 +559,11 @@ describe("a pool composer", () => {
     );
     expect(readStagedSandbox(SURFACE)).toBeNull();
     act(() => {
-      useAuthStore.setState({
-        contextMetadata: { userId: "other", username: "Other" },
-      });
+      signInAs("other", "Other");
       authority.publishRegistry([]);
     });
     expect(readStagedSandbox(SURFACE)).toBeNull();
-    act(() =>
-      useAuthStore.setState({
-        contextMetadata: { userId: "u1", username: "ada" },
-      }),
-    );
+    act(() => signInAs("u1", "ada"));
     expect(staging().composer.stagedConfigurationKey).toBe("personal");
     act(() => {
       void staging().composer.onPickHost(LAPTOP);
@@ -623,8 +590,10 @@ describe("a pool composer", () => {
         shape: { cpus: 4, memoryMb: 8192 },
       },
     });
-    renderStagedConsequences();
-    expect(screen.getByText(/from \$0.12 an hour while awake/)).toBeDefined();
+    expect(staging().composer.newRows[0].terms).toContainEqual([
+      "While awake",
+      "from $0.12 / hour",
+    ]);
     fireEvent.click(screen.getByTestId("settings-host-switcher"));
     expect(
       screen.getByRole("button", { name: "Connect a computer" }),
@@ -658,6 +627,10 @@ describe("a pool composer", () => {
       authority.publishFleet([returningLaptop], MEMORY_HOST);
       authority.connectComputer(MEMORY_HOST);
       authority.publishRegistry([MEMORY_HOST]);
+      accountFactsOverride.current = {
+        hosts: [computerOption(MEMORY_HOST, "me", false)],
+        viewerId: VIEWER,
+      };
     });
     expect(authority.snapshot().servingPeer?.kind).toBe("pool");
     expect(authority.snapshot().leases).toContainEqual(
@@ -1393,14 +1366,6 @@ describe("useSandboxStaging New rows", () => {
     expect(screen.getByTestId("staged-sandbox-chip").textContent).toBe(
       "New Personal sandbox · 2 vCPU · 4 GB · from $0.12/h",
     );
-    // The catalogue's from price names all three rates, rest rates included.
-    expect(staging().consequences?.price).toEqual({
-      awakeMcPerHour: 120,
-      suspendedMcPerHour: 4,
-      stoppedMcPerHour: 2,
-      exact: false,
-      offer: null,
-    });
     const stage = readStagedSandbox(SURFACE);
     expect(stage).toMatchObject({
       phase: "staged",
@@ -1493,76 +1458,6 @@ describe("useSandboxStaging New rows", () => {
     expect(screen.getByTestId("staged-sandbox-chip").textContent).toBe(
       "New Personal sandbox · 2 vCPU · 4 GB",
     );
-  });
-
-  it("states what a setup is charged for under a new stage that is still only staged, before anything launches", () => {
-    const { composer } = mount([LAPTOP]);
-
-    act(() => {
-      composer.onPickNew("personal");
-    });
-    renderStagedConsequences();
-
-    expect(readStagedSandbox(SURFACE)).toMatchObject({
-      phase: "staged",
-      clientRequestId: null,
-    });
-    expect(screen.getByTestId("consequences-setup-charges").textContent).toBe(
-      "Running the sandbox is charged separately from build work. Build work is charged once, even if the build fails. Keeping the result is charged as storage for as long as you keep it.",
-    );
-    expect(screen.getByTestId("consequences-price").textContent).toContain(
-      "an hour while awake",
-    );
-  });
-
-  it("hands the block a Linux OS, and no Windows limitation, for a new Linux stage", () => {
-    mocks.catalogue = { providers: [PROVIDER, WINDOWS_PROVIDER] };
-    const { composer } = mount([LAPTOP]);
-
-    act(() => {
-      composer.onPickNew("personal");
-    });
-
-    expect(staging().consequences?.os).toBe("linux");
-    renderStagedConsequences();
-    expect(screen.queryByText(WINDOWS_SANDBOX_LIMITATION)).toBeNull();
-  });
-
-  it("hands the block the Windows OS of a new stage the catalogue can only create on Windows", () => {
-    mocks.catalogue = { providers: [WINDOWS_PROVIDER] };
-    const { composer } = mount([LAPTOP]);
-
-    act(() => {
-      composer.onPickNew("personal");
-    });
-
-    expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
-      kind: "new",
-      shape: { os: "windows" },
-    });
-    expect(staging().consequences?.os).toBe("windows");
-    renderStagedConsequences();
-    expect(screen.getByText(WINDOWS_SANDBOX_LIMITATION)).toBeDefined();
-  });
-
-  it("hands the block the Windows OS of the person's remembered pick once they use it from the gear", () => {
-    mocks.catalogue = { providers: [PROVIDER, WINDOWS_PROVIDER] };
-    useSandboxShapeMemoryStore.getState().remember(MEMORY_HOST, "personal", {
-      ...DEFAULT_SHAPE,
-      os: "windows",
-    });
-    const { composer } = mount([LAPTOP]);
-
-    act(() => composer.onOpenShape("personal"));
-    fireEvent.click(screen.getByRole("button", { name: USE_THESE_SETTINGS }));
-
-    expect(readStagedSandbox(SURFACE)?.target).toMatchObject({
-      kind: "new",
-      shape: { os: "windows" },
-    });
-    expect(staging().consequences?.os).toBe("windows");
-    renderStagedConsequences();
-    expect(screen.getByText(WINDOWS_SANDBOX_LIMITATION)).toBeDefined();
   });
 
   it("stages the configuration's defaults, shape and periods, for everyone who picks a New row", () => {
@@ -1725,7 +1620,7 @@ describe("useSandboxStaging New rows", () => {
     expect(staging().composer.stagedBusy).toBe(false);
   });
 
-  it("reads the staged chip, and needs credits at a short balance", () => {
+  it("keeps the payer in the picker at a short balance", () => {
     mocks.user = userWith(
       userSubscription({
         totalPlanCredits: 0,
@@ -1740,281 +1635,11 @@ describe("useSandboxStaging New rows", () => {
     expect(composer.newRows[0].label).toBe(
       "New Personal sandbox · needs credits",
     );
-
-    act(() => {
-      composer.onPickNew("personal");
-    });
-
-    expect(staging().consequences).toMatchObject({
-      configuration: { kind: "personal" },
-      needsCredits: true,
-      audience: "private",
-    });
+    expect(composer.newRows[0].terms).toContainEqual([
+      "Paid from",
+      "Your credits",
+    ]);
   });
-
-  it("keeps the hourly price and payer under a created settings failure at a short balance", () => {
-    mocks.teamBalancesMc.set("team-1", 0);
-    mocks.user = userWith(
-      userSubscription({
-        totalPlanCredits: 0,
-        consumedFromPlan: 0,
-        bonusCredits: 0,
-        consumedFromBonus: 0,
-        bundleRemaining: 0,
-      }),
-      [teamSubscription(0)],
-    );
-    const { composer } = mount([LAPTOP]);
-    act(() => {
-      composer.onPickNew("team-1");
-    });
-
-    expect(staging().consequences).toMatchObject({
-      needsCredits: true,
-      billingStarted: false,
-    });
-
-    const store = useStagedSandboxStore.getState();
-    store.begin(SURFACE, false, Date.now(), false);
-    act(() =>
-      store.report(SURFACE, {
-        createdSandboxId: "sbx-created-settings-failure",
-        createdHostId: "host-created-settings-failure",
-        step: "applying",
-        failure: {
-          kind: "settings",
-          code: "SBX-0520",
-          steps: { applied: ["Secrets"], notApplied: ["Providers"] },
-        },
-      }),
-    );
-
-    const stage = staging().stage;
-    const consequences = staging().consequences;
-    if (stage === null || consequences === null) {
-      throw new Error(
-        "the settings-failed stage or its consequences are missing",
-      );
-    }
-    expect(consequences).toMatchObject({
-      needsCredits: true,
-      billingStarted: true,
-    });
-
-    const onRetryApplying = vi.fn();
-    const actions: SandboxSetupLineActions = {
-      onKeepWaiting: () => undefined,
-      onCancel: null,
-      onWaitCancelled: null,
-      onChooseAnotherHost: null,
-      chooseAnotherHostLabel: "Use This computer",
-      onRetryCreation: () => undefined,
-      onRetry: () => undefined,
-      onSendAgain: () => undefined,
-      onChangeShape: null,
-      onRetryApplying,
-      onRepairSetup: null,
-      onStop: null,
-      onOpenTerminal: null,
-    };
-    const facts: SandboxSetupLineFacts = {
-      costLine: "",
-      regionLabel: "US East",
-      shapeLabel: "2 vCPU · 4 GB",
-      smallerShapeAffordable: false,
-      sandboxAwake: true,
-      sandboxStoppable: false,
-      sandboxResting: false,
-      sandboxWakeRefusalMessage: null,
-      terminalOnly: false,
-    };
-    const onChooseAnotherHost = vi.fn();
-    const chooseAnotherHostLabel = staging().chooseAnotherHostLabel;
-    render(
-      <>
-        <SandboxSetupLine
-          stage={stage}
-          name="api-refactor"
-          facts={facts}
-          actions={actions}
-        />
-        <ConsequencesBlock
-          input={consequences}
-          onMoveFirst={null}
-          onOpenTerminalInstead={null}
-          onChooseAnotherHost={onChooseAnotherHost}
-          chooseAnotherHostLabel={chooseAnotherHostLabel}
-        />
-      </>,
-    );
-
-    const setupLine = screen.getByTestId("sandbox-setup-line-detail");
-    expect(
-      within(setupLine).queryByText("You pay while it is awake."),
-    ).toBeNull();
-    expect(screen.queryByTestId("consequences-add-credits")).toBeNull();
-    expect(screen.getByTestId("consequences-price").textContent).toBe(
-      "from $0.12 an hour while awake · uses acme's credits",
-    );
-    expect(screen.getByTestId("consequences-clause-team").textContent).toBe(
-      "Everyone in acme can use it; another member's agent can read what yours can.",
-    );
-    const blockText = screen.getByTestId("consequences-block").textContent;
-    expect(blockText.match(/while awake/g)).toHaveLength(1);
-    expect(blockText).not.toContain("while you pay from your team credits");
-    fireEvent.click(
-      screen.getByRole("button", { name: chooseAnotherHostLabel }),
-    );
-    expect(onChooseAnotherHost).toHaveBeenCalledOnce();
-    fireEvent.click(
-      within(setupLine).getByTestId("sandbox-setup-retry-applying"),
-    );
-    expect(onRetryApplying).toHaveBeenCalledOnce();
-  });
-
-  it("tells a team sandbox on the landing composer as shared", () => {
-    const { composer } = mount([LAPTOP]);
-
-    act(() => {
-      composer.onPickNew("team-1");
-    });
-
-    expect(staging().consequences).toMatchObject({
-      configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
-      audience: "shared",
-      price: { awakeMcPerHour: 120, exact: false, offer: null },
-    });
-  });
-
-  it("keeps the hourly price after a no-provider handoff failure while awake", () => {
-    mocks.user = userWith(
-      userSubscription({
-        totalPlanCredits: 0,
-        consumedFromPlan: 0,
-        bonusCredits: 0,
-        consumedFromBonus: 0,
-        bundleRemaining: 0,
-      }),
-      [],
-    );
-    const view = render(<ConsequencesHarness hosts={[LAPTOP]} />);
-    act(() => {
-      staging().composer.onPickNew("personal");
-    });
-    expect(screen.getByTestId("consequences-price").textContent).toContain(
-      "Not enough credits to start this sandbox for an hour.",
-    );
-    expect(screen.getByTestId("consequences-add-credits")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Use Laptop" })).toBeTruthy();
-    const store = useStagedSandboxStore.getState();
-    store.begin(SURFACE, false, Date.now(), false);
-    act(() =>
-      store.report(SURFACE, {
-        createdSandboxId: "sbx-no-provider-handoff",
-        createdHostId: "host-no-provider-handoff",
-        phase: "handoff",
-        step: "delivering",
-        failure: { kind: "no-provider" },
-      }),
-    );
-    view.rerender(
-      <ConsequencesHarness
-        hosts={[
-          LAPTOP,
-          sandboxHost("host-no-provider-handoff", { state: "awake" }, null),
-        ]}
-      />,
-    );
-
-    expect(screen.getByTestId("consequences-price").textContent).toBe(
-      "from $0.12 an hour while awake · uses your credits",
-    );
-    expect(screen.getByTestId("consequences-add-credits")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Use Laptop" })).toBeTruthy();
-  });
-
-  it.each([
-    { label: "starting", state: "starting" as const },
-    { label: "suspended", state: "suspended" as const },
-  ])(
-    "does not treat an existing sandbox's id as billing before its $label wake completes",
-    ({ state }) => {
-      const host = sandboxHost("box-prewake", { state: "suspended" }, null);
-      const view = render(<ConsequencesHarness hosts={[LAPTOP, host]} />);
-      act(() => {
-        void staging().composer.onPickHost(host);
-      });
-      const store = useStagedSandboxStore.getState();
-      store.begin(SURFACE, false, Date.now(), false);
-      act(() =>
-        store.report(SURFACE, {
-          createdSandboxId: "sbx-box-prewake",
-          createdHostId: host.hostId,
-          step: "booting",
-        }),
-      );
-      view.rerender(
-        <ConsequencesHarness
-          hosts={[LAPTOP, sandboxHost(host.hostId, { state }, null)]}
-        />,
-      );
-
-      expect(staging().consequences).toMatchObject({ billingStarted: false });
-      expect(screen.getByTestId("consequences-price").textContent).toBe(
-        "$0.12 an hour while awake · uses your credits",
-      );
-    },
-  );
-
-  it.each([
-    { label: "starting", state: "starting" as const, frozen: false },
-    { label: "suspended", state: "suspended" as const, frozen: false },
-    { label: "frozen", state: "awake" as const, frozen: true },
-  ])(
-    "keeps the short-balance choice when a prior handoff host is $label",
-    ({ state, frozen }) => {
-      mocks.user = userWith(
-        userSubscription({
-          totalPlanCredits: 0,
-          consumedFromPlan: 0,
-          bonusCredits: 0,
-          consumedFromBonus: 0,
-          bundleRemaining: 0,
-        }),
-        [],
-      );
-      const view = render(<ConsequencesHarness hosts={[LAPTOP]} />);
-      act(() => {
-        staging().composer.onPickNew("personal");
-      });
-      const store = useStagedSandboxStore.getState();
-      store.begin(SURFACE, false, Date.now(), false);
-      act(() =>
-        store.report(SURFACE, {
-          createdSandboxId: "sbx-prewake-handoff",
-          createdHostId: "host-prewake-handoff",
-          phase: "handoff",
-          step: "delivering",
-          failure: { kind: "no-provider" },
-        }),
-      );
-      view.rerender(
-        <ConsequencesHarness
-          hosts={[
-            LAPTOP,
-            sandboxHost("host-prewake-handoff", { state, frozen }, null),
-          ]}
-        />,
-      );
-
-      expect(screen.getByTestId("consequences-price").textContent).toContain(
-        "Not enough credits to start this sandbox for an hour.",
-      );
-      expect(screen.queryByText(/an hour while awake/)).toBeNull();
-      expect(screen.getByTestId("consequences-add-credits")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Use Laptop" })).toBeTruthy();
-    },
-  );
 });
 
 describe("useSandboxStaging In this task", () => {
@@ -2071,7 +1696,7 @@ describe("useSandboxStaging In this task", () => {
     };
     function InTask() {
       const result = useSandboxStaging({
-        surface: { surfaceKey: SURFACE, task, openTerminalInstead: null },
+        surface: { surfaceKey: SURFACE, task, stageAction: "send" },
         memoryHostId: MEMORY_HOST,
         hosts: [LAPTOP, AWAKE, burst, automations, teammates],
       });
@@ -2339,7 +1964,7 @@ describe("a draft with a saved terminal request, over a pool suggestion", () => 
         ? ownKey
         : WINDOW,
     );
-    const unavailable = usePoolComputerUnavailable(null);
+    const unavailable = useLandingSuggestion(props.draftId);
     useLandingReturnedSandbox(surfaceKey, props.draftId, props.active);
     usePoolSandboxDefault({
       hosts: [LAPTOP],
@@ -2349,6 +1974,7 @@ describe("a draft with a saved terminal request, over a pool suggestion", () => 
       pinnedHostId: null,
       unavailable,
       hasDraft: props.hasDraft,
+      thisComputerAllowed: true,
     });
     return null;
   }
@@ -2686,7 +2312,7 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
         // The task's hosts list is empty of every sandbox here: none owns a
         // chat on the task yet.
         task: { epicId: "epic-1", hosts: [], groups: [], collaborators: null },
-        openTerminalInstead: null,
+        stageAction: null,
       },
       memoryHostId: MEMORY_HOST,
       hosts: props.hosts,
@@ -2901,194 +2527,6 @@ describe("useSandboxStaging In this task, agent sandboxes the task's hosts omit"
     render(<InTask hosts={[LAPTOP, mine]} />);
 
     expect(staging().composer.inThisTask).toEqual([]);
-  });
-});
-
-describe("useSandboxStaging a staged resting sandbox's block", () => {
-  const PRICED = { awakeMc: 210, suspendedMc: 4, stoppedMc: 2 };
-
-  /** A 2/4 start at 50 GB, last awake at 4/8. */
-  const GROWN: Parameters<typeof sandboxSummaryFixture>[0] = {
-    cpus: 2,
-    memoryMb: 4_096,
-    diskMb: 51_200,
-    grows: { cpus: 16, memoryMb: 65_536 },
-    priceMcPerHour: {
-      awakeMc: 263,
-      suspendedMc: 7,
-      stoppedMc: 7,
-      offer: { startAwakeMc: 135, ceilingAwakeMc: 1_444 },
-    },
-  };
-
-  function pricedHost(
-    hostId: string,
-    state: "suspended" | "stopped",
-    item: HostListItem | null,
-  ): HostScopeOption {
-    return sizedHost(hostId, state, item, { priceMcPerHour: PRICED });
-  }
-
-  function sizedHost(
-    hostId: string,
-    state: "suspended" | "stopped",
-    item: HostListItem | null,
-    size: Parameters<typeof sandboxSummaryFixture>[0],
-  ): HostScopeOption {
-    return sandboxHost(
-      hostId,
-      {
-        state,
-        summary: sandboxSummaryFixture({
-          id: `sbx-${hostId}`,
-          hostId,
-          state,
-          ...size,
-        }),
-      },
-      item,
-    );
-  }
-
-  function stagedPrice(host: HostScopeOption): string {
-    const distractor = sizedHost("box-distractor", "stopped", null, {
-      priceMcPerHour: {
-        awakeMc: 999,
-        suspendedMc: 99,
-        stoppedMc: 99,
-      },
-    });
-    const { composer } = mount([LAPTOP, distractor, host]);
-    act(() => {
-      void composer.onPickHost(host);
-    });
-    const { consequences } = staging();
-    if (consequences === null) throw new Error("nothing was staged");
-    render(
-      <ConsequencesBlock
-        input={consequences}
-        onMoveFirst={null}
-        onOpenTerminalInstead={null}
-        chooseAnotherHostLabel={staging().chooseAnotherHostLabel}
-      />,
-    );
-    return screen.getByTestId("consequences-price").textContent;
-  }
-
-  it.each([
-    { size: "fixed", host: { priceMcPerHour: PRICED }, line: "$0.21" },
-    { size: "grown", host: GROWN, line: "$0.14–$1.44" },
-  ])(
-    "prices a suspended Personal sandbox of a $size size from its own row",
-    ({ host, line }) => {
-      expect(
-        stagedPrice(sizedHost("box-suspended", "suspended", null, host)),
-      ).toBe(`${line} an hour while awake · uses your credits`);
-    },
-  );
-
-  it("prices a stopped Personal sandbox from its own row", () => {
-    expect(stagedPrice(pricedHost("box-stopped", "stopped", null))).toBe(
-      "$0.21 an hour while awake · uses your credits",
-    );
-  });
-
-  it("shows the team paying for a wake and the sandbox's hourly rate", () => {
-    expect(
-      stagedPrice(pricedHost("team-box", "suspended", teamOwnedItem())),
-    ).toBe("Waking team-box uses acme's credits. $0.21 an hour while awake.");
-  });
-
-  it.each([
-    { state: "suspended", os: "windows", limited: true },
-    { state: "stopped", os: "windows", limited: true },
-    { state: "suspended", os: "linux", limited: false },
-    { state: "stopped", os: "linux", limited: false },
-  ] as const)(
-    "hands the block the $os OS of a staged $state sandbox's own row, so the limitation reads as $limited before anything is sent",
-    ({ state, os, limited }) => {
-      const hostId = `box-${os}-${state}`;
-      const host = sandboxHost(
-        hostId,
-        {
-          state,
-          summary: sandboxSummaryFixture({
-            id: `sbx-${hostId}`,
-            hostId,
-            state,
-            os,
-            priceMcPerHour: PRICED,
-          }),
-        },
-        null,
-      );
-      const { composer } = mount([LAPTOP, host]);
-
-      act(() => {
-        void composer.onPickHost(host);
-      });
-
-      expect(readStagedSandbox(SURFACE)).toMatchObject({
-        phase: "staged",
-        clientRequestId: null,
-        target: { kind: "existing", hostId },
-      });
-      renderStagedConsequences();
-      if (limited) {
-        expect(screen.getByText(WINDOWS_SANDBOX_LIMITATION)).toBeDefined();
-      } else {
-        expect(screen.queryByText(WINDOWS_SANDBOX_LIMITATION)).toBeNull();
-      }
-      expect(staging().consequences?.os).toBe(os);
-    },
-  );
-});
-
-describe("the allowance block under a stage", () => {
-  function shortAllowanceBlock(): void {
-    mocks.user = userWith(
-      userSubscription({
-        totalPlanCredits: 0,
-        consumedFromPlan: 0,
-        bonusCredits: 0,
-        consumedFromBonus: 0,
-        bundleRemaining: 0,
-      }),
-      [],
-    );
-    mount([LAPTOP]);
-    act(() => {
-      staging().composer.onPickNew("personal");
-    });
-    const { consequences, chooseAnotherHost, chooseAnotherHostLabel } =
-      staging();
-    if (consequences === null) throw new Error("nothing was staged");
-    render(
-      <ConsequencesBlock
-        input={consequences}
-        onMoveFirst={null}
-        onOpenTerminalInstead={null}
-        onChooseAnotherHost={chooseAnotherHost}
-        chooseAnotherHostLabel={chooseAnotherHostLabel}
-      />,
-    );
-  }
-
-  it("offers the host the surface falls back to by name, and pressing it takes the stage off", () => {
-    shortAllowanceBlock();
-
-    fireEvent.click(screen.getByRole("button", { name: "Use Laptop" }));
-
-    expect(useStagedSandboxStore.getState().bySurface[SURFACE]).toBeUndefined();
-  });
-
-  it("says Use another host when the directory has no row for it", () => {
-    mocks.directoryNamesHost = false;
-    shortAllowanceBlock();
-
-    expect(
-      screen.getByRole("button", { name: "Use another host" }),
-    ).toBeDefined();
   });
 });
 

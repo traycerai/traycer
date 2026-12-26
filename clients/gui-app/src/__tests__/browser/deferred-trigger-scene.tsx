@@ -119,6 +119,7 @@ export function DeferredTriggerScene({
           },
           hostId: HOST_ID,
           canEdit: true,
+          publishedCopy: false,
           waitingTriggers: run.waiting,
           connecting: false,
           connect: () => undefined,
@@ -133,6 +134,7 @@ export function DeferredTriggerScene({
               run.scenario.view === "focused"
                 ? (request) => (
                     <ProposalRequestShell
+                      blockId="proposal-block"
                       request={request}
                       askedAt={ASKED_AT}
                     />

@@ -1,7 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
+import type { IdleSandboxes } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { HostRpcRegistry } from "@/lib/host";
 import { SECRET_READS } from "@/lib/environment/delta-fed-reads";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import { matchesConnectorNamesRead } from "@/lib/query-keys/host-override-keys";
 
 const HOST_LIST_METHOD = "environment.host.list";
@@ -12,6 +14,24 @@ const MCP_SERVERS_LIST_METHOD = "environment.configuration.mcpServers.list";
  * It takes no `environmentId`, so it is matched by method alone.
  */
 const ENVIRONMENT_LIST_METHOD = "environment.list";
+
+/**
+ * What a host list's key adds after the viewer: nothing for the Settings pages'
+ * list, so the list that also carries idle sandboxes is an entry apart.
+ */
+export function hostListKeyIdentity(
+  idleSandboxes: IdleSandboxes,
+): readonly IdleSandboxes[] {
+  return idleSandboxes === "listed" ? [idleSandboxes] : [];
+}
+
+/** Either of an environment's two host lists, not its reports or a host's variables. */
+function isHostList(queryKey: readonly unknown[]): boolean {
+  return (
+    hostListEnvironmentId(queryKey) !== null &&
+    (queryKey.length === 5 || queryKey[5] === "listed")
+  );
+}
 
 /**
  * The environment a `method` key asks about, under any host scope
@@ -31,6 +51,18 @@ function readEnvironmentId(
     typeof params.environmentId === "string"
   ) {
     return params.environmentId;
+  }
+  return null;
+}
+
+/** The environment any of `methods`' keys asks about, or `null`. */
+export function environmentIdOfRead(
+  queryKey: readonly unknown[],
+  methods: ReadonlyArray<keyof HostRpcRegistry & string>,
+): string | null {
+  for (const method of methods) {
+    const environmentId = readEnvironmentId(queryKey, method);
+    if (environmentId !== null) return environmentId;
   }
   return null;
 }
@@ -120,8 +152,20 @@ export function confirmInitialConfiguration(
         queryKey,
         ENVIRONMENT_LIST_METHOD,
       ) &&
-      !(hostListEnvironmentId(queryKey) !== null && queryKey.length === 5),
+      !isHostList(queryKey),
   });
+}
+
+/** `configurationReadMatches` without the account-wide `environment.list`. */
+export function ownConfigurationReadMatches(
+  queryKey: readonly unknown[],
+  environmentId: string,
+  reads: ReadonlyArray<keyof HostRpcRegistry & string>,
+): boolean {
+  return (
+    !hostQueryKeys.matchesMethodOnAnyHost(queryKey, ENVIRONMENT_LIST_METHOD) &&
+    configurationReadMatches(queryKey, environmentId, reads)
+  );
 }
 
 /** Matches the configuration reads shared by writes and revision recovery. */
@@ -131,7 +175,7 @@ export function configurationReadMatches(
   reads: ReadonlyArray<keyof HostRpcRegistry & string>,
 ): boolean {
   return (
-    (queryKey[0] === "cloud-provider-keys" && queryKey[3] === environmentId) ||
+    cloudProviderKeyKeys.isRecordsOf(queryKey, environmentId) ||
     (reads.includes(MCP_SERVERS_LIST_METHOD) &&
       matchesConnectorNamesRead(queryKey, environmentId)) ||
     hostQueryKeys.matchesMethodOnAnyHost(queryKey, ENVIRONMENT_LIST_METHOD) ||

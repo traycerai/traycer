@@ -14,11 +14,12 @@ import { ChatSandboxesHeader } from "@/components/chat/chat-sandboxes-panel";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
 import { CodexGoalRow } from "@/components/chat/chat-codex-goal-panel";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
+import { ComposerCallTrigger } from "@/components/layout/voice/composer-call";
 import { ComposerAttachImageTrigger } from "@/components/home/toolbar/composer-attach-image-button";
 import { HarnessModelTrigger } from "@/components/home/pickers/harness-model-trigger";
 import { PermissionsTrigger } from "@/components/home/pickers/permissions-picker";
 import { StatusBarUsageReadings } from "@/components/layout/status-bar/status-bar-usage-readings";
-import { TabStripHomeItemView } from "@/components/layout/tabs/tab-strip-home-item";
+import { TracyStripItemView } from "@/components/layout/tabs/tab-strip-tracy-item";
 import { MinimapRailTick } from "@/components/minimap/minimap-rail-tick";
 import { depictRegion } from "@/components/layout-editor/region-depiction";
 import { LAYOUT_REGION_IDS } from "@/components/layout-editor/regions/region-facts";
@@ -105,10 +106,10 @@ const AS_FULL: LayoutValues[RegionId] = { shown: "shown", size: "full" };
  * region nothing ever compares.
  */
 const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
-  homeTab: [
+  tracyTab: [
     realLeaf(
-      TabStripHomeItemView,
-      "@/components/layout/tabs/tab-strip-home-item",
+      TracyStripItemView,
+      "@/components/layout/tabs/tab-strip-tracy-item",
       null,
     ),
   ],
@@ -224,6 +225,13 @@ const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
       reason:
         "ComposerMicButton gates itself on the preference rather than taking it as a prop, and a picture must draw it either way",
     },
+  ],
+  call: [
+    realLeaf(
+      ComposerCallTrigger,
+      "@/components/layout/voice/composer-call",
+      null,
+    ),
   ],
   railBots: [railIcon()],
   railTerminals: [railIcon()],

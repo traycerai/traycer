@@ -54,7 +54,7 @@ export function buildConnectorReturnBridge(): ConnectorReturnBridge {
         !("attemptId" in delivery) ||
         typeof delivery.attemptId !== "string" ||
         !("receipt" in delivery) ||
-        typeof delivery.receipt !== "string"
+        (typeof delivery.receipt !== "string" && delivery.receipt !== null)
       )
         break;
       try {

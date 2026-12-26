@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
-import { boxRect, hitAreaOf, type Rect } from "./support/hit-area.ts";
+import { hitAreaOf, type Rect } from "./support/hit-area.ts";
 import {
   anyOverlap,
   measureRow,
@@ -205,7 +205,7 @@ function note(name: string, value: unknown): void {
 }
 
 /**
- * Each listed row is 28px tall (scaled with the root). The next sibling starts
+ * Each listed row is 44px tall (scaled with the root). The next sibling starts
  * 2px below it; a first child starts right under its parent, as the desktop
  * tree draws it. `gaps[i]` is the gap after row
  * `i`.
@@ -230,7 +230,7 @@ async function expectRowsTight(
     })),
   );
   for (const [index, entry] of measured.entries()) {
-    expect(Math.abs(entry.box.height - 28 * scale)).toBeLessThanOrEqual(1);
+    expect(Math.abs(entry.box.height - 44 * scale)).toBeLessThanOrEqual(1);
     const next = measured.at(index + 1);
     if (next === undefined) continue;
     expect(
@@ -293,15 +293,10 @@ async function expectChevronLeavesTheIcon(
   expect(reachesChevron).toBe(false);
 }
 
-/**
- * A finger at the top-left corner of the control's hit area, which lies
- * outside the control's drawn 24px box.
- */
+/** A finger at the top-left corner of the control's hit area, far from its glyph. */
 async function tapCorner(page: Page, control: Locator): Promise<void> {
   await settled(page);
   const hit = await hitAreaOf(control);
-  const drawn = await boxRect(control);
-  expect(hit.x).toBeLessThan(drawn.x);
   const x = hit.x + 1;
   const y = hit.y + 1;
   const reached = await control.evaluate(
@@ -444,7 +439,7 @@ for (const width of [360, 390] as const) {
     for (const font of [16, 15] as const) {
       const scale = font / 16;
       test.describe(`at a ${String(font)}px root`, () => {
-        test("artifact rows are 28px tall, siblings 2px apart", async ({
+        test("artifact rows are 44px tall, siblings 2px apart", async ({
           page,
         }) => {
           await openTree(page, true, font);
@@ -468,7 +463,7 @@ for (const width of [360, 390] as const) {
           const hit = await hitAreaOf(chevronOf(page, PLAN));
           note("chevron", hit);
           expect(Math.abs(hit.width - 26 * scale)).toBeLessThanOrEqual(1);
-          expect(Math.abs(hit.height - (28 * scale - 2))).toBeLessThanOrEqual(
+          expect(Math.abs(hit.height - (44 * scale - 2))).toBeLessThanOrEqual(
             0.5,
           );
           await expectChevronLeavesTheIcon(page, PLAN);
@@ -486,7 +481,7 @@ for (const width of [360, 390] as const) {
       ).toBe("none");
     });
 
-    test("a press at the corner of the add-child button's hit area, outside its drawn box, opens its menu", async ({
+    test("a press at the corner of the add-child button's hit area opens its menu", async ({
       page,
     }) => {
       await openTree(page, true, 16);
@@ -525,6 +520,91 @@ for (const width of [360, 390] as const) {
     });
   });
 }
+
+// Short enough that the end of the list is not drawn when it opens.
+test.describe("a short touch phone", () => {
+  test.use({
+    viewport: { width: 390, height: 420 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("the list is as long before its rows are drawn as after", async ({
+    page,
+  }) => {
+    // The app's default size: the list estimates a row from the size setting,
+    // which this root size matches.
+    await page.goto(
+      `${fixture("task-panel-tabs")}?drawer=1&view=artifacts&tree=1&scrolltree=1&font=15`,
+    );
+    // The list keeps its first and last rows drawn, so this one stands for
+    // the rows between that it has not drawn.
+    const undrawn = row(page, "task-panel-tabs-scroll-20");
+    await expect(row(page, PLAN)).toBeVisible();
+    await settled(page);
+    await expect(undrawn).toHaveCount(0);
+    expect(
+      Math.abs((await boxOf(row(page, PLAN))).height - (44 * 15) / 16),
+    ).toBeLessThanOrEqual(1);
+    const list = page.getByTestId("epic-artifact-tree-list");
+    const before = (await boxOf(list)).height;
+
+    // A screenful at a time, so every row is drawn and measured on the way.
+    const region = page.getByTestId("epic-artifact-tree-region");
+    await expect
+      .poll(async () => {
+        const left = await region.evaluate((node) => {
+          node.scrollTop += node.clientHeight;
+          return node.scrollHeight - node.clientHeight - node.scrollTop;
+        });
+        await nextFrames(page, 4);
+        return left;
+      })
+      .toBeLessThanOrEqual(1);
+    await expect(row(page, "task-panel-tabs-scroll-24")).toBeInViewport();
+    await settled(page);
+
+    expect(Math.abs((await boxOf(list)).height - before)).toBeLessThanOrEqual(
+      1,
+    );
+  });
+});
+
+test.describe("a touch phone with the list filtered by type", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("a result is as tall as a tree row, and no shorter with a second line", async ({
+    page,
+  }) => {
+    await openTree(page, false, 15);
+    const treeRow = (await boxOf(row(page, PLAN))).height;
+
+    await page.getByRole("button", { name: "Filter artifacts" }).tap();
+    await page.getByRole("menuitem", { name: "Type" }).tap();
+    for (const name of ["Spec", "Ticket"]) {
+      await page.getByRole("menuitemcheckbox", { name }).tap();
+    }
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+
+    // The plan's result is its title alone; the ticket's also names the plan
+    // above it.
+    const oneLine = page.getByTestId(`epic-artifact-type-result-${PLAN}`);
+    const twoLines = page.getByTestId(`epic-artifact-type-result-${TICKET}`);
+    await expect(twoLines).toContainText("Release plan");
+    await nextFrames(page, 4);
+    expect(
+      Math.abs((await boxOf(oneLine)).height - treeRow),
+    ).toBeLessThanOrEqual(0.5);
+    expect((await boxOf(twoLines)).height).toBeGreaterThanOrEqual(treeRow);
+  });
+});
 
 test.describe("a 390 window with a mouse", () => {
   test.use({ viewport: { width: 390, height: 844 } });

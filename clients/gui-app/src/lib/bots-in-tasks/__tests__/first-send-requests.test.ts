@@ -70,6 +70,7 @@ function sendWithWorkspace(
 ) {
   return r.send.sendChatDraft(draft, {
     settings: SETTINGS,
+    showsAnotherPick: false,
     threadIsAway: false,
     workspaceMode: deriveWorkspaceMode(1, workspace.worktreeIntent),
     ...workspace,
@@ -119,6 +120,7 @@ describe("the first Send of a thread draft", () => {
 
     await r.send.sendChatDraft(draft, {
       settings: SETTINGS,
+      showsAnotherPick: false,
       threadIsAway: true,
       workspaceMode: "folderless",
       worktreeIntent: null,
@@ -454,6 +456,7 @@ describe("the first Send of a bot draft", () => {
     await expect(
       r.send.sendChatDraft(draft, {
         settings: null,
+        showsAnotherPick: false,
         threadIsAway: false,
         workspaceMode: null,
         flushLocalDraft: null,
@@ -498,6 +501,7 @@ describe("the first Send of a bot draft", () => {
 
       await r.send.sendChatDraft(draft, {
         settings: SETTINGS,
+        showsAnotherPick: false,
         threadIsAway: false,
         workspaceMode: deriveWorkspaceMode(folders, null),
         flushLocalDraft: null,
@@ -713,7 +717,7 @@ describe("the computer of a thread draft", () => {
       pick,
     );
 
-    await r.store.setChatDraftHost(draft, "other-host");
+    await r.store.setChatDraftHost(draft, "other-host", "person");
 
     const moved = await stored(r, draft);
     expect(moved).toMatchObject({
@@ -734,7 +738,7 @@ describe("the computer of a thread draft", () => {
       null,
     );
 
-    await r.store.setChatDraftHost(draft, "other-host");
+    await r.store.setChatDraftHost(draft, "other-host", "person");
 
     expect((await stored(r, draft)).hostId).toBe(HOST);
   });
@@ -760,7 +764,7 @@ describe("the computer of a thread draft", () => {
       null,
     );
 
-    await r.store.setChatDraftHost(draft, "other-host");
+    await r.store.setChatDraftHost(draft, "other-host", "person");
 
     expect((await stored(r, draft)).hostId).toBe(HOST);
   });

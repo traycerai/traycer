@@ -21,9 +21,13 @@ import type { HeaderTab } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
+import { UNREAD_NAME_CLASS } from "../side-strip-tokens";
 import { tabItemId } from "@/stores/tabs/layout";
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { selectCloudNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
+import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityStateForTests,
@@ -49,6 +53,13 @@ const headerItems = vi.hoisted(() => ({ items: [] as HeaderStripItem[] }));
 /** The cloud listing the list reads: empty unless a case lists a task's time. */
 const listing = vi.hoisted(() => ({ tasks: [] as unknown[] }));
 
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
   useCloudEpicTasksQuery: () => ({
     tasks: listing.tasks,
@@ -83,6 +94,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
  */
 const tabIndicators = vi.hoisted(() => ({
   failedEpics: [] as string[],
+  /** Tasks with an unread message, by whether it is worth reading. */
+  unreadMessages: {} as Record<string, boolean>,
   /** Read the tab's answer off the cloud rows, as the cloud mode builds it. */
   fromCloudRows: false,
   read: null as null | (() => unknown),
@@ -270,8 +283,8 @@ function controller(): TabStripController {
     layoutItems: ITEMS,
     tabs: TABS,
     activeItemId: itemIds[0] ?? null,
-    homeTabDrawn: false,
-    homeIsActive: false,
+    tracy: null,
+    tracyItemIds: new Set(),
     isEmptyLanding: false,
     dropIndicatorIndex: null,
     dragSourceItemId: null,
@@ -283,7 +296,6 @@ function controller(): TabStripController {
       chatScopes: [],
     },
     onNewTab: vi.fn(),
-    onHomeTab: vi.fn(),
     dialogs: null,
   };
 }
@@ -300,6 +312,7 @@ const FLAGS = {
   pendingFork: false,
   unreadDone: false,
   unreadCount: null,
+  unreadWorthReading: false,
 };
 
 /** The tab strip's answer, kept stable while its inputs are the same. */
@@ -312,6 +325,7 @@ tabIndicators.read = () => {
   const key = JSON.stringify([
     tabIndicators.fromCloudRows,
     tabIndicators.failedEpics,
+    tabIndicators.unreadMessages,
     Object.keys(rows),
   ]);
   if (key !== tabAnswer.key) {
@@ -326,12 +340,22 @@ tabIndicators.read = () => {
             ),
           )
         : {
-            epics: Object.fromEntries(
-              tabIndicators.failedEpics.map((id) => [
-                id,
-                { ...FLAGS, unreadFailure: true },
-              ]),
-            ),
+            epics: {
+              ...Object.fromEntries(
+                tabIndicators.failedEpics.map((id) => [
+                  id,
+                  { ...FLAGS, unreadFailure: true },
+                ]),
+              ),
+              ...Object.fromEntries(
+                Object.entries(tabIndicators.unreadMessages).map(
+                  ([id, unreadWorthReading]) => [
+                    id,
+                    { ...FLAGS, unreadDone: true, unreadWorthReading },
+                  ],
+                ),
+              ),
+            },
             chats: {},
           },
     };
@@ -380,6 +404,8 @@ afterEach(() => {
   queryClient.clear();
   useCloudNotificationsStore.getState().reset();
   tabIndicators.failedEpics = [];
+  tabIndicators.unreadMessages = {};
+  useLayoutStore.setState(useLayoutStore.getInitialState(), true);
   tabIndicators.fromCloudRows = false;
   mountedIn.drawer = false;
   feed.mode = "cloud";
@@ -1011,6 +1037,36 @@ describe("one unread failure, read by the task's chats and by its tab from the s
   );
 
   it.each([true, false])(
+    "reads a bot's post that did not go out as Failed, though read (session %s)",
+    async (session) => {
+      stage([{ ...NOTHING, session }]);
+      const entry = botServiceEntry({
+        epicId: OTHER,
+        chatId: FAIL_CHAT,
+        updatedAt: 900,
+        stop: { cause: "post_failed", account: null },
+      });
+      useCloudNotificationsStore.getState().applySnapshot({
+        rows: [
+          {
+            entryId: entry.id,
+            originHostId: HOST,
+            coalesceKey: entry.id,
+            entry: { ...entry, readAt: 900 },
+            presentation: { epicTitle: null, chatTitle: null },
+          },
+        ],
+        summary: { totalCount: 1, unreadCount: 0, attentionCount: 1 },
+        version: 2,
+      });
+      tabIndicators.fromCloudRows = true;
+      const row = await rowOf(OTHER);
+
+      expect(marksOf(row)).toEqual(["failed"]);
+    },
+  );
+
+  it.each([true, false])(
     "reads no failure from either when nothing failed (session %s)",
     async (session) => {
       stage([{ ...NOTHING, session }]);
@@ -1406,6 +1462,33 @@ function listedTask(id: string, updatedAt: number): ListTaskLight {
 
 const THREE_MINUTES_AGO = (): number => Date.now() - 3 * 60_000;
 const TIME = /3m$/;
+
+describe("a task's name for an unread message", () => {
+  it("is bold for a skippable one only while All updates is chosen, and for a must-read one in both", async () => {
+    tabIndicators.unreadMessages = { [OTHER]: false, [SELECTED]: true };
+    const skippable = await rowOf(OTHER);
+    const bold = (row: HTMLElement) =>
+      within(row)
+        .getByTestId("task-list-row-name")
+        .className.includes(UNREAD_NAME_CLASS);
+    const mustRead = document.querySelector<HTMLElement>(
+      `[data-task-list-row="${SELECTED}"]`,
+    );
+    if (mustRead === null) throw new Error(`no row for ${SELECTED}`);
+    const highlight = (highlightUnread: HighlightUnread) => {
+      act(() => {
+        const { arrangement, setArrangement } = useLayoutStore.getState();
+        setArrangement({ ...arrangement, highlightUnread });
+      });
+    };
+
+    expect([bold(skippable), bold(mustRead)]).toEqual([true, true]);
+    highlight("worth-reading");
+    expect([bold(skippable), bold(mustRead)]).toEqual([false, true]);
+    highlight("all");
+    expect(bold(skippable)).toBe(true);
+  });
+});
 
 describe("a row's time", () => {
   it.each([false, true])(

@@ -12,3 +12,12 @@ export const ArtifactIndexSessionContext =
 export function useArtifactIndexSession(): ArtifactIndexSession | null {
   return useContext(ArtifactIndexSessionContext);
 }
+
+/** For drawing already confirmed rows while the active session is withheld. */
+export const ArtifactIndexDisplaySessionContext =
+  createContext<ArtifactIndexSession | null>(null);
+
+export function useArtifactIndexDisplaySession(): ArtifactIndexSession | null {
+  const retained = useContext(ArtifactIndexDisplaySessionContext);
+  return useArtifactIndexSession() ?? retained;
+}

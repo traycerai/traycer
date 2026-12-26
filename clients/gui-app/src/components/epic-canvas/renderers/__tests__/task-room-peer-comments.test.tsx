@@ -110,7 +110,7 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicArtifactBodyAwareness: () => fixture.awareness,
     useEpicArtifactBodyAvailability: () => "ready",
     useEpicArtifactBodySubscribeAnswered: () => true,
-    useEpicSnapshotLoaded: () => true,
+    useEpicShown: () => true,
     useChildIdsOf: () => [],
     useEpicPermissionRole: () => "owner",
     useOpenEpicId: () => "epic-peer-routing",
@@ -179,9 +179,16 @@ vi.mock("@/hooks/scroll/use-native-div-scroll-restoration", () => ({
 vi.mock("@/lib/comments/comment-editor-registry", () => ({
   registerCommentEditor: () => () => undefined,
 }));
-vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
-  useRegisterTileFindAdapter: () => undefined,
-}));
+vi.mock(
+  "@/components/epic-canvas/tile-find/tile-find-adapter-context",
+  async () => {
+    const { createContext } = await import("react");
+    return {
+      useRegisterTileFindAdapter: () => undefined,
+      TileFindContext: createContext(null),
+    };
+  },
+);
 vi.mock("../use-artifact-doc-title-follow", () => ({
   useArtifactDocTitleFollow: () => undefined,
 }));

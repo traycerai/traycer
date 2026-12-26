@@ -141,6 +141,7 @@ function ToolbarPopoverHarness(props: { readonly editor: Editor }) {
         commentAction={null}
         sendToAction={null}
         suppressBubbleMenu={linkOpen}
+        dock={null}
       />
       <ArtifactLinkPopover
         editor={props.editor}
@@ -1310,6 +1311,7 @@ describe("ArtifactLinkPopover", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </>,
     );
@@ -1356,6 +1358,7 @@ describe("ArtifactLinkPopover", () => {
           commentAction={null}
           sendToAction={null}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </>,
     );

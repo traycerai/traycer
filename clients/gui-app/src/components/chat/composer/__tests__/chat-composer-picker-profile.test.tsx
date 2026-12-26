@@ -118,13 +118,12 @@ vi.mock(
     useTabHostId: () => "host-1",
   }),
 );
+// One array for the file's life, as the real hook memoizes its answer.
+const mentionRoots = vi.hoisted(() => ["/repo"]);
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
-  useWorkspaceMentionRoots: () => ["/repo"],
+  useWorkspaceMentionRoots: () => mentionRoots,
 }));
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
-vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
-  usePaneFocused: () => true,
-}));
 vi.mock("@/components/epic-canvas/canvas/tab-body-selected-context", () => ({
   useTabBodySelected: () => true,
 }));
@@ -171,6 +170,7 @@ vi.mock("@/hooks/composer/use-composer-paste", async (importOriginal) => ({
     onDragLeave: () => undefined,
     attachImageFiles: () => undefined,
     attachFiles: () => undefined,
+    resumeFileUpload: null,
     dragOverlayVariant: null,
     isIngestingImages: false,
     isResolvingFilePaths: false,
@@ -346,15 +346,17 @@ afterEach(() => {
   captured.sent.mockClear();
 });
 
-function mountComposer() {
-  const queryClient = new QueryClient();
-  return render(
+function composerElement(
+  queryClient: QueryClient,
+  sendDisabledHint: string | null,
+): ReactNode {
+  return (
     <QueryClientProvider client={queryClient}>
       <ChatComposer
         taskId="chat-1"
         isActive
-        sendDisabled={false}
-        sendDisabledHint={null}
+        sendDisabled={sendDisabledHint !== null}
+        sendDisabledHint={sendDisabledHint}
         sendDisabledNotice="toast"
         mentionRoots={["/repo"]}
         runWorkingDirectory={null}
@@ -372,6 +374,7 @@ function mountComposer() {
         steerProtocolSupported={false}
         autoPermissionModeProtocolSupported={null}
         ultracodeProtocolSupported={false}
+        supplyFiles={() => null}
         getDraftBlobBridgeSupported={() => false}
         getActiveTurnForSteer={() => null}
         editingQueueItemId={null}
@@ -385,8 +388,12 @@ function mountComposer() {
         topSlot={null}
         restingSandbox={null}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+}
+
+function mountComposer() {
+  return render(composerElement(new QueryClient(), null));
 }
 
 describe("ChatComposer forwards the selected toolbar profile to useComposerPickerItems", () => {
@@ -416,6 +423,22 @@ describe("ChatComposer forwards the selected toolbar profile to useComposerPicke
       profileId: "profile-b",
       isActive: true,
     });
+  });
+});
+
+describe("ChatComposer redraws apart from its picker", () => {
+  it("does not run the picker hook for a redraw that changes nothing it reads", () => {
+    const queryClient = new QueryClient();
+    const view = render(composerElement(queryClient, null));
+    const mounted = captured.calls.length;
+
+    view.rerender(composerElement(queryClient, "Waiting for the computer"));
+
+    // The composer did redraw.
+    expect(screen.getByTestId("send-hint").textContent).toBe(
+      "Waiting for the computer",
+    );
+    expect(captured.calls).toHaveLength(mounted);
   });
 });
 

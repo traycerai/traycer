@@ -1,6 +1,14 @@
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { writeJsonFileAtomic } from "@traycer/protocol/config/credentials-fs";
 import {
   readCredentialsFile,
@@ -36,6 +44,7 @@ import {
   callHostRpcAtResolvedEndpoint,
   PLAIN_DISPATCH,
 } from "../../internal/host-rpc";
+import { loadHostContract } from "../../internal/host-contract";
 import {
   runLocalStream,
   type LocalStreamDial,
@@ -273,6 +282,11 @@ vi.mock("../../../../shared/host-transport/whatwg-ws-factory", async () =>
 );
 
 let opened: World | null = null;
+
+// The first call loads it, and fake time would run on while it does.
+beforeAll(async () => {
+  await loadHostContract();
+});
 
 beforeEach(() => {
   credentialsReadFault.path = null;

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * The three stores that hold a message a person sent before it was
+ * The stores that hold a message a person sent before it was
  * delivered, by the exact Local Storage names they were saved under. On the
  * desktop their entries live in the main process
  * (`<userData>/desktop-state/undelivered-sends.json`) under those same keys,
@@ -12,6 +12,7 @@ export const UNDELIVERED_SEND_STORE_NAMES = [
   "traycer-gui-app:initial-chat-handoffs",
   "traycer-gui-app:staged-sandbox-sends",
   "traycer-gui-app:pending-sandbox-sends",
+  "traycer-gui-app:unsent-messages",
 ] as const;
 
 export type UndeliveredSendStoreName =
@@ -42,12 +43,13 @@ export function undeliveredSendStoreOf(
   return null;
 }
 
-const [INITIAL_HANDOFFS, STAGED_SENDS, PENDING_SENDS] =
+const [INITIAL_HANDOFFS, STAGED_SENDS, PENDING_SENDS, UNSENT_MESSAGES] =
   UNDELIVERED_SEND_STORE_NAMES;
 const legacySendFields = {
   [INITIAL_HANDOFFS]: "handoffs",
   [STAGED_SENDS]: "bySurface",
   [PENDING_SENDS]: "sends",
+  [UNSENT_MESSAGES]: "messages",
 };
 const legacyHeaderSchema = z.object({
   state: z.record(z.string(), z.unknown()),

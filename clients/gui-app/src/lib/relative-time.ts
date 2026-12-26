@@ -234,6 +234,14 @@ export function formatRelativeTimestamp(
   return formatShortDate(createdAt, now);
 }
 
+/** A time inside a sentence: "built just now", "built 4h ago", "built Mar 5". */
+export function relativeTimeInSentence(at: number, now: number): string {
+  const label = formatRelativeTimestamp(at, now);
+  return label === "Just now" || label === "Yesterday"
+    ? label.toLowerCase()
+    : label;
+}
+
 /**
  * "Mar 5", and "Mar 5, 2025" once the date is not in `now`'s year: past a few
  * weeks a bare month and day is as likely last year's as this one's.
@@ -513,6 +521,23 @@ export function formatMessageTimeWithSeconds(
   now: number,
 ): string {
   return formatDayScopedTime(timestamp, now, "second");
+}
+
+/**
+ * When something came, for a narrow column of a list: the time alone today,
+ * then "Yesterday", then the date.
+ */
+export function formatTimeOrDay(timestamp: number, now: number): string {
+  if (isSameLocalDay(timestamp, now)) return formatMessageTime(timestamp, now);
+  const today = new Date(now);
+  const yesterday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - 1,
+  );
+  return isSameLocalDay(timestamp, yesterday.getTime())
+    ? "Yesterday"
+    : formatShortDate(timestamp, now);
 }
 
 /**

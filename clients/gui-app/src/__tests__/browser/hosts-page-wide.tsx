@@ -240,7 +240,6 @@ export function HostsContent(): ReactNode {
           query=""
           differs={false}
           listSegment="computers"
-          canEdit
           reveal={null}
           onQueryChange={() => undefined}
           onToggleDiffers={() => undefined}

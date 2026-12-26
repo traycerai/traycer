@@ -336,6 +336,7 @@ import {
   resetActiveModelPickerForTests,
 } from "@/lib/commands/active-model-picker-registry";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 
 const HOST_ID = "host-a";
 
@@ -616,11 +617,134 @@ describe("a Traycer pick sent to a sandbox, labelled and listed from the cloud c
     expect(screen.queryByText("Select model")).toBeNull();
     expect(screen.queryByText("Couldn't load providers")).toBeNull();
     expect(
-      screen.getByText(
-        "Models are listed once this sandbox is running. Your next message wakes it.",
-      ),
+      screen.getByText("Models are listed once this sandbox is running."),
     ).toBeTruthy();
   });
+
+  it("says when a sandbox on its way lists its models, and why refresh is off", async () => {
+    const sentence = "Models are listed once this sandbox is running.";
+    // Seen a moment ago, so still dialable.
+    mocks.harnesses = [];
+    mocks.catalogHarnesses = [];
+
+    render(
+      <AsleepSandboxContext
+        value={{
+          hostId: SANDBOX_HOST_ID,
+          name: "test-box",
+          listsFromIt: true,
+          start: null,
+        }}
+      >
+        <SurfaceActivityProvider active>
+          <TooltipProvider delayDuration={0}>
+            <SandboxComposerPicker
+              hostId={SANDBOX_HOST_ID}
+              target="resting"
+              pick={CLAUDE_PICK}
+            />
+          </TooltipProvider>
+        </SurfaceActivityProvider>
+      </AsleepSandboxContext>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^claude-opus/ }),
+    );
+    await screen.findByRole("textbox", { name: /^Search/ });
+
+    expect(screen.getByText(sentence)).toBeTruthy();
+    const refresh = screen.getByRole("button", { name: /refresh/i });
+    expect(refresh.getAttribute("aria-label")).toContain(sentence);
+    expect(refresh.hasAttribute("disabled")).toBe(true);
+  });
+
+  it.each([
+    {
+      list: "only the sandbox has",
+      pick: CLAUDE_PICK,
+      listed: false,
+      starts: 1,
+    },
+    { list: "Traycer cloud has", pick: TRAYCER_PICK, listed: true, starts: 0 },
+  ])(
+    "starts the sleeping sandbox only for a list $list, and only once opened",
+    async ({ pick, listed, starts }) => {
+      if (!listed) {
+        mocks.harnesses = [];
+        mocks.catalogHarnesses = [];
+      }
+      const start = vi.fn<() => void>();
+
+      render(
+        <AsleepSandboxContext
+          value={{
+            hostId: SANDBOX_HOST_ID,
+            name: "test-box",
+            listsFromIt: true,
+            start,
+          }}
+        >
+          <SurfaceActivityProvider active>
+            <TooltipProvider delayDuration={0}>
+              <SandboxComposerPicker
+                hostId={SANDBOX_HOST_ID}
+                target="resting"
+                pick={pick}
+              />
+            </TooltipProvider>
+          </SurfaceActivityProvider>
+        </AsleepSandboxContext>,
+      );
+      const chip = await screen.findByRole("button", {
+        name: listed ? /^Claude Sonnet 5\.5/ : /^claude-opus/,
+      });
+      expect(start).not.toHaveBeenCalled();
+
+      fireEvent.click(chip);
+      await screen.findByRole("textbox", { name: /^Search/ });
+
+      expect(start).toHaveBeenCalledTimes(starts);
+    },
+  );
+
+  it.each([
+    { list: "fails", data: undefined, error: new Error("cloud list failed") },
+    { list: "is empty", data: [], error: null },
+  ])(
+    "starts no sleeping sandbox for a Traycer picker when the cloud's list $list",
+    async ({ data, error }) => {
+      mocks.cloud.data = data;
+      mocks.cloud.error = error;
+      const start = vi.fn<() => void>();
+
+      render(
+        <AsleepSandboxContext
+          value={{
+            hostId: SANDBOX_HOST_ID,
+            name: "test-box",
+            listsFromIt: true,
+            start,
+          }}
+        >
+          <SurfaceActivityProvider active>
+            <TooltipProvider delayDuration={0}>
+              <SandboxComposerPicker
+                hostId={SANDBOX_HOST_ID}
+                target="resting"
+                pick={TRAYCER_PICK}
+              />
+            </TooltipProvider>
+          </SurfaceActivityProvider>
+        </AsleepSandboxContext>,
+      );
+      act(() => {
+        expect(openActiveModelPickerForHarness("traycer", null)).toBe(true);
+      });
+      await screen.findByRole("textbox", { name: /^Search/ });
+
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps the models and their refresh on a connected computer that runs an older Traycer", async () => {
     listOldMac();

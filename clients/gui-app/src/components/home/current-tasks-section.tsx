@@ -379,9 +379,6 @@ function CurrentTaskRow(props: {
       organization={{ canEdit }}
       item={item}
       timeLabel={historyRowTimeLabel(item, "recent")}
-      selectionMode={false}
-      selectionDisabled={false}
-      selectedForDelete={false}
       selectionControl={null}
       renderInteractionTarget={(describedBy) => (
         <button
@@ -409,7 +406,6 @@ function CurrentTaskRow(props: {
       renameEditor={null}
       deleteControl={null}
       sweepControl={null}
-      sweepMenuItem={null}
       hasSweepControl={false}
       contextMenuItems={
         isPhase ? null : (

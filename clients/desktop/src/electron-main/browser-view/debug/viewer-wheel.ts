@@ -12,3 +12,17 @@ export function isViewerWheel(command: BrowserCdpCommand): boolean {
     command.frameDocument !== null
   );
 }
+
+/**
+ * Input the page on screen takes until the next one is there. No question may
+ * hold it up meanwhile: a page that is being left answers only once it is gone.
+ */
+export function goesToPageBeingLeft(command: BrowserCdpCommand): boolean {
+  return (
+    command.kind === "cdpDispatchTouchEvent" ||
+    command.kind === "cdpDispatchNativeKeyEvent" ||
+    command.kind === "cdpInsertNativeText" ||
+    command.kind === "cdpApplyTextEdit" ||
+    isViewerWheel(command)
+  );
+}

@@ -5,6 +5,7 @@ import {
 } from "@/lib/editor/place-uncovered-body-changes";
 import {
   authoredUpdate,
+  BodyCarryAttempt,
   BodyCarryStaging,
   completeUpdatesEqual,
   PassOutput,
@@ -15,11 +16,13 @@ import {
 import { intersectRanges, readBodyBatchProof } from "../body-update-coverage";
 import {
   ArrivedEdits,
+  withoutNothing,
   NO_SESSION_RECORDS,
   type SessionRecords,
   type UnansweredDeletes,
 } from "../session-records";
 import { ServedBody } from "./served-body";
+import { checkedPlacing } from "../held-deletion";
 import { statePlacing } from "./own-body-edits";
 import { BodyCarrySourceReader } from "./body-carry-source-reader";
 import {
@@ -240,6 +243,7 @@ interface BodyPlacementInput {
 }
 /** One pass over `fresh`: its candidate, settled predecessors and read sources. */
 interface BodyPlacementPass {
+  readonly attempt?: BodyCarryAttempt | undefined;
   readonly staging: BodyCarryStaging;
   readonly output: PassOutput;
   readonly authority: Y.Snapshot | null;
@@ -265,7 +269,10 @@ function stageSingleCut(
     input.fresh,
     source,
     (remaining, candidate, blocks) =>
-      stageArtifactBodyReplay(input.key, candidate, remaining, blocks),
+      stageArtifactBodyReplay(input.key, candidate, remaining, {
+        ...blocks,
+        keepAuthoredRanges: pass.attempt !== undefined,
+      }),
     {
       readSource: (doc) =>
         readArtifactBodyReplayProof(doc, input.key)?.snapshot ?? null,
@@ -304,11 +311,13 @@ function readArrivedEdits(
     arrived.hold(source, () => readBodyBatchProof(updateOf(source)));
   for (const { source, raw } of refused)
     arrived.hold(source, () => readBodyBatchProof(authoredUpdate(source, raw)));
-  for (const { source, sequence, update, cut } of edits)
+  for (const { source, sequence, update, cut } of edits) {
+    const basis = cut?.readHeld?.()?.basis;
     arrived.hold(
       {
         sourceDocGuid: source.docGuid,
-        restored: cut?.readHeld?.()?.basis.restored,
+        restored: basis?.restored,
+        knownSeq: basis?.knownSeq,
         includedLocalSequence: sequence,
         get localUpdate() {
           return cut?.capture()?.localUpdate;
@@ -316,6 +325,7 @@ function readArrivedEdits(
       },
       () => readBodyBatchProof(update),
     );
+  }
   work?.holdPlaced(arrived);
   return arrived;
 }
@@ -334,12 +344,13 @@ function takeRefusedEdits(
 function statementOf(
   { work, fresh, target, publishedSeq, records }: BodyObligation,
   update: Uint8Array,
+  attempt: BodyCarryAttempt | undefined,
 ): Pick<ReplayCompletion, "placed"> {
   if (update.byteLength === 0 || work === null) return {};
   const placed = statePlacing(publishedSeq, () =>
     work.readPlaced(fresh, target.docGuid, {
       records: records ?? NO_SESSION_RECORDS,
-      attempt: undefined,
+      attempt,
     }),
   );
   return placed === undefined ? {} : { placed };
@@ -348,6 +359,51 @@ function statementOf(
 /** Place the immutable lineage cuts in authorship order in one detached seed. */
 export function stageBodyObligation(
   input: BodyObligation,
+): StagedBodySettlement | null {
+  const { records, target, sources, edits, publishedSeq } = input;
+  if (!records?.opening) return stageOnSeed(input, undefined);
+  // Do not make a tentative deletion visible, or record it for a future
+  // attempt, until the statement for these exact bytes proves it.
+  if (
+    !input.refused &&
+    publishedSeq === records.heldSince &&
+    sources.length === 0
+  ) {
+    const fresh = new Y.Doc({ gc: input.fresh.gc });
+    try {
+      Y.applyUpdate(fresh, Y.encodeStateAsUpdate(input.fresh));
+      const attempt = new BodyCarryAttempt();
+      const staged = stageOnSeed({ ...input, fresh }, attempt);
+      const placed = checkedPlacing(
+        records,
+        target.docGuid,
+        edits.map(({ source, cut, update }) => {
+          const basis = cut?.readHeld?.()?.basis;
+          return {
+            docGuid: source.docGuid,
+            knownSeq: basis?.knownSeq,
+            restored: basis?.restored,
+            update,
+          };
+        }),
+        staged?.completion.placed,
+      );
+      if (staged && placed) {
+        Y.applyUpdate(input.fresh, staged.update);
+        staged.receipts?.include(attempt.note());
+        attempt.offered();
+        return { ...staged, completion: { ...staged.completion, placed } };
+      }
+    } finally {
+      fresh.destroy();
+    }
+  }
+  return stageOnSeed({ ...input, records: withoutNothing(records) }, undefined);
+}
+
+function stageOnSeed(
+  input: BodyObligation,
+  attempt: BodyCarryAttempt | undefined,
 ): StagedBodySettlement | null {
   const { fresh, target, sources, edits, previous } = input;
   assertCompleteReplayHistory(fresh);
@@ -376,8 +432,9 @@ export function stageBodyObligation(
     target.docGuid,
     true,
   );
-  const sourcePass = { staging, output: new PassOutput(), authority };
-  const editPass = { staging, output: new PassOutput(), authority };
+  const sourcePass = { staging, output: new PassOutput(), authority, attempt };
+  const editPass = { staging, output: new PassOutput(), authority, attempt };
+
   const replaySource = (source: OwedSource) => {
     const tail = tailByCut.get(source.cutId) ?? [];
     const prior = previousPlacementFor(source, previous);
@@ -400,7 +457,12 @@ export function stageBodyObligation(
     const raw =
       frames.length === 0 && prior === null ? source.workerUpdate : undefined;
     const hasArrived =
-      input.work?.hasArrived(input.binding, replay, raw, arrived) === true;
+      input.work?.hasArrived(
+        input.binding,
+        replay,
+        { raw, typed: undefined },
+        arrived,
+      ) === true;
     const wrote =
       !hasArrived &&
       stageSingleCut(input, replay, sourcePass, {
@@ -422,7 +484,14 @@ export function stageBodyObligation(
   /** What was typed since a refused placing was typed on the edits in it. */
   function placeRefused(): void {
     for (const { binding, source, raw } of refused) {
-      if (input.work?.hasArrived(binding, source, raw, arrived) === true)
+      if (
+        input.work?.hasArrived(
+          binding,
+          source,
+          { raw, typed: raw },
+          arrived,
+        ) === true
+      )
         continue;
       const staged = stageSingleCut(input, source, editPass, {
         raw,
@@ -445,7 +514,15 @@ export function stageBodyObligation(
       throw new Error("The renderer's body edit is no longer owed");
     const { binding } = edit.cut;
     input.work.noteTyped(binding, capture, edit.update);
-    if (input.work.hasArrived(binding, capture, edit.update, arrived)) return;
+    if (
+      input.work.hasArrived(
+        binding,
+        capture,
+        { raw: edit.update, typed: edit.update },
+        arrived,
+      )
+    )
+      return;
     if (capture instanceof SequentialRendererCut) read.inspect([capture]);
     const staged = stageSingleCut(input, capture, editPass, {
       raw: edit.update,
@@ -483,7 +560,7 @@ export function stageBodyObligation(
   const completion: ReplayCompletion = {
     id: crypto.randomUUID(),
     target,
-    ...statementOf(input, update),
+    ...statementOf(input, update, attempt),
     sources: sources.map((source) => ({
       cutId: source.cutId,
       throughLocalSequence: source.includedLocalSequence,
@@ -504,7 +581,8 @@ export function stageBodyObligation(
             ...(standalone.length === 0 ? {} : { carriedUpdate }),
           },
   };
-  return { update, completion };
+  editPass.output.receipts.include(sourcePass.output.receipts);
+  return { update, completion, receipts: editPass.output.receipts };
 }
 
 function hasCompleteHistory(doc: Y.Doc): boolean {
@@ -694,18 +772,21 @@ function prepareMarkdownPlacement({
       removeReplayedBlank(shadow.getXmlFragment(bodyName), priorBlank.id);
     const seed = readReplayBody(shadow, bodyName, artifactReplaySchema);
     if (seed === null) return null;
-    const placement = placeAuthoredBodyChanges(original, edited, seed, {
-      previous: blocks?.previous,
-      served: blocks?.served,
-      unanswered: blocks?.unanswered,
-    });
+    const placement = placeAuthoredBodyChanges(
+      original,
+      edited,
+      seed,
+      blocks ?? {
+        previous: undefined,
+        served: undefined,
+        unanswered: undefined,
+      },
+    );
     shadow.transact(() => {
-      writeBodyChildren(
-        artifactReplaySchema,
-        seed.fragment,
-        placement,
-        blocks?.translated,
-      );
+      writeBodyChildren(artifactReplaySchema, seed.fragment, placement, {
+        translated: blocks?.translated,
+        keepAuthoredRanges: blocks?.keepAuthoredRanges === true,
+      });
       // A held deletion can remove every block. Persist the editor's empty
       // paragraph when no peer content survived the placement.
       if (seed.fragment.length === 0) {

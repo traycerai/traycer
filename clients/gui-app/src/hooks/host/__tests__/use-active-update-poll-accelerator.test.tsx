@@ -33,6 +33,7 @@ const ACTIVE_VIEW: FleetUpdateView = {
   blockingBreakdown: null,
   errorMessage: null,
   errorCode: null,
+  trigger: null,
 };
 
 const IDLE_VIEW: FleetUpdateView = {
@@ -48,6 +49,7 @@ const IDLE_VIEW: FleetUpdateView = {
   blockingBreakdown: null,
   errorMessage: null,
   errorCode: null,
+  trigger: null,
 };
 
 function harness(): {

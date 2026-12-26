@@ -17,25 +17,16 @@ import {
   historySearchParamsSchema,
   parseHistorySearch,
 } from "@/lib/history-search";
-import {
-  historyScopeParamsSchema,
-  historyScopeToParams,
-  parseHistoryScope,
-} from "@/lib/history-scope";
 import { requireSignedIn } from "@/lib/router-auth";
 import {
   admitsLocalPlane,
   authorizesCloudCapability,
 } from "@/stores/auth/auth-store";
-import { EpicsIndexRoute } from "../epics-index-route-components";
 
+/** No component: `TopLevelTabHost` draws History, from the tab kind. */
 export const Route = createFileRoute("/epics/")({
-  validateSearch: (search: Record<string, unknown>) => ({
-    ...historySearchParamsSchema.parse(search),
-    ...historyScopeParamsSchema.parse(
-      historyScopeToParams(parseHistoryScope(search)),
-    ),
-  }),
+  validateSearch: (search: Record<string, unknown>) =>
+    historySearchParamsSchema.parse(search),
   loaderDeps: ({ search }) => ({
     historySearch: parseHistorySearch(search),
   }),
@@ -110,5 +101,4 @@ export const Route = createFileRoute("/epics/")({
     );
     return { historyNowMs };
   },
-  component: EpicsIndexRoute,
 });

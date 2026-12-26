@@ -1,4 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -7,6 +8,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 
 import type { SlashCommand } from "@/lib/composer/types";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
 
 import {
   createComposerPickerStore,
@@ -47,7 +49,7 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => ({
   >()),
   useSlashCommands: () => ({
     data: CATALOG,
-    isLoading: false,
+    isLoading: slashLoad.isLoading,
     isFetching: false,
     error: slashLoad.error,
     refetch: slashLoad.refetch,
@@ -57,6 +59,7 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => ({
 // Whether the catalog read failed, and the refetch its Retry asks for.
 const slashLoad = vi.hoisted(() => ({
   error: null as Error | null,
+  isLoading: false,
   refetch: vi.fn(),
 }));
 
@@ -73,6 +76,7 @@ vi.mock(
 
 afterEach(() => {
   slashLoad.error = null;
+  slashLoad.isLoading = false;
   slashLoad.refetch.mockReset();
   redialRemoteSessionsFor.mockReset();
 });
@@ -197,4 +201,66 @@ describe("useSlashItems retry", () => {
     );
     expect(slashLoad.refetch).toHaveBeenCalledOnce();
   });
+});
+
+describe("useSlashItems over a sleeping sandbox", () => {
+  function AsleepHost(props: { readonly children: ReactNode }) {
+    return (
+      <AsleepSandboxContext
+        value={{
+          hostId: mockLocalHostEntry.hostId,
+          name: "test-box",
+          listsFromIt: true,
+          start: () => undefined,
+        }}
+      >
+        {props.children}
+      </AsleepSandboxContext>
+    );
+  }
+
+  it.each([
+    { read: "still loading", isLoading: true, error: null },
+    { read: "failed", isLoading: false, error: new Error("host unreachable") },
+  ])(
+    "shows neither a load nor a failure to retry for a read that $read",
+    ({ isLoading, error }) => {
+      slashLoad.isLoading = isLoading;
+      slashLoad.error = error;
+      const spine = new HostClient<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        invalidator: { invalidateHostScope: () => undefined },
+        findHostById: (hostId) =>
+          hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
+        messenger: new MockHostMessenger<HostRpcRegistry>({
+          registry: hostRpcRegistry,
+          requestId: () => "slash-asleep",
+          handlers: {},
+        }),
+      });
+      const store = createComposerPickerStore();
+      const view = renderHook(
+        () =>
+          useSlashItems({
+            pickerStore: store,
+            hostClient: spine.createRequester(mockLocalHostEntry),
+            harnessId: "claude",
+            workingDirectories: [],
+            profileId: null,
+            localCommands: [],
+          }),
+        { wrapper: AsleepHost },
+      );
+      act(() => {
+        openSession(store, 1, "", "all");
+      });
+      view.rerender();
+
+      expect(store.getState()).toMatchObject({
+        loading: false,
+        loadFailed: false,
+        retryLoad: null,
+      });
+    },
+  );
 });

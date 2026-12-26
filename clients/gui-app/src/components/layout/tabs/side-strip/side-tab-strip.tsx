@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -18,6 +19,8 @@ import {
 } from "@/components/ui/hover-card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { isFramelessDesktop } from "@/components/layout/header/title-bar-drag";
+import { useMobileDrawerTaskPainted } from "@/components/layout/shell/mobile-drawer-history-state";
+import { SidebarTaskHistory } from "@/components/layout/shell/sidebar-task-history";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
@@ -34,7 +37,9 @@ import {
   NO_FIXED_SYSTEM_ITEMS,
 } from "./fixed-system-items";
 import {
+  MobileSidebarRoomContext,
   useMobileStripForm,
+  type MobileStripForm,
   useSetMobileSidebarDocked,
   useSideStripCollapseOffered,
   useSideStripDrawnCollapsed,
@@ -44,6 +49,7 @@ import {
   type TabStripController,
 } from "../tab-strip-controller";
 import { TabStripIndicatorScope } from "../tab-strip-indicator-scope";
+import { PhoneStripResizeHandle } from "./phone-strip-resize-handle";
 import { SideStripFoot } from "./side-strip-foot";
 import { SideStripResizeHandle } from "./side-strip-resize-handle";
 import { SideStripRowList } from "./side-strip-row-list";
@@ -57,7 +63,6 @@ import { StripNeedsYouScope } from "./strip-needs-you-scope";
 import { StripSectionsScope } from "./strip-sections-scope";
 import type { SideTabRowVariant } from "./side-tab-row";
 import {
-  SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MAX_WIDTH_CLASS,
   SIDE_STRIP_RAIL_WIDTH_PX,
   SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS,
@@ -73,16 +78,16 @@ const NO_DRAG_REGION_CLASS = "[-webkit-app-region:no-drag]";
  * column, the header's trailing actions in the foot, and a resize handle on
  * the content-facing edge.
  *
- * It never returns `null`: with no tabs, no Home and the landing route
+ * It never returns `null`: on the landing route with no tabs,
  * only the row list is empty, and before the windows bridge hydrates the rows
  * are placeholders while the top block and the foot are live.
  *
  * `ownsTitleBar` is true only on macOS with the strip at the left, where the
  * top block's first row is the window's title bar.
  *
- * In the phone shell the strip is open or hidden, never a rail. It is always
- * its default width and has no handle, because the width rule budgets exactly
- * that, and its toggle puts it away.
+ * In the phone shell the strip is open or hidden, never a rail, and its toggle
+ * puts it away. Its width is the width rule's answer: beside the content, the
+ * person's own width as far as the room allows, with a handle to change it.
  * The foot clears the home indicator when no status bar sits under the strip.
  */
 export function SideTabStrip(props: {
@@ -94,13 +99,16 @@ export function SideTabStrip(props: {
   const hydrated = useWindowsBridgeHydrated();
   const persistedStripCount = useTabsStore((state) => state.stripOrder.length);
   const mobileForm = useMobileStripForm();
-  // The desktop list's rail and sections leave out the fixed Settings and
-  // History rows' items; the phone's open-tab rows keep every tab.
-  const fixedSystemItems = useFixedSystemItemIds(mobileForm === null);
+  // The desktop list's rail and sections leave out the items drawn as fixed
+  // rows; the phone shell draws no such rows.
+  const fixedSystemItems = useFixedSystemItemIds(
+    mobileForm === null,
+    controller.tracyItemIds,
+  );
   const collapsed = useSideStripDrawnCollapsed();
   const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
-  const widthPx =
-    mobileForm === null ? storedWidthPx : SIDE_STRIP_DEFAULT_WIDTH_PX;
+  const mobileRoom = useContext(MobileSidebarRoomContext);
+  const widthPx = mobileRoom === null ? storedWidthPx : mobileRoom.widthPx;
   const collapseOffered = useSideStripCollapseOffered();
   const clearsHomeIndicator = useStripClearsHomeIndicator();
   const variant: SideTabRowVariant = collapsed ? "collapsed" : "expanded";
@@ -130,13 +138,13 @@ export function SideTabStrip(props: {
   );
   return (
     <ColumnEdgeContext.Provider value={edge}>
-      {/* One clock for every row's and tile's card, the home row's included.
+      {/* One clock for every row's and tile's card.
           The first waits for the pointer to rest, so one passing over the
           list on its way elsewhere opens none; the next one along replaces it. */}
       <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
         <nav
           ref={bindStrip}
-          aria-label={mobileForm === null ? "Tasks" : "Tabs"}
+          aria-label="Tasks"
           data-testid="side-tab-strip"
           data-edge={edge}
           data-collapsed={collapsed}
@@ -144,7 +152,10 @@ export function SideTabStrip(props: {
           onTransitionCancel={widthEasing.settle}
           className={cn(
             "group/strip relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
-            collapsed ? undefined : SIDE_STRIP_MAX_WIDTH_CLASS,
+            // Docked in the phone shell, the width rule has already fitted it.
+            collapsed || mobileForm === "expanded"
+              ? undefined
+              : SIDE_STRIP_MAX_WIDTH_CLASS,
             // The rail never gets narrower than the traffic lights need,
             // and the expanded strip never narrower than the lights plus the title
             // row's controls.
@@ -174,31 +185,19 @@ export function SideTabStrip(props: {
                 variant={variant}
                 ownsTitleBar={ownsTitleBar}
                 dragClass={dragClass}
-                homeTabDrawn={controller.homeTabDrawn}
-                homeIsActive={controller.homeIsActive}
-                onHomeTab={controller.onHomeTab}
+                tracy={controller.tracy}
                 onNewTab={controller.onNewTab}
                 tabs={controller.tabs}
                 onCloseTab={controller.onClose}
                 onToggleCollapsed={hideSidebar ?? onToggleCollapsed}
-                taskCount={controller.tabs.length}
-                openTabRows={mobileForm !== null}
+                taskHistory={mobileForm !== null}
               />
             </TooltipProvider>
             <TabStripIndicatorScope indicators={controller.indicators}>
               <FixedSystemItemsContext value={fixedSystemItems}>
                 <StripSectionsScope controller={controller}>
                   {mobileForm !== null && hydrated ? (
-                    // The phone shell switches and starts tasks from its rows,
-                    // so it keeps the open tabs. Its rows
-                    // read their tasks' failures as the desktop list's do.
-                    <StripChatIndicatorScope tabs={controller.tabs}>
-                      <SideStripRowList
-                        controller={controller}
-                        edge={edge}
-                        variant={variant}
-                      />
-                    </StripChatIndicatorScope>
+                    <StripTaskHistory form={mobileForm} />
                   ) : (
                     <TaskListBody
                       controller={controller}
@@ -235,10 +234,28 @@ export function SideTabStrip(props: {
               stopWidthEasing={widthEasing.stop}
             />
           ) : null}
+          <DockedPhoneStripHandle edge={edge} stripRef={stripRef} />
           {controller.dialogs}
         </nav>
       </HoverCardGroup>
     </ColumnEdgeContext.Provider>
+  );
+}
+
+/** The phone shell's width handle, only on the sidebar beside the content. */
+function DockedPhoneStripHandle(props: {
+  readonly edge: EdgeSide;
+  readonly stripRef: RefObject<HTMLElement | null>;
+}): ReactNode {
+  const form = useMobileStripForm();
+  const room = useContext(MobileSidebarRoomContext);
+  if (form !== "expanded" || room === null) return null;
+  return (
+    <PhoneStripResizeHandle
+      edge={props.edge}
+      stripRef={props.stripRef}
+      room={room}
+    />
   );
 }
 
@@ -259,6 +276,32 @@ function useHideMobileSidebar(): (() => void) | null {
   const setOver = useMobileNavStore((state) => state.setOpen);
   if (form === null) return null;
   return form === "expanded" ? () => setDocked(false) : () => setOver(false);
+}
+
+/**
+ * The phone shell's rows: the task history in place of the open tabs. Its
+ * query waits for the first task to paint, unless the sidebar is on screen
+ * before that, and once mounted the list stays.
+ */
+function StripTaskHistory(props: {
+  readonly form: MobileStripForm;
+}): ReactNode {
+  const over = useMobileNavStore((state) => state.open);
+  const setOver = useMobileNavStore((state) => state.setOpen);
+  const painted = useMobileDrawerTaskPainted();
+  const shown = props.form === "expanded" || over;
+  const [mounted, setMounted] = useState(shown || painted);
+  if ((shown || painted) && !mounted) setMounted(true);
+  if (!mounted) return null;
+  return (
+    <SidebarTaskHistory
+      onNavigate={() => {
+        setOver(false);
+      }}
+      shown={shown}
+      surface="strip"
+    />
+  );
 }
 
 /**
@@ -293,9 +336,13 @@ function TaskListBody(props: {
 
 /**
  * The ids of the strip items the desktop list draws as fixed rows
- * (`FixedSystemItemsContext`); none when `desktop` is false.
+ * (`FixedSystemItemsContext`), Tracy's among them; none when `desktop` is
+ * false.
  */
-function useFixedSystemItemIds(desktop: boolean): ReadonlySet<string> {
+function useFixedSystemItemIds(
+  desktop: boolean,
+  tracyItemIds: ReadonlySet<string>,
+): ReadonlySet<string> {
   const fixedSettings = useTabsStore((state) =>
     fixedSystemTabItemId(state, "settings"),
   );
@@ -303,12 +350,13 @@ function useFixedSystemItemIds(desktop: boolean): ReadonlySet<string> {
     fixedSystemTabItemId(state, "history"),
   );
   return useMemo(() => {
-    if (!desktop || (fixedSettings === null && fixedHistory === null))
-      return NO_FIXED_SYSTEM_ITEMS;
-    return new Set(
-      [fixedSettings, fixedHistory].filter((id): id is string => id !== null),
-    );
-  }, [desktop, fixedHistory, fixedSettings]);
+    if (!desktop) return NO_FIXED_SYSTEM_ITEMS;
+    if (fixedSettings === null && fixedHistory === null) return tracyItemIds;
+    return new Set([
+      ...tracyItemIds,
+      ...[fixedSettings, fixedHistory].filter((id) => id !== null),
+    ]);
+  }, [desktop, fixedHistory, fixedSettings, tracyItemIds]);
 }
 
 /**

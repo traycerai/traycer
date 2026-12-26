@@ -1,9 +1,7 @@
-import { useEffect, useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
-import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
-import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -34,11 +32,13 @@ import {
   viewOfDecision,
   whatHappened,
   type ActivityPeriod,
+  type Happened,
+  type PullRequestHappening,
   type SkillRun,
 } from "@/lib/skill-store/skill-activity";
 import type {
+  ActivitySkill,
   Author,
-  PullRequestEvent,
   SkillActivity,
   SkillDecision,
 } from "@/lib/skill-store/skill-store-answers";
@@ -48,13 +48,11 @@ import {
   authorWhere,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
-import { cn } from "@/lib/utils";
 import {
   ActivityChangeDialog,
   type ViewedChange,
 } from "./activity-change-dialog";
 import { AuthorPicture } from "./author-picture";
-import { InfoTip } from "./info-tip";
 import { RowsNearScreen } from "./rows-near-screen";
 import {
   DECLINED_DIFF_HEADINGS,
@@ -63,7 +61,15 @@ import {
 import type { ListRow } from "./skill-list-model";
 import { SkillListRead } from "./skill-list-read";
 import type { OpenOverList } from "./skill-open-selection";
-import { TableBox, TableHeads, type TableColumns } from "./skill-table-parts";
+import {
+  TableBox,
+  TableGroupHeading,
+  TableHeads,
+  TableRowButton,
+  TableRowPlain,
+  TableSpan,
+  type TableColumns,
+} from "./skill-table-parts";
 
 /** A person who never looked has seen nothing: every change of someone else's is new. */
 const NEVER_SEEN = Number.NEGATIVE_INFINITY;
@@ -71,12 +77,12 @@ const NEVER_SEEN = Number.NEGATIVE_INFINITY;
 /**
  * The Activity tab: a row for each thing that happened over the chosen period,
  * newest first: a change to a skill of the environment, whoever made it, one an
- * admin accepted or declined, and a pull request raised, merged or closed. A dot
- * marks a row that is new to the person.
+ * admin accepted or declined, and a pull request raised, changed, merged or
+ * closed. Headings part what is new since the person last looked from the rest.
  */
 export function ActivityTab(props: {
   readonly environment: SkillsPickEnvironment;
-  /** The list's rows, for what a skill's name opens; undefined until read. */
+  /** The list's rows, for what Open skill opens; undefined until read. */
   readonly rows: readonly ListRow[] | undefined;
   readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
@@ -86,81 +92,29 @@ export function ActivityTab(props: {
     kind: "hours",
     hours: period.hours,
   });
-  const look = useActivityLook(environmentId, read);
+  const shown = useShownActivity(environmentId, read);
   const [viewing, setViewing] = useState<ViewedChange | null>(null);
-  // A Skills listing read before a removal can still hold the skill's row: a
-  // skill the period left removed opens nothing.
-  const removed = new Set(
-    look.shown?.answer.skills.filter(endsRemoved).map((skill) => skill.skillId),
-  );
-  const listed = listedOpens(props.rows ?? []);
-  const opensFor = (skillId: string): OpenOverList | null =>
-    removed.has(skillId) ? null : (listed.get(skillId) ?? null);
-  const happened =
-    look.shown === null
-      ? []
-      : whatHappened(look.shown.answer, look.shown.newAfter);
-  const rows = happened.map((each, index) => {
-    const row = {
-      rowIndex: FIRST_ROW_INDEX + index,
-      isNew: each.isNew,
-      onOpen: props.onOpen,
-    };
-    if ("saved" in each)
-      return (
-        <ChangeRow
-          key={`${each.saved.skill.skillId}:${String(each.at)}`}
-          {...row}
-          changed={each.saved}
-          opens={opensFor(each.saved.skill.skillId)}
-          onView={setViewing}
-        />
-      );
-    if ("decision" in each)
-      return (
-        <DecisionRow
-          // A declined update can wait again and be decided on once more.
-          key={`${each.decision.request}:${String(each.at)}`}
-          {...row}
-          decision={each.decision}
-          opens={opensFor(each.decision.skillId)}
-          onView={setViewing}
-        />
-      );
-    return (
-      <PullRequestRow
-        key={`${each.event.url}:${each.event.kind}`}
-        {...row}
-        event={each.event}
-        opens={
-          each.event.skillId === null ? null : opensFor(each.event.skillId)
-        }
-      />
-    );
-  });
   return (
     <div className="flex flex-col gap-3">
-      <ActivityToolbar
-        period={period}
-        onPeriodChange={setPeriod}
-        anyNew={happened.some(({ isNew }) => isNew)}
-        markingAllRead={look.markingAllRead}
-        onMarkAllRead={look.markAllRead}
-      />
+      <PeriodSelect period={period} onPeriodChange={setPeriod} />
       <SkillListRead
         environmentName={name}
         failed={read.data === null || read.isError}
         onRetry={() => void read.refetch()}
       >
-        {look.shown === null ? null : (
-          <ActivityTable period={period} rows={rows} />
+        {shown === null ? null : (
+          <ActivityTable period={period} shown={shown} onView={setViewing} />
         )}
       </SkillListRead>
       {viewing === null ? null : (
         <ActivityChangeDialog
           environmentId={environmentId}
           viewed={viewing}
-          opens={opensFor(viewing.skill.skillId)}
+          opens={listedOpens(
+            props.rows ?? [],
+            shown?.answer.skills ?? [],
+            viewing.skill.skillId,
+          )}
           onOpen={props.onOpen}
           onClose={() => setViewing(null)}
         />
@@ -178,20 +132,14 @@ interface ShownActivity {
 /**
  * What the person is looking at: null until an answer read after the tab
  * opened has decided what is new for this visit. One kept from an earlier
- * visit predates the seen moment that visit moved, and would mark again what
- * was already shown. Whatever answer is on screen has been looked at, so the
- * seen moment follows it, and leaving the tab leaves nothing more to mark.
- * Mark all read clears the dots once the store holds the move, so a press
- * that fails leaves them.
+ * visit predates the seen moment that visit moved, and would call new again
+ * what was already shown. Whatever answer is on screen has been looked at, so
+ * the seen moment follows it.
  */
-function useActivityLook(
+function useShownActivity(
   environmentId: string,
   read: UseQueryResult<SkillActivityAnswer>,
-): {
-  readonly shown: ShownActivity | null;
-  readonly markingAllRead: boolean;
-  readonly markAllRead: () => void;
-} {
+): ShownActivity | null {
   const [newAfter, setNewAfter] = useState<number | undefined>(undefined);
   if (
     newAfter === undefined &&
@@ -205,135 +153,198 @@ function useActivityLook(
       ? null
       : { answer: read.data, newAfter };
   const { mutate: markSeen } = useSkillSeenMutation("activity");
-  // The press has its own move, so only it shows as pending.
-  const markAll = useSkillSeenMutation("activity");
   const readAt = shown?.answer.readAt ?? null;
   useEffect(() => {
     if (readAt !== null) markSeen({ environmentId, upTo: readAt });
   }, [environmentId, markSeen, readAt]);
-  return {
-    shown,
-    markingAllRead: markAll.isPending,
-    markAllRead: () => {
-      if (shown === null) return;
-      const upTo = shown.answer.readAt;
-      markAll.mutate(
-        { environmentId, upTo },
-        { onSuccess: () => setNewAfter(upTo) },
-      );
-    },
-  };
+  return shown;
 }
 
-/** What each skill's name opens: its row on the Skills tab. */
+/**
+ * What Open skill opens: the skill's row on the Skills tab. A Skills listing
+ * read before a removal can still hold the skill, so one the period left
+ * removed opens nothing.
+ */
 function listedOpens(
   rows: readonly ListRow[],
-): ReadonlyMap<string, OpenOverList> {
-  return new Map(
-    rows.flatMap((row) =>
-      row.skill === null ? [] : [[row.skill.skillId, row.opens] as const],
-    ),
-  );
+  changed: readonly ActivitySkill[],
+  skillId: string,
+): OpenOverList | null {
+  if (changed.some((skill) => skill.skillId === skillId && endsRemoved(skill)))
+    return null;
+  return rows.find(({ skill }) => skill?.skillId === skillId)?.opens ?? null;
 }
 
-function ActivityToolbar(props: {
+function PeriodSelect(props: {
   readonly period: ActivityPeriod;
   readonly onPeriodChange: (period: ActivityPeriod) => void;
-  readonly anyNew: boolean;
-  readonly markingAllRead: boolean;
-  readonly onMarkAllRead: () => void;
 }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      <Select
-        value={String(props.period.hours)}
-        onValueChange={(value) => {
-          const chosen = ACTIVITY_PERIODS.find(
-            (entry) => String(entry.hours) === value,
-          );
-          if (chosen !== undefined) props.onPeriodChange(chosen);
-        }}
-      >
-        <SelectTrigger aria-label="Period" size="sm">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {ACTIVITY_PERIODS.map((entry) => (
-            <SelectItem key={entry.hours} value={String(entry.hours)}>
-              {entry.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <InfoTip
-        label="A dot marks what is new since you last looked."
-        mark="info"
-        side="top"
-      />
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="ms-auto"
-        disabled={!props.anyNew || props.markingAllRead}
-        onClick={props.onMarkAllRead}
-      >
-        {props.markingAllRead ? <MutedAgentSpinner /> : null}
-        Mark all read
-      </Button>
-    </div>
+    <Select
+      value={String(props.period.hours)}
+      onValueChange={(value) => {
+        const chosen = ACTIVITY_PERIODS.find(
+          (entry) => String(entry.hours) === value,
+        );
+        if (chosen !== undefined) props.onPeriodChange(chosen);
+      }}
+    >
+      <SelectTrigger aria-label="Period" size="sm">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {ACTIVITY_PERIODS.map((entry) => (
+          <SelectItem key={entry.hours} value={String(entry.hours)}>
+            {entry.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
-// What happened, when and View have room for the words they mostly hold, and a
-// row is one line: longer words give up their lead or are cut, and the names
-// share the rest. The skill's has more of it than who did it.
+// What happened and when have room for the words they mostly hold, and a row is
+// one line: longer words give up their lead or are cut, and the names share the
+// rest. The skill's has more of it than who did it.
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[minmax(0,1.2fr)_minmax(8.25rem,1.1fr)_minmax(0,1fr)_minmax(2.25rem,0.15fr)_minmax(4rem,0.2fr)]",
-  count: 5,
+  grid: "@xl/skills:grid-cols-[minmax(0,1.35fr)_minmax(8.25rem,1.1fr)_minmax(0,1fr)_minmax(2.25rem,0.15fr)]",
+  count: 4,
 };
 
 /** The heads are the table's first row. */
 const FIRST_ROW_INDEX = 2;
 
-/** The table, or a line that nothing changed in the period. */
+/** Narrow, only a screen reader has the heads, so what is first draws no line under the box's own. */
+function lineAbove(rowIndex: number): string {
+  return rowIndex === FIRST_ROW_INDEX ? "@max-xl/skills:border-t-0" : "";
+}
+
+/**
+ * The table, or a line that nothing changed in the period. The person's own
+ * changes since they last looked stand with the new ones, but alone they are
+ * nothing new, and then there are no headings.
+ */
 function ActivityTable(props: {
   readonly period: ActivityPeriod;
-  readonly rows: readonly ReactElement[];
+  readonly shown: ShownActivity;
+  readonly onView: (viewed: ViewedChange) => void;
 }): ReactNode {
-  if (props.rows.length === 0)
+  const { answer, newAfter } = props.shown;
+  const happened = whatHappened(answer, newAfter);
+  if (happened.length === 0)
     return (
       <p className="text-ui-sm text-muted-foreground">
         {noChangesIn(props.period)}
       </p>
     );
+  const sinceLook = happened.filter(({ at }) => at > newAfter);
+  const earlier = happened.filter(({ at }) => at <= newAfter);
+  const anyNew = sinceLook.some(({ isNew }) => isNew);
+  const headings = anyNew
+    ? [sinceLook, earlier].filter(({ length }) => length > 0).length
+    : 0;
   return (
-    <TableBox label="Activity" rowCount={props.rows.length + 1}>
+    <TableBox label="Activity" rowCount={1 + headings + happened.length}>
       <div className="@max-xl/skills:sr-only">
         <TableHeads columns={COLUMNS}>
-          <span role="columnheader" className="ps-3">
-            Skill
-          </span>
+          <span role="columnheader">Skill</span>
           <span role="columnheader">What happened</span>
           <span role="columnheader">Who</span>
           <span role="columnheader">When</span>
-          <span role="columnheader">
-            <span className="sr-only">Actions</span>
-          </span>
         </TableHeads>
       </div>
-      <RowsNearScreen rows={props.rows} always={-1} />
+      <ActivityGroup
+        heading={anyNew ? "New since you last looked" : null}
+        happened={sinceLook}
+        rowIndex={FIRST_ROW_INDEX}
+        onView={props.onView}
+      />
+      <ActivityGroup
+        heading={anyNew ? "Earlier" : null}
+        happened={earlier}
+        rowIndex={FIRST_ROW_INDEX + (anyNew ? 1 : 0) + sinceLook.length}
+        onView={props.onView}
+      />
     </TableBox>
   );
 }
 
-/** One change to one skill, or several saves in a row; View shows what changed. */
-function ChangeRow(props: {
+/**
+ * What happened on one side of the seen moment, under its heading. The rows are
+ * parted without a heading too: one that comes while the person reads leaves
+ * them the same elements, with the keyboard and the reader's place on them.
+ */
+function ActivityGroup(props: {
+  readonly heading: string | null;
+  readonly happened: readonly Happened[];
+  /** Which of the table's rows it starts with. */
   readonly rowIndex: number;
+  readonly onView: (viewed: ViewedChange) => void;
+}): ReactNode {
+  const { heading, happened, rowIndex } = props;
+  if (happened.length === 0) return null;
+  const firstIndex = heading === null ? rowIndex : rowIndex + 1;
+  return (
+    <div role="rowgroup">
+      {heading === null ? null : (
+        <TableGroupHeading
+          columns={COLUMNS}
+          rowIndex={rowIndex}
+          className={lineAbove(rowIndex)}
+          fold={null}
+          mark={null}
+          label={heading}
+          aside={null}
+        />
+      )}
+      <RowsNearScreen
+        always={-1}
+        rows={happened.map((each, position) => (
+          <HappenedRow
+            key={keyOf(each)}
+            happened={each}
+            rowIndex={firstIndex + position}
+            onView={props.onView}
+          />
+        ))}
+      />
+    </div>
+  );
+}
+
+function keyOf(happened: Happened): string {
+  const at = String(happened.at);
+  if ("saved" in happened) return `${happened.saved.skill.skillId}:${at}`;
+  // A declined update can wait again and be decided on once more.
+  if ("decision" in happened) return `${happened.decision.request}:${at}`;
+  return `${happened.event.url}:${happened.event.kind}:${at}`;
+}
+
+function HappenedRow(props: {
+  readonly happened: Happened;
+  readonly rowIndex: number;
+  readonly onView: (viewed: ViewedChange) => void;
+}): ReactNode {
+  const { happened, rowIndex, onView } = props;
+  if ("saved" in happened)
+    return (
+      <ChangeRow changed={happened.saved} rowIndex={rowIndex} onView={onView} />
+    );
+  if ("decision" in happened)
+    return (
+      <DecisionRow
+        decision={happened.decision}
+        rowIndex={rowIndex}
+        onView={onView}
+      />
+    );
+  return <PullRequestRow event={happened.event} rowIndex={rowIndex} />;
+}
+
+/** One change to one skill, or several saves in a row. It opens what changed. */
+function ChangeRow(props: {
   readonly changed: SkillRun;
-  readonly isNew: boolean;
-  readonly opens: OpenOverList | null;
-  readonly onOpen: (selection: OpenOverList) => void;
+  readonly rowIndex: number;
   readonly onView: (viewed: ViewedChange) => void;
 }): ReactNode {
   const { skill, run } = props.changed;
@@ -342,38 +353,30 @@ function ChangeRow(props: {
   return (
     <ActivityRow
       rowIndex={props.rowIndex}
-      isNew={props.isNew}
       name={skill.name}
-      opens={props.opens}
-      onOpen={props.onOpen}
       happened={<Words text={runWords(run)} />}
       who={<Who author={by} lead={null} hover={null} />}
       at={at}
-    >
-      {view === null ? null : (
-        <ViewButton
-          onPress={() =>
-            props.onView({
-              skill,
-              said: `${runWords(run)} · ${authorName(by)}`,
-              at,
-              view,
-              headings: HISTORY_DIFF_HEADINGS,
-            })
-          }
-        />
-      )}
-    </ActivityRow>
+      onOpen={
+        view === null
+          ? null
+          : () =>
+              props.onView({
+                skill,
+                said: `${runWords(run)} · ${authorName(by)}`,
+                at,
+                view,
+                headings: HISTORY_DIFF_HEADINGS,
+              })
+      }
+    />
   );
 }
 
-/** A change an admin accepted or declined; View shows what they decided on. */
+/** A change an admin accepted or declined. It opens what they decided on. */
 function DecisionRow(props: {
-  readonly rowIndex: number;
   readonly decision: SkillDecision;
-  readonly isNew: boolean;
-  readonly opens: OpenOverList | null;
-  readonly onOpen: (selection: OpenOverList) => void;
+  readonly rowIndex: number;
   readonly onView: (viewed: ViewedChange) => void;
 }): ReactNode {
   const { decision } = props;
@@ -382,186 +385,124 @@ function DecisionRow(props: {
   return (
     <ActivityRow
       rowIndex={props.rowIndex}
-      isNew={props.isNew}
       name={decision.name}
-      opens={props.opens}
-      onOpen={props.onOpen}
       happened={<DecisionWords decision={decision} />}
       who={<Who author={decidedBy(decision)} lead={null} hover={said} />}
       at={decision.at}
-    >
-      {view === null ? null : (
-        <ViewButton
-          onPress={() =>
-            props.onView({
-              skill: decision,
-              said,
-              at: decision.at,
-              view,
-              headings:
-                decision.outcome === "accepted"
-                  ? HISTORY_DIFF_HEADINGS
-                  : DECLINED_DIFF_HEADINGS,
-            })
-          }
-        />
-      )}
-    </ActivityRow>
+      onOpen={
+        view === null
+          ? null
+          : () =>
+              props.onView({
+                skill: decision,
+                said,
+                at: decision.at,
+                view,
+                headings:
+                  decision.outcome === "accepted"
+                    ? HISTORY_DIFF_HEADINGS
+                    : DECLINED_DIFF_HEADINGS,
+              })
+      }
+    />
   );
 }
 
-function ViewButton(props: { readonly onPress: () => void }): ReactNode {
-  return (
-    <Button type="button" variant="ghost" size="sm" onClick={props.onPress}>
-      View
-    </Button>
-  );
-}
-
-/** One pull request raised, merged or closed; View opens it on GitHub. */
+/** One pull request raised, changed by another agent, merged or closed. It opens on GitHub. */
 function PullRequestRow(props: {
+  readonly event: PullRequestHappening;
   readonly rowIndex: number;
-  readonly event: PullRequestEvent;
-  readonly isNew: boolean;
-  readonly opens: OpenOverList | null;
-  readonly onOpen: (selection: OpenOverList) => void;
 }): ReactNode {
   const { event } = props;
   const openLink = useOpenLink();
   return (
     <ActivityRow
       rowIndex={props.rowIndex}
-      isNew={props.isNew}
       name={event.name}
-      opens={props.opens}
-      onOpen={props.onOpen}
       happened={
         <GivingWay
           lead="Pull request"
           text={`#${String(event.number)} ${event.kind}`}
+          mark={
+            <ExternalLink
+              role="img"
+              aria-label="Opens on GitHub"
+              className="size-3 shrink-0 text-muted-foreground"
+            />
+          }
         />
       }
       who={
         <Who
           author={event.by}
           // Whoever proposed it also raised it. Who merged or closed it is not
-          // known, and the name alone would say that they did.
+          // known, and the name alone would say that they did, or that who changed
+          // it had raised it.
           lead={{ words: "Proposed by", stays: event.kind !== "raised" }}
           hover={null}
         />
       }
       at={event.at}
-    >
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        aria-label={`View pull request #${String(event.number)}`}
-        onClick={(press) => void openLink(event.url, "github", press)}
-      >
-        View
-        <ExternalLink data-icon="inline-end" aria-hidden />
-      </Button>
-    </ActivityRow>
+      onOpen={(press) => void openLink(event.url, "github", press)}
+    />
   );
 }
 
 /**
- * One row of the table: the dot when it is new, the skill's name, which opens
- * the skill while the Skills tab lists it, what happened, who did it and when,
- * and its View. Narrow, it stacks: the name beside View, what happened, then
- * who and when.
+ * One row of the table: the skill's name, what happened, who did it and when.
+ * Narrow, it stacks: the name beside when, what happened, then who.
  */
 function ActivityRow(props: {
   readonly rowIndex: number;
-  readonly isNew: boolean;
   readonly name: string;
-  readonly opens: OpenOverList | null;
-  readonly onOpen: (selection: OpenOverList) => void;
   readonly happened: ReactNode;
   readonly who: ReactNode;
   readonly at: number;
-  readonly children: ReactNode;
+  /** Null for a row with nothing to open. */
+  readonly onOpen: ((press: MouseEvent<HTMLButtonElement>) => void) | null;
 }): ReactNode {
-  const { opens } = props;
-  return (
-    <div
-      role="row"
-      aria-rowindex={props.rowIndex}
-      className={cn(
-        "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-ui-sm",
-        // Narrow, only a screen reader has the heads, so the first row draws no line under the box's own.
-        props.rowIndex === FIRST_ROW_INDEX && "@max-xl/skills:border-t-0",
-        COLUMNS.grid,
-      )}
-    >
-      <div role="cell" className="flex min-w-0 items-center gap-1.5">
-        {/* Every row keeps the dot's slot, so names line up new or not. */}
-        <span className="flex w-1.5 shrink-0">
-          {props.isNew ? <NewDot words="New since you last looked" /> : null}
-        </span>
-        <TooltipWrapper
-          label={props.name}
-          side="top"
-          sideOffset={undefined}
-          align="start"
-        >
-          {opens === null ? (
-            <span className="min-w-0 truncate font-medium">{props.name}</span>
-          ) : (
-            <Button
-              type="button"
-              variant="plain-link"
-              size="inline"
-              className="max-w-full min-w-0 shrink"
-              onClick={() => props.onOpen(opens)}
-            >
-              <span className="truncate">{props.name}</span>
-            </Button>
-          )}
-        </TooltipWrapper>
-      </div>
-      <div
-        role="cell"
-        className="min-w-0 @max-xl/skills:col-span-full @max-xl/skills:row-start-2 @max-xl/skills:ps-3"
-      >
+  const { onOpen } = props;
+  const line = {
+    columns: COLUMNS,
+    className: "min-h-10 grid-cols-[minmax(0,1fr)_auto] gap-y-0.5",
+  };
+  const cells = (
+    <>
+      <TruncatedTextWithTooltip
+        text={props.name}
+        className="min-w-0 truncate font-medium"
+      />
+      <span className="min-w-0 @max-xl/skills:col-span-full @max-xl/skills:row-start-2">
         {props.happened}
-      </div>
-      <div
-        role="cell"
-        className="flex min-w-0 text-muted-foreground @max-xl/skills:row-start-3 @max-xl/skills:ps-3"
-      >
+      </span>
+      <span className="flex min-w-0 text-muted-foreground @max-xl/skills:col-span-full @max-xl/skills:row-start-3">
         {props.who}
-      </div>
-      <div
-        role="cell"
-        className="whitespace-nowrap text-muted-foreground tabular-nums @max-xl/skills:row-start-3 @max-xl/skills:justify-self-end"
-      >
+      </span>
+      <span className="whitespace-nowrap text-muted-foreground tabular-nums">
         <Age at={props.at} />
-      </div>
-      <div
-        role="cell"
-        // As high as its View, so that a row without one is as high as the others.
-        className="flex min-h-7 justify-end @max-xl/skills:col-start-2 @max-xl/skills:row-start-1"
-      >
-        {props.children}
-      </div>
-    </div>
+      </span>
+    </>
   );
-}
-
-function NewDot(props: { readonly words: string }): ReactNode {
   return (
-    <span className="flex shrink-0">
-      <span aria-hidden className="size-1.5 rounded-full bg-info" />
-      <span className="sr-only">{props.words}</span>
-    </span>
+    <TableSpan
+      columns={COLUMNS}
+      rowIndex={props.rowIndex}
+      className={lineAbove(props.rowIndex)}
+    >
+      {onOpen === null ? (
+        <TableRowPlain {...line}>{cells}</TableRowPlain>
+      ) : (
+        <TableRowButton {...line} onOpen={onOpen}>
+          {cells}
+        </TableRowButton>
+      )}
+    </TableSpan>
   );
 }
 
 /**
  * The Activity label's dot, while another tab is open: something the tab would
- * mark as new since they last looked.
+ * show as new since they last looked.
  */
 export function ActivityTabDot(props: {
   readonly environmentId: string;
@@ -571,7 +512,12 @@ export function ActivityTabDot(props: {
   if (props.activityOpen || !sinceSeen.data) return null;
   if (!whatHappened(sinceSeen.data, NEVER_SEEN).some(({ isNew }) => isNew))
     return null;
-  return <NewDot words="New changes since you last looked" />;
+  return (
+    <span className="flex shrink-0">
+      <span aria-hidden className="size-1.5 rounded-full bg-info" />
+      <span className="sr-only">New changes since you last looked</span>
+    </span>
+  );
 }
 
 /** What happened, whole on hover where it is cut. */
@@ -618,11 +564,16 @@ function DecisionWords(props: { readonly decision: SkillDecision }): ReactNode {
 function GivingWay(props: {
   readonly lead: string | null;
   readonly text: string;
+  /** A picture that stays with the words; null for none. */
+  readonly mark: ReactNode;
 }): ReactNode {
   return (
     <span className="flex h-lh min-w-0 flex-wrap content-end gap-x-1 overflow-hidden">
       {props.lead === null ? null : <span>{props.lead} </span>}
-      <span className="max-w-full truncate">{props.text}</span>
+      <span className="flex max-w-full min-w-0 items-center gap-1">
+        <span className="truncate">{props.text}</span>
+        {props.mark}
+      </span>
     </span>
   );
 }
@@ -656,7 +607,7 @@ function Who(props: {
         {lead?.stays === true ? (
           <span className="min-w-0 truncate">{whole}</span>
         ) : (
-          <GivingWay lead={lead?.words ?? null} text={name} />
+          <GivingWay lead={lead?.words ?? null} text={name} mark={null} />
         )}
       </span>
     </TooltipWrapper>

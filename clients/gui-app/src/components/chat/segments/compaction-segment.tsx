@@ -4,6 +4,10 @@ import { cn } from "@/lib/utils";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TraycerMarkdown } from "@/markdown";
+import {
+  useCardFind,
+  useOpenedByFind,
+} from "@/stores/chats/chat-find-force-store-context";
 
 interface CompactionSegmentProps {
   status: "streaming" | "completed" | "errored";
@@ -84,14 +88,19 @@ export function CompactionSegment(props: CompactionSegmentProps) {
   const isStreaming = status === "streaming";
   const isErrored = status === "errored";
   const readingWidth = useReadingWidthStyle();
-  const [expanded, setExpanded] = useState(false);
-  const toggleExpanded = (): void => setExpanded((current) => !current);
+  const [expanded, setExpanded] = useOpenedByFind(
+    useCardFind(props.findUnitId ?? ""),
+    useState(false),
+  );
+  const toggleExpanded = (): void => setExpanded(!expanded);
 
   // A failed compaction has no boundary, so there are no real metrics and no
   // summary to expand.
   const metricText = isErrored
     ? ""
     : compactionMetricText(preTokens, postTokens, durationMs);
+
+  const failure = isErrored && notApplied ? null : error;
 
   const hasSummary =
     status === "completed" && summary !== null && summary.length > 0;
@@ -129,7 +138,7 @@ export function CompactionSegment(props: CompactionSegmentProps) {
       data-chat-find-unit={props.findUnitId ?? undefined}
       className="flex w-full flex-col gap-1"
     >
-      <div className="flex items-center gap-3">
+      <div data-find-skip="" className="flex items-center gap-3">
         <span aria-hidden className="h-px flex-1 bg-border/60" />
         {hasSummary ? (
           <button
@@ -170,8 +179,8 @@ export function CompactionSegment(props: CompactionSegmentProps) {
           </TraycerMarkdown>
         </div>
       ) : null}
-      {!(isErrored && notApplied) && error !== null && error.length > 0 ? (
-        <div className="text-center text-ui-xs text-destructive">{error}</div>
+      {failure ? (
+        <div className="text-center text-ui-xs text-destructive">{failure}</div>
       ) : null}
     </div>
   );

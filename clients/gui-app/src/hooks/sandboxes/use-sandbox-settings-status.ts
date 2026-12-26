@@ -43,8 +43,14 @@ function readLiveHostAndEpoch(
   };
 }
 
-/** A wake or connection change needs its own receipt; background polls keep that receipt valid. */
-export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
+/**
+ * A wake or connection change needs its own receipt; background polls keep that receipt valid.
+ * While `reading` is false the host is not asked, and the last receipt stays.
+ */
+export function useSandboxSettingsStatus(
+  sandbox: SandboxSummary | null,
+  reading: boolean,
+) {
   const hostId = sandbox?.hostId ?? null;
   const directory = useHostBinding()?.directory ?? null;
   const host = useHostDirectoryEntry(hostId);
@@ -60,10 +66,11 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     stamp,
     registrationEpoch,
   });
+  const asks = reading && episode.awake && hostId !== null;
   const supported = useHostMethodSupport(hostId, "environment.status");
   const capability = useHostCapabilityProbe({
     client,
-    stale: episode.awake && hostId !== null && supported !== true,
+    stale: asks && supported !== true,
     incarnation: episode.cacheIdentity,
   });
   const query = useHostQuery<HostRpcRegistry, "environment.status">({
@@ -72,7 +79,7 @@ export function useSandboxSettingsStatus(sandbox: SandboxSummary | null) {
     method: "environment.status",
     params: {},
     options: {
-      enabled: episode.awake && hostId !== null && supported === true,
+      enabled: asks && supported === true,
       poll: true,
       staleTime: 0,
       gcTime: 0,

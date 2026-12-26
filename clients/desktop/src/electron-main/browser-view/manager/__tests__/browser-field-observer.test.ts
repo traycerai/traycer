@@ -5,8 +5,9 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
+import type { BrowserCdpInputCommand } from "../browser-view-agent-focus";
 import {
   BROWSER_FIELD_READER_BINDING,
   BROWSER_FIELD_READER_OBSERVE,
@@ -36,6 +37,44 @@ const ROOT_TARGET = { kind: "root" } as const;
 const require = createRequire(import.meta.url);
 const runFile = promisify(execFile);
 const successfulStopResponse = { result: { type: "undefined" } } as const;
+const MOUSE_PRESS: BrowserCdpInputCommand = {
+  kind: "cdpDispatchPointerEvent",
+  type: "mousePressed",
+  x: 1,
+  y: 2,
+  button: "left",
+  buttons: 1,
+  modifiers: 0,
+  clickCount: 1,
+  deltaX: null,
+  deltaY: null,
+  frameDocument: null,
+};
+const TOUCH_START: BrowserCdpInputCommand = {
+  kind: "cdpDispatchTouchEvent",
+  type: "touchStart",
+  touchPoints: [{ x: 1, y: 2, id: 0 }],
+  modifiers: null,
+  timestamp: null,
+  frameDocument: null,
+};
+
+function keyCommand(type: "keyDown" | "keyUp"): BrowserCdpInputCommand {
+  return {
+    kind: "cdpDispatchKeyEvent",
+    type,
+    key: "Delete",
+    code: "Delete",
+    text: null,
+    modifiers: 0,
+    unmodifiedText: null,
+    windowsVirtualKeyCode: 46,
+    location: 0,
+    isKeypad: false,
+    autoRepeat: false,
+    commands: [],
+  };
+}
 
 function composingEdit(
   targetToken: string,
@@ -114,6 +153,14 @@ function setup(executionContextId: number) {
   return { ...harness, observer: new BrowserFieldObserver(harness.session) };
 }
 
+type ReportedField = {
+  readonly session: BrowserDebugSession;
+  readonly observer: BrowserFieldObserver;
+  readonly reader: SubscribedReader;
+  readonly page: FakeDebugger;
+  readonly field: FieldModel;
+};
+
 /** Settles with `"pending"` after the work already queued has run, never on a clock. */
 async function answeredAtOnce<T>(answer: Promise<T>): Promise<T | "pending"> {
   return Promise.race([
@@ -186,6 +233,133 @@ function emitSample(
   );
 }
 
+interface FieldModel {
+  /** Off for a page that reports nothing by itself. */
+  reporting: boolean;
+  /** The page changes the field by itself, and reports it. */
+  show(change: Partial<BrowserFieldReaderSample>): void;
+  /** A report that does not change the field. */
+  stale(change: Partial<BrowserFieldReaderSample>): void;
+}
+
+/** `field` with `text` where `from` to `to` were, and the caret behind it. */
+function spliced(
+  field: BrowserFieldReaderSample,
+  from: number,
+  to: number,
+  text: string,
+): BrowserFieldReaderSample {
+  const next = field.text.slice(0, from) + text + field.text.slice(to);
+  const caret = from + text.length;
+  const { composingStart, composingEnd } = field;
+  return {
+    ...field,
+    text: next,
+    selectionStart: caret,
+    selectionEnd: caret,
+    composingStart:
+      composingStart === null ? null : Math.min(composingStart, next.length),
+    composingEnd:
+      composingEnd === null ? null : Math.min(composingEnd, next.length),
+  };
+}
+
+/**
+ * What one input command leaves in the field, or `null` for a command that
+ * puts no text there. Keys that take a composition back leave the page showing
+ * it, as in Chromium.
+ */
+function typedInto(
+  field: BrowserFieldReaderSample,
+  method: string,
+  params: Record<string, unknown>,
+): BrowserFieldReaderSample | null {
+  const { selectionStart: start, selectionEnd: end } = field;
+  const from = field.composingStart ?? start;
+  const to = field.composingEnd ?? end;
+  const text = String(params.text);
+  switch (method) {
+    case "Input.insertText":
+      return {
+        ...spliced(field, from, to, text),
+        composingStart: null,
+        composingEnd: null,
+      };
+    case "Input.imeSetComposition":
+      return {
+        ...spliced(field, from, to, text),
+        composingStart: text === "" ? null : from,
+        composingEnd: text === "" ? null : from + text.length,
+      };
+    case "Input.dispatchKeyEvent": {
+      if (params.type === "char") return spliced(field, start, end, text);
+      if (params.type !== "rawKeyDown") return null;
+      if (start !== end) return spliced(field, start, end, "");
+      if (params.key === "Backspace")
+        return spliced(field, Math.max(start - 1, 0), end, "");
+      return params.key === "Delete"
+        ? spliced(field, start, end + 1, "")
+        : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/**
+ * The page's side of a field with "hi yo" in it and the caret before "yo": it
+ * takes the input, answers an observation with what it holds, and reports each
+ * change by itself.
+ */
+function fieldModel(
+  page: FakeDebugger,
+  executionContextId: number,
+): FieldModel {
+  let field: BrowserFieldReaderSample = {
+    ...sample,
+    text: "hi yo",
+    selectionStart: 3,
+    selectionEnd: 3,
+  };
+  let sampleSeq = 0;
+  function report(shown: BrowserFieldReaderSample): void {
+    sampleSeq += 1;
+    emitSample(page, executionContextId, { ...shown, sampleSeq });
+  }
+  const model: FieldModel = {
+    reporting: true,
+    show: (change) => {
+      field = { ...field, ...change };
+      report(field);
+    },
+    stale: (change) => report({ ...field, ...change }),
+  };
+  page.onSendCommand = ({ method, params }) => {
+    if (params.expression === BROWSER_FIELD_READER_OBSERVE) {
+      sampleSeq += 1;
+      page.responses.set(`Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`, {
+        result: { value: { ...field, sampleSeq } },
+      });
+      return;
+    }
+    const next = typedInto(field, method, params);
+    if (next === null) return;
+    field = next;
+    if (model.reporting) report(field);
+  };
+  return model;
+}
+
+/** A field command answered as applied, with `text` in the field. */
+function appliedWith(text: string) {
+  return {
+    kind: "cdpApplyTextEdit",
+    ok: true,
+    outcome: "applied",
+    sample: expect.objectContaining({ text }),
+  };
+}
+
 function runtimeExpressionCount(
   commands: readonly { method: string; params: Record<string, unknown> }[],
   expression: string,
@@ -206,6 +380,105 @@ function hasMonotonicSampleSequence(
     previous = fieldSample.sampleSeq;
   }
   return true;
+}
+
+const letter: Extract<BrowserCdpTextEditOperation, { kind: "edit" }> = {
+  kind: "edit",
+  documentToken: "document-1",
+  targetToken: "target-1",
+  deleteBefore: 0,
+  deleteAfter: 0,
+  replaceComposing: false,
+  expectedSelection: null,
+  text: "a",
+  composing: false,
+};
+const deletion = { ...letter, deleteBefore: 1 };
+const select = {
+  kind: "select",
+  documentToken: "document-1",
+  targetToken: "target-1",
+  selectionStart: 0,
+  selectionEnd: 1,
+} as const;
+const sentUnasked = {
+  kind: "cdpApplyTextEdit",
+  ok: true,
+  outcome: "applied",
+  sample: null,
+} as const;
+const refusedUnsent = {
+  kind: "cdpApplyTextEdit",
+  ok: true,
+  outcome: "target-changed",
+  sample: null,
+  compositionNotSent: true,
+} as const;
+
+function useFakeClock(): void {
+  vi.useFakeTimers({
+    toFake: [
+      "Date",
+      "setTimeout",
+      "clearTimeout",
+      "setImmediate",
+      "performance",
+    ],
+  });
+}
+
+/** Lets the clock reach `ms`, then runs the one turn the app waits after its timer. */
+async function passAndTurn(ms: number): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
+  await vi.advanceTimersToNextTimerAsync();
+}
+
+function applyToField(
+  h: { readonly session: BrowserDebugSession },
+  operation: BrowserCdpTextEditOperation,
+) {
+  return h.session.dispatch(ROOT_TARGET, {
+    kind: "cdpApplyTextEdit",
+    operation,
+  });
+}
+
+function insertedTexts(debuggerSession: FakeDebugger): unknown[] {
+  return debuggerSession.commands
+    .filter((command) => command.method === "Input.insertText")
+    .map((command) => command.params.text);
+}
+
+/** What went to the page to put text there or take it away, in order, from `from` on. */
+function textInput(debuggerSession: FakeDebugger, from: number): string[] {
+  return debuggerSession.commands.slice(from).flatMap(({ method, params }) => {
+    switch (method) {
+      case "Input.insertText":
+        return [`insert:${String(params.text)}`];
+      case "Input.imeSetComposition":
+        return [`compose:${String(params.text)}`];
+      case "Input.dispatchKeyEvent":
+        return [`${String(params.type)}:${String(params.key)}`];
+      default:
+        return [];
+    }
+  });
+}
+
+const BACKSPACE = ["rawKeyDown:Backspace", "keyUp:Backspace"];
+
+function typed(text: string): string[] {
+  return [...text].map((character) => `char:${character}`);
+}
+
+/** Every expression sent to the page that names `call`, in order. */
+function sentCalls(debuggerSession: FakeDebugger, call: string): string[] {
+  return debuggerSession.commands
+    .filter((command) => command.method === "Runtime.evaluate")
+    .map((command) => String(command.params.expression))
+    .filter((expression) =>
+      expression.includes(`traycerFieldReader?.${call}(`),
+    );
 }
 
 afterEach(() => {
@@ -611,15 +884,15 @@ describe("BrowserFieldObserver", () => {
     }
   });
 
-  it("cancels a queued edit on navigation while the active edit keeps its turn", async () => {
+  it("sends the active prepared edit when a load starts, and the queued one by what the page reports, unasked", async () => {
     const h = setup(61);
+    const field = fieldModel(h.webContents.debugger, 61);
     const reader = subscribe(h.observer);
     let releaseSecondHandler: () => void = () => {};
     const secondHandlerEntered = new Promise<void>((resolve) => {
       releaseSecondHandler = resolve;
     });
     let handlerCalls = 0;
-    let deferredMatchesPending = false;
     try {
       await expect(reader.ready).resolves.toBe(true);
       reader.subscription.setEnabled(true, 1);
@@ -640,7 +913,6 @@ describe("BrowserFieldObserver", () => {
         "matches(",
         undefined,
       );
-      deferredMatchesPending = true;
 
       const commandStart = h.webContents.debugger.commands.length;
       const activeEdit = h.session.dispatch(ROOT_TARGET, {
@@ -667,10 +939,7 @@ describe("BrowserFieldObserver", () => {
           ),
       );
 
-      let activeSettled = false;
-      void activeEdit.then(() => {
-        activeSettled = true;
-      });
+      field.show({ selectionStart: 2 });
       const queuedEdit = h.session.dispatch(ROOT_TARGET, {
         kind: "cdpApplyTextEdit",
         operation: {
@@ -687,14 +956,13 @@ describe("BrowserFieldObserver", () => {
       });
       await secondHandlerEntered;
 
+      useFakeClock();
       h.observer.navigationStarted();
-      await expect(queuedEdit).resolves.toEqual({
-        kind: "cdpApplyTextEdit",
-        ok: true,
-        outcome: "target-changed",
-        sample: null,
-      });
-      expect(activeSettled).toBe(false);
+      await passAndTurn(50);
+      await expect(activeEdit).resolves.toEqual(appliedWith("hiactive edityo"));
+      await expect(queuedEdit).resolves.toEqual(
+        appliedWith("hiactive equeued edityo"),
+      );
       expect(
         h.webContents.debugger.commands
           .slice(commandStart)
@@ -704,39 +972,15 @@ describe("BrowserFieldObserver", () => {
               String(command.params.expression).includes('"deleteBefore":3'),
           ),
       ).toBe(false);
-      expect(
-        h.webContents.debugger.commands
-          .slice(commandStart)
-          .some((command) => command.method === "Input.insertText"),
-      ).toBe(false);
-
-      h.webContents.debugger.resolveResponseForExpression(
-        "Runtime.evaluate",
-        "matches(",
-        undefined,
-        { result: { value: true } },
-      );
-      deferredMatchesPending = false;
-      await expect(activeEdit).resolves.toEqual({
-        kind: "cdpApplyTextEdit",
-        ok: true,
-        outcome: "target-changed",
-        sample: null,
-      });
-      expect(
-        h.webContents.debugger.commands
-          .slice(commandStart)
-          .some((command) => command.method === "Input.insertText"),
-      ).toBe(false);
+      expect(textInput(h.webContents.debugger, commandStart)).toEqual([
+        ...typed("active edit"),
+        ...BACKSPACE,
+        ...BACKSPACE,
+        ...BACKSPACE,
+        ...typed("queued edit"),
+      ]);
     } finally {
-      if (deferredMatchesPending) {
-        h.webContents.debugger.resolveResponseForExpression(
-          "Runtime.evaluate",
-          "matches(",
-          undefined,
-          { result: { value: false } },
-        );
-      }
+      vi.useRealTimers();
       reader.subscription.release();
       h.session.dispose();
     }
@@ -1260,102 +1504,41 @@ describe("BrowserFieldObserver", () => {
     }
   });
 
-  it("stops a deferred start in its original context after cancelled navigation", async () => {
+  it("answers an edit from the reports of a start still unanswered when a load started", async () => {
     const h = setup(48);
     const reader = subscribe(h.observer);
-    let deferredStartConsumed = false;
     try {
       await expect(reader.ready).resolves.toBe(true);
+      h.session.setFieldEditHandler(h.observer.apply.bind(h.observer));
       h.webContents.debugger.deferResponse("Runtime.evaluate", undefined);
       reader.subscription.setEnabled(true, 1);
-      await h.webContents.debugger.until(() =>
-        h.webContents.debugger.commands.some(
-          (command) =>
-            command.method === "Runtime.evaluate" &&
-            command.params.contextId === 48 &&
-            command.params.expression === BROWSER_FIELD_READER_START,
-        ),
-      );
-      deferredStartConsumed = true;
-
-      h.webContents.debugger.responses.set("Page.createIsolatedWorld", {
-        executionContextId: 49,
-      });
-      h.observer.navigationStarted();
-      h.observer.navigationSettled();
       await h.webContents.debugger.until(
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_SOURCE,
-          ) >= 2,
+            BROWSER_FIELD_READER_START,
+          ) === 1,
       );
-      await h.webContents.debugger.until(() =>
-        h.webContents.debugger.commands.some(
-          (command) =>
-            command.method === "Runtime.evaluate" &&
-            command.params.contextId === 49 &&
-            command.params.expression === BROWSER_FIELD_READER_START,
-        ),
-      );
-      await reader.waitForSamples(1);
+      const field = fieldModel(h.webContents.debugger, 48);
 
-      h.webContents.debugger.resolveResponse("Runtime.evaluate", undefined, {});
-      deferredStartConsumed = false;
-      await h.webContents.debugger.until(() =>
-        h.webContents.debugger.commands.some(
-          (command) =>
-            command.method === "Runtime.evaluate" &&
-            command.params.contextId === 48 &&
-            command.params.expression === BROWSER_FIELD_READER_STOP,
-        ),
+      h.observer.navigationStarted();
+      field.show({});
+
+      await expect(applyToField(h, letter)).resolves.toEqual(
+        appliedWith("hi ayo"),
       );
-      expect(
-        h.webContents.debugger.commands.filter(
-          (command) =>
-            command.method === "Runtime.evaluate" &&
-            command.params.expression === BROWSER_FIELD_READER_STOP,
-        ),
-      ).toEqual([
-        expect.objectContaining({
-          params: { contextId: 48, expression: BROWSER_FIELD_READER_STOP },
-        }),
+      expect(reader.samples.map(({ text }) => text)).toEqual([
+        "hi yo",
+        "hi ayo",
       ]);
-
-      emitSample(h.webContents.debugger, 49, {
-        ...sample,
-        sampleSeq: 1,
-        text: "newer document reader remains active",
-      });
-      expect(reader.samples.at(-1)?.text).toBe(
-        "newer document reader remains active",
-      );
-
-      reader.subscription.release();
-      await h.webContents.debugger.until(() =>
-        h.webContents.debugger.commands.some(
-          (command) =>
-            command.method === "Runtime.evaluate" &&
-            command.params.contextId === 49 &&
-            command.params.expression === BROWSER_FIELD_READER_STOP,
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_STOP,
         ),
-      );
-      const stopContexts = h.webContents.debugger.commands
-        .filter(
-          (command) =>
-            command.method === "Runtime.evaluate" &&
-            command.params.expression === BROWSER_FIELD_READER_STOP,
-        )
-        .map((command) => command.params.contextId);
-      expect(stopContexts).toEqual([48, 49]);
+      ).toBe(0);
     } finally {
-      if (deferredStartConsumed) {
-        h.webContents.debugger.resolveResponse(
-          "Runtime.evaluate",
-          undefined,
-          {},
-        );
-      }
+      h.webContents.debugger.resolveResponse("Runtime.evaluate", undefined, {});
       reader.subscription.release();
       h.session.dispose();
     }
@@ -1506,6 +1689,8 @@ describe("BrowserFieldObserver", () => {
       );
       deferredStopPending = true;
       h.observer.navigationStarted();
+      reader.subscription.setEnabled(false, 1);
+      reader.subscription.setEnabled(true, 2);
       await h.webContents.debugger.until(() =>
         h.webContents.debugger.commands.some(
           (command) =>
@@ -1990,7 +2175,7 @@ describe("BrowserFieldObserver", () => {
     }
   });
 
-  it("stops the old reader before the last capture leaves during navigation", async () => {
+  it("stops the reader when the last capture leaves during a load, not at its start", async () => {
     const h = setup(46);
     const reader = subscribe(h.observer);
     try {
@@ -2003,22 +2188,12 @@ describe("BrowserFieldObserver", () => {
       );
 
       h.observer.navigationStarted();
-      await h.webContents.debugger.until(() =>
-        h.webContents.debugger.commands.some(
-          (command) =>
-            command.method === "Runtime.evaluate" &&
-            command.params.contextId === 46 &&
-            command.params.expression === BROWSER_FIELD_READER_STOP,
-        ),
-      );
       expect(
-        h.webContents.debugger.commands.filter(
-          (command) =>
-            command.method === "Runtime.evaluate" &&
-            command.params.contextId === 46 &&
-            command.params.expression === BROWSER_FIELD_READER_STOP,
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_STOP,
         ),
-      ).toHaveLength(1);
+      ).toBe(0);
 
       reader.subscription.release();
       await h.webContents.debugger.until(
@@ -2034,6 +2209,12 @@ describe("BrowserFieldObserver", () => {
         runtimeExpressionCount(
           h.webContents.debugger.commands,
           BROWSER_FIELD_READER_SOURCE,
+        ),
+      ).toBe(1);
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_STOP,
         ),
       ).toBe(1);
     } finally {
@@ -3561,6 +3742,7 @@ describe("BrowserFieldObserver", () => {
         ok: true,
         outcome: "target-changed",
         sample: null,
+        compositionNotSent: true,
       });
     } finally {
       reader.subscription.release();
@@ -3759,7 +3941,6 @@ describe("BrowserFieldObserver", () => {
     ["malformed matches result", "malformed-matches"],
     ["failed matches RPC", "failed-matches"],
     ["missing refusal snapshot", "missing-snapshot"],
-    ["invalid context", "invalid-context"],
   ] as const)(
     "does not claim composition was unsent after a %s",
     async (_label, scenario) => {
@@ -3817,7 +3998,6 @@ describe("BrowserFieldObserver", () => {
             { result: { value: sample } },
           );
         }
-        if (scenario === "invalid-context") h.observer.navigationStarted();
         const result = await h.session.dispatch(ROOT_TARGET, {
           kind: "cdpApplyTextEdit",
           operation: composingEdit("target-1", "private composing text"),
@@ -3834,13 +4014,6 @@ describe("BrowserFieldObserver", () => {
               kind: "cdp_error",
               message: "The field edit could not be applied.",
             },
-          });
-        } else if (scenario === "invalid-context") {
-          expect(result).toMatchObject({
-            kind: "cdpApplyTextEdit",
-            ok: true,
-            outcome: "target-changed",
-            sample: null,
           });
         } else {
           expect(result).toMatchObject({
@@ -3896,6 +4069,7 @@ describe("BrowserFieldObserver", () => {
       );
 
       h.observer.navigationStarted();
+      h.observer.documentCommitted();
       h.webContents.debugger.resolveResponse(
         "Input.imeSetComposition",
         undefined,
@@ -4038,4 +4212,1082 @@ describe("BrowserFieldObserver", () => {
       }
     },
   );
+
+  describe("with a field the page has reported", () => {
+    const releases: Array<() => void> = [];
+
+    beforeEach(() => {
+      useFakeClock();
+    });
+
+    afterEach(() => {
+      for (const release of releases.splice(0)) release();
+      vi.useRealTimers();
+    });
+
+    async function reportedField(
+      executionContextId: number,
+    ): Promise<ReportedField> {
+      const h = setup(executionContextId);
+      const field = fieldModel(h.webContents.debugger, executionContextId);
+      const reader = subscribe(h.observer);
+      releases.push(() => {
+        reader.subscription.release();
+        h.session.dispose();
+      });
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      h.session.setFieldEditHandler(h.observer.apply.bind(h.observer));
+      for (const call of ["prepareEdit(", "matches(", "setSelection("])
+        h.webContents.debugger.responses.set(`Runtime.evaluate:${call}`, {
+          result: { value: true },
+        });
+      return {
+        session: h.session,
+        observer: h.observer,
+        reader,
+        page: h.webContents.debugger,
+        field,
+      };
+    }
+
+    /** Leaves the next `prepareEdit` unanswered, and waits until it is sent. */
+    async function applyUpToPrepare(
+      h: ReportedField,
+      operation: BrowserCdpTextEditOperation,
+    ) {
+      h.page.deferResponseForExpression(
+        "Runtime.evaluate",
+        "prepareEdit(",
+        undefined,
+      );
+      const applied = applyToField(h, operation);
+      await h.page.until(() => sentCalls(h.page, "prepareEdit").length === 1);
+      return { applied };
+    }
+
+    function answerPrepare(page: FakeDebugger): void {
+      page.resolveResponseForExpression(
+        "Runtime.evaluate",
+        "prepareEdit(",
+        undefined,
+        { result: { value: true } },
+      );
+    }
+
+    describe("while a load holds the page's answers back", () => {
+      it("sends a letter and a deletion without a question, and answers them and a read from the reports", async () => {
+        const h = await reportedField(80);
+        h.observer.navigationStarted();
+
+        await expect(applyToField(h, letter)).resolves.toEqual(
+          appliedWith("hi ayo"),
+        );
+        await expect(
+          applyToField(h, { ...deletion, text: "" }),
+        ).resolves.toEqual(appliedWith("hi yo"));
+        await expect(
+          applyToField(h, {
+            kind: "read",
+            documentToken: "document-1",
+            targetToken: "target-1",
+          }),
+        ).resolves.toEqual(appliedWith("hi yo"));
+        await expect(applyToField(h, select)).resolves.toEqual({
+          kind: "cdpApplyTextEdit",
+          ok: true,
+          outcome: "target-changed",
+          sample: null,
+        });
+
+        expect(textInput(h.page, 0)).toEqual([...typed("a"), ...BACKSPACE]);
+        for (const call of ["prepareEdit", "matches", "setSelection"])
+          expect(sentCalls(h.page, call)).toEqual([]);
+      });
+
+      it.each([
+        {
+          what: "sends a letter",
+          operation: letter,
+          text: "hi ayo",
+          input: typed("a"),
+        },
+        {
+          what: "sends a deletion by what the page reported",
+          operation: deletion,
+          text: "hiayo",
+          input: [...BACKSPACE, ...typed("a")],
+        },
+      ])(
+        "$what 50 ms into a load that leaves its question unanswered",
+        async ({ operation, text, input }) => {
+          const h = await reportedField(81);
+          const { applied } = await applyUpToPrepare(h, operation);
+          let settled = false;
+          void applied.then(() => {
+            settled = true;
+          });
+
+          h.observer.navigationStarted();
+          await vi.advanceTimersByTimeAsync(49);
+          expect(settled).toBe(false);
+          expect(textInput(h.page, 0)).toEqual([]);
+          await passAndTurn(1);
+
+          expect(settled).toBe(true);
+          await expect(applied).resolves.toEqual(appliedWith(text));
+          expect(textInput(h.page, 0)).toEqual(input);
+        },
+      );
+
+      it("sends a deletion prepared within the 50 ms, without asking whether it still matches", async () => {
+        const h = await reportedField(82);
+        const { applied } = await applyUpToPrepare(h, deletion);
+
+        h.field.show({ selectionStart: 2 });
+        h.observer.navigationStarted();
+        await vi.advanceTimersByTimeAsync(20);
+        answerPrepare(h.page);
+
+        await expect(applied).resolves.toEqual(appliedWith("hiayo"));
+        expect(textInput(h.page, 0)).toEqual(typed("a"));
+        expect(sentCalls(h.page, "matches")).toEqual([]);
+      });
+
+      it("goes on with the open word in its field, as keys, until a commit ends it", async () => {
+        const h = await reportedField(83);
+        await applyToField(h, { ...letter, text: "n", composing: true });
+        const beforeLoad = h.page.commands.length;
+        h.observer.navigationStarted();
+        const update = composingEdit("target-1", "ni");
+
+        await expect(applyToField(h, update)).resolves.toEqual(
+          appliedWith("hi niyo"),
+        );
+        await expect(
+          applyToField(h, composingEdit("target-other", "ni")),
+        ).resolves.toEqual(refusedUnsent);
+        await expect(
+          applyToField(h, { ...update, text: "done", composing: false }),
+        ).resolves.toEqual(appliedWith("hi doneyo"));
+        await expect(applyToField(h, update)).resolves.toEqual(refusedUnsent);
+
+        expect(textInput(h.page, beforeLoad)).toEqual([
+          ...BACKSPACE,
+          ...typed("ni"),
+          ...BACKSPACE,
+          ...BACKSPACE,
+          ...typed("done"),
+        ]);
+      });
+
+      it.each([
+        { what: "the same composing text again", composing: true },
+        { what: "the commit of the word typed as letters", composing: false },
+      ])(
+        "answers $what at once, with no key and no new report",
+        async ({ composing }) => {
+          const h = await reportedField(109);
+          h.observer.navigationStarted();
+          await applyToField(h, { ...letter, text: "ni", composing: true });
+          const before = h.page.commands.length;
+          let settled = false;
+
+          const applied = applyToField(h, {
+            ...composingEdit("target-1", "ni"),
+            composing,
+          });
+          void applied.then(() => {
+            settled = true;
+          });
+          await vi.advanceTimersByTimeAsync(0);
+
+          expect(settled).toBe(true);
+          await expect(applied).resolves.toEqual(appliedWith("hi niyo"));
+          expect(textInput(h.page, before)).toEqual([]);
+        },
+      );
+
+      it("takes a word composed before the load back whole, and after that only what differs", async () => {
+        const h = await reportedField(92);
+        await applyToField(h, { ...letter, text: "n", composing: true });
+        h.observer.navigationStarted();
+        async function inputFor(text: string): Promise<string[]> {
+          const before = h.page.commands.length;
+          await applyToField(h, composingEdit("target-1", text));
+          return textInput(h.page, before);
+        }
+
+        await expect(inputFor("ni")).resolves.toEqual([
+          ...BACKSPACE,
+          ...typed("ni"),
+        ]);
+        await expect(inputFor("nin")).resolves.toEqual(typed("n"));
+        await expect(inputFor("no")).resolves.toEqual([
+          ...BACKSPACE,
+          ...BACKSPACE,
+          ...typed("o"),
+        ]);
+      });
+
+      const otherInput: ReadonlyArray<{
+        readonly what: string;
+        readonly command: BrowserCdpInputCommand;
+        readonly ends: boolean;
+      }> = [
+        { what: "a mouse press", command: MOUSE_PRESS, ends: true },
+        { what: "a touch start", command: TOUCH_START, ends: true },
+        { what: "a key down", command: keyCommand("keyDown"), ends: true },
+        {
+          what: "a select",
+          command: { kind: "cdpApplyTextEdit", operation: select },
+          ends: true,
+        },
+        { what: "a key up", command: keyCommand("keyUp"), ends: false },
+      ];
+
+      /** A load that is cancelled, with "ni" typed into it as letters. */
+      async function afterWordTypedAsLetters(
+        executionContextId: number,
+      ): Promise<ReportedField> {
+        const h = await reportedField(executionContextId);
+        h.observer.navigationStarted();
+        await applyToField(h, {
+          ...letter,
+          text: "ni",
+          composing: true,
+        });
+        const reports = h.reader.samples.length;
+        h.observer.navigationSettled();
+        await h.reader.waitForSamples(reports + 1);
+        return h;
+      }
+
+      const range = (deleteBefore: number): string =>
+        `"deleteBefore":${deleteBefore},"deleteAfter":0,"replaceComposing":false`;
+
+      it.each([
+        { composing: true, command: "compose:nin" },
+        { composing: false, command: "insert:nin" },
+      ])(
+        "has the page select a word typed as letters before $command takes its place",
+        async ({ composing, command }) => {
+          const h = await afterWordTypedAsLetters(93);
+          const before = h.page.commands.length;
+
+          await applyToField(h, {
+            ...composingEdit("target-1", "nin"),
+            composing,
+            deleteBefore: 7,
+            deleteAfter: 1,
+          });
+
+          expect(sentCalls(h.page, "prepareEdit")).toEqual([
+            expect.stringContaining(range(2)),
+          ]);
+          expect(textInput(h.page, before)).toEqual([command]);
+        },
+      );
+
+      it("has the page select a word typed as letters before it is cancelled", async () => {
+        const h = await afterWordTypedAsLetters(108);
+        const before = h.page.commands.length;
+
+        await applyToField(h, composingEdit("target-1", ""));
+
+        expect(sentCalls(h.page, "prepareEdit")).toEqual([
+          expect.stringContaining(range(2)),
+        ]);
+        expect(textInput(h.page, before)).toEqual(["compose:"]);
+      });
+
+      it.each([0, 3])(
+        "asks for the edit's own range, %i before, when it does not replace the word typed as letters",
+        async (deleteBefore) => {
+          const h = await afterWordTypedAsLetters(94);
+          const before = h.page.commands.length;
+
+          await applyToField(h, {
+            ...composingEdit("target-1", "nin"),
+            deleteBefore,
+            replaceComposing: false,
+          });
+
+          expect(sentCalls(h.page, "prepareEdit")).toEqual([
+            expect.stringContaining(range(deleteBefore)),
+          ]);
+          expect(textInput(h.page, before)).toEqual(["compose:nin"]);
+        },
+      );
+
+      it.each([
+        { text: "nin", input: typed("nin") },
+        { text: "", input: BACKSPACE },
+      ])(
+        "puts '$text' over the selected word by keys when a second load starts",
+        async ({ text, input }) => {
+          const h = await afterWordTypedAsLetters(104);
+          const before = h.page.commands.length;
+          h.page.deferResponseForExpression(
+            "Runtime.evaluate",
+            "matches(",
+            undefined,
+          );
+          const applied = applyToField(h, composingEdit("target-1", text));
+          await h.page.until(() => sentCalls(h.page, "matches").length === 1);
+
+          h.observer.navigationStarted();
+          h.page.resolveResponseForExpression(
+            "Runtime.evaluate",
+            "matches(",
+            undefined,
+            { result: { value: true } },
+          );
+
+          await expect(applied).resolves.toMatchObject({ outcome: "applied" });
+          expect(textInput(h.page, before)).toEqual(input);
+        },
+      );
+
+      it("refuses the word typed as letters when a second load leaves its selection unanswered", async () => {
+        const h = await afterWordTypedAsLetters(105);
+        const before = h.page.commands.length;
+        const { applied } = await applyUpToPrepare(
+          h,
+          composingEdit("target-1", "nin"),
+        );
+
+        h.observer.navigationStarted();
+        await passAndTurn(50);
+
+        await expect(applied).resolves.toEqual(refusedUnsent);
+        expect(textInput(h.page, before)).toEqual([]);
+      });
+
+      it.each(otherInput)(
+        "has the page select a word typed as letters after $what only where that cannot have ended it (ends: $ends)",
+        async ({ command, ends }) => {
+          const h = await afterWordTypedAsLetters(106);
+          await expect(
+            h.session.dispatch(ROOT_TARGET, command),
+          ).resolves.toMatchObject({
+            ok: true,
+          });
+          const before = h.page.commands.length;
+
+          await expect(
+            applyToField(h, composingEdit("target-1", "nin")),
+          ).resolves.toMatchObject(
+            ends
+              ? {
+                  outcome: "target-changed",
+                  sample: { mode: "mirrored" },
+                  compositionNotSent: true,
+                }
+              : { outcome: "applied" },
+          );
+
+          expect(sentCalls(h.page, "prepareEdit")).toHaveLength(ends ? 0 : 1);
+          expect(textInput(h.page, before)).toEqual(
+            ends ? [] : ["compose:nin"],
+          );
+        },
+      );
+
+      it.each([
+        { what: "a line break", text: "a\nb" },
+        { what: "a control character", text: "a\u0007" },
+        { what: "101 letters", text: "a".repeat(101) },
+      ])("refuses $what and sends nothing", async ({ text }) => {
+        const h = await reportedField(95);
+        h.observer.navigationStarted();
+
+        await expect(applyToField(h, { ...letter, text })).resolves.toEqual(
+          refusedUnsent,
+        );
+
+        expect(textInput(h.page, 0)).toEqual([]);
+      });
+
+      it("refuses to replace a word that holds an emoji", async () => {
+        const h = await reportedField(96);
+        await applyToField(h, {
+          ...letter,
+          text: "\u{1f44d}",
+          composing: true,
+        });
+        const beforeLoad = h.page.commands.length;
+        h.observer.navigationStarted();
+
+        await expect(
+          applyToField(h, composingEdit("target-1", "a")),
+        ).resolves.toEqual(refusedUnsent);
+
+        expect(textInput(h.page, beforeLoad)).toEqual([]);
+      });
+
+      it.each(otherInput)(
+        "replaces an open word after $what only where that cannot have ended it (ends: $ends)",
+        async ({ command, ends }) => {
+          const h = await reportedField(97);
+          await applyToField(h, { ...letter, text: "n", composing: true });
+          await expect(
+            h.session.dispatch(ROOT_TARGET, command),
+          ).resolves.toMatchObject({
+            ok: true,
+          });
+          const beforeLoad = h.page.commands.length;
+          h.observer.navigationStarted();
+
+          await expect(
+            applyToField(h, composingEdit("target-1", "ni")),
+          ).resolves.toEqual(ends ? refusedUnsent : appliedWith("hi niyo"));
+
+          expect(textInput(h.page, beforeLoad)).toEqual(
+            ends ? [] : [...BACKSPACE, ...typed("ni")],
+          );
+        },
+      );
+
+      it.each([
+        {
+          what: "sends keys",
+          text: "a",
+          result: appliedWith("hi ayo"),
+          input: typed("a"),
+        },
+        {
+          what: "refuses a line break as unsent",
+          text: "a\nb",
+          result: refusedUnsent,
+          input: [],
+        },
+      ])(
+        "$what when the load starts between the check and its answer",
+        async ({ text, result, input }) => {
+          const h = await reportedField(98);
+          h.page.deferResponseForExpression(
+            "Runtime.evaluate",
+            "matches(",
+            undefined,
+          );
+          const applied = applyToField(h, { ...letter, text });
+          await h.page.until(() => sentCalls(h.page, "matches").length === 1);
+
+          h.observer.navigationStarted();
+          h.page.resolveResponseForExpression(
+            "Runtime.evaluate",
+            "matches(",
+            undefined,
+            { result: { value: true } },
+          );
+
+          await expect(applied).resolves.toEqual(result);
+          expect(textInput(h.page, 0)).toEqual(input);
+        },
+      );
+
+      it.each([
+        {
+          what: "before the caret",
+          before: 2,
+          after: 0,
+          key: "Backspace",
+          openWord: false,
+        },
+        {
+          what: "after the caret",
+          before: 0,
+          after: 2,
+          key: "Delete",
+          openWord: false,
+        },
+        {
+          what: "beside an open word",
+          before: 2,
+          after: 0,
+          key: "Backspace",
+          openWord: true,
+        },
+      ])(
+        "deletes the range selected $what with one $key",
+        async ({ before, after, key, openWord }) => {
+          const h = await reportedField(99);
+          if (openWord)
+            await applyToField(h, { ...letter, text: "n", composing: true });
+          const prepared = sentCalls(h.page, "prepareEdit").length;
+          const from = h.page.commands.length;
+          h.page.deferResponseForExpression(
+            "Runtime.evaluate",
+            "prepareEdit(",
+            undefined,
+          );
+          const applied = applyToField(h, {
+            ...letter,
+            text: "",
+            deleteBefore: before,
+            deleteAfter: after,
+          });
+          await h.page.until(
+            () => sentCalls(h.page, "prepareEdit").length > prepared,
+          );
+
+          h.observer.navigationStarted();
+          const caret = openWord ? 4 : 3;
+          h.field.show({
+            selectionStart: caret - before,
+            selectionEnd: caret + after,
+          });
+          answerPrepare(h.page);
+
+          await expect(applied).resolves.toMatchObject({ outcome: "applied" });
+          expect(textInput(h.page, from)).toEqual([
+            `rawKeyDown:${key}`,
+            `keyUp:${key}`,
+          ]);
+        },
+      );
+
+      it.each([
+        { composingStart: null, result: refusedUnsent, input: [] },
+        {
+          composingStart: 3,
+          result: appliedWith("hi niyo"),
+          input: [...BACKSPACE, ...typed("ni")],
+        },
+      ])(
+        "replaces the open word after a sample with composingStart $composingStart only if it still shows one",
+        async ({ composingStart, result, input }) => {
+          const h = await reportedField(100);
+          await applyToField(h, { ...letter, text: "n", composing: true });
+          h.field.show({ composingStart });
+          const beforeLoad = h.page.commands.length;
+          h.observer.navigationStarted();
+
+          await expect(
+            applyToField(h, composingEdit("target-1", "ni")),
+          ).resolves.toEqual(result);
+          expect(textInput(h.page, beforeLoad)).toEqual(input);
+        },
+      );
+
+      it("types a new letter without a Backspace once a sample shows no composition", async () => {
+        const h = await reportedField(101);
+        await applyToField(h, { ...letter, text: "n", composing: true });
+        h.field.show({ composingStart: null, composingEnd: null });
+        const beforeLoad = h.page.commands.length;
+        h.observer.navigationStarted();
+
+        await expect(
+          applyToField(h, { ...letter, text: "b", composing: true }),
+        ).resolves.toEqual(appliedWith("hi nbyo"));
+
+        expect(textInput(h.page, beforeLoad)).toEqual(typed("b"));
+      });
+
+      it("keeps the word through a report from before its text", async () => {
+        const h = await reportedField(102);
+        h.field.reporting = false;
+        h.page.deferResponse("Input.imeSetComposition", undefined);
+        const composed = applyToField(h, {
+          ...letter,
+          text: "n",
+          composing: true,
+        });
+        await h.page.until(() => textInput(h.page, 0).length === 1);
+        h.field.stale({ composingStart: null, composingEnd: null });
+        h.page.resolveResponse("Input.imeSetComposition", undefined, {});
+        await composed;
+        h.field.reporting = true;
+        const beforeLoad = h.page.commands.length;
+        h.observer.navigationStarted();
+
+        await expect(
+          applyToField(h, composingEdit("target-1", "ni")),
+        ).resolves.toEqual(appliedWith("hi niyo"));
+        expect(textInput(h.page, beforeLoad)).toEqual([
+          ...BACKSPACE,
+          ...typed("ni"),
+        ]);
+      });
+
+      it.each([
+        {
+          what: "focus left its field",
+          targetToken: "target-2",
+          leave: (h: ReportedField): void => {
+            h.field.show({ targetToken: "target-2" });
+          },
+        },
+        {
+          what: "another document committed",
+          targetToken: "target-1",
+          leave: (h: ReportedField): void => {
+            h.session.notifyDocumentCommitted();
+          },
+        },
+      ])(
+        "types only the new letter once $what, with the old word left open",
+        async ({ targetToken, leave }) => {
+          const h = await reportedField(107);
+          await applyToField(h, { ...letter, text: "n", composing: true });
+          leave(h);
+          const beforeLoad = h.page.commands.length;
+          h.observer.navigationStarted();
+
+          await expect(
+            applyToField(h, { ...letter, targetToken, text: "b" }),
+          ).resolves.toEqual(appliedWith("hi nbyo"));
+
+          expect(textInput(h.page, beforeLoad)).toEqual(typed("b"));
+        },
+      );
+
+      it("lets go of a key the page never answers once another document is there", async () => {
+        const h = await reportedField(103);
+        h.observer.navigationStarted();
+        h.page.deferResponse("Input.dispatchKeyEvent", undefined);
+        const first = applyToField(h, letter);
+        const second = applyToField(h, { ...letter, text: "b" });
+        await h.page.until(() => textInput(h.page, 0).length === 1);
+
+        h.session.notifyDocumentCommitted();
+
+        await expect(first).resolves.toMatchObject({ ok: false });
+        await expect(second).resolves.toEqual(appliedWith("hi abyo"));
+        expect(textInput(h.page, 0)).toEqual(typed("ab"));
+      });
+
+      it("sends three letters in order when the load starts on the first one's question", async () => {
+        const h = await reportedField(84);
+        const allWaiting = Promise.withResolvers<void>();
+        let calls = 0;
+        h.session.setFieldEditHandler((operation, ensureAllowed, withFocus) => {
+          const result = h.observer.apply(operation, ensureAllowed, withFocus);
+          calls += 1;
+          if (calls === 3) allWaiting.resolve();
+          return result;
+        });
+        const { applied: first } = await applyUpToPrepare(h, letter);
+        const second = applyToField(h, { ...letter, text: "b" });
+        const third = applyToField(h, { ...letter, text: "c" });
+        await allWaiting.promise;
+
+        h.observer.navigationStarted();
+        await passAndTurn(50);
+
+        await expect(
+          Promise.all([first, second, third]),
+        ).resolves.toMatchObject([
+          { outcome: "applied" },
+          { outcome: "applied" },
+          { outcome: "applied" },
+        ]);
+        expect(textInput(h.page, 0)).toEqual(typed("abc"));
+      });
+
+      it("refuses a letter for the old field once a page is there, while a further load runs", async () => {
+        const h = await reportedField(85);
+        h.observer.navigationStarted();
+        h.observer.documentCommitted();
+
+        await expect(applyToField(h, letter)).resolves.toEqual(refusedUnsent);
+        expect(textInput(h.page, 0)).toEqual([]);
+      });
+
+      it.each([
+        {
+          what: "a Backspace",
+          before: {},
+          edit: { ...letter, text: "", deleteBefore: 1 },
+          text: "hiyo",
+          input: BACKSPACE,
+        },
+        {
+          what: "two Backspaces",
+          before: {},
+          edit: { ...letter, text: "", deleteBefore: 2 },
+          text: "hyo",
+          input: [...BACKSPACE, ...BACKSPACE],
+        },
+        {
+          what: "a text over a selection",
+          before: { selectionStart: 0, selectionEnd: 2 },
+          edit: { ...letter, deleteBefore: 2 },
+          text: "a yo",
+          input: typed("a"),
+        },
+        {
+          what: "an autocorrection",
+          before: { text: "teh ", selectionStart: 4, selectionEnd: 4 },
+          edit: { ...letter, text: "the ", deleteBefore: 4 },
+          text: "the ",
+          input: [...BACKSPACE, ...BACKSPACE, ...BACKSPACE, ...typed("he ")],
+        },
+      ])(
+        "sends $what as keys, and answers with the field",
+        async ({ before, edit, text, input }) => {
+          const h = await reportedField(110);
+          h.field.show(before);
+          h.observer.navigationStarted();
+
+          await expect(applyToField(h, edit)).resolves.toEqual(
+            appliedWith(text),
+          );
+
+          expect(textInput(h.page, 0)).toEqual(input);
+        },
+      );
+
+      it.each([
+        {
+          what: "a deletion behind the caret",
+          before: {},
+          edit: { ...letter, deleteAfter: 1 },
+        },
+        {
+          what: "a selection the page does not show",
+          before: {},
+          edit: { ...letter, expectedSelection: { start: 0, end: 1 } },
+        },
+        {
+          what: "a range that is not the whole selection",
+          before: { selectionStart: 0, selectionEnd: 2 },
+          edit: { ...letter, deleteBefore: 1 },
+        },
+        {
+          what: "a range that starts before the window",
+          before: { windowStart: 10, selectionStart: 11, selectionEnd: 11 },
+          edit: { ...letter, deleteBefore: 2 },
+        },
+        {
+          what: "a letter while the field shows a selection",
+          before: { selectionStart: 0, selectionEnd: 2 },
+          edit: letter,
+        },
+      ])("refuses $what and sends nothing", async ({ before, edit }) => {
+        const h = await reportedField(111);
+        h.field.show(before);
+        h.observer.navigationStarted();
+
+        await expect(applyToField(h, edit)).resolves.toEqual(refusedUnsent);
+
+        expect(textInput(h.page, 0)).toEqual([]);
+      });
+
+      it.each([
+        {
+          what: "its field",
+          targetToken: "target-1",
+          change: {},
+          outcome: "applied",
+        },
+        {
+          what: "another field",
+          targetToken: "target-2",
+          change: {},
+          outcome: "target-changed",
+        },
+        {
+          what: "a field that takes keys only",
+          targetToken: "target-1",
+          change: { mode: "keys" as const },
+          outcome: "target-changed",
+        },
+      ])(
+        "answers a read of $what as $outcome, with what the page reported",
+        async ({ targetToken, change, outcome }) => {
+          const h = await reportedField(112);
+          h.field.show(change);
+          h.observer.navigationStarted();
+
+          await expect(
+            applyToField(h, {
+              kind: "read",
+              documentToken: "document-1",
+              targetToken,
+            }),
+          ).resolves.toEqual({ ...appliedWith("hi yo"), outcome });
+        },
+      );
+
+      it.each([
+        {
+          what: "an edit",
+          waiting: async (h: ReportedField) => {
+            const answer = applyToField(h, letter);
+            await h.page.until(() => textInput(h.page, 0).length === 1);
+            return { answer };
+          },
+        },
+        {
+          what: "a read",
+          waiting: async (h: ReportedField) => {
+            await h.session.dispatch(ROOT_TARGET, keyCommand("keyDown"));
+            return {
+              answer: applyToField(h, {
+                kind: "read",
+                documentToken: "document-1",
+                targetToken: "target-1",
+              }),
+            };
+          },
+        },
+      ])(
+        "answers $what that waits for a report with no sample once another page is there",
+        async ({ waiting }) => {
+          const h = await reportedField(113);
+          h.field.reporting = false;
+          h.observer.navigationStarted();
+          const { answer } = await waiting(h);
+          await vi.advanceTimersByTimeAsync(0);
+          const reports = h.reader.samples.length;
+
+          h.observer.documentCommitted();
+          h.field.show({ text: "the page before" });
+
+          await expect(answer).resolves.toEqual(sentUnasked);
+          expect(h.reader.samples).toHaveLength(reports);
+          expect(h.session.fieldReports.now()).toBeNull();
+        },
+      );
+
+      it("answers a deletion of two letters past the report of the first", async () => {
+        const h = await reportedField(119);
+        h.field.reporting = false;
+        h.observer.navigationStarted();
+        const answer = applyToField(h, {
+          ...letter,
+          text: "",
+          deleteBefore: 2,
+        });
+        await vi.advanceTimersByTimeAsync(0);
+
+        h.field.stale({ text: "hiyo", selectionStart: 2, selectionEnd: 2 });
+        await vi.advanceTimersByTimeAsync(0);
+        h.field.stale({});
+
+        await expect(answer).resolves.toEqual(appliedWith("hyo"));
+      });
+
+      it("refuses a deletion that still waits for a report when the last capture leaves", async () => {
+        const h = await reportedField(114);
+        h.field.reporting = false;
+        await h.session.dispatch(ROOT_TARGET, keyCommand("keyDown"));
+        h.observer.navigationStarted();
+        const before = h.page.commands.length;
+        const answer = applyToField(h, { ...deletion, text: "" });
+        await vi.advanceTimersByTimeAsync(0);
+
+        h.reader.subscription.release();
+
+        await expect(answer).resolves.toEqual(refusedUnsent);
+        expect(textInput(h.page, before)).toEqual([]);
+      });
+
+      /** Leaves the observation behind the next field command unanswered. */
+      async function applyUpToSample(
+        h: ReportedField,
+        operation: BrowserCdpTextEditOperation,
+      ) {
+        h.page.deferResponseForExpression(
+          "Runtime.evaluate",
+          BROWSER_FIELD_READER_OBSERVE,
+          undefined,
+        );
+        const observations = (): number =>
+          runtimeExpressionCount(h.page.commands, BROWSER_FIELD_READER_OBSERVE);
+        const before = observations();
+        const answer = applyToField(h, operation);
+        await h.page.until(() => observations() > before);
+        return { answer };
+      }
+
+      it.each([
+        {
+          what: "an applied edit",
+          prepared: true,
+          result: appliedWith("hi ayo"),
+        },
+        {
+          what: "an edit the page refused",
+          prepared: false,
+          result: {
+            ...appliedWith("hi yo"),
+            outcome: "target-changed",
+            compositionNotSent: true,
+          },
+        },
+      ])(
+        "answers $what from the reports when a load starts while its sample is out",
+        async ({ prepared, result }) => {
+          const h = await reportedField(115);
+          h.page.responses.set("Runtime.evaluate:prepareEdit(", {
+            result: { value: prepared },
+          });
+          const { answer } = await applyUpToSample(h, letter);
+
+          h.observer.navigationStarted();
+
+          await expect(answer).resolves.toEqual(result);
+        },
+      );
+
+      it("refuses a letter for a field the page did not report last", async () => {
+        const h = await reportedField(86);
+        h.field.show({ targetToken: "target-2" });
+        h.observer.navigationStarted();
+
+        await expect(applyToField(h, letter)).resolves.toEqual(refusedUnsent);
+        expect(textInput(h.page, 0)).toEqual([]);
+      });
+    });
+
+    describe("reports while a load runs", () => {
+      it("reach the capture at once, also the one held back for its first observation", async () => {
+        const h = setup(116);
+        const reader = subscribe(h.observer);
+        releases.push(() => {
+          reader.subscription.release();
+          h.session.dispose();
+        });
+        await expect(reader.ready).resolves.toBe(true);
+        h.webContents.debugger.deferResponseForExpression(
+          "Runtime.evaluate",
+          BROWSER_FIELD_READER_OBSERVE,
+          undefined,
+        );
+        reader.subscription.setEnabled(true, 1);
+        await h.webContents.debugger.until(
+          () =>
+            runtimeExpressionCount(
+              h.webContents.debugger.commands,
+              BROWSER_FIELD_READER_OBSERVE,
+            ) === 1,
+        );
+        emitSample(h.webContents.debugger, 116, { ...sample, sampleSeq: 1 });
+        expect(reader.samples).toEqual([]);
+
+        h.observer.navigationStarted();
+        expect(reader.samples.map(({ sampleSeq }) => sampleSeq)).toEqual([1]);
+        emitSample(h.webContents.debugger, 116, { ...sample, sampleSeq: 2 });
+
+        expect(reader.samples.map(({ sampleSeq }) => sampleSeq)).toEqual([
+          1, 2,
+        ]);
+      });
+
+      it("show the capture a word typed as letters as still open", async () => {
+        const h = await reportedField(110);
+        h.observer.navigationStarted();
+
+        await applyToField(h, { ...letter, text: "ni", composing: true });
+
+        expect(h.reader.samples.at(-1)).toMatchObject({
+          text: "hi niyo",
+          composingStart: 3,
+          composingEnd: 5,
+        });
+      });
+
+      it("refuse a deletion that waited while the focus moved to another field", async () => {
+        const h = await reportedField(111);
+        h.observer.navigationStarted();
+        h.field.reporting = false;
+        await h.session.dispatch(ROOT_TARGET, keyCommand("keyDown"));
+        const before = h.page.commands.length;
+        const refused = applyToField(h, deletion);
+        await vi.advanceTimersByTimeAsync(0);
+
+        h.field.show({ targetToken: "target-other", text: "yo" });
+
+        await expect(refused).resolves.toEqual(refusedUnsent);
+        expect(textInput(h.page, before)).toEqual([]);
+      });
+    });
+
+    describe("a question's limit", () => {
+      const checkWithPreparation = `globalThis.traycerFieldReader?.matches(${JSON.stringify({ documentToken: "document-1", targetToken: "target-1", requirePrepared: true })})`;
+      const limit = (): string => `Date.now() > ${Date.now() + 25} ? `;
+      const isLimited = (expression: string): boolean =>
+        expression.startsWith("Date.now() > ");
+
+      it("is carried by preparing a deletion, 25 ms after it is sent, and not by the check after it", async () => {
+        const h = await reportedField(87);
+        const carried = `${limit()}"late" : globalThis.traycerFieldReader?.prepareEdit(`;
+
+        await applyToField(h, deletion);
+
+        const prepared = sentCalls(h.page, "prepareEdit");
+        expect(prepared).toHaveLength(1);
+        expect(prepared[0]?.startsWith(carried)).toBe(true);
+        expect(sentCalls(h.page, "matches")).toEqual([checkWithPreparation]);
+      });
+
+      it("is dropped to ask again when the page came to the question too late", async () => {
+        const h = await reportedField(88);
+        h.page.responses.delete("Runtime.evaluate:prepareEdit(");
+        h.page.responses.set(
+          'Runtime.evaluate:? "late" : globalThis.traycerFieldReader?.prepareEdit(',
+          { result: { value: "late" } },
+        );
+        h.page.responses.set("Runtime.evaluate:prepareEdit(", {
+          result: { value: true },
+        });
+
+        await expect(applyToField(h, deletion)).resolves.toMatchObject({
+          outcome: "applied",
+        });
+
+        expect(sentCalls(h.page, "prepareEdit").map(isLimited)).toEqual([
+          true,
+          false,
+        ]);
+        expect(insertedTexts(h.page)).toEqual(["a"]);
+      });
+
+      it("is left off after a slow answer, until the page answers in time over a second later", async () => {
+        const h = await reportedField(89);
+        const { applied } = await applyUpToPrepare(h, deletion);
+        await vi.advanceTimersByTimeAsync(26);
+        answerPrepare(h.page);
+        await applied;
+
+        async function nextPreparationIsLimited(): Promise<boolean[]> {
+          const before = sentCalls(h.page, "prepareEdit").length;
+          await applyToField(h, deletion);
+          return sentCalls(h.page, "prepareEdit").slice(before).map(isLimited);
+        }
+
+        await expect(nextPreparationIsLimited()).resolves.toEqual([false]);
+        await vi.advanceTimersByTimeAsync(1_001);
+        // Still left off here: this answer is the one that clears the page.
+        await expect(nextPreparationIsLimited()).resolves.toEqual([false]);
+        await expect(nextPreparationIsLimited()).resolves.toEqual([true]);
+      });
+
+      it("is left off both of a letter's questions", async () => {
+        const h = await reportedField(90);
+
+        await applyToField(h, letter);
+
+        expect(sentCalls(h.page, "prepareEdit").map(isLimited)).toEqual([
+          false,
+        ]);
+        expect(sentCalls(h.page, "matches")).toEqual([checkWithPreparation]);
+      });
+
+      it("is carried by a select", async () => {
+        const h = await reportedField(91);
+        const carried = `${limit()}"late" : globalThis.traycerFieldReader?.setSelection(`;
+
+        await applyToField(h, select);
+
+        const sent = sentCalls(h.page, "setSelection");
+        expect(sent).toHaveLength(1);
+        expect(sent[0]?.startsWith(carried)).toBe(true);
+      });
+    });
+  });
 });

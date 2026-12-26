@@ -357,6 +357,20 @@ describe("<EpicConnectionStatusReader />", () => {
     );
   });
 
+  it("says the task is loading again, quietly and with no claim about saving", () => {
+    renderStatus("reloading");
+
+    const status = readStatus();
+    expect(status.text).toBe("Loading the task again");
+    expect(status.severity).toBe("activity");
+    expect(status.sentences).toEqual(["Loading the task again"]);
+    expect(status.announcement).toBeNull();
+    expect(screen.queryByText("Saving changes")).toBeNull();
+    expect(screen.getByTestId("status-dot").className).toContain(
+      "bg-muted-foreground",
+    );
+  });
+
   it("keeps steady green severity for a task stored only on this host", () => {
     renderStatus("storedLocally");
 
@@ -377,12 +391,16 @@ describe("<EpicConnectionStatusReader />", () => {
   });
 
   it("reports active chat backup when the artifact leg is synced", () => {
+    vi.useFakeTimers();
     mocks.chatBackupStatus = {
       severity: "activity",
       tooltip: "Backing up agents",
       ariaLabel: "Backing up agents",
     };
     renderStatus("synced");
+    act(() => {
+      vi.advanceTimersByTime(750);
+    });
 
     const status = readStatus();
     expect(status.sentences).toEqual(["Backing up agents"]);
@@ -782,13 +800,13 @@ describe("<EpicConnectionStatusReader />", () => {
   });
 
   describe("settle behavior (750ms hold before claiming synced)", () => {
-    it("settles the displayed severity and text while exposing the raw synced sentence", () => {
+    it("says one thing while the synced claim is held, then says it is synced", () => {
       vi.useFakeTimers();
       renderStatus("synced");
 
       expect(readStatus().text).toBe("Saving changes");
       expect(readStatus().severity).toBe("activity");
-      expect(readStatus().sentences).toEqual(["All changes synced"]);
+      expect(readStatus().sentences).toEqual(["Saving changes"]);
 
       act(() => {
         vi.advanceTimersByTime(750);
@@ -808,7 +826,7 @@ describe("<EpicConnectionStatusReader />", () => {
 
       expect(readStatus().text).toBe("Saving changes");
       expect(readStatus().severity).toBe("activity");
-      expect(readStatus().sentences).toEqual(["All changes synced"]);
+      expect(readStatus().sentences).toEqual(["Saving changes"]);
 
       act(() => {
         vi.advanceTimersByTime(750);
@@ -1004,8 +1022,12 @@ describe("<EpicConnectionStatusReader />", () => {
     });
 
     it("a null alert changes nothing for synced and offline states", () => {
+      vi.useFakeTimers();
       mocks.writeCommandAlert = null;
       const { rerender } = renderStatus("synced");
+      act(() => {
+        vi.advanceTimersByTime(750);
+      });
       expect(readStatus().sentences).toEqual(["All changes synced"]);
 
       mocks.useEpicSyncPillState.mockReturnValue("offline");

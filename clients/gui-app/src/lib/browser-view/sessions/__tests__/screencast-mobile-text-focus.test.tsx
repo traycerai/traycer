@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
 import type { BrowserScreencastServerFrame } from "@traycer/protocol/host/browser/contracts";
@@ -10,6 +18,7 @@ import {
   type MountedController,
   textFocusFrame,
 } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+import { field } from "@/lib/browser-view/sessions/__tests__/screencast-text-field-mirror-support";
 
 afterEach(() => {
   cleanup();
@@ -25,6 +34,46 @@ beforeEach(() => {
     matches: query === "(pointer: coarse)",
   }));
 });
+
+function lastTapId(mounted: MountedController): number {
+  const release = mounted.sent.findLast(
+    (frame) =>
+      frame.kind === "pointer" &&
+      (frame.type === "up" || frame.type === "touchEnd"),
+  );
+  if (release?.kind !== "pointer" || release.focusTapId === undefined)
+    throw new Error("release did not carry its focus tap id");
+  return release.focusTapId;
+}
+
+/** A primary finger: a native contact that is not primary is ignored. */
+const FINGER = {
+  pointerId: 2,
+  pointerType: "touch",
+  isPrimary: true,
+  button: 0,
+};
+
+function fingerDownAt(
+  overlay: HTMLElement,
+  clientX: number,
+  clientY: number,
+): void {
+  fireEvent.pointerDown(overlay, { ...FINGER, clientX, clientY, buttons: 1 });
+}
+
+function fingerUpAt(
+  overlay: HTMLElement,
+  clientX: number,
+  clientY: number,
+): void {
+  fireEvent.pointerUp(overlay, { ...FINGER, clientX, clientY, buttons: 0 });
+}
+
+function tapAt(overlay: HTMLElement, clientX: number, clientY: number): void {
+  fingerDownAt(overlay, clientX, clientY);
+  fingerUpAt(overlay, clientX, clientY);
+}
 
 describe("mobile screencast keyboard follows the settled remote field", () => {
   it("closes immediately when the page reports noneditable during composition", async () => {
@@ -341,6 +390,391 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     );
 
     expect(document.activeElement).toBe(document.body);
+  });
+
+  describe.each([
+    { press: "a click", native: false },
+    { press: "a native touch", native: true },
+  ])("$press whose answer never came", ({ native }) => {
+    const ARM = 21;
+
+    /** A tap on a page where a field has focus already, or none has. */
+    function tappedPage(focusedBefore: boolean) {
+      setMobileApp(true);
+      setMobileAppPlatform("ios");
+      const mounted = mountController({
+        readHostIsMac: () => null,
+        readNativeTouch: () => native,
+      });
+      const { controller, overlay } = mounted;
+      for (const type of ["focusin", "focusout"]) {
+        document.addEventListener(type, controller.noteLocalFocusChange, true);
+        onTestFinished(() => {
+          document.removeEventListener(
+            type,
+            controller.noteLocalFocusChange,
+            true,
+          );
+        });
+      }
+      const tap = (): number => {
+        tapAt(overlay, 200, 300);
+        return lastTapId(mounted);
+      };
+      const report = (
+        editable: boolean | null,
+        settledTapId: number | null,
+        documentRevision: number,
+      ): void => {
+        controller.noteTextFocus(
+          textFocusFrame({
+            armEpoch: ARM,
+            documentRevision,
+            settledTapId,
+            editable,
+          }),
+        );
+      };
+      const sample = (targetToken: string, inputType: string): void => {
+        controller.noteTextField(
+          field({ targetToken, inputType, mode: "keys", multiline: false }),
+        );
+      };
+      /** A field of the page takes focus: its sample and the page's report. */
+      const focusField = (documentRevision: number): void => {
+        sample("field-2", "text");
+        report(true, null, documentRevision);
+      };
+      controller.noteTextFocusReady(true);
+      controller.noteTextFieldReady(true);
+      controller.setVisible(true);
+      controller.notePresentedFrame(presentedAt(30));
+      controller.noteArmed(ARM);
+      if (focusedBefore) sample("field-1", "text");
+      report(focusedBefore, null, 1);
+      return { ...mounted, tap, report, sample, focusField, tapId: tap() };
+    }
+
+    it("opens the keyboard when the page reported the field first", () => {
+      const { focusField, imeInput, report, tapId } = tappedPage(false);
+      focusField(1);
+      expect(document.activeElement).toBe(document.body);
+
+      report(null, tapId, 1);
+
+      expect(document.activeElement).toBe(imeInput);
+    });
+
+    it("opens the keyboard when the page reports the field later", () => {
+      const { focusField, imeInput, report, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      expect(document.activeElement).toBe(document.body);
+
+      focusField(1);
+
+      expect(document.activeElement).toBe(imeInput);
+    });
+
+    it("opens the keyboard when the field's sample follows the page's report", () => {
+      const { imeInput, report, sample, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      report(true, null, 1);
+      expect(document.activeElement).toBe(document.body);
+
+      sample("field-2", "text");
+
+      expect(document.activeElement).toBe(imeInput);
+    });
+
+    it.each([
+      { said: "nothing", editable: null },
+      { said: "no field", editable: false },
+    ])(
+      "stays shut when the page said $said and then reports a frame of another site",
+      ({ editable }) => {
+        const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+        const { report, sample, tapId } = tappedPage(false);
+        now.mockReturnValue(1_801);
+        report(editable, tapId, 1);
+
+        sample("frame-1", "iframe");
+        report(true, null, 1);
+
+        expect(document.activeElement).toBe(document.body);
+      },
+    );
+
+    it("stays shut when focus went from a field to a frame of another site", () => {
+      const { report, sample, tapId } = tappedPage(true);
+      report(null, tapId, 1);
+
+      report(true, null, 1);
+      expect(document.activeElement).toBe(document.body);
+      sample("frame-1", "iframe");
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it.each(["before", "after"])(
+      "opens during a load on video and stays shut on still pictures, with the report %s the answer",
+      (order) => {
+        const { controller, focusField, imeInput, report, tap, tapId } =
+          tappedPage(false);
+        const answered = (id: number): void => {
+          if (order === "before") focusField(1);
+          report(null, id, 1);
+          if (order === "after") focusField(1);
+        };
+        controller.noteNavState("https://example.com/", false);
+        controller.noteNavState("https://example.com/", true);
+        answered(tapId);
+        expect(document.activeElement).toBe(document.body);
+
+        controller.noteTextField(field({ targetToken: null, inputType: "" }));
+        const next = tap();
+        controller.setCaptureMode("video");
+        answered(next);
+        expect(document.activeElement).toBe(imeInput);
+      },
+    );
+
+    it("opens it once: a field the page focuses afterwards does not", () => {
+      const { focusField, report, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      focusField(1);
+      report(false, null, 1);
+      expect(document.activeElement).toBe(document.body);
+
+      focusField(1);
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("never opens when the page left the field again before the answer", () => {
+      const { focusField, imeInput, report, tapId } = tappedPage(false);
+      const opened = vi.fn();
+      imeInput.addEventListener("focus", opened);
+      focusField(1);
+      report(false, null, 1);
+
+      report(null, tapId, 1);
+
+      expect(opened).not.toHaveBeenCalled();
+    });
+
+    it("stays shut for a field that had focus before the tap", () => {
+      const { report, tapId } = tappedPage(true);
+
+      report(null, tapId, 1);
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("stays shut when the page reports a field over ten seconds later", () => {
+      const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+      const { focusField, report, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      now.mockReturnValue(11_001);
+
+      focusField(1);
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("stays shut when a new page reports a field", () => {
+      const { focusField, report, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+
+      focusField(2);
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    describe("a page that was tapped at 1,000 ms and said no field", () => {
+      function answeredAt(answered: number) {
+        const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+        const page = tappedPage(false);
+        now.mockReturnValue(answered);
+        page.report(false, page.tapId, 1);
+        return { ...page, now };
+      }
+
+      it("opens the keyboard when it was busy and reports the field at once", () => {
+        const { focusField, imeInput, now } = answeredAt(1_801);
+        expect(document.activeElement).toBe(document.body);
+        now.mockReturnValue(1_901);
+
+        focusField(1);
+
+        expect(document.activeElement).toBe(imeInput);
+      });
+
+      it("stays shut when it was busy and reports the field later", () => {
+        const { focusField, now } = answeredAt(1_801);
+        now.mockReturnValue(1_902);
+
+        focusField(1);
+
+        expect(document.activeElement).toBe(document.body);
+      });
+
+      it("stays shut when it was not busy", () => {
+        const { focusField } = answeredAt(1_800);
+
+        focusField(1);
+
+        expect(document.activeElement).toBe(document.body);
+      });
+    });
+
+    it("stays shut when a later tap was answered as no field", () => {
+      const { focusField, report, tap, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      report(false, tap(), 1);
+
+      focusField(1);
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("stays shut when the page reports a field with the next finger down", () => {
+      const { focusField, overlay, report, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      fingerDownAt(overlay, 200, 300);
+
+      focusField(1);
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("stays shut when that answer came with the next finger already down", () => {
+      const mounted = tappedPage(false);
+      fingerDownAt(mounted.overlay, 200, 300);
+      mounted.report(null, mounted.tapId, 1);
+      fingerUpAt(mounted.overlay, 200, 300);
+      mounted.report(false, lastTapId(mounted), 1);
+
+      mounted.focusField(1);
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("leaves the keyboard to the next tap's answer when the field's sample comes before it", () => {
+      const mounted = tappedPage(false);
+      const { imeInput, overlay, report, sample } = mounted;
+      report(true, null, 1);
+      fingerDownAt(overlay, 200, 300);
+      report(null, mounted.tapId, 1);
+      fingerUpAt(overlay, 200, 300);
+
+      sample("field-2", "text");
+      expect(document.activeElement).toBe(document.body);
+
+      report(true, lastTapId(mounted), 1);
+      expect(document.activeElement).toBe(imeInput);
+    });
+
+    it("opens the keyboard when a busy page's early answer took the focus from the app's own field", () => {
+      const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+      const { focusField, imeInput, overlay, report, tap } = tappedPage(false);
+      const message = document.createElement("textarea");
+      overlay.parentElement?.append(message);
+      message.focus();
+      const tapId = tap();
+      now.mockReturnValue(1_801);
+      report(false, tapId, 1);
+      expect(document.activeElement).toBe(document.body);
+
+      focusField(1);
+
+      expect(document.activeElement).toBe(imeInput);
+    });
+
+    it("stays shut when the answer takes back what the page reported", () => {
+      const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+      const { focusField, report, sample, tapId } = tappedPage(false);
+      now.mockReturnValue(1_801);
+      focusField(1);
+      report(false, tapId, 1);
+
+      sample("field-2", "text");
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("stays shut once the person has moved to the tile's own controls", () => {
+      const { controller, focusField, report, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      controller.releaseForwardedPageKeys();
+
+      focusField(1);
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("stays shut when a report that names no arm tells of a field", () => {
+      const { controller, report, sample, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      sample("field-2", "text");
+
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: null,
+          documentRevision: 1,
+          settledTapId: null,
+          editable: true,
+        }),
+      );
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("stays shut when the page reports a field after a reconnect", () => {
+      const { controller, report, sample, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      controller.noteStreamLost(true);
+      controller.noteStreamOpened(false);
+      controller.noteTextFocusReady(true);
+      controller.noteTextFieldReady(true);
+      controller.noteArmed(ARM + 1);
+      sample("field-2", "text");
+
+      controller.noteTextFocus(
+        textFocusFrame({
+          armEpoch: ARM + 1,
+          documentRevision: 1,
+          settledTapId: null,
+          editable: true,
+        }),
+      );
+
+      expect(document.activeElement).toBe(document.body);
+    });
+
+    it("leaves a control the person moved to its focus when the page reports late", () => {
+      const { focusField, overlay, report, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      const menuItem = document.createElement("button");
+      overlay.parentElement?.append(menuItem);
+      menuItem.focus();
+
+      focusField(1);
+
+      expect(document.activeElement).toBe(menuItem);
+    });
+
+    it("leaves the address bar its focus when the page reports late", () => {
+      const { focusField, overlay, report, tapId } = tappedPage(false);
+      report(null, tapId, 1);
+      const address = document.createElement("input");
+      address.setAttribute("aria-label", "Browser address");
+      overlay.parentElement?.append(address);
+      address.focus();
+
+      focusField(1);
+
+      expect(document.activeElement).toBe(address);
+    });
   });
 
   it("closes its owned page keyboard when the local arm is cleared", () => {
@@ -1398,31 +1832,6 @@ describe("a tap that moves between fields mid-word keeps the keyboard", () => {
       refusedSeq: null,
       sampleSeq: 0,
     };
-  }
-
-  function lastTapId(mounted: MountedController): number {
-    const release = mounted.sent.findLast(
-      (frame) =>
-        frame.kind === "pointer" &&
-        (frame.type === "up" || frame.type === "touchEnd"),
-    );
-    if (release?.kind !== "pointer" || release.focusTapId === undefined)
-      throw new Error("release did not carry its focus tap id");
-    return release.focusTapId;
-  }
-
-  /** A primary finger's tap: a native contact that is not primary is ignored. */
-  function tapAt(overlay: HTMLElement, clientX: number, clientY: number): void {
-    const finger = {
-      pointerId: 2,
-      pointerType: "touch",
-      isPrimary: true,
-      clientX,
-      clientY,
-      button: 0,
-    };
-    fireEvent.pointerDown(overlay, { ...finger, buttons: 1 });
-    fireEvent.pointerUp(overlay, { ...finger, buttons: 0 });
   }
 
   function answerEditable(mounted: MountedController, tapId: number): void {

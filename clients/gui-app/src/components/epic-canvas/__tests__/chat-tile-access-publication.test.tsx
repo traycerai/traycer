@@ -37,6 +37,7 @@ import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-
 import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
 import {
   liveCloneFixture,
+  NO_CONNECTOR_ACCOUNT,
   submitCapture,
 } from "./chat-tile-queue-edit-captures";
 
@@ -50,6 +51,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
         : {
             hostClient: liveCloneFixture.current.spine,
             directory: liveCloneFixture.current.directory,
+            auth: NO_CONNECTOR_ACCOUNT,
           },
   };
 });

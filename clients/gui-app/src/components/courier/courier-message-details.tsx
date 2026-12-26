@@ -1,6 +1,7 @@
 import { useRef, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
+import { useHoldDetailedRow } from "@/components/chat/chat-scroll-to-block";
 import {
   CourierFocusMenuRow,
   CourierFocusSlotPortal,
@@ -36,8 +37,8 @@ export const COURIER_CHAT_TILE_SELECTOR = '[data-testid="chat-tile"]';
 const VIEW_SWITCH = '[data-testid="courier-detailed-view-toggle"]';
 
 /**
- * What a bubble's details card says, all of it already on the row: nothing is
- * read or fetched when it opens.
+ * What a bubble's details card says, all of it already on the row: nothing it
+ * says is read or fetched when it opens.
  */
 export interface CourierMessageDetails {
   /** When the bubble's message was sent. */
@@ -58,6 +59,8 @@ export interface CourierMessageDetails {
   readonly turn: ReactNode;
   /** Shows this bubble in the Detailed view, or `null` where it cannot. */
   readonly openInDetailedView: (() => void) | null;
+  /** The transcript row `openInDetailedView` lands on. */
+  readonly detailedRowId: string | null;
 }
 
 /**
@@ -189,6 +192,7 @@ function CourierMessageDetailsCard(props: {
 }): ReactNode {
   const { sentAt, steered, sentByStartedAgent, turn } = props.details;
   const { openInDetailedView } = props;
+  useHoldDetailedRow(props.details.detailedRowId);
   const timed = hasRenderableMessageTime(sentAt);
   const message = timed || steered || sentByStartedAgent;
   return (

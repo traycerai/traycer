@@ -20,6 +20,25 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 
+// The button calls this once a render; the real region hook still answers.
+const buttonRender = vi.hoisted(() => vi.fn());
+vi.mock(
+  "@/components/layout-editor/use-layout-region",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/layout-editor/use-layout-region")
+      >();
+    return {
+      ...actual,
+      useLayoutRegion: (args: Parameters<typeof actual.useLayoutRegion>[0]) => {
+        buttonRender();
+        return actual.useLayoutRegion(args);
+      },
+    };
+  },
+);
+
 const onAttachImages = vi.fn<(files: ReadonlyArray<File>) => void>();
 const onAttachFiles = vi.fn<(files: ReadonlyArray<File>) => void>();
 
@@ -172,6 +191,37 @@ describe("<ComposerAttachImageButton />", () => {
     await user.click(enabledButton);
     expect(clickSpy).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { where: "a chat", tileId: "chat-1", redraws: 0 },
+    { where: "the Start page", tileId: "landing", redraws: 1 },
+  ])(
+    "renders $redraws more time(s) in $where when the readiness controller changes",
+    ({ tileId, redraws }) => {
+      // One element for both renders, so only a context read redraws it.
+      const button = (
+        <ComposerTileIdProvider tileId={tileId}>
+          <ComposerAttachImageButton
+            onAttachImages={onAttachImages}
+            onAttachFiles={onAttachFiles}
+          />
+        </ComposerTileIdProvider>
+      );
+      const scene = (startPageAwaitingHost: boolean): ReactNode => (
+        <TooltipProvider delayDuration={0}>
+          <TestHostReadiness startPageAwaitingHost={startPageAwaitingHost}>
+            {button}
+          </TestHostReadiness>
+        </TooltipProvider>
+      );
+      const rendered = render(scene(false));
+      buttonRender.mockClear();
+
+      rendered.rerender(scene(true));
+
+      expect(buttonRender).toHaveBeenCalledTimes(redraws);
+    },
+  );
 
   it("keeps Attach enabled on non-landing chat tiles even while startPageAwaitingHost is true", async () => {
     const user = userEvent.setup();

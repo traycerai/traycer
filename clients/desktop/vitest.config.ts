@@ -22,6 +22,10 @@ export default defineConfig({
         ),
       },
       {
+        find: "@traycer-clients/gui-app",
+        replacement: path.resolve(__dirname, "../gui-app"),
+      },
+      {
         find: "@traycer-clients/shared",
         replacement: path.resolve(__dirname, "../shared"),
       },

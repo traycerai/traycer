@@ -371,18 +371,6 @@ export function useLayoutSnapshot(): LayoutSnapshot {
 }
 
 /**
- * Non-hook read of the Home tab, for the framework-free seams that gate on it
- * (route guards, the tab command coordinator, the keybinding dispatcher).
- */
-export function isHomeTabEnabled(): boolean {
-  const state = useLayoutStore.getState();
-  return (
-    (state.overrides.homeTab?.shown ??
-      PRESET_VALUES[state.basePreset].homeTab.shown) === "shown"
-  );
-}
-
-/**
  * Non-hook read of Thinking's Shown, for the lazy transcript projections (Find,
  * a block reveal) that must group runs exactly as the renderer does.
  */

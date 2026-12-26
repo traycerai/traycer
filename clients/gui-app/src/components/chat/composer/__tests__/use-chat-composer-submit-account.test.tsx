@@ -211,6 +211,7 @@ function mountComposer(
         onSideChat: null,
         targetHostId: host.hostId,
         queueEditTargetId: null,
+        supplyFiles: () => null,
         getDraftBlobBridgeSupported: () => false,
       }),
     {

@@ -122,6 +122,7 @@ export function sendOf(rig: Rig, draft: ChatDraft, dispatch: Dispatch) {
   const bot = draft.thread === null;
   return rig.send.sendChatDraft(draft, {
     settings: bot ? SETTINGS : null,
+    showsAnotherPick: false,
     threadIsAway: false,
     workspaceMode: bot ? deriveWorkspaceMode(1, null) : null,
     flushLocalDraft: null,

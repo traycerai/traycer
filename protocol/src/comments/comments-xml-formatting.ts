@@ -41,7 +41,7 @@ export function formatCommentsListThreadsXml(
     lines.push(
       "",
       `<artifact ${[
-        attribute("path", artifact.artifactPath),
+        exactAttribute("path", artifact.artifactPath),
         attribute("kind", artifact.kind),
         attribute("title", artifact.title),
       ].join(" ")}>`,
@@ -108,21 +108,8 @@ function serializeThread(
   const lines = [`<thread ${attrs}>`];
   const quotedText = thread.data.quotedText?.trim() ?? "";
 
-  // A canvas-point thread is pinned to a spot on the canvas itself; carry the
-  // page and canvas-space coordinates so the reader knows where it points.
-  if (
-    thread.data.anchorKind === "canvas-point" &&
-    thread.data.page !== undefined &&
-    thread.data.x !== undefined &&
-    thread.data.y !== undefined
-  ) {
-    const pointAttrs = [
-      attribute("page", thread.data.page),
-      attribute("x", String(Math.round(thread.data.x))),
-      attribute("y", String(Math.round(thread.data.y))),
-    ].join(" ");
-    lines.push(`<canvas_point ${pointAttrs}/>`);
-  }
+  const canvasPoint = canvasPointAttributes(thread.data);
+  if (canvasPoint !== null) lines.push(`<canvas_point ${canvasPoint}/>`);
 
   if (quotedText.length > 0) {
     const quotedSectionAttrs = [
@@ -166,6 +153,28 @@ function serializeThread(
   return lines.join("\n");
 }
 
+/**
+ * What a comment on the canvas itself points at: a spot, by its page and
+ * canvas-space coordinates, or an item drawn there, by its key under `notes`
+ * alone. The spot clicked on an item is wrong as soon as the item moves.
+ */
+function canvasPointAttributes({
+  anchorKind,
+  noteId,
+  page,
+  x,
+  y,
+}: CommentThreadWire["data"]): string | null {
+  if (anchorKind !== "canvas-point") return null;
+  if (noteId !== undefined) return exactAttribute("note", noteId);
+  if (page === undefined || x === undefined || y === undefined) return null;
+  return [
+    exactAttribute("page", page),
+    attribute("x", String(Math.round(x))),
+    attribute("y", String(Math.round(y))),
+  ].join(" ");
+}
+
 // Legacy comments were persisted before author handles were guaranteed at
 // write time; fall back to the stable user id (as `user_id=`, mirroring what
 // the GUI shows) so the model always gets an attribution signal instead of an
@@ -186,17 +195,44 @@ function attribute(name: string, value: string): string {
   return `${name}="${escapeXmlAttribute(value)}"`;
 }
 
+/**
+ * What the reader looks something up by, which can be any string: an artifact's
+ * path, or a key of `canvas.json`. One that XML cannot carry is given as its
+ * JSON string, under a `_json` name: a stand-in character would look like the
+ * value and match nothing.
+ */
+function exactAttribute(name: string, value: string): string {
+  if (value.search(NOT_IN_XML) === -1) return attribute(name, value);
+  const json = JSON.stringify(value).replace(
+    NOT_IN_XML,
+    (character) =>
+      `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+  return attribute(`${name}_json`, json);
+}
+
 function isoTimestamp(value: number): string {
   return new Date(value).toISOString();
 }
 
+/** What an XML document cannot hold, written out or as a reference. */
+const NOT_IN_XML =
+  /[^\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]/gu;
+
 function escapeXmlText(value: string): string {
   return value
+    .replace(NOT_IN_XML, "\uFFFD")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
 }
 
 function escapeXmlAttribute(value: string): string {
-  return escapeXmlText(value).replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  return (
+    escapeXmlText(value)
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;")
+      // A reader turns these into spaces unless they are references.
+      .replace(/[\t\n\r]/g, (space) => `&#${space.charCodeAt(0)};`)
+  );
 }

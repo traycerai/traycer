@@ -25,7 +25,6 @@ import type { TaskListGroupInput } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
 import { SideTabMeter, type SideTabLiveAgents } from "./agent-meter";
 import { TaskCountPings } from "./count-ping";
-import { SideTabFailedChip } from "./side-tab-failed-chip";
 import {
   SIDE_TAB_ACTIVE_CLASS,
   SIDE_TAB_CARD_OPEN_CLASS,
@@ -941,26 +940,6 @@ export function NeedsYouLabel({
       <NeedsYouDot />
       <span className={glyph ? "sr-only" : undefined}>{words}</span>
       {ask === null ? null : <span className="sr-only">{`: ${ask}`}</span>}
-    </span>
-  );
-}
-
-/** The Failed chip, or folded to the failure icon with its word kept unseen. */
-export function FailedMark(props: {
-  readonly glyph: boolean;
-  readonly glyphTestId: string;
-}): ReactNode {
-  if (!props.glyph) {
-    return (
-      <span className="flex shrink-0">
-        <SideTabFailedChip />
-      </span>
-    );
-  }
-  return (
-    <span data-testid={props.glyphTestId} className="flex shrink-0">
-      <FailedIcon />
-      <span className="sr-only">Failed</span>
     </span>
   );
 }

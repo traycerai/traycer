@@ -50,6 +50,7 @@ const UNPROTECTED: ArtifactTabProtection = {
   isSelfDeleted: false,
   isPendingCreate: false,
   bodyHeld: false,
+  projectedPresent: false,
 };
 
 function Answer(props: {

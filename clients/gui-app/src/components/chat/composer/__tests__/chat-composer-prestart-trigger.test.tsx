@@ -8,11 +8,17 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatPrestartRuntimeRequest } from "@traycer/protocol/host/agent/gui/prestart-runtime";
 
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
+import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
+import type {
+  ChatBoxSandbox,
+  RestingChatSandbox,
+} from "@/lib/sandboxes/chat-sandbox-state";
 import { ChatComposer } from "../chat-composer";
 
 /**
@@ -44,13 +50,19 @@ const captured = vi.hoisted(() => ({
   /** The pack gate's hint; the pack gate's wait outranks the refusal. */
   packHint: null as string | null,
   onUserInput: null as ((wasEmpty: boolean) => void) | null,
+  /** The editor's report of any change, and of one the person made. */
+  onDocumentChange: null as
+    | ((content: JsonContent, selection: { from: number; to: number }) => void)
+    | null,
+  onAuthoredDocumentChange: null as (() => void) | null,
+  onStartSandbox: vi.fn<(cause: "send" | "use") => void>(),
   mutate: vi.fn<(request: ChatPrestartRuntimeRequest) => void>(),
   support: true as boolean | null,
   paneFocused: true,
   draftHasText: false,
   stagedWorktree: false,
   /** The sandbox this chat's next message wakes, while it rests. */
-  resting: null as RestingChatSandbox | null,
+  resting: null as ChatBoxSandbox | null,
   toolbarStore: null as {
     readonly setState: (next: { readonly pickDownloading: boolean }) => void;
     readonly getState: () => {
@@ -90,6 +102,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-agent-gate", () => ({
   },
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
 }));
 
@@ -98,6 +111,7 @@ vi.mock("@/hooks/chats/use-chat-prestart-runtime", () => ({
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => captured.support,
+  useHostSupportsMethod: () => false,
   useHostMethodSchemaVersion: (_hostId: string | null, method: string) =>
     method === "epic.updateChatRunSettings" ? { major: 1, minor: 3 } : null,
 }));
@@ -170,9 +184,15 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => ["/repo"],
 }));
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
-vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
-  usePaneFocused: () => captured.paneFocused,
-}));
+vi.mock(
+  "@/components/epic-tabs/pane-visibility-context",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-tabs/pane-visibility-context")
+    >()),
+    useHeldPaneFocused: () => captured.paneFocused,
+  }),
+);
 vi.mock("@/components/epic-canvas/canvas/tab-body-selected-context", () => ({
   useTabBodySelected: () => true,
 }));
@@ -187,6 +207,7 @@ vi.mock("@/lib/composer/workspace-composer-availability", () => ({
 }));
 vi.mock("../use-chat-composer-draft", () => ({
   useChatComposerDraft: () => ({
+    heardClear: 0,
     initialContent: null,
     initialSelection: null,
     draftHasText: captured.draftHasText,
@@ -219,6 +240,7 @@ vi.mock("@/hooks/composer/use-composer-paste", async (importOriginal) => ({
     onDragLeave: () => undefined,
     attachImageFiles: () => undefined,
     attachFiles: () => undefined,
+    resumeFileUpload: null,
     dragOverlayVariant: null,
     isIngestingImages: false,
     isResolvingFilePaths: false,
@@ -329,8 +351,15 @@ vi.mock("../chat-composer-attachments-strip", () => ({
 vi.mock("../chat-composer-editor-slot", () => ({
   ChatComposerEditorSlot: (props: {
     readonly onUserInput?: (wasEmpty: boolean) => void;
+    readonly onDocumentChange: (
+      content: JsonContent,
+      selection: { from: number; to: number },
+    ) => void;
+    readonly onAuthoredDocumentChange?: () => void;
   }) => {
     captured.onUserInput = props.onUserInput ?? null;
+    captured.onDocumentChange = props.onDocumentChange;
+    captured.onAuthoredDocumentChange = props.onAuthoredDocumentChange ?? null;
     return null;
   },
 }));
@@ -345,6 +374,9 @@ beforeEach(async () => {
   captured.toolbarStore = await createToolbarStore("claude-sonnet");
   captured.mutate.mockClear();
   captured.onUserInput = null;
+  captured.onDocumentChange = null;
+  captured.onAuthoredDocumentChange = null;
+  captured.onStartSandbox.mockClear();
   captured.support = true;
   captured.paneFocused = true;
   captured.draftHasText = false;
@@ -370,6 +402,10 @@ function mountComposer() {
 }
 
 function composerElement() {
+  return composerElementWith(undefined);
+}
+
+function composerElementWith(openingDraft: OpeningChatDraft | undefined) {
   return (
     <QueryClientProvider client={queryClient}>
       <ChatComposer
@@ -394,6 +430,7 @@ function composerElement() {
         steerProtocolSupported={false}
         autoPermissionModeProtocolSupported={null}
         ultracodeProtocolSupported={false}
+        supplyFiles={() => null}
         getDraftBlobBridgeSupported={() => false}
         getActiveTurnForSteer={() => null}
         editingQueueItemId={null}
@@ -406,9 +443,45 @@ function composerElement() {
         topSpacing="normal"
         topSlot={null}
         restingSandbox={captured.resting}
+        onStartSandbox={captured.onStartSandbox}
+        openingDraft={openingDraft}
       />
     </QueryClientProvider>
   );
+}
+
+const RESTING: RestingChatSandbox = {
+  kind: "resting",
+  sandbox: sandboxSummaryFixture({
+    id: "sbx-rest",
+    hostId: "host-rest",
+    state: "suspended",
+    displayName: "e2e-sbx-rest",
+  }),
+  configuration: { kind: "personal" },
+};
+
+const TYPED: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
+};
+
+/** A change to the box's document that the app made. */
+function appPlacesText(): void {
+  act(() => {
+    if (captured.onDocumentChange === null) throw new Error("no editor slot");
+    captured.onDocumentChange(TYPED, { from: 3, to: 3 });
+  });
+}
+
+/** A change the person made: the editor reports the document, then the edit. */
+function personEdits(): void {
+  appPlacesText();
+  act(() => {
+    if (captured.onAuthoredDocumentChange === null)
+      throw new Error("no editor slot");
+    captured.onAuthoredDocumentChange();
+  });
 }
 
 function userInput(wasEmpty: boolean): void {
@@ -498,16 +571,7 @@ describe("ChatComposer fires chat.prestartRuntime", () => {
   });
 
   it("not for a resting sandbox's chat: the tab's host only serves its copy, and the turn runs on the sandbox", () => {
-    captured.resting = {
-      kind: "resting",
-      sandbox: sandboxSummaryFixture({
-        id: "sbx-rest",
-        hostId: "host-rest",
-        state: "suspended",
-        displayName: "e2e-sbx-rest",
-      }),
-      configuration: { kind: "personal" },
-    };
+    captured.resting = RESTING;
     mountComposer();
 
     userInput(true);
@@ -528,6 +592,32 @@ describe("ChatComposer fires chat.prestartRuntime", () => {
       captured.toolbarStore?.setState({ pickDownloading: false });
     });
 
+    expect(captured.mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("not while its task is behind the screen, then once when the task returns", () => {
+    captured.toolbarStore?.setState({ pickDownloading: true });
+    const box = composerElement();
+    const task = (visible: boolean): ReactNode => (
+      <KeptSurface visible={visible} focused={visible}>
+        {box}
+      </KeptSurface>
+    );
+    const view = render(task(true));
+    userInput(true);
+    captured.draftHasText = true;
+
+    view.rerender(task(false));
+    act(() => {
+      captured.toolbarStore?.setState({ pickDownloading: false });
+    });
+    expect(captured.mutate).not.toHaveBeenCalled();
+
+    view.rerender(task(true));
+    expect(captured.mutate).toHaveBeenCalledTimes(1);
+
+    view.rerender(task(false));
+    view.rerender(task(true));
     expect(captured.mutate).toHaveBeenCalledTimes(1);
   });
 
@@ -633,5 +723,74 @@ describe("ChatComposer on a resting sandbox's chat whose send is refused", () =>
     expect(screen.getByTestId("composer-host-notice").textContent).toContain(
       "Traycer Inference is off on api-refactor.",
     );
+  });
+});
+
+describe("ChatComposer starts the sleeping sandbox under it", () => {
+  it("for an edit of the person's, not for text the app puts in the box, nor for focus", () => {
+    captured.resting = RESTING;
+    mountComposer();
+
+    appPlacesText();
+    expect(captured.onStartSandbox).not.toHaveBeenCalled();
+
+    personEdits();
+    expect(captured.onStartSandbox.mock.calls).toEqual([["use"]]);
+  });
+
+  it("for the first edit of a restored draft", () => {
+    captured.resting = RESTING;
+    render(
+      composerElementWith({
+        mayEdit: () => true,
+        unsent: {
+          start: TYPED,
+          startSelection: null,
+          hold: () => undefined,
+          holdSelection: () => undefined,
+          placeholder: null,
+          sendOnly: false,
+        },
+      }),
+    );
+
+    personEdits();
+
+    expect(captured.onStartSandbox.mock.calls).toEqual([["use"]]);
+  });
+
+  it.each<readonly [string, ChatBoxSandbox | null]>([
+    ["an awake sandbox's chat, or a computer's", null],
+    [
+      "a chat whose sandbox is on its way",
+      {
+        kind: "waiting",
+        sandbox: { ...RESTING.sandbox, state: "resuming" },
+        configuration: RESTING.configuration,
+        until: "awake",
+      },
+    ],
+  ])("starts nothing for an edit in %s", (_name, sandbox) => {
+    captured.resting = sandbox;
+    mountComposer();
+
+    personEdits();
+
+    expect(captured.onStartSandbox).not.toHaveBeenCalled();
+  });
+
+  it("warms the chat once the sandbox it was typed over is up, once", () => {
+    captured.resting = RESTING;
+    const view = mountComposer();
+    userInput(true);
+    captured.draftHasText = true;
+    view.rerender(composerElement());
+    expect(captured.mutate).not.toHaveBeenCalled();
+
+    captured.resting = null;
+    view.rerender(composerElement());
+    view.rerender(composerElement());
+
+    expect(captured.mutate).toHaveBeenCalledTimes(1);
   });
 });

@@ -2,6 +2,8 @@ import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-region
 import {
   BAR_HOST_OPTIONS,
   EDGE_SIDE_OPTIONS,
+  SIDE_TAB_VIEW_OPTIONS,
+  HIGHLIGHT_UNREAD_OPTIONS,
   TAB_STRIP_PLACEMENT_OPTIONS,
   READING_WIDTH_OPTIONS,
   TAB_OVERFLOW_OPTIONS,
@@ -14,8 +16,9 @@ import {
 import { orderGroupListLabel } from "@/components/layout-editor/regions/surface-groups";
 import { isOffRegionValue } from "@/components/layout-editor/regions/surface-diff";
 import { TOOLBAR_STYLE_EXAMPLES } from "@/components/layout-editor/regions/composer-regions";
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import type { LayoutArrangement } from "@/lib/layout/layout-arrangement";
+import { TASK_TITLE_ACTIONS } from "@/lib/layout/task-title-actions";
 import {
   providerLimitKeys,
   sessionLayoutChanges,
@@ -313,8 +316,8 @@ const PINNED_FIELD_ORDER_LABEL = "Context usage: Breakdown order";
 function offGrammarLabel(region: RegionId, key: string): string | null {
   if (!isOffRegionValue(region, key)) return null;
   return key === "agentRows"
-    ? LAYOUT.definitions.resourceReadings.label
-    : LAYOUT.definitions.toolbarStyle.label;
+    ? APPEARANCE.definitions.resourceReadings.label
+    : APPEARANCE.definitions.toolbarStyle.label;
 }
 
 /** A detail or style row's label, found by the key its control writes. */
@@ -403,11 +406,14 @@ function optionLabel(
 
 const FIELD_LABELS: Readonly<Record<ArrangementField, string>> = {
   tabStripPlacement: "Tab placement",
+  sideTabView: "Side tab view",
   taskTabLayout: "Tab overflow",
   readingWidth: "Reading width",
   wideReadingWidthPx: "Wide column width",
+  highlightUnread: "Highlight unread messages",
   sidebarSide: "Sidebar side",
   sidebarStartCollapsed: "Sidebar collapsed in new tasks",
+  taskTitleActions: APPEARANCE.definitions.taskTitleActions.label,
   minimapSide: "Minimap side",
   usageHost: "Usage limits location",
   usageSide: "Usage limits alignment",
@@ -420,13 +426,16 @@ const FIELD_OPTIONS: Readonly<
   Record<ArrangementField, ReadonlyArray<SegmentOption>>
 > = {
   tabStripPlacement: TAB_STRIP_PLACEMENT_OPTIONS,
+  sideTabView: SIDE_TAB_VIEW_OPTIONS,
   taskTabLayout: TAB_OVERFLOW_OPTIONS,
   readingWidth: READING_WIDTH_OPTIONS,
   // Continuous, not a discrete option set - `fieldWord` formats it directly
   // rather than looking it up here.
   wideReadingWidthPx: [],
+  highlightUnread: HIGHLIGHT_UNREAD_OPTIONS,
   sidebarSide: EDGE_SIDE_OPTIONS,
   sidebarStartCollapsed: [],
+  taskTitleActions: [],
   minimapSide: EDGE_SIDE_OPTIONS,
   usageHost: BAR_HOST_OPTIONS,
   usageSide: EDGE_SIDE_OPTIONS,
@@ -437,12 +446,17 @@ const FIELD_OPTIONS: Readonly<
 
 function fieldWord(
   field: ArrangementField,
-  value: string | boolean | number,
+  value: LayoutArrangement[ArrangementField],
 ): string {
   if (typeof value === "boolean") return value ? "On" : "Off";
   // `wideReadingWidthPx` is a user-chosen px number, not one of a small
   // discrete set - no segment option names it, so it prints as itself rather
   // than through `optionLabel`.
   if (typeof value === "number") return `${value}px`;
+  if (typeof value === "object") {
+    return value.length === 0
+      ? "None"
+      : value.map((id) => TASK_TITLE_ACTIONS[id].label).join(", ");
+  }
   return optionLabel(FIELD_OPTIONS[field], value);
 }

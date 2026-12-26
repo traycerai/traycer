@@ -12,6 +12,15 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  accountFactsOverride,
+  resetAccountFacts,
+} from "@/hooks/host/__tests__/new-task-host-seams";
+import {
+  accountFacts,
+  sandboxOption,
+} from "@/lib/composer/__tests__/new-task-host-fixture";
+import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
 
 // The network side of the mount; the placement it binds is what these cases read.
 vi.mock("@/hooks/drafts/use-draft-mirror-for-host", () => ({
@@ -26,6 +35,16 @@ vi.mock("@/hooks/drafts/use-draft-mirror-flush", () => ({
 vi.mock("@/lib/drafts/stash-migration", () => ({
   startLocalStashMigration: () => undefined,
 }));
+vi.mock("@/lib/composer/new-bot-account-facts", async (importOriginal) =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newAccountFactsModule(await importOriginal()),
+);
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
     hostId === null ? null : {},
@@ -79,6 +98,7 @@ function adoptedOn(hostId: string): LandingDraftAdoption {
 describe("landing draft adoption host", () => {
   afterEach(() => {
     cleanup();
+    resetAccountFacts();
     useSurfaceHostSelectionStore.setState({ selections: {} });
   });
 
@@ -110,5 +130,18 @@ describe("landing draft adoption host", () => {
     render(<LandingDraftMirrorMount />);
 
     expect(landingPlacementHostId()).toBe("pinned-host");
+  });
+
+  it("stays local when the order for a new task names an awake sandbox", () => {
+    cloudServesWhileLocalConnects();
+    accountFactsOverride.current = accountFacts({
+      hosts: [sandboxOption("own-sandbox", "awake", "me", false)],
+      servingHostId: null,
+      unleased: [],
+    });
+    render(<LandingDraftMirrorMount />);
+
+    expect(readComposerHostIdSnapshot(null)).toBe("own-sandbox");
+    expect(landingPlacementHostId()).toBe("local-host");
   });
 });

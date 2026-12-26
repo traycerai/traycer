@@ -5,10 +5,6 @@ import type {
   EpicReadArtifactObjectResponse,
 } from "@traycer/protocol/host/epic/artifact-objects";
 import type {
-  ReadChatAttachmentRequest,
-  ReadChatAttachmentResponse,
-} from "@traycer/protocol/host/epic/chat-attachment";
-import type {
   ChatAttachmentReadClient,
   ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
@@ -36,12 +32,6 @@ export const STAMP: ToolCallArtifactStamp = {
   originChatId: "chat-1",
 };
 
-function isArtifactObjectRequest(
-  params: EpicReadArtifactObjectRequest | ReadChatAttachmentRequest,
-): params is EpicReadArtifactObjectRequest {
-  return "sha256" in params;
-}
-
 type ArtifactObjectResponder = (
   params: EpicReadArtifactObjectRequest,
   signal: AbortSignal | undefined,
@@ -50,34 +40,9 @@ type ArtifactObjectResponder = (
 export function makeArtifactReadClient(
   respond: ArtifactObjectResponder,
 ): ChatAttachmentReadClient {
-  function requestWithSignal(
-    method: "epic.readArtifactObject",
-    params: EpicReadArtifactObjectRequest,
-    signal: AbortSignal | undefined,
-  ): Promise<EpicReadArtifactObjectResponse>;
-  function requestWithSignal(
-    method: "epic.readChatAttachment",
-    params: ReadChatAttachmentRequest,
-    signal: AbortSignal | undefined,
-  ): Promise<ReadChatAttachmentResponse>;
-  function requestWithSignal(
-    method: "epic.readArtifactObject" | "epic.readChatAttachment",
-    params: EpicReadArtifactObjectRequest | ReadChatAttachmentRequest,
-    signal: AbortSignal | undefined,
-  ): Promise<EpicReadArtifactObjectResponse | ReadChatAttachmentResponse> {
-    if (
-      method === "epic.readArtifactObject" &&
-      isArtifactObjectRequest(params)
-    ) {
-      return respond(params, signal);
-    }
-    return Promise.reject(
-      new Error(`Unexpected request in this test: ${method}`),
-    );
-  }
   return {
-    requestWithSignal,
-    requestWithSignalRequiringHostMethodVersion() {
+    requestWithSignal: (_method, params, signal) => respond(params, signal),
+    requestWithOptions() {
       return Promise.reject(
         new Error("Unexpected attachment read in artifact row test"),
       );
@@ -91,6 +56,7 @@ export const SCOPE_BASE = {
   hostId: "host-1",
   servingHostId: "host-1",
   computerOutOfReach: false,
+  imageWaitsFor: null,
   hostVersion: "1.30.0",
 };
 

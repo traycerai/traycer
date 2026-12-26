@@ -33,24 +33,29 @@ import {
   catalogueEntryById,
   defaultSlackDisconnectedService,
   defaultSlackStartEntry,
-  expectPlainConnectRow,
-  expectPlainRow,
   expectWaitingRow,
-  itemsNamed,
   mountEnvPage,
-  requireSingleItem,
   serverDeclaration,
   slackServiceRow,
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
+import {
+  connectorsNamed,
+  choose,
+  connectorNamed,
+  expectTile,
+  isTile,
+  standingOf,
+  waitForOffer,
+} from "./connector-list-test-support";
 
 function pressConnectOn(label: string): void {
-  const row = requireSingleItem(label);
-  fireEvent.click(within(row).getByRole("button", { name: "Connect" }));
+  const row = connectorNamed(label);
+  choose(row, "Connect");
 }
 
 function pressCancelOn(label: string): void {
-  const row = requireSingleItem(label);
+  const row = connectorNamed(label);
   fireEvent.click(within(row).getByRole("button", { name: "Cancel" }));
 }
 
@@ -113,7 +118,7 @@ describe("One plain row during start and refresh", () => {
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
 
     const readsBeforePoll = mcpServerReads;
-    expectWaitingRow(requireSingleItem("Slack"), "Slack");
+    expectWaitingRow(connectorNamed("Slack"), "Slack");
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(REVISION_POLL_MS);
@@ -122,7 +127,7 @@ describe("One plain row during start and refresh", () => {
       expect(mcpServerReads).toBeGreaterThan(readsBeforePoll),
     );
 
-    expectWaitingRow(requireSingleItem("Slack"), "Slack");
+    expectWaitingRow(connectorNamed("Slack"), "Slack");
 
     pressCancelOn("Slack");
     await waitFor(() =>
@@ -130,8 +135,8 @@ describe("One plain row during start and refresh", () => {
         wire.attemptCalls().filter((call) => call.operation === "cancel"),
       ).toHaveLength(1),
     );
-    await waitFor(() => {
-      expectPlainRow(requireSingleItem("Slack"), "Slack");
+    await waitForOffer(() => {
+      expect(isTile(connectorNamed("Slack"))).toBe(true);
     });
   });
 
@@ -199,15 +204,15 @@ describe("One plain row during start and refresh", () => {
       expect(mcpServerReads).toBeGreaterThan(readsBeforePoll),
     );
 
-    expectWaitingRow(requireSingleItem("Slack"), "Slack");
+    expectWaitingRow(connectorNamed("Slack"), "Slack");
     pressCancelOn("Slack");
     await waitFor(() =>
       expect(
         wire.attemptCalls().filter((call) => call.operation === "cancel"),
       ).toHaveLength(1),
     );
-    await waitFor(() => {
-      expectPlainRow(requireSingleItem("Slack"), "Slack");
+    await waitForOffer(() => {
+      expect(isTile(connectorNamed("Slack"))).toBe(true);
     });
     heldServices.resolve({ connectors: [defaultSlackDisconnectedService()] });
   });
@@ -262,7 +267,7 @@ describe("One plain row during start and refresh", () => {
       expect(mcpServerReads).toBe(serversAtStart + 1);
       expect(serviceReads).toBe(servicesAtStart + 1);
     });
-    expectWaitingRow(requireSingleItem("Slack"), "Slack");
+    expectWaitingRow(connectorNamed("Slack"), "Slack");
   });
 
   it("opens the browser while both refreshes, already requested, are still pending", async () => {
@@ -333,11 +338,15 @@ describe("One plain row during start and refresh", () => {
     });
     expect(settledServers).toBe(false);
     expect(settledServices).toBe(false);
-    const row = requireSingleItem("Slack");
+    const row = connectorNamed("Slack");
     expectWaitingRow(row, "Slack");
-    expect(
-      within(row).getByRole("button", { name: "Copy link" }),
-    ).toHaveProperty("disabled", false);
+    fireEvent.keyDown(
+      within(row).getByRole("button", { name: "Having trouble?" }),
+      { key: "Enter" },
+    );
+    const copyLink = screen.getByRole("menuitem", { name: "Copy link" });
+    expect(copyLink.getAttribute("aria-disabled")).toBeNull();
+    fireEvent.keyDown(copyLink, { key: "Escape" });
 
     heldServers.resolve({ servers: [justStartedEntry] });
     heldServices.resolve({
@@ -347,7 +356,7 @@ describe("One plain row during start and refresh", () => {
       expect(settledServers).toBe(true);
       expect(settledServices).toBe(true);
     });
-    expectWaitingRow(requireSingleItem("Slack"), "Slack");
+    expectWaitingRow(connectorNamed("Slack"), "Slack");
   });
 
   it.each(["start", "launch"] as const)(
@@ -596,11 +605,7 @@ describe("One plain row during start and refresh", () => {
       expect(mcpServerReads).toBe(serversAtStart + 1);
       expect(serviceReads).toBe(servicesAtStart + 1);
     });
-    expect(
-      within(requireSingleItem("Slack")).getByText(
-        "We're checking whether Slack connected.",
-      ),
-    ).toBeTruthy();
+    expect(standingOf(connectorNamed("Slack"))).toBe("Checking Slack");
 
     act(() => {
       refreshConnectorReturns();
@@ -679,8 +684,8 @@ describe("One plain row during start and refresh", () => {
         wire.attemptCalls().filter((call) => call.operation === "cancel"),
       ).toHaveLength(1),
     );
-    await waitFor(() => {
-      expectPlainConnectRow(requireSingleItem("Slack"), "Slack");
+    await waitForOffer(() => {
+      expectTile("Slack");
     });
 
     first.unmount();
@@ -700,7 +705,7 @@ describe("One plain row during start and refresh", () => {
       "Slack",
       "Sentry",
     ]);
-    expectPlainConnectRow(requireSingleItem("Slack"), "Slack");
+    expectTile("Slack");
   });
 
   it("reuses the existing entry without a second create when Connect is pressed again on the plain row after Cancel", async () => {
@@ -763,8 +768,8 @@ describe("One plain row during start and refresh", () => {
         wire.attemptCalls().filter((call) => call.operation === "cancel"),
       ).toHaveLength(1),
     );
-    await waitFor(() => {
-      expectPlainConnectRow(requireSingleItem("Linear"), "Linear");
+    await waitForOffer(() => {
+      expectTile("Linear");
     });
 
     pressConnectOn("Linear");
@@ -778,7 +783,7 @@ describe("One plain row during start and refresh", () => {
         serverId: SELECTED_TOOLS_SERVER_ID,
       },
     });
-    expectWaitingRow(requireSingleItem("Linear"), "Linear");
-    expect(itemsNamed("Linear")).toHaveLength(1);
+    expectWaitingRow(connectorNamed("Linear"), "Linear");
+    expect(connectorsNamed("Linear")).toHaveLength(1);
   });
 });

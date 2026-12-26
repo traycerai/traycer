@@ -12,9 +12,9 @@ import { flushSync } from "react-dom";
 import {
   STREAMING_HIGHLIGHT_SETTLE_MS,
   STREAMING_HIGHLIGHT_THROTTLE_MS,
-  useIsMarkdownStreaming,
   type HighlightOutput,
 } from "@tailmark/react";
+import { useIsTraycerMarkdownStreaming } from "../markdown-streaming-context";
 import { useChatRowTurnId } from "@/components/chat/chat-row-turn-context";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { cn } from "@/lib/utils";
@@ -74,7 +74,7 @@ function FencedCodeBlock({
   // through it once the block commits, and given up when the block moves on
   // or unmounts. Declared before the highlight hook so these effects run first.
   const [highlighter] = useState(createCodeBlockHighlighter);
-  const isStreaming = useIsMarkdownStreaming();
+  const isStreaming = useIsTraycerMarkdownStreaming();
   useEffect(() => {
     highlighter.setStreaming(isStreaming);
   }, [highlighter, isStreaming]);
@@ -114,6 +114,8 @@ function FencedCodeBlock({
       )}
     >
       <div
+        // The language is the app's label for the code, not part of the reply.
+        data-find-skip=""
         className={cn(
           "flex items-center justify-between gap-2 px-3 py-1.5",
           "border-b border-border/40",

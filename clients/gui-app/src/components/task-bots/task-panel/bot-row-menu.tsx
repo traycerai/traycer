@@ -11,6 +11,7 @@ import {
   type BotPrivacyControl,
 } from "@/components/task-bots/use-bot-privacy-control";
 import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { startFreshThread } from "@/lib/bots-in-tasks";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
@@ -38,10 +39,10 @@ export interface BotRowMenuTarget {
  * touch): Edit bot, Skills, New thread, Archive, Make private or Share with
  * task, and Delete. Edit bot opens the bot's settings, where its name,
  * description, mascot and connectors are; Skills opens the ones it uses in
- * Settings. Archive and Delete are offered where the settings
- * offer them (to the bot's owner, with an editor role) and open the confirms
- * the settings open, which say why one cannot run now and keep it from
- * running. The privacy entry is the row's own control. Nothing here reads the
+ * Settings. Archive and Delete open confirmations for the bot's owner
+ * with an editor role. The assistant task always keeps its bot, so its
+ * menu offers neither Archive nor Delete. The
+ * privacy entry is the row's own control. Nothing here reads the
  * rest of the task, so a list of many bots pays nothing for its menus.
  */
 export function BotRowMenuContent(props: {
@@ -51,6 +52,7 @@ export function BotRowMenuContent(props: {
   const { target } = props;
   const { epicId, bot } = target;
   const canEditTask = isEditableRole(useEpicPermissionRole());
+  const assistantTask = useIsAssistantTask(epicId);
   const archiveSupported = useBotArchiveSupported(
     bot.hostId ?? target.sessionHostId,
   );
@@ -68,53 +70,71 @@ export function BotRowMenuContent(props: {
       releaseAnchor: target.holdAnchor?.() ?? null,
     });
   };
-  const archive: ReadonlyArray<SidebarRowMenuEntry> = archiveSupported
-    ? [
+  const archive: ReadonlyArray<SidebarRowMenuEntry> =
+    archiveSupported && !assistantTask
+      ? [
+          {
+            kind: "item",
+            id: "archive-bot",
+            label: "Archive",
+            icon: <Archive className="size-3.5" />,
+            disabled: false,
+            disabledTooltip: null,
+            variant: "default",
+            testIds: {
+              dropdown: `task-panel-bot-archive-${bot.id}`,
+              context: `task-panel-bot-context-archive-${bot.id}`,
+            },
+            onSelect: () => {
+              confirm("archive");
+            },
+          },
+        ]
+      : [];
+  const deletion: ReadonlyArray<SidebarRowMenuEntry> = assistantTask
+    ? []
+    : [
+        { kind: "separator", id: "before-delete" },
         {
           kind: "item",
-          id: "archive-bot",
-          label: "Archive",
-          icon: <Archive className="size-3.5" />,
+          id: "delete-bot",
+          label: "Delete",
+          icon: <Trash2 className="size-3.5" />,
           disabled: false,
           disabledTooltip: null,
-          variant: "default",
+          variant: "destructive",
           testIds: {
-            dropdown: `task-panel-bot-archive-${bot.id}`,
-            context: `task-panel-bot-context-archive-${bot.id}`,
+            dropdown: `task-panel-bot-delete-${bot.id}`,
+            context: `task-panel-bot-context-delete-${bot.id}`,
           },
           onSelect: () => {
-            confirm("archive");
+            confirm("delete");
           },
         },
-      ]
-    : [];
+      ];
   return props.render([
     ...leading,
     ...archive,
     ...botPrivacyMenuEntries(bot.id, target.privacy, target.opener),
-    { kind: "separator", id: "before-delete" },
-    {
-      kind: "item",
-      id: "delete-bot",
-      label: "Delete",
-      icon: <Trash2 className="size-3.5" />,
-      disabled: false,
-      disabledTooltip: null,
-      variant: "destructive",
-      testIds: {
-        dropdown: `task-panel-bot-delete-${bot.id}`,
-        context: `task-panel-bot-context-delete-${bot.id}`,
-      },
-      onSelect: () => {
-        confirm("delete");
-      },
-    },
+    ...deletion,
   ]);
 }
 
-/** Edit bot, Skills and, where the row offers it, New thread. */
-function leadingEntries(
-  target: BotRowMenuTarget,
+type BotSettingsTarget = Pick<
+  BotRowMenuTarget,
+  "epicId" | "opener" | "holdAnchor" | "openSkills"
+> & { readonly bot: { readonly id: string } };
+
+/** The row menu's Edit bot and Skills alone, for a bot without a row. */
+export function BotSettingsMenuContent(props: {
+  readonly target: BotSettingsTarget;
+  readonly render: (entries: ReadonlyArray<SidebarRowMenuEntry>) => ReactNode;
+}): ReactNode {
+  return props.render(settingsEntries(props.target));
+}
+
+function settingsEntries(
+  target: BotSettingsTarget,
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const { epicId, bot } = target;
   const edit: SidebarRowMenuEntry = {
@@ -152,10 +172,18 @@ function leadingEntries(
     },
     onSelect: target.openSkills,
   };
-  if (!target.offersThread) return [edit, skills];
+  return [edit, skills];
+}
+
+/** Edit bot, Skills and, where the row offers it, New thread. */
+function leadingEntries(
+  target: BotRowMenuTarget,
+): ReadonlyArray<SidebarRowMenuEntry> {
+  const { epicId, bot } = target;
+  const settings = settingsEntries(target);
+  if (!target.offersThread) return settings;
   return [
-    edit,
-    skills,
+    ...settings,
     {
       kind: "item",
       id: "new-thread",

@@ -21,6 +21,12 @@ interface LayoutUsage {
    * and no computer is watched, so no list can be read.
    */
   readonly computerNeeded: boolean;
+  /**
+   * How the watched host's provider list stands: still on its way, read, or
+   * not to be had (its last read failed, or there is no reaching the host).
+   * `providerIds` keeps the last list that was read through all three.
+   */
+  readonly providerList: "loading" | "read" | "unavailable";
 }
 
 export const EMPTY_USAGE: LayoutUsage = {
@@ -31,6 +37,7 @@ export const EMPTY_USAGE: LayoutUsage = {
   cluster: { kind: "no-providers" },
   hostName: "the watched host",
   computerNeeded: false,
+  providerList: "read",
 };
 export const LayoutUsageContext = createContext<LayoutUsage | null>(null);
 

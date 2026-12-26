@@ -213,7 +213,8 @@ function sharedIntersectionObserver(): IntersectionObserver | null {
  * critical path: the IntersectionObserver reports a node scrolled out of its
  * scroller, clipped away, or outside the viewport, with no layout read in the
  * tick. Concealed keep-alive tab bodies are gated earlier, in the hooks
- * (`useTileBodyVisible`), because `visibility:hidden` still intersects.
+ * (`useTileBodyVisible`), because `visibility:hidden` still intersects. A
+ * hidden chat that rests does not, and counts as off screen here too.
  */
 function handleIntersections(entries: IntersectionObserverEntry[]): void {
   for (const entry of entries) {
@@ -464,8 +465,8 @@ export function useReducedMotion(): boolean {
  *
  * Only an indicator someone can see is ticked. A body that cannot paint
  * unsubscribes: a hidden keep-alive pane (`TopLevelTabHost` keeps inactive
- * tabs under `display:none`) and an unselected tab body kept mounted under
- * `visibility:hidden` (retained chats, every terminal tab), both read through
+ * tabs under `display:none`) and an unselected tab body kept mounted (retained
+ * chats, every terminal tab), both read through
  * `useTileBodyVisible` (`true` outside a pane or tab) - the same gate the
  * stream flush coordinator's hidden tier follows. An element that is mounted
  * and shown but scrolled out or outside the viewport stays subscribed and is

@@ -44,10 +44,10 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
 });
 
-/** The bot whose skills the Skills page was asked to open, or null. */
+/** The bot whose skills the Skills page was asked to open, with its computer, or null. */
 function askedFor(): unknown {
   const opens = useSettingsOpenIntentStore.getState().intent?.page?.opens;
-  return typeof opens === "object" ? opens.skillsOf : null;
+  return typeof opens === "object" ? opens : null;
 }
 
 function mountField(shell: SkillStoreShell): TeamPageHarness {
@@ -56,7 +56,7 @@ function mountField(shell: SkillStoreShell): TeamPageHarness {
   setSystemTabModalApi(settings);
   render(
     <harness.Wrapper>
-      <BotSkillsField taskId={TASK_ID} chatId="chat-scribe" />
+      <BotSkillsField taskId={TASK_ID} chatId="chat-scribe" hostId="host-a" />
       <Toaster />
     </harness.Wrapper>,
   );
@@ -104,12 +104,15 @@ describe("a bot's Skills line", () => {
       cursor: null,
     });
     expect(askedFor()).toMatchObject({
-      kind: "bot",
-      taskId: TASK_ID,
-      chatId: "chat-scribe",
-      name: "Scribe",
-      appearance: OWN_LOOK,
-      environment: ACME_PLACE,
+      skillsOf: {
+        kind: "bot",
+        taskId: TASK_ID,
+        chatId: "chat-scribe",
+        name: "Scribe",
+        appearance: OWN_LOOK,
+        environment: ACME_PLACE,
+      },
+      hostId: "host-a",
     });
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
@@ -132,12 +135,15 @@ describe("a bot's Skills line", () => {
 
     await waitFor(() => {
       expect(askedFor()).toMatchObject({
-        kind: "bot",
-        taskId: TASK_ID,
-        chatId: "chat-scribe",
-        name: "Scribe",
-        appearance: null,
-        environment: ACME_PLACE,
+        skillsOf: {
+          kind: "bot",
+          taskId: TASK_ID,
+          chatId: "chat-scribe",
+          name: "Scribe",
+          appearance: null,
+          environment: ACME_PLACE,
+        },
+        hostId: "host-a",
       });
     });
     expect(shell.callsTo("places").map((call) => call.body.cursor)).toEqual([

@@ -1,4 +1,5 @@
 import { createContext, use } from "react";
+import { useEpicShown } from "@/lib/epic-selectors";
 import type { SnapshotFetchError } from "@/stores/epics/open-epic/store";
 
 export interface SnapshotLoadingContextValue {
@@ -17,4 +18,14 @@ export function useSnapshotLoading(): SnapshotLoadingContextValue {
     );
   }
   return ctx;
+}
+
+/**
+ * Whether a skeleton must give way to the task's content: the task is loaded,
+ * or it was shown before and is loading again.
+ */
+export function useSnapshotShown(): boolean {
+  const { snapshotLoaded } = useSnapshotLoading();
+  const shown = useEpicShown();
+  return snapshotLoaded || shown;
 }

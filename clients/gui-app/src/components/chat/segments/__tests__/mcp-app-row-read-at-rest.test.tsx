@@ -58,6 +58,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
       bound = {
         hostClient: spine,
         directory: {
+          awaitsFirstListing: () => false,
           list: () => Promise.resolve([]),
           onChange: () => ({ dispose: () => undefined }),
           findById: (hostId: string) => spine.resolveHostById(hostId),
@@ -108,6 +109,7 @@ function cloudServedScope(
     hostId: COMPUTER_ID,
     servingHostId: POOL_HOST_ID,
     computerOutOfReach,
+    imageWaitsFor: null,
     hostVersion: null,
     client: null,
   };

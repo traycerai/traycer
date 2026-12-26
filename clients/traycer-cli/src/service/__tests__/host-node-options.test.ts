@@ -25,7 +25,7 @@ describe("withHostNodeOptions", () => {
     expect(CANONICAL).toContain("--report-on-fatalerror");
     expect(CANONICAL).toContain("--report-compact");
     expect(CANONICAL).toContain("--report-directory=crash-reports");
-    expect(CANONICAL).toContain("--max-semi-space-size=64");
+    expect(CANONICAL).toContain("--max-semi-space-size=16");
     assertOnlyFlagTokens(CANONICAL);
   });
 
@@ -35,29 +35,28 @@ describe("withHostNodeOptions", () => {
       readonly input: string;
       readonly preservedPrefix: string | null;
     }> = [
-      // --max-semi-space-size. The inherited value is 16 - the cap this helper
-      // used to append - and must not be the canonical one: an input that
-      // already carries the value we append makes the strip unobservable in
-      // everything except the duplicate count below, and 16 is also the exact
-      // string a host inherits from a plist written before the cap was raised.
+      // --max-semi-space-size. The inherited value must not be the canonical
+      // one: an input that already carries the value we append makes the strip
+      // unobservable in everything except the duplicate count below. 64 is what
+      // a host inherits from a plist written while that was the cap.
       {
         name: "max-semi-space-size =value mid",
-        input: "--trace-warnings --max-semi-space-size=16 --inspect=0",
+        input: "--trace-warnings --max-semi-space-size=64 --inspect=0",
         preservedPrefix: "--trace-warnings --inspect=0",
       },
       {
         name: "max-semi-space-size =value leading",
-        input: "--max-semi-space-size=16 --trace-warnings",
+        input: "--max-semi-space-size=64 --trace-warnings",
         preservedPrefix: "--trace-warnings",
       },
       {
         name: "max-semi-space-size =value trailing",
-        input: "--trace-warnings --max-semi-space-size=16",
+        input: "--trace-warnings --max-semi-space-size=64",
         preservedPrefix: "--trace-warnings",
       },
       {
         name: "max-semi-space-size space-separated mid",
-        input: "--trace-warnings --max-semi-space-size 16 --inspect=0",
+        input: "--trace-warnings --max-semi-space-size 64 --inspect=0",
         preservedPrefix: "--trace-warnings --inspect=0",
       },
       // --report-directory
@@ -109,18 +108,17 @@ describe("withHostNodeOptions", () => {
     });
   });
 
-  it("replaces the 16 MB cap a host inherited from an older plist", () => {
-    // The upgrade path for the cap being raised, and the reason the strip
-    // covers `--max-semi-space-size` at all rather than only appending. A
-    // macOS host installed before the raise has `--max-semi-space-size=16`
-    // baked into its LaunchAgent plist and inherits it through `process.env`;
-    // the supervisor is what corrects it, so a host that is never reinstalled
-    // still gets the new cap on its next start.
-    const result = withHostNodeOptions("--max-semi-space-size=16");
+  it("replaces the 64 MB cap a host inherited from an older plist", () => {
+    // Why the strip covers `--max-semi-space-size` at all rather than only
+    // appending. A macOS host installed by an older version has that version's
+    // cap baked into its LaunchAgent plist and inherits it through
+    // `process.env`; the supervisor corrects it, so a host that is never
+    // reinstalled still gets the current cap on its next start.
+    const result = withHostNodeOptions("--max-semi-space-size=64");
 
     expect(result).toBe(CANONICAL);
-    expect(result).toContain("--max-semi-space-size=64");
-    expect(result).not.toContain("--max-semi-space-size=16");
+    expect(result).toContain("--max-semi-space-size=16");
+    expect(result).not.toContain("--max-semi-space-size=64");
     expect(result.match(/--max-semi-space-size/g)).toHaveLength(1);
     assertOnlyFlagTokens(result);
   });
@@ -145,7 +143,7 @@ describe("withHostNodeOptions", () => {
       ["--max-old-space-size", "4096"],
       ["--max-old-space-size-percentage", "50"],
       ["--max-heap-size", "4096"],
-      ["--max-semi-space-size", "16"],
+      ["--max-semi-space-size", "64"],
     ] as const;
     const inputs = cases.flatMap(([flag, value]) => {
       const underscoreAlias = `--${flag.slice(2).replaceAll("-", "_")}`;
@@ -159,7 +157,7 @@ describe("withHostNodeOptions", () => {
       const result = withHostNodeOptions(input);
 
       expect(result).toBe(`--trace-warnings ${CANONICAL}`);
-      expect(result).toContain("--max-semi-space-size=64");
+      expect(result).toContain("--max-semi-space-size=16");
       expect(result.match(/--max-semi-space-size/g)).toHaveLength(1);
       assertOnlyFlagTokens(result);
     });

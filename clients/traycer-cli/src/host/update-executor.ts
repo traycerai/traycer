@@ -455,12 +455,23 @@ function unwrapExecutorContenderOutcome<T>(
   }
 }
 
+export type ExecutorCompletionOutcome =
+  | AttemptCommitOutcome
+  /**
+   * The observation under the inner lock did not find the target installed and
+   * running. Nothing was written, and the completion can be called again.
+   */
+  | {
+      readonly kind: "host-not-verified";
+      readonly observation: AttemptRecoveryEvidenceObservation;
+    };
+
 /**
  * The execution callback gets this lexical operation, not a completion
  * observation or proof. It captures the claimed identity and re-observes the
  * installed/running target itself immediately before the sole terminal write.
  */
-export type CompleteExecutorSegment = () => Promise<AttemptCommitOutcome>;
+export type CompleteExecutorSegment = () => Promise<ExecutorCompletionOutcome>;
 
 /**
  * The execution callback's NON-terminal write, and its only one.
@@ -602,7 +613,7 @@ async function completeAttemptExecutorSegment(
     readonly verification: HostUpdateAttemptVerification;
     readonly nowIso: string;
   }) => Promise<AttemptCommitOutcome>,
-): Promise<AttemptCommitOutcome> {
+): Promise<ExecutorCompletionOutcome> {
   const home = options.hostHomeDir ?? hostHomeDir(options.environment);
   // The final phase/identity read, live process proof, sealing and durable
   // write all run inside the caller's short inner CLI lock. The claim fixes
@@ -649,11 +660,7 @@ async function completeAttemptExecutorSegment(
     evidence.running.kind !== "verified" ||
     evidence.running.version !== canonical.value.targetVersion
   ) {
-    return {
-      kind: "rejected",
-      reason: "intent-not-legal",
-      canonical,
-    };
+    return { kind: "host-not-verified", observation };
   }
   await faults.hit("before-terminal-write");
   await faults.hit("after-terminal-evidence-before-write");

@@ -54,7 +54,7 @@ function parsedSnapshot(
   return frame;
 }
 
-function artifactWire(args: {
+function olderArtifactWire(args: {
   readonly id: string;
   readonly kind: "spec" | "ticket" | "story";
   readonly title?: string;
@@ -128,7 +128,7 @@ interface Rig {
 
 function rig(): Rig {
   return rigWithState(
-    [artifactWire({ id: "source", kind: "ticket" })],
+    [olderArtifactWire({ id: "source", kind: "ticket" })],
     "Task title",
   );
 }
@@ -158,6 +158,7 @@ function rigWithState(
     session,
     sink,
     getCurrentUserId: () => "viewer",
+    servingHostId: () => "host-serving",
     divergentRoomIds: () => [],
     isDisposed: () => false,
     commandIdFactory: { next: () => "adoption-command" },
@@ -194,14 +195,18 @@ const titleIntent: EpicWriteCommandIntent = {
 describe("worker write adoption against the raw records lane", () => {
   it("captures and validates each of the five intents against the installed raw lane", () => {
     const tree = [
-      artifactWire({
+      olderArtifactWire({
         id: "source",
         kind: "ticket",
         title: "Source",
         status: 0,
       }),
-      artifactWire({ id: "destination", kind: "spec", title: "Destination" }),
-      artifactWire({ id: "child", kind: "spec", parentId: "source" }),
+      olderArtifactWire({
+        id: "destination",
+        kind: "spec",
+        title: "Destination",
+      }),
+      olderArtifactWire({ id: "child", kind: "spec", parentId: "source" }),
     ];
     const cases: readonly EpicWriteCommandIntent[] = [
       titleIntent,
@@ -253,7 +258,7 @@ describe("worker write adoption against the raw records lane", () => {
       artifactId: "source",
       title: "Renamed",
     };
-    const source = artifactWire({
+    const source = olderArtifactWire({
       id: "source",
       kind: "ticket",
       title: "Before",
@@ -276,7 +281,7 @@ describe("worker write adoption against the raw records lane", () => {
       }),
     ).toBe(false);
     update([
-      artifactWire({
+      olderArtifactWire({
         id: "source",
         kind: "ticket",
         title: "Changed original",
@@ -287,7 +292,7 @@ describe("worker write adoption against the raw records lane", () => {
     update([]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
     update([
-      artifactWire({
+      olderArtifactWire({
         id: "source",
         kind: "story",
         title: "Before",
@@ -296,7 +301,7 @@ describe("worker write adoption against the raw records lane", () => {
     ]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
     update([
-      artifactWire({
+      olderArtifactWire({
         id: "source",
         kind: "ticket",
         title: "Before",
@@ -314,16 +319,16 @@ describe("worker write adoption against the raw records lane", () => {
       status: 2,
     };
     const { records, update } = rigWithState(
-      [artifactWire({ id: "source", kind: "ticket", status: 0 })],
+      [olderArtifactWire({ id: "source", kind: "ticket", status: 0 })],
       "Task title",
     );
     const baseline = records.captureWriteAdoptionBaseline(intent);
     expect(baseline).not.toBeNull();
     if (baseline === null)
       throw new Error("expected a captured status baseline");
-    update([artifactWire({ id: "source", kind: "story", status: 0 })]);
+    update([olderArtifactWire({ id: "source", kind: "story", status: 0 })]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
-    update([artifactWire({ id: "source", kind: "ticket", status: 1 })]);
+    update([olderArtifactWire({ id: "source", kind: "ticket", status: 1 })]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
   });
 
@@ -334,9 +339,9 @@ describe("worker write adoption against the raw records lane", () => {
       parentId: "destination",
     };
     const original = [
-      artifactWire({ id: "source", kind: "spec", parentId: "old-parent" }),
-      artifactWire({ id: "old-parent", kind: "spec" }),
-      artifactWire({ id: "destination", kind: "spec" }),
+      olderArtifactWire({ id: "source", kind: "spec", parentId: "old-parent" }),
+      olderArtifactWire({ id: "old-parent", kind: "spec" }),
+      olderArtifactWire({ id: "destination", kind: "spec" }),
     ];
     const { records, update } = rigWithState(original, "Task title");
     const baseline = records.captureWriteAdoptionBaseline(intent);
@@ -344,33 +349,37 @@ describe("worker write adoption against the raw records lane", () => {
     if (baseline === null)
       throw new Error("expected a captured reparent baseline");
     update([
-      artifactWire({ id: "source", kind: "spec", parentId: null }),
-      artifactWire({ id: "old-parent", kind: "spec" }),
-      artifactWire({ id: "destination", kind: "spec" }),
+      olderArtifactWire({ id: "source", kind: "spec", parentId: null }),
+      olderArtifactWire({ id: "old-parent", kind: "spec" }),
+      olderArtifactWire({ id: "destination", kind: "spec" }),
     ]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
     update([
-      artifactWire({ id: "source", kind: "spec", parentId: "old-parent" }),
-      artifactWire({ id: "old-parent", kind: "spec" }),
-      artifactWire({ id: "destination", kind: "ticket" }),
+      olderArtifactWire({ id: "source", kind: "spec", parentId: "old-parent" }),
+      olderArtifactWire({ id: "old-parent", kind: "spec" }),
+      olderArtifactWire({ id: "destination", kind: "ticket" }),
     ]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
     update([
-      artifactWire({ id: "source", kind: "spec", parentId: "old-parent" }),
-      artifactWire({ id: "old-parent", kind: "spec" }),
-      artifactWire({ id: "destination", kind: "spec", createdAt: 2 }),
+      olderArtifactWire({ id: "source", kind: "spec", parentId: "old-parent" }),
+      olderArtifactWire({ id: "old-parent", kind: "spec" }),
+      olderArtifactWire({ id: "destination", kind: "spec", createdAt: 2 }),
     ]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
     update([
-      artifactWire({ id: "source", kind: "spec", parentId: "old-parent" }),
-      artifactWire({ id: "old-parent", kind: "spec" }),
+      olderArtifactWire({ id: "source", kind: "spec", parentId: "old-parent" }),
+      olderArtifactWire({ id: "old-parent", kind: "spec" }),
     ]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
     expect(
       rigWithState(
         [
-          artifactWire({ id: "source", kind: "spec" }),
-          artifactWire({ id: "destination", kind: "spec", parentId: "source" }),
+          olderArtifactWire({ id: "source", kind: "spec" }),
+          olderArtifactWire({
+            id: "destination",
+            kind: "spec",
+            parentId: "source",
+          }),
         ],
         "Task title",
       ).records.captureWriteAdoptionBaseline(intent),
@@ -383,11 +392,11 @@ describe("worker write adoption against the raw records lane", () => {
       artifactId: "root",
     };
     const original = [
-      artifactWire({ id: "root", kind: "spec", parentId: "parent" }),
-      artifactWire({ id: "parent", kind: "spec" }),
-      artifactWire({ id: "child", kind: "ticket", parentId: "root" }),
-      artifactWire({ id: "branch", kind: "spec", parentId: "root" }),
-      artifactWire({ id: "grandchild", kind: "spec", parentId: "child" }),
+      olderArtifactWire({ id: "root", kind: "spec", parentId: "parent" }),
+      olderArtifactWire({ id: "parent", kind: "spec" }),
+      olderArtifactWire({ id: "child", kind: "ticket", parentId: "root" }),
+      olderArtifactWire({ id: "branch", kind: "spec", parentId: "root" }),
+      olderArtifactWire({ id: "grandchild", kind: "spec", parentId: "child" }),
     ];
     const { records, update } = rigWithState(original, "Task title");
     const baseline = records.captureWriteAdoptionBaseline(intent);
@@ -396,23 +405,23 @@ describe("worker write adoption against the raw records lane", () => {
       throw new Error("expected a captured delete baseline");
     update([
       ...original,
-      artifactWire({ id: "new-child", kind: "spec", parentId: "root" }),
+      olderArtifactWire({ id: "new-child", kind: "spec", parentId: "root" }),
     ]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
     update([
-      artifactWire({ id: "root", kind: "spec", parentId: "parent" }),
-      artifactWire({ id: "parent", kind: "spec" }),
-      artifactWire({ id: "child", kind: "ticket", parentId: "root" }),
-      artifactWire({ id: "branch", kind: "spec", parentId: "root" }),
-      artifactWire({ id: "grandchild", kind: "spec", parentId: "branch" }),
+      olderArtifactWire({ id: "root", kind: "spec", parentId: "parent" }),
+      olderArtifactWire({ id: "parent", kind: "spec" }),
+      olderArtifactWire({ id: "child", kind: "ticket", parentId: "root" }),
+      olderArtifactWire({ id: "branch", kind: "spec", parentId: "root" }),
+      olderArtifactWire({ id: "grandchild", kind: "spec", parentId: "branch" }),
     ]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
     update([
-      artifactWire({ id: "root", kind: "spec", parentId: null }),
-      artifactWire({ id: "parent", kind: "spec" }),
-      artifactWire({ id: "child", kind: "ticket", parentId: "root" }),
-      artifactWire({ id: "branch", kind: "spec", parentId: "root" }),
-      artifactWire({ id: "grandchild", kind: "spec", parentId: "child" }),
+      olderArtifactWire({ id: "root", kind: "spec", parentId: null }),
+      olderArtifactWire({ id: "parent", kind: "spec" }),
+      olderArtifactWire({ id: "child", kind: "ticket", parentId: "root" }),
+      olderArtifactWire({ id: "branch", kind: "spec", parentId: "root" }),
+      olderArtifactWire({ id: "grandchild", kind: "spec", parentId: "child" }),
     ]);
     expect(records.validateWriteAdoption(intent, baseline)).toBe(false);
   });
@@ -438,7 +447,7 @@ describe("worker write adoption against the raw records lane", () => {
     };
     expect(
       rigWithState(
-        [artifactWire({ id: "source", kind: "spec" })],
+        [olderArtifactWire({ id: "source", kind: "spec" })],
         "Task title",
       ).records.captureWriteAdoptionBaseline(missingDestination),
     ).toBeNull();
@@ -450,7 +459,7 @@ describe("worker write adoption against the raw records lane", () => {
     ).toBeNull();
     expect(
       rigWithState(
-        [artifactWire({ id: "source", kind: "ticket", title: "Same" })],
+        [olderArtifactWire({ id: "source", kind: "ticket", title: "Same" })],
         "Task title",
       ).records.captureWriteAdoptionBaseline({
         kind: "rename-artifact",
@@ -460,7 +469,7 @@ describe("worker write adoption against the raw records lane", () => {
     ).toBeNull();
     expect(
       rigWithState(
-        [artifactWire({ id: "source", kind: "ticket", status: 0 })],
+        [olderArtifactWire({ id: "source", kind: "ticket", status: 0 })],
         "Task title",
       ).records.captureWriteAdoptionBaseline({
         kind: "update-artifact-status",
@@ -471,7 +480,7 @@ describe("worker write adoption against the raw records lane", () => {
     ).toBeNull();
     expect(
       rigWithState(
-        [artifactWire({ id: "source", kind: "spec" })],
+        [olderArtifactWire({ id: "source", kind: "spec" })],
         "Task title",
       ).records.captureWriteAdoptionBaseline({
         kind: "reparent-artifact",

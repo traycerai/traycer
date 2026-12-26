@@ -16,7 +16,7 @@
  * hatch must never fold away. Whatever still does not fit wraps onto another
  * row, so the toolbar never scrolls sideways.
  */
-import { useRef, useState, type ReactNode } from "react";
+import { use, useRef, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -34,6 +34,7 @@ import {
   type ZoomControlsModel,
 } from "@/components/epic-canvas/zoom-controls/zoom-controls";
 import { fitLabel } from "@/components/epic-canvas/zoom-controls/fit-label";
+import { TileDocumentFindContext } from "@/components/epic-canvas/tile-find/tile-document-find-context";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -109,8 +110,10 @@ export function DocumentPreviewToolbar(
   props: DocumentPreviewToolbarProps,
 ): ReactNode {
   const labels = UNIT_LABELS[props.pageUnit];
+  const setToolbar = use(TileDocumentFindContext)?.setToolbar;
   return (
     <div
+      ref={setToolbar}
       role="toolbar"
       aria-label={props.ariaLabel}
       className="@container relative z-10 flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-canvas-border/70 px-2 py-0.5"

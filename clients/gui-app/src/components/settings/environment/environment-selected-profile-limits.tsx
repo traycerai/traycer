@@ -210,6 +210,8 @@ export function EnvironmentNoProfileRateLimits(props: {
 
   const state = computerProviderState(guard.computer, props.providerId);
   if (state === undefined) return null;
+  // The page's "Not signed in" row says it all, as it does in the usage panel.
+  if (state.localSignIn?.needsSignIn === true) return null;
 
   const ambientEligible = resolveRateLimitFetchEligibility(state).ambient;
   const showUnscoped =

@@ -24,6 +24,7 @@ export const SKILLS_ROUTES = [
   "places",
   "activity",
   "seen",
+  "worker-changes",
   "repository/scan",
   "repository/import",
   "repository/check",

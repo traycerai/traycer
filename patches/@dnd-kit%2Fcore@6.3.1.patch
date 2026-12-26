@@ -1,0 +1,32 @@
+diff --git a/dist/core.cjs.development.js b/dist/core.cjs.development.js
+index 268502405d09f14023adf1d2be5a672efb353624..cf4b8622006033dd673f0f64937ae15d63aa1b54 100644
+--- a/dist/core.cjs.development.js
++++ b/dist/core.cjs.development.js
+@@ -2950,7 +2950,10 @@ const DndContext = /*#__PURE__*/React.memo(function DndContext(_ref) {
+ 
+   const windowRect = useWindowRect(draggingNode ? utilities.getWindow(draggingNode) : null); // Get scrollable ancestors of the dragging node
+ 
+-  const scrollableAncestors = useScrollableAncestors(isInitialized ? overNode != null ? overNode : activeNode : null);
++  // Patched: a drop area that holds the dragged node can hold the list the node
++  // is in as well, which is then not above the area. Look up from the dragged
++  // node there, so the list goes on scrolling.
++  const scrollableAncestors = useScrollableAncestors(isInitialized ? overNode != null && !overNode.contains(activeNode) ? overNode : activeNode : null);
+   const scrollableAncestorRects = useRects(scrollableAncestors); // Apply modifiers
+ 
+   const modifiedTranslate = applyModifiers(modifiers, {
+diff --git a/dist/core.esm.js b/dist/core.esm.js
+index 1577c253774e3c37eafa4f267f1944426deee405..2b24ebdcb73053d0ac035e43e3af9ecf4c48f86b 100644
+--- a/dist/core.esm.js
++++ b/dist/core.esm.js
+@@ -2953,7 +2953,10 @@ const DndContext = /*#__PURE__*/memo(function DndContext(_ref) {
+ 
+   const windowRect = useWindowRect(draggingNode ? getWindow(draggingNode) : null); // Get scrollable ancestors of the dragging node
+ 
+-  const scrollableAncestors = useScrollableAncestors(isInitialized ? overNode != null ? overNode : activeNode : null);
++  // Patched: a drop area that holds the dragged node can hold the list the node
++  // is in as well, which is then not above the area. Look up from the dragged
++  // node there, so the list goes on scrolling.
++  const scrollableAncestors = useScrollableAncestors(isInitialized ? overNode != null && !overNode.contains(activeNode) ? overNode : activeNode : null);
+   const scrollableAncestorRects = useRects(scrollableAncestors); // Apply modifiers
+ 
+   const modifiedTranslate = applyModifiers(modifiers, {

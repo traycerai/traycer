@@ -69,7 +69,7 @@ export function layoutEditorUse(): {
  * listener recording the last `pointermove` the page has DISPATCHED, which is
  * what `awaitPointerAt` waits on.
  */
-const PAGE_TOOLS = `(() => {
+export const PAGE_TOOLS = `(() => {
   const decode = async (base64) => {
     const image = new Image();
     await new Promise((resolve, reject) => {

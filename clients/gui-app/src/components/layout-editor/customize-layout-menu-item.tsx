@@ -11,7 +11,7 @@ import { activateTabIntent } from "@/lib/tab-navigation";
 import type { RegionId } from "@/lib/layout/region-id";
 
 /**
- * "Customize layout..." in a menu on the app's own chrome (L-19, L-33).
+ * "Customize Layout" in a menu on the app's own chrome (L-19, L-33).
  *
  * Its own module rather than a second export beside the quick verbs: those
  * need the whole region registry, and the registry reaches every real leaf the
@@ -20,7 +20,7 @@ import type { RegionId } from "@/lib/layout/region-id";
  * into its module graph to get one item.
  *
  * Where the editor can never open (the installed app) the door lands on the
- * region's own row in Settings > Layout instead, so the item says that rather
+ * region's own row in Settings instead, so the item says that rather
  * than naming an editor the press will not reach. One item either way, so the
  * menus around it keep their separators. All three states come from
  * `useLayoutEditorDoor`, the answer every door shares.
@@ -59,7 +59,7 @@ export function CustomizeLayoutMenuItem(props: {
     >
       <SlidersHorizontal aria-hidden />
       <ExplainedMenuItemLabel
-        label={door === "absent" ? "Layout settings..." : "Customize layout..."}
+        label={door === "absent" ? "Layout settings..." : "Customize Layout"}
         reason={heldElsewhere ? LAYOUT_EDITOR_HELD_ELSEWHERE_REASON : null}
         reasonId={reasonId}
       />

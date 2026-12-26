@@ -5,6 +5,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
+import type { TiptapEditorHTMLElement } from "@tiptap/core";
 import {
   boxOf,
   centreOf,
@@ -13,6 +14,11 @@ import {
   recordTileCrashes,
   wheelsDelivered,
 } from "./support/fixtures.ts";
+import {
+  NOTHING_IN_CHATS,
+  RESTYLED_IN_CHATS,
+  restyledDuring,
+} from "./support/restyled-elements.ts";
 
 /**
  * Two open tasks, each with its bot's chat, and the shortcut that switches
@@ -31,12 +37,27 @@ import {
 const RECORD = '[data-testid^="stable-tile-surface-record-"]';
 const BOX = '[data-chat-composer] [contenteditable="true"]';
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
+const MODEL_PICKER_SHORTCUT =
+  process.platform === "darwin" ? "Control+Alt+m" : "Alt+Shift+M";
+const CAPSULE = '[data-testid="courier-bubble-line"]';
+/** The window's first pixel, which no chat reaches. */
+const OFF_THE_CHAT: readonly [number, number] = [0, 0];
 /** Subpixel layout only: two layouts of one box can round a top differently. */
 const HELD_PX = 1;
+/**
+ * The caret leaves one task's message box for the other's, which restyles both
+ * boxes however a task is hidden.
+ */
+const RESTYLED_BY_THE_CARET = 60;
+/** What the pointer's own row draws for it: the capsule, its keys, the outline. */
+const RESTYLED_BY_THE_POINTER = 60;
+/** Reduced motion leaves the colours of an outline fading. */
+const NO_FADES = "*, *::before, *::after { transition: none !important; }";
 
 interface Task {
   /** The number the task's tab answers to. */
   readonly digit: 1 | 2;
+  readonly chatId: string;
   readonly record: Locator;
   readonly box: Locator;
   readonly scroller: Locator;
@@ -55,7 +76,7 @@ let tileCrashes: readonly string[] = [];
 function reply(name: string): string {
   return Array.from(
     { length: 60 },
-    (_unused, i) => `${name} paragraph ${String(i + 1)} of the answer.`,
+    (_unused, i) => `${name} paragraph ${String(i + 1)} *of* the **answer**.`,
   ).join("\n\n");
 }
 
@@ -101,7 +122,12 @@ async function openTask(digit: 1 | 2, name: string): Promise<Task> {
   await expect(shown).toContainText(`${name} paragraph 60`);
   const testId = await shown.getAttribute("data-testid");
   const record = page.locator(`[data-testid="${String(testId)}"]`);
+  const chatId = await page.evaluate(
+    () => window.__newTaskRealScreen?.created()?.chatId,
+  );
+  if (!chatId) throw new Error("task has no chat");
   return {
+    chatId,
     digit,
     record,
     box: record.locator(BOX),
@@ -164,13 +190,50 @@ async function expectFocusIn(task: Task): Promise<void> {
   await expect(task.box).toBeFocused();
 }
 
-/** Whether focus is anywhere inside a hidden task: its chat or its frame. */
-function focusIsHidden(): Promise<boolean> {
-  return page.evaluate(() => {
-    const hidden =
-      '[data-testid^="stable-tile-surface-record-"][aria-hidden="true"], [data-surface-ref][data-visible="false"]';
-    return document.activeElement?.matches(`:is(${hidden}) *`) === true;
-  });
+/** More presses than it takes from a task's message box past the other task. */
+const PRESSES = 15;
+
+/**
+ * Presses `key` again and again, and says where the page saw each press lead,
+ * as far as the first place that isn't between the two tasks. Tab reaches the
+ * page's end there, and the browser puts the focus back on the first control by
+ * itself: at once, or after the next press.
+ */
+async function walk(key: "Tab" | "Shift+Tab"): Promise<readonly string[]> {
+  await page.evaluate(
+    ({ presses, tasks }) => {
+      const inHidden =
+        ':is([data-testid^="stable-tile-surface-record-"][aria-hidden="true"], [data-surface-ref][data-visible="false"]) *';
+      const records = Array.from(document.querySelectorAll(tasks));
+      const isBeyondBoth = (at: Element): boolean =>
+        at === document.body ||
+        [
+          Node.DOCUMENT_POSITION_PRECEDING,
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        ].some((side) =>
+          records.every((each) => each.compareDocumentPosition(at) === side),
+        );
+      const led: string[] = [];
+      Reflect.set(window, "__led", led);
+      let last = document.activeElement;
+      const note = (event: KeyboardEvent): void => {
+        if (event.key !== "Tab") return;
+        const at = document.activeElement;
+        // A hidden task that only hands the focus back leaves the person stuck
+        // beside it.
+        if (at === last || at === null) led.push("nowhere");
+        else if (at.matches(inHidden)) led.push("hidden task");
+        else led.push(isBeyondBoth(at) ? "beyond both" : "on");
+        last = at;
+        if (led.length === presses || led.at(-1) === "beyond both")
+          window.removeEventListener("keyup", note);
+      };
+      window.addEventListener("keyup", note);
+    },
+    { presses: PRESSES, tasks: RECORD },
+  );
+  for (let i = 0; i < PRESSES; i += 1) await page.keyboard.press(key);
+  return page.evaluate<readonly string[]>("window.__led");
 }
 
 interface PaintedFrame {
@@ -285,12 +348,50 @@ test.afterEach(() => {
   expect(tileCrashes, "a tile crashed").toEqual([]);
 });
 
+test("the bot row is there in every picture of the arriving chat", async () => {
+  for (const task of [second, first]) {
+    const seen = await task.record.evaluateHandle((chat) => {
+      const frames: (string | null)[] = [];
+      function sample() {
+        if (chat.getAttribute("aria-hidden") === "false") {
+          const row = document.querySelector(
+            '[data-surface-kind="epic"][data-visible="true"] [data-testid="task-panel-bot-row"]',
+          );
+          const box = row?.getBoundingClientRect();
+          const hit =
+            box &&
+            document.elementFromPoint(
+              box.x + box.width / 2,
+              box.y + box.height / 2,
+            );
+          frames.push(
+            hit && row?.contains(hit) ? row.getAttribute("data-chat-id") : null,
+          );
+        }
+        if (frames.length < 5) requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+      return frames;
+    });
+    await show(task);
+    await page.waitForFunction((frames) => frames.length === 5, seen);
+    const frames = await seen.jsonValue();
+    await seen.dispose();
+    expect.soft(frames).toEqual(Array.from({ length: 5 }, () => task.chatId));
+  }
+});
+
 test("keys pressed right behind a switch land in the arriving task's message box, and each task keeps its own draft", async () => {
   await page.keyboard.type("kept");
   await switchAndTypeAtOnce(second, "abc");
   await expect(second.box).toHaveText("abc");
   await expectFocusIn(second);
   await expect(first.box).toHaveText("kept");
+  // The box these keys reach is the one the record holds beside its chat, as
+  // it does for a restored draft.
+  await expect(
+    second.record.locator("[data-chat-lower-surfaces-overlay]").locator(BOX),
+  ).toBeFocused();
 
   await switchAndTypeAtOnce(first, "xyz");
   await expect(first.box).toHaveText("keptxyz");
@@ -309,45 +410,76 @@ test("keys pressed while passing through a task land in the one the person ends 
 });
 
 /**
- * The browser moves the caret at the key and tells the editor afterwards. No
- * person leaves within the same frame, a test does.
+ * Waits until the editor of the task's box itself has `selected`, behind the
+ * text `before`. The browser moves the caret at the key and tells the editor
+ * afterwards. No person leaves in between, a test does.
  */
-const CARET_KNOWN_FRAMES = 2;
+async function expectEditorSelection(
+  task: Task,
+  before: string,
+  selected: string,
+): Promise<void> {
+  await expect
+    .poll(() =>
+      task.box.evaluate((box: TiptapEditorHTMLElement) => {
+        const state = box.editor?.state;
+        if (state === undefined) return null;
+        const { from, to } = state.selection;
+        return {
+          before: state.doc.textBetween(0, from),
+          selected: state.doc.textBetween(from, to),
+        };
+      }),
+    )
+    .toEqual({ before, selected });
+}
 
-/** Leaves the task and comes back, `text` in its box and part of it selected. */
-async function leaveWithSelection(text: string, select: number): Promise<void> {
+/** Leaves the task and comes back, `selected` + `rest` in its box and `selected` selected. */
+async function leaveWithSelection(
+  selected: string,
+  rest: string,
+): Promise<void> {
+  // For 200 ms after a box got the focus with no click, the editor takes a
+  // caret at its start for the browser's own reset and undoes it
+  // (prosemirror-view, `DOMObserver.flush`). Home would then do nothing.
+  await first.box.click();
   await page.keyboard.press("ControlOrMeta+A");
-  await page.keyboard.type(text);
+  await page.keyboard.type(selected + rest);
   await page.keyboard.press("Home");
-  for (let i = 0; i < select; i += 1)
+  for (let i = 0; i < selected.length; i += 1)
     await page.keyboard.press("Shift+ArrowRight");
-  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await expectEditorSelection(first, "", selected);
   await show(second);
   await show(first);
 }
 
-test("a task shown again has its selection and its caret where they were", async () => {
+test(
+  "a task shown again has its selection and its caret where they were",
+  checkSelectionAndCaret,
+);
+
+async function checkSelectionAndCaret(): Promise<void> {
   // The app puts the caret at the end the first time it gives a box the focus
   // itself. This is about every return after that one.
-  await leaveWithSelection("the first return", 3);
-  await leaveWithSelection("one two three", 3);
+  await leaveWithSelection("the", " first return");
+  await leaveWithSelection("one", " two three");
   await page.keyboard.type("X");
   await expect(first.box).toHaveText("X two three");
 
   for (let i = 0; i < 4; i += 1) await page.keyboard.press("ArrowRight");
-  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await expectEditorSelection(first, "X two", "");
   await show(second);
   await show(first);
   await page.keyboard.type("Y");
   await expect(first.box).toHaveText("X twoY three");
-});
+}
 
 test("undo in a task shown again takes back that task's last typing and no other's", async () => {
   await page.keyboard.type("one two three");
   // The editor makes one step of changes that touch and follow each other
   // closely. Away from the text before it, the X is a step of its own.
   await page.keyboard.press("Home");
-  await nextFrames(page, CARET_KNOWN_FRAMES);
+  await expectEditorSelection(first, "", "");
   await page.keyboard.type("X");
   await expect(first.box).toHaveText("Xone two three");
   await show(second);
@@ -357,6 +489,34 @@ test("undo in a task shown again takes back that task's last typing and no other
   await page.keyboard.press("ControlOrMeta+Z");
   await expect(first.box).toHaveText("one two three");
   await expect(second.box).toHaveText("beta");
+});
+
+test("a task left with its suggestions or its model picker open comes back with them closed", async () => {
+  const suggestions = page.getByRole("option");
+  await page.keyboard.type("@");
+  await expect(suggestions).not.toHaveCount(0);
+  await show(second);
+  await expect(suggestions).toHaveCount(0);
+  await show(first);
+  await expect(first.box).toHaveText("@");
+  await expect(suggestions).toHaveCount(0);
+
+  const openIn = (task: Task): Locator =>
+    task.record.locator('[aria-haspopup="dialog"][aria-expanded="true"]');
+  await page.keyboard.press(MODEL_PICKER_SHORTCUT);
+  await expect(openIn(first)).toHaveCount(1);
+  // An open picker keeps Alt and a digit for its own thinking levels.
+  await page.keyboard.press("ControlOrMeta+Shift+BracketRight");
+  await expect(second.record).toHaveAttribute("aria-hidden", "false");
+  await nextFrames(page, 4);
+  await expect(openIn(first)).toHaveCount(0);
+  await page.keyboard.press(MODEL_PICKER_SHORTCUT);
+  await expect(openIn(second)).toHaveCount(1);
+  await expect(openIn(first)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(openIn(second)).toHaveCount(0);
+  await show(first);
+  await expect(openIn(first)).toHaveCount(0);
 });
 
 test("a click and a wheel reach the shown task and nothing of the hidden one", async () => {
@@ -421,40 +581,56 @@ test("a click and a wheel reach the shown task and nothing of the hidden one", a
   }
 });
 
-test("Tab, Shift+Tab and code never move focus into the hidden task", async () => {
-  for (const [shown, hidden] of [
-    [first, second],
-    [second, first],
+test(
+  "Tab, Shift+Tab and code never move focus into the hidden task",
+  checkHiddenFocus,
+);
+
+async function checkHiddenFocus(): Promise<void> {
+  // The second task comes after the first in the page.
+  for (const { shown, hidden, key } of [
+    { shown: second, hidden: first, key: "Shift+Tab" },
+    { shown: first, hidden: second, key: "Tab" },
   ] as const) {
     await show(shown);
-    for (const key of ["Tab", "Shift+Tab"]) {
-      await shown.box.focus();
-      for (let i = 0; i < 25; i += 1) {
-        await page.keyboard.press(key);
-        expect(await focusIsHidden(), `${key} ${String(i + 1)}`).toBe(false);
-      }
-      expect(await shown.box.evaluate((box) => box.matches(":focus"))).toBe(
-        false,
-      );
-    }
+    await shown.box.focus();
+    const led = await walk(key);
+    expect(led.length, key).toBeGreaterThan(3);
+    expect(led, key).toEqual([
+      ...Array.from({ length: led.length - 1 }, () => "on"),
+      "beyond both",
+    ]);
     const took = await hidden.record.evaluate((record) => {
+      const heard: string[] = [];
+      const hear = (event: Event): void => {
+        if (event.target instanceof Node && record.contains(event.target))
+          heard.push(event.type);
+      };
+      for (const type of ["focus", "focusin"])
+        document.addEventListener(type, hear, true);
       const candidates = Array.from(
         record.querySelectorAll<HTMLElement>(
           'button, a[href], [contenteditable="true"], [tabindex]',
         ),
       );
-      return {
-        candidates: candidates.length,
-        focused: candidates.filter((each) => {
-          each.focus();
-          return document.activeElement === each;
-        }).length,
-      };
+      const focused = candidates.filter((each) => {
+        each.focus();
+        return document.activeElement === each;
+      }).length;
+      for (const type of ["focus", "focusin"])
+        document.removeEventListener(type, hear, true);
+      return { candidates: candidates.length, focused, heard };
     });
     expect(took.candidates).toBeGreaterThan(3);
     expect(took.focused).toBe(0);
+    // Nobody in the app hears of it either, or the hidden task's pane becomes
+    // the active one and the app goes back to that task.
+    expect(took.heard).toEqual([]);
+    await nextFrames(page, 20);
+    await expect(shown.record).toHaveAttribute("aria-hidden", "false");
+    await expect(hidden.record).toHaveAttribute("aria-hidden", "true");
   }
-});
+}
 
 test("a task left in the middle of its transcript comes back there in its first painted frame", async () => {
   const { x, y } = await centreOf(first.scroller);
@@ -511,4 +687,246 @@ test("a task whose message box gained a queued message while hidden comes back a
   expect(frames[0].fromEnd).toBeLessThanOrEqual(HELD_PX);
   await expect(second.record.getByTestId("queued-message-row")).toHaveCount(1);
   expect(frames[0].dockTop).toBeLessThan(before.y - 10);
+  // The cases below look at bubbles, which the Detailed view has none of.
+  await second.record.getByTestId("courier-detailed-view-toggle").click();
+  await expect(second.record.locator("[data-courier-bubble]")).not.toHaveCount(
+    0,
+  );
+});
+
+test("a switch between two tasks made on the Start Page restyles next to nothing in their chats", async () => {
+  await movePointer(...OFF_THE_CHAT);
+  const [inSecond, inFirst] = await restyledInChats();
+  expect(inSecond).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+  expect(inFirst).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+});
+
+test("the pointer coming onto a long answer or leaving it, and a switch under it, restyle next to nothing in the chats", async () => {
+  const onBubble = await placeOnBubble();
+  // A fade, or the bar of a message on its way, restyles its elements again in
+  // every frame, and the count would say how many the machine painted.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const noFades = await page.addStyleTag({ content: NO_FADES });
+  for (const task of [second, first]) {
+    await show(task);
+    await movePointer(...OFF_THE_CHAT);
+    const enters = await restyledDuring(keys, () => movePointer(...onBubble));
+    await expect(
+      task.record.locator("[data-courier-row-box]:hover").locator(CAPSULE),
+    ).toHaveCSS("opacity", "1");
+    const leaves = await restyledDuring(keys, () =>
+      movePointer(...OFF_THE_CHAT),
+    );
+    expect(enters).toBeLessThan(RESTYLED_BY_THE_POINTER);
+    expect(leaves).toBeLessThan(RESTYLED_BY_THE_POINTER);
+  }
+  await movePointer(...onBubble);
+  const most =
+    RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET + 2 * RESTYLED_BY_THE_POINTER;
+  const [toSecond, toFirst] = await restyledInChats();
+  expect(toSecond).toBeLessThan(most);
+  expect(toFirst).toBeLessThan(most);
+  await noFades.evaluate((style) => style.parentNode?.removeChild(style));
+  await page.emulateMedia({ reducedMotion: null });
+});
+
+test("a task shown again has a bubble's actions ready where the pointer is, and no others, in every painted frame", async () => {
+  const onBubble = await placeOnBubble();
+  for (const [left, back] of [
+    [onBubble, OFF_THE_CHAT],
+    [onBubble, onBubble],
+    [OFF_THE_CHAT, onBubble],
+  ] as const) {
+    await show(first);
+    await movePointer(...left);
+    await show(second);
+    await movePointer(...back);
+    await recordReadyActions(first);
+    await show(first);
+    await nextFrames(page, 20);
+    const frames = await page.evaluate<readonly ReadyActions[]>(
+      "window.__readyActions",
+    );
+    expect(frames.length).toBeGreaterThan(5);
+    for (const frame of frames) expect(frame.ready).toEqual(frame.pointedAt);
+    expect(frames.at(-1)?.ready).toHaveLength(back === onBubble ? 1 : 0);
+  }
+});
+
+/** A place on the long answer, the same in both tasks. */
+async function placeOnBubble(): Promise<readonly [number, number]> {
+  await show(first);
+  const { x, y, width, height } = await boxOf(first.scroller);
+  return [x + width / 3, y + height / 2];
+}
+
+interface ReadyActions {
+  /** The rows whose actions a click would reach. */
+  readonly ready: readonly string[];
+  /** The rows the browser has the pointer on. */
+  readonly pointedAt: readonly string[];
+}
+
+/** Reads the task's rows in every frame that paints it, from now on. */
+async function recordReadyActions(task: Task): Promise<void> {
+  await task.record.evaluate((record, capsule) => {
+    const frames: ReadyActions[] = [];
+    Reflect.set(window, "__readyActions", frames);
+    const rowsWhere = (holds: (row: HTMLElement) => boolean): string[] =>
+      Array.from(
+        record.querySelectorAll<HTMLElement>("[data-courier-row-box]"),
+      ).flatMap((row) => (holds(row) ? [row.textContent.slice(0, 40)] : []));
+    const read = (): void => {
+      if (record.getAttribute("aria-hidden") === "true") return;
+      frames.push({
+        ready: rowsWhere((row) => {
+          const key = row.querySelector(`${capsule} button`);
+          return key !== null && getComputedStyle(key).pointerEvents === "auto";
+        }),
+        pointedAt: rowsWhere(
+          (row) => row.matches(":hover") && row.querySelector(capsule) !== null,
+        ),
+      });
+    };
+    const tick = (): void => {
+      if (Reflect.get(window, "__readyActions") !== frames) return;
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        read();
+      });
+      observer.observe(document.documentElement);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, CAPSULE);
+}
+
+/** Moves the pointer there and waits until what it changed has been painted. */
+async function movePointer(x: number, y: number): Promise<void> {
+  await page.mouse.move(x, y);
+  await nextFrames(page, 30);
+}
+
+/** What a switch to the second task and one back restyle inside the two chats. */
+async function restyledInChats(): Promise<readonly [number, number]> {
+  const roundTrip = async (): Promise<readonly [number, number]> => {
+    await show(second);
+    await show(first);
+    const there = await restyledDuring(keys, () => show(second));
+    return [there, await restyledDuring(keys, () => show(first))];
+  };
+  const whole = await roundTrip();
+  const empty = await page.addStyleTag({ content: NOTHING_IN_CHATS });
+  const around = await roundTrip();
+  await empty.evaluate((style) => style.parentNode?.removeChild(style));
+  return [whole[0] - around[0], whole[1] - around[1]];
+}
+
+test.describe("return to the task restored at startup", () => {
+  const dock = "[data-chat-lower-surfaces-overlay]";
+  test.beforeAll(async () => {
+    await show(first);
+    const original = await first.box.elementHandle();
+    await page.evaluate(() => window.__newDraftShortcut?.restoreFocusedTask());
+    await page.waitForFunction((box) => !box.isConnected, original);
+    await original.dispose();
+    await expect(first.record.locator(dock).locator(BOX)).toBeVisible();
+    await expect(first.record).toContainText("First paragraph 60");
+  });
+
+  test(
+    "keeps the selection and caret in the live editor",
+    checkSelectionAndCaret,
+  );
+  test("keeps keyboard focus out of the hidden task", checkHiddenFocus);
+
+  test("accepts letters queued with the switch and immediately after it", async () => {
+    await show(second);
+    await switchAndTypeAtOnce(first, "a");
+    await page.keyboard.type("b");
+    await expect(first.box).toHaveText("ab");
+    await expectFocusIn(first);
+    await expect(second.box).toHaveText("");
+  });
+
+  test("a second switch supersedes the first without losing the next letter", async () => {
+    await show(second);
+    await Promise.all([
+      switchAndTypeAtOnce(first, ""),
+      switchAndTypeAtOnce(second, "x"),
+    ]);
+    await expectFocusIn(second);
+    await expect(second.box).toHaveText("x");
+    await expect(first.box).toHaveText("");
+    await show(first);
+    await expectFocusIn(first);
+  });
+
+  test("limits restyles in both directions even when layout is read between commits", async () => {
+    await movePointer(...OFF_THE_CHAT);
+    const [away, back] = await restyledInChats();
+    expect(away).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+    expect(back).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+  });
+
+  test("does not hide the transcript or dock between commits", async () => {
+    await movePointer(...OFF_THE_CHAT);
+    await show(second);
+    // Read during the first commit. Without the read Chromium can combine
+    // the two changes and a whole-pane visibility flip goes undetected.
+    const changed = await first.record.evaluateHandle(
+      (record, selectors) => {
+        const track = (selector: string) => {
+          const root = record.querySelector(selector);
+          if (!root) throw new Error("missing restored surface");
+          const visible = [...root.querySelectorAll("*")].filter(
+            (el) => getComputedStyle(el).visibility === "visible",
+          );
+          if (visible.length === 0) throw new Error("empty restored surface");
+          return () =>
+            visible.filter((el) => getComputedStyle(el).visibility === "hidden")
+              .length;
+        };
+        const transcript = track(selectors.scroller);
+        const editor = track(selectors.dock);
+        const counts = { transcript: -1, editor: -1 };
+        document.addEventListener(
+          "task-tab-layout",
+          () => {
+            counts.transcript = transcript();
+            counts.editor = editor();
+          },
+          { once: true },
+        );
+        return counts;
+      },
+      { scroller: SCROLLER, dock },
+    );
+    await show(first);
+    const counts = await changed.jsonValue();
+    await changed.dispose();
+    expect.soft(counts.transcript, JSON.stringify(counts)).toBe(0);
+    expect(counts.editor, JSON.stringify(counts)).toBe(0);
+  });
+
+  test("an unfinished message edit cannot reclaim focus after the return", async () => {
+    const question = first.record
+      .getByText("First question", { exact: true })
+      .first();
+    await question.hover();
+    await first.record
+      .getByRole("button", { name: "Edit", exact: true })
+      .first()
+      .click();
+    const edit = first.record.locator("[data-courier-user-message-editor]");
+    await expect(edit.locator('[contenteditable="true"]')).toBeFocused();
+    await show(second);
+    await expectFocusIn(second);
+    await show(first);
+    await expect(edit).toBeVisible();
+    await expectFocusIn(first);
+    await page.keyboard.type("z");
+    await expect(first.box).toHaveText("z");
+    await edit.getByRole("button", { name: "Cancel" }).click();
+  });
 });

@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -62,6 +62,7 @@ describe("settings cloud sweep, the pages that read the cloud's providers: serve
   it("Layout's Status bar group draws the computer-needed row, not a claim about providers", async () => {
     const user = userEvent.setup();
     const view = await renderSection("layout");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Layout" }));
     await user.click(screen.getByRole("tab", { name: "Usage and resources" }));
     await settle();
 

@@ -1,4 +1,10 @@
-import { execFileSync, spawn } from "node:child_process";
+import {
+  execFileSync,
+  spawn,
+  type ChildProcess,
+  type ChildProcessByStdio,
+} from "node:child_process";
+import { once } from "node:events";
 import {
   chmod,
   mkdir,
@@ -11,6 +17,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -23,7 +30,9 @@ import {
 } from "@traycer-clients/shared/host-lock/cross-process-lock";
 import {
   __setAsyncProcessLivenessReaderForTest,
+  __setAsyncProcessStartIdentityReaderForTest,
   ownProcessStartIdentity,
+  readProcessStartIdentity,
 } from "@traycer-clients/shared/host-lock/process-identity";
 
 const openMiss = vi.hoisted(() => ({
@@ -62,7 +71,10 @@ vi.mock("../../store/paths", async (importOriginal) => {
   };
 });
 
-import { defaultRunHostStartDeps } from "../../commands/host-start";
+import {
+  defaultRunHostStartDeps,
+  type HostStartAdoptionHandoff,
+} from "../../commands/host-start";
 import {
   __setBeforeHostStartAdoptionClaimHookForTest,
   __setBeforeHostStartAdoptionReadHookForTest,
@@ -70,12 +82,17 @@ import {
   findHostStartAdoptionNonce,
   publishHostStartAdoption,
   readHostStartAdoptionNonce,
+  readOfferedHostStartAdoptionNonce,
   type HostStartAdoptionConsumeResult,
 } from "../host-start-adoption";
 import type { ILogger, LogFields } from "../../logger";
 import { writeHostInstallRecordAt } from "../../manifest/host-install";
 import { writeStopIntent } from "../stop-intent";
 import { HOST_START_ADOPTION_MAX_AGE_MS } from "../../service/spawn-edge-bounds";
+import {
+  endGrantPublishers,
+  startGrantPublisher,
+} from "./fixtures/grant-publisher";
 
 const roots: string[] = [];
 
@@ -96,6 +113,15 @@ const options = (hostHomeDir: string) => ({
 const serviceLabel = "com.traycer.host";
 const isWindows = process.platform === "win32";
 
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function expectPresentEntryNotAbsent(): Promise<void> {
   const result = await consumeHostStartAdoption("production", null, null);
   expect(result.kind).not.toBe("absent");
@@ -114,6 +140,7 @@ afterEach(async () => {
   __setBeforeHostStartAdoptionClaimHookForTest(null);
   __setBeforeHostStartAdoptionReadHookForTest(null);
   homeRef.current = "";
+  await endGrantPublishers();
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
@@ -168,6 +195,7 @@ describe("host-start parent adoption", () => {
               () => undefined,
               {
                 attemptId: "fixture-adoption-publication-race",
+                isRelaunch: false,
                 consumed: null,
                 onGranted: () => undefined,
                 stopRequested: async () => null,
@@ -232,6 +260,7 @@ describe("host-start parent adoption", () => {
           () => undefined,
           {
             attemptId: "fixture-adoption",
+            isRelaunch: false,
             consumed: null,
             onGranted: () => undefined,
             stopRequested: async () => null,
@@ -270,6 +299,7 @@ describe("host-start parent adoption", () => {
       },
       {
         attemptId: "fixture-adoption",
+        isRelaunch: false,
         consumed: null,
         onGranted: () => undefined,
         stopRequested: async () => null,
@@ -774,7 +804,7 @@ describe("host-start parent adoption", () => {
     });
   });
 
-  it("keeps the old refusal for a dead or unknown publisher whose lock remains", async () => {
+  it("reads a dead publisher's grant as absent and keeps the refusal for an unknown one, whose lock remains", async () => {
     const home = await freshHome();
     homeRef.current = home;
     const child = spawn(process.execPath, ["-e", ""]);
@@ -809,7 +839,7 @@ describe("host-start parent adoption", () => {
         expect(
           (await consumeHostStartAdoption("production", serviceLabel, null))
             .kind,
-        ).toBe("refused");
+        ).toBe("absent");
         expect((await readLockHolder(lockPath)).kind).toBe("held");
         lock.processStartIdentity = null;
         proof.adoption.holder.processStartIdentity = null;
@@ -1081,6 +1111,7 @@ describe("consumeHostStartAdoption — the nonce-less path applies the age bound
       () => undefined,
       {
         attemptId: "fixture-adoption",
+        isRelaunch: false,
         consumed: null,
         onGranted: () => undefined,
         stopRequested: async () => null,
@@ -1212,6 +1243,352 @@ describe("readHostStartAdoptionNonce — production change B: the symmetric age 
         ).resolves.toBeNull();
       },
     );
+  });
+});
+
+const OLDER_NONCE = "11111111-1111-4111-8111-111111111111";
+
+/** One start by the service's supervisor, as `runHostStart` asks for it. */
+function admitServiceStart(input: {
+  readonly nonce: string | null;
+  readonly isRelaunch: boolean;
+  readonly consumed: HostStartAdoptionConsumeResult | null;
+  readonly run: () => Promise<ChildProcess>;
+  readonly stopRequested: HostStartAdoptionHandoff["stopRequested"];
+}) {
+  return defaultRunHostStartDeps.admitHostStartSpawn(
+    {
+      environment: "production",
+      cwd: null,
+      serviceLabel,
+      adoptionNonce: input.nonce,
+    },
+    input.run,
+    () => undefined,
+    {
+      attemptId: "fixture-service-start",
+      isRelaunch: input.isRelaunch,
+      consumed: input.consumed,
+      onGranted: () => undefined,
+      stopRequested: input.stopRequested,
+    },
+  );
+}
+
+/** A host that runs until it is told to end. */
+function spawnLastingHost(): ChildProcess {
+  const host = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+  });
+  onTestFinished(async () => {
+    if (host.exitCode !== null || host.signalCode !== null) return;
+    const exited = once(host, "exit");
+    host.kill("SIGKILL");
+    await exited;
+  });
+  return host;
+}
+
+describe("a grant whose publisher is gone or gives up", () => {
+  it.each([
+    { label: "without a nonce", nonce: null },
+    { label: "with an older nonce", nonce: OLDER_NONCE },
+  ])("is absent for a start $label", async ({ nonce }) => {
+    const home = await freshHome();
+    homeRef.current = home;
+    const publisher = await startGrantPublisher(home, serviceLabel);
+    await publisher.publish();
+    await publisher.kill();
+    expect((await readLockHolder(updateAttemptLockPath(home))).kind).toBe(
+      "held",
+    );
+
+    expect(
+      await consumeHostStartAdoption("production", serviceLabel, nonce),
+    ).toEqual({ kind: "absent" });
+  });
+
+  it("does not hand its nonce out, and gives nothing to a start that already holds it", async () => {
+    const home = await freshHome();
+    homeRef.current = home;
+    const publisher = await startGrantPublisher(home, serviceLabel);
+    const nonce = await publisher.publish();
+    expect(
+      await readOfferedHostStartAdoptionNonce("production", serviceLabel),
+    ).toBe(nonce);
+    await publisher.kill();
+
+    expect(
+      await readOfferedHostStartAdoptionNonce("production", serviceLabel),
+    ).toBeNull();
+    expect(
+      await consumeHostStartAdoption("production", serviceLabel, nonce),
+    ).toEqual({
+      kind: "refused",
+      reason: "host-start adoption parent was not live",
+    });
+  });
+
+  it("does not acknowledge a child when the living publisher releases its lock while its identity is read", async () => {
+    const home = await freshHome();
+    homeRef.current = home;
+    const publisher = await startGrantPublisher(home, serviceLabel);
+    const nonce = await publisher.publish();
+    const consumed = await consumeHostStartAdoption(
+      "production",
+      serviceLabel,
+      nonce,
+    );
+    if (consumed.kind !== "grant") throw new Error("the grant was not given");
+    const asked: number[] = [];
+    const readLiveness = __setAsyncProcessLivenessReaderForTest(async (pid) => {
+      asked.push(pid);
+      await rm(updateAttemptLockPath(home));
+      return readLiveness(pid);
+    });
+    try {
+      expect(await consumed.grant.acknowledgeSpawn()).toBe(false);
+    } finally {
+      __setAsyncProcessLivenessReaderForTest(readLiveness);
+    }
+    expect(asked).toEqual([publisher.pid]);
+    await expect(
+      readFile(join(home, `.host-start-adoption.${nonce}.ack`)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  /** Give the lock and the grant of a killed publisher this holder. */
+  async function rewriteHolder(
+    home: string,
+    pid: number,
+    processStartIdentity: string,
+  ): Promise<void> {
+    const lockPath = updateAttemptLockPath(home);
+    const proofPath = join(home, ".host-start-adoption.json");
+    const lock = JSON.parse(await readFile(lockPath, "utf8")) as object;
+    const proof = JSON.parse(await readFile(proofPath, "utf8")) as {
+      adoption: { holder: object };
+    };
+    const holder = { pid, processStartIdentity };
+    await writeFile(lockPath, JSON.stringify({ ...lock, ...holder }));
+    await writeFile(
+      proofPath,
+      JSON.stringify({
+        ...proof,
+        adoption: {
+          ...proof.adoption,
+          holder: { ...proof.adoption.holder, ...holder },
+        },
+      }),
+    );
+  }
+
+  const OTHER_BOOT = "00000000-0000-4000-8000-000000000000";
+
+  it.runIf(process.platform === "linux").each([
+    {
+      label: "belongs to another program of this boot",
+      recorded: (boot: string, ticks: number) => `linux:${boot} ${ticks - 1}`,
+    },
+    {
+      label: "has the same start ticks in another boot",
+      recorded: (_boot: string, ticks: number) =>
+        `linux:${OTHER_BOOT} ${ticks}`,
+    },
+    {
+      label: "belonged to a process of an earlier boot",
+      recorded: (_boot: string, ticks: number) =>
+        `linux:${OTHER_BOOT} ${ticks - 1}`,
+    },
+  ])(
+    "is absent when the publisher's process number $label",
+    async ({ recorded }) => {
+      const home = await freshHome();
+      homeRef.current = home;
+      const publisher = await startGrantPublisher(home, serviceLabel);
+      await publisher.publish();
+      await publisher.kill();
+      const { pid } = spawnLastingHost();
+      if (pid === undefined) throw new Error("the bystander has no pid");
+      const match = /^linux:(\S+) (\d+)$/.exec(
+        readProcessStartIdentity(pid) ?? "",
+      );
+      if (match === null) throw new Error("the bystander has no identity");
+      await rewriteHolder(home, pid, recorded(match[1], Number(match[2])));
+
+      expect(
+        await consumeHostStartAdoption("production", serviceLabel, null),
+      ).toEqual({ kind: "absent" });
+    },
+  );
+
+  it.skipIf(isWindows)(
+    "stays refused when the system forbids asking about the publisher and its start mark cannot be read",
+    async () => {
+      const home = await freshHome();
+      homeRef.current = home;
+      const publisher = await startGrantPublisher(home, serviceLabel);
+      await publisher.publish();
+      await publisher.kill();
+      const kill = vi.spyOn(process, "kill").mockImplementation((pid) => {
+        expect(pid).toBe(publisher.pid);
+        throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+      });
+      const reader = __setAsyncProcessStartIdentityReaderForTest(
+        async () => null,
+      );
+      try {
+        expect(
+          (await consumeHostStartAdoption("production", serviceLabel, null))
+            .kind,
+        ).toBe("refused");
+        expect(kill).toHaveBeenCalled();
+      } finally {
+        __setAsyncProcessStartIdentityReaderForTest(reader);
+        kill.mockRestore();
+      }
+    },
+  );
+});
+
+describe("a supervisor's start beside another command", () => {
+  it.each([
+    { label: "without its nonce", nonce: null, kind: "nonce-required" },
+    { label: "with an older nonce", nonce: OLDER_NONCE, kind: "refused" },
+  ])(
+    "a living publisher's grant refuses a start $label",
+    async ({ nonce, kind }) => {
+      const home = await freshHome();
+      homeRef.current = home;
+      const publisher = await startGrantPublisher(home, serviceLabel);
+      const offered = await publisher.publish();
+
+      expect(
+        (await consumeHostStartAdoption("production", serviceLabel, nonce))
+          .kind,
+      ).toBe(kind);
+      expect(await readAdoptionNonce(home)).toBe(offered);
+    },
+  );
+
+  it.each([
+    { label: "nothing", consumed: null },
+    {
+      label: "nonce-required",
+      consumed: { kind: "nonce-required", reason: "fixture" },
+    },
+    { label: "refused", consumed: { kind: "refused", reason: "fixture" } },
+  ] satisfies readonly {
+    label: string;
+    consumed: HostStartAdoptionConsumeResult | null;
+  }[])(
+    "a relaunch takes the living publisher's grant and acknowledges it, with $label carried from the lifecycle gate",
+    async ({ consumed }) => {
+      const home = await freshHome();
+      homeRef.current = home;
+      const publisher = await startGrantPublisher(home, serviceLabel);
+      await publisher.publish();
+      const host = spawnLastingHost();
+
+      const admission = await admitServiceStart({
+        nonce: OLDER_NONCE,
+        isRelaunch: true,
+        consumed,
+        run: async () => host,
+        stopRequested: async () => null,
+      });
+
+      expect(admission).toEqual({ kind: "ran", result: host });
+      expect(host.killed).toBe(false);
+      expect(await publisher.acknowledged()).toBe(process.pid);
+    },
+  );
+
+  // The time limit is far below the wait for the lock.
+  it.each([
+    { label: "first start", isRelaunch: false },
+    { label: "relaunch", isRelaunch: true },
+  ])(
+    "takes the grant the lock's living holder publishes while the $label waits for that lock",
+    async ({ isRelaunch }) => {
+      const home = await freshHome();
+      homeRef.current = home;
+      const publisher = await startGrantPublisher(home, serviceLabel);
+      const host = spawnLastingHost();
+      let offered: Promise<string> | null = null;
+
+      const admission = await admitServiceStart({
+        nonce: null,
+        isRelaunch,
+        consumed: null,
+        run: async () => host,
+        // Asked only once the start has found the lock held.
+        stopRequested: async () => {
+          offered ??= publisher.publish();
+          return null;
+        },
+      });
+
+      expect(admission).toEqual({ kind: "ran", result: host });
+      expect(await publisher.acknowledged()).toBe(process.pid);
+    },
+    20_000,
+  );
+
+  it("leaves the grant for the next supervisor when it was told to stop while it waits", async () => {
+    const home = await freshHome();
+    homeRef.current = home;
+    const publisher = await startGrantPublisher(home, serviceLabel);
+    const offered: { nonce: string | null } = { nonce: null };
+    const run = vi.fn(async () => spawnLastingHost());
+
+    await expect(
+      admitServiceStart({
+        nonce: null,
+        isRelaunch: true,
+        consumed: null,
+        run,
+        stopRequested: async () => {
+          offered.nonce ??= await publisher.publish();
+          return { reason: "stop" };
+        },
+      }),
+    ).rejects.toThrow("stop");
+    expect(run).not.toHaveBeenCalled();
+
+    const next = await admitServiceStart({
+      nonce: offered.nonce,
+      isRelaunch: false,
+      consumed: null,
+      run,
+      stopRequested: async () => null,
+    });
+    expect(next.kind).toBe("ran");
+    expect(await publisher.acknowledged()).toBe(process.pid);
+  });
+
+  it("waits and starts nothing while a living command holds the lock and offers no grant", async () => {
+    const home = await freshHome();
+    homeRef.current = home;
+    await startGrantPublisher(home, serviceLabel);
+    const run = vi.fn(async () => spawnLastingHost());
+    let asked = 0;
+
+    await expect(
+      admitServiceStart({
+        nonce: null,
+        isRelaunch: true,
+        consumed: null,
+        run,
+        // Each question is one more look at a lock that is still held.
+        stopRequested: async () => {
+          asked += 1;
+          return asked < 5 ? null : { reason: "stop" };
+        },
+      }),
+    ).rejects.toThrow("stop");
+
+    expect(run).not.toHaveBeenCalled();
   });
 });
 
@@ -1668,6 +2045,7 @@ describe("consumeHostStartAdoption — the LABELLED path applies the age bound t
       () => undefined,
       {
         attemptId: "fixture-adoption",
+        isRelaunch: false,
         consumed: null,
         onGranted: () => undefined,
         stopRequested: async () => null,
@@ -1901,7 +2279,7 @@ describe("findHostStartAdoptionNonce", () => {
   });
 });
 
-describe("host start --find-adoption-nonce (real child process)", () => {
+describe("host start (real child process)", () => {
   interface HostStartChildFixture {
     readonly environment: "dev";
     readonly userHome: string;
@@ -1909,6 +2287,10 @@ describe("host start --find-adoption-nonce (real child process)", () => {
     readonly findMarkerPath: string;
     readonly spawnedArgsPath: string;
     readonly label: string;
+    readonly hostStubPath: string;
+    startChild(
+      args: readonly string[],
+    ): ChildProcessByStdio<null, Readable, Readable>;
     runChild(args: readonly string[]): Promise<{
       readonly code: number | null;
       readonly signal: NodeJS.Signals | null;
@@ -2025,6 +2407,35 @@ describe("host start --find-adoption-nonce (real child process)", () => {
       childEnvironment.SystemRoot = systemRoot;
     }
 
+    const startChild = (args: readonly string[]) => {
+      const child = spawn(
+        "bun",
+        [
+          "run",
+          `--preload=${preloadPath}`,
+          cliEntryPath,
+          "host",
+          "start",
+          ...args,
+        ],
+        {
+          cwd: userHome,
+          env: childEnvironment,
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      onTestFinished(() => {
+        if (
+          child.exitCode === null &&
+          child.signalCode === null &&
+          !child.killed
+        ) {
+          child.kill("SIGKILL");
+        }
+      });
+      return child;
+    };
+
     const runChild = (args: readonly string[]) =>
       new Promise<{
         readonly code: number | null;
@@ -2032,32 +2443,7 @@ describe("host start --find-adoption-nonce (real child process)", () => {
         readonly stdout: string;
         readonly stderr: string;
       }>((resolve, reject) => {
-        const child = spawn(
-          "bun",
-          [
-            "run",
-            `--preload=${preloadPath}`,
-            cliEntryPath,
-            "host",
-            "start",
-            ...args,
-          ],
-          {
-            cwd: userHome,
-            env: childEnvironment,
-            stdio: ["ignore", "pipe", "pipe"],
-          },
-        );
-        const stopChild = (): void => {
-          if (
-            child.exitCode === null &&
-            child.signalCode === null &&
-            !child.killed
-          ) {
-            child.kill("SIGKILL");
-          }
-        };
-        onTestFinished(stopChild);
+        const child = startChild(args);
         let stdout = "";
         let stderr = "";
         child.stdout.setEncoding("utf8");
@@ -2081,6 +2467,8 @@ describe("host start --find-adoption-nonce (real child process)", () => {
       findMarkerPath,
       spawnedArgsPath,
       label,
+      hostStubPath,
+      startChild,
       runChild,
     };
   }
@@ -2269,4 +2657,65 @@ describe("host start --find-adoption-nonce (real child process)", () => {
       },
     );
   }, 20_000);
+
+  it.skipIf(isWindows)(
+    "two supervisors that start together over a killed command's grant run exactly one host",
+    async () => {
+      const fixture = await prepareHostStartFixture();
+      const hostsPath = join(fixture.userHome, "hosts.txt");
+      await writeFile(
+        fixture.hostStubPath,
+        `#!/bin/sh\necho "$$" >> ${JSON.stringify(hostsPath)}\nexec sleep 600\n`,
+        "utf8",
+      );
+      const publisher = await startGrantPublisher(
+        fixture.hostHomeDir,
+        fixture.label,
+      );
+      await publisher.publish();
+      await publisher.kill();
+
+      const args = ["--service-label", fixture.label];
+      const supervisors = [fixture.startChild(args), fixture.startChild(args)];
+      const exits = supervisors.map(async (child) => {
+        const [code] = await once(child, "exit");
+        return { child, code };
+      });
+      onTestFinished(async () => {
+        for (const child of supervisors) child.kill("SIGTERM");
+        await Promise.all(exits);
+        for (const pid of await startedHosts()) {
+          if (isRunning(pid)) process.kill(pid, "SIGKILL");
+        }
+      });
+      const startedHosts = async (): Promise<number[]> => {
+        try {
+          const text = await readFile(hostsPath, "utf8");
+          return text.trim().split("\n").map(Number);
+        } catch {
+          return [];
+        }
+      };
+
+      // The one that found the home taken ends by itself.
+      const turnedAway = await Promise.race(exits);
+      expect(turnedAway.code).toBe(0);
+      const winner = supervisors.find((child) => child !== turnedAway.child);
+      if (winner === undefined) throw new Error("no second supervisor");
+      await vi.waitFor(async () => {
+        expect(winner.exitCode).toBeNull();
+        expect(await startedHosts()).toHaveLength(1);
+      }, 20_000);
+
+      const [host] = await startedHosts();
+      expect(isRunning(host)).toBe(true);
+      const ended = once(winner, "exit");
+      winner.kill("SIGTERM");
+      await ended;
+      // Nothing started a second host before the last supervisor was gone.
+      expect(await startedHosts()).toEqual([host]);
+      expect(isRunning(host)).toBe(false);
+    },
+    60_000,
+  );
 });

@@ -24,6 +24,11 @@ export type UserSessionListItem = {
   revokedAt: string | null;
   revokedBy: string | null;
   current: boolean;
+  /**
+   * Only with `?include=sandbox`, which also lists the person's signed-in
+   * sandboxes (`clientKind: "sandbox"`); null on a session no host holds.
+   */
+  hostId?: string | null;
 };
 
 export type ListUserSessionsResponse = {
@@ -33,6 +38,15 @@ export type ListUserSessionsResponse = {
 export type RevokeUserSessionResponse = {
   familyId: string;
   revoked: true;
+};
+
+/**
+ * The 409 to signing out a sandbox's session: stopping the sandbox on this
+ * host ends it.
+ */
+export type SandboxSessionRefusal = {
+  code: "sandbox_session";
+  hostId: string;
 };
 
 export type RevokeAllSessionsResponse = {
@@ -113,6 +127,7 @@ export const userSessionListItemSchema: z.ZodType<UserSessionListItem> =
         revokedAt: z.string().nullable(),
         revokedBy: z.string().nullable(),
         current: z.boolean(),
+        hostId: z.string().nullable().optional(),
       })
       .strict(),
   );
@@ -134,6 +149,15 @@ export const revokeUserSessionResponseSchema: z.ZodType<RevokeUserSessionRespons
         revoked: z.literal(true),
       })
       .strict(),
+  );
+
+/** Not strict: it reads two fields of an error body. */
+export const sandboxSessionRefusalSchema: z.ZodType<SandboxSessionRefusal> =
+  lazySchema(() =>
+    z.object({
+      code: z.literal("sandbox_session"),
+      hostId: z.string().min(1),
+    }),
   );
 
 export const revokeAllSessionsResponseSchema: z.ZodType<RevokeAllSessionsResponse> =

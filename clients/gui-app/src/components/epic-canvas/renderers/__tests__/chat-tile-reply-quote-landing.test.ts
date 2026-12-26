@@ -15,7 +15,6 @@ import { unhydratedRowCount } from "@/stores/chats/transcript-window";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
-import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import {
   settlement,
@@ -130,6 +129,16 @@ describe("a message named by id", () => {
       expect(landing(target, ROWS, partlyHydratedWindow())).toBe(id);
     },
   );
+
+  it("still leads to a row only the skeleton names while it is left to load", () => {
+    expect(
+      landing(
+        { kind: "message", messageId: "row-a" },
+        ROWS,
+        partlyHydratedWindow(),
+      ),
+    ).toBe("row-a");
+  });
 
   it("asks the host for the cold block a quote leads to", () => {
     const transcriptWindow = partlyHydratedWindow();
@@ -330,12 +339,10 @@ describe("buildReplyQuoteIndex: who wrote each person's message", () => {
       ],
       null,
     );
-    const settledBy: ChatRequestSettlement["by"] | null | undefined =
-      index.answeredBy.get(answerId);
 
-    expect(settledBy).toBe("member");
-    expect(index.answeredBy.has(unloadedAnswerId)).toBe(false);
-    expect(index.answeredBy.has("ordinary-user-row")).toBe(false);
+    expect(index.settlements.get(answerId)?.by).toBe("member");
+    expect(index.settlements.has(unloadedAnswerId)).toBe(false);
+    expect(index.settlements.has("ordinary-user-row")).toBe(false);
   });
 
   it("names another person's message by its sender and the viewer's own as null, and skips an agent's", () => {

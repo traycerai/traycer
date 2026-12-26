@@ -126,11 +126,13 @@ import {
   dispatchAttemptExecutor,
   runAttemptExecutorSegment,
   runLocalAttemptExecutorSegment,
+  type CompleteExecutorSegment,
   type DispatchAttemptExecutorOptions,
   type ExecutorClaimOutcome,
   type ExecutorClaimRequest,
   type ExecutorClaimSelection,
   type ExecutorClaimSelector,
+  type ExecutorCompletionOutcome,
   type ExecutorPrivateAcknowledgement,
   type RunAttemptExecutorClaimOptions,
   type SpawnedAttemptExecutor,
@@ -3611,7 +3613,7 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     expect(rpcMocks.identityVerdict).not.toHaveBeenCalled();
     // Ablation: hard-code `"identity-required"` at this function's
     // `observeAttemptRecoveryEvidence` call and this row reddens as
-    // `rejected`/`intent-not-legal` while every other terminal-write test
+    // `host-not-verified` while every other terminal-write test
     // stays green - which is exactly how the gap survived being written.
   });
 
@@ -3644,7 +3646,7 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     expect(rpcMocks.identityVerdict).toHaveBeenCalled();
   });
 
-  it("CONTROL: an ABOVE-floor target whose host carries no stamp is still REJECTED at the terminal write", async () => {
+  it("CONTROL: an ABOVE-floor target whose host carries no stamp is not confirmed at the terminal write", async () => {
     // The gate is on the TARGET, so a post-floor host that fails to write the
     // stamp is a real fault and must still fail. Without this row the fix
     // above is indistinguishable from "stop checking identity".
@@ -3660,7 +3662,7 @@ describe("execute()'s complete() closure - fault points around the terminal writ
 
     expect(outcome.kind).toBe("executed");
     if (outcome.kind !== "executed") return;
-    expect(outcome.result.kind).toBe("rejected");
+    expect(outcome.result.kind).toBe("host-not-verified");
     const onDisk = await readUpdateAttemptRecord(hostHomeDir);
     expect(onDisk.kind).toBe("valid");
     if (onDisk.kind === "valid") expect(onDisk.value.phase).toBe("verifying");
@@ -3687,7 +3689,7 @@ describe("execute()'s complete() closure - fault points around the terminal writ
 
     expect(outcome.kind).toBe("executed");
     if (outcome.kind !== "executed") return;
-    expect(outcome.result.kind).toBe("rejected");
+    expect(outcome.result.kind).toBe("host-not-verified");
     expect(rpcMocks.identityVerdict).toHaveBeenCalled();
   });
 
@@ -3786,7 +3788,103 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     }
   });
 
-  it("rejects intent-not-legal (never writes) when the live observation does NOT verify the exact target - there is no caller-supplied evidence to override it with", async () => {
+  it("an unconfirmed host writes nothing, and a second complete() in the same run commits", async () => {
+    const hostHomeDir = await freshHome();
+    await seedGenuineVerifiedProofAt(hostHomeDir, "1.2.3");
+    mockCohortEligible("linux");
+    const recordPath = updateAttemptRecordPath(hostHomeDir);
+
+    const outcome = await runLocalAttemptExecutorSegment(
+      claimOptions(hostHomeDir, { faults: NO_UPDATE_EXECUTOR_FAULTS }),
+      async () => {},
+      async (capability, claim, complete) => {
+        await advanceToVerifying(
+          capability,
+          claim,
+          hostHomeDir,
+          "complete-second-call",
+        );
+        const before = readFileSync(recordPath, "utf8");
+        rpcMocks.identityVerdict.mockResolvedValue("mismatch");
+        const first = await complete();
+        const after = readFileSync(recordPath, "utf8");
+        rpcMocks.identityVerdict.mockResolvedValue("current");
+        return { before, first, after, second: await complete() };
+      },
+    );
+
+    if (outcome.kind !== "executed") {
+      throw new Error(`expected an executed segment, got ${outcome.kind}`);
+    }
+    expect(outcome.result.first).toMatchObject({
+      kind: "host-not-verified",
+      observation: { runningDiagnosis: "host-process-recycled" },
+    });
+    expect(outcome.result.after).toBe(outcome.result.before);
+    expect(outcome.result.second).toMatchObject({
+      kind: "committed",
+      record: { phase: "complete" },
+    });
+    expect(await readUpdateAttemptRecord(hostHomeDir)).toMatchObject({
+      kind: "valid",
+      value: { phase: "complete" },
+    });
+  });
+
+  // The host is unconfirmed in every row: a record this run no longer owns has
+  // to be reported as such, not as a host worth another check.
+  it.each([
+    { label: "another attempt's", change: { attemptId: "attempt-2" } },
+    { label: "a later generation's", change: { generation: 7 } },
+    { label: "no longer verifying", change: { phase: "restarting" } },
+  ])(
+    "a record that is $label is rejected on every call, even over an unconfirmed host",
+    async ({ change }) => {
+      const hostHomeDir = await freshHome();
+      await seedGenuineVerifiedProofAt(hostHomeDir, "1.2.3");
+      rpcMocks.identityVerdict.mockResolvedValue("mismatch");
+      mockCohortEligible("linux");
+      const recordPath = updateAttemptRecordPath(hostHomeDir);
+
+      const outcome = await runLocalAttemptExecutorSegment(
+        claimOptions(hostHomeDir, { faults: NO_UPDATE_EXECUTOR_FAULTS }),
+        async () => {},
+        async (capability, claim, complete) => {
+          await advanceToVerifying(
+            capability,
+            claim,
+            hostHomeDir,
+            "complete-lost-record",
+          );
+          const verifying = await readUpdateAttemptRecord(hostHomeDir);
+          if (verifying.kind !== "valid") {
+            throw new Error(`expected a valid record, got ${verifying.kind}`);
+          }
+          writeFileSync(
+            recordPath,
+            `${JSON.stringify({ ...verifying.value, ...change })}\n`,
+          );
+          return [await complete(), await complete()];
+        },
+      );
+
+      if (outcome.kind !== "executed") {
+        throw new Error(`expected an executed segment, got ${outcome.kind}`);
+      }
+      const rejected = {
+        kind: "rejected",
+        reason: "intent-not-legal",
+        canonical: { kind: "valid" },
+      };
+      expect(outcome.result).toMatchObject([rejected, rejected]);
+      expect(await readUpdateAttemptRecord(hostHomeDir)).toMatchObject({
+        kind: "valid",
+        value: change,
+      });
+    },
+  );
+
+  it("answers host-not-verified (never writes) when the live observation does NOT verify the exact target - there is no caller-supplied evidence to override it with", async () => {
     const hostHomeDir = await freshHome();
     // Genuinely verified at the WRONG version - the real observation proves
     // 9.9.9, not the record's actual target 1.2.3.
@@ -3801,33 +3899,31 @@ describe("execute()'s complete() closure - fault points around the terminal writ
 
     expect(outcome.kind).toBe("executed");
     if (outcome.kind === "executed")
-      expect(outcome.result.kind).toBe("rejected");
+      expect(outcome.result.kind).toBe("host-not-verified");
 
     const onDisk = await readUpdateAttemptRecord(hostHomeDir);
     expect(onDisk.kind).toBe("valid");
     if (onDisk.kind === "valid") expect(onDisk.value.phase).toBe("verifying");
   });
 
-  /**
-   * The C/R collision, as a genuine fixture: the install record names catalog
-   * version V but stamps a DIFFERENT `runtimeVersion`, and a healthy host
-   * reports V. Every version string the completion gate compares reads equal
-   * to the target - which is exactly why this fixture exists.
-   */
-  async function seedGenuineCollisionProofAt(
+  /** A healthy host at `runningVersion`, over a record of another install. */
+  async function seedGenuineProofOverInstall(
     hostHomeDir: string,
-    version: string,
-    runtimeVersion: string,
+    runningVersion: string,
+    installed: {
+      readonly version: string;
+      readonly runtimeVersion: string | null;
+    },
   ): Promise<void> {
-    await seedGenuineVerifiedProofAt(hostHomeDir, version);
+    await seedGenuineVerifiedProofAt(hostHomeDir, runningVersion);
     await writeHostInstallRecord("production", {
       installId: "install-1",
-      version,
-      runtimeVersion,
+      version: installed.version,
+      runtimeVersion: installed.runtimeVersion,
       platform: "linux",
       arch: "x64",
       installedAt: "2026-01-01T00:00:00.000Z",
-      source: { kind: "registry", value: version },
+      source: { kind: "registry", value: installed.version },
       archiveSha256: "a".repeat(64),
       executableSha256: createHash("sha256")
         .update("binary-bytes")
@@ -3839,18 +3935,55 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     });
   }
 
-  it("a `foreign` running leg never completes: the C/R collision is rejected intent-not-legal (never writes), even though the host reports the exact target version", async () => {
+  it.each([
+    { wrong: "installed", installed: "9.9.9", running: "1.2.3" },
+    { wrong: "running", installed: "1.2.3", running: "9.9.9" },
+  ])(
+    "answers host-not-verified (never writes) when only the $wrong version is wrong",
+    async ({ installed, running }) => {
+      const hostHomeDir = await freshHome();
+      await seedGenuineProofOverInstall(hostHomeDir, running, {
+        version: installed,
+        runtimeVersion: null,
+      });
+
+      const outcome = await runToVerifyingThenComplete(
+        hostHomeDir,
+        "complete-one-wrong-version",
+        NO_UPDATE_EXECUTOR_FAULTS,
+        "1.2.3",
+      );
+
+      expect(outcome).toMatchObject({
+        kind: "executed",
+        result: {
+          kind: "host-not-verified",
+          observation: {
+            evidence: {
+              installed: { kind: "verified", version: installed },
+              running: { kind: "verified", version: running },
+            },
+          },
+        },
+      });
+      expect(await readUpdateAttemptRecord(hostHomeDir)).toMatchObject({
+        kind: "valid",
+        value: { phase: "verifying" },
+      });
+    },
+  );
+
+  it("a `foreign` running leg never completes: the C/R collision is answered host-not-verified (never writes), even though the host reports the exact target version", async () => {
     const hostHomeDir = await freshHome();
     // The installed leg genuinely verifies 1.2.3 and the live host genuinely
     // answers `host.status` at 1.2.3 - the shape that completed before D9.
     // The install record names a different runtime stamp, so the process is
     // NOT running the archive this record vouches for: `foreign`, which no
     // equality in the completion gate accepts.
-    await seedGenuineCollisionProofAt(
-      hostHomeDir,
-      "1.2.3",
-      "staging.1700000000.abc123",
-    );
+    await seedGenuineProofOverInstall(hostHomeDir, "1.2.3", {
+      version: "1.2.3",
+      runtimeVersion: "staging.1700000000.abc123",
+    });
 
     const outcome = await runToVerifyingThenComplete(
       hostHomeDir,
@@ -3860,12 +3993,8 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     );
 
     expect(outcome.kind).toBe("executed");
-    if (outcome.kind === "executed") {
-      expect(outcome.result.kind).toBe("rejected");
-      if (outcome.result.kind === "rejected") {
-        expect(outcome.result.reason).toBe("intent-not-legal");
-      }
-    }
+    if (outcome.kind === "executed")
+      expect(outcome.result.kind).toBe("host-not-verified");
 
     // Nothing was written: the attempt is still `verifying`, waiting for a
     // host that is genuinely running the target. Reading the collision as
@@ -3981,14 +4110,14 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     readonly runningVersion: string;
     readonly runningOwner: "host-home-bound";
     readonly nowIso: string;
-  }) => Promise<AttemptCommitOutcome>;
+  }) => Promise<ExecutorCompletionOutcome>;
 
   it("passing extra caller-supplied arguments to complete() has no effect - it is a zero-argument closure, so a matching literal cannot be smuggled in even under a type-erasing cast", async () => {
     const hostHomeDir = await freshHome();
     // Deliberately NOT seeding a genuine installed/running fixture - if
     // caller testimony could reach the write, this literal would make it
-    // succeed. Since it cannot, the real (absent) live observation must
-    // reject it instead.
+    // succeed. Since it cannot, the real (absent) live observation decides,
+    // and it does not confirm the host.
     mockCohortEligible("linux");
 
     const outcome = await runLocalAttemptExecutorSegment(
@@ -4020,7 +4149,7 @@ describe("execute()'s complete() closure - fault points around the terminal writ
 
     expect(outcome.kind).toBe("executed");
     if (outcome.kind === "executed")
-      expect(outcome.result.kind).toBe("rejected");
+      expect(outcome.result.kind).toBe("host-not-verified");
     const onDisk = await readUpdateAttemptRecord(hostHomeDir);
     expect(onDisk.kind).toBe("valid");
     if (onDisk.kind === "valid") expect(onDisk.value.phase).toBe("verifying");
@@ -4071,8 +4200,9 @@ describe("execute()'s complete() closure - fault points around the terminal writ
     const hostHomeDir = await freshHome();
     await seedGenuineVerifiedProofAt(hostHomeDir, "1.2.3");
     mockCohortEligible("linux");
-    const escaped: { complete: (() => Promise<AttemptCommitOutcome>) | null } =
-      { complete: null };
+    const escaped: { complete: CompleteExecutorSegment | null } = {
+      complete: null,
+    };
 
     const outcome = await runLocalAttemptExecutorSegment(
       claimOptions(hostHomeDir, { faults: NO_UPDATE_EXECUTOR_FAULTS }),

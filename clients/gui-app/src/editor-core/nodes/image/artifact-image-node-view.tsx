@@ -21,14 +21,16 @@ export function ArtifactImageNodeView(props: NodeViewProps): ReactNode {
   if (image.status === "loading") {
     body = (
       <AttachmentImageLoading
-        label="Waiting for image sync"
+        label="Loading image…"
         fullWidth
         width={null}
         height={null}
       />
     );
+  } else if (image.status === "computer-offline") {
+    body = <AttachmentImageFailure alt={alt} reason={image.message} />;
   } else if (image.status === "unavailable") {
-    body = <AttachmentImageFailure alt={alt} reason="Image is unavailable" />;
+    body = <AttachmentImageFailure alt={alt} reason="Image unavailable" />;
   } else {
     body = (
       <AttachmentImage

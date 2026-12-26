@@ -442,6 +442,14 @@ class ResourcesRegistry {
     };
   }
 
+  /**
+   * Asks for current process names on the global stream, for a panel about to
+   * open on the rows it holds. Nothing is asked without a stream.
+   */
+  refreshGlobalNames(): void {
+    this.globalEntry?.handle.refreshNames();
+  }
+
   private applyGlobalDemand(): void {
     this.globalEntry?.handle.setDemand(
       this.interactiveGlobalDemands > 0 ? "interactive" : "background",

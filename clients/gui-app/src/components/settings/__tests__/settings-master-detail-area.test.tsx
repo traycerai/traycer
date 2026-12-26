@@ -8,10 +8,13 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useRef, type ReactNode } from "react";
 import {
-  useSettingsAnchorArea,
+  useSettingsLandingArea,
   useSettingsAreaStartsAtTop,
 } from "@/components/settings/settings-master-detail-area";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import {
+  useSettingsSearchStore,
+  type SettingsRevealRequest,
+} from "@/stores/settings/settings-search-store";
 
 afterEach(() => {
   cleanup();
@@ -22,9 +25,11 @@ afterEach(() => {
   });
 });
 
-function areaForAnchor(anchor: string): "themes" | "interface" | null {
-  if (anchor === "appearance-zoom") return "interface";
-  if (anchor === "appearance-theme-mode") return "themes";
+function areaForAnchor(
+  landing: SettingsRevealRequest,
+): "themes" | "interface" | null {
+  if (landing.anchor === "appearance-zoom") return "interface";
+  if (landing.anchor === "appearance-theme-mode") return "themes";
   return null;
 }
 
@@ -32,74 +37,98 @@ function ScrollHarness(props: { readonly area: string }): ReactNode {
   const rootRef = useRef<HTMLDivElement | null>(null);
   useSettingsAreaStartsAtTop(rootRef, props.area);
   return (
-    <div ref={rootRef}>
-      <div role="tabpanel" hidden={props.area !== "themes"} aria-label="Themes">
-        <div data-settings-area-body="" data-testid="themes-body">
-          themes
+    <div data-settings-panel-pane="" data-testid="pane">
+      <div ref={rootRef}>
+        <div hidden>
+          <div role="tabpanel" aria-label="Nested">
+            <div data-settings-area-body="" data-testid="nested-body">
+              nested
+            </div>
+          </div>
         </div>
-      </div>
-      <div
-        role="tabpanel"
-        hidden={props.area !== "interface"}
-        aria-label="Interface"
-      >
-        <div data-settings-area-body="" data-testid="interface-body">
-          interface
+        <div
+          role="tabpanel"
+          hidden={props.area !== "themes"}
+          aria-label="Themes"
+        >
+          <div data-settings-area-body="" data-testid="themes-body">
+            themes
+          </div>
+        </div>
+        <div
+          role="tabpanel"
+          hidden={props.area !== "interface"}
+          aria-label="Interface"
+        >
+          <div data-settings-area-body="" data-testid="interface-body">
+            interface
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
-describe("useSettingsAnchorArea", () => {
-  it("calls setArea only for its own section and a resolvable anchor", () => {
-    const setArea = vi.fn<(area: "themes" | "interface") => void>();
+describe("useSettingsLandingArea", () => {
+  it("calls landOnArea only for its own section and a resolvable anchor", () => {
+    const landOnArea =
+      vi.fn<
+        (landing: SettingsRevealRequest, area: "themes" | "interface") => void
+      >();
     renderHook(() =>
-      useSettingsAnchorArea("appearance", areaForAnchor, setArea),
+      useSettingsLandingArea("appearance", areaForAnchor, "themes", landOnArea),
     );
 
-    expect(setArea).not.toHaveBeenCalled();
+    expect(landOnArea).not.toHaveBeenCalled();
 
     act(() => {
       useSettingsSearchStore
         .getState()
         .requestReveal("layout", "appearance-zoom");
     });
-    expect(setArea).not.toHaveBeenCalled();
+    expect(landOnArea).not.toHaveBeenCalled();
 
     act(() => {
       useSettingsSearchStore.getState().requestReveal("appearance", null);
     });
-    expect(setArea).not.toHaveBeenCalled();
+    expect(landOnArea).not.toHaveBeenCalled();
 
     act(() => {
       useSettingsSearchStore
         .getState()
         .requestReveal("appearance", "not-this-page");
     });
-    expect(setArea).not.toHaveBeenCalled();
+    expect(landOnArea).not.toHaveBeenCalled();
 
     act(() => {
       useSettingsSearchStore
         .getState()
         .requestReveal("appearance", "appearance-zoom");
     });
-    expect(setArea).toHaveBeenCalledTimes(1);
-    expect(setArea).toHaveBeenCalledWith("interface");
+    expect(landOnArea).toHaveBeenCalledExactlyOnceWith(
+      useSettingsSearchStore.getState().pendingReveal,
+      "interface",
+    );
   });
 });
 
 describe("useSettingsAreaStartsAtTop", () => {
-  it("resets scrollTop of the visible panel's [data-settings-area-body] when the area changes", () => {
+  it("rewinds the body on screen and the enclosing pane, and leaves a body inside a hidden ancestor", () => {
     const view = render(<ScrollHarness area="themes" />);
     const themesBody = screen.getByTestId("themes-body");
     const interfaceBody = screen.getByTestId("interface-body");
+    const nestedBody = screen.getByTestId("nested-body");
+    const pane = screen.getByTestId("pane");
     themesBody.scrollTop = 40;
     interfaceBody.scrollTop = 80;
+    nestedBody.scrollTop = 60;
+    pane.scrollTop = 25;
 
     view.rerender(<ScrollHarness area="interface" />);
 
     expect(interfaceBody.scrollTop).toBe(0);
+    expect(pane.scrollTop).toBe(0);
     expect(themesBody.scrollTop).toBe(40);
+    expect(nestedBody.scrollTop).toBe(60);
   });
 });

@@ -51,6 +51,7 @@ function bootstrap(protocolVersion: number): {
       epicId: "epic-under-test",
       hostId: "host-under-test",
       windowLabel: "test-window",
+      taskStateSelectionSupported: false,
     },
   };
 }

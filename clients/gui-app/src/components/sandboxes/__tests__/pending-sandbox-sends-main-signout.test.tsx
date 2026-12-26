@@ -1,10 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import "fake-indexeddb/auto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { UNDELIVERED_SEND_TOMBSTONE } from "@traycer-clients/shared/undelivered-sends-operations";
 import type { DraftDocument } from "@traycer/protocol/host/drafts/schemas";
+import { restoreLegendListTestClock } from "@/components/chat/__tests__/legend-list-test-environment";
+import * as main from "@/lib/auth/__tests__/main-owns-retirement.fixture";
 import { bindDesktopAccountRetirement } from "../../../../../desktop/src/electron-main/desktop-state/desktop-account-retirement";
 import type { CreateChatResponseV12 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
@@ -15,7 +15,7 @@ import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test
 import { launchDesktopDraftWindow } from "@/lib/persist/__tests__/desktop-draft-window";
 import { nodeUndeliveredSendsFs } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import type { DesktopPerWindowSnapshot } from "@/lib/windows/types";
-import * as main from "@/lib/auth/__tests__/main-owns-retirement.fixture";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 function signInRenderer(
   authStore: typeof import("@/stores/auth/auth-store").useAuthStore,
@@ -77,12 +77,17 @@ function expectRetiredDiskQuiet(
   expect(retired.disk.changeCount()).toBe(changeCount);
 }
 
-// Each case boots desktop windows that reset the module registry, so it loads
-// the sandbox fixture's whole module graph afresh inside the case; that load
-// alone took 20 s on a loaded machine. The budget covers it, not a wait.
+// Let Vitest transform the sandbox graph during collection. The fixture
+// hoists its own mocks. Each desktop window resets modules, so the cases
+// still import fresh stores after installing their desktop bridges.
+await import("./pending-sandbox-send-fixture");
+
 const CASE_TIMEOUT_MS = 60_000;
 
 describe("pending sandbox sends across registered account sign-out", () => {
+  // The collected fixture installs a fake clock for list rendering. Desktop
+  // sign-out waits for real filesystem and IPC callbacks.
+  beforeEach(restoreLegendListTestClock);
   main.setupMainRetirementSuite();
 
   it.each(["delivers", "cancels", "clears"] as const)(
@@ -290,10 +295,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
           pendingSurface,
         );
         expect(sendsMain.read(deliveredKey)).toBe(JSON.stringify(delivered));
-        const reservationFile = await readFile(
-          join(pair.main.directory, "landing-sends.json"),
-          "utf8",
-        );
+        const reservationFile = savedLandingSends(pair.main.directory);
         expect(reservationFile).toContain("sandboxReservation");
         expect(reservationFile).toContain(sendId);
         expect(reservationFile).toContain(draftId);
@@ -320,6 +322,8 @@ describe("pending sandbox sends across registered account sign-out", () => {
           ),
         ).toContain("send-1");
 
+        // The write to hold is the sign-out's, not one of the draft's.
+        await pair.main.service.flush();
         cleanupHold.left = 1;
         signOut = pair.first.service.signOut();
         await vi.waitFor(() => expect(cleanupHold.held).toBe(1));
@@ -347,10 +351,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
         expect(sendsMain.read(stageKey)).toBe(
           JSON.stringify(pendingSandboxStage),
         );
-        const retainedReservation = await readFile(
-          join(pair.main.directory, "landing-sends.json"),
-          "utf8",
-        );
+        const retainedReservation = savedLandingSends(pair.main.directory);
         expect(retainedReservation).toContain(sendId);
         expect(retainedReservation).toContain(draftId);
         expect(retainedReservation).toContain(main.ACCOUNT_A.id);
@@ -365,7 +366,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
             main.ACCOUNT_B.id,
             draftSource.address,
           ),
-        ).toBe("ordinary");
+        ).toEqual({ outcome: "ordinary" });
         const sandbox = sandboxSummaryFixture({
           id: fixture.SANDBOX_ID,
           hostId: fixture.SANDBOX_HOST,
@@ -407,10 +408,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
               ).response,
             ),
           ).not.toContain("send-1");
-          const clearedReservation = await readFile(
-            join(pair.main.directory, "landing-sends.json"),
-            "utf8",
-          );
+          const clearedReservation = savedLandingSends(pair.main.directory);
           expect(clearedReservation).toContain(sendId);
           expect(clearedReservation).toContain(draftId);
           landingMain.closeWindow("driver-window");

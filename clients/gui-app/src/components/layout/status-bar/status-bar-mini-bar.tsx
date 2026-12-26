@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
  * layout surface, so it is sized like the header glyph's bars are, at one of two widths.
  *
  * Its own module because two surfaces draw it: the strip's provider segment,
- * one per limit it shows, and Settings ▸ Layout's per-provider limit list, one
+ * one per limit it shows, and the Layout tab's per-provider limit list in Settings, one
  * per limit it offers. A second drawing of the same three facts is how a bar in
  * the list ends up a shade or a pixel off the bar it is promising to be - and
  * the promise is the whole point of putting it in a control.
@@ -38,7 +38,7 @@ export function StatusBarMiniBar(props: {
       data-testid="status-bar-provider-mini-bar"
       data-window-key={props.windowKey}
       className={cn(
-        "relative h-1 shrink-0 overflow-hidden rounded-xs bg-muted-foreground/35 dark:bg-muted-foreground/40",
+        "relative h-1 shrink-0 overflow-hidden rounded-xs bg-usage-track",
         props.size === "calm" ? "w-4" : "w-8",
       )}
     >

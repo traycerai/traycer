@@ -6,6 +6,7 @@ import type {
 // Load the shared boundary mocks before importing the components under test.
 import {
   toastSpies,
+  chatSettingsWrite,
   sessionBridge,
   handoffHold,
   SANDBOX_HOST,
@@ -41,6 +42,7 @@ import {
   RUNNER_HOST,
   mount,
   mountDroppableStrip,
+  mountWithoutTask,
   mountInChat,
   waitForCreateChats,
   createChatCalls,
@@ -59,7 +61,18 @@ import {
   userSignedIn,
   deliveryLines,
   expectDeliveredLine,
+  readListAnsweringAfter,
 } from "./pending-sandbox-send-fixture";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 // After the fixture, whose `sonner` mock this reads.
 import { toast, type ExternalToast } from "sonner";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
@@ -71,14 +84,29 @@ import {
 } from "@/stores/composer/composer-canvas-persistence";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { providerProfile } from "@/components/chat/fallback/__tests__/fallback-fixtures";
+import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
 
 import {
   createMessageSessionHarness,
+  type MessageSessionChatView,
+  EMPTY_CHAT_RECORD,
   type MessageSessionHarness,
 } from "./message-session-harness";
+import {
+  agentOf,
+  type KeptPick,
+  readKeptPicks,
+  useKeptPicksStore,
+} from "@/stores/composer/kept-picks-store";
 
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { CHAT_NOT_CHECKED_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  HostRpcError,
+  type RequestOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  CHAT_NOT_CHECKED_CODE,
+  type ChatQueuedPromptItem,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
   chatProjection,
@@ -171,6 +199,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import { buildSubmittedChatJSONContent } from "@/lib/composer/tiptap-json-content";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
@@ -178,6 +207,9 @@ import {
   useHostBinding,
   type HostRpcRegistry,
 } from "@/lib/host";
+import * as harnessCatalog from "@/hooks/harnesses/use-gui-harness-catalog";
+import * as providersListQuery from "@/hooks/providers/use-providers-list-query";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
@@ -206,9 +238,12 @@ import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversatio
 import {
   pendingSendSurfaceKey,
   usePendingSandboxSendStore,
+  type PendingSandboxSend,
   type PendingSandboxSendDispatch,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStoppedSandboxSendReceiptStore } from "@/stores/sandboxes/stopped-sandbox-send-receipt-store";
+import type { ListGuiHarnessesResponse } from "@traycer/protocol/host/index";
+import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 
 import {
   composerSurfaceKey,
@@ -239,6 +274,7 @@ import {
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import { stagedRunActive } from "@/lib/sandboxes/staged-sandbox-run";
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 
@@ -262,6 +298,160 @@ import {
   BASE_COMPUTER_METHODS,
   manifestOf,
 } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { NO_FILES } from "@/lib/composer/message-files";
+
+async function mountWithCodexCatalog(
+  send: Partial<PendingSandboxSend>,
+  listHarnesses: () =>
+    | Promise<ListGuiHarnessesResponse>
+    | ListGuiHarnessesResponse,
+  listProviders: (
+    params: RequestOfMethod<HostRpcRegistry, "providers.list">,
+  ) => Promise<ProvidersListResponse> | ProvidersListResponse,
+): Promise<MockHostMessenger<HostRpcRegistry>> {
+  seed({ ...SEEDED, send });
+  answerHost(SANDBOX_HOST, CODEX_READY);
+  const invalidationClient = new QueryClient();
+  onTestFinished(() => invalidationClient.clear());
+  let requestId = 0;
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => {
+      requestId += 1;
+      return `held-read-${String(requestId)}`;
+    },
+    handlers: {
+      "agent.gui.listHarnesses": listHarnesses,
+      "providers.list": listProviders,
+    },
+  });
+  const endpoint = { ...mockLocalHostEntry, hostId: SANDBOX_HOST };
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    messenger,
+    schedulingPolicy: hostRpcSchedulingPolicy,
+    invalidator: createHostQueryInvalidator(invalidationClient),
+    findHostById: (hostId) => (hostId === SANDBOX_HOST ? endpoint : null),
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({
+      identity: { userId: "user-1", username: "user-1", providerHandle: null },
+      origin: "renderer",
+      bearerToken: "synthetic",
+    }),
+  );
+  const client = spine.createRequester(endpoint);
+  const resolveClient = hostClients.useHostClientForHostId;
+  const byHost = vi
+    .spyOn(hostClients, "useHostClientForHostId")
+    .mockImplementation((hostId) =>
+      hostId === SANDBOX_HOST ? client : resolveClient(hostId),
+    );
+  onTestFinished(() => byHost.mockRestore());
+  const actual = await vi.importActual<typeof harnessCatalog>(
+    "@/hooks/harnesses/use-gui-harness-catalog",
+  );
+  const harnessQuery = vi
+    .spyOn(harnessCatalog, "useGuiHarnessesQueryForClient")
+    .mockImplementation(function useCatalog(original, activity) {
+      return actual.useGuiHarnessesQueryForClient(
+        original === null ? null : client,
+        activity,
+      );
+    });
+  onTestFinished(() => harnessQuery.mockRestore());
+  const actualProviders = await vi.importActual<typeof providersListQuery>(
+    "@/hooks/providers/use-providers-list-query",
+  );
+  const providerQuery = vi
+    .spyOn(providersListQuery, "useProvidersListForClient")
+    .mockImplementation(function useProviders(_original, activity) {
+      return actualProviders.useProvidersListForClient(client, activity);
+    });
+  onTestFinished(() => providerQuery.mockRestore());
+  mount();
+  await advanceReadinessClock(0);
+  return messenger;
+}
+
+async function advanceReadinessClock(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+function codexProviders(installed: boolean): ProvidersListResponse {
+  return {
+    providers: [
+      providerRow(
+        "codex",
+        installed
+          ? { status: "installed" }
+          : { status: "downloading", percent: 40 },
+      ),
+    ],
+    native: null,
+  };
+}
+
+function codexCatalog(ready: boolean): ListGuiHarnessesResponse {
+  return {
+    harnesses: [
+      harnessRow("codex", {
+        available: ready,
+        availabilityPending: !ready,
+      }),
+      harnessRow("claude", { available: true }),
+    ],
+  };
+}
+
+const FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE: Partial<PendingSandboxSend> = {
+  accountFollowsDefault: true,
+  settings: { ...PICKED_SETTINGS, profileId: "source-only" },
+};
+
+const WORK_PROFILE = pinProfile({
+  profileId: "work",
+  label: "Work",
+  kind: "managed",
+  enabled: true,
+  authStatus: "authenticated",
+  aliases: [],
+  personNotice: null,
+  terminalOnThisComputer: false,
+  otherNames: [],
+});
+
+function codexOnlyAccounts(
+  authPending: boolean,
+  folderPending: boolean,
+): ProvidersListResponse {
+  const profile = folderPending
+    ? {
+        ...WORK_PROFILE,
+        auth: { ...WORK_PROFILE.auth, status: "unknown" as const },
+        presence: { kind: "no-home" as const },
+      }
+    : WORK_PROFILE;
+  return {
+    native: null,
+    providers: [
+      {
+        ...providerRow("codex", { status: "installed" }),
+        auth: {
+          status: authPending ? "unknown" : "unauthenticated",
+          badgeText: null,
+          label: null,
+          detail: null,
+        },
+        authPending,
+        profiles: [profile],
+      },
+    ],
+  };
+}
 
 describe("the empty task canvas while its first sandbox send waits", () => {
   beforeEach(() => {
@@ -1047,6 +1237,323 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     await waitForCreateChats(1);
   });
 
+  it("stops fast pending-Codex refreshes at the 45-second window", async () => {
+    vi.useFakeTimers();
+    try {
+      const startedAt = Date.now();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        {},
+        () => {
+          requestTimes.push(Date.now() - startedAt);
+          return codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+
+      // A regular poll at 44 s can still schedule a 500 ms follow-up.
+      // Its answer cannot schedule another one at the 45 s cutoff.
+      await advanceReadinessClock(44_001);
+      await advanceReadinessClock(500);
+      await advanceReadinessClock(1_500);
+      expect(requestTimes.filter((time) => time > 44_000)).toEqual([
+        44_500, 46_000,
+      ]);
+      expect(createChatCalls()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not run the pending-Codex fast read after the document becomes hidden", async () => {
+    vi.useFakeTimers();
+    try {
+      const startedAt = Date.now();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        {},
+        () => {
+          requestTimes.push(Date.now() - startedAt);
+          return codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+      await advanceReadinessClock(100);
+      act(() => __setBrowserDocumentHiddenForTests(true));
+      await advanceReadinessClock(150);
+
+      expect(requestTimes).toEqual([0]);
+      expect(createChatCalls()).toEqual([]);
+    } finally {
+      act(() => __setBrowserDocumentHiddenForTests(false));
+      vi.useRealTimers();
+    }
+  });
+
+  it("leaves a failed pending-Codex read to ordinary polling", async () => {
+    vi.useFakeTimers();
+    try {
+      const failRefresh = deferred<void>();
+      const startedAt = Date.now();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        {},
+        async () => {
+          requestTimes.push(Date.now() - startedAt);
+          if (requestTimes.length === 2) {
+            await failRefresh.promise;
+            throw new Error("catalog read failed");
+          }
+          return codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+
+      await advanceReadinessClock(251);
+      await act(async () => {
+        failRefresh.resolve();
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      await advanceReadinessClock(500);
+      expect(requestTimes).toEqual([0, 250]);
+      expect(createChatCalls()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a slow pending Codex read alive across the two-second held-send poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const slowRead = deferred<ListGuiHarnessesResponse>();
+      const requestTimes: number[] = [];
+      await mountWithCodexCatalog(
+        {},
+        () => {
+          requestTimes.push(Date.now());
+          return requestTimes.length === 2
+            ? slowRead.promise
+            : codexCatalog(false);
+        },
+        () => codexProviders(true),
+      );
+      await advanceReadinessClock(2_000);
+      expect(createChatCalls()).toEqual([]);
+      const refreshAt = requestTimes.at(1);
+      if (refreshAt === undefined)
+        throw new Error("expected a catalog refresh");
+      await advanceReadinessClock(refreshAt + 3_000 - Date.now());
+      await act(async () => {
+        slowRead.resolve(codexCatalog(true));
+        await slowRead.promise;
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { harnessId: "codex" } } },
+      ]);
+      expect(requestTimes).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks pending Codex after 250 ms when it became ready after 100 ms", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const requestTimes: number[] = [];
+      let ready = false;
+      await mountWithCodexCatalog(
+        {},
+        () => {
+          requestTimes.push(Date.now() - start);
+          return codexCatalog(ready);
+        },
+        () => codexProviders(true),
+      );
+      await advanceReadinessClock(100);
+      ready = true;
+      await advanceReadinessClock(700);
+      expect(requestTimes).toEqual([0, 250]);
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { harnessId: "codex" } } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks only providers.list while the selected Codex pack is downloading", async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const harnessTimes: number[] = [];
+      const providerTimes: number[] = [];
+      let installed = false;
+      await mountWithCodexCatalog(
+        {},
+        () => {
+          harnessTimes.push(Date.now() - start);
+          return codexCatalog(true);
+        },
+        () => {
+          providerTimes.push(Date.now() - start);
+          return codexProviders(installed);
+        },
+      );
+      await advanceReadinessClock(100);
+      expect(createChatCalls()).toEqual([]);
+      installed = true;
+      await advanceReadinessClock(200);
+      expect(providerTimes).toEqual([0, 250]);
+      expect(harnessTimes).toEqual([0]);
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { harnessId: "codex" } } },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses Codex's filtered provider row without waiting for the full list", async () => {
+    vi.useFakeTimers();
+    try {
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "providers.list": { major: 10, minor: 23 },
+      });
+      const fullList = deferred<ProvidersListResponse>();
+      let fullListReads = 0;
+      const messenger = await mountWithCodexCatalog(
+        FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
+        () => ({
+          harnesses: [
+            ...CODEX_READY.harnesses,
+            harnessRow("traycer", { enabled: true, available: true }),
+          ],
+        }),
+        (params) => {
+          if ("onlyProvider" in params && params.onlyProvider === "codex")
+            return codexOnlyAccounts(false, false);
+          fullListReads += 1;
+          return fullList.promise;
+        },
+      );
+      await advanceReadinessClock(100);
+
+      expect(fullListReads).toBeGreaterThan(0);
+      expect(messenger.calls).toContainEqual(
+        expect.objectContaining({
+          method: "providers.list",
+          params: { native: null, onlyProvider: "codex" },
+        }),
+      );
+      expect(createChatCalls()).toMatchObject([
+        {
+          input: {
+            settings: { ...PICKED_SETTINGS, profileId: "work" },
+            initialMessage: {
+              settings: { ...PICKED_SETTINGS, profileId: "work" },
+            },
+          },
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["auth", true, false],
+    ["folder", false, true],
+  ] as const)(
+    "does not choose the work profile while its %s evidence is pending",
+    async (_label, authPending, folderPending) => {
+      vi.useFakeTimers();
+      try {
+        recordNegotiatedHostManifest(SANDBOX_HOST, {
+          "epic.createChat": { major: 1, minor: 2 },
+          "providers.list": { major: 10, minor: 23 },
+        });
+        const fullList = deferred<ProvidersListResponse>();
+        const messenger = await mountWithCodexCatalog(
+          FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
+          () => ({
+            harnesses: [
+              ...CODEX_READY.harnesses,
+              harnessRow("traycer", { enabled: true, available: true }),
+            ],
+          }),
+          (params) =>
+            "onlyProvider" in params && params.onlyProvider === "codex"
+              ? codexOnlyAccounts(authPending, folderPending)
+              : fullList.promise,
+        );
+        await advanceReadinessClock(100);
+
+        expect(messenger.calls).toContainEqual(
+          expect.objectContaining({
+            method: "providers.list",
+            params: { native: null, onlyProvider: "codex" },
+          }),
+        );
+        expect(createChatCalls()).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("uses the full provider list on a 10.22 host", async () => {
+    vi.useFakeTimers();
+    try {
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "providers.list": { major: 10, minor: 22 },
+      });
+      const fullList = deferred<ProvidersListResponse>();
+      const messenger = await mountWithCodexCatalog(
+        FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
+        () => ({
+          harnesses: [
+            ...CODEX_READY.harnesses,
+            harnessRow("traycer", { enabled: true, available: true }),
+          ],
+        }),
+        () => fullList.promise,
+      );
+      await advanceReadinessClock(0);
+      expect(createChatCalls()).toEqual([]);
+      fullList.resolve(codexOnlyAccounts(false, false));
+      await advanceReadinessClock(0);
+
+      expect(messenger.calls).toContainEqual(
+        expect.objectContaining({
+          method: "providers.list",
+          params: { native: null },
+        }),
+      );
+      expect(
+        messenger.calls.some(
+          (call) =>
+            call.method === "providers.list" &&
+            typeof call.params === "object" &&
+            call.params !== null &&
+            "onlyProvider" in call.params,
+        ),
+      ).toBe(false);
+      expect(createChatCalls()).toMatchObject([
+        {
+          input: {
+            settings: { ...PICKED_SETTINGS, profileId: "work" },
+          },
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ["a new sandbox", NEW_TARGET],
     ["a suspended sandbox", RESUME_TARGET],
@@ -1683,6 +2190,7 @@ describe("a sandbox setup Fix file", () => {
         expect(mocks.filePuts).toEqual([expectedPut]);
         expect(mocks.wire).toEqual([
           `drafts.putBlob:${hash}`,
+          "drafts.findFiles",
           "epic.createChat",
         ]);
       }
@@ -1877,7 +2385,7 @@ describe("a send that survives a reload", () => {
         initialMessage: {
           messageId: "saved-message-id",
           clientActionId: "saved-action-id",
-          content: MESSAGE_CONTENT,
+          content: sendable(MESSAGE_CONTENT),
           sender: { type: "user", userId: "user-1" },
           settings: PICKED_SETTINGS,
           accountContext: { type: "PERSONAL" },
@@ -2180,6 +2688,7 @@ describe("the delivery timing line of a held message", () => {
 
   it("logs one delivered line with each step in order and no account, host or message text", async () => {
     const { lines } = deliveryLines();
+    readListAnsweringAfter(50);
     seedTimed("send-timing-delivered");
     mount();
 
@@ -2516,6 +3025,15 @@ describe("a send whose sandbox cannot take it", () => {
       });
       expect(createChatCalls()).toEqual([]);
 
+      // The New bot box is already open, and empty.
+      useNewConversationModalOpenStore.getState().open({
+        epicId: "epic-1",
+        tabId: "tab-1",
+        placement: null,
+        parentId: null,
+        hostId: null,
+        box: "already-open",
+      });
       fireEvent.click(
         within(screen.getByTestId("sandbox-refusal-line")).getByRole("button", {
           name: "Use Task host",
@@ -2533,6 +3051,10 @@ describe("a send whose sandbox cannot take it", () => {
       expect(useNewConversationModalOpenStore.getState().request).toMatchObject(
         { epicId: "epic-1", tabId: "tab-1", placement: PANE },
       );
+      // An open box reads its draft only as it mounts: a new `box` mounts it.
+      const box = useNewConversationModalOpenStore.getState().request?.box;
+      expect(box).toEqual(expect.any(String));
+      expect(box).not.toBe("already-open");
     } finally {
       restoreLocks();
     }
@@ -2812,12 +3334,12 @@ describe("a send whose task may not exist yet", () => {
       ).toBeDefined();
       expect(useLandingDraftStore.getState().drafts).toEqual([]);
 
+      // The row must be seen before it disappears. A ready row can already
+      // deliver the message before the next listing.
       const row = sandboxSummaryFixture({
         id: SANDBOX_ID,
         hostId: SANDBOX_HOST,
-        state: "awake",
-        guestConfigured: true,
-        phase: "ready",
+        state: "creating",
       });
       mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
       mocks.listReadSentAt = fresh + 2;
@@ -3742,7 +4264,11 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
         failureCode: "capacity-wait-cancelled",
       }),
     );
-    expect(await screen.findByText("Wake cancelled")).toBeTruthy();
+    expect(
+      within(await screen.findByTestId("sandbox-setup-line-toggle")).getByText(
+        "Wake cancelled",
+      ),
+    ).toBeTruthy();
     expect(screen.getByTestId("sandbox-setup-retry")).toBeTruthy();
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       "fix the login bug",
@@ -3820,9 +4346,7 @@ describe("a send whose sandbox rests while it waits for the agent", () => {
       },
     });
     const line = await screen.findByTestId("sandbox-stopped-line");
-    expect(line.textContent).toContain(
-      "build-box is suspended · your next message resumes it",
-    );
+    expect(line.textContent).toContain("build-box is suspended");
   });
 
   it("cancels a terminal request from a legacy handoff whose sandbox rests, waking nothing", async () => {
@@ -3986,6 +4510,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     answerHost(SANDBOX_HOST, CODEX_READY);
 
     const message: ChatComposerSubmitInput = {
+      files: NO_FILES,
       content: MESSAGE_CONTENT,
       contentText: "continue the review",
       attachments: [],
@@ -4024,6 +4549,43 @@ describe("a message for an existing chat whose sandbox rests", () => {
     expect(createChatCalls()).toEqual([]);
   });
 
+  it("does not ask about a held message's files before its computer is there", async () => {
+    const file = await deviceFile("a.csv");
+    const content = docOfDeviceFiles([file]);
+    const target: RestingChatSandbox = {
+      kind: "resting",
+      sandbox: { ...rowIn("suspended"), guestConfigured: true },
+      configuration: { kind: "personal" },
+    };
+    mocks.sandboxCatalogue = { providers: [] };
+    answerSandboxRows([rowIn("suspended")], FRESH);
+    answerHost(SANDBOX_HOST, CODEX_READY);
+    const message: ChatComposerSubmitInput = {
+      files: NO_FILES,
+      content,
+      contentText: "",
+      attachments: [],
+      settings: PICKED_SETTINGS,
+      deliveryPolicy: "auto",
+      restartConfirmed: false,
+      restore: { content, browserAnnotations: [] },
+    };
+    const { result } = renderHook(() =>
+      useBoundSandboxSend({
+        epicId: "epic-1",
+        chatId: "existing-chat",
+        target,
+      }),
+    );
+    expect(result.current(message)).toBe(true);
+
+    mountInChat();
+    await waitFor(() => expect(mocks.wake).toHaveBeenCalledTimes(1));
+    await settleAsyncWork();
+
+    expect(mocks.wire).not.toContain("drafts.findFiles");
+  });
+
   it("holds an unclaimed message on 'Wake cancelled' when its capacity wait is cancelled, keeps it in the thread, and wakes again only on Retry", async () => {
     const target: RestingChatSandbox = {
       kind: "resting",
@@ -4038,6 +4600,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
       detail: "capacity-wait-cancelled",
     });
     const message: ChatComposerSubmitInput = {
+      files: NO_FILES,
       content: MESSAGE_CONTENT,
       contentText: "continue the review",
       attachments: [],
@@ -4068,7 +4631,11 @@ describe("a message for an existing chat whose sandbox rests", () => {
         failureCode: "capacity-wait-cancelled",
       }),
     );
-    expect(await screen.findByText("Wake cancelled")).toBeTruthy();
+    expect(
+      within(await screen.findByTestId("sandbox-setup-line-toggle")).getByText(
+        "Wake cancelled",
+      ),
+    ).toBeTruthy();
     expect(screen.getByTestId("pending-sandbox-message").textContent).toBe(
       message.contentText,
     );
@@ -4221,6 +4788,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
     );
     expect(
       result.current({
+        files: NO_FILES,
         content: submittedContent,
         contentText: "fix the login bug",
         attachments: [],
@@ -5671,11 +6239,52 @@ describe("a message for an existing chat whose sandbox rests", () => {
       ).toBeDefined();
     });
 
+    it("keeps a message whose file a team's computer cannot be given unsent, and asks again on Retry", async () => {
+      installHostDirectoryRows([
+        {
+          ...sandboxHostEntry(SANDBOX_HOST, { id: "team-1", name: "Team" }),
+          version: MINIMUM_HOST_VERSION,
+        },
+      ]);
+      onTestFinished(() => resetHostDirectoryRows());
+      const file = await deviceFile("a.csv");
+      const content = docOfDeviceFiles([file]);
+      mocks.lackedFiles = [file.hash];
+      seed({
+        ...SEEDED,
+        target: RESUME_TARGET,
+        send: { id: SEND_ID, request: MESSAGE_REQUEST, content },
+        phase: "handoff",
+        created: true,
+      });
+      mocks.wake.mockResolvedValue({ kind: "awake" });
+      answerSandboxRows([rowIn("awake")], FRESH);
+      mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+      answerHost(SANDBOX_HOST, CODEX_READY);
+      session.openAsOwner();
+      mountInChat();
+
+      const retry = await screen.findByTestId("sandbox-refusal-send-again");
+      expect(readStagedSandbox(SURFACE)?.failure).toEqual({ kind: "not-sent" });
+      const kept = usePendingSandboxSendStore.getState().sends[SEND_ID];
+      expect(kept.id).toBe(SEND_ID);
+      expect(kept.dispatch ?? null).toBeNull();
+      expect(sendFrames()).toEqual([]);
+      const asked = ["drafts.findFiles", `drafts.readFile:${file.hash}`];
+      expect(mocks.wire).toEqual(asked);
+
+      mocks.lackedFiles = [];
+      fireEvent.click(retry);
+
+      await waitFor(() => expect(sendFrames()).toHaveLength(1));
+      expect(mocks.wire).toEqual([...asked, "drafts.findFiles"]);
+    });
+
     it("keeps its own rejection when an ordinary send already holds the restoration slot: one Not sent, no retry, the first send's restoration untouched, no duplicate recovery copy", async () => {
       seedAwakeMessage(SEND_ID);
       session.openAsOwner();
       const ordinary = session.handle.store.getState().sendMessage({
-        content: MESSAGE_CONTENT,
+        content: sendable(MESSAGE_CONTENT),
         sender: { type: "user", userId: "user-1" },
         settings: PICKED_SETTINGS,
         attachments: [],
@@ -5781,6 +6390,239 @@ describe("a message for an existing chat whose sandbox rests", () => {
       });
       expect(readStagedSandbox(SURFACE)?.failure).toBeNull();
       expect(createChatCalls()).toEqual([]);
+    });
+
+    describe("with Auto picked after the press", () => {
+      const ON_FULL_ACCESS = {
+        ...PICKED_SETTINGS,
+        permissionMode: "full_access",
+      } as const;
+      const ON_AUTO = { ...PICKED_SETTINGS, permissionMode: "auto" } as const;
+      const CHAT = {
+        userId: "user-1",
+        epicId: "epic-1",
+        chatId: "existing-chat",
+        hostId: SANDBOX_HOST,
+      };
+
+      afterEach(() => {
+        useKeptPicksStore.setState({ byChat: {} });
+      });
+
+      function running(
+        settings: MessageSessionChatView["settings"],
+        queue: MessageSessionChatView["queue"],
+      ): MessageSessionChatView {
+        return {
+          settings,
+          queue,
+          runStatus: "running",
+          activeTurn: {
+            agentMode: "regular",
+            sameTurnSteeringSupported: false,
+            turnId: "turn-running",
+            status: "running",
+            harnessId: "codex",
+            model: PICKED_SETTINGS.model,
+            profileId: null,
+            userMessageId: "message-running",
+            startedAt: 2,
+            updatedAt: 2,
+            reasoningEffort: null,
+            serviceTier: null,
+          },
+          turnInProgress: true,
+          pendingApprovals: [],
+          ...EMPTY_CHAT_RECORD,
+        };
+      }
+
+      const AUTO_PICK = { agent: null, permissionMode: "auto" } as const;
+      const EVERY_MODE = ["supervised", "full_access", "auto"] as const;
+
+      /**
+       * Presses on Full access, picks, and lets the host take the message.
+       * `modes` are those the host lists for the chat's provider.
+       */
+      async function sendThenAccept(
+        pick: KeptPick,
+        modes: ReadonlyArray<"supervised" | "full_access" | "auto">,
+      ): Promise<string> {
+        session = createMessageSessionHarness({
+          ...CHAT,
+          settings: ON_FULL_ACCESS,
+        });
+        sessionBridge.handle = session.handle;
+        seed({
+          ...SEEDED,
+          target: RESUME_TARGET,
+          send: { request: MESSAGE_REQUEST, settings: ON_FULL_ACCESS },
+          phase: "handoff",
+          created: true,
+        });
+        useKeptPicksStore.getState().keep(CHAT, pick, ON_FULL_ACCESS, null);
+        mocks.wake.mockResolvedValue({ kind: "awake" });
+        answerSandboxRows([rowIn("awake")], FRESH);
+        mocks.listSandboxes.mockResolvedValue(listAnswers([rowIn("awake")]));
+        answerHost(SANDBOX_HOST, {
+          ...CODEX_READY,
+          harnesses: [
+            harnessRow("codex", { supportedPermissionModes: [...modes] }),
+          ],
+        });
+        session.openAsOwner();
+        mountWithoutTask();
+        await waitFor(() => {
+          expect(sendFrames()).toHaveLength(1);
+        });
+        const [frame] = sendFrames();
+        expect(frame.settings.permissionMode).toBe("full_access");
+        act(() => session.acknowledgeSend(onlyPendingActionId()));
+        return frame.messageId;
+      }
+
+      function turnModes() {
+        return session.sent.flatMap((frame) =>
+          frame.kind === "activePermissionModeUpdate"
+            ? [frame.permissionMode]
+            : [],
+        );
+      }
+
+      function acceptTurnMode(): void {
+        const frame = session.sent.find(
+          (sentFrame) => sentFrame.kind === "activePermissionModeUpdate",
+        );
+        if (frame === undefined) throw new Error("the turn was told nothing");
+        act(() =>
+          session.answerAction(
+            frame.clientActionId,
+            "activePermissionModeUpdate",
+            "accepted",
+          ),
+        );
+      }
+
+      /** Until the chat itself was asked to go on Auto. */
+      async function chatIsPutOnAuto(): Promise<void> {
+        await waitFor(() =>
+          expect(chatSettingsWrite.mutateAsync.mock.calls).toEqual([
+            [
+              {
+                epicId: CHAT.epicId,
+                chatId: CHAT.chatId,
+                settings: ON_AUTO,
+              },
+            ],
+          ]),
+        );
+      }
+
+      it("sends the message on Full access, then puts its turn on Auto with no tile open", async () => {
+        const messageId = await sendThenAccept(AUTO_PICK, EVERY_MODE);
+        await chatIsPutOnAuto();
+
+        act(() =>
+          session.showChat(running(ON_AUTO, { status: "idle", items: [] })),
+        );
+        await waitFor(() => expect(turnModes()).toEqual(["auto"]));
+        acceptTurnMode();
+        act(() => session.startDelivery(messageId));
+
+        await waitFor(() => expect(readKeptPicks(CHAT)).toBeNull());
+        expect(turnModes()).toEqual(["auto"]);
+      });
+
+      it("puts the message queued behind a running turn, and that turn, on Auto", async () => {
+        const messageId = await sendThenAccept(AUTO_PICK, EVERY_MODE);
+        await chatIsPutOnAuto();
+        const queued: ChatQueuedPromptItem = {
+          kind: "prompt",
+          queueItemId: "queued",
+          messageId,
+          message: {
+            kind: "user",
+            content: MESSAGE_CONTENT,
+            browserAnnotations: [],
+          },
+          sender: { type: "user", userId: "user-1" },
+          settings: ON_FULL_ACCESS,
+          accountContext: { type: "PERSONAL" },
+          sentFromHostId: null,
+          delivery: "next_turn",
+          status: "pending",
+          targetTurnId: null,
+          steerRequest: null,
+          fallbackReason: null,
+          createdAt: 1,
+          updatedAt: 1,
+        };
+
+        act(() =>
+          session.showChat(
+            running(ON_AUTO, { status: "idle", items: [queued] }),
+          ),
+        );
+        await waitFor(() => expect(turnModes()).toEqual(["auto"]));
+        expect(
+          session.sent.flatMap((frame) =>
+            frame.kind === "queueSettingsUpdate"
+              ? [[frame.queueItemId, frame.settings]]
+              : [],
+          ),
+        ).toEqual([["queued", ON_AUTO]]);
+        acceptTurnMode();
+        act(() =>
+          session.showChat(
+            running(ON_AUTO, {
+              status: "idle",
+              items: [{ ...queued, settings: ON_AUTO, updatedAt: 2 }],
+            }),
+          ),
+        );
+
+        await waitFor(() => expect(readKeptPicks(CHAT)).toBeNull());
+      });
+
+      it("holds no session for the chat once its sandbox is asleep again", async () => {
+        await sendThenAccept(AUTO_PICK, EVERY_MODE);
+        await waitFor(() => expect(sessionBridge.holds).toBe(1));
+
+        act(() => answerSandboxRows([rowIn("suspended")], FRESH + 1));
+
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
+        expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+      });
+
+      it("gives the session back once it shows the chat's agent has no Auto, and keeps Auto", async () => {
+        await sendThenAccept(AUTO_PICK, ["supervised", "full_access"]);
+        await waitFor(() => expect(sessionBridge.holds).toBe(1));
+
+        act(() =>
+          session.showChat(
+            running(ON_FULL_ACCESS, { status: "idle", items: [] }),
+          ),
+        );
+
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
+        expect(readKeptPicks(CHAT)?.permissionMode).toBe("auto");
+        expect(chatSettingsWrite.mutateAsync.mock.calls).toEqual([]);
+      });
+
+      it("gives the session back once the message is sent when only a model is kept", async () => {
+        const messageId = await sendThenAccept(
+          {
+            agent: { ...agentOf(ON_FULL_ACCESS), model: "another-model" },
+            permissionMode: null,
+          },
+          EVERY_MODE,
+        );
+
+        await waitFor(() =>
+          expect(readKeptPicks(CHAT)?.sentMessage?.messageId).toBe(messageId),
+        );
+        await waitFor(() => expect(sessionBridge.holds).toBe(0));
+      });
     });
 
     it("keeps the same message and action ids when the driver mounts again before any acknowledgement", async () => {
@@ -5921,7 +6763,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
             initialMessage: {
               messageId: "message-1",
               clientActionId: "action-1",
-              content: imageContent,
+              content: sendable(imageContent),
               sender: { type: "user", userId: "user-1" },
               settings: PICKED_SETTINGS,
               accountContext: { type: "PERSONAL" },
@@ -6586,6 +7428,55 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
           useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"]
             ?.content,
         ).toEqual(OCCUPIED_NEW_CHAT_CONTENT);
+    },
+  );
+
+  it.each([
+    { sent: { accountFollowsDefault: true as const }, followsDefault: true },
+    { sent: {}, followsDefault: false },
+  ])(
+    "gives a stopped capture's draft the default-account rule: $followsDefault",
+    async ({ sent, followsDefault }) => {
+      onTestFinished(installImmediateExclusiveLocks());
+      const capture = await capturedMessage("png");
+      seed({
+        ...SEEDED,
+        send: {
+          ...sent,
+          request: {
+            kind: "chat",
+            parentId: null,
+            placement: null,
+            browserAnnotations: [capture],
+          },
+        },
+      });
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 5 },
+      });
+      answerHost(SANDBOX_HOST, CODEX_DOWNLOADING);
+      // Newer text in the box, so the message goes to Drafts.
+      useNewConversationModalStore
+        .getState()
+        .setContent("epic-1", OCCUPIED_NEW_CHAT_CONTENT);
+      mount();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+
+      await untilLanded(
+        () =>
+          !Object.hasOwn(usePendingSandboxSendStore.getState().sends, SEND_ID),
+      );
+      const recovered = useLandingDraftStore
+        .getState()
+        .drafts.find(
+          (draft) => draft.id === pendingSandboxRecoveryDraftId(SEND_ID),
+        );
+      if (recovered === undefined) throw new Error("Missing recovered draft");
+      expect(
+        imageNodes(recovered.content).map((node) => node.attrs?.hash),
+      ).toEqual([capture.imageHash]);
+      expect(recovered.accountFollowsDefault).toBe(followsDefault);
     },
   );
 

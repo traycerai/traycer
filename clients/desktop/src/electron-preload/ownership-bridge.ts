@@ -11,7 +11,9 @@ import type {
 import { subscribe, type Disposable, type Listener } from "./subscribe";
 
 export interface OwnershipBridgeSurface {
-  snapshot(): Promise<readonly OwnershipEntry[]>;
+  snapshot(
+    admission: number | undefined,
+  ): Promise<readonly OwnershipEntry[] | null>;
   claim(
     tabId: string,
     epicId: string,
@@ -26,10 +28,8 @@ export interface OwnershipBridgeSurface {
 
 export function buildOwnershipBridge(): OwnershipBridgeSurface {
   return {
-    snapshot: () =>
-      invokeRunnerHost(RunnerHostInvoke.ownershipSnapshot) as Promise<
-        readonly OwnershipEntry[]
-      >,
+    snapshot: (...args: unknown[]): Promise<readonly OwnershipEntry[] | null> =>
+      invokeRunnerHost(RunnerHostInvoke.ownershipSnapshot, ...args),
     claim: (...args: unknown[]): Promise<OwnershipClaimResult> =>
       invokeRunnerHost(RunnerHostInvoke.ownershipClaim, ...args),
     release: (...args: unknown[]): Promise<OwnershipReleaseResult> =>

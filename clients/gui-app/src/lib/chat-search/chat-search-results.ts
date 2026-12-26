@@ -18,6 +18,8 @@ import type {
   ChatSearchMessageMatch,
   ChatSearchRange,
   ChatSearchResponse,
+  ChatSearchRequest,
+  ChatSearchRoleFilter,
 } from "@traycer/protocol/host/chat-search/schemas";
 import type {
   TaskAppearance,
@@ -26,6 +28,24 @@ import type {
 import { displayTitle, epicDisplayTitle } from "@/lib/display-title";
 import type { ChatSearchDatePreset } from "@/stores/chat-search/chat-search-store";
 import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
+
+/**
+ * Filter before the host ranks and pages matches. An assistant document is
+ * the bot's own prose. Only a reply document contains what it sent the person.
+ * Hosts before chat.search@1.1 can search only the human half of this exchange.
+ */
+export function conversationSearchFilters(
+  servesReplies: boolean,
+  role: ChatSearchRoleFilter,
+): Pick<ChatSearchRequest, "tiers" | "roleFilter"> {
+  if (!servesReplies || role === "human") {
+    return { tiers: ["user"], roleFilter: "human" };
+  }
+  return {
+    tiers: role === "assistant" ? ["reply"] : ["user", "reply"],
+    roleFilter: "person",
+  };
+}
 
 /** Title-section rows per page. */
 export const CHAT_SEARCH_CHAT_PAGE_SIZE = 5;
@@ -312,6 +332,31 @@ export function chatSearchRoleLabels(hit: {
   }
 }
 
+export interface ChatSearchOpenTarget {
+  readonly epicId: string;
+  readonly chatId: string;
+  /** Title hits open the chat at the reader's place. */
+  readonly messageId: string | null;
+  /** A single assistant record can contain several replies. */
+  readonly replyTarget?: Extract<
+    ChatTranscriptJumpTarget,
+    { kind: "person-reply" }
+  >;
+}
+
+export function chatSearchOpenTarget(
+  chat: Pick<ChatSearchOpenTarget, "epicId" | "chatId">,
+  hit: ChatSearchMessageHit | null,
+): ChatSearchOpenTarget {
+  const jump = hit === null ? null : chatSearchHitJumpTarget(hit);
+  return {
+    epicId: chat.epicId,
+    chatId: chat.chatId,
+    messageId: hit?.messageId ?? null,
+    ...(jump?.kind === "person-reply" ? { replyTarget: jump } : {}),
+  };
+}
+
 /** What the host marks a snippet clipped from a longer text with. */
 const CLIP_ELLIPSIS = "…";
 
@@ -390,30 +435,6 @@ export function chatSearchSnippetWindow(
     start,
     end,
   };
-}
-
-export type SearchCountProjection =
-  | { readonly kind: "count"; readonly value: number; readonly more: boolean }
-  | { readonly kind: "pending" }
-  | { readonly kind: "none" };
-
-export type SearchCountSource =
-  | { readonly kind: "absent" | "error" | "loading" }
-  | { readonly kind: "ready"; readonly count: number; readonly more: boolean };
-
-/** Loaded counts only: unavailable sources never masquerade as zero results. */
-export function projectSearchCount(
-  source: SearchCountSource,
-): SearchCountProjection {
-  switch (source.kind) {
-    case "absent":
-    case "error":
-      return { kind: "none" };
-    case "loading":
-      return { kind: "pending" };
-    case "ready":
-      return { kind: "count", value: source.count, more: source.more };
-  }
 }
 
 /** A thread's bot in words, or null for a chat that is of no other. */

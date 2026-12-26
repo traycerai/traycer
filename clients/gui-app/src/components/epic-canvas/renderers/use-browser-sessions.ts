@@ -15,8 +15,6 @@ import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
-import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { isPersonalRemoteHost } from "@traycer-clients/shared/host-client/personal-remote-host";
 import type { BrowserViewBridge } from "@traycer-clients/shared/platform/browser-view";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostResourceScope } from "@traycer/protocol/host/resource-scope";
@@ -225,23 +223,15 @@ export function useBrowserSessions(
  * `null` for the jar-free stream the renderer opens itself.
  *
  * The bridge routes the stream through main, which carries the desktop's whole
- * cookie jar on it (snapshots, deltas, host-requested captures). Sandboxes and
- * team-owned computers take the jar-free path; main independently refuses
- * their jar transport.
+ * cookie jar on it (snapshots, deltas, host-requested captures). Team-owned
+ * machines take the jar-free path; main independently refuses their jar
+ * transport.
  */
 export function jarBridgeForHost(
   browserView: BrowserViewBridge | null,
   hostEntry: HostDirectoryEntry | null,
 ): BrowserViewBridge | null {
-  if (!allowsBrowserLoginSync(hostEntry)) return null;
-  if (
-    hostEntry !== null &&
-    isRemoteHostDirectoryEntry(hostEntry) &&
-    !isPersonalRemoteHost(hostEntry)
-  ) {
-    return null;
-  }
-  return browserView;
+  return allowsBrowserLoginSync(hostEntry) ? browserView : null;
 }
 
 function unavailableBrowserSessionsState(

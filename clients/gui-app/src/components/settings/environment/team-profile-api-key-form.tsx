@@ -113,7 +113,7 @@ export function TeamProfileApiKeyForm(props: {
     onSettled: async (outcome) => {
       submittedKey.clear();
       // This page reads the cloud's list; a computer runs from its own copy.
-      if (outcome?.handOver === true) await handOver(props.environmentId);
+      if (outcome?.handOver === true) handOver(props.environmentId);
       try {
         await props.reread();
       } catch {

@@ -5,6 +5,11 @@ import type {
 } from "../../platform/runner-host";
 import { mockLocalHostEntry } from "../mock/mock-host-directory";
 import { MockRunnerHost } from "../mock/mock-runner-host";
+import {
+  ENVIRONMENT_PROVIDERS_RESULT,
+  ENVIRONMENT_SECRETS_ANSWERS,
+  environmentProvidersFetch,
+} from "../../test-fixtures/environment-providers-answers";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -496,6 +501,31 @@ describe("MockRunnerHost - IRunnerHost contract", () => {
     ).resolves.toEqual({ kind: "restarted" });
     expect(host.requestHostRespawnCalls).toBe(1);
   });
+
+  it.each(ENVIRONMENT_SECRETS_ANSWERS)(
+    "counts an environment's providers from $server",
+    async ({ secrets }) => {
+      const fetchMock = vi.fn<typeof fetch>(environmentProvidersFetch(secrets));
+      vi.stubGlobal("fetch", fetchMock);
+      const host = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+
+      await expect(
+        host.getEnvironmentProviders("bearer-1", "env-acme"),
+      ).resolves.toEqual(ENVIRONMENT_PROVIDERS_RESULT);
+      expect(fetchMock.mock.calls.map(([input]) => input)).toEqual([
+        "http://localhost:5005/api/v3/environments/env-acme/secrets?omit=holders,removed",
+        "http://localhost:5005/api/v3/environments/env-acme/secrets/harness-connections",
+      ]);
+    },
+  );
 
   it("reflects the authnBaseUrl option on the constructed host", () => {
     const host = new MockRunnerHost({

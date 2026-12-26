@@ -79,6 +79,13 @@ export function isMarkdownArtifactKind(
   );
 }
 
+/** Kinds one artifact can be shared as on its own, outside its task. */
+export function isShareableArtifactKind(
+  value: string | null | undefined,
+): boolean {
+  return isMarkdownArtifactKind(value) || value === "file";
+}
+
 /**
  * Kinds the create menus author themselves: a markdown body, or an empty
  * canvas the host seeds and projects to disk. HTML and file artifacts still
@@ -194,6 +201,16 @@ export const DEFAULT_EPIC_NODE_ICON_COLORS: EpicNodeIconColors = {
   file: "#94a3b8",
   terminal: "#94a3b8",
 };
+
+/** Whether any kind has a color of its own. By value: a saved set is a copy. */
+export function hasCustomEpicNodeIconColors(
+  colors: EpicNodeIconColors,
+): boolean {
+  return EPIC_NODE_KINDS.some(
+    (kind) => colors[kind] !== DEFAULT_EPIC_NODE_ICON_COLORS[kind],
+  );
+}
+
 function createEpicNodeIconColors(
   getColor: (kind: EpicNodeKind) => string,
 ): EpicNodeIconColors {

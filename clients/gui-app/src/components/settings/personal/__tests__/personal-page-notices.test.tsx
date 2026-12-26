@@ -676,7 +676,7 @@ describe("Undo on a notice", () => {
   });
 });
 
-describe("A notice for a provider's variable", () => {
+describe("A notice on Providers", () => {
   const PROVIDER_KEY = "claude-code:ANTHROPIC_BASE_URL";
 
   function claudeProvider(value: string) {
@@ -725,6 +725,28 @@ describe("A notice for a provider's variable", () => {
     expect(host.requestedMethods()).not.toContain(
       "config.env.localOverride.set",
     );
+  });
+
+  it("shows an MCP server's notice with Undo on a Local pick", async () => {
+    const host = hostWith(
+      {},
+      {
+        notices: [
+          noticeFixture({
+            kind: "mcp_server",
+            key: "linear",
+            from: FROM_DEV_BOX,
+          }),
+        ],
+      },
+    );
+    renderPage(host, PROVIDERS_PAGE);
+
+    const row = await screen.findByTestId("personal-notice");
+    expect(row.textContent).toContain(
+      "linear from dev-box now applies everywhere.",
+    );
+    expect(within(row).getByRole("button", { name: "Undo" })).toBeTruthy();
   });
 
   it("from another host offers Undo and no Keep", async () => {

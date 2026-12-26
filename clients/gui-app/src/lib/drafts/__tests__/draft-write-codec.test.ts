@@ -12,6 +12,10 @@ import { readInterviewDraftSnapshot } from "@/stores/composer/interview-draft-st
 import type { DraftDocument } from "@traycer/protocol/host";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import {
+  docOfFileNodes,
+  fileNodeAttrs,
+} from "@/lib/composer/__tests__/file-attachment-fixtures";
 
 const HASH = "ab".repeat(32);
 
@@ -42,6 +46,27 @@ describe("portable composer writes", () => {
         closed: false,
       }).composerMode,
     ).toBe("chat");
+  });
+});
+
+describe("an attached file in a published draft", () => {
+  it("is not among the draft's blob hashes", () => {
+    const files = docOfFileNodes([fileNodeAttrs({ hash: "cd".repeat(32) })]);
+
+    expect(
+      portableComposerFromLocal({
+        content: {
+          type: "doc",
+          content: [
+            ...(imageDoc(HASH).content ?? []),
+            ...(files.content ?? []),
+          ],
+        },
+        selection: null,
+        runSettings: null,
+        closed: false,
+      }).blobHashes,
+    ).toEqual([HASH]);
   });
 });
 

@@ -19,6 +19,7 @@ import {
   revertLayoutChange,
   sidebarSideChanged,
   tabStripPlacementChanged,
+  taskTitleActionsChanged,
   usageProvidersChanged,
 } from "@/lib/layout/layout-diff";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
@@ -26,7 +27,7 @@ import type { RegionId } from "@/lib/layout/region-id";
 
 /**
  * One surface of the layout measured against what shipped: the changed dot on
- * a Settings ▸ Layout area (H2).
+ * a section of Settings' Layout tab (H2).
  *
  * A surface is its regions - their values against the last-applied preset, and their
  * Position rows against the shipped arrangement, the same two questions a
@@ -119,16 +120,20 @@ const SURFACE_FIELDS_CHANGED: Readonly<
 > = {
   topBar: (arrangement) =>
     tabStripPlacementChanged(arrangement, DEFAULT_ARRANGEMENT) ||
+    arrangement.sideTabView !== DEFAULT_ARRANGEMENT.sideTabView ||
     arrangement.taskTabLayout !== DEFAULT_ARRANGEMENT.taskTabLayout,
   sidebar: (arrangement) =>
     sidebarSideChanged(arrangement, DEFAULT_ARRANGEMENT) ||
     arrangement.sidebarStartCollapsed !==
-      DEFAULT_ARRANGEMENT.sidebarStartCollapsed,
+      DEFAULT_ARRANGEMENT.sidebarStartCollapsed ||
+    taskTitleActionsChanged(arrangement, DEFAULT_ARRANGEMENT),
   chat: (arrangement) =>
     arrangement.minimapSide !== DEFAULT_ARRANGEMENT.minimapSide ||
     arrangement.readingWidth !== DEFAULT_ARRANGEMENT.readingWidth ||
     arrangement.wideReadingWidthPx !== DEFAULT_ARRANGEMENT.wideReadingWidthPx ||
     pinnedFieldOrderChanged(arrangement, DEFAULT_ARRANGEMENT),
+  agent: (arrangement) =>
+    arrangement.highlightUnread !== DEFAULT_ARRANGEMENT.highlightUnread,
   composer: () => false,
   statusBar: (arrangement) =>
     usageProvidersChanged(arrangement) || mobileFooterChanged(arrangement),

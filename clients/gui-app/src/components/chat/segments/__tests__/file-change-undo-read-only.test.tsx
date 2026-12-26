@@ -81,7 +81,6 @@ function renderSegment(input: {
         }}
       >
         <FileChangeGroupSegment
-          findUnitId={null}
           files={FILES}
           artifacts={[]}
           checkpointManifest={MANIFEST}

@@ -66,11 +66,13 @@ import { openDrafts } from "@/lib/keybindings/dispatch";
 import type { ChordString } from "@/lib/keybindings/chord";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import { useShownChord } from "@/stores/settings/keybinding-store";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useMemo, useSyncExternalStore } from "react";
 
 function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
   const kind = ctx.focusedComposerKind;
+  const assistantTask = useIsAssistantTask(ctx.activeEpicId);
   // Live binding so rebinding ⌃⌥M / Alt+Shift+M updates the palette's shortcut
   // column immediately.
   const modelPickerShortcut = useShownChord("composer.model-picker.toggle");
@@ -121,6 +123,7 @@ function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
     items.push(buildSwitchModelItem());
     if (
       kind === "chat-tile" &&
+      !assistantTask &&
       ctx.activeEpicId !== null &&
       ctx.activeTabId !== null
     ) {
@@ -131,6 +134,7 @@ function useComposerItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
     return items;
   }, [
     kind,
+    assistantTask,
     ctx.activeEpicId,
     ctx.activeTabId,
     modelPickerShortcut,

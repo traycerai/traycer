@@ -21,18 +21,18 @@ import {
   type ChatAttachmentReadClient,
   type ChatAttachmentScopeValue,
 } from "@/components/chat/chat-attachment-scope-context";
-import type {
-  EpicReadArtifactObjectRequest,
-  EpicReadArtifactObjectResponse,
-} from "@traycer/protocol/host/epic/artifact-objects";
 import type { ImageBytesResult } from "@/lib/attachments/image-blob-cache";
 import {
   createMemoryTranscriptImageBytesBackend,
   installTranscriptImageBytesBackend,
   readTranscriptImageBytes,
 } from "@/lib/attachments/transcript-image-bytes-store";
+import { CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-content-read-response-timeout";
+import { ImageSourceNotReadyError } from "@/lib/attachments/can-image-still-come";
 import {
+  chatImageWaitsFor,
   LANDING_FALLBACK_TIMEOUT_MS,
+  OWN_IMAGE_HEAD_START_MS,
   READ_CHAT_ATTACHMENT_LOCAL_ONLY_MINOR,
   resetChatAttachmentHostSupport,
   useChatAttachmentByteReader,
@@ -101,11 +101,9 @@ const request =
   >();
 
 /**
- * The floor-bearing leg. Kept as a SEPARATE mock from `request` (the plain
- * `requestWithSignal` leg) rather than one spy dispatching on an extra
- * argument: the two are different capabilities on the wire client, and a test
- * asserting "the floor leg was not called" must be able to fail independently
- * of whether the plain leg was.
+ * The floor-bearing leg. Kept as a SEPARATE mock from `request` (the read
+ * without a floor), so that a test asserting "the floor leg was not called"
+ * can fail independently of whether the plain leg was.
  */
 const requestFloor =
   vi.fn<
@@ -117,35 +115,19 @@ const requestFloor =
     ) => Promise<ReadChatAttachmentResponse>
   >();
 
-function requestWithSignal(
-  method: "epic.readChatAttachment",
-  params: ReadChatAttachmentRequest,
-  signal: AbortSignal | undefined,
-): Promise<ReadChatAttachmentResponse>;
-function requestWithSignal(
-  method: "epic.readArtifactObject",
-  params: EpicReadArtifactObjectRequest,
-  signal: AbortSignal | undefined,
-): Promise<EpicReadArtifactObjectResponse>;
-function requestWithSignal(
-  method: "epic.readChatAttachment" | "epic.readArtifactObject",
-  params: ReadChatAttachmentRequest | EpicReadArtifactObjectRequest,
-  signal: AbortSignal | undefined,
-): Promise<ReadChatAttachmentResponse | EpicReadArtifactObjectResponse> {
-  if (method === "epic.readChatAttachment" && "chatId" in params) {
-    return request(method, params, signal);
-  }
-  throw new Error("Unexpected artifact read in chat image test");
-}
+const waited = vi.fn<(responseTimeoutMs: number | null) => void>();
 
 const stubClient: ChatAttachmentReadClient = {
-  requestWithSignal,
-  requestWithSignalRequiringHostMethodVersion: (
-    method,
-    params,
-    signal,
-    requirement,
-  ) => requestFloor(method, params, signal, requirement),
+  requestWithSignal: () => {
+    throw new Error("Unexpected artifact read in chat image test");
+  },
+  requestWithOptions: (method, params, options) => {
+    waited(options.responseTimeoutMs);
+    const floor = options.requiredHostMethodVersion;
+    return floor === null
+      ? request(method, params, options.signal)
+      : requestFloor(method, params, options.signal, floor);
+  },
 };
 
 const HOST_VERSION = "1.4.0";
@@ -168,6 +150,7 @@ function scopeAt(
     hostId,
     servingHostId: hostId,
     computerOutOfReach: false,
+    imageWaitsFor: null,
     hostVersion,
     client: withClient ? stubClient : null,
   };
@@ -287,6 +270,91 @@ describe("useChatImageFetcher", () => {
       await readTranscriptImageBytes("__drain__");
       installTranscriptImageBytesBackend(null);
     }
+  });
+
+  it("waits as long as the computer may need for the old room", async () => {
+    request.mockResolvedValue({ ok: false, reason: "missing" });
+    await bytesOnce(scopeValue("host-1", true)).catch(() => null);
+    expect(waited).toHaveBeenLastCalledWith(
+      CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS,
+    );
+  });
+
+  describe("while the computer takes its time", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("shows this window's own copy and cancels the read", async () => {
+      request.mockReturnValue(new Promise(() => undefined));
+      landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
+
+      const pending = fetchOnce(scopeValue("host-1", true), false);
+      await vi.advanceTimersByTimeAsync(OWN_IMAGE_HEAD_START_MS - 1);
+      expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
+      expect(request.mock.calls[0]?.[2]?.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toEqual({
+        bytes: LOCAL_BYTES,
+        mediaType: null,
+      });
+      expect(request.mock.calls[0]?.[2]?.aborted).toBe(true);
+    });
+
+    it.each([
+      ["has no copy", () => Promise.resolve(undefined)],
+      ["cannot read its store", () => Promise.reject(new Error("closed"))],
+      ["gets no answer from its store", () => new Promise<undefined>(() => {})],
+    ] as const)(
+      "goes on waiting for the computer when this window %s",
+      async (_name, lookup) => {
+        const answer = Promise.withResolvers<ReadChatAttachmentResponse>();
+        request.mockReturnValue(answer.promise);
+        landingMocks.getImageBytes.mockImplementation(lookup);
+
+        const pending = fetchOnce(scopeValue("host-1", true), true);
+        await vi.advanceTimersByTimeAsync(
+          CHAT_CONTENT_READ_RESPONSE_TIMEOUT_MS - 1,
+        );
+        expect(landingMocks.getImageBytes).toHaveBeenCalledTimes(1);
+        expect(request.mock.calls[0]?.[2]?.aborted).toBe(false);
+
+        answer.resolve({
+          ok: true,
+          bytesBase64: CHAT_PLANE_BASE64,
+          mediaType: "image/png",
+        });
+        await expect(pending).resolves.toEqual({
+          bytes: CHAT_PLANE_BYTES,
+          mediaType: "image/png",
+        });
+      },
+    );
+
+    it("cancels the read when the picture is no longer wanted", async () => {
+      request.mockImplementation(
+        (_method, _params, signal) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () =>
+              reject(new Error("cancelled")),
+            );
+          }),
+      );
+      const controller = new AbortController();
+      const { result } = renderHook(() => useChatImageFetcher(false), {
+        wrapper: wrapperFor(scopeValue("host-1", true)),
+      });
+      const pending = result.current.fetch(HASH, controller.signal);
+      const settled = expect(pending).rejects.toThrow("cancelled");
+      controller.abort();
+      await settled;
+      await vi.advanceTimersByTimeAsync(OWN_IMAGE_HEAD_START_MS);
+      expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
+    });
   });
 
   it("falls back to this window's image store when the host answers missing", async () => {
@@ -504,6 +572,30 @@ describe("useChatImageFetcher", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("says nothing about the image while there is no client to ask", async () => {
+    await expect(bytesOnce(scopeValue("host-1", false))).rejects.toBeInstanceOf(
+      ImageSourceNotReadyError,
+    );
+  });
+
+  it.each([
+    ["its own computer is asked", "host-1", "loading"],
+    ["Traycer cloud is asked and hasn't got it", "cloud", "unavailable"],
+  ] as const)(
+    "waits for the chat's computer while it is offline and %s",
+    (_name, servingHostId, status) => {
+      const scope = {
+        ...scopeValue("host-1", true),
+        servingHostId,
+        imageWaitsFor: "It's offline.",
+      };
+      for (const other of ["loading", "unavailable", "ready"] as const)
+        expect(chatImageWaitsFor(scope, other)).toBe(
+          other === status ? "It's offline." : null,
+        );
+    },
+  );
+
   it("skips the chat-plane leg for a cloud-homed epic once the cloud verdict is withdrawn", async () => {
     // The host's leg is a bearer pass-through to the cloud blob for an
     // attachment another host published, and the request has no plane
@@ -634,12 +726,12 @@ describe("useChatImageFetcher", () => {
     // The capability read admitted the leg off a render-time / cached
     // negotiation of `@1.1`; the process behind the connection carrying THIS
     // frame has since dropped to `@1.0` and refuses the pinned request - the
-    // dispatch-time gap `requestWithSignalRequiringHostMethodVersion` exists
-    // to close. `HostMethodVersionUnsatisfiedError` is not
-    // `E_HOST_UNSUPPORTED` (`isHostUnsupported` only matches that code), so it
-    // must NOT be swallowed into the "this build predates the method"
-    // degrade, and it must not be treated as "missing" either - both would
-    // quietly serve a stored image in place of a refused disk-only read.
+    // dispatch-time gap `requiredHostMethodVersion` exists to close.
+    // `HostMethodVersionUnsatisfiedError` is not `E_HOST_UNSUPPORTED`
+    // (`isHostUnsupported` only matches that code), so it must NOT be swallowed
+    // into the "this build predates the method" degrade, and it must not be
+    // treated as "missing" either - both would quietly serve a stored image in
+    // place of a refused disk-only read.
     recordNegotiatedHostManifest("host-1", {
       "epic.readChatAttachment": { major: 1, minor: 1 },
     });

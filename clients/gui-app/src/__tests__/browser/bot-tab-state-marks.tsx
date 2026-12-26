@@ -266,6 +266,7 @@ const fixtureChatIndicators = {
     unreadFailure: false,
     unreadDone: true,
     unreadCount: 1,
+    unreadWorthReading: true,
   },
   "worker-tab": {
     pendingFork: false,
@@ -274,6 +275,7 @@ const fixtureChatIndicators = {
     unreadFailure: false,
     unreadDone: false,
     unreadCount: 0,
+    unreadWorthReading: false,
   },
 };
 const notificationIndicators = createNotificationIndicatorsStore({
@@ -316,6 +318,7 @@ window.__setWorkerFailure = (chatId, failed) => {
     unreadFailure: failed,
     unreadDone: false,
     unreadCount: failed ? 1 : 0,
+    unreadWorthReading: false,
   };
   notificationIndicators.setState((previous) => {
     const origin = previous.byOriginHostId?.[FIXTURE_HOST_ID] ?? {

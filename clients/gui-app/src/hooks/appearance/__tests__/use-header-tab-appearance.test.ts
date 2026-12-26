@@ -3,7 +3,6 @@ import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TaskLabel } from "@traycer/protocol/host/organization/schemas";
 import {
-  customTaskLabel,
   labelsView,
   organizationContextOf,
   ownTaskLabel,
@@ -77,15 +76,14 @@ describe("useHeaderTabAppearance", () => {
     ).toEqual([BLUE, RED, GREEN]);
   });
 
-  it("lists other people's labels after the viewer's own, by owner and then by name", () => {
-    expect(
-      paintedWith(TASK_TAB, [
-        customTaskLabel({ ownerId: "user-zed", name: "Alpha", color: ORANGE }),
-        customTaskLabel({ ownerId: "user-aaa", name: "Zulu", color: GREEN }),
-        customTaskLabel({ ownerId: "user-aaa", name: "Mike", color: RED }),
-        ownTaskLabel("Omega", BLUE),
-      ]),
-    ).toEqual([BLUE, RED, GREEN, ORANGE]);
+  it("orders two labels of one name by label id, whatever order the task lists them in", () => {
+    const first = {
+      ...ownTaskLabel("Urgent", ORANGE),
+      labelId: "label-a",
+    };
+    const second = { ...ownTaskLabel("urgent", GREEN), labelId: "label-b" };
+
+    expect(paintedWith(TASK_TAB, [second, first])).toEqual([ORANGE, GREEN]);
   });
 
   it("adds nothing for a system label or a label with no colour", () => {

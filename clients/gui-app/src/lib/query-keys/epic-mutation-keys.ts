@@ -1,5 +1,7 @@
 export const epicMutationKeys = {
   create: () => ["epic.create"] as const,
+  openAssistant: () => ["epic.openAssistant"] as const,
+  findTask: () => ["epic.getTaskContexts"] as const,
   batchDelete: () => ["epic.batchDelete"] as const,
   discardCreated: () => ["epic.discardCreated"] as const,
   sweepWorktrees: () => ["epic.sweepWorktrees"] as const,
@@ -7,6 +9,8 @@ export const epicMutationKeys = {
   reorderPinned: () => ["epic.reorderPinned"] as const,
   recordViewed: () => ["epic.recordViewed"] as const,
   sendQueuedInvites: () => ["epic.sendQueuedInvites"] as const,
+  changeArtifactSharing: (epicId: string, artifactId: string) =>
+    ["epic.changeArtifactSharing", epicId, artifactId] as const,
   createChat: () => ["epic.createChat"] as const,
   attachEnvironment: () => ["epic.attachEnvironment"] as const,
   continueSubagent: () => ["epic.continueSubagent"] as const,
@@ -35,16 +39,12 @@ export const epicMutationKeys = {
   archiveChats: () => ["epic.archiveChats"] as const,
   saveBotSettings: () => ["epic.saveBotSettings"] as const,
   removeBot: () => ["epic.removeBot"] as const,
-  restoreBot: () => ["epic.restoreBot"] as const,
-  restoreBotThreads: () => ["epic.restoreBotThreads"] as const,
   loadOlderArtifactVersions: () => ["epic.loadOlderArtifactVersions"] as const,
   restoreArtifactVersion: () => ["epic.restoreArtifactVersion"] as const,
   reviveDeletedArtifact: () => ["epic.reviveDeletedArtifact"] as const,
   /** A deleted HTML or file artifact's restore; each attempt is read back per entry. */
   reviveDeletedObjectArtifact: (hostId: string, epicId: string) =>
     ["epic.reviveDeletedObjectArtifact", hostId, epicId] as const,
-  restoreKeptFile: () => ["epic.restoreKeptFile"] as const,
-  removeKeptFile: () => ["epic.removeKeptFile"] as const,
   deleteArtifact: () => ["epic.deleteArtifact"] as const,
   deleteAgentSubtree: () => ["epic.deleteAgentSubtree"] as const,
 };

@@ -37,7 +37,7 @@ export function TodoSegment(props: TodoSegmentProps) {
     >
       <div className="mb-1.5 flex items-center gap-2 text-muted-foreground">
         <ListChecks className="size-3.5 shrink-0" aria-hidden />
-        <span className="font-medium text-foreground/80">
+        <span data-find-skip="" className="font-medium text-foreground/80">
           {done} of {total} Done
         </span>
       </div>

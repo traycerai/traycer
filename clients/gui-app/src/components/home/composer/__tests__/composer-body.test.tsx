@@ -101,6 +101,7 @@ function makePaste(): UseComposerPasteResult {
     onDragLeave: vi.fn(),
     attachImageFiles: vi.fn(),
     attachFiles: vi.fn(),
+    resumeFileUpload: null,
     runPendingImageJob: vi.fn(),
     isDraggingFiles: true,
     dragOverlayVariant: "paths",

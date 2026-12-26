@@ -1,10 +1,9 @@
 import { useCallback } from "react";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
-import { useOwnerSandboxOpensLive } from "@/hooks/chats/use-owner-sandbox-opens-live";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
-import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
+import { usePublishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
@@ -35,12 +34,10 @@ export function useChatRowOpenRef(args: {
   // The host that SERVES a published copy's read (the owner is unreachable by
   // construction there) - the session's, for the reason above.
   const readingHostId = sessionHostId ?? UNKNOWN_HOST_PLACEHOLDER;
-  // Same rule the cloud rows follow (user ruling: offline hosts show as
-  // readonly with a locked composer): a CHAT row whose owner host is
-  // unreachable opens the published copy, not a live tab that dials a dead
-  // host into a banner. Falls back to the live ref when the identity triple
-  // cannot be built (no owner user on the record) - a click always opens
-  // something.
+  // In a build with no pool a CHAT row whose owner host is unreachable opens
+  // the published copy, not a live tab that dials a dead host into a banner.
+  // Falls back to the live ref when the identity triple cannot be built (no
+  // owner user on the record) - a click always opens something.
   const ownerReachability = useHostReachability(
     ownerHostId ?? UNKNOWN_HOST_PLACEHOLDER,
   );
@@ -48,19 +45,14 @@ export function useChatRowOpenRef(args: {
   // is older than this epic's store. Same source `ChatRowButton`'s lock reads,
   // so the row never promises a published copy the click will not open.
   const ownerRefusesStore = useHostRefusesEpicStore(ownerHostId, epicId);
-  // An owner sandbox at rest is unreachable and still opens live: the pool
-  // serves its chat, and the live tile shows the Resume state.
-  const ownerSandboxOpensLive = useOwnerSandboxOpensLive(ownerHostId);
-  const ownerIsUnreachable =
-    ownerReachability.status === "unreachable" && !ownerSandboxOpensLive;
-  const recordHead = useEpicChatRecordHead(
-    epicId,
-    ownerUserId,
-    ownerHostId,
-    nodeId,
-  );
+  const ownerIsUnreachable = ownerReachability.status === "unreachable";
+  const publishedOwner = usePublishedChatOwner(epicId, {
+    chatId: nodeId,
+    hostId: ownerHostId,
+    userId: ownerUserId,
+  });
   const ownerPoolState = useChatOwnerPoolState(
-    ownerUserId !== null && recordHead !== null ? ownerHostId : null,
+    publishedOwner === null ? null : ownerHostId,
   );
   return useCallback(
     () =>

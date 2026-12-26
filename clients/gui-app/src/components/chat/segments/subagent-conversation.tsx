@@ -4,6 +4,7 @@ import { useRegionShown } from "@/lib/layout-overrides";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
+import { ChatRowStreamingContext } from "@/components/chat/chat-row-turn-context";
 import { distinctRenderKeys } from "@/components/chat/segment-render-keys";
 import { ThinkingTokensSourceContext } from "@/components/chat/thinking-tokens-source";
 import type {
@@ -71,45 +72,49 @@ export function SubagentConversation(props: SubagentConversationProps) {
     // offer, so this nulls the source rather than let a streaming subagent
     // block borrow - and mislabel - the parent turn's number.
     <ThinkingTokensSourceContext value={null}>
-      <div data-subagent-conversation="" className="flex flex-col gap-2">
-        {timeline.map((item, index) => {
-          const key = keys[index];
-          if (item.kind === "activity_group") {
-            return <ActivityGroupSegment key={key} group={item.group} />;
-          }
-          if (item.kind === "sandbox_group") {
-            return <SandboxGroupSegment key={key} segments={item.segments} />;
-          }
-          if (item.kind === "promoted_subagent") {
+      <ChatRowStreamingContext value={isStreaming}>
+        <div data-subagent-conversation="" className="flex flex-col gap-2">
+          {timeline.map((item, index) => {
+            const key = keys[index];
+            if (item.kind === "activity_group") {
+              return <ActivityGroupSegment key={key} group={item.group} />;
+            }
+            if (item.kind === "sandbox_group") {
+              return <SandboxGroupSegment key={key} segments={item.segments} />;
+            }
+            // Workers' changes stand between a turn's own parts, never in here.
+            if (item.kind === "worker_skills") return null;
+            if (item.kind === "promoted_subagent") {
+              return (
+                <ChatBlockNavigationAnchor key={key} blockId={item.segment.id}>
+                  <NestedSubagentCard segment={item.segment} />
+                </ChatBlockNavigationAnchor>
+              );
+            }
             return (
-              <ChatBlockNavigationAnchor key={key} blockId={item.segment.id}>
-                <NestedSubagentCard segment={item.segment} />
+              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+                <AssistantSegment
+                  id={item.id}
+                  segment={item.segment}
+                  backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+                  // A subagent's prose offers no next-step chips, fork, or
+                  // turn-recovery actions: those act on the parent agent's turn.
+                  nextStepActions={null}
+                  forkAction={null}
+                  interviewDeliveryRetry={null}
+                  harnessId={null}
+                  turnId={null}
+                  settledNotice={null}
+                  settledNoticeFindUnitId={null}
+                  // A subagent's run has no turns of its own for a background
+                  // event to head, so nothing is folded and nothing ends here.
+                  backgroundCard={null}
+                />
               </ChatBlockNavigationAnchor>
             );
-          }
-          return (
-            <ChatBlockNavigationAnchor key={key} blockId={item.id}>
-              <AssistantSegment
-                id={item.id}
-                segment={item.segment}
-                backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
-                // A subagent's prose offers no next-step chips, fork, or
-                // turn-recovery actions: those act on the parent agent's turn.
-                nextStepActions={null}
-                forkAction={null}
-                interviewDeliveryRetry={null}
-                harnessId={null}
-                turnId={null}
-                settledNotice={null}
-                settledNoticeFindUnitId={null}
-                // A subagent's run has no turns of its own for a background
-                // event to head, so nothing is folded and nothing ends here.
-                backgroundCard={null}
-              />
-            </ChatBlockNavigationAnchor>
-          );
-        })}
-      </div>
+          })}
+        </div>
+      </ChatRowStreamingContext>
     </ThinkingTokensSourceContext>
   );
 }

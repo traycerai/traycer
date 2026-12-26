@@ -59,6 +59,7 @@ import {
   handedOffDrafts,
   resetHandedOffDrafts,
 } from "@/stores/chats/__tests__/handoff-draft-observer";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * traycerai/traycer#2418. A queue edit goes out as TWO independent frames and
@@ -304,7 +305,7 @@ function submitEdit(
   const editActionId = harness.handle.store.getState().submitQueueEdit({
     queueItemId: QUEUE_ITEM_ID,
     editSessionId: EDIT_SESSION_ID,
-    content: EDITED,
+    content: sendable(EDITED),
     restore: { content: EDITED, browserAnnotations },
     settings,
     intent,
@@ -389,7 +390,7 @@ function sendFrameCount(harness: Harness): number {
 function rejectSendIntoRestorationSlot(harness: Harness): string {
   const content = textDoc("earlier send holds the restoration slot");
   const action = harness.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],
@@ -521,7 +522,7 @@ describe("a queued-prompt edit stays in custody until the host answers", () => {
   it("keeps the computer's parenthetical sentence for the displaced last-copy under another code", () => {
     harness = openWithQueuedRow();
     harness.handle.store.getState().sendMessage({
-      content: textDoc("an earlier draft"),
+      content: sendable(textDoc("an earlier draft")),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],
@@ -595,7 +596,7 @@ describe("a queued-prompt edit stays in custody until the host answers", () => {
     ({ reason }) => {
       harness = openWithQueuedRow();
       harness.handle.store.getState().sendMessage({
-        content: textDoc("an earlier draft"),
+        content: sendable(textDoc("an earlier draft")),
         sender: { type: "user", userId: OWNER_ID },
         settings: SETTINGS,
         attachments: [],
@@ -730,7 +731,7 @@ describe("a queued-prompt edit stays in custody until the host answers", () => {
     harness = openWithQueuedRow();
     // Occupy the slot with a refused send's restoration.
     harness.handle.store.getState().sendMessage({
-      content: textDoc("an earlier draft"),
+      content: sendable(textDoc("an earlier draft")),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],
@@ -1142,7 +1143,7 @@ describe("a queued-prompt edit stays in custody until the host answers", () => {
     const result = harness.handle.store.getState().submitQueueEdit({
       queueItemId: "no-such-row",
       editSessionId: EDIT_SESSION_ID,
-      content: EDITED,
+      content: sendable(EDITED),
       restore: { content: EDITED, browserAnnotations: [] },
       settings: SETTINGS,
       intent: "save",
@@ -2086,7 +2087,7 @@ describe("a refused queue edit retracts this host's blob acks (finding 8)", () =
     const editActionId = harness.handle.store.getState().submitQueueEdit({
       queueItemId: QUEUE_ITEM_ID,
       editSessionId: EDIT_SESSION_ID,
-      content: WIRE_ONLY_IMAGE,
+      content: sendable(WIRE_ONLY_IMAGE),
       restore: { content: EDITED, browserAnnotations: [] },
       settings: SETTINGS,
       intent: "save",
@@ -2153,7 +2154,7 @@ function saveEdit(h: Harness, intent: "save" | "steer"): string {
   const id = h.handle.store.getState().submitQueueEdit({
     queueItemId: QUEUE_ITEM_ID,
     editSessionId: EDIT_SESSION_ID,
-    content: EDITED,
+    content: sendable(EDITED),
     restore: { content: EDITED, browserAnnotations: [] },
     settings: SETTINGS,
     intent,
@@ -2303,7 +2304,7 @@ describe("a queue edit carries the folders picked while editing", () => {
       const id = harness.handle.store.getState().submitQueueEdit({
         queueItemId: QUEUE_ITEM_ID,
         editSessionId: EDIT_SESSION_ID,
-        content: EDITED,
+        content: sendable(EDITED),
         restore: { content: EDITED, browserAnnotations: [] },
         settings: SETTINGS,
         intent: "save",
@@ -2349,7 +2350,7 @@ describe("a queue edit carries the folders picked while editing", () => {
     const id = harness.handle.store.getState().submitQueueEdit({
       queueItemId: QUEUE_ITEM_ID,
       editSessionId: EDIT_SESSION_ID,
-      content: EDITED,
+      content: sendable(EDITED),
       restore: { content: EDITED, browserAnnotations: [] },
       settings: SETTINGS,
       intent: "save",
@@ -2558,7 +2559,7 @@ describe("a folders-only queue edit that a reconnect leaves unconfirmed", () => 
     const editActionId = h.handle.store.getState().submitQueueEdit({
       queueItemId: QUEUE_ITEM_ID,
       editSessionId: EDIT_SESSION_ID,
-      content: ORIGINAL,
+      content: sendable(ORIGINAL),
       restore: { content: ORIGINAL, browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "save",

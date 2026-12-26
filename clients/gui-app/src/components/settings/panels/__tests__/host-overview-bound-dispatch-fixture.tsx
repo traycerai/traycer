@@ -40,11 +40,9 @@ import {
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 
-export {
-  hostUpdateAttempt as attempt,
-  managedHostInstallation as managedInstallation,
-  hostStagedRecord as stagedRecord,
-} from "@/components/settings/panels/__tests__/host-overview-test-support";
+// Not `export … from`: Vitest runs that line before this file's `vi.mock`
+// calls, and every module it loads would keep the real `sonner`.
+export { attempt, managedInstallation, stagedRecord };
 
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,

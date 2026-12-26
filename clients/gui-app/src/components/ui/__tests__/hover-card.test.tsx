@@ -41,12 +41,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 
 const motion = vi.hoisted(() => ({ enabled: false }));
 vi.mock("@/lib/animation/use-motion-enabled", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/animation/use-motion-enabled")>();
-  return { ...actual, useMotionEnabled: () => motion.enabled };
+  return {
+    ...actual,
+    useMotionEnabled: () => motion.enabled,
+    useMotionPreference: () => motion.enabled,
+  };
 });
 
 const OPEN_DELAY_MS = 500;
@@ -900,6 +905,38 @@ describe("HoverCard", () => {
       settle(EXIT_FADE_MS / 2 + TICK_SLACK_MS);
       expect(cardIsOpen("content")).toBe(false);
     });
+
+    it.each([
+      { hidden: "while it is up", fadedFor: 0 },
+      { hidden: "half-way through its exit", fadedFor: EXIT_FADE_MS / 2 },
+    ])(
+      "goes without the rest of its fade when its pane is hidden $hidden",
+      ({ fadedFor }) => {
+        motion.enabled = true;
+        const pane = (visible: boolean): ReactNode => (
+          <PaneVisibilityContext value={visible}>
+            <TestCard />
+          </PaneVisibilityContext>
+        );
+        const { rerender } = render(pane(true));
+        const trigger = screen.getByTestId("trigger");
+        hoverIn(trigger);
+        settle(OPEN_DELAY_MS);
+        settle(FRAME_MS);
+        expect(cardIsOpen("content")).toBe(true);
+
+        if (fadedFor === 0) rerender(pane(false));
+        leave(trigger);
+        settle(CLOSE_DELAY_MS);
+        if (fadedFor > 0) {
+          settle(fadedFor);
+          expect(cardIsOpen("content")).toBe(true);
+          rerender(pane(false));
+        }
+        settle(TICK_SLACK_MS);
+        expect(cardIsOpen("content")).toBe(false);
+      },
+    );
   });
 
   it("(o) a card left open under the pointer while the keyboard moves on: no Tab stop lands in it, the control that arrives late included, and it stays open", async () => {

@@ -25,6 +25,7 @@ function createService(): ViewReplicaService<Page> {
     }),
     join: (_shell, rows) =>
       rows.filter((row): row is string => typeof row === "string"),
+    asJoined: (page) => page,
     asCached: (page) => page,
   });
 }

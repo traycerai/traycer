@@ -227,7 +227,6 @@ export function DestroyAnsweredList(): ReactNode {
         query=""
         differs={false}
         listSegment="sandboxes"
-        canEdit
         reveal={null}
         onQueryChange={() => undefined}
         onToggleDiffers={() => undefined}
@@ -577,6 +576,7 @@ async function pressAndAnswer(
               sandboxId: DESTROY_TARGET.id,
               hostId: DESTROY_TARGET.hostId,
               name: DESTROY_TARGET.displayName,
+              guard: "idle",
             },
           ],
         })

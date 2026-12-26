@@ -35,11 +35,6 @@ interface HostBindingMock {
     readonly findById: (hostId: string) => null;
     readonly getLocalEntry: () => { readonly hostId: string } | null;
     readonly getLocalHostId: () => string | null;
-    // `HostRestartSessions` (mounted inside `RestartHostConfirmDialog`) calls
-    // `useFocusModel()` -> `useConnectableHostIds()` -> `useHostDirectoryList()`,
-    // which reads `directory.list()` for its query and subscribes via
-    // `directory.onChange()` the moment the dialog opens. Neither answer
-    // matters to this suite; they just need to exist.
     readonly list: () => Promise<readonly []>;
     readonly onChange: (listener: () => void) => {
       readonly dispose: () => void;
@@ -65,7 +60,7 @@ vi.mock("sonner", () => ({
 
 interface EnvironmentAnswer {
   hosts: EnvironmentHostRecordV12[];
-  secrets: EnvironmentSecretV12[];
+  secrets: (EnvironmentSecretV12 & SandboxSecretComputers)[];
   removed: EnvironmentSecretsListResponseV12["removed"];
 }
 const cloudReads = vi.hoisted(() => ({
@@ -75,6 +70,10 @@ const cloudReads = vi.hoisted(() => ({
   authorized: true,
   namesFailures: 0,
   environments: {} as Record<string, EnvironmentAnswer>,
+  /** Whether the server gives secrets to computers. */
+  reachComputers: false,
+  /** The secrets every computer here says it lacks. */
+  computerSecrets: null as HostVariables["computerSecrets"],
   ownership: null as HostOwnership | null,
   ownershipReads: 0,
   ownershipFailures: 0,
@@ -155,8 +154,7 @@ vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
         gcTime: Infinity,
       });
     },
-    useEnvironmentCloudOperation:
-      () =>
+    useEnvironmentCloudRead:
       () =>
       (
         _method: "environment.secrets.list",
@@ -172,6 +170,16 @@ vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
       },
   };
 });
+
+vi.mock(
+  "@/hooks/environment/team/use-environment-secret-access",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/team/use-environment-secret-access")
+    >()),
+    useEnvironmentSecretsReachComputers: () => cloudReads.reachComputers,
+  }),
+);
 
 vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
   ...(await importOriginal<
@@ -201,6 +209,7 @@ import type {
 } from "@traycer/protocol/host/environment-schemas";
 import type { HostVariables } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { EnvironmentHostRecordV12 } from "@traycer/protocol/host/environment/contracts";
+import type { SandboxSecretComputers } from "@traycer/protocol/host/sandbox-secrets-human-routes";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
@@ -434,6 +443,7 @@ function selectedVariables(host: EnvironmentHostRecordV12): HostVariables {
           item.state === "applied" && item.itemKey.startsWith("variable:"),
       )
       .map((item) => item.itemKey.slice("variable:".length)),
+    computerSecrets: cloudReads.computerSecrets,
   };
 }
 
@@ -483,6 +493,8 @@ afterEach(() => {
   cloudReads.authorized = true;
   cloudReads.namesFailures = 0;
   cloudReads.environments = {};
+  cloudReads.reachComputers = false;
+  cloudReads.computerSecrets = null;
   cloudReads.park = null;
   cloudReads.ownership = null;
   cloudReads.ownershipReads = 0;
@@ -903,13 +915,9 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
         hostBindingMock.current = bindingWith(fixture.client);
         scopeOverrides.current = scopeFrom("host-a", fixture);
-        useSettingsSearchStore.setState({
-          pendingReveal: {
-            section: "host",
-            anchor: `host-overview-tab-${tab}`,
-            requestedAt: 1,
-          },
-        });
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("host", `host-overview-tab-${tab}`);
         renderPanel();
 
         expect(activeTabTestId()).toBe(`host-overview-tab-${tab}`);
@@ -925,9 +933,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         "host-overview-tab-secrets",
         "host-overview-tab-costs",
       ]) {
-        useSettingsSearchStore.setState({
-          pendingReveal: { section: "host", anchor, requestedAt: 1 },
-        });
+        useSettingsSearchStore.getState().requestReveal("host", anchor);
         const view = renderPanel();
         expect(activeTabTestId()).toBe("host-overview-tab-overview");
         view.unmount();
@@ -955,13 +961,9 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
         }),
       };
       for (const tab of ["secrets", "costs"] as const) {
-        useSettingsSearchStore.setState({
-          pendingReveal: {
-            section: "host",
-            anchor: `host-overview-tab-${tab}`,
-            requestedAt: 2,
-          },
-        });
+        useSettingsSearchStore
+          .getState()
+          .requestReveal("host", `host-overview-tab-${tab}`);
         const view = renderPanel();
         expect(activeTabTestId()).toBe("host-overview-tab-overview");
         expect(screen.queryByTestId("host-overview-tab-secrets")).toBeNull();
@@ -976,13 +978,9 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
     scopeOverrides.current = scopeFrom("host-a", fixture);
-    useSettingsSearchStore.setState({
-      pendingReveal: {
-        section: "host",
-        anchor: "host-overview-tab-data",
-        requestedAt: 1,
-      },
-    });
+    useSettingsSearchStore
+      .getState()
+      .requestReveal("host", "host-overview-tab-data");
     renderPanel();
 
     const snapshots = screen.getByTestId("host-file-edit-snapshots");
@@ -1566,6 +1564,87 @@ describe("<HostSettingsPanel /> Overview — Secrets on a bound computer", () =>
     view.rerender();
     expect(body.textContent).not.toContain("LIVE_KEY");
     expect(body.textContent).not.toContain("LOG_LEVEL");
+  });
+
+  describe("which secrets the computer has", () => {
+    const NAMES_ONLY = "Viewing these names doesn’t grant this host access.";
+    const REPORT = {
+      set: "set-1",
+      missing: [
+        { secretId: "id-long", code: "too_large" as const },
+        { secretId: "id-binary", code: "not_text" as const },
+        { secretId: "id-broken", code: "unreadable" as const },
+        { secretId: "id-other", code: null },
+      ],
+    };
+
+    async function visit(): Promise<HTMLElement> {
+      const secret = (
+        name: string,
+        computerRelease: SandboxSecretComputers["computerRelease"],
+      ) => ({
+        ...secretRowFixture({ secretId: `id-${name}`, name }),
+        computerRelease,
+      });
+      cloudReads.environments["env-personal"] = {
+        hosts: [hostRow("host-a", "LOG_LEVEL")],
+        secrets: [
+          secret("held", "released"),
+          secret("long", "released"),
+          secret("binary", "released"),
+          secret("broken", "released"),
+          secret("other", "released"),
+          secret("reserved", "reserved_name"),
+        ],
+        removed: [],
+      };
+      mountBound("host-a", PERSONAL);
+      renderPanelPersistent();
+      const pane = screen.getByTestId("host-overview-tab-panel-overview");
+      return within(pane).findByRole("region", { name: "Secret names" });
+    }
+
+    it.each([
+      { server: "gives computers none", reach: false, report: REPORT },
+      { server: "gives an older host none", reach: true, report: null },
+      {
+        server: "has given this computer none yet",
+        reach: true,
+        report: { set: null, missing: [] },
+      },
+    ])(
+      "says what it said before while the server $server",
+      async ({ reach, report }) => {
+        cloudReads.reachComputers = reach;
+        cloudReads.computerSecrets = report;
+        const names = await visit();
+        await within(names).findByText("held");
+        expect(within(names).getByText(NAMES_ONLY)).toBeTruthy();
+        expect(
+          within(names).queryByTestId("secret-not-on-computer"),
+        ).toBeNull();
+      },
+    );
+
+    it("says why the computer lacks a secret, and stops saying names alone are here", async () => {
+      cloudReads.reachComputers = true;
+      cloudReads.computerSecrets = REPORT;
+      const names = await visit();
+      await within(names).findByText("held");
+      expect(within(names).queryByText(NAMES_ONLY)).toBeNull();
+      expect(
+        within(names)
+          .getAllByRole("listitem")
+          .map((row) => row.textContent),
+      ).toEqual([
+        "held",
+        "longNot on this computer: too long.",
+        "binaryNot on this computer: not plain text.",
+        "brokenNot on this computer: couldn't be read.",
+        "otherNot on this computer.",
+        "reservedSandboxes only: this name changes how programs run or where they send requests.",
+      ]);
+    });
   });
 
   it("rechecks cached ownership when the same Local computer moves to Personal", async () => {

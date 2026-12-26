@@ -3,27 +3,33 @@ import {
   sandboxSetupVersionBuild,
   type SandboxSetupBuild,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
-import type { SandboxSetupAnswer } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
-import { formatRelativeTimestamp } from "@/lib/relative-time";
 import type {
   SandboxSetupOs,
   SandboxSetupSettings,
+  SandboxSetupTarget,
 } from "./sandbox-setup-account";
 
 /** One platform's setup as Settings shows it, with that platform's builds. */
-export interface PlatformSetupSettings extends SandboxSetupAnswer {
+export interface PlatformSetupSettings {
+  readonly target: SandboxSetupTarget;
+  readonly settings: SandboxSetupSettings;
+  /** Newest first, or null while the list is unread. */
+  readonly builds: readonly SandboxSetupBuild[] | null;
   /** The build whose image new sandboxes start from. */
   readonly runningBuild: SandboxSetupBuild | undefined;
 }
 
 export function platformSetupSettings(
-  answer: SandboxSetupAnswer,
+  target: SandboxSetupTarget,
+  settings: SandboxSetupSettings,
+  allBuilds: readonly SandboxSetupBuild[] | null,
 ): PlatformSetupSettings {
-  const builds = answer.builds.filter((build) => build.os === answer.target.os);
+  const builds = allBuilds?.filter(({ os }) => os === target.os) ?? null;
   return {
-    ...answer,
+    target,
+    settings,
     builds,
-    runningBuild: findRunningBuild(answer.settings, builds),
+    runningBuild: findRunningBuild(settings, builds ?? []),
   };
 }
 
@@ -64,7 +70,7 @@ export function approvedSetupBuild({
 }: PlatformSetupSettings): SandboxSetupBuild | undefined {
   return settings.approved === null
     ? undefined
-    : sandboxSetupVersionBuild(builds, {
+    : sandboxSetupVersionBuild(builds ?? [], {
         versionId: settings.approved.versionId,
         os: target.os,
       });
@@ -86,19 +92,24 @@ type SetupImageStatus =
   | { readonly kind: "building"; readonly startedAt: number | null }
   | { readonly kind: "ready"; readonly builtAt: number | null };
 
-/** What became of the script in the box: its image, or the build making it. */
+/**
+ * What became of the script in the box: its image, or the build making it.
+ * Null while only the unread builds could say.
+ */
 export function setupImageStatus(
   platform: PlatformSetupSettings,
-): SetupImageStatus {
+): SetupImageStatus | null {
   const { approved, running } = platform.settings;
   if (approved === null) return { kind: "not-set-up" };
   const build = approvedSetupBuild(platform);
   const outcome = build === undefined ? null : setupBuildOutcome(build);
   if (outcome === "queued" || outcome === "building")
     return { kind: "building", startedAt: build?.startedAt ?? null };
+  // Also a failed rebuild of the version in use, whose older image goes on.
+  if (outcome === "failed") return { kind: "failed" };
   if (approved.versionId !== running?.versionId) {
-    if (outcome === "failed" || outcome === "cancelled")
-      return { kind: outcome };
+    if (platform.builds === null) return null;
+    if (outcome === "cancelled") return { kind: "cancelled" };
     // An approval is listed a moment before its build is.
     if (outcome !== "built") return { kind: "building", startedAt: null };
   }
@@ -139,12 +150,4 @@ export function setupBuildOutcome(build: SandboxSetupBuild): SetupBuildOutcome {
           return "failed";
       }
   }
-}
-
-/** A time inside a sentence: "built just now", "built 4h ago", "built Mar 5". */
-export function relativeTimeInSentence(at: number, now: number): string {
-  const label = formatRelativeTimestamp(at, now);
-  return label === "Just now" || label === "Yesterday"
-    ? label.toLowerCase()
-    : label;
 }

@@ -43,11 +43,16 @@ export function drivenDraftStreamClient(onSubscribe: () => void): {
   readonly client: IHostStreamClient<HostStreamRpcRegistry>;
   readonly emitFrame: (frame: StreamFrameEnvelope) => void;
   readonly open: () => void;
+  /** The kinds of the frames the session has sent. */
+  readonly sentFrames: string[];
 } {
+  const sentFrames: string[] = [];
   let onFrame: ServerFrameHandler | null = null;
   let onStatus: StatusChangeHandler | null = null;
   const session: IStreamSession = {
-    sendClientFrame: () => undefined,
+    sendClientFrame: (frame) => {
+      sentFrames.push(frame.kind);
+    },
     onServerFrame: (handler) => {
       onFrame = handler;
     },
@@ -72,5 +77,6 @@ export function drivenDraftStreamClient(onSubscribe: () => void): {
     open: () => {
       onStatus?.("open", null, null, null);
     },
+    sentFrames,
   };
 }

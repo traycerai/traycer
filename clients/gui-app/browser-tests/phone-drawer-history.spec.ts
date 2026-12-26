@@ -13,8 +13,10 @@ const PHONE = PHONES[0];
 async function openNavDrawer(
   page: Page,
   theme: "dark" | "light",
+  installedApp: boolean,
 ): Promise<{ readonly drawer: Locator; readonly rows: Locator }> {
-  await page.goto(`${fixture("phone-drawer")}?history=1&theme=${theme}`);
+  const app = installedApp ? "app=1&" : "";
+  await page.goto(`${fixture("phone-drawer")}?${app}history=1&theme=${theme}`);
   await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
   const drawer = page.getByTestId("mobile-nav-drawer");
   await expect(drawer).toBeVisible();
@@ -32,7 +34,7 @@ test.use({
 test("lists History's first page only (3 pinned, Recent 1..9, Older 1..8) with no open-tab rows", async ({
   page,
 }, testInfo) => {
-  const { drawer, rows } = await openNavDrawer(page, "dark");
+  const { drawer, rows } = await openNavDrawer(page, "dark", false);
 
   await testInfo.attach("phone-drawer-history-dark", {
     body: await page.screenshot({ fullPage: true }),
@@ -78,7 +80,7 @@ test.describe("the installed phone drawer at 320px", () => {
   }
 
   async function assertPingsAndTitle(row: Locator): Promise<void> {
-    const title = row.locator(":scope > span").nth(1);
+    const title = row.getByTestId("mobile-nav-task-name");
     const titleWidth = await title.evaluate(
       (node) => node.getBoundingClientRect().width,
     );
@@ -141,7 +143,11 @@ test.describe("the installed phone drawer at 320px", () => {
     await expect(provenance).not.toContainText("…");
     const boxes = await row.evaluate((node) => {
       const rowBox = node.getBoundingClientRect();
-      const children = Array.from(node.children, (child) => {
+      // The leading slot takes no box while it holds no pin and no badge.
+      const drawn = Array.from(node.children).filter(
+        (child) => child.getClientRects().length > 0,
+      );
+      const children = drawn.map((child) => {
         const box = child.getBoundingClientRect();
         return {
           left: box.left,
@@ -160,6 +166,8 @@ test.describe("the installed phone drawer at 320px", () => {
         children,
       };
     });
+    // At least the name, the pings and the time's group.
+    expect(boxes.children.length).toBeGreaterThanOrEqual(3);
     for (const child of boxes.children) {
       expect(child.left).toBeGreaterThanOrEqual(boxes.row.left - 0.5);
       expect(child.right).toBeLessThanOrEqual(boxes.row.right + 0.5);
@@ -198,7 +206,7 @@ test.describe("by touch", () => {
   test("tapping Recent 7 closes the drawer and makes that task the active tab", async ({
     page,
   }, testInfo) => {
-    const { drawer, rows } = await openNavDrawer(page, "light");
+    const { drawer, rows } = await openNavDrawer(page, "light", false);
 
     await testInfo.attach("phone-drawer-history-light", {
       body: await page.screenshot({ fullPage: true }),
@@ -217,5 +225,68 @@ test.describe("by touch", () => {
     await expect
       .poll(async () => (await tabsState(page)).active)
       .toBe("tab:epic:fixture-history-9");
+  });
+});
+
+test.describe("the installed app's sidebar list", () => {
+  test.use({ hasTouch: true });
+
+  test("opening it brings the open task's row into view from far down the list", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("phone-drawer")}?app=1&history=all`);
+    await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
+    const drawer = page.getByTestId("mobile-nav-drawer");
+    const rows = drawer.getByTestId("mobile-nav-task-row");
+    await expect(rows).toHaveCount(175);
+    const scroller = drawer.getByTestId("mobile-nav-task-scroller");
+    // The installed app keeps the list mounted, and where it was scrolled,
+    // while the drawer is shut.
+    await page.getByTestId("mobile-nav-close").tap();
+    await expect(drawer).toHaveAttribute("data-overlay-surface", "closed");
+    await page.evaluate(
+      'import("/src/stores/tabs/store.ts").then((m) => m.useTabsStore.setState({ activeItemId: "tab:epic:fixture-history-90" }))',
+    );
+    await scroller.evaluate((node) => {
+      node.scrollTop = 0;
+    });
+    const openRow = drawer.locator("[data-open-task]");
+    await expect(openRow).toContainText("Older 79 · ");
+    await expect(openRow).toHaveAttribute("aria-pressed", "true");
+
+    await page.evaluate(
+      'import("/src/stores/layout/mobile-nav-store.ts").then((m) => m.useMobileNavStore.getState().setOpen(true))',
+    );
+
+    await expect(drawer).toHaveAttribute("data-overlay-surface", "open");
+    await expect
+      .poll(async () => {
+        const view = await scroller.boundingBox();
+        const box = await openRow.boundingBox();
+        if (view === null || box === null) return false;
+        return box.y >= view.y && box.y + box.height <= view.y + view.height;
+      })
+      .toBe(true);
+    expect(await scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(
+      0,
+    );
+  });
+
+  test("the filter surface covers the whole screen", async ({ page }) => {
+    await openNavDrawer(page, "light", true);
+    await page.getByTestId("sidebar-task-history-filter").tap();
+
+    const filters = page.getByTestId("sidebar-task-history-filters");
+    await expect
+      .poll(async () => {
+        const box = await filters.boundingBox();
+        return box === null
+          ? null
+          : [box.x, box.y, box.width, box.height].map(Math.round);
+      })
+      .toEqual([0, 0, PHONE.width, PHONE.height]);
+    await filters.getByRole("button", { name: "Done" }).tap();
+    await expect(filters).toHaveCount(0);
+    await expect(page.getByTestId("mobile-nav-drawer")).toBeVisible();
   });
 });

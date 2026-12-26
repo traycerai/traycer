@@ -54,6 +54,7 @@ function ThreadChatMenu(
           data.page,
           data.artboard,
           data.elementId,
+          data.noteId,
           threadQuotedText(props.artifactKind, thread),
         ]
           .filter(Boolean)

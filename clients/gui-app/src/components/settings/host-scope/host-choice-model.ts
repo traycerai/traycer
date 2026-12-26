@@ -139,6 +139,11 @@ function choiceAvailability(
   };
 }
 
+/** Whether work could start on `host` now, as its picker row reads it. */
+export function hostRowReady(host: HostScopeOption): boolean {
+  return choiceAvailability(host).ready;
+}
+
 function identityCues(
   host: HostScopeOption,
 ): NonNullable<HostChoice["qualifiers"]> {
@@ -295,6 +300,33 @@ export function distinctHostCaptions(
 
 function alphabetical(a: HostChoice, b: HostChoice): number {
   return a.name.localeCompare(b.name) || a.hostId.localeCompare(b.hostId);
+}
+
+const KIND_ORDER: Record<HostChoice["kind"], number> = {
+  computer: 0,
+  sandbox: 1,
+  "agent-sandbox": 2,
+};
+
+/**
+ * Task rows in the caller's order, then this computer, other computers and
+ * sandboxes by name. The current pick and recents decide which rows are listed,
+ * never where: choosing a host must not move the rows.
+ */
+function sortForShortlist(
+  rows: readonly HostChoice[],
+  choices: readonly HostChoice[],
+): HostChoice[] {
+  const taskRows = choices.filter((row) => row.inTask && rows.includes(row));
+  const others = rows
+    .filter((row) => !row.inTask)
+    .sort(
+      (a, b) =>
+        KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
+        Number(b.local) - Number(a.local) ||
+        alphabetical(a, b),
+    );
+  return [...taskRows, ...others];
 }
 
 const dateTime = new Intl.DateTimeFormat(undefined, {
@@ -486,7 +518,10 @@ function shortlist(
     const sleeping = listed.filter((row) => row.sleeping && !row.disabled);
     for (const row of sleeping.sort(alphabetical)) picks.add(row);
   }
-  return [...picks].slice(0, HOST_CHOICE_SHORTLIST_LIMIT);
+  return sortForShortlist(
+    [...picks].slice(0, HOST_CHOICE_SHORTLIST_LIMIT),
+    choices,
+  );
 }
 
 function matchesFilter(row: HostChoice, input: ProjectionInput): boolean {

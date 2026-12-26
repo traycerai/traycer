@@ -240,6 +240,29 @@ export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
 }
 
+export function claimDesktopComposerSave(
+  accountId: string,
+  key: string,
+  draftId: string,
+  editId: string,
+): "stale" | "busy" | (() => void) {
+  const request = {
+    kind: "claim-composer-save" as const,
+    accountId,
+    address: { kind: "chat-composer" as const, key },
+    draftId,
+    editId,
+    attempt: uuidv4(),
+  };
+  const answer = callLandingRetirement({ ...request, release: false });
+  if (answer.kind !== "composer-save")
+    throw new Error("Desktop did not answer the composer save request");
+  if (answer.result !== "claimed") return answer.result;
+  return () => {
+    callLandingRetirement({ ...request, release: true });
+  };
+}
+
 export function authorDesktopDraft(
   edit: AuthoredDraftEdit,
   accountId: string,
@@ -315,19 +338,18 @@ export function acknowledgeDesktopDraftRestore(
 
 /** A host delete took `draftId` off the address's row. */
 export function releaseDesktopDraftSlot(
-  address: DraftTakeAddress,
-  draftId: string,
-  clearRevision: number,
-  accountId: string,
-): void {
-  if (bridge !== null)
+  request: Omit<
+    Extract<LandingSendsRequest, { kind: "release-draft-slot" }>,
+    "kind"
+  >,
+): boolean {
+  return (
+    bridge !== null &&
     callLandingRetirement({
       kind: "release-draft-slot",
-      address,
-      draftId,
-      clearRevision,
-      accountId,
-    });
+      ...request,
+    }).kind === "chat-draft-send-settled"
+  );
 }
 
 export function hasSavedLandingRecovery(
@@ -544,12 +566,19 @@ export function reserveDesktopSandboxDraft(
   return answer.kind === "chat-draft-send-tracked";
 }
 
+export interface PreparedSandboxDraftReturn {
+  readonly outcome: "ordinary" | "slot" | "displaced" | "held" | "cleared";
+  /** The draft main put the message in; this window's copy can come later. */
+  readonly draftId: string | undefined;
+}
+
 export function prepareDesktopSandboxDraftReturn(
   sandboxSendId: string,
   accountId: string | null,
   address: DraftTakeAddress | null,
-): "ordinary" | "slot" | "displaced" | "held" | "cleared" {
-  if (bridge === null || accountId === null) return "ordinary";
+): PreparedSandboxDraftReturn {
+  if (bridge === null || accountId === null)
+    return { outcome: "ordinary", draftId: undefined };
   const stampedAddress =
     address === null
       ? null
@@ -566,10 +595,15 @@ export function prepareDesktopSandboxDraftReturn(
     address: stampedAddress,
   });
   heard(answer);
-  if (answer.kind !== "chat-draft-send-settled") return "held";
-  return answer.returned === undefined || answer.returned === "saved"
-    ? "ordinary"
-    : answer.returned;
+  if (answer.kind !== "chat-draft-send-settled")
+    return { outcome: "held", draftId: undefined };
+  return {
+    outcome:
+      answer.returned === undefined || answer.returned === "saved"
+        ? "ordinary"
+        : answer.returned,
+    draftId: answer.returnedTo?.draftId,
+  };
 }
 
 export function finishDesktopSandboxDraftReturn(

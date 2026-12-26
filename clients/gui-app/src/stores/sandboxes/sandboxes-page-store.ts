@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { shallow } from "zustand/shallow";
+import { useShallow } from "zustand/react/shallow";
 import type {
   SandboxOs,
   SandboxSummary,
@@ -58,12 +59,18 @@ interface SandboxesPageView {
   readonly filter: SandboxRowFilter;
   /** The list's page, from 1. */
   readonly page: number;
+  /** The sandbox whose row is folded out, one at a time. */
+  readonly openRow: string | null;
+  /** The rows ticked, on any page. */
+  readonly selectedIds: ReadonlySet<string>;
 }
 
 const FIRST_VIEW: SandboxesPageView = {
   tab: "list",
   filter: SANDBOX_ROW_FILTER_NONE,
   page: 1,
+  openRow: null,
+  selectedIds: new Set(),
 };
 
 interface SandboxesPageStore {
@@ -79,17 +86,32 @@ interface SandboxesPageStore {
   readonly requestedAct: number;
   /** By configuration, for this session only. */
   readonly views: ReadonlyMap<string, SandboxesPageView>;
+  /**
+   * The refused actions, by record, whose Add credits the person has pressed.
+   * For this session only.
+   */
+  readonly creditsPressedFor: ReadonlySet<number>;
+  /** A row's page on Settings › Hosts was opened, and the list not shown since. */
+  readonly rowPageOpened: boolean;
+  /**
+   * The refused actions the rows have dropped, by mutation id, so that none
+   * returns to its row while the mutation cache keeps it.
+   */
+  readonly droppedActions: ReadonlySet<number>;
 }
 
 const INITIAL: SandboxesPageStore = {
   requestedConfiguration: null,
   requestedAct: 0,
   views: new Map(),
+  creditsPressedFor: new Set(),
+  rowPageOpened: false,
+  droppedActions: new Set(),
 };
 
 export const useSandboxesPageStore = create<SandboxesPageStore>(() => INITIAL);
 
-/** Nothing requested and no view kept: the account changed. */
+/** Nothing requested, kept or dropped: the account changed. */
 export function resetSandboxesPage(): void {
   useSandboxesPageStore.setState(INITIAL);
 }
@@ -109,6 +131,30 @@ export function requestSandboxesPageConfiguration(
 
 export function clearRequestedSandboxesConfiguration(): void {
   useSandboxesPageStore.setState({ requestedConfiguration: null });
+}
+
+/** Which of `actions` their row has dropped. */
+export function useDroppedSandboxActions(
+  actions: readonly number[],
+): readonly number[] {
+  return useSandboxesPageStore(
+    useShallow(({ droppedActions }) =>
+      actions.filter((action) => droppedActions.has(action)),
+    ),
+  );
+}
+
+/** `recorded` is every action the cache still keeps: the others are forgotten. */
+export function dropSandboxActions(
+  actions: readonly number[],
+  recorded: ReadonlySet<number>,
+): void {
+  useSandboxesPageStore.setState(({ droppedActions }) => ({
+    droppedActions: new Set([
+      ...[...droppedActions].filter((action) => recorded.has(action)),
+      ...actions,
+    ]),
+  }));
 }
 
 export function useSandboxesPageView(
@@ -139,8 +185,9 @@ export function selectSandboxesTab(
 }
 
 /**
- * A new segment, filter or search starts at the first page. Picking what is
- * already picked is no change: the page and the rows held on it stay.
+ * A new segment, filter or search starts at the first page with no row open.
+ * Picking what is already picked is no change: the page and the rows held on
+ * it stay.
  */
 export function filterSandboxesList(
   configurationKey: string,
@@ -150,14 +197,56 @@ export function filterSandboxesList(
   if (shallow((views.get(configurationKey) ?? FIRST_VIEW).filter, filter)) {
     return;
   }
-  changeView(configurationKey, () => ({ filter, page: 1 }));
+  changeView(configurationKey, () => ({ filter, page: 1, openRow: null }));
 }
 
+/** Another page closes the open row; the page already shown changes nothing. */
 export function selectSandboxesListPage(
   configurationKey: string,
   page: number,
 ): void {
-  changeView(configurationKey, () => ({ page }));
+  changeView(configurationKey, (view) => ({
+    page,
+    openRow: view.page === page ? view.openRow : null,
+  }));
+}
+
+/** Folds a row out, which closes any other, or back in. */
+export function toggleSandboxesListRow(
+  configurationKey: string,
+  sandboxId: string,
+): void {
+  changeView(configurationKey, ({ openRow }) => ({
+    openRow: openRow === sandboxId ? null : sandboxId,
+  }));
+}
+
+/** The person went to add credits for one refused action. */
+export function noteSandboxCreditsPressed(record: number): void {
+  useSandboxesPageStore.setState(({ creditsPressedFor }) => ({
+    creditsPressedFor: new Set(creditsPressedFor).add(record),
+  }));
+}
+
+/** Settings › Hosts shows the page a row of the list opened. */
+export function noteSandboxRowPageOpened(): void {
+  useSandboxesPageStore.setState({ rowPageOpened: true });
+}
+
+/** Whether the list is shown for the first time since a row's page was opened. */
+export function takeSandboxRowPageOpened(): boolean {
+  const { rowPageOpened } = useSandboxesPageStore.getState();
+  if (rowPageOpened) useSandboxesPageStore.setState({ rowPageOpened: false });
+  return rowPageOpened;
+}
+
+/** Goes to a row's page with that row folded out. */
+export function openSandboxesListRow(
+  configurationKey: string,
+  sandboxId: string,
+  page: number,
+): void {
+  changeView(configurationKey, () => ({ page, openRow: sandboxId }));
 }
 
 /** The list now ends at `lastPage`: a page past it is given up for good. */
@@ -168,4 +257,16 @@ export function clampSandboxesListPage(
   changeView(configurationKey, (view) => ({
     page: Math.min(view.page, lastPage),
   }));
+}
+
+/** `update` returns the set it was given where nothing changes. */
+export function selectSandboxes(
+  configurationKey: string,
+  update: (selectedIds: ReadonlySet<string>) => ReadonlySet<string>,
+): void {
+  const { views } = useSandboxesPageStore.getState();
+  const { selectedIds } = views.get(configurationKey) ?? FIRST_VIEW;
+  const next = update(selectedIds);
+  if (next !== selectedIds)
+    changeView(configurationKey, () => ({ selectedIds: next }));
 }

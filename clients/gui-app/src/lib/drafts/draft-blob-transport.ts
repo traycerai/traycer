@@ -238,7 +238,11 @@ function stillServingBlobIdentity(owner: string | null): boolean {
   );
 }
 
-function blobEpochOf(hostId: string): number {
+/**
+ * Changes whenever this host's confirmations stop counting, so an answer noted
+ * under an earlier epoch is no longer one.
+ */
+export function blobEpochOf(hostId: string): number {
   return blobEpochs.get(hostId) ?? 0;
 }
 

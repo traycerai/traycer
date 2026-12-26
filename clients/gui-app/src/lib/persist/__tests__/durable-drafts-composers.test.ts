@@ -350,6 +350,7 @@ describe("durable interview and new-agent drafts", () => {
       document.draftId,
       document.revision,
       Number.POSITIVE_INFINITY,
+      undefined,
     );
     await next.main.flush();
     expect(

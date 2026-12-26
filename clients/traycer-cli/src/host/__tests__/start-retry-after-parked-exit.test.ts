@@ -36,7 +36,7 @@ import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-recor
 //      (it already made its one park decision);
 //   5. nobody ever consumes the starter's proof, and its
 //      `lease.waitForSpawn()` (`host-start-adoption.ts`,
-//      `HOST_START_ADOPTION_ACK_WAIT_MS` = 50s) times out.
+//      `HOST_START_ADOPTION_ACK_WAIT_MS` = 76s) times out.
 //
 // The review's ruling: closed with a STARTER-SIDE retry. If the ack wait times out,
 // the starter must look again before giving up:

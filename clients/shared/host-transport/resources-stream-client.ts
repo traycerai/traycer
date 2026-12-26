@@ -213,11 +213,28 @@ export class ResourcesStreamClient {
     this.publishDemandIfSupported();
   }
 
+  /**
+   * Asks the host for current process names, for a view about to show them;
+   * they arrive as an ordinary update. A stream that is not open, or whose host
+   * is older than `@1.8`, asks nothing.
+   */
+  refreshNames(): void {
+    if (this.closed || !this.canSendDemand || !this.hostSupports(8)) return;
+    this.session.sendClientFrame(
+      { kind: "refreshNames", hasBinaryPayload: false },
+      null,
+    );
+  }
+
+  private hostSupports(minor: number): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return version !== null && version.major === 1 && version.minor >= minor;
+  }
+
   private publishDemandIfSupported(): void {
     if (this.closed || !this.canSendDemand || this.sentDemand === this.demand)
       return;
-    const version = this.session.getNegotiatedSchemaVersion();
-    if (version === null || version.major !== 1 || version.minor < 5) return;
+    if (!this.hostSupports(5)) return;
     this.session.sendClientFrame(
       {
         kind: "setDemand",
@@ -371,7 +388,7 @@ export class ResourcesStreamClient {
   }
 }
 
-/** The one schema the negotiated minor promises; `@1.6+` reads as `@1.6`. */
+/** The one schema the negotiated minor promises; `@1.7+` reads as `@1.7`. */
 function parseAtMinor(envelope: StreamFrameEnvelope, minor: number) {
   if (minor >= 7) {
     return resourcesSubscribeServerFrameSchemaV17.safeParse(envelope);

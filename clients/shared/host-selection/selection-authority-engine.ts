@@ -38,6 +38,7 @@ import {
   type HostFleetRoute,
   type HostFleetSource,
   type HostLeaseSnapshot,
+  type HostSignIn,
   type LiveSessionAnnouncement,
   type LocalHostEnsurePort,
   type LocalHostOutageSignal,
@@ -450,6 +451,8 @@ export interface SelectionAuthorityEngineOptions {
 
 /** One live transport session as the authority holds it. */
 interface LiveSessionRecord {
+  hostSignIn: HostSignIn | undefined;
+  signInDisputed: boolean;
   readonly hostId: string;
   readonly transportKind: SelectionTransportKind;
   readonly hostInstanceId: string | null | undefined;
@@ -897,6 +900,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * has that time counted.
    */
   private readonly readySince = new Map<string, number>();
+  // A loss affects only page serving. Chats and terminals keep the lease.
+  private signInHold: { hostId: string; handedOff: boolean } | null = null;
   /**
    * When a damped move would become admissible with no new evidence, or null
    * when nothing is being held back. Recorded at derivation time (where the
@@ -1215,6 +1220,18 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       case "host-absence-ended":
         this.endAbsence(attachment, report.hostId, report.parkId);
         break;
+      case "host-sign-in": {
+        const session = attachment.sessions.get(report.sessionId);
+        if (
+          session?.hostId !== report.hostId ||
+          session.transportKind !== "local-ws" ||
+          report.hostSignIn.userId !== this.identityKey
+        )
+          return;
+        session.hostSignIn = report.hostSignIn;
+        session.signInDisputed = false;
+        break;
+      }
       case "nobody-signed-in":
         this.ingestNobodySignedIn(report.hostId);
         break;
@@ -1368,6 +1385,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   ): void {
     for (const announcement of liveSessions) {
       attachment.sessions.set(announcement.sessionId, {
+        hostSignIn: announcement.hostSignIn,
+        signInDisputed: false,
         hostId: announcement.hostId,
         transportKind: announcement.transportKind,
         hostInstanceId: announcement.hostInstanceId,
@@ -1819,6 +1838,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (attachment.tombstonedSessionIds.has(report.sessionId)) return;
     if (attachment.sessions.has(report.sessionId)) return;
     attachment.sessions.set(report.sessionId, {
+      hostSignIn: report.hostSignIn,
+      signInDisputed: false,
       hostId: report.hostId,
       transportKind: report.transportKind,
       hostInstanceId: report.hostInstanceId,
@@ -2203,6 +2224,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     this.departures.clear();
     this.usableSince.clear();
     this.readySince.clear();
+    this.signInHold = null;
     this.pendingDampingDeadline = null;
     // The serving peer's history belongs to the outgoing identity too: the
     // incoming one has not been served by a computer, and nothing it sees is
@@ -2323,6 +2345,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.localEnsureGaveUp = true;
     }
     const poolOpen = this.hasLiveSession(POOL_HOST_ID);
+    const hold = this.signInHold;
+    if (
+      hold &&
+      (hold.handedOff ||
+        (poolOpen &&
+          (this.hasFleetAnswer ||
+            this.fleetReadFailedGeneration === this.identityGeneration)))
+    ) {
+      hold.handedOff = true;
+      leases = leases.filter(({ hostId }) => hostId !== hold.hostId);
+    }
     const choice = this.choosePeer(effectiveHostId, leases, poolOpen, now);
     if (choice !== "no-peer") {
       this.noPeerOfflineAt = null;
@@ -2399,12 +2432,30 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return incumbent;
     }
 
+    // While convergeReady runs in the background for a local host that already
+    // hit confirmed offline death after serving, let another ready computer or
+    // the open pool serve (keeping the hold only when no fallback is ready).
+    // Brief disconnects and normal restarts lack confirmed-death evidence, so
+    // they keep their hold and never bounce.
+    const hasReadyFallback = (): boolean =>
+      (poolOpen && discoverySettled) ||
+      this.firstReadyComputer(
+        leases,
+        this.failoverRemoteOrder ?? this.mruEffectiveHostIds,
+      ) !== null;
+    const ensuringHere = (lease: HostLeaseSnapshot | null): boolean =>
+      lease?.status === "connecting" &&
+      this.isLocalDeadUnderEnsure(lease.hostId, now) &&
+      this.servedByComputer &&
+      hasReadyFallback();
+
     // With the cloud open, a computer that has never served this identity is
     // starting, not reconnecting: the launch's own computer serves no hold.
     const heldEffective =
       (effective?.status === "restarting-expected" &&
         !restartingHere(effective)) ||
       (effective?.status === "connecting" &&
+        !ensuringHere(effective) &&
         ((incumbentLease?.hostId === effective.hostId &&
           (this.servedByComputer || !poolOpen)) ||
           (!poolOpen &&
@@ -2832,6 +2883,52 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   }
 
   /**
+   * A negative answer on any live local connection outweighs another
+   * window's positive answer. A disconnect cannot resolve a disagreement.
+   * Once the last negative turns positive, all windows hearing that same
+   * host instance agree, even if the last one to hear it then closes.
+   */
+  private localSignIn(): boolean | null {
+    const local = this.fleet.localHostId;
+    if (local === null) return null;
+    const active: LiveSessionRecord[] = [];
+    let lost = false;
+    for (const { attachment } of this.reporters.values()) {
+      if (!attachment) continue;
+      for (const session of attachment.sessions.values()) {
+        if (
+          session.hostId !== local ||
+          session.transportKind !== "local-ws" ||
+          session.hostSignIn?.userId !== this.identityKey ||
+          (typeof session.hostInstanceId === "string" &&
+            this.evidence
+              .get(local)
+              ?.stoppedHostInstanceIds.has(session.hostInstanceId))
+        )
+          continue;
+        if (session.hostSignIn.signedIn) active.push(session);
+        else lost = true;
+      }
+    }
+    if (lost) {
+      for (const session of active) session.signInDisputed = true;
+      return false;
+    }
+    const confirmed = active.filter((session) => !session.signInDisputed);
+    if (!confirmed.length) return null;
+    for (const session of active) {
+      if (
+        session.signInDisputed &&
+        confirmed.some(
+          (other) => other.hostInstanceId === session.hostInstanceId,
+        )
+      )
+        session.signInDisputed = false;
+    }
+    return true;
+  }
+
+  /**
    * Maintains {@link usableSince} and {@link readySince}. Called on every
    * transaction, before derivation reads them.
    */
@@ -2861,16 +2958,32 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     for (const hostId of Array.from(this.usableSince.keys())) {
       if (!usable.has(hostId)) this.usableSince.delete(hostId);
     }
+    const local = this.fleet.localHostId;
+    const signedIn = this.localSignIn();
+    if (local !== null && this.signInHold?.hostId !== local)
+      this.signInHold = null;
+    if (local !== null && signedIn === false)
+      this.signInHold ??= { hostId: local, handedOff: false };
     const ready = new Set(
       leases
         .filter((lease) => lease.status === "ready")
         .map((lease) => lease.hostId),
     );
+    if (this.signInHold && signedIn !== true)
+      ready.delete(this.signInHold.hostId);
     for (const hostId of ready) {
       if (!this.readySince.has(hostId)) this.readySince.set(hostId, now);
     }
     for (const hostId of Array.from(this.readySince.keys())) {
       if (!ready.has(hostId)) this.readySince.delete(hostId);
+    }
+    if (this.signInHold && signedIn === true) {
+      const since = this.readySince.get(this.signInHold.hostId);
+      if (
+        !this.signInHold.handedOff ||
+        (since !== undefined && now >= since + FAILOVER_CANDIDATE_STABILITY_MS)
+      )
+        this.signInHold = null;
     }
   }
 
@@ -3472,6 +3585,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (silenceDead) {
         return { hostId, status: "dead", dead: { reason: "offline" } };
       }
+      if (evidence !== null && silenceExpired && this.isIncumbentHost(hostId)) {
+        evidence.silenceDead = true;
+        return { hostId, status: "dead", dead: { reason: "offline" } };
+      }
       // The engine's own provisioning request is in flight (D14). It outranks
       // the expected-outage arm below deliberately: that arm's signal is the
       // HostController mutation lane, which THIS request drives, so deferring
@@ -3561,6 +3678,26 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    */
   private isLocalNeverDialed(hostId: string): boolean {
     return !this.evidence.has(hostId) && !this.hasLiveSession(hostId);
+  }
+
+  /**
+   * Whether the local host carries confirmed offline-death evidence currently
+   * masked only by its in-flight `localEnsureToken`.
+   */
+  private isLocalDeadUnderEnsure(hostId: string, now: number): boolean {
+    if (
+      hostId !== this.fleet.localHostId ||
+      this.localEnsureToken?.hostId !== hostId ||
+      this.hasLiveSession(hostId)
+    ) {
+      return false;
+    }
+    const evidence = this.evidence.get(hostId) ?? null;
+    return (
+      this.localEnsureFailedAt(now) ||
+      (evidence !== null &&
+        evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK)
+    );
   }
 
   /** Whether a failed ensure is still holding the local lease dead. */
@@ -3737,6 +3874,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     for (const since of this.departures.values()) {
       if (since !== null) consider(since + RETURN_TO_TARGET_STABILITY_MS);
     }
+    // A credential hold survives the loss of the pool and any fallback.
+    // Wake for the same ready window even when nobody is serving.
+    if (this.signInHold?.handedOff) {
+      const since = this.readySince.get(this.signInHold.hostId);
+      if (since !== undefined)
+        consider(since + FAILOVER_CANDIDATE_STABILITY_MS);
+    }
     const returnReady = this.returnReady;
     if (returnReady !== null) {
       consider(returnReady.since + FAILOVER_CANDIDATE_STABILITY_MS);
@@ -3844,7 +3988,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const hostId = served.hostId;
       const lease = this.leaseFor(hostId, leases);
       if (
-        lease?.dead?.reason === "offline" &&
+        (lease?.dead?.reason === "offline" ||
+          this.isLocalDeadUnderEnsure(hostId, now)) &&
         this.allowsAutomaticFallback(hostId) &&
         this.hasProvedAliveAtLeastOnce(hostId) &&
         !this.departures.has(hostId)

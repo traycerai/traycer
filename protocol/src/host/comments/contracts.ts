@@ -8,6 +8,7 @@ import {
   commentsListThreadsResponseSchemaPreAnchor,
   commentsListThreadsResponseSchemaPreCanvasPoint,
   commentsListThreadsResponseSchemaPreHtml,
+  commentsListThreadsResponseSchemaPreNoteId,
   commentsSetThreadStatusRequestSchema,
   commentsSetThreadStatusResponseSchema,
 } from "./schemas";
@@ -69,7 +70,7 @@ export const commentsListThreadsV13 = defineRpcContract({
   method: "comments.listThreads",
   schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: commentsListThreadsRequestSchema,
-  responseSchema: commentsListThreadsResponseSchema,
+  responseSchema: commentsListThreadsResponseSchemaPreNoteId,
 });
 export const commentsListThreadsUpgradeV12ToV13 = defineUpgradePath<
   typeof commentsListThreadsV12,
@@ -77,6 +78,23 @@ export const commentsListThreadsUpgradeV12ToV13 = defineUpgradePath<
 >({
   from: commentsListThreadsV12.schemaVersion,
   to: commentsListThreadsV13.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const commentsListThreadsV14 = defineRpcContract({
+  method: "comments.listThreads",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: commentsListThreadsRequestSchema,
+  responseSchema: commentsListThreadsResponseSchema,
+});
+export const commentsListThreadsUpgradeV13ToV14 = defineUpgradePath<
+  typeof commentsListThreadsV13,
+  typeof commentsListThreadsV14
+>({
+  from: commentsListThreadsV13.schemaVersion,
+  to: commentsListThreadsV14.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

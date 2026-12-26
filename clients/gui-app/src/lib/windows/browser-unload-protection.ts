@@ -1,4 +1,7 @@
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  readWindowUnsyncedEdits,
+  subscribeToWindowUnsyncedEdits,
+} from "@/lib/windows/window-unsynced-edits";
 
 interface UnloadGuard {
   approvedReload: symbol | null;
@@ -35,7 +38,6 @@ export function reloadRendererWindow(): void {
 }
 
 export function protectUnsyncedBrowserUnload(): () => void {
-  const registry = getOpenEpicRegistry();
   const guard: UnloadGuard = { approvedReload: null };
   let listening = false;
   const onBeforeUnload = (event: BeforeUnloadEvent): void => {
@@ -43,7 +45,7 @@ export function protectUnsyncedBrowserUnload(): () => void {
       guard.approvedReload = null;
       return;
     }
-    if (registry.getUnsyncedEdits().length === 0) return;
+    if (readWindowUnsyncedEdits().length === 0) return;
     event.preventDefault();
   };
   const stopListening = () => {
@@ -52,7 +54,7 @@ export function protectUnsyncedBrowserUnload(): () => void {
     if (activeGuard === guard) activeGuard = null;
   };
   const syncListener = () => {
-    const dirty = registry.getUnsyncedEdits().length > 0;
+    const dirty = readWindowUnsyncedEdits().length > 0;
     if (dirty === listening) return;
     listening = dirty;
     if (dirty) {
@@ -62,7 +64,7 @@ export function protectUnsyncedBrowserUnload(): () => void {
       stopListening();
     }
   };
-  const unsubscribe = registry.subscribe(syncListener);
+  const unsubscribe = subscribeToWindowUnsyncedEdits(syncListener);
   syncListener();
   return () => {
     unsubscribe();

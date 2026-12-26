@@ -62,6 +62,7 @@ import {
 import { useProvidersList } from "@/hooks/providers/use-providers-list-query";
 import { PERMISSIONS } from "@/components/settings/panels/permissions-settings.definitions";
 import {
+  harnessCanJudge,
   judgeProfileUnavailable,
   judgeWarningCause,
   offeredJudgeProfileIds,
@@ -835,6 +836,7 @@ function useJudgePicker(props: JudgeTilesProps): JudgePicker {
     () => ({
       trigger: <JudgeModelFace face={face} onExpandedChange={setPickerOpen} />,
       providerSwitchModel,
+      listsHarness: harnessCanJudge,
       selectionMarked,
       openRef,
       closeRef: null,

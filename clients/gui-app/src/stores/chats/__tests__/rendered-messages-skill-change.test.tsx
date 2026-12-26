@@ -1,3 +1,4 @@
+import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rendering-fixture";
 import { describe, expect, it } from "vitest";
 import type { ToolCallSkillChange } from "@traycer/protocol/persistence/epic/content-blocks";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
@@ -101,13 +102,12 @@ describe("a skill change, projected from the host's block", () => {
       toolCall("traycer_save_skill", { skillChange: STAMP }),
     );
 
-    const findText = buildChatFindRows(messages, "skill-find-tile", new Set(), {
-      hideReasoning: false,
-      queuePauseReasonProtocolSupported: null,
-      splitLongTurns: true,
-      drawnReplyQuote: null,
-      isBotConversationRow: () => false,
-    }).flatMap((row) => row.units.map((unit) => unit.text));
+    const findText = buildChatFindRows(
+      messages,
+      "skill-find-tile",
+      new Set(),
+      PLAIN_FIND_RENDERING,
+    ).flatMap((row) => row.units.map((unit) => unit.text));
 
     expect(findText.join("\n")).toContain("release-notes");
   });

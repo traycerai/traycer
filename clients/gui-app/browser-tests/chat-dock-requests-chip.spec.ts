@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { installFrameReader } from "./support/painted-frames.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 const CHIP_ROW = '[data-testid="chat-dock-chip-row"]';
@@ -68,7 +69,7 @@ test.describe("open requests chip in the dock pill at 1280px", () => {
   test.use({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 
   for (const view of ["bots", "detailed"] as const) {
-    for (const preset of ["compact", "default"] as const) {
+    for (const preset of ["compact", "detailed"] as const) {
       test(`shows words in the first pill segment, opens its 3-row list in the frame, and closes on Escape (${view}, ${preset})`, async ({
         page,
       }) => {
@@ -183,6 +184,47 @@ test.describe("open requests chip in the dock pill at 1280px", () => {
     expect(geometry.statusWidth).toBeGreaterThanOrEqual(
       geometry.statusMinWidth - 1,
     );
+  });
+
+  test("paints the right words or count on the first frame at each new width", async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => {
+      errors.push(error.message);
+    });
+    await openDock(page, { ...NARROW_PANE_PARAMS, pane: "700" });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    await installFrameReader(page);
+    for (const width of [NARROW_PANE_WIDTH, 700]) {
+      const frames = await page.evaluate(
+        async ({ width, pill }) => {
+          const words = new Map<number, boolean>();
+          const stop = window.__inEveryFrame((frame) => {
+            const tile = document.querySelector(
+              '[data-testid="lower-dock-tile"]',
+            );
+            if (tile?.getBoundingClientRect().width !== width) return;
+            const strip = document.querySelector(pill);
+            if (!strip) throw new Error("dock missing");
+            words.set(frame, strip.hasAttribute("data-words-shown"));
+          });
+          window.__lowerDock?.set({ pane: width });
+          for (let i = 0; i < 8; i += 1)
+            await new Promise<void>((resolve) => {
+              requestAnimationFrame(() => resolve());
+            });
+          stop();
+          return [...words.values()];
+        },
+        { width, pill: PILL },
+      );
+      expect(frames.length).toBeGreaterThan(1);
+      expect(new Set(frames)).toEqual(new Set([width === 700]));
+    }
+    expect(errors).toEqual([]);
   });
 
   test("switches cleanly between words and count as the pane narrows and widens, without flapping", async ({
@@ -474,6 +516,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
       // 700 -> 400 -> 700: one pixel at a time across the threshold (about
       // 582 here), in both directions, where a flap would show; coarse steps
       // for the rest of the way.
+      await installFrameReader(page);
       const sweep = await page.evaluate(async (pillSelector) => {
         const coarseDown = [700, 670, 640, 616];
         const coarseLow = [520, 480, 440, 400];
@@ -485,16 +528,25 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
           new Promise((resolve) => {
             requestAnimationFrame(() => resolve());
           });
-        const sample = async (width: number) => {
-          window.__lowerDock?.set({ pane: width });
-          await raf();
-          await raf();
+        // The fixture schedules a React commit. Two animation callbacks can
+        // both precede the first paint of the requested width. Sample that
+        // first paint, even if the label is still wrong on it.
+        const tile = document.querySelector('[data-testid="lower-dock-tile"]');
+        let painted = { width: -1, present: false, words: false };
+        const stop = window.__inEveryFrame(() => {
           const pill = document.querySelector(pillSelector);
-          return {
-            width,
+          painted = {
+            width: tile?.getBoundingClientRect().width ?? -1,
             present: pill !== null,
             words: pill?.hasAttribute("data-words-shown") === true,
           };
+        });
+        const sample = async (width: number) => {
+          window.__lowerDock?.set({ pane: width });
+          do {
+            await raf();
+          } while (painted.width !== width);
+          return painted;
         };
         const down: Array<{
           width: number;
@@ -512,6 +564,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
         for (const width of upWidths) {
           up.push(await sample(width));
         }
+        stop();
         return { down, up };
       }, PILL);
 
@@ -607,7 +660,7 @@ test.describe("review regressions: B1, B2, B3, B9, LATER", () => {
   test.describe("B3: opening the list and expanding a child card keep chip, list, and composer in the viewport", () => {
     for (const scenario of [
       { name: "Compact at 600px high", height: 600, preset: "compact" },
-      { name: "Default at 650px high", height: 650, preset: "default" },
+      { name: "Detailed at 650px high", height: 650, preset: "detailed" },
     ] as const) {
       test(`B3: ${scenario.name}`, async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: scenario.height });

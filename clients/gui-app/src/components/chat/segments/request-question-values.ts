@@ -3,6 +3,7 @@ import type {
   ChatRequestInput,
   ChatRequestSettlement,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { outcomeLook } from "@/components/chat/segments/request-look";
 
 type RequestField = ChatRequestInput["fields"][number];
 
@@ -90,4 +91,20 @@ export function settledAnswerLines(
         : field.label,
     answer: valueText(field, settledFieldValue(settlement, field)),
   }));
+}
+
+/** A question's answer bubble as it reads, line by line. */
+export function questionAnswerWords(
+  input: ChatRequestInput,
+  settlement: ChatRequestSettlement,
+): string {
+  const lines = settledAnswerLines(input, settlement);
+  return (
+    settlement.outcome === "answered"
+      ? lines.flatMap((line) => [line.asked, line.answer])
+      : [
+          ...lines.map((line) => line.asked),
+          outcomeLook(settlement.outcome).verdict,
+        ]
+  ).join("\n");
 }

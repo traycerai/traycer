@@ -141,6 +141,7 @@ export function CourierThreadHeader(props: {
           <BotMascot
             chatId={facts.botChatId}
             appearance={facts.botAppearance}
+            taskId={null}
           />
         ) : (
           <MessagesSquare className="size-3.5" aria-hidden />

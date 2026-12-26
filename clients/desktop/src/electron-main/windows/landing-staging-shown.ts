@@ -25,6 +25,9 @@ function landingPinKey(windowId: string): string {
  * keeps it, but a sandbox asleep there leaves the task to the serving
  * computer. The composer shows the serving computer, and the pick is
  * where it returns after a failover, so a failover alone releases neither.
+ * While no computer serves, the renderer's order for a new bot can still have
+ * put the draft on one it can reach or on an awake sandbox (`ruleHostId`): the
+ * draft is shown there and nowhere else.
  * `null` is a placement still unresolved: nothing serves, or the cloud does.
  * No pick while a computer serves is not unresolved - the draft is shown on
  * that computer alone.
@@ -49,8 +52,17 @@ function landingPlacements(
       ? selection.servingPeer.hostId
       : null;
   const pick = selection?.effectiveHostId ?? null;
-  const following = pick === null ? [serving] : [serving, pick];
+  const following = followingPlacements(serving, pick, draft.ruleHostId);
   return pin === undefined ? following : [pin, ...following];
+}
+
+function followingPlacements(
+  serving: string | null,
+  pick: string | null,
+  ruleHostId: string | undefined,
+): readonly (string | null)[] {
+  if (serving === null && ruleHostId !== undefined) return [ruleHostId];
+  return pick === null ? [serving] : [serving, pick];
 }
 
 /** Whether an open window still shows the draft on this slot's host. */

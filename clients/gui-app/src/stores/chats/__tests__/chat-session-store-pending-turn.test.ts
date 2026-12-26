@@ -30,6 +30,7 @@ import {
 } from "@/stores/chats/chat-send-state";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const EPIC_ID = "epic-pending-turn";
 const CHAT_ID = "chat-pending-turn";
@@ -211,7 +212,7 @@ function sendPrompt(harness: Harness): {
   readonly messageId: string;
 } {
   const action = harness.handle.store.getState().sendMessage({
-    content: CONTENT,
+    content: sendable(CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],
@@ -492,7 +493,7 @@ describe("a send's placement and its pendingTurn on a new host", () => {
     const opened = openHarness({ ...IDLE_HOST, sendWouldQueue: true });
 
     const action = stateOf(opened).sendMessage({
-      content: CONTENT,
+      content: sendable(CONTENT),
       sender: { type: "user", userId: OWNER_ID },
       settings: SETTINGS,
       attachments: [],

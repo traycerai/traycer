@@ -247,12 +247,18 @@ test.describe("touch artifact row menus", () => {
   }) => {
     await openFixture(page, true);
     const sheet = page.getByTestId("mobile-tab-switcher-sheet");
-    const atRest = await sheet.boundingBox();
+    // Whole pixels: the same edge can be read a rounding step apart.
+    const place = async () => {
+      const box = await sheet.boundingBox();
+      if (box === null) throw new Error("the panel has no bounds");
+      return [box.x, box.y, box.width, box.height].map(Math.round);
+    };
+    const atRest = await place();
     const start = await pointOf(row(page, "note-1"));
     const cdp = await holdRow(page, "note-1");
     await moveTouch(cdp, start, { x: 12, y: 0 });
     await nextFrames(page, 4);
-    expect(await sheet.boundingBox()).toEqual(atRest);
+    expect(await place()).toEqual(atRest);
     await touchEnd(cdp);
     await expect(menu(page)).toBeVisible();
   });

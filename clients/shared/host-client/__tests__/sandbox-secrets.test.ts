@@ -590,8 +590,9 @@ describe("fetchTeamEnvironmentViaHttp", () => {
 });
 
 const PROVIDERS_ENV_ID = "env_acme";
-const SECRETS_URL = `${BASE}/api/v3/environments/${PROVIDERS_ENV_ID}/secrets`;
-const CONNECTIONS_URL = `${SECRETS_URL}/harness-connections`;
+const SECRETS_ROUTE = `${BASE}/api/v3/environments/${PROVIDERS_ENV_ID}/secrets`;
+const SECRETS_URL = `${SECRETS_ROUTE}?omit=holders,removed`;
+const CONNECTIONS_URL = `${SECRETS_ROUTE}/harness-connections`;
 
 /** Stubs `fetch` with a responder per URL, so the two reads can differ. */
 function stubFetchByUrl(
@@ -616,7 +617,7 @@ function providersResponder(
 }
 
 describe("fetchEnvironmentProvidersViaHttp", () => {
-  it("GETs the secrets list without a trailing slash and the harness connections, each with the user bearer and no body", async () => {
+  it("GETs the secrets list without its holders or removed keys, and the harness connections, each with the user bearer and no body", async () => {
     const fetchMock = stubFetchByUrl(
       providersResponder({ secrets: [] }, { connections: [] }),
     );

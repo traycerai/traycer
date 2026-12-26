@@ -3,18 +3,12 @@ import type {
   HostSandboxUsageSummaryResponse,
 } from "@traycer/protocol/host/usage-analytics/schemas";
 
-/** What every read that is not a task's page carries around its rows. */
-export const UNPAGED_SANDBOX_ANSWER: Pick<
-  HostSandboxUsageSummaryResponse,
-  "window" | "totals" | "nextCursor"
-> = { window: { fromAtMs: 0, toAtMs: 1 }, totals: null, nextCursor: null };
-
 /**
- * A task read answered as the server answers it, from every row it holds. A
- * page lists the charged ones, largest first then by id, with totals over all
- * of them; one sandbox is answered by its id, charged or not.
+ * A task's or an account's read answered as the server answers it, from every
+ * row it holds. A page lists the charged ones, largest first then by id, with
+ * totals over all of them; one sandbox is answered by its id, charged or not.
  */
-export function taskSandboxUsageAnswer(
+export function sandboxUsageAnswer(
   request: Pick<HostSandboxUsageSummaryRequest, "page" | "sandboxId">,
   report: Pick<
     HostSandboxUsageSummaryResponse,
@@ -27,12 +21,14 @@ export function taskSandboxUsageAnswer(
       ...report,
       totals: null,
       nextCursor: null,
+      sortedBy: null,
       sandboxes: report.sandboxes.filter((row) => row.sandboxId === sandboxId),
     };
   if (report.coverage === "unavailable")
     return {
       ...report,
       nextCursor: null,
+      sortedBy: "charge",
       totals: { settledAmountMc: null, sandboxCount: null },
       sandboxes: [],
     };
@@ -50,6 +46,7 @@ export function taskSandboxUsageAnswer(
   const rows = charged.slice(start, start + page.limit);
   return {
     ...report,
+    sortedBy: "charge",
     totals: {
       settledAmountMc: charged.reduce(
         (sum, row) => sum + (row.settledAmountMc ?? 0),

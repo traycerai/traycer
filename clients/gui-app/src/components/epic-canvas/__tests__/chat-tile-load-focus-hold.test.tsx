@@ -18,6 +18,7 @@ import {
   installLegendListTestClock,
   installLegendListViewportMetrics,
   restoreLegendListTestClock,
+  setLegendListScrollContainerScrollHeightOverride,
   settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 
@@ -32,7 +33,13 @@ const MOCK_HOST_ENTRY = {
 };
 const MOCK_HOST_CLIENT = {
   request: () => new Promise(() => {}),
-  requestWithSignal: () => new Promise<never>(() => {}),
+  requestWithSignal: (method: string) => {
+    if (method === "providers.list")
+      return Promise.resolve({ providers: [], native: null });
+    if (method === "agent.gui.listHarnesses")
+      return Promise.resolve({ harnesses: [] });
+    return new Promise<never>(() => {});
+  },
   getActiveHostId: () => HOST_ID,
   getActiveHost: () => MOCK_HOST_ENTRY,
   getRequestContextUserId: () => "user-test",
@@ -512,6 +519,7 @@ describe("<ChatTile /> first-snapshot focus hold", () => {
     // its host states a kind.
     noteChatCreatedHere("chat-1");
     installLegendListViewportMetrics();
+    setLegendListScrollContainerScrollHeightOverride(700);
     installLegendListTestClock();
     window.localStorage.clear();
     useAuthStore.setState({

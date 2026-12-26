@@ -44,8 +44,13 @@ import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   PaneSurfaceActivityContext,
+  useHeldPaneFocused,
   usePanePortalContainer,
 } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  useSurfacePresence,
+  type SurfacePresence,
+} from "@/components/epic-tabs/surface-presence";
 import {
   MobileTileOpenTargetContext,
   type MobileTileOpenTarget,
@@ -95,6 +100,8 @@ interface CaptureState {
   lastMobileHeaderChatId: string | null;
   renderTileCalls: number;
   lastPaneActivity: { visible: boolean; focused: boolean } | null;
+  lastHeldPaneFocus: boolean | null;
+  lastPresence: SurfacePresence | null;
   lastArtifactIndexSession: ArtifactIndexSession | null;
 }
 
@@ -112,6 +119,8 @@ const capture = vi.hoisted((): CaptureState => ({
   lastMobileHeaderChatId: null,
   renderTileCalls: 0,
   lastPaneActivity: null,
+  lastHeldPaneFocus: null,
+  lastPresence: null,
   lastArtifactIndexSession: null,
 }));
 
@@ -211,6 +220,8 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", () => ({
       capture.lastMobileOpenTarget = use(MobileTileOpenTargetContext);
       capture.lastMobileHeaderChatId = useMobileHeaderChatId();
       capture.lastPaneActivity = use(PaneSurfaceActivityContext);
+      capture.lastHeldPaneFocus = useHeldPaneFocused();
+      capture.lastPresence = useSurfacePresence(true);
       capture.lastArtifactIndexSession = useArtifactIndexSession();
       return (
         <div
@@ -293,6 +304,8 @@ function resetCapture(): void {
   capture.lastMobileHeaderChatId = null;
   capture.renderTileCalls = 0;
   capture.lastPaneActivity = null;
+  capture.lastHeldPaneFocus = null;
+  capture.lastPresence = null;
   capture.lastArtifactIndexSession = null;
   permissionRole.role = "owner";
 }
@@ -353,6 +366,34 @@ describe("HostedChatSurfaceContextBridge", () => {
     expect(capture.lastOpenEpicHandle).toBe(
       environment.services.openEpicHandle,
     );
+  });
+
+  it("holds the focus its chat had while the task waits behind the screen, and says there that it is away", () => {
+    const shownAs = (topLevelVisible: boolean, topLevelFocused: boolean) => (
+      <HostedChatSurfaceContextBridge
+        environment={buildEnvironment({
+          presentation: { topLevelVisible, topLevelFocused },
+          canvasActivity: { tabSelected: true, canvasPaneActive: true },
+        })}
+      />
+    );
+    const view = render(shownAs(true, true));
+    const presence = capture.lastPresence;
+    expect(capture.lastHeldPaneFocus).toBe(true);
+    expect(presence?.isOnScreen()).toBe(true);
+
+    view.rerender(shownAs(false, false));
+    expect(capture.lastPaneActivity).toEqual({
+      visible: false,
+      focused: false,
+    });
+    expect(capture.lastHeldPaneFocus).toBe(true);
+    expect(presence?.isOnScreen()).toBe(false);
+
+    view.rerender(shownAs(true, false));
+    expect(capture.lastHeldPaneFocus).toBe(false);
+    expect(capture.lastPresence).toBe(presence);
+    expect(presence?.isOnScreen()).toBe(true);
   });
 
   it("re-provides the exact pane activation focus intent from its environment", () => {

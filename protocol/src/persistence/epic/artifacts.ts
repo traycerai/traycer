@@ -10,7 +10,7 @@ import {
   MARKDOWN_REVISION_HEAD_PATH,
   MARKDOWN_REVISION_HEAD_SCALARS_FIELD,
   MARKDOWN_REVISION_HEAD_SEQ_FIELD,
-  markdownRevisionScalarsSchema,
+  markdownRevisionScalarsFromStoredSchema,
   markdownRevisionScalarsSchemaPreCancelled,
 } from "./markdown-revision";
 
@@ -162,7 +162,7 @@ function markdownArtifactHeadWith<Scalars extends z.ZodType>(scalars: Scalars) {
  * they are always the ones of the revision the generation names.
  */
 export const markdownArtifactHeadSchema = lazySchema(() =>
-  markdownArtifactHeadWith(markdownRevisionScalarsSchema),
+  markdownArtifactHeadWith(markdownRevisionScalarsFromStoredSchema),
 );
 export type MarkdownArtifactHead = z.infer<typeof markdownArtifactHeadSchema>;
 
@@ -216,7 +216,6 @@ export const ticketArtifactSchema = lazySchema(() =>
     ...baseEpicArtifactFields,
     ...artifactRoomFields,
     ...markdownHeadFields,
-    assignee: z.string().optional(),
     status: ticketStatusSchema,
   }),
 );
@@ -228,7 +227,6 @@ export const storyArtifactSchema = lazySchema(() =>
     ...baseEpicArtifactFields,
     ...artifactRoomFields,
     ...markdownHeadFields,
-    assignee: z.string().optional(),
     status: ticketStatusSchema,
   }),
 );
@@ -480,7 +478,6 @@ const baseDeletedEpicArtifactFields = {
   parentId: lazySchema(() => z.string().nullish()),
   createdAt: lazySchema(() => z.number().nullish()),
   createdManually: lazySchema(() => z.boolean().nullish()),
-  assignee: lazySchema(() => z.string().nullish()),
   status: lazySchema(() => ticketStatusSchema.nullish()),
 } as const;
 
@@ -533,22 +530,24 @@ export type DeletedReviewArtifact = z.infer<typeof deletedReviewArtifactSchema>;
 
 /**
  * The tombstones of epic 4.0 and of state minors through 1.6. Every kind's
- * tombstone has a status slot, so every kind's is pinned.
+ * tombstone has a slot for a status and for an assignee, so every kind's is
+ * pinned.
  */
-const deletedStatusFieldPreCancelled = {
+const deletedFieldsPreCancelled = {
+  assignee: lazySchema(() => z.string().nullish()),
   status: lazySchema(() => z.nullish(TicketStatusSchemaPreCancelled)),
 } as const;
 export const deletedSpecArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedSpecArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedSpecArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 export const deletedTicketArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedTicketArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedTicketArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 export const deletedStoryArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedStoryArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedStoryArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 export const deletedReviewArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedReviewArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedReviewArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 
 // Released tombstones carry no born-object marker.
@@ -609,13 +608,13 @@ export const deletedFileArtifactSchema = lazySchema(() =>
 );
 export type DeletedFileArtifact = z.infer<typeof deletedFileArtifactSchema>;
 export const deletedHtmlArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedHtmlArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedHtmlArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 export const deletedCanvasArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedCanvasArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedCanvasArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 export const deletedFileArtifactSchemaPreCancelled = lazySchema(() =>
-  deletedFileArtifactSchema.extend(deletedStatusFieldPreCancelled),
+  deletedFileArtifactSchema.extend(deletedFieldsPreCancelled),
 );
 
 export const deletedEpicArtifactSchema = lazySchema(() =>
@@ -666,10 +665,6 @@ export function buildDeletedEpicArtifact(
     parentId: artifact.parentId,
     createdAt: artifact.createdAt,
     createdManually: artifact.createdManually,
-    assignee:
-      artifact.kind === "ticket" || artifact.kind === "story"
-        ? (artifact.assignee ?? null)
-        : null,
     status:
       artifact.kind === "ticket" || artifact.kind === "story"
         ? artifact.status

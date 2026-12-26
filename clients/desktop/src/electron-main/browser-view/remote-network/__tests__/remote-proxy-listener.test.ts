@@ -3,7 +3,7 @@ import type { AddressInfo, NetConnectOpts, Server, Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteEgressMode } from "../remote-destination";
 import type {
-  LoopbackTarget,
+  RemoteTunnelTarget,
   RemoteTunnel,
   RemoteTunnelHandlers,
 } from "../remote-host-link";
@@ -99,7 +99,7 @@ import {
 } from "../remote-proxy-listener";
 
 interface RecordedTunnel {
-  readonly target: LoopbackTarget;
+  readonly target: RemoteTunnelTarget;
   readonly written: Buffer[];
   ended: boolean;
   closed: boolean;
@@ -238,13 +238,13 @@ describe("RemoteProxyListener", () => {
   function createEchoTunnelRecorder(replyBody: string): {
     readonly tunnels: RecordedTunnel[];
     readonly connectHome: (
-      target: LoopbackTarget,
+      target: RemoteTunnelTarget,
       handlers: RemoteTunnelHandlers,
     ) => RemoteTunnel;
   } {
     const tunnels: RecordedTunnel[] = [];
     const connectHome = (
-      target: LoopbackTarget,
+      target: RemoteTunnelTarget,
       handlers: RemoteTunnelHandlers,
     ): RemoteTunnel => {
       const record: RecordedTunnel = {
@@ -287,7 +287,7 @@ describe("RemoteProxyListener", () => {
     readonly mode: RemoteEgressMode;
     readonly credential: () => ProxyCredential | null;
     readonly connectHome: (
-      target: LoopbackTarget,
+      target: RemoteTunnelTarget,
       handlers: RemoteTunnelHandlers,
     ) => RemoteTunnel;
     readonly lookup: (host: string) => Promise<readonly ResolvedAddress[]>;
@@ -379,14 +379,14 @@ describe("RemoteProxyListener", () => {
 
     const listenerA = spawnListener({
       partition: "persist:rt-remote-p1",
-      mode: "home-only",
+      mode: "via-home",
       credential: () => credA,
       connectHome,
       lookup,
     });
     const listenerB = spawnListener({
       partition: "persist:rt-remote-p2",
-      mode: "home-only",
+      mode: "via-home",
       credential: () => credB,
       connectHome,
       lookup,
@@ -418,7 +418,7 @@ describe("RemoteProxyListener", () => {
     ).rejects.toThrow();
   });
 
-  it.each(["direct", "home-only"] as const)(
+  it.each(["direct", "via-home"] as const)(
     "routes loopback to the tunnel in %s mode while keeping a real local loopback server silent",
     async (mode) => {
       let canaryConnections = 0;
@@ -503,11 +503,19 @@ describe("RemoteProxyListener", () => {
 
       // Only the literals: the rest of 0.0.0.0/8, the mapped spelling, and a
       // name that resolves to an unspecified address stay refused.
+      // A name is looked up here only in `direct`; in `via-home` the home does.
+      const namesResolvingHere =
+        mode === "direct"
+          ? [
+              `zero.test:${canary.port}`,
+              `unspecified.test:${canary.port}`,
+              `localtest.me:${canary.port}`,
+            ]
+          : [];
       for (const authority of [
         `0.1.2.3:${canary.port}`,
         `[::ffff:0.0.0.0]:${canary.port}`,
-        `zero.test:${canary.port}`,
-        `unspecified.test:${canary.port}`,
+        ...namesResolvingHere,
       ]) {
         const refusal = await sendConnectAndExchange(
           proxyPort,
@@ -526,26 +534,69 @@ describe("RemoteProxyListener", () => {
       );
       expect(mappedRefusal.head).toContain("HTTP/1.1 403 Forbidden");
 
-      const localtestRefusal = await sendConnectAndExchange(
-        proxyPort,
-        `localtest.me:${canary.port}`,
-        [authHeader(cred)],
-        "",
-      );
-      expect(localtestRefusal.head).toContain("HTTP/1.1 403 Forbidden");
-
       expect(canaryConnections).toBe(0);
       expect(netState.directDials).toHaveLength(0);
       expect(tunnels.map((t) => t.target)).toEqual([
-        { address: "localhost", port: canary.port },
-        { address: "127.0.0.1", port: canary.port },
-        { address: "127.0.0.1", port: canary.port },
-        { address: "::1", port: canary.port },
+        { kind: "loopback", address: "localhost", port: canary.port },
+        { kind: "loopback", address: "127.0.0.1", port: canary.port },
+        { kind: "loopback", address: "127.0.0.1", port: canary.port },
+        { kind: "loopback", address: "::1", port: canary.port },
       ]);
     },
   );
 
-  it("refuses non-loopback in home-only mode without dialling, and dials non-loopback directly in direct mode without tunnelling", async () => {
+  it("has the home open a site named by CONNECT or by an absolute-form request in via-home mode, without looking it up or dialling here", async () => {
+    const cred = mintProxyCredential();
+    const reply =
+      "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nsite";
+    const { tunnels, connectHome } = createEchoTunnelRecorder(reply);
+    const lookup = vi.fn(async (): Promise<readonly ResolvedAddress[]> => [
+      { address: "93.184.216.34", family: 4 },
+    ]);
+    const listener = spawnListener({
+      partition: "persist:rt-remote-via-home",
+      mode: "via-home",
+      credential: () => cred,
+      connectHome,
+      lookup,
+    });
+    const port = await listener.listen();
+
+    for (const authority of ["example.com:443", "93.184.216.34:8443"]) {
+      const connect = await sendConnectAndExchange(
+        port,
+        authority,
+        [authHeader(cred)],
+        "PING\r\n",
+      );
+      expect(connect.head).toBe("HTTP/1.1 200 Connection Established");
+      expect(connect.body).toBe(reply);
+    }
+    for (const authority of ["example.com", "93.184.216.34:8080"]) {
+      const answer = await sendProxyRequest(
+        port,
+        [
+          `GET http://${authority}/ HTTP/1.1`,
+          `Host: ${authority}`,
+          authHeader(cred),
+          "",
+          "",
+        ].join("\r\n"),
+      );
+      expect(answer).toBe(reply);
+    }
+
+    expect(tunnels.map((t) => t.target)).toEqual([
+      { kind: "egress", host: "example.com", port: 443 },
+      { kind: "egress", host: "93.184.216.34", port: 8443 },
+      { kind: "egress", host: "example.com", port: 80 },
+      { kind: "egress", host: "93.184.216.34", port: 8080 },
+    ]);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(netState.directDials).toHaveLength(0);
+  });
+
+  it("dials non-loopback directly in direct mode without tunnelling", async () => {
     const echo = await startTcpServer((socket) => {
       socket.on("data", (chunk: Buffer) => {
         socket.end(
@@ -554,42 +605,6 @@ describe("RemoteProxyListener", () => {
       });
     });
     serverClosers.push(echo.close);
-
-    const credB = mintProxyCredential();
-    const recB = createEchoTunnelRecorder("unused");
-    const lookupB = vi.fn(async (): Promise<readonly ResolvedAddress[]> => [
-      { address: "93.184.216.34", family: 4 },
-    ]);
-    const modeB = spawnListener({
-      partition: "persist:rt-remote-mode-b",
-      mode: "home-only",
-      credential: () => credB,
-      connectHome: recB.connectHome,
-      lookup: lookupB,
-    });
-    const portB = await modeB.listen();
-
-    const refusedConnect = await sendConnectAndExchange(
-      portB,
-      "example.com:443",
-      [authHeader(credB)],
-      "",
-    );
-    expect(refusedConnect.head).toContain("HTTP/1.1 403 Forbidden");
-    const refusedHttp = await sendProxyRequest(
-      portB,
-      [
-        "GET http://93.184.216.34:80/ HTTP/1.1",
-        "Host: 93.184.216.34:80",
-        authHeader(credB),
-        "",
-        "",
-      ].join("\r\n"),
-    );
-    expect(refusedHttp).toContain("HTTP/1.1 403 Forbidden");
-    expect(lookupB).not.toHaveBeenCalled();
-    expect(netState.directDials).toHaveLength(0);
-    expect(recB.tunnels).toHaveLength(0);
 
     netState.redirectToEchoPort = echo.port;
     const credA = mintProxyCredential();
@@ -800,7 +815,7 @@ describe("RemoteProxyListener", () => {
     const { tunnels, connectHome } = createEchoTunnelRecorder(reply);
     const listener = spawnListener({
       partition: "persist:rt-remote-norm",
-      mode: "home-only",
+      mode: "via-home",
       credential: () => cred,
       connectHome,
       lookup: async () => [],
@@ -848,10 +863,10 @@ describe("RemoteProxyListener", () => {
     expect(subHttp).toBe(reply);
 
     expect(tunnels.map((t) => t.target)).toEqual([
-      { address: "::1", port: 5173 },
-      { address: "::1", port: 5173 },
-      { address: "localhost", port: 5173 },
-      { address: "localhost", port: 5173 },
+      { kind: "loopback", address: "::1", port: 5173 },
+      { kind: "loopback", address: "::1", port: 5173 },
+      { kind: "loopback", address: "localhost", port: 5173 },
+      { kind: "loopback", address: "localhost", port: 5173 },
     ]);
   });
 
@@ -865,7 +880,7 @@ describe("RemoteProxyListener", () => {
 
     const listener = spawnListener({
       partition: "persist:rt-remote-backpressure",
-      mode: "home-only",
+      mode: "via-home",
       credential: () => cred,
       connectHome: (_target, handlers) => {
         handlerRef.current = handlers;

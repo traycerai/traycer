@@ -19,7 +19,6 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type {
-  CreateEpicRequestV14,
   CreateEpicResponse,
   CreateEpicResponseV12,
   EpicCreateRefusal,
@@ -49,6 +48,8 @@ import {
   markEpicCreateSeedPending,
   readEpicCreateSeed,
 } from "@/lib/worktree/pending-epic-create-seeds";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 
 /**
  * A refused `epic.create` offers its repair on the host that REFUSED - the
@@ -82,7 +83,7 @@ const REFUSAL: EpicCreateRefusal = {
   remedy: "Quit the other Traycer running on this machine, then rebind.",
 };
 
-const CREATE_VARIABLES: CreateEpicRequestV14 = {
+const CREATE_VARIABLES: SendableEpicCreate = {
   epic: {
     id: "epic-1",
     title: "Epic",
@@ -467,7 +468,7 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
     };
   }
 
-  function createVariablesWithHash(hash: string): CreateEpicRequestV14 {
+  function createVariablesWithHash(hash: string): SendableEpicCreate {
     return {
       epic: {
         id: "epic-mab",
@@ -495,7 +496,7 @@ describe("a missing-attachment-bytes refusal retries once under the same idempot
         initialMessage: {
           messageId: "msg-mab",
           clientActionId: "action-mab",
-          content: hashOnlyDoc(hash),
+          content: sendable(hashOnlyDoc(hash)),
           sender: { type: "user", userId: USER_ID },
           settings: SETTINGS,
           accountContext: { type: "PERSONAL" },

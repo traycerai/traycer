@@ -199,6 +199,21 @@ describe("judgeTileState", () => {
     });
   });
 
+  it("last-broken, as unsupported, when the host never judges on the last pick's provider", () => {
+    const result = state(
+      { selection: null, lastSelection: CODEX },
+      {
+        harnesses: [
+          harness({ id: "claude" }),
+          harness({ id: "codex", canJudge: false }),
+        ],
+        shownModels: [model("codex", "gpt-mini", "GPT Mini", {})],
+      },
+    );
+    expect(result.row).toBe("last-broken");
+    expect(result.lastCause).toEqual({ kind: "unsupported-harness" });
+  });
+
   it("last-broken when the last model is no longer offered", () => {
     const result = state(
       { selection: null, lastSelection: CLAUDE },
@@ -288,6 +303,15 @@ describe("judgeUnpickedSeed and judgeSeedSelection", () => {
     expect(judgeUnpickedSeed({ source: "fallback" }, undefined).modelSlug).toBe(
       "",
     );
+  });
+
+  it("never seeds a provider the host never judges on, even the first that can run", () => {
+    const [first, second] = sortGuiHarnessesByProviderOrder(HARNESSES);
+
+    expect(
+      judgeUnpickedSeed(null, [{ ...first, canJudge: false }, second])
+        .harnessId,
+    ).toBe(second.id);
   });
 
   it("seeds from the shown pick when it names a known harness, else from the unpicked seed", () => {

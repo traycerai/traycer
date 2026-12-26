@@ -49,6 +49,10 @@ const badgeVariants = cva(
         // editor's pattern glyph wears. Not `default`, whose solid fill reads
         // as a button beside the text it sits in.
         accent: "bg-primary/15 text-primary active:press-scrim",
+        // The plain filled tag on a raised surface. `secondary` is the same
+        // colour as a dialog or card in the dark themes; an alpha of the
+        // foreground shows on every surface.
+        raised: "bg-foreground/8 text-foreground active:press-scrim",
       },
       // One height, three type steps - the same shape `Input` takes. `xs` is
       // the dense metadata chip the settings panels and the pickers are full

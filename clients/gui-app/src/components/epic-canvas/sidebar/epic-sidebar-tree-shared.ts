@@ -207,10 +207,14 @@ export function rowControlSize(revealed: boolean): "icon-xs-row" | "icon-xs" {
 
 /**
  * Where a row's second control (add child) sits: left of the "…", or at the
- * row's end on touch, where the "…" is not drawn.
+ * row's end on touch, where the "…" is not drawn. There it fills the room the
+ * row's padding leaves it, 1px short of the row's edges: rows sit at fractional
+ * positions at some font sizes, and it must not reach into the next one.
  */
 export function rowSecondControlClass(revealed: boolean): string {
-  return revealed ? "right-1" : "right-7";
+  return revealed
+    ? "inset-y-px right-0 h-auto w-9"
+    : "top-1/2 right-7 -translate-y-1/2";
 }
 
 /**
@@ -262,14 +266,16 @@ export function chatRowClassName(state: {
  * sample workspace's sidebar so the two draw one row.
  */
 export function artifactRowClassName(state: {
+  readonly heightClass: string;
   readonly isDragging: boolean;
   readonly padRightClass: string;
   readonly selectionMode: boolean;
   readonly isActive: boolean;
 }): string {
   return cn(
-    "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-ui-sm font-normal transition-colors",
+    "flex min-w-0 flex-1 items-center gap-1.5 rounded-md text-left text-ui-sm font-normal transition-colors",
     "focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-2",
+    state.heightClass,
     state.isDragging && "cursor-grabbing opacity-60",
     state.padRightClass,
     state.selectionMode && "cursor-pointer",

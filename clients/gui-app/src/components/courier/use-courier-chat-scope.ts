@@ -3,6 +3,7 @@ import { displayTitle } from "@/lib/display-title";
 import { useShallow } from "zustand/react/shallow";
 import { ChatSessionHandleContext } from "@/components/courier/chat-history-fact";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { classifiableChat, isSettledBot } from "@/lib/bots-in-tasks";
@@ -57,6 +58,7 @@ export function useCourierChatScopeValue(
   );
   const versions = useHostNegotiatedMethodVersions(hostIds, "epic.createChat");
   const writableSession = useWritableSession(chatId);
+  const assistantTask = useIsAssistantTask(taskId);
   return useMemo(() => {
     if (facts === null) return null;
     const version =
@@ -74,8 +76,9 @@ export function useCourierChatScopeValue(
       // viewer's own bot starts another thread of that bot only in its own
       // live session the person may write in (a published copy's box, and a
       // box some refusals leave open, are not), on a computer that takes the
-      // draft's first Send.
+      // draft's first Send. The assistant task starts none.
       canCreateThread:
+        !assistantTask &&
         messageInput &&
         facts.botHostId !== null &&
         (facts.settledBot
@@ -85,6 +88,7 @@ export function useCourierChatScopeValue(
             sendsThreadDrafts(version)),
     };
   }, [
+    assistantTask,
     chatId,
     facts,
     messageInput,

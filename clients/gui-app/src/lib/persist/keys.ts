@@ -125,6 +125,18 @@ export const settingsEnvironmentPickKey = (
     encodeURIComponent(windowId),
   );
 
+// Whether this device last saved one account's drafts for one computer to the
+// cloud. Read while the computer's owner is not known.
+export const draftPlaceKey = (
+  identity: string | null,
+  hostId: string,
+): string =>
+  scopedPersistKey(
+    "draft-place",
+    scopeBucket(identity),
+    encodeURIComponent(hostId),
+  );
+
 // The hostId this machine's OWN local host last published. Unscoped and
 // identity-free like the picker memory: it is a fact about this machine, not
 // about who is signed in. The directory uses it to keep the machine's own
@@ -132,6 +144,11 @@ export const settingsEnvironmentPickKey = (
 // window is exactly when no live local snapshot exists to tell it apart.
 export const lastLocalHostIdKey = (): string =>
   persistKey("last-local-host-id");
+
+// The account's computers as last listed, for a shell with no local host
+// (remembered-hosts.ts). Scoped: the rows are one account's.
+export const rememberedHostsKey = (identity: string): string =>
+  scopedPersistKey("remembered-hosts", scopeBucket(identity));
 
 // The installed mobile app's window identity (browser-tab-identity.ts).
 // Identity-free like the key above: it names the device, not who is signed in,
@@ -417,6 +434,11 @@ export const PERSIST_STORES = [
   { camelName: "prPanel", leaf: "pr-panel", kind: "static" },
   { camelName: "prPresence", leaf: "pr-presence", kind: "static" },
   {
+    camelName: "dashboardPreferences",
+    leaf: "dashboard-preferences",
+    kind: "static",
+  },
+  {
     camelName: "initialChatHandoff",
     leaf: "initial-chat-handoffs",
     kind: "static",
@@ -434,6 +456,8 @@ export const PERSIST_STORES = [
     leaf: "pending-sandbox-sends",
     kind: "static",
   },
+  // Messages a chat could not deliver, kept there as "Not sent".
+  { camelName: "unsentMessages", leaf: "unsent-messages", kind: "static" },
   { camelName: "leftPanel", leaf: "left-panel", kind: "static" },
   { camelName: "commGraphPanel", leaf: "comm-graph-panel", kind: "static" },
   {
@@ -616,10 +640,23 @@ export const PERSIST_STORES = [
     leaf: "team-continue-caution-seen",
     kind: "static",
   },
+  // The people whose Archive or Delete bot no longer asks first
+  // (`bot-rules-list-store.ts`).
+  {
+    camelName: "botRulesListHidden",
+    leaf: "bot-rules-list-hidden",
+    kind: "static",
+  },
   // Each claim notice is shown once per device.
   {
     camelName: "claimNoticesTold",
     leaf: "claim-notices-told",
+    kind: "static",
+  },
+  // Each finished task move is told once per device (`task-move-told-store.ts`).
+  {
+    camelName: "taskMovesTold",
+    leaf: "task-moves-told",
     kind: "static",
   },
   // Per device, per signed-in person, per thread chat: whether the person
@@ -634,6 +671,20 @@ export const PERSIST_STORES = [
   {
     camelName: "chatGreetings",
     leaf: "chat-greetings",
+    kind: "static",
+  },
+  // The bot somebody is adding to Teams, by environment
+  // (`teams-adding-store.ts`).
+  {
+    camelName: "teamsAdding",
+    leaf: "teams-adding",
+    kind: "static",
+  },
+  // The bots whose removal from Jira somebody dismissed
+  // (`jira-removals-dismissed-store.ts`).
+  {
+    camelName: "jiraRemovalsDismissed",
+    leaf: "jira-removals-dismissed",
     kind: "static",
   },
 

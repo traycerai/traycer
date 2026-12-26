@@ -22,13 +22,17 @@ import { cn } from "@/lib/utils";
 //     API key. Orthogonal to both of the above, which is why it is its own
 //     axis rather than a `mono` variant.
 const inputVariants = cva(
-  "w-full min-w-0 rounded-md border border-input bg-transparent transition-colors outline-none file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-ui-sm file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:disabled:bg-input/80 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
+  "w-full min-w-0 rounded-md border border-input bg-transparent transition-colors outline-none read-only:text-ellipsis file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-ui-sm file:font-medium file:text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-input/50 disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:disabled:bg-input/80 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40",
   {
     variants: {
       variant: {
         default: "",
         bare: "rounded-none border-0 bg-transparent ring-0 focus-visible:ring-0 disabled:bg-transparent aria-invalid:ring-0 dark:bg-transparent dark:disabled:bg-transparent",
         inset: "rounded-sm",
+        // A cell of a table of fields: the table draws the lines, so the
+        // field's own states are drawn inside its edge. A struck-out cell
+        // strikes its text, which an input does not inherit.
+        cell: "in-data-struck:line-through rounded-none border-0 bg-transparent focus-visible:ring-0 focus-visible:inset-ring-2 focus-visible:inset-ring-ring disabled:bg-transparent aria-invalid:ring-0 aria-invalid:inset-ring-1 aria-invalid:inset-ring-destructive dark:bg-transparent dark:disabled:bg-transparent",
         title:
           "-ml-2.5 border-transparent bg-transparent font-medium not-read-only:hover:border-input dark:bg-transparent",
       },

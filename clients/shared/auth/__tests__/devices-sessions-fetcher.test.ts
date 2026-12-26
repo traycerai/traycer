@@ -66,7 +66,9 @@ describe("devices/sessions authn fetcher", () => {
       expect(result.response.sessions[0]?.familyId).toBe("family-1");
     }
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("https://authn.example.test/api/v3/user/sessions");
+    expect(url).toBe(
+      "https://authn.example.test/api/v3/user/sessions?include=sandbox",
+    );
     expect(init?.method).toBe("GET");
     expect((init?.headers as Record<string, string>).Authorization).toBe(
       "Bearer jwt-abc",
@@ -159,6 +161,28 @@ describe("devices/sessions authn fetcher", () => {
     const result = await revokeUserSessionViaHttp(AUTHN, "jwt", "family-1");
 
     expect(result.kind).toBe("step-up-required");
+  });
+
+  it.each([
+    [
+      "a sandbox's session refusal",
+      { statusCode: 409, code: "sandbox_session", hostId: "host-1" },
+      { kind: "sandbox", hostId: "host-1" },
+    ],
+    [
+      "any other 409",
+      { statusCode: 409, code: "revision_conflict" },
+      { kind: "network-error" },
+    ],
+  ])("maps %s to a session revoke's result", async (_name, body, expected) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => jsonResponse(409, body)),
+    );
+
+    await expect(
+      revokeUserSessionViaHttp(AUTHN, "jwt-abc", "family-1"),
+    ).resolves.toEqual(expected);
   });
 
   it("maps global revoke 401 step_up_required to step-up-required", async () => {

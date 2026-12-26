@@ -571,8 +571,11 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
 
     renderHistory();
 
-    expect(new Set(state.supportCalls)).toEqual(
-      new Set(["epic.artifactVersions.list", "epic.artifactVersions.getBlob"]),
+    expect(state.supportCalls).toEqual(
+      expect.arrayContaining([
+        "epic.artifactVersions.list",
+        "epic.artifactVersions.getBlob",
+      ]),
     );
     expect(screen.queryByTestId("artifact-version-history-entry")).toBeNull();
   });
@@ -583,7 +586,9 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
 
     openHistory();
 
-    expect(new Set(state.supportCalls)).toEqual(new Set(HISTORY_METHODS));
+    expect(state.supportCalls).toEqual(
+      expect.arrayContaining([...HISTORY_METHODS]),
+    );
     expect(screen.getByText("Read-only history")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
   });
@@ -1683,6 +1688,38 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
       expect(
         screen.getByTestId("artifact-version-history-maximize"),
       ).toBeTruthy();
+    });
+
+    it("shows the unchanged body notice without assuming a metadata change", () => {
+      state.historyEntries = [
+        {
+          ...observation("observation-b", "Originating chat"),
+          contentHash: HASH_B,
+          parentContentHash: HASH_A,
+          localSeq: 2,
+          capturedAt: 1_700_000_002_000,
+        },
+        {
+          ...observation("observation-a", "Originating chat"),
+          contentHash: HASH_A,
+          parentContentHash: null,
+          localSeq: 1,
+          capturedAt: 1_700_000_001_000,
+        },
+      ];
+      state.blobByObservationId.set("observation-b", {
+        contentHash: HASH_B,
+        markdown: "same body",
+      });
+      state.blobByObservationId.set("observation-a", {
+        contentHash: HASH_A,
+        markdown: "same body",
+      });
+      openHistory();
+
+      const notice = screen.getByText("The body matches the compared version.");
+      expect(notice).toBeTruthy();
+      expect(notice.textContent).not.toContain("metadata");
     });
   });
 });

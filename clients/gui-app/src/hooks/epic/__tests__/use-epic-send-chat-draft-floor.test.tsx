@@ -23,6 +23,8 @@ import {
 import type { CreateChatRequestV18 } from "@traycer/protocol/host/epic/unary-schemas";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import type { SendableMessage } from "@/lib/composer/message-files";
 
 vi.mock("sonner", () => ({
   toast: Object.assign(vi.fn(), {
@@ -42,7 +44,11 @@ vi.mock("sonner", () => ({
 const HOST_ID = mockLocalHostEntry.hostId;
 const USER_ID = "user-1";
 
-const REQUEST: CreateChatRequestV18 = {
+type SendableChatCreate = CreateChatRequestV18 & {
+  readonly initialMessage: SendableMessage;
+};
+
+const REQUEST: SendableChatCreate = {
   hostId: HOST_ID,
   epicId: "epic-1",
   chatId: "thread-1",
@@ -55,12 +61,12 @@ const REQUEST: CreateChatRequestV18 = {
     sender: { type: "user", userId: USER_ID },
     accountContext: { type: "PERSONAL" },
     sentFromHostId: null,
-    content: {
+    content: sendable({
       type: "doc",
       content: [
         { type: "paragraph", content: [{ type: "text", text: "Hello" }] },
       ],
-    },
+    }),
   },
   overrideMask: {
     harnessId: false,
@@ -155,11 +161,11 @@ describe("useEpicSendChatDraft", () => {
     hook: {
       result: {
         current: {
-          mutateAsync: (request: CreateChatRequestV18) => Promise<unknown>;
+          mutateAsync: (request: SendableChatCreate) => Promise<unknown>;
         };
       };
     },
-    request: CreateChatRequestV18,
+    request: SendableChatCreate,
   ): Promise<unknown> {
     let failure: unknown = null;
     await act(async () => {
@@ -196,7 +202,7 @@ describe("useEpicSendChatDraft", () => {
       initialMessage: {
         messageId: "message-1",
         clientActionId: "action-1",
-        content: REQUEST.initialMessage?.content,
+        content: REQUEST.initialMessage.content,
       },
     });
   });
@@ -234,7 +240,7 @@ describe("useEpicSendChatDraft", () => {
       initialMessage: {
         messageId: "message-1",
         clientActionId: "action-1",
-        content: REQUEST.initialMessage?.content,
+        content: REQUEST.initialMessage.content,
       },
     });
     expect(fixture.received[0]?.thread).toBeUndefined();

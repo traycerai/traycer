@@ -321,14 +321,14 @@ describe("what a hidden provider's limits look like (L-08)", () => {
     readonly reason: string;
   }> = [
     {
-      name: "the provider is hidden in Layout > Usage limits > Profiles",
+      name: "the provider is hidden in Usage and resources > Usage limits > Profiles",
       hide: hideProvider,
-      reason: "Hidden in Layout > Usage limits > Profiles.",
+      reason: "Hidden in Usage and resources > Usage limits > Profiles.",
     },
     {
       name: "the usage readings are hidden as a whole",
       hide: hideUsageLimits,
-      reason: "Usage limits are hidden in Layout.",
+      reason: "Usage limits are hidden in Usage and resources.",
     },
   ];
 
@@ -350,7 +350,7 @@ describe("what a hidden provider's limits look like (L-08)", () => {
       expect(line.getAttribute("data-row-availability")).toBe("disabled");
       expect(group?.getAttribute("aria-describedby")).toBe(line.id);
       expect(
-        within(line).getByRole("button", { name: "Open Layout" }),
+        within(line).getByRole("button", { name: "Open Usage and resources" }),
       ).toBeTruthy();
     },
   );
@@ -374,7 +374,9 @@ describe("what a hidden provider's limits look like (L-08)", () => {
       hideProvider();
       renderOnProvidersPage();
 
-      fireEvent.click(screen.getByRole("button", { name: "Open Layout" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open Usage and resources" }),
+      );
 
       expect(
         navigation.navigateToLayoutRegionRow,
@@ -386,7 +388,9 @@ describe("what a hidden provider's limits look like (L-08)", () => {
       hideUsageLimits();
       renderOnProvidersPage();
 
-      fireEvent.click(screen.getByRole("button", { name: "Open Layout" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open Usage and resources" }),
+      );
 
       expect(navigation.navigateToLayoutRegion).toHaveBeenCalledExactlyOnceWith(
         "usageLimits",
@@ -400,9 +404,11 @@ describe("what a hidden provider's limits look like (L-08)", () => {
       renderOnProvidersPage();
 
       expect(
-        screen.getByText("Usage limits are hidden in Layout."),
+        screen.getByText("Usage limits are hidden in Usage and resources."),
       ).toBeTruthy();
-      expect(screen.queryByText(/Hidden in Layout > Usage limits/)).toBeNull();
+      expect(
+        screen.queryByText(/Hidden in Usage and resources > Usage limits/),
+      ).toBeNull();
     });
   });
 
@@ -413,6 +419,10 @@ describe("what a hidden provider's limits look like (L-08)", () => {
       .getByRole("radiogroup", { name: "Usage limits" })
       .closest("fieldset");
     expect(group?.disabled).toBe(false);
-    expect(screen.queryByText(/Hidden in Layout|hidden in Layout/)).toBeNull();
+    expect(
+      screen.queryByText(
+        /Hidden in Usage and resources|hidden in Usage and resources/,
+      ),
+    ).toBeNull();
   });
 });

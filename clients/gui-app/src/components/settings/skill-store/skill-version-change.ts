@@ -1,5 +1,10 @@
+import { useEffect, useEffectEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { SKILL_ENTRY_FILE } from "@/components/settings/panels/provider-skill-markdown";
 import {
+  skillFileTextQueryOptions,
+  skillVersionQueryOptions,
+  useSkillStoreViewer,
   useSkillVersionQuery,
   type SkillFileRef,
 } from "@/hooks/skill-store/use-skill-store-reads";
@@ -83,6 +88,60 @@ export function useComparedChange(input: {
     kind: "read",
     change: changeBetween(before.data ?? null, after.data, input.keepPlaces),
   };
+}
+
+/** A version and the shared one before it, null for the first. */
+interface ComparedVersions {
+  readonly beforeVersion: string | null;
+  readonly version: string;
+}
+
+/**
+ * Reads what History shows of each of `entries` before one is chosen, so that
+ * choosing it draws it at once: both versions, then the text of the file its
+ * comparison opens on. It waits for nothing and tells of no failure: a read
+ * that failed is asked again when its entry is chosen.
+ */
+export function useComparedChangesReadAhead(
+  environmentId: string,
+  skillId: string,
+  entries: readonly ComparedVersions[],
+): void {
+  const viewer = useSkillStoreViewer();
+  const queryClient = useQueryClient();
+  const readAhead = async (entry: ComparedVersions): Promise<void> => {
+    const readVersion = (version: string): Promise<SkillVersion> =>
+      queryClient.ensureQueryData(
+        skillVersionQueryOptions(viewer, environmentId, skillId, version),
+      );
+    const [before, after] = await Promise.all([
+      entry.beforeVersion === null ? null : readVersion(entry.beforeVersion),
+      readVersion(entry.version),
+    ]);
+    const change = changeBetween(before, after, false);
+    const opensOn = change.files.at(0) ?? change.entryFile;
+    await Promise.all(
+      [opensOn?.before, opensOn?.after].flatMap((file) =>
+        file === null || file === undefined
+          ? []
+          : [
+              queryClient.ensureQueryData(
+                skillFileTextQueryOptions(viewer, environmentId, skillId, file),
+              ),
+            ],
+      ),
+    );
+  };
+  const versions = JSON.stringify(
+    entries.map(({ beforeVersion, version }) => [beforeVersion, version]),
+  );
+  const readEach = useEffectEvent(() => {
+    if (viewer.auth === null) return;
+    for (const entry of entries) readAhead(entry).catch(() => undefined);
+  });
+  useEffect(() => {
+    readEach();
+  }, [environmentId, skillId, versions]);
 }
 
 function changeBetween(

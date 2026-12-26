@@ -21,6 +21,7 @@ import {
   setCourierReply,
 } from "@/stores/courier/courier-reply-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 /**
  * A message sent in a thread is only the message and its quoted reply: it
@@ -39,6 +40,7 @@ const TYPED: JsonContent = {
 function input(): ChatComposerSubmitInput {
   return {
     content: TYPED,
+    files: NO_FILES,
     contentText: "Thanks",
     attachments: [],
     settings: PICKED_SETTINGS,

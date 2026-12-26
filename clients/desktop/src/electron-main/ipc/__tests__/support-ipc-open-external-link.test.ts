@@ -3,15 +3,16 @@ import type { IpcMainInvokeEvent } from "electron";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 
 // The OS hand-off is the boundary; `safelyOpenExternal` in front of it is real.
-const openExternal = vi.hoisted(() =>
+const openWithSystemHandler = vi.hoisted(() =>
   vi.fn<(url: string) => Promise<void>>(async () => undefined),
 );
 vi.mock("electron", () => ({
   app: { getPath: (name: string): string => `/tmp/traycer-test-${name}` },
-  shell: { openExternal },
+  shell: {},
   systemPreferences: {},
   session: {},
 }));
+vi.mock("../../app/open-external", () => ({ openWithSystemHandler }));
 
 import { registerSupportIpc } from "../support-ipc";
 
@@ -39,8 +40,8 @@ function openLink(url: unknown): Promise<unknown> {
 }
 
 beforeEach(() => {
-  openExternal.mockReset();
-  openExternal.mockResolvedValue(undefined);
+  openWithSystemHandler.mockReset();
+  openWithSystemHandler.mockResolvedValue(undefined);
 });
 
 describe("openExternalLink", () => {
@@ -49,13 +50,13 @@ describe("openExternalLink", () => {
       openLink("https://platform.traycer.ai/_/sessions"),
     ).resolves.toBeUndefined();
 
-    expect(openExternal).toHaveBeenCalledExactlyOnceWith(
+    expect(openWithSystemHandler).toHaveBeenCalledExactlyOnceWith(
       "https://platform.traycer.ai/_/sessions",
     );
   });
 
   it("rejects when the OS could not open it, so the renderer can say so", async () => {
-    openExternal.mockRejectedValue(new Error("no handler"));
+    openWithSystemHandler.mockRejectedValue(new Error("no handler"));
 
     await expect(
       openLink("https://platform.traycer.ai/_/sessions"),
@@ -67,6 +68,6 @@ describe("openExternalLink", () => {
       "The link didn't open in your browser.",
     );
 
-    expect(openExternal).not.toHaveBeenCalled();
+    expect(openWithSystemHandler).not.toHaveBeenCalled();
   });
 });

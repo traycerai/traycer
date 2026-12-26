@@ -844,6 +844,7 @@ describe("task create --sandbox", () => {
       expect.anything(),
       "acme",
       expect.objectContaining(SANDBOX_SELECTION),
+      expect.objectContaining({ humanRequired: expect.any(Function) }),
     );
     expect(readyMock).toHaveBeenCalledWith(
       expect.anything(),

@@ -21,7 +21,10 @@ import {
 import { useEnvironmentBrowserAccessQuery } from "@/hooks/environment/team/use-browser-access-query";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import { ConfigurationReadFailed } from "@/components/settings/environment/team-read-failed";
-import { useSettingsSave } from "@/hooks/environment/use-settings-save";
+import { useKeptSettingsSave } from "@/hooks/environment/use-settings-save";
+import { useWithKeptSaves } from "@/hooks/environment/use-kept-saves";
+import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
+import { keptBrowserSaves } from "@/lib/environment/kept-saves";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useBoundedRead } from "@/hooks/environment/team/use-bounded-read";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
@@ -104,7 +107,11 @@ function HostBrowserAccessRow(props: {
  */
 function AgentBrowserAccessRow(): ReactNode {
   const client = useHostClient();
-  const prepareSave = useSettingsSave(client, SAVED_KINDS);
+  const prepareSave = useKeptSettingsSave(
+    client,
+    SAVED_KINDS,
+    keptBrowserSaves,
+  );
   const cloudSource = useEnvironmentCloud();
   const query = useHostQuery<HostRpcRegistry, "config.browser.get">({
     cacheKeyIdentity: undefined,
@@ -113,6 +120,10 @@ function AgentBrowserAccessRow(): ReactNode {
     params: {},
     options: { enabled: true },
   });
+  const withKeptSaves = useWithKeptSaves(
+    keptBrowserSaves,
+    useRequesterHostId(client),
+  );
   const setAccess = useHostScopedMutationForClient(client, {
     method: AGENT_BROWSER_ACCESS_SET,
     mutationKey: configMutationKeys.browserSet(),
@@ -125,6 +136,11 @@ function AgentBrowserAccessRow(): ReactNode {
           { method: AGENT_BROWSER_ACCESS_SET, request },
           sentOn.getActiveHostId(),
           pressedOn,
+          {
+            row: "browser",
+            show: () => ({ agentAccess: request.agentAccess }),
+            alsoRead: [],
+          },
         ),
       answerSaved: ({ request }) =>
         Promise.resolve({ agentAccess: request.agentAccess }),
@@ -147,7 +163,9 @@ function AgentBrowserAccessRow(): ReactNode {
       }
       control={
         <Switch
-          checked={query.data?.agentAccess === true}
+          checked={
+            query.data !== undefined && withKeptSaves(query.data).agentAccess
+          }
           disabled={query.isPending || query.isError || setAccess.isPending}
           aria-label="Let agents use the in-app browser"
           onCheckedChange={(next) => {

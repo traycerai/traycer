@@ -13,8 +13,10 @@ import {
   submitCapture,
   createChatCapture,
   createChatMutationTestState,
+  tileHostClient,
   tileSlashLookups,
   liveCloneFixture,
+  NO_CONNECTOR_ACCOUNT,
 } from "./chat-tile-queue-edit-captures";
 
 vi.mock(
@@ -73,6 +75,7 @@ vi.mock("@/lib/host", () => ({
       : {
           hostClient: liveCloneFixture.current.spine,
           directory: liveCloneFixture.current.directory,
+          auth: NO_CONNECTOR_ACCOUNT,
         },
   useOptionalHostClient: () => MOCK_HOST_CLIENT,
   useHostDirectory: () => MOCK_HOST_DIRECTORY,
@@ -85,7 +88,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => MOCK_HOST_CLIENT,
+  useTabHostClient: () => tileHostClient.current ?? MOCK_HOST_CLIENT,
 }));
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => ({
@@ -148,16 +151,16 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importActual) => {
     await importActual<typeof import("@/hooks/composer/use-slash-commands")>();
   return {
     ...actual,
-    useSlashCommands: (
-      query: string,
-      params: Parameters<typeof actual.useSlashCommands>[1],
+    useSlashCommandsRead: (
+      ...args: Parameters<typeof actual.useSlashCommandsRead>
     ) => {
+      const [, params] = args;
       if (params.localCommands === actual.NO_LOCAL_SLASH_COMMANDS) {
         tileSlashLookups.push({
           workingDirectories: params.workingDirectories,
         });
       }
-      return actual.useSlashCommands(query, params);
+      return actual.useSlashCommandsRead(...args);
     },
   };
 });

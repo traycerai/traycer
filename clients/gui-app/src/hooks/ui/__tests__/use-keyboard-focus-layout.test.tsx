@@ -1,5 +1,5 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { useState, type ReactNode } from "react";
+import { Profiler, useState, type ReactNode } from "react";
 import {
   afterEach,
   beforeEach,
@@ -392,6 +392,45 @@ describe("useKeyboardFocusLayoutWithin", () => {
     focus("Reply");
     lowerNativeKeyboard();
     expect(within("reply")).toBe(false);
+    raiseNativeKeyboard(IPHONE_17);
+    expect(within("reply")).toBe(true);
+  });
+});
+
+describe("useKeyboardFocusLayoutWithin with no keyboard over a short view", () => {
+  function redrawsOfAFocusMove(): number {
+    let redraws = 0;
+    render(
+      <Profiler
+        id="owners"
+        onRender={() => {
+          redraws += 1;
+        }}
+      >
+        <Owners />
+      </Profiler>,
+    );
+    focus("Reply");
+    redraws = 0;
+    focus("Sibling");
+    focus("Title");
+    focus("Reply");
+    expect(within("reply")).toBe(false);
+    return redraws;
+  }
+
+  it("redraws nothing on a desktop when focus moves", () => {
+    setPhoneLayoutOnly(false);
+    expect(redrawsOfAFocusMove()).toBe(0);
+  });
+
+  it("redraws nothing on a phone when focus moves", () => {
+    expect(redrawsOfAFocusMove()).toBe(0);
+  });
+
+  it("serves the entry focused before the keyboard came up", () => {
+    render(<Owners />);
+    focus("Reply");
     raiseNativeKeyboard(IPHONE_17);
     expect(within("reply")).toBe(true);
   });

@@ -126,6 +126,11 @@ const RECORD_KINDS: Readonly<Record<string, RecordKind>> = {
   epic: { word: "task", scoped: false, names: "task" },
   bot: { word: "bot", scoped: false, names: "none" },
   "browser-tab": { word: "tab", scoped: false, names: "none" },
+  "dashboard-request": {
+    word: "dashboard request",
+    scoped: false,
+    names: "none",
+  },
   spec: ARTIFACT,
   ticket: ARTIFACT,
   story: ARTIFACT,
@@ -142,7 +147,7 @@ const OTHER_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /** Each part's longest form; a longer one leaves its token literal. */
-const MAX_KIND_CHARS = 16;
+const MAX_KIND_CHARS = 17;
 const MAX_ID_CHARS = 128;
 const MAX_BRANCH_CHARS = 256;
 const MAX_GITHUB_REF_CHARS = 300;

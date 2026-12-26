@@ -1,3 +1,5 @@
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
+import { createResetHost } from "./chat-tile-reindex-host";
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -12,6 +14,7 @@ import { LazyMotion, domAnimation } from "motion/react";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { chatQueueStateSchema } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   guiAgentModelOptionSchema,
   guiHarnessOptionSchema,
@@ -23,9 +26,11 @@ import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip"
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
+import { SAMPLE_QUEUE } from "@/components/sample-workspace/sample-workspace-scene";
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -43,7 +48,8 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
+import { hostQueryKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -56,6 +62,8 @@ import type {
   ChatOldHistory,
 } from "@traycer/protocol/host/epic/chat-records";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
@@ -77,16 +85,20 @@ import { createPageQueryClient } from "./page-query-client";
  * history (`oldHistory`; none = absent/pending), `unfolded` by default.
  *
  * `?thread=1` makes the tile a thread of that bot, and `?theme=dark` the dark
- * theme.
+ * theme. `?uneven=<turns>` makes the chat long, `?held` keeps its host's
+ * answer back until `__eyeProbe.answer()`, and `?leftAt=<row key>` is the row
+ * the person was reading when they last left the chat.
  *
  * `window.__eyeProbe` is the driver: `hostRecordsSend` is the host after her
- * first message since the migration (the chat folds and the message and a reply
+ * first message or card answer (`?card`) since the migration (the chat folds and the message and a reply
  * join the transcript); `chooseView` is a stored view choice on this device.
  * `browser-tests/courier-old-chat-eye.spec.ts` drives it.
  */
 
 interface EyeProbe {
   readonly ready: boolean;
+  /** The host's answer, kept back by `?held`: the chat's rows arrive. */
+  readonly answer: () => void;
   readonly hostRecordsSend: (text: string) => void;
   readonly chooseView: (detailed: boolean) => void;
   readonly beginLayoutSession: () => void;
@@ -142,6 +154,19 @@ const SAMPLE_SCENE = PARAMS.get("sampleScene") === "1";
 const FIND = PARAMS.get("find") === "1";
 /** `?long=1`: repeats exchanges so both views scroll. */
 const LONG = PARAMS.get("long") === "1";
+/**
+ * `?uneven=<turns>`: a long chat whose rows differ much in height. The first
+ * two thirds of its answers run over screens, the rest over a few lines.
+ */
+const UNEVEN_TURNS = Number(PARAMS.get("uneven") ?? 0);
+/** `?held`: the chat's host answers when `__eyeProbe.answer()` says so. */
+const HELD = PARAMS.has("held");
+/** `?leftAt=<row key>`: a saved reading place, whether the chat has that row or not. */
+const LEFT_AT = PARAMS.get("leftAt");
+/** `?draft=<lines>`: an unsent message in the box, and messages waiting above it. */
+const DRAFT_LINES = Number(PARAMS.get("draft") ?? 0);
+/** `?late=<turns>`: the first answer lacks the first turns; the second has them. */
+const LATE_TURNS = Number(PARAMS.get("late") ?? 0);
 /** `?subagent=1`: includes a subagent card that can be opened as a chat. */
 const SUBAGENT = PARAMS.get("subagent") === "1";
 const SUBAGENT_BLOCK_ID = "subagent-block-1";
@@ -149,7 +174,8 @@ const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
 /** When the new message was accepted: after every old exchange. */
 const NEW_AT = Date.UTC(2026, 11, 12, 9, 0);
-const NEW_MESSAGE_ID = "message-new";
+const CARD = PARAMS.has("card");
+const NEW_MESSAGE_ID = CARD ? "request-answer:database" : "message-new";
 
 function oldHistoryValueFor(state: HistoryParam): ChatOldHistory | null {
   if (state === "none") return null;
@@ -182,7 +208,17 @@ function userMessage(
   return {
     role: "user",
     messageId,
-    sender: { type: "user", userId: OWNER_ID },
+    sender:
+      CARD && messageId === NEW_MESSAGE_ID
+        ? {
+            type: "agent",
+            harnessId: "claude",
+            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+            displayName: "Traycer",
+            reply: { expectsReply: false },
+            inReplyTo: null,
+          }
+        : { type: "user", userId: OWNER_ID },
     message: {
       kind: "user",
       content: {
@@ -278,7 +314,32 @@ const OLD_EXCHANGES: ReadonlyArray<readonly [string, string]> = [
   ],
 ];
 
+function unevenAnswer(turn: number): string {
+  const long = turn < (UNEVEN_TURNS * 2) / 3;
+  const paragraphs = long ? 9 + (turn % 5) : 1 + (turn % 2);
+  return Array.from({ length: paragraphs }, (_unused, paragraph) => {
+    const sentences = ((turn * 7 + paragraph * 3) % 9) + 1;
+    return `Part ${String(paragraph)} of answer ${String(turn)}. ${"The quick brown fox jumps over the lazy dog. ".repeat(sentences)}`;
+  }).join("\n\n");
+}
+
+function unevenMessages(): Chat["messages"] {
+  return Array.from({ length: UNEVEN_TURNS }, (_unused, turn) => [
+    userMessage(
+      `message-uneven-user-${String(turn)}`,
+      `Question ${String(turn)}: how does this part work?`,
+      100 + turn * 10,
+    ),
+    assistantMessage(
+      `message-uneven-assistant-${String(turn)}`,
+      unevenAnswer(turn),
+      101 + turn * 10,
+    ),
+  ]).flat();
+}
+
 function oldMessages(): Chat["messages"] {
+  if (UNEVEN_TURNS > 0) return unevenMessages();
   const repeats = LONG ? 6 : 1;
   const result: Chat["messages"] = [];
   for (let cycle = 0; cycle < repeats; cycle += 1) {
@@ -303,7 +364,11 @@ function oldMessages(): Chat["messages"] {
 
 function sendRows(text: string): Chat["messages"] {
   return [
-    userMessage(NEW_MESSAGE_ID, text, NEW_AT),
+    userMessage(
+      NEW_MESSAGE_ID,
+      CARD ? `Asked "Which database?", the person picked: "${text}".` : text,
+      NEW_AT,
+    ),
     bubbleReply("message-new-reply", `Noted: ${text}`, NEW_AT + 1),
   ];
 }
@@ -392,8 +457,13 @@ let transcript: Chat["messages"] = EMPTY
     ];
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
+/** `__eyeProbe.answer()` was called. */
+let answered = false;
 
-function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+function sendSnapshot(
+  callbacks: ChatStreamCallbacks,
+  messages: Chat["messages"],
+): void {
   callbacks.onConnectionStatus("open", null, null, null);
   callbacks.onSnapshot({
     kind: "snapshot",
@@ -423,7 +493,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         },
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: transcript,
+        messages,
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
@@ -436,7 +506,9 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
         value: liveHistoryFactFor(currentHistory),
         revision: currentHistoryRevision,
       },
-      queue: { status: "idle", items: [] },
+      queue: chatQueueStateSchema.parse(
+        DRAFT_LINES > 0 ? SAMPLE_QUEUE : { status: "idle", items: [] },
+      ),
       runStatus: "idle",
       turnInProgress: false,
       sendWouldQueue: false,
@@ -484,20 +556,55 @@ useAuthStore.setState({
   contextMetadata: { userId: OWNER_ID, username: "Owner" },
 });
 
+if (DRAFT_LINES > 0) {
+  const content = Array.from({ length: DRAFT_LINES }, (_, line) => ({
+    type: "paragraph",
+    content: [{ type: "text", text: `Draft line ${String(line + 1)}` }],
+  }));
+  useComposerDraftStore
+    .getState()
+    .setSnapshot(
+      { epicId: EPIC_ID, chatId: CHAT_ID },
+      { type: "doc", content },
+      null,
+    );
+}
+
+// The reset regression drives this same tile through the windowed stream.
+const resetHost = PARAMS.has("resetRows")
+  ? createResetHost({
+      count: Number(PARAMS.get("resetRows")),
+      focused: !PARAMS.has("detailed"),
+      hostId: HOST_ID,
+      chatId: CHAT_ID,
+      epicId: EPIC_ID,
+      userMessage,
+      bubbleReply,
+      assistantMessage,
+      snapshot: (cb) => sendSnapshot(cb, []),
+      remount: () => remountTile?.(),
+    })
+  : null;
+if (resetHost) setCourierDetailedView(CHAT_ID, PARAMS.has("detailed"));
+
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   liveCallbacks = callbacks;
-  setTimeout(() => sendSnapshot(callbacks), 0);
+  if (resetHost) resetHost.attach(callbacks);
+  else if (!HELD) setTimeout(() => sendSnapshot(callbacks, transcript), 0);
   return {
-    sendAction: () => undefined,
+    sendAction: (frame) => {
+      if (frame.kind === "send") resetHost?.sent(frame);
+    },
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
     historyFactProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
-    requestTranscriptRange: () => undefined,
-    requestResnapshot: () => undefined,
+    focusedIndexProtocolSupported: () => resetHost !== null,
+    requestTranscriptRange: (request) => resetHost?.range(callbacks, request),
+    requestResnapshot: () => resetHost?.resnapshot(),
     heldRecordsLine: () => null,
-    close: () => undefined,
+    close: () => resetHost?.detach(callbacks),
   };
 });
 
@@ -571,6 +678,21 @@ function listChat(state: HistoryParam, revision: number): void {
 }
 listChat(HISTORY, 1);
 
+if (LEFT_AT !== null)
+  saveChatTabState({
+    identity: {
+      tileInstanceId: TILE_INSTANCE_ID,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: HOST_ID,
+    },
+    mode: "free-scrolling",
+    anchorMessageId: LEFT_AT,
+    anchorRowKey: LEFT_AT,
+    anchorIndex: null,
+    offset: 0,
+  });
+
 if (PARAMS.get("theme") === "dark")
   useSettingsStore.getState().setTheme("dark");
 
@@ -601,6 +723,43 @@ const MODEL = guiAgentModelOptionSchema.parse({
 });
 
 const queryClient = createPageQueryClient();
+if (PARAMS.has("workerSteer") && resetHost) {
+  const at = resetHost.lastTime;
+  queryClient.setQueryData(
+    skillStoreQueryKeys.workerChanges(OWNER_ID, EPIC_ID, CHAT_ID),
+    [
+      ...Array.from({ length: 40 }, (_, i) =>
+        workerChange("notes-" + String(i), at - 27950 + i * 500),
+      ),
+      workerChange("latest", at - 350),
+      workerChange("during", at + 5),
+    ],
+  );
+}
+if (PARAMS.has("silentWorker") && resetHost) {
+  queryClient.setQueryData(
+    skillStoreQueryKeys.workerChanges(OWNER_ID, EPIC_ID, CHAT_ID),
+    [workerChange("during", resetHost.runningAt + 100)],
+  );
+}
+if (PARAMS.has("workerHistory") && resetHost) {
+  // Rows are 100 ms apart. These changes fall halfway through silent
+  // turns in the missing middle, and just after the first tail reply.
+  const at = resetHost.lastTime;
+  queryClient.setQueryData(
+    skillStoreQueryKeys.workerChanges(OWNER_ID, EPIC_ID, CHAT_ID),
+    [
+      ...Array.from({ length: 40 }, (_, i) => {
+        const change = workerChange("old-" + String(i), at - 49650 + i * 600);
+        return {
+          ...change,
+          worker: { ...change.worker, chatId: "worker-" + String(i) },
+        };
+      }),
+      workerChange("latest", at - 6250),
+    ],
+  );
+}
 
 // The mock host never reports ready, so the composer's catalog reads stay
 // disabled; seed the rows they would fetch, for a model to send with.
@@ -690,7 +849,23 @@ function RetainedTileShell(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-const chatTileElement = (
+let remountTile: (() => void) | null = null;
+function RemountableTile() {
+  const [mount, setMount] = useState(0);
+  useEffect(() => {
+    remountTile = () => setMount((value) => value + 1);
+    return () => {
+      remountTile = null;
+    };
+  }, []);
+  return (
+    <div key={mount} style={{ display: "contents" }}>
+      {tile}
+    </div>
+  );
+}
+
+const tile = (
   <ChatTile
     node={{
       id: CHAT_ID,
@@ -705,6 +880,7 @@ const chatTileElement = (
   />
 );
 
+const chatTileElement = resetHost ? <RemountableTile /> : tile;
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const rootRoute = createRootRoute({
@@ -747,6 +923,11 @@ const rootRoute = createRootRoute({
                         </MobileHeaderChatContext>
                         {MENU ? (
                           <DropdownMenu open>
+                            {/* Anchor the open drawer menu inside the viewport for pointer input. */}
+                            <DropdownMenuTrigger
+                              className="fixed bottom-4 left-4"
+                              aria-label="Chat menu"
+                            />
                             <DropdownMenuContent>
                               <DetailedViewMenuItem
                                 chat={{
@@ -785,12 +966,20 @@ createRoot(container).render(<RouterProvider router={router} />);
 
 window.__eyeProbe = {
   ready: true,
+  answer: () => {
+    if (liveCallbacks === null) throw new Error("the chat asked nothing yet");
+    sendSnapshot(
+      liveCallbacks,
+      answered ? transcript : transcript.slice(LATE_TURNS * 2),
+    );
+    answered = true;
+  },
   hostRecordsSend: (text) => {
     transcript = [...transcript, ...sendRows(text)];
     if (currentHistory === "unfolded") currentHistory = "folded";
     currentHistoryRevision += 1;
     listChat(currentHistory, currentHistoryRevision);
-    if (liveCallbacks !== null) sendSnapshot(liveCallbacks);
+    if (liveCallbacks !== null) sendSnapshot(liveCallbacks, transcript);
   },
   chooseView: (detailed) => {
     setCourierDetailedView(CHAT_ID, detailed);

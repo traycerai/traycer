@@ -16,6 +16,7 @@ import {
   prepareDraftTake,
   type DraftRestoreConflict,
   type DraftTakeSlot,
+  returnBesidePick,
 } from "./draft-takes";
 import type { DraftRestoreExpectation } from "@traycer-clients/shared/landing-send-operations";
 import { hasLegacySendPayload } from "@traycer-clients/shared/undelivered-sends-operations";
@@ -599,6 +600,11 @@ export class DesktopStateService {
   // the pre-update slot. The winning write must still retire that raw ID.
   private readonly pendingDraftSlots = new Map<string, string | null>();
   private readonly takenDraftAddresses = new Map<string, DraftTakeAddress>();
+  /**
+   * By the id a take left its box, the draft that took it back: text deleted
+   * from that one since stays deleted.
+   */
+  private readonly returnedTakes = new Map<string, string>();
   /**
    * By slot key, the draft id a host delete took off that address's row in a
    * window's renderer. The row in the record can still carry it until that
@@ -1955,6 +1961,7 @@ export class DesktopStateService {
     this.draftTakeSlots.clear();
     this.pendingDraftSlots.clear();
     this.takenDraftAddresses.clear();
+    this.returnedTakes.clear();
     this.releasedDraftIds.clear();
     this.admittedDraftEdits.clear();
     this.ledger.blocked = false;
@@ -4406,8 +4413,36 @@ export class DesktopStateService {
           "retired")
     )
       return null;
+    // A deleted row's unsent suffix needs a new id. Only the window
+    // still looking at the exact edit above can install that successor.
+    if (expected.kind === "row" && expected.replaceDeleted) {
+      if (
+        address.kind !== "chat-composer" ||
+        expected.editId === null ||
+        edit.draftId === expected.draftId ||
+        taken !== undefined
+      )
+        return null;
+      const next = admitAuthoredDraftEdit(edit, null);
+      return next && { kind: "admit", slot: { ...next, leased: true } };
+    }
     const slot = admitAuthoredDraftEdit(edit, current);
     return slot === null ? null : { kind: "admit", slot };
+  }
+
+  pendingComposerEdit(
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string,
+  ): boolean {
+    const slot = this.draftTakeSlot(address);
+    if (slot?.draftId !== draftId || slot.editId !== editId) return false;
+    const row = parseMirroredDraftRow(slot.row);
+    return (
+      typeof row?.generation === "number" &&
+      typeof row.syncedGeneration === "number" &&
+      row.generation > row.syncedGeneration
+    );
   }
 
   /** The id the address's edits resolve onto now, if it holds one. */
@@ -4498,6 +4533,7 @@ export class DesktopStateService {
     address: DraftTakeAddress,
     draftId: string,
     clearRevision: number,
+    clearSharedEdit: boolean,
   ): void {
     if (clearRevision !== this.clearRevision) return;
     const slotKey = draftTakeSlotKey(address);
@@ -4510,6 +4546,16 @@ export class DesktopStateService {
     }
     if (resolved !== draftId) return;
     this.releasedDraftIds.set(slotKey, draftId);
+    if (clearSharedEdit) {
+      // No local additions survived the deletion. Publish the empty slot
+      // now, including to windows with no connection to the host.
+      this.installDraftTakeSlot(
+        address,
+        { draftId, row: null, editId: null, leased: true, used: false },
+        null,
+      );
+      return;
+    }
     this.runTurn(() => {
       const unit = this.loadedRecord({
         key: draftTakeRecordKey(address),
@@ -4592,27 +4638,58 @@ export class DesktopStateService {
     const slot =
       this.draftTakeSlot(take.address) ??
       this.unstampedPreClaimSlot(take.address);
-    return slot === null
-      ? newAddress
-      : slot.draftId === take.freshId && !slot.used;
+    if (slot === null) return newAddress;
+    if (slot.draftId === take.freshId && !slot.used) return true;
+    // A pick made in the box since is saved under an id of the window's own.
+    return (
+      take.address.kind === "new-chat" &&
+      !this.returnedTakes.has(take.freshId) &&
+      holdsChoicesOnly(slot.row)
+    );
   }
 
   restoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
     if (!this.canRestoreChatDraftTake(take, newAddress)) return false;
     const submitted = parseMirroredDraftRow(take.submitted);
     if (submitted === null) return false;
+    const stamped = this.draftTakeSlot(take.address);
+    const unstamped =
+      stamped === null ? this.unstampedPreClaimSlot(take.address) : null;
+    const slot = stamped ?? unstamped;
+    const picked = slot === null ? null : parseMirroredDraftRow(slot.row);
+    const draftId =
+      slot === null || picked === null ? take.freshId : slot.draftId;
+    const editId = picked === null ? null : `returned:${take.freshId}`;
+    this.returnedTakes.set(take.freshId, draftId);
     this.installDraftTakeSlot(
       take.address,
       {
-        draftId: take.freshId,
-        row: moveDraftPayload(submitted, take.freshId, take.address.kind),
-        editId: null,
+        draftId,
+        row:
+          picked === null || editId === null
+            ? moveDraftPayload(submitted, draftId, take.address.kind)
+            : returnBesidePick(submitted, { ...picked, draftId }, editId),
+        editId,
         leased: true,
         used: true,
       },
-      null,
+      unstamped === null ? null : unstamped.draftId,
     );
     return true;
+  }
+
+  /** The draft a take went back to, or would go back to now. */
+  chatDraftReturnId(take: DraftTake): string {
+    const returned = this.returnedTakes.get(take.freshId);
+    if (returned !== undefined) return returned;
+    const slot =
+      this.draftTakeSlot(take.address) ??
+      this.unstampedPreClaimSlot(take.address);
+    return take.address.kind === "new-chat" &&
+      slot !== null &&
+      holdsChoicesOnly(slot.row)
+      ? slot.draftId
+      : take.freshId;
   }
 
   private draftTakeSlot(address: DraftTakeAddress): DraftTakeSlot | null {
@@ -5371,6 +5448,21 @@ function neverTypedComposerRow(row: SerializedMirroredDraftRow): boolean {
     (row.origin ?? null) === null &&
     (row.supersedes ?? null) === null &&
     (row.ownerHostId ?? null) === null
+  );
+}
+
+/**
+ * A New bot row with settings or folders the person picked, but no message: a
+ * returned message goes beside them. Anything not known to be empty is a
+ * message of its own.
+ */
+function holdsChoicesOnly(serialized: string | null): boolean {
+  const row = parseMirroredDraftRow(serialized);
+  if (row === null) return false;
+  const captures = row.captures ?? null;
+  return (
+    captures === null &&
+    ((row.content ?? null) === null || isEmptyComposerDocument(row.content))
   );
 }
 

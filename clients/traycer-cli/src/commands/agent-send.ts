@@ -5,11 +5,11 @@ import {
 } from "@traycer/protocol/host/agent/shared";
 import {
   callAgentHostRpcWithDispatch,
-  parseCanonicalHostResponse,
   parseUserInput,
   toAgentCliError,
   type HostRpcDispatch,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId, resolveSenderAgentId } from "../internal/agent-context";
 import { cliError, CliError, CLI_ERROR_CODES } from "../runner/errors";
 import type { CommandFn } from "../runner/runner";

@@ -71,8 +71,8 @@ import {
 } from "./host-door-words";
 import {
   currentCliAuthMode,
-  hostCredentialNamesTeam,
   printableLabel,
+  teamMachineOfHostCredential,
 } from "./managed-host-auth";
 import type { HostAuth } from "./host-auth";
 
@@ -109,6 +109,7 @@ const hostListSchema = z.object({
 /** A row for this host must carry its binding: an environment id, or null for Local. */
 const hostPlacementSchema = z.object({
   environmentId: z.string().min(1).nullable(),
+  kind: z.unknown().optional(),
   owner: z.unknown().optional(),
 });
 
@@ -150,8 +151,9 @@ export interface EnvironmentTarget {
   readonly userId: string;
 }
 
-/** The team a computer belongs to. `name` is null when authn did not state it. */
+/** The team this machine belongs to. `name` is null when authn did not state it. */
 interface OwningTeam {
+  readonly machine: "computer" | "sandbox";
   readonly name: string | null;
 }
 
@@ -201,10 +203,8 @@ function environmentHeld(): CliError {
 }
 
 /** Every save on a team's host. A person changes it in Settings, on their own role. */
-function teamHostRefusal(
-  machine: "computer" | "sandbox",
-  team: OwningTeam,
-): CliError {
+function teamHostRefusal(team: OwningTeam): CliError {
+  const { machine } = team;
   const name = team.name === null ? "" : printableLabel(team.name).trim();
   return cliError({
     code: CLI_ERROR_CODES.CONFIG_TEAM_HOST,
@@ -215,6 +215,12 @@ function teamHostRefusal(
     details: null,
     exitCode: 1,
   });
+}
+
+/** Refuses the save when the host's own credential files name a team. */
+async function refuseTeamHost(): Promise<void> {
+  const machine = await teamMachineOfHostCredential();
+  if (machine !== null) throw teamHostRefusal({ machine, name: null });
 }
 
 const unreachableErrors = new WeakSet<CliError>();
@@ -472,7 +478,7 @@ async function computerPlacement(
     const placement = hostPlacementSchema.safeParse(host);
     if (!placement.success) throw unreadablePlacement();
     placements.add(placement.data.environmentId);
-    team ??= owningTeam(placement.data.owner);
+    team ??= owningTeam(placement.data);
   }
   const [environmentId, ...others] = [...placements];
   if (environmentId === undefined || others.length > 0)
@@ -481,10 +487,15 @@ async function computerPlacement(
 }
 
 /** authn leaves the owner out when it cannot read the team's name, so a missing one is a team. */
-function owningTeam(owner: unknown): OwningTeam | null {
-  const parsed = hostOwnerSchema.safeParse(owner);
-  if (!parsed.success) return { name: null };
-  return parsed.data.kind === "team" ? { name: parsed.data.name } : null;
+function owningTeam(
+  host: z.infer<typeof hostPlacementSchema>,
+): OwningTeam | null {
+  const machine = host.kind === "sandbox" ? "sandbox" : "computer";
+  const parsed = hostOwnerSchema.safeParse(host.owner);
+  if (!parsed.success) return { machine, name: null };
+  return parsed.data.kind === "team"
+    ? { machine, name: parsed.data.name }
+    : null;
 }
 
 const NEVER_ENROLLED: EnvironmentPlacement = { kind: "local", team: null };
@@ -595,11 +606,7 @@ export async function saveConfig<T>(save: {
 }): Promise<T> {
   const signIn = await commandSignIn();
   if (signIn === null) {
-    const mode = currentCliAuthMode();
-    if (mode !== "unreadable" && (await hostCredentialNamesTeam()))
-      throw teamHostRefusal(mode === "managed" ? "sandbox" : "computer", {
-        name: null,
-      });
+    if (currentCliAuthMode() !== "unreadable") await refuseTeamHost();
     return (await save.viaHost(null)) ?? (await save.toFile());
   }
   const inEnvironment = async (target: EnvironmentTarget): Promise<T> => {
@@ -616,19 +623,17 @@ export async function saveConfig<T>(save: {
   let placement: EnvironmentPlacement | undefined;
   try {
     placement = await environmentPlacement(signIn);
-    if (placement.team !== null)
-      throw teamHostRefusal("computer", placement.team);
+    if (placement.team !== null) throw teamHostRefusal(placement.team);
     if (placement.kind === "environment") return await inEnvironment(placement);
   } catch (error) {
     if (!(error instanceof CliError)) throw error;
-    if (placement === undefined && (await hostCredentialNamesTeam()))
-      throw teamHostRefusal("computer", { name: null });
+    if (placement === undefined) await refuseTeamHost();
     if (placement?.kind === "environment" && placementRefusals.has(error)) {
       const { environmentId, team } = await computerPlacement(
         signIn.session,
         placement.hostId,
       );
-      if (team !== null) throw teamHostRefusal("computer", team);
+      if (team !== null) throw teamHostRefusal(team);
       if (environmentId !== null)
         return inEnvironment({ ...placement, environmentId });
     } else {

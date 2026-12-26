@@ -12,6 +12,7 @@ import {
   bindingWithDirectory,
   waitForButton,
   newQueryClient,
+  panelElement,
   renderPanel,
   multiVersionManifest,
   installRecord,
@@ -28,10 +29,13 @@ import {
   renderUpdatesHookWithWritable,
 } from "@/components/settings/panels/__tests__/host-overview-updates-fixture";
 import type { ReactNode } from "react";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 import {
   act,
   cleanup,
   fireEvent,
+  render,
   renderHook,
   screen,
   waitFor,
@@ -3272,7 +3276,6 @@ describe("Settings picks refused by the update restart OPEN", () => {
       vi.mocked(toast.error).mockClear();
       useAppLocalNotificationsStore.getState().activateIdentity("user-1");
       useDesktopDialogStore.setState({ reportIssueAvailable: true });
-      const fallbackShown = observeAnySettingsToast();
       const socketReady = dial.nextSocket();
 
       await act(async () => {
@@ -3285,15 +3288,20 @@ describe("Settings picks refused by the update restart OPEN", () => {
           kind: "fatalError",
           details,
         });
-        await fallbackShown;
       });
 
+      // Outside `act`: one that never ends leaves every later case in this
+      // worker with an empty page.
+      await waitFor(
+        () =>
+          expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
+            "host is restarting for an update",
+          ),
+        { timeout: 3_000 },
+      );
       expect(vi.mocked(toast)).not.toHaveBeenCalledWith(
         "host-a is already installing an update.",
         { id: "host-transport-notice" },
-      );
-      expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
-        "host is restarting for an update",
       );
       expect(vi.mocked(toast.error).mock.calls[0][1]?.cancel).toMatchObject({
         label: "Report issue",
@@ -4256,5 +4264,62 @@ describe("Settings local shutdown response refusals", () => {
     expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
     expect(useDesktopDialogStore.getState().reportIssueAvailable).toBe(true);
     expect(retryPolicy.sleep).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Overview updates — a team viewer on a team's computer", () => {
+  function renderAsViewer(): void {
+    render(
+      <ConfigurationSourceContext.Provider value={teamConfigSource("viewer")}>
+        {panelElement(newQueryClient())}
+      </ConfigurationSourceContext.Provider>,
+    );
+  }
+
+  it("gets Update now", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: false,
+      hostVersion: "1.5.0",
+      overrideHandlers: {
+        "host.update.check": () =>
+          Promise.resolve({
+            outcome: "ok" as const,
+            effectiveIncludePreReleases: false,
+            includePreReleasesSource: "stable-default" as const,
+            manifest: multiVersionManifest(["1.6.0"]),
+          }),
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    renderAsViewer();
+    await selectHostOverviewTab("updates");
+
+    const update = await screen.findByRole("button", { name: "Update now" });
+    expect(update.hasAttribute("disabled")).toBe(false);
+  });
+
+  it("does not get the restart that finishes an old host's update", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: "1.3.0-rc.2",
+      installation: managedInstallation(
+        installRecord("1.3.0-rc.3", null),
+        null,
+      ),
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    renderAsViewer();
+
+    const card = await screen.findByTestId("host-overview-operation-card");
+    expect(card.textContent).toContain(
+      "Update installed — restart host to finish",
+    );
+    expect(screen.queryByTestId("host-overview-operation-restart")).toBeNull();
   });
 });

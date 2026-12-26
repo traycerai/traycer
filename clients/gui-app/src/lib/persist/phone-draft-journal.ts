@@ -1857,7 +1857,15 @@ export class PhoneDraftJournal {
       row: PreferenceFieldRecord;
       undo: (() => void) | undefined;
     } | null,
-    { current, retry }: { current: () => boolean; retry: () => void },
+    {
+      current,
+      retry,
+      onRecovery,
+    }: {
+      current: () => boolean;
+      retry: () => void;
+      onRecovery?: () => void;
+    },
   ):
     | { status: "restored" | "unacknowledged"; draftId: string | null }
     | "refused" {
@@ -1867,6 +1875,7 @@ export class PhoneDraftJournal {
     const key = stampDraftKey(owner, address);
     const marker = receiptKey(owner, scope);
     const ids = new Set<string>();
+    let recoveryCallback: (() => void) | undefined;
     try {
       this.commits.commitGranted();
       this.drain();
@@ -1892,6 +1901,7 @@ export class PhoneDraftJournal {
         before,
         before,
       );
+      recoveryCallback = onRecovery;
       if (
         !this.appendRestore(
           change,
@@ -1906,12 +1916,16 @@ export class PhoneDraftJournal {
       if (!this.canInstall(key, change.value, current)) return "refused";
       return { status: "restored", draftId: fresh };
     } catch {
-      this.retryRestore(ids, retry);
+      this.retryRestore(ids, retry, recoveryCallback);
       return "refused";
     }
   }
 
-  private retryRestore(ids: ReadonlySet<string>, retry: () => void): void {
+  private retryRestore(
+    ids: ReadonlySet<string>,
+    retry: () => void,
+    onRecovery: (() => void) | undefined,
+  ): void {
     if (!this.current()) return;
     // A failed predecessor already has a Retry action. Otherwise the
     // active batch may be durable, so recover it before waking the driver.
@@ -1921,6 +1935,7 @@ export class PhoneDraftJournal {
         this.refreshDue = true;
       }, ids);
     }
+    onRecovery?.();
     void this.commits.afterRetry().then((saved) => {
       if (saved && this.current()) retry();
     });

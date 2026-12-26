@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type JSHandle, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures";
 
 /**
@@ -34,6 +34,8 @@ const FAR_SENTENCE =
 /** Frames sampled per landing check: long enough to both catch the real
  *  settle and give a late, wrong correction room to show up. */
 const LANDING_SAMPLE_FRAMES = 45;
+/** The fixture's `composerOverlayHeight`. */
+const MESSAGE_BOX_HEIGHT = 160;
 
 async function open(page: Page): Promise<void> {
   await page.setViewportSize({ width: 900, height: 700 });
@@ -126,29 +128,239 @@ function assertLandsAndHolds(samples: readonly boolean[]): void {
   ).toBe(true);
 }
 
-test("reveals a matched sentence far below the fold inside the viewport, holds it there, and a find-next hop to a second, farther occurrence does the same", async ({
+/**
+ * Why the current match cannot be read where it stands, or `null` when it can.
+ * `around` is words that stand around the expected match: the count label
+ * changes before the new match is painted, while the last one is still lit.
+ * Hit testing is what sees the find bar, the button to the latest message, a
+ * fold's edge and an ellipsis alike. The message box is not in the fixture:
+ * `MESSAGE_BOX_HEIGHT` is the room the page leaves for it.
+ */
+async function whatHidesTheMatch(
+  page: Page,
+  around: string,
+): Promise<string | null> {
+  return page.evaluate(
+    ({ around, scrollSelector, boxHeight }) => {
+      const active = [...CSS.highlights].find(([name]) =>
+        name.startsWith("traycer-find-active"),
+      )?.[1];
+      const range = active === undefined ? undefined : [...active][0];
+      if (!(range instanceof Range)) return "no match is painted";
+      const scroller = document.querySelector<HTMLElement>(scrollSelector);
+      const parent = range.startContainer.parentElement;
+      if (scroller === null || parent === null) return "no transcript";
+      if (!range.startContainer.textContent?.includes(around))
+        return "another match is still the lit one";
+      const { left, right, top, bottom } = range.getBoundingClientRect();
+      if (right === left) return "the match is not drawn";
+      if (bottom > scroller.getBoundingClientRect().bottom - boxHeight)
+        return "under the message box";
+      for (const x of [left + 1, right - 1]) {
+        const hit = document.elementFromPoint(x, (top + bottom) / 2);
+        if (hit !== parent)
+          return `covered by ${hit?.outerHTML.slice(0, 120) ?? "nothing"}`;
+      }
+      return null;
+    },
+    { around, scrollSelector: SCROLL, boxHeight: MESSAGE_BOX_HEIGHT },
+  );
+}
+
+test("every match ends where it can be read", async ({ page }) => {
+  await open(page);
+  await openFindAndSearch(page, "emberquill");
+  // The chat opens at its end, with every match above.
+  for (const [place, around] of [
+    ["4 of 4", "Midway"],
+    ["1 of 4", "about the"],
+    ["2 of 4", "ends it"],
+    ["3 of 4", "is folded"],
+  ]) {
+    await expect(page.getByText(place, { exact: true })).toBeVisible();
+    await expect
+      .poll(() => whatHidesTheMatch(page, around), { message: place })
+      .toBeNull();
+    await page.locator(FIND_INPUT).press("Enter");
+  }
+});
+
+for (const [chat, turns] of [
+  ["a chat that does not fill the view", 1],
+  ["a long chat", 14],
+] as const) {
+  test(`a match in the first message of ${chat} can be read, and the message never moves for find`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.goto(`${fixture("chat-find-scroll-model")}?turns=${turns}`);
+    await nextFrames(page, 6);
+    const first = page.getByText("Question 0:");
+    await page.locator(SCROLL).evaluate((scroller) => {
+      scroller.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -1, bubbles: true }),
+      );
+      scroller.scrollTop = 0;
+    });
+    await expect(first).toBeInViewport();
+    const before = await first.boundingBox();
+    const expectUnmoved = async (): Promise<void> => {
+      await nextFrames(page, 10);
+      expect(await first.boundingBox()).toEqual(before);
+    };
+    const openFindBar = async (): Promise<void> => {
+      await page.evaluate(() => window.__chatFindScrollProbe?.openFind());
+      await expect(page.locator(FIND_INPUT)).toBeVisible();
+      await expectUnmoved();
+    };
+
+    await openFindBar();
+
+    await openFindAndSearch(page, "Question 0");
+    await expect.poll(() => whatHidesTheMatch(page, "Question 0")).toBeNull();
+    await expectUnmoved();
+
+    await page.getByRole("button", { name: "Close find" }).click();
+    await expect(page.locator(FIND_INPUT)).toBeHidden();
+    await expectUnmoved();
+
+    await openFindBar();
+  });
+}
+
+/** The painted current match's words, and the message they are in. */
+async function litMatch(
+  page: Page,
+): Promise<{ readonly words: string; readonly messageId: string } | null> {
+  return page.evaluate(() => {
+    const active = [...CSS.highlights].find(([name]) =>
+      name.startsWith("traycer-find-active"),
+    )?.[1];
+    const range = active === undefined ? undefined : [...active][0];
+    if (!(range instanceof Range)) return null;
+    const message =
+      range.startContainer.parentElement?.closest<HTMLElement>(
+        "[data-message-id]",
+      );
+    const messageId = message?.dataset.messageId;
+    return messageId === undefined
+      ? null
+      : { words: range.toString(), messageId };
+  });
+}
+
+async function expectLitWords(page: Page, typed: string): Promise<void> {
+  await expect
+    .poll(async () => (await litMatch(page))?.words.toLowerCase())
+    .toBe(typed.toLowerCase());
+}
+
+interface LetterWatch {
+  readonly stop: () => readonly number[];
+}
+
+/**
+ * Samples, once per animation frame until stopped, the top of the first letter
+ * of the match that is lit now. It holds on to the text node, not the
+ * highlight, which may be painted anew between frames.
+ */
+async function watchLitLetter(page: Page): Promise<JSHandle<LetterWatch>> {
+  return page.evaluateHandle((): LetterWatch => {
+    const active = [...CSS.highlights].find(([name]) =>
+      name.startsWith("traycer-find-active"),
+    )?.[1];
+    const range = active === undefined ? undefined : [...active][0];
+    if (!(range instanceof Range)) throw new Error("no match is painted");
+    const { startContainer, startOffset } = range;
+    const letter = document.createRange();
+    const tops: number[] = [];
+    let frame = 0;
+    const sample = (): void => {
+      letter.setStart(startContainer, startOffset);
+      letter.setEnd(startContainer, startOffset + 1);
+      tops.push(letter.getBoundingClientRect().top);
+      frame = requestAnimationFrame(sample);
+    };
+    sample();
+    return {
+      stop: () => {
+        cancelAnimationFrame(frame);
+        return tops;
+      },
+    };
+  });
+}
+
+test("typing a word keeps the current match in the same message", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(() => window.__chatFindScrollProbe?.openFind());
+  const input = page.locator(FIND_INPUT);
+  await expect(input).toBeVisible();
+
+  const messages: string[] = [];
+  let typed = "";
+  for (const letter of "Question") {
+    typed += letter;
+    await input.press(letter);
+    // The lit words growing to what is typed is this letter's search, landed.
+    await expectLitWords(page, typed);
+    const lit = await litMatch(page);
+    messages.push(lit?.messageId ?? "nothing lit");
+  }
+
+  // "Qu" is also in the "quick" of the reply above the question, so the match
+  // moves on once, at the third letter, and rests there.
+  const settled = messages.slice(2);
+  expect(settled).toEqual(settled.map(() => settled[0]));
+});
+
+test("typing more of a match that stays never moves it, in any frame", async ({
+  page,
+}) => {
+  await open(page);
+  for (const [start, rest] of [
+    // A short sentence in a reply far taller than the view.
+    ["glimmerfrost", " mark"],
+    // A note's line, cut by an ellipsis until the match is in it.
+    ["about the emb", "erq"],
+  ] as const) {
+    await openFindAndSearch(page, start);
+    await expectLitWords(page, start);
+    await nextFrames(page, LANDING_SAMPLE_FRAMES);
+
+    let typed: string = start;
+    for (const letter of rest) {
+      typed += letter;
+      const watch = await watchLitLetter(page);
+      await page.locator(FIND_INPUT).press(letter === " " ? "Space" : letter);
+      await expectLitWords(page, typed);
+      // Room for a late correction to show.
+      await nextFrames(page, 20);
+      const tops = await watch.evaluate((running) => running.stop());
+      await watch.dispose();
+
+      expect(tops.length).toBeGreaterThan(10);
+      expect(
+        tops.filter((top) => top !== tops[0]),
+        `"${typed}" moved the match: ${tops.join(" ")}`,
+      ).toEqual([]);
+    }
+  }
+});
+
+test("reveals the matched sentence nearest above the reader, holds it there, and a find-next hop to a second, distant occurrence does the same", async ({
   page,
 }) => {
   await open(page);
   const scroll = page.locator(SCROLL);
   await expect(scroll).toBeVisible();
 
-  // Starts at the top: the near occurrence (around turn 5) is off-screen.
-  await expect(page.getByText(NEAR_SENTENCE)).not.toBeInViewport();
+  // The chat opens at its end, with both occurrences above.
+  await expect(page.getByText(FAR_SENTENCE)).not.toBeInViewport();
 
   await openFindAndSearch(page, NEEDLE);
-
-  const nearSamples = await sampleSentenceFullyInsideScroller(
-    page,
-    NEAR_SENTENCE,
-    LANDING_SAMPLE_FRAMES,
-  );
-  assertLandsAndHolds(nearSamples);
-
-  // After the first match lands and holds through the full 45-frame sample,
-  // Enter requests the second occurrence in a different row farther down,
-  // which must issue and land a brand-new real scroll.
-  await page.locator(FIND_INPUT).press("Enter");
 
   const farSamples = await sampleSentenceFullyInsideScroller(
     page,
@@ -157,7 +369,19 @@ test("reveals a matched sentence far below the fold inside the viewport, holds i
   );
   assertLandsAndHolds(farSamples);
 
-  // The near occurrence scrolled out of view behind the hop - proof this is
+  // After the first match lands and holds through the full 45-frame sample,
+  // Enter requests the other occurrence in a different row farther up, which
+  // must issue and land a brand-new real scroll.
+  await page.locator(FIND_INPUT).press("Enter");
+
+  const nearSamples = await sampleSentenceFullyInsideScroller(
+    page,
+    NEAR_SENTENCE,
+    LANDING_SAMPLE_FRAMES,
+  );
+  assertLandsAndHolds(nearSamples);
+
+  // The far occurrence scrolled out of view behind the hop - proof this is
   // a real second navigation, not a stale paint left over from the first.
-  await expect(page.getByText(NEAR_SENTENCE)).not.toBeInViewport();
+  await expect(page.getByText(FAR_SENTENCE)).not.toBeInViewport();
 });

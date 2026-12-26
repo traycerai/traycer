@@ -20,10 +20,17 @@ import {
   hostServiceWriteLatches,
   useHostServiceWriteLatchStore,
 } from "@/components/settings/panels/host-service-write-latch-store";
+import { HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/host-service-register-response-timeout";
 import type { HostRpcRegistry } from "@/lib/host";
 
-/** How long a probable register-restart holds the page without other release. */
-const REGISTER_RESTART_LATCH_MS = 45_000;
+/**
+ * How long a probable register-restart holds the page without other release:
+ * the request's own response budget plus 15 s for a restart that outlasts a
+ * lost settle or an unmounted panel. A settled answer or a scope flip still
+ * releases it at once.
+ */
+const REGISTER_RESTART_LATCH_MS =
+  HOST_SERVICE_REGISTER_RESPONSE_TIMEOUT_MS + 15_000;
 /** How long an accepted deregister holds it - the detached CLI can fail late. */
 const DEREGISTER_ACCEPTED_LATCH_MS = 60_000;
 

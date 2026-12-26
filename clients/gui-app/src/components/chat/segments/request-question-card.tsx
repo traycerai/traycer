@@ -41,6 +41,8 @@ import {
   RequestAnswerPlacementsContext,
   settledByPerson,
   useRequestAnswerDownLink,
+  useSettler,
+  type RequestSettler,
 } from "@/components/chat/segments/request-answer-links";
 import {
   requestTitle,
@@ -53,6 +55,16 @@ import {
   REQUEST_END_TARGET,
   REQUEST_PRIMARY_TARGET,
 } from "@/components/chat/segments/request-look";
+import {
+  questionBodyFindUnitId,
+  questionIndexOfFindUnit,
+  questionLabelFindUnitId,
+  questionTitleFindUnitId,
+} from "@/components/chat/segments/question-find-units";
+import {
+  useCardFind,
+  type CardFind,
+} from "@/stores/chats/chat-find-force-store-context";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -159,6 +171,7 @@ function OpenQuestionCard(props: {
   };
   return (
     <QuestionCardBody
+      requestId={requestId}
       input={input}
       draftOf={draftOf}
       disabled={!mayAnswer || session.busy}
@@ -195,13 +208,21 @@ function OpenQuestionCard(props: {
   );
 }
 
-/** Who answered first, when someone else settled what this window was editing. */
-function preemptedBy(
-  by: ChatRequestSettlement["by"],
-  session: RequestSession<"input">,
+/**
+ * The person who settled a request. An owner on a team's computer can be any
+ * member, so the role names the owner only to a reader who isn't one.
+ */
+function settlerName(
+  settlement: ChatRequestSettlement,
+  session: Pick<RequestSession<ChatRequest["kind"]>, "isOwner" | "ownerName">,
+  settler: RequestSettler,
 ): string {
-  if (by !== "owner") return "A teammate";
-  if (session.isOwner) return "You";
+  if (settler === "viewer") return "You";
+  if (settler === "other" && settlement.byName !== undefined) {
+    return settlement.byName;
+  }
+  if (settlement.by !== "owner") return "A teammate";
+  if (session.isOwner) return settler === "other" ? "A teammate" : "You";
   return session.ownerName ?? "The chat owner";
 }
 
@@ -214,6 +235,7 @@ function useQuestionOutcome(
   session: RequestSession<"input">,
 ): { look: OutcomeLook; delivery: "queued" | "delivered" | null } {
   const look = outcomeLook(settlement.outcome);
+  const settler = useSettler(settlement);
   if (settlement.outcome !== "answered") return { look, delivery: null };
   // The transcript index can confirm delivery before the answer body loads.
   // A request disappearing from the queue alone can also mean it was dropped.
@@ -233,7 +255,10 @@ function useQuestionOutcome(
   }
   return {
     look:
-      settlement.by === "owner" && session.isOwner
+      settlement.by === "owner" &&
+      session.isOwner &&
+      settler !== "other" &&
+      settlement.byName === undefined
         ? look
         : { ...look, verdict: "Answered" },
     delivery: null,
@@ -256,6 +281,7 @@ function SettledQuestionCard(props: {
     session,
   );
   const answered = settlement.outcome === "answered";
+  const settler = useSettler(settlement);
   const preempted =
     session.draft !== null &&
     !session.draft.sent &&
@@ -265,6 +291,7 @@ function SettledQuestionCard(props: {
   else if (settlement.outcome === "skipped") frozen = "skipped";
   return (
     <QuestionCardBody
+      requestId={props.requestId}
       input={input}
       draftOf={(field) =>
         draftFromValue(field, settledFieldValue(settlement, field))
@@ -276,25 +303,28 @@ function SettledQuestionCard(props: {
       actions={FROZEN_ACTIONS}
       footerOverride={
         delivery === "queued" ? (
-          <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-input pt-2">
-            <RequestWhy>
-              {session.running
-                ? "Your answer will be sent after this step."
-                : "Your answer is waiting for the agent."}
-            </RequestWhy>
-            <InterruptNow requestId={props.requestId} session={session} />
-          </div>
+          <QueuedAnswerFooter
+            requestId={props.requestId}
+            session={session}
+            theirs={settler === "other"}
+          />
         ) : null
       }
       settled={{
         head: {
           ...look,
           subject: (
-            <QuestionSummary
-              input={input}
-              settlement={settlement}
-              answerOnly={delivery !== null}
-            />
+            <>
+              <QuestionSummary
+                input={input}
+                settlement={settlement}
+                answerOnly={delivery !== null}
+              />
+              {settlement.byName === undefined ||
+              settlement.outcome !== "answered"
+                ? null
+                : ` · answered by ${settlement.byName}`}
+            </>
           ),
           mono: false,
           at: settlement.at,
@@ -303,7 +333,7 @@ function SettledQuestionCard(props: {
             <>
               {preempted ? (
                 <RequestWhy>
-                  {`${preemptedBy(settlement.by, session)} answered this a moment ago. Your answer was not sent.`}
+                  {`${settlerName(settlement, session, settler)} answered this a moment ago. Your answer was not sent.`}
                 </RequestWhy>
               ) : null}
               <UndeliveredNotice
@@ -318,7 +348,7 @@ function SettledQuestionCard(props: {
           ) : null,
         },
         frozen,
-        outcomeLine: questionOutcomeLine(settlement, session),
+        outcomeLine: questionOutcomeLine(settlement, session, settler),
       }}
     />
   );
@@ -346,21 +376,15 @@ const FROZEN_ACTIONS: CardActions = {
 function questionOutcomeLine(
   settlement: ChatRequestSettlement,
   session: RequestSession<"input">,
+  settler: RequestSettler,
 ): string | null {
   if (settlement.outcome === "withdrawn") {
     return "The agent no longer needs an answer.";
   }
   if (settlement.outcome !== "skipped") return null;
-  switch (settlement.by) {
-    case "owner":
-      return session.isOwner
-        ? "You skipped it."
-        : `${session.ownerName ?? "The chat owner"} skipped it.`;
-    case "member":
-      return "A teammate skipped it.";
-    default:
-      return null;
-  }
+  return settledByPerson(settlement)
+    ? `${settlerName(settlement, session, settler)} skipped it.`
+    : null;
 }
 
 /**
@@ -439,14 +463,16 @@ export function SettledFacts(props: {
   >;
 }): ReactNode {
   const { settlement, session } = props;
+  const person = settlerName(settlement, session, useSettler(settlement));
   const decidedAt = useMessageTime(settlement.at);
   const toldAt = useMessageTime(session.toldAt ?? settlement.at);
-  const who = {
-    owner: session.isOwner ? "You" : (session.ownerName ?? "The chat owner"),
-    member: "A teammate",
+  const role = {
+    owner: person,
+    member: person,
     agent: "The agent",
     host: "Traycer",
   }[settlement.by];
+  const who = settlement.byName ?? role;
   // A question answered in a message was settled by the agent reading it; the
   // person wrote the answer, so the line's verdict says it all.
   const decided =
@@ -483,6 +509,30 @@ export function UndeliveredNotice(props: {
         The agent gets this when it finishes its current step.
       </RequestWhy>
       <InterruptNow requestId={props.requestId} session={props.session} />
+    </div>
+  );
+}
+
+/** What an answer the agent has not received yet waits for. */
+function QueuedAnswerFooter(props: {
+  readonly requestId: string;
+  readonly session: InterruptSession;
+  readonly theirs: boolean;
+}): ReactNode {
+  const { requestId, session, theirs } = props;
+  if (theirs) {
+    return (
+      <UndeliveredNotice requestId={requestId} undelivered session={session} />
+    );
+  }
+  return (
+    <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-input pt-2">
+      <RequestWhy>
+        {session.running
+          ? "Your answer will be sent after this step."
+          : "Your answer is waiting for the agent."}
+      </RequestWhy>
+      <InterruptNow requestId={requestId} session={session} />
     </div>
   );
 }
@@ -533,6 +583,7 @@ interface CardActions {
  * page), the option the agent recommends, and the actions in the footer.
  */
 function QuestionCardBody(props: {
+  readonly requestId: string;
   readonly input: ChatRequestInput;
   readonly draftOf: (field: RequestField) => FieldDraft;
   readonly disabled: boolean;
@@ -549,21 +600,26 @@ function QuestionCardBody(props: {
     readonly outcomeLine: string | null;
   } | null;
 }): ReactNode {
-  const { input, actions, settled } = props;
-  const [page, setPage] = useState(0);
+  const { requestId, input, actions, settled } = props;
+  const find = useCardFind(requestId);
+  const { page: safePage, setPage } = useQuestionPage(
+    requestId,
+    input.fields.length,
+    find,
+  );
   const paged = input.fields.length > 1;
-  const safePage = Math.min(page, input.fields.length - 1);
   const field = input.fields[safePage];
   // A frozen card's footer is the last page's: what was sent, or skipped.
   const isLast = settled !== null || safePage === input.fields.length - 1;
   // A page shows one field: with no title of its own, that field's question
   // is what the page asks.
-  const title = input.title ?? field.label;
+  const titleIsLabel = input.title === null;
   const next = (): void => setPage(safePage + 1);
   const onEnter = enterAction(props.disabled, isLast, actions, next);
   const sentence = settled && settled.outcomeLine;
   return (
     <RequestShell
+      find={find}
       label="Question from the agent"
       kind="Question"
       askedAt={props.askedAt}
@@ -593,11 +649,19 @@ function QuestionCardBody(props: {
         )
       }
     >
-      <RequestAsk>{title}</RequestAsk>
+      <QuestionTitle
+        requestId={requestId}
+        input={input}
+        field={titleIsLabel ? field : null}
+      />
       <FieldControl
         key={field.fieldId}
+        findUnits={{
+          label: questionLabelFindUnitId(requestId, safePage),
+          body: questionBodyFindUnitId(requestId, safePage),
+        }}
         field={field}
-        showLabel={input.title !== null}
+        showLabel={!titleIsLabel}
         draft={props.draftOf(field)}
         disabled={props.disabled}
         mentionRoots={props.mentionRoots}
@@ -607,6 +671,52 @@ function QuestionCardBody(props: {
       {sentence === null ? null : <RequestWhy>{sentence}</RequestWhy>}
     </RequestShell>
   );
+}
+
+/** What the card asks: `field`'s question where the page shows it alone, else the title. */
+function QuestionTitle(props: {
+  readonly requestId: string;
+  readonly input: ChatRequestInput;
+  readonly field: RequestField | null;
+}): ReactNode {
+  const { field, input, requestId } = props;
+  const title = field === null ? input.title : field.label;
+  if (title === null) return null;
+  return (
+    <div
+      data-chat-find-unit={
+        field === null
+          ? questionTitleFindUnitId(requestId)
+          : questionLabelFindUnitId(requestId, input.fields.indexOf(field))
+      }
+    >
+      <RequestAsk>{title}</RequestAsk>
+    </div>
+  );
+}
+
+/**
+ * The page a card of `count` questions shows. A match on another page turns the
+ * card as the reader would, so it stays there after find.
+ */
+function useQuestionPage(
+  requestId: string,
+  count: number,
+  find: CardFind | null,
+): { readonly page: number; readonly setPage: (page: number) => void } {
+  const [page, setPage] = useState(0);
+  const matched =
+    find === null
+      ? null
+      : questionIndexOfFindUnit(requestId, count, find.activeUnitId);
+  if (matched !== null && matched !== page) setPage(matched);
+  return {
+    page: Math.min(page, count - 1),
+    setPage: (next) => {
+      find?.release();
+      setPage(next);
+    },
+  };
 }
 
 /**
@@ -708,6 +818,7 @@ function skipLabel(frozen: FrozenAnswer, paged: boolean): string {
 
 /** One field's control, with the agent's recommendation tagged beside it. */
 function FieldControl(props: {
+  readonly findUnits: { readonly label: string; readonly body: string };
   readonly field: RequestField;
   readonly showLabel: boolean;
   readonly draft: FieldDraft;
@@ -716,7 +827,7 @@ function FieldControl(props: {
   readonly onEnter: (() => void) | null;
   readonly onChange: (next: FieldDraft) => void;
 }): ReactNode {
-  const { field, draft, onChange } = props;
+  const { field, findUnits, draft, onChange } = props;
   // The custom-answer field opens for typing only when the person picks it,
   // never because a card with a typed answer scrolled into view.
   const [otherPicked, setOtherPicked] = useState(false);
@@ -728,48 +839,57 @@ function FieldControl(props: {
   const recommendedText =
     recommended === null || recommended.text === null ? null : (
       <span className="min-w-0 text-ui-xs break-words text-muted-foreground">
-        Recommended: {recommended.text}
+        <span data-find-skip="">Recommended: </span>
+        {recommended.text}
       </span>
     );
-  const label = (
-    <>
-      {props.showLabel ? (
-        <span className="text-foreground/90">{field.label}</span>
-      ) : null}
-      {field.details === null ? null : (
-        <InterviewMarkdown
-          markdown={field.details}
-          className="text-muted-foreground"
-        />
-      )}
-    </>
-  );
-  if (field.type === "text") {
-    return (
-      <div className="flex flex-col gap-1.5">
-        {label}
-        <div
-          role="presentation"
-          onMouseDown={focusAnswerOnFramePress}
-          className={cn(
-            "flex w-full min-w-0 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
-            props.disabled && "bg-input/50 dark:bg-input/80",
-          )}
-        >
-          <RequestAnswerEditor
-            content={draft.content}
-            text={draft.text}
-            accessibleName={field.label}
-            placeholder={OTHER_PLACEHOLDER}
-            disabled={props.disabled}
-            startLive={false}
-            mentionRoots={props.mentionRoots}
-            onChange={editText}
-            onEnter={props.onEnter}
-          />
-        </div>
+  const label = props.showLabel ? (
+    <span data-chat-find-unit={findUnits.label} className="text-foreground/90">
+      {field.label}
+    </span>
+  ) : null;
+  const details =
+    field.details === null ? null : (
+      <InterviewMarkdown
+        markdown={field.details}
+        className="text-muted-foreground"
+      />
+    );
+  const inBody = (body: ReactNode): ReactNode => (
+    <div className="flex flex-col gap-1.5">
+      {label}
+      <div
+        data-chat-find-unit={findUnits.body}
+        className="flex flex-col gap-1.5"
+      >
+        {details}
+        {body}
         {recommendedText}
       </div>
+    </div>
+  );
+  if (field.type === "text") {
+    return inBody(
+      <div
+        role="presentation"
+        onMouseDown={focusAnswerOnFramePress}
+        className={cn(
+          "flex w-full min-w-0 rounded-sm border border-input px-2.5 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30",
+          props.disabled && "bg-input/50 dark:bg-input/80",
+        )}
+      >
+        <RequestAnswerEditor
+          content={draft.content}
+          text={draft.text}
+          accessibleName={field.label}
+          placeholder={OTHER_PLACEHOLDER}
+          disabled={props.disabled}
+          startLive={false}
+          mentionRoots={props.mentionRoots}
+          onChange={editText}
+          onEnter={props.onEnter}
+        />
+      </div>,
     );
   }
   const multi = field.type === "multiChoice";
@@ -786,9 +906,8 @@ function FieldControl(props: {
         : [...draft.optionIds, optionId],
     });
   };
-  return (
-    <div className="flex flex-col gap-1.5">
-      {label}
+  return inBody(
+    <>
       <ul className="m-0 flex list-none flex-col gap-1.5 pl-0">
         {field.options.map((option) => (
           <li key={option.id}>
@@ -845,8 +964,7 @@ function FieldControl(props: {
           onEdit={editText}
         />
       ) : null}
-      {recommendedText}
-    </div>
+    </>,
   );
 }
 
@@ -864,11 +982,13 @@ function OtherAnswer(props: {
   const { draft } = props;
   if (!draft.otherSelected) {
     return (
-      <OtherPickRow
-        disabled={props.disabled}
-        recommendedTag={props.recommendedTag}
-        onSelect={props.onSelect}
-      />
+      <div data-find-skip="" className="contents">
+        <OtherPickRow
+          disabled={props.disabled}
+          recommendedTag={props.recommendedTag}
+          onSelect={props.onSelect}
+        />
+      </div>
     );
   }
   return (
@@ -896,7 +1016,10 @@ function OtherAnswer(props: {
  */
 function RecommendedTag(): ReactNode {
   return (
-    <span className="pointer-events-none relative z-10 ml-auto flex shrink-0 items-center text-ui-xs text-muted-foreground">
+    <span
+      data-find-skip=""
+      className="pointer-events-none relative z-10 ml-auto flex shrink-0 items-center text-ui-xs text-muted-foreground"
+    >
       <Star
         aria-hidden
         className="hidden size-3.5 fill-warning text-warning @max-md:block"

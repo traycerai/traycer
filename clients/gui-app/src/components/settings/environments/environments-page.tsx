@@ -289,7 +289,11 @@ function useEnvironmentsFleetData(input: {
     [rawEnvironments, preview, searching],
   );
   const { hostsByEnvironmentId, failedEnvironmentIds, retryFailed } =
-    useEnvironmentHostLists(environmentIds, environmentIds.length > 0);
+    useEnvironmentHostLists(
+      environmentIds,
+      environmentIds.length > 0,
+      "left-out",
+    );
   const personalId = rawEnvironments?.find(
     (entry) => entry.ownerKind === "user",
   )?.environmentId;
@@ -858,6 +862,7 @@ function EnvironmentsMasterDetailFrame(props: {
     <SettingsMasterDetail
       phoneDetailHidden={false}
       railLabel="Environments"
+      railSize="default"
       mobileSelect={null}
       rail={props.leftListPane}
     >

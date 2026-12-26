@@ -96,6 +96,20 @@ function registerWarmEpic(
   });
 }
 
+/** Replaces one chat of a task `warmEpic` registered, as its session would. */
+export function updateWarmEpicChat(epicId: string, chat: ChatProjection): void {
+  const handle = handles.find((opened) => opened.epicId === epicId);
+  if (handle === undefined) throw new Error(`${epicId} is not warm`);
+  act(() => {
+    handle.store.setState((state) => ({
+      chats: {
+        ...state.chats,
+        byId: { ...state.chats.byId, [chat.id]: chat },
+      },
+    }));
+  });
+}
+
 /** Gives a task `warmEpic` registered its live title, as its session holds it. */
 export function titleWarmEpic(epicId: string, title: string): void {
   const handle = handles.find((opened) => opened.epicId === epicId);

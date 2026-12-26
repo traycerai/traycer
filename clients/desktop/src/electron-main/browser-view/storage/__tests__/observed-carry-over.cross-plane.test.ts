@@ -229,6 +229,7 @@ describe("carry-over loop, desktop side of the wire", () => {
   it("applies the host's observation and echoes exactly the shared fixture's delta, once", async () => {
     const deltas: BrowserPrimaryProfileDelta[] = [];
     const observer = new BrowserCookieChangeObserver({
+      isJustUsed: () => false,
       cookies: harness.jar,
       emit: (delta) => deltas.push(delta),
       now: () => Date.now(),
@@ -291,6 +292,7 @@ describe("carry-over loop, desktop side of the wire", () => {
     // landed, which passes only while the machine is idle.
     const releases: Promise<void>[] = [];
     const observer = new BrowserCookieChangeObserver({
+      isJustUsed: () => false,
       cookies: harness.jar,
       emit: () => undefined,
       now: () => Date.now(),
@@ -353,6 +355,7 @@ describe("orphan observer mark on an unchanged replay (ticket 03 fixup-01)", () 
   it("refuses a stale replay after the desktop overwrites an unchanged survivor's key, instead of overwriting the desktop's login", async () => {
     const releases: Promise<void>[] = [];
     const observer = new BrowserCookieChangeObserver({
+      isJustUsed: () => false,
       cookies: harness.jar,
       emit: () => undefined,
       now: () => Date.now(),
@@ -424,6 +427,7 @@ describe("orphan observer mark on an unchanged replay (ticket 03 fixup-01)", () 
   it("arms one mark per actual write when the same key repeats within one apply", async () => {
     const releases: Promise<void>[] = [];
     const observer = new BrowserCookieChangeObserver({
+      isJustUsed: () => false,
       cookies: harness.jar,
       emit: () => undefined,
       now: () => Date.now(),

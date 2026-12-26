@@ -26,7 +26,6 @@ interface FlowInstance {
   };
   readonly zoomTo: (zoom: number) => void;
   readonly setCenter: (x: number, y: number, options: object) => void;
-  readonly fitView: (options: object) => void;
   readonly setViewport: (viewport: {
     readonly x: number;
     readonly y: number;
@@ -70,7 +69,6 @@ vi.mock("@xyflow/react", async () => {
           screenToFlowPosition: (point) => point,
           zoomTo: () => undefined,
           setCenter: () => undefined,
-          fitView: () => undefined,
           setViewport: () => Promise.resolve(true),
         });
       }, [onInit]);

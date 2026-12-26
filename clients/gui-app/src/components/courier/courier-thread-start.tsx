@@ -1,6 +1,7 @@
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import type { ReactNode } from "react";
+import { THREAD_OPENING_FIND_ID } from "@/components/courier/courier-find-units";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { displayTitle } from "@/lib/display-title";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
@@ -15,6 +16,11 @@ import {
   NEW_THREAD_NOTE,
   newThreadTitle,
 } from "@/components/courier/new-thread-words";
+import {
+  useThreadStarter,
+  type ThreadOpener,
+  type ThreadStarter,
+} from "@/components/courier/thread-starter";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -47,12 +53,15 @@ export function CourierThreadStart(props: {
   readonly chatId: string;
   readonly sessionHostId: string | null;
   readonly hasMessages: boolean;
+  /** Who wrote the thread's first message, where that is loaded. */
+  readonly opener: ThreadOpener | null;
 }): ReactNode {
   const facts = useEpicStore(
     useShallow((s) => threadStartFacts(s, props.chatId)),
   );
   const start = useThreadStart(props.chatId);
   const message = useThreadStartMessage(props.chatId);
+  const starter = useThreadStarter(props.chatId, props.opener);
   if (facts === null) return null;
   if (facts.anchorMessageId === null && !props.hasMessages) {
     return (
@@ -67,7 +76,7 @@ export function CourierThreadStart(props: {
   return (
     <ThreadOpening
       title={facts.title}
-      line={<StartedLine facts={facts} start={start} />}
+      line={<StartedLine facts={facts} start={start} starter={starter} />}
       message={message}
     />
   );
@@ -85,7 +94,12 @@ export function SentThreadStart(props: {
   return (
     <ThreadOpening
       title={props.title}
-      line={<StartedByYou suffix={fromMessageSuffix(props.anchorAt)} />}
+      line={
+        <StartedBy
+          starter={{ kind: "you" }}
+          suffix={fromMessageSuffix(props.anchorAt)}
+        />
+      }
       message={props.message}
     />
   );
@@ -100,6 +114,7 @@ function ThreadOpening(props: {
   const readingWidth = useReadingWidthStyle();
   return (
     <div
+      data-chat-find-unit={THREAD_OPENING_FIND_ID}
       className={cn(
         CHAT_TRANSCRIPT_COLUMN_CLASS,
         "pt-6 pb-4",
@@ -114,7 +129,12 @@ function ThreadOpening(props: {
         <h2 className="m-0 mt-1.5 text-title-md font-bold text-foreground">
           {displayTitle(title, "thread")}
         </h2>
-        <p className="m-0 text-ui-sm text-muted-foreground">{line}</p>
+        <p
+          data-find-skip=""
+          className="m-0 max-w-full text-ui-sm wrap-anywhere text-muted-foreground"
+        >
+          {line}
+        </p>
       </div>
       {message === null ? null : (
         <CourierThreadStartMessage
@@ -135,22 +155,32 @@ function ThreadOpening(props: {
 function StartedLine(props: {
   readonly facts: ThreadStartFacts;
   readonly start: ThreadStart;
+  readonly starter: ThreadStarter | null;
 }): ReactNode {
-  const { facts, start } = props;
+  const { facts, start, starter } = props;
   if (facts.anchorMessageId !== null && start === "removed") {
     return "Started from a deleted message";
   }
   if (facts.anchorMessageId !== null && start === "unknown") {
     return "Started from a message";
   }
-  return <StartedByYou suffix={startedSuffix(facts)} />;
+  return <StartedBy starter={starter} suffix={startedSuffix(facts)} />;
 }
 
-function StartedByYou(props: { readonly suffix: string }): ReactNode {
+/** Names no one where the starter is not known. */
+function StartedBy(props: {
+  readonly starter: ThreadStarter | null;
+  readonly suffix: string;
+}): ReactNode {
+  const { starter, suffix } = props;
+  if (starter === null) return `Started${suffix}`;
   return (
     <>
-      Started by <b className="font-semibold text-foreground/80">you</b>
-      {props.suffix}
+      Started by{" "}
+      <b className="font-semibold text-foreground/80">
+        {starter.kind === "you" ? "you" : starter.name}
+      </b>
+      {suffix}
     </>
   );
 }

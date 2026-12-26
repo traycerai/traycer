@@ -31,6 +31,7 @@ import {
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const EPIC_ID = "epic-x";
 const CHAT_ID = "chat-x";
@@ -127,7 +128,7 @@ function createHarness(): Harness {
 
 function send(harness: Harness): string {
   const action = harness.handle.store.getState().sendMessage({
-    content: MESSAGE,
+    content: sendable(MESSAGE),
     sender: { type: "user", userId: OWNER_ID },
     settings: {
       ultracode: false,

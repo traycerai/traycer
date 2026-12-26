@@ -523,8 +523,8 @@ function GitDiffPanelDegraded(props: GitDiffPanelDegradedProps): ReactNode {
           />
         </div>
         {/* Degraded keeps the overflow menu for the same reason it keeps the
-            picker: desktop's panel header carries it in every state, and the
-            phone has no other home for it. */}
+            picker: desktop's panel header carries it in every state, and a
+            phone's only one is here. */}
         {isMobileViewport ? (
           <GitDiffPanelInlineActions epicId={epicId} />
         ) : null}
@@ -574,10 +574,10 @@ function GitDiffPanelLoaded(props: GitDiffPanelLoadedProps): ReactNode {
     (s) => s.diffViewerPreferences.ignoreWhitespace,
   );
   const setSelectedRepo = useGitPanelStore((s) => s.setSelectedRepo);
-  // Below md the epic sidebar - and with it this panel's header Actions slot -
-  // is never mounted; the tab switcher shows the body alone. The overflow menu
-  // moves into the body header there so the layout toggle and the manual
-  // refresh stay reachable, and stays out of it wherever the header exists.
+  // A phone's tab switcher shows this body alone, without the panel header and
+  // its Actions slot. The overflow menu moves into the body header on every
+  // phone surface so the layout toggle and the manual refresh stay reachable,
+  // and stays out of it in the desktop sidebar, whose header carries it.
   const isMobileViewport = useIsMobileViewport();
 
   // Live parent status for the active root: drives the nested-snapshot refetch

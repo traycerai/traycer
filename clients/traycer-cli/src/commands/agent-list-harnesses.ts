@@ -9,10 +9,10 @@ import {
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import {
   callAgentHostRpc,
-  parseCanonicalHostResponse,
   parseUserInput,
   toAgentCliError,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import type { CommandFn } from "../runner/runner";
 
 export function buildAgentListHarnessesCommand(): CommandFn {

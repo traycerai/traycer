@@ -685,8 +685,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     if (session.pageInputAccess !== "all") return;
     if (
       viewport.nativeShape &&
-      (presentedViewport.agentHoldsSize ||
-        viewport.controller?.state.fitOwnerId === viewerId)
+      viewport.controller?.state.fitOwnerId === viewerId
     )
       return;
     if (event.type === "wheel" && !viewport.nativeShape) return;
@@ -1189,7 +1188,18 @@ function openingSurface(
   };
 }
 
-function fieldEditStatus(session: ScreencastSession): string | null {
+function fieldEditStatus(
+  session: ScreencastSession,
+  presentation: ScreencastSession["presentation"] | null,
+): string | null {
+  // Navigation may bring the loader back during a notice. Keep the
+  // warning visible there without exposing a previous field's draft.
+  if (
+    presentation !== "live" &&
+    presentation !== "held" &&
+    !(presentation === "opening" && session.fieldEditConflict)
+  )
+    return null;
   if (session.fieldEditConflict)
     return "The field changed. Some typing wasn’t sent.";
   if (session.fieldDraft === "") return "Typing not sent yet.";
@@ -1268,11 +1278,7 @@ function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
   const session = props.session;
   const presentation = visiblePagePresentation(props);
   const opening = openingSurface(props, presentation);
-  // Typing that waits for the stream stays visible through its loss.
-  const fieldStatus =
-    presentation === "live" || presentation === "held"
-      ? fieldEditStatus(session)
-      : null;
+  const fieldStatus = fieldEditStatus(session, presentation);
   const { overlayButtonRef } = session.refs;
   const frameSize = session.frameSize;
   // During a recoverable hold the same IME must keep the keyboard and focus.

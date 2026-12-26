@@ -53,6 +53,12 @@ export interface TilePane {
    * the person left empty.
    */
   readonly seededOpener?: true;
+  /**
+   * The pane keeps its one tile, a chat, for good: nothing closes, moves or
+   * splits it, and a tile aimed at it lands beside it. It is the first child of
+   * the canvas's root, so what comes and goes beside it never remounts it.
+   */
+  readonly fixed?: true;
 }
 
 /**
@@ -269,6 +275,11 @@ export function findPaneByRole(
   return null;
 }
 
+/** The pane that keeps its one tile, or `null`. */
+export function findFixedPane(root: TileLayoutNode | null): TilePane | null {
+  return collectPanes(root).find((pane) => pane.fixed === true) ?? null;
+}
+
 /**
  * The seeded opener pane while it is still the whole canvas and empty: the
  * landing that has not happened yet. `null` otherwise.
@@ -428,7 +439,9 @@ export function removePaneFromTree(
  * exactly one remaining child, that child is promoted into the parent's slot
  * and every pane in ITS subtree gets a new React ancestor (a dissolve whose
  * promoted subtree holds more than one pane remounts every one of them, not
- * just the direct sibling). Returns the active-tab instanceId of every pane
+ * just the direct sibling). A lone pane promoted to the root stays mounted
+ * (see `split-container.tsx`) and is returned all the same, as a flush is
+ * harmless there. Returns the active-tab instanceId of every pane
  * in the promoted subtree - the tiles a caller must flush a pre-mutation
  * viewport handoff for - or `[]` when no dissolve would occur (the parent
  * has other children, or `paneId` is the root).

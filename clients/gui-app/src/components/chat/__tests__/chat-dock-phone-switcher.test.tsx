@@ -33,6 +33,7 @@ import {
   CourierSkinContext,
 } from "@/components/courier/courier-skin-context";
 import { courierWorkerLists } from "@/components/courier/__tests__/courier-workers-fixture";
+import { HOSTED_TILE_INSTANCE_ID_ATTRIBUTE } from "@/components/epic-canvas/surface-host/hosted-tile-dom";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   SAMPLE_AGENT_DESCENDANTS,
@@ -684,6 +685,41 @@ describe("phone single chip and switcher", () => {
         .getByTestId("chat-dock-switcher-background")
         .getAttribute("aria-selected"),
     ).toBe("true");
+  });
+
+  it("moves an emptied list nowhere while its chat is hidden", () => {
+    viewport.mobile = true;
+    const chat = (
+      hidden: boolean,
+      sections: PhoneDockHarnessProps["sections"],
+    ) => (
+      <div
+        {...{ [HOSTED_TILE_INSTANCE_ID_ATTRIBUTE]: CHAT_ID }}
+        aria-hidden={hidden}
+      >
+        <PhoneDockHarness
+          view="bots"
+          workingWorkers={2}
+          failedWorkers={0}
+          sections={sections}
+        />
+      </div>
+    );
+    const { rerender } = render(chat(false, ["filesChanged", "todo"]));
+    fireEvent.click(screen.getByTestId("courier-workers-chip"));
+    fireEvent.mouseDown(screen.getByTestId("chat-dock-switcher-filesChanged"), {
+      button: 0,
+    });
+
+    rerender(chat(true, ["todo"]));
+    act(() => {
+      useChatDockOpenStore
+        .getState()
+        .closeSection(chatDockKey(EPIC_ID, CHAT_ID));
+    });
+
+    expect(screen.queryByTestId("chat-dock-attached-panel")).toBeNull();
+    expect(screen.queryByTestId("chat-dock-switcher")).toBeNull();
   });
 
   it("takes the goal into the phone's one chip, after the todo, and opens its panel", () => {

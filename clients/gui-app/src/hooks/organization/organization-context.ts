@@ -43,6 +43,12 @@ export interface OrganizationContextValue {
   readonly hostSupport: boolean | null;
   readonly userId: string | null;
   /**
+   * Whether the host reads the catalog a new label names, so a label may be
+   * created in a team's catalog. An older host drops the name and would
+   * create the label in the person's own.
+   */
+  readonly createsTeamLabels: boolean;
+  /**
    * The host's projection for this host and account, from cache when the
    * subscription is between frames. It is deliberately NOT cleared while
    * {@link supported} is false: a readiness or authorization flap must not
@@ -154,18 +160,60 @@ function sameTaskOrganization(
 const NO_COLORS: readonly string[] = [];
 
 /**
+ * The owner of the one catalog a task takes its labels from: the team of a
+ * team environment's task, as the host names it, otherwise the person. A host
+ * that names none serves the person's own catalog. Every surface that lists,
+ * ticks or creates a task's labels reads the owner here.
+ */
+export function taskCatalogOwnerId(
+  view: OrganizationTaskSlices | undefined,
+  taskId: string,
+  userId: string | null,
+): string | null {
+  const state =
+    view !== undefined && Object.hasOwn(view.taskLabels, taskId)
+      ? view.taskLabels[taskId]
+      : undefined;
+  return state?.catalogOwnerId ?? userId;
+}
+
+/** {@link taskCatalogOwnerId} of one task, re-rendering only when it changes. */
+export function useTaskCatalogOwnerId(taskId: string): string | null {
+  const userId = useOrganization()?.userId ?? null;
+  return useOrganizationView(
+    (view) => taskCatalogOwnerId(view, taskId, userId),
+    Object.is,
+  );
+}
+
+/**
+ * Whether a new label may be created in `ownerId`'s catalog: always in the
+ * person's own, and in a team's where the host can create one there and the
+ * person is in the team.
+ */
+export function useCreatesLabelsIn(ownerId: string | null): boolean {
+  const organization = useOrganization();
+  const inTeam = useAuthStore((state) =>
+    state.shareableTeams.some((team) => team.teamId === ownerId),
+  );
+  const hasCatalog = useOrganizationView(
+    (view) => view?.catalog.some((label) => label.ownerId === ownerId) === true,
+    Object.is,
+  );
+  if (organization === null || ownerId === null) return false;
+  if (ownerId === organization.userId) return true;
+  return organization.createsTeamLabels && (inTeam || hasCatalog);
+}
+
+/**
  * A task's labels as the sidebar draws them, on a row's colour bar and its
- * card's chips: its custom labels, the person's own and other people's
- * alike, in the order the Labels panel lists them. A system label is a
- * marker, and neither draws it.
+ * card's chips: its custom labels, in the order the Labels panel lists them.
+ * A system label is a marker, and neither draws it.
  */
 export function drawnTaskLabels(
   labels: readonly TaskLabel[],
-  userId: string | null,
 ): readonly TaskLabel[] {
-  return labels
-    .filter((label) => label.kind === "custom")
-    .sort(compareLabels(userId));
+  return labels.filter((label) => label.kind === "custom").sort(compareLabels);
 }
 
 /**
@@ -174,12 +222,11 @@ export function drawnTaskLabels(
  * colours or their order change.
  */
 export function useTaskLabelColors(taskId: string | null): readonly string[] {
-  const userId = useOrganization()?.userId ?? null;
   return useOrganizationView((view) => {
     const labels =
       taskId === null ? undefined : view?.taskLabels[taskId]?.labels;
     if (labels === undefined) return NO_COLORS;
-    return drawnTaskLabels(labels, userId).flatMap((label) =>
+    return drawnTaskLabels(labels).flatMap((label) =>
       label.color === null ? [] : [label.color],
     );
   }, sameColors);

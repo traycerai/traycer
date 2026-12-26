@@ -31,6 +31,13 @@ const counts = vi.hoisted(() => new Map<string, { needsYou: number | null }>());
 const queryClient = new QueryClient();
 const headerItems = vi.hoisted(() => ({ items: [] as HeaderStripItem[] }));
 
+// The list asks which computer a new task starts on; the real hook needs the
+// runner host and readiness providers.
+vi.mock("@/hooks/host/use-new-bot-host", async () =>
+  (
+    await import("@/hooks/host/__tests__/new-task-host-seams")
+  ).newBotHostModule(),
+);
 vi.mock("../task-list-tab-item", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../task-list-tab-item")>();
   return {
@@ -136,8 +143,8 @@ function controller(): TabStripController {
     layoutItems: ITEMS,
     tabs: TABS,
     activeItemId: itemIds[0] ?? null,
-    homeTabDrawn: false,
-    homeIsActive: false,
+    tracy: null,
+    tracyItemIds: new Set(),
     isEmptyLanding: false,
     dropIndicatorIndex: null,
     dragSourceItemId: null,
@@ -149,7 +156,6 @@ function controller(): TabStripController {
       chatScopes: [],
     },
     onNewTab: vi.fn(),
-    onHomeTab: vi.fn(),
     dialogs: null,
   };
 }

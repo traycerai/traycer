@@ -5,6 +5,7 @@ declare global {
   interface Window {
     __pairPageLoadOlder?: () => void;
     __pairPageReleaseOlder?: () => void;
+    __pairPageSelect?: (selected: boolean) => void;
     __pairPageRequests?: ReadonlyArray<{
       readonly ingestVersion: number;
       readonly eventId: string;
@@ -69,5 +70,37 @@ test.describe("read-only agent conversation tab paging", () => {
       throw new Error("anchor moved outside the viewport after loading");
     const settledDelta = Math.abs(settledBox.y - initialBox.y);
     expect(settledDelta).toBeLessThanOrEqual(2);
+  });
+
+  // The arriving page ends on the first bubble's day, so its row loses the day
+  // divider while the tab is `display:none` and no list can keep its place.
+  test("keeps the text still when older messages arrive behind another tab", async ({
+    page,
+  }) => {
+    await page.goto(`${fixture("agent-conversation-tab")}?pair`);
+    const rowCount = page.getByTestId("pair-fixture-row-count");
+    await expect(rowCount).toHaveText("50 rows");
+    const scroller = page.getByTestId("chat-messages-scroll");
+    await scroller.evaluate((element) => {
+      element.scrollTop = 12;
+    });
+    const text = page.getByText("Pair browser row 51", { exact: true });
+    await nextFrames(page, 2);
+    const left = await text.boundingBox();
+    if (left === null) throw new Error("the first message is not in view");
+
+    await page.evaluate(() => window.__pairPageLoadOlder?.());
+    await expect(page.getByTestId("agent-conversation-older")).toBeVisible();
+    await page.evaluate(() => window.__pairPageSelect?.(false));
+    await expect(scroller).toBeHidden();
+    await page.evaluate(() => window.__pairPageReleaseOlder?.());
+    await expect(rowCount).toHaveText("100 rows");
+    await page.evaluate(() => window.__pairPageSelect?.(true));
+    await expect(scroller).toBeVisible();
+    await nextFrames(page, 10);
+
+    const returned = await text.boundingBox();
+    if (returned === null) throw new Error("the first message left the view");
+    expect(Math.abs(returned.y - left.y)).toBeLessThanOrEqual(2);
   });
 });

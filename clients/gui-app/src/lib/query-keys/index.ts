@@ -29,8 +29,11 @@ export {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
   isBotConnectorRead,
+  isConnectorServiceRead,
+  isDiscordServersRead,
   isGitlabProjectCount,
   isGitlabProjectRead,
+  isUnnamedBotRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys/bot-connector-query-keys";
 export { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
@@ -72,6 +75,7 @@ export {
   connectorProposalMutationKeys,
   connectorProposalQueryKeys,
 } from "@/lib/query-keys/connector-proposal-keys";
+export { connectorPostMutationKeys } from "@/lib/query-keys/connector-post-mutation-keys";
 export { draftsMutationKeys } from "@/lib/query-keys/drafts-mutation-keys";
 export { chatFallbackMutationKeys } from "@/lib/query-keys/chat-fallback-mutation-keys";
 export { managedCommandMutationKeys } from "@/lib/query-keys/managed-command-mutation-keys";
@@ -113,6 +117,8 @@ export { imageMutationKeys } from "@/lib/query-keys/image-mutation-keys";
 export { appearanceQueryKeys } from "@/lib/query-keys/appearance-query-keys";
 export { appearanceMutationKeys } from "@/lib/query-keys/appearance-mutation-keys";
 export { soundtrackQueryKeys } from "@/lib/query-keys/soundtrack-query-keys";
+export { voiceMutationKeys } from "@/lib/query-keys/voice-mutation-keys";
+export { voiceQueryKeys } from "@/lib/query-keys/voice-query-keys";
 
 export const queryKeys = {
   hostBase: hostQueryKeys.base,

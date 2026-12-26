@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Lock } from "lucide-react";
+import type { TaskKind } from "@traycer/protocol/host/epic/task-kind";
 import { DiffersOnLink } from "@/components/settings/environment/environment-host-controls";
 import {
   diffingHostIdsForKeySuffix,
@@ -225,11 +226,17 @@ function WhoCell(props: {
   );
 }
 
+const WHOLE_TASK_LABEL: Readonly<Record<TaskKind, string>> = {
+  task: "Whole task",
+  factory: "Whole factory",
+  assistant: "All of Tracy",
+};
+
 /** Under a task's heading an empty cell would look as if nobody gets the skill. */
 function wholeTask(places: readonly SkillPlace[]): string | null {
   const [place] = places;
   if (place.kind !== "factory") return null;
-  return place.taskKind === "factory" ? "Whole factory" : "Whole task";
+  return WHOLE_TASK_LABEL[place.taskKind];
 }
 
 /** Told apart even where this person cannot open the places, which look the same. */

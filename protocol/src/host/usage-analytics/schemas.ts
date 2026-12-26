@@ -446,14 +446,14 @@ export type HostUsageSummaryResponse = z.infer<
   typeof hostUsageSummaryResponseSchemaV41
 >;
 
-/** The most sandboxes one page of a task's sandbox usage can carry. */
+/** The most sandboxes one page of sandbox usage can carry. */
 export const SANDBOX_USAGE_PAGE_LIMIT_MAX = 100;
 
 const sandboxUsageCursorSchema = lazySchema(() => z.string().min(1).max(256));
 
 /**
  * A task's read takes exactly one of `page` and `sandboxId`; an account's
- * takes neither.
+ * takes a page.
  */
 export const hostSandboxUsageSummaryRequestSchema = lazySchema(() =>
   z
@@ -463,7 +463,7 @@ export const hostSandboxUsageSummaryRequestSchema = lazySchema(() =>
       timezone: z.string().min(1).max(100),
       windowDays: z.number().int().positive(),
       window: z.literal("epic").optional(),
-      /** The task's sandboxes charged in the window, largest charge first. */
+      /** The sandboxes charged in the window, largest charge first. */
       page: z
         .object({
           limit: z.number().int().min(1).max(SANDBOX_USAGE_PAGE_LIMIT_MAX),
@@ -477,7 +477,7 @@ export const hostSandboxUsageSummaryRequestSchema = lazySchema(() =>
     })
     .strict(),
 );
-export type HostSandboxUsageSummaryRequest = z.infer<
+export type HostSandboxUsageSummaryRequestV10 = z.infer<
   typeof hostSandboxUsageSummaryRequestSchema
 >;
 
@@ -489,7 +489,7 @@ export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
     }),
     coverage: z.enum(["complete", "partial", "unavailable"]),
     /**
-     * Every sandbox of the task charged in the window, not only this page's.
+     * Every sandbox charged in the window, not only this page's.
      * Both are null while charges are unavailable. Set only for a page.
      */
     totals: z
@@ -517,8 +517,43 @@ export const hostSandboxUsageSummaryResponseSchema = lazySchema(() =>
     ),
   }),
 );
-export type HostSandboxUsageSummaryResponse = z.infer<
+export type HostSandboxUsageSummaryResponseV10 = z.infer<
   typeof hostSandboxUsageSummaryResponseSchema
+>;
+
+/**
+ * `host.usage.sandboxSummary@2.0`: a page also says its order, by charge
+ * (largest first, as `@1`) or by time awake (longest first).
+ */
+export const hostSandboxUsageSummaryRequestSchemaV20 = lazySchema(() =>
+  hostSandboxUsageSummaryRequestSchema
+    .extend({
+      page: z
+        .object({
+          limit: z.number().int().min(1).max(SANDBOX_USAGE_PAGE_LIMIT_MAX),
+          cursor: sandboxUsageCursorSchema.nullable(),
+          sortBy: z.enum(["charge", "awake"]),
+        })
+        .strict()
+        .nullable(),
+    })
+    .strict(),
+);
+export type HostSandboxUsageSummaryRequest = z.infer<
+  typeof hostSandboxUsageSummaryRequestSchemaV20
+>;
+
+/**
+ * `sortedBy` is the order a page was answered in, which is by charge when
+ * there are too many sandboxes to order by time awake. Null without a page.
+ */
+export const hostSandboxUsageSummaryResponseSchemaV20 = lazySchema(() =>
+  hostSandboxUsageSummaryResponseSchema.extend({
+    sortedBy: z.enum(["charge", "awake"]).nullable(),
+  }),
+);
+export type HostSandboxUsageSummaryResponse = z.infer<
+  typeof hostSandboxUsageSummaryResponseSchemaV20
 >;
 
 const sandboxResourcesOwnerSchema = lazySchema(() =>

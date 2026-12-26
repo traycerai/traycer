@@ -51,6 +51,7 @@ import { worktreeIntentStagingKey } from "@/lib/persist/keys";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { releaseRetiredAccountLocally } from "@/providers/account-preference-edge";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { readLastLiveChat } from "@/stores/chats/last-live-chat";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { QUEUE_EDIT_FOLDERS_FIXED_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
@@ -107,6 +108,7 @@ const toastMocks = vi.hoisted(() => ({
 }));
 /** What the chat chip's sandbox picker is handed; `null` is the suite's default. */
 const chipMocks = vi.hoisted(() => ({
+  loading: false,
   hosts: null as HostScopeOption[] | null,
   task: null as SandboxStagingTask | null,
   user: null as AuthenticatedUser | null,
@@ -129,16 +131,19 @@ vi.mock("@/hooks/host/use-host-client-for", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
-    data: [
-      {
-        hostId: "host-test",
-        label: "Test host",
-        kind: "local",
-        websocketUrl: null,
-        version: null,
-        transportDialability: "dialable",
-      },
-    ],
+    isLoading: chipMocks.loading,
+    data: chipMocks.loading
+      ? []
+      : [
+          {
+            hostId: "host-test",
+            label: "Test host",
+            kind: "local",
+            websocketUrl: null,
+            version: null,
+            transportDialability: "dialable",
+          },
+        ],
   }),
 }));
 vi.mock("@/hooks/worktree/use-worktree-list-by-workspace-paths-query", () => ({
@@ -269,6 +274,8 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return {
     useHostOptions: () =>
       hostOptionsFixture({
+        isLoading: chipMocks.loading,
+        directoryResolved: !chipMocks.loading,
         hosts: chipMocks.hosts ?? [
           hostScopeOptionFixture({
             hostId: "host-test",
@@ -441,6 +448,7 @@ let hasActiveTurn = false;
 let inFlightWorktreeIntent: WorktreeIntent | null = null;
 let failedWorktreePaths: readonly string[] = [];
 let readOnly = false;
+let folderless = false;
 let queueEdit: {
   readonly queueItemId: string;
   readonly editSessionId: string;
@@ -476,6 +484,7 @@ function BoundSurfaceTree(props: {
           onBindingCommitted: props.onBindingCommitted,
           onMoveToHost: null,
           readOnly,
+          folderless,
         }}
       />
     </TooltipProvider>
@@ -527,6 +536,7 @@ beforeEach(() => {
   failedWorktreePaths = [];
   queueEdit = null;
   readOnly = false;
+  folderless = false;
   recentMocks.prepareRecent.mockResolvedValue({ folders: [RECENT_FOLDER] });
   recentMocks.recordRecentAsync.mockResolvedValue({});
   mutationMocks.createWorktree.mockResolvedValue({ perEntry: [] });
@@ -575,6 +585,15 @@ it("keeps a dispatched new-worktree branch visible while the binding is unchange
   expect(
     within(alphaRow).getByTestId("folder-branch-trigger").textContent,
   ).toContain("feat-replacement");
+});
+
+it("shows only the computer when the Assistant task excludes folders", () => {
+  folderless = true;
+
+  renderBoundSurface("chat", true, null, BINDING);
+
+  expect(screen.getByTestId("settings-host-switcher")).toBeDefined();
+  expect(screen.queryByRole("button", { name: /^beta/ })).toBeNull();
 });
 
 async function findAlphaRowOpen(): Promise<HTMLElement> {
@@ -1143,6 +1162,33 @@ describe("InEpicSurface (chat owner)", () => {
   });
 });
 
+it("keeps the bound computer distinct from the active computer while names arrive", () => {
+  const local = hostScopeOptionFixture({
+    hostId: "other",
+    name: "This computer",
+  });
+  chipMocks.loading = true;
+  chipMocks.hosts = [local];
+  try {
+    const { rerenderSurface } = renderBoundSurface("chat", true, null, BINDING);
+    expect(
+      screen.getByRole("button", { name: "Host: Connecting…" }),
+    ).toBeTruthy();
+    chipMocks.loading = false;
+    chipMocks.hosts = [
+      local,
+      hostScopeOptionFixture({ hostId: "host-test", name: "Build box" }),
+    ];
+    rerenderSurface();
+    expect(
+      screen.getByRole("button", { name: "Host: Build box" }),
+    ).toBeTruthy();
+  } finally {
+    chipMocks.loading = false;
+    chipMocks.hosts = null;
+  }
+});
+
 it("disables the shared host switcher when the viewer cannot transfer the chat", () => {
   renderBoundSurface("chat", true, null, BINDING);
 
@@ -1165,6 +1211,40 @@ it("shows Recent folders in a live chat picker", async () => {
   expect(
     await screen.findByRole("button", { name: "Recent folders, 1" }),
   ).toBeTruthy();
+});
+
+it("keeps a live chat's folders with the branches its host answered, once its binding is resolved", () => {
+  const previous = useAuthStore.getState();
+  onTestFinished(() => {
+    useAuthStore.setState(previous, true);
+  });
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: "user-test",
+      userName: "User",
+      email: "user@example.com",
+    },
+    contextMetadata: { userId: "user-test", username: "User" },
+  });
+  const chat = { epicId: "epic-1", chatId: "owner-1", hostId: "host-test" };
+  listByPathsMocks.workspaces = [
+    resolvedSummary("/repo/alpha"),
+    { ...resolvedSummary("/repo/beta"), worktrees: [], mainBranch: "trunk" },
+  ];
+
+  renderBoundSurface("chat", false, null, BINDING);
+  expect(readLastLiveChat("user-test", chat)).toBeNull();
+  cleanup();
+
+  renderBoundSurface("chat", true, null, BINDING);
+  expect(readLastLiveChat("user-test", chat)?.folders).toEqual(
+    BINDING.entries.map((entry, index) => ({
+      entry,
+      summary: listByPathsMocks.workspaces[index],
+      missing: false,
+    })),
+  );
 });
 
 it("keeps Recent unavailable until a chat binding snapshot resolves", () => {
@@ -1804,6 +1884,7 @@ describe("the chat chip is the composer's picker", () => {
               bindingResolved: true,
               onBindingCommitted: null,
               readOnly: false,
+              folderless: false,
               onMoveToHost,
             }}
           />
@@ -2026,4 +2107,41 @@ describe("the chat chip is the composer's picker", () => {
     expect(screen.getByTestId("host-switcher-manage-sandboxes")).toBeDefined();
     expect(onMoveToHost).not.toHaveBeenCalled();
   });
+});
+
+it("keeps the exact worktree branch through an unresolved listing, never for another pick", () => {
+  const workspacePath = "/repo/alpha";
+  const entry = {
+    ...bindingEntry({ workspacePath, isPrimary: true }),
+    mode: "worktree" as const,
+    worktreePath: "/wt/abc",
+    branch: "feature/topic",
+  };
+  const view = renderBoundSurface("chat", true, null, { entries: [entry] });
+  const chip = () =>
+    screen.getByTestId("workspace-summary-trigger").textContent;
+  expect(chip()).toContain("feature/topic");
+  listByPathsMocks.workspaces = [
+    {
+      ...resolvedSummary(workspacePath),
+      worktrees: [],
+      mainBranch: null,
+      resolvedAt: null,
+      isGitRepo: false,
+    },
+  ];
+  view.rerenderSurface();
+  expect(chip()).toContain("feature/topic");
+  inFlightWorktreeIntent = {
+    entries: [
+      { kind: "local", workspacePath, isPrimary: true, repoIdentifier: null },
+    ],
+  };
+  view.rerenderSurface();
+  expect(chip()).not.toContain("feature/topic");
+  inFlightWorktreeIntent = {
+    entries: [newWorktreeIntent(workspacePath, "another-branch")],
+  };
+  view.rerenderSurface();
+  expect(chip()).toContain("another-branch");
 });

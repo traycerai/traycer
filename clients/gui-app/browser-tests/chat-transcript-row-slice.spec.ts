@@ -139,13 +139,20 @@ async function watchSliceIntegrity(page: Page) {
     expect({
       emptyHydratedRows: integrity.emptyHydratedRows,
       followWithZeroRows: integrity.followWithZeroRows,
-    }).toEqual({ emptyHydratedRows: [], followWithZeroRows: [] });
+      followAwayFromEnd: integrity.followAwayFromEnd,
+    }).toEqual({
+      emptyHydratedRows: [],
+      followWithZeroRows: [],
+      followAwayFromEnd: [],
+    });
   };
 }
 
-async function watchWallWalk(page: Page, lastRow: string) {
-  const observer = await page.evaluateHandle((tailId) => {
+async function watchWallWalk(page: Page) {
+  const observer = await page.evaluateHandle(() => {
     const probe = window.__chatScrollProbe;
+    const { listHoldsLastRow } = probe;
+    if (!listHoldsLastRow) throw new Error("slice probe is unavailable");
     let frames = 0;
     let maxScrollHeight = probe.geometry()?.scrollHeight ?? 0;
     let watchingDescent = false;
@@ -157,15 +164,15 @@ async function watchWallWalk(page: Page, lastRow: string) {
       if (geometry !== null) {
         maxScrollHeight = Math.max(maxScrollHeight, geometry.scrollHeight);
         const reading = probe.readingRow();
-        const atChatEnd =
-          reading?.messageId === tailId &&
-          geometry.scrollHeight - geometry.clientHeight - geometry.scrollTop <=
-            1;
         const mode = probe.mode();
+        // Where in the last slice the chat may begin to follow is read as it
+        // begins (`followAwayFromEnd`): in the frames after that, the rows
+        // and the view can still be settling.
+        const follows = mode === "following-end" && listHoldsLastRow();
         const pill = probe.pillShown();
         if (
           watchingDescent &&
-          !atChatEnd &&
+          !follows &&
           (mode !== "free-scrolling" || !pill)
         ) {
           prematureFollow.add(
@@ -189,7 +196,7 @@ async function watchWallWalk(page: Page, lastRow: string) {
         };
       },
     };
-  }, lastRow);
+  });
   return {
     armDescent: async (): Promise<void> => {
       await observer.evaluate((read) => read.armDescent());
@@ -212,7 +219,7 @@ test("the wall: the first row and the last row are both reachable by wheel", asy
   const lastRow = await openMounted(page, true, WALL_TURNS, WALL_HEIGHT_CAP);
   const checkSliceIntegrity = await watchSliceIntegrity(page);
   const mounted = await readView(page);
-  const wallWalk = await watchWallWalk(page, lastRow);
+  const wallWalk = await watchWallWalk(page);
   await pointAtTranscript(page);
 
   const up = await wheelUntil(page, -WHEEL_STEP, readingRowIs(FIRST_ROW));
@@ -253,7 +260,7 @@ test("a reader at the bottom of a slice that is not the chat's tail is not made 
 }) => {
   const lastRow = await openMounted(page, true, TURNS, HEIGHT_CAP);
   const checkSliceIntegrity = await watchSliceIntegrity(page);
-  const rowWalk = await watchWallWalk(page, lastRow);
+  const rowWalk = await watchWallWalk(page);
   await wheelIntoHistory(page, FIRST_ROW);
   await settle(page, 12);
 

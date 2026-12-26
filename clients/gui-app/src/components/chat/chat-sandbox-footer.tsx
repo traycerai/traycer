@@ -1,10 +1,13 @@
 import { useState, type ReactNode } from "react";
+import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   HOST_FROZEN_WORD,
   hostSandboxStateWord,
 } from "@traycer/protocol/host/host-status";
+import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { SandboxStopDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
+import { SandboxTileWakeButton } from "@/components/hosts/sandbox-tile-state-frame";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,7 +22,7 @@ import type {
 } from "@/lib/sandboxes/chat-sandbox-state";
 import { useSampledNow } from "@/lib/relative-time";
 import { costLine } from "@/lib/sandboxes/sandbox-strings";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   sandboxFrozenCause,
   sandboxFrozenClock,
@@ -29,21 +32,42 @@ import { useOpenLink } from "@/lib/links/open-link";
 
 /**
  * The resolver's footer line under a chat: a resting sandbox whose
- * configuration is known, or an awake one that cannot be reached.
+ * configuration is known, one on its way or not connected yet that the message
+ * box waits for, or an awake one that cannot be reached.
  */
 export function ChatSandboxFooter(props: {
   readonly line: ChatSandboxLine | null;
+  /** Whether a message box stands over the line, whose first edit starts the sandbox. */
+  readonly typingStarts: boolean;
+  /** Change host for the chat over the line; `null` where no chat is. */
+  readonly changeHost: ReactNode;
 }): ReactNode {
   if (props.line?.place !== "footer") return null;
   const state = props.line.state;
   if (state.kind === "unreachable")
-    return <UnreachableSandboxFooter state={state} />;
-  if (state.sandbox.frozen) return <FrozenSandboxFooter state={state} />;
+    return (
+      <UnreachableSandboxFooter state={state} changeHost={props.changeHost} />
+    );
+  if (state.kind === "connecting" && state.late)
+    return (
+      <UnreachableSandboxFooter state={state} changeHost={props.changeHost} />
+    );
+  if (state.kind === "moving" || state.kind === "connecting")
+    return (
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
+        <p className="min-w-0 flex-1">{props.line.text}</p>
+        {sandboxCapacityWait(state.sandbox) === null ? null : (
+          <SandboxCapacityWait summary={state.sandbox} actionOnly />
+        )}
+      </div>
+    );
+  if (state.sandbox.frozen)
+    return <FrozenSandboxFooter state={state} changeHost={props.changeHost} />;
   const { sandbox } = state;
-  const wake =
-    sandbox.state === "stopped"
-      ? "is stopped · your next message starts it from a cold boot"
-      : "is suspended · your next message resumes it";
+  const stopped = sandbox.state === "stopped";
+  const wake = stopped
+    ? " · starts from a cold boot when you type"
+    : " · resumes when you type";
   const price =
     sandbox.priceMcPerHour === null
       ? ""
@@ -53,15 +77,50 @@ export function ChatSandboxFooter(props: {
           state.configuration,
         )}`;
   return (
-    <p className="shrink-0 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
-      {sandbox.displayName} {wake}
-      {price}
-    </p>
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
+      <p className="min-w-0 flex-1">
+        {props.line.text}
+        {props.typingStarts ? wake : ""}
+        {price}
+      </p>
+      <SandboxTileWakeButton
+        summary={sandbox}
+        verb={stopped ? "start" : "resume"}
+        label={stopped ? "Start" : "Resume"}
+        variant="outline"
+      />
+      <RestingChatActions
+        sandboxId={sandbox.id}
+        changeHost={props.changeHost}
+      />
+    </div>
+  );
+}
+
+/** Change host and Details, beside a resting sandbox's own way to wake. */
+function RestingChatActions(props: {
+  readonly sandboxId: string;
+  readonly changeHost: ReactNode;
+}): ReactNode {
+  if (props.changeHost === null) return null;
+  return (
+    <>
+      {props.changeHost}
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        onClick={() => requestSandboxPage(props.sandboxId, null)}
+      >
+        Details
+      </Button>
+    </>
   );
 }
 
 function FrozenSandboxFooter(props: {
   readonly state: RestingChatSandbox;
+  readonly changeHost: ReactNode;
 }): ReactNode {
   const { sandbox, configuration } = props.state;
   const verb = useSandboxVerb(sandbox);
@@ -94,39 +153,46 @@ function FrozenSandboxFooter(props: {
       {removal === null ? null : (
         <p className="min-w-0 w-full wrap-anywhere">{removal}</p>
       )}
-      {configuration.kind === "team" ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          disabled={pending}
-          onClick={() => verb.mutate(wakeVerb)}
-        >
-          {showPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Resume
-        </Button>
-      ) : (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          onClick={() => void openLink(billingUrl, "account", null)}
-        >
-          Add credits ↗
-        </Button>
-      )}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {configuration.kind === "team" ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={pending}
+            onClick={() => verb.mutate(wakeVerb)}
+          >
+            {showPending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            Resume
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => void openLink(billingUrl, "account", null)}
+          >
+            Add credits ↗
+          </Button>
+        )}
+        <RestingChatActions
+          sandboxId={sandbox.id}
+          changeHost={props.changeHost}
+        />
+      </div>
       <SandboxOperationFailure
         sandboxId={sandbox.id}
         name={sandbox.displayName}
         configuration={configuration}
         operation={retryVerb === null ? null : operation}
         busy={pending}
+        onDetails={() => requestSandboxPage(sandbox.id, null)}
         onRetry={retryVerb === null ? null : () => verb.mutate(retryVerb)}
       />
     </div>
@@ -134,7 +200,11 @@ function FrozenSandboxFooter(props: {
 }
 
 function UnreachableSandboxFooter(props: {
-  readonly state: Extract<ChatSandboxState, { readonly kind: "unreachable" }>;
+  readonly state: Pick<
+    Extract<ChatSandboxState, { readonly kind: "unreachable" }>,
+    "sandbox" | "lastSeenAt"
+  >;
+  readonly changeHost: ReactNode;
 }): ReactNode {
   const { sandbox, lastSeenAt } = props.state;
   const now = useSampledNow();
@@ -174,11 +244,12 @@ function UnreachableSandboxFooter(props: {
         ) : null}
         Stop
       </Button>
+      {props.changeHost}
       <Button
         type="button"
         size="sm"
         variant="ghost"
-        onClick={() => openSandboxDetails(sandbox.id)}
+        onClick={() => requestSandboxPage(sandbox.id, null)}
       >
         Details
       </Button>
@@ -188,13 +259,14 @@ function UnreachableSandboxFooter(props: {
         hostId={sandbox.hostId}
         operation={retryVerb === null ? null : operation}
         busy={pending}
+        onDetails={() => requestSandboxPage(sandbox.id, null)}
         onRetry={
           retryVerb === null
             ? null
             : () => {
-                if (sandboxRetryConfirmation(sandbox.kind, retryVerb) !== null)
-                  setConfirmOpen(true);
-                else stop.mutate(retryVerb);
+                const retry = sandboxRetryConfirmation(sandbox.kind, retryVerb);
+                if (retry.asks !== null) setConfirmOpen(true);
+                else stop.mutate(retry.run);
               }
         }
       />

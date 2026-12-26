@@ -21,6 +21,7 @@ import {
   resetHandedOffDrafts,
   waitForHandedOffDraft,
 } from "@/stores/chats/__tests__/handoff-draft-observer";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 vi.mock("@/lib/drafts/draft-mirror-coordinator", () => ({
   draftMirrorClientForHost: () => null,
@@ -215,7 +216,7 @@ function submitEdit(
   const editActionId = harness.handle.store.getState().submitQueueEdit({
     queueItemId: QUEUE_ITEM_ID,
     editSessionId: "edit-session-1",
-    content: EDITED,
+    content: sendable(EDITED),
     restore: { content: EDITED, browserAnnotations: [ANNOTATION] },
     settings,
     intent: "save",

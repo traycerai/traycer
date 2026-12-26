@@ -172,6 +172,7 @@ export function ModalFixture() {
               onProfileChange={() => undefined}
               onRefreshCatalog={() => Promise.resolve()}
               hostUnavailableLabel={null}
+              refreshDisabledReason={undefined}
               onOpenProviderSettings={() => undefined}
               onOpenHostUpdates={() => undefined}
               onClosePicker={() => setOpen(false)}

@@ -1,7 +1,7 @@
 ---
 title: "Sync and offline"
 description: "What the sync indicator in a Task means, what happens to your changes when you go offline, and how agents on offline machines appear."
-keywords: ['sync', 'offline', 'unsynced changes', 'published copy', 'private agent', 'clone agent', 'cloud', 'saving changes']
+keywords: ['sync', 'offline', 'unsynced changes', 'published copy', 'private agent', 'change host', 'clone agent', 'cloud', 'saving changes']
 ---
 
 A Task's work is held by the [host](/concepts/hosts) that serves it, and synced to the cloud so that it reaches your other devices and the people you share the Task with. The sync indicator tells you where your latest changes are.
@@ -57,14 +57,14 @@ Closing a group of tabs waits for this answer before it closes any of them.
 
 ## Agents On Machines That Are Offline
 
-An agent runs on one host and stays bound to it. While that host is reachable, you can follow the agent live from any of your devices.
+An agent runs on one host at a time. While that host is reachable, you can follow the agent live from any of your devices.
 
 Traycer keeps a published copy of each agent using the Message interface in the cloud. When the agent's host is offline:
 
 - Opening it shows the last published copy, read-only. Sending resumes when the host is back.
-- If Traycer is connected to another computer, click **Clone** to continue in a new agent there. The original stays on its host.
+- Click **Change host** to continue the same agent on another computer that runs Personal, or a team's agent on another of the team's hosts. Its published messages move with it. Files and uncommitted changes stay on the offline machine. An agent with no published messages can't move.
 
-A collaborator's agent always opens from its last published copy, because it runs on their machine.
+A collaborator's agent always opens from its last published copy, because it runs on their machine. Click **Clone** to continue from that copy in an agent of your own.
 
 ## Private And Shared Agents
 

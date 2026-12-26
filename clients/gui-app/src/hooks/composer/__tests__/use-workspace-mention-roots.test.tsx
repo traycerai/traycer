@@ -52,6 +52,7 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
     ...actual,
     getHostBindingSnapshot: () => ({
       hostClient: { getActiveHostId: () => "host-a" },
+      directory: { getLocalHostId: () => null },
     }),
   };
 });

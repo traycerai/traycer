@@ -1,7 +1,3 @@
-vi.mock("@/lib/settings-navigation", () => ({
-  navigateToSettingsSection: vi.fn(),
-}));
-
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -19,11 +15,12 @@ import type {
   IHostLifecycleHost,
   IRunnerHost,
 } from "@traycer-clients/shared/platform/runner-host";
+import { publishSettingsSurface } from "@/components/settings/__tests__/settings-surface-fixture";
 import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import { HostLifecycleModeLine } from "@/components/settings/host-scope/host-lifecycle-mode-line";
 import { hostLifecycleModePromise } from "@/lib/host/host-lifecycle-copy";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
@@ -77,11 +74,11 @@ function renderLine(runnerHost: IRunnerHost | null): void {
 
 afterEach(() => {
   cleanup();
+  setSystemTabModalApi(null);
   useSettingsSearchStore.setState({
     pendingReveal: null,
     handoffPending: false,
   });
-  vi.mocked(navigateToSettingsSection).mockClear();
 });
 
 describe("<HostLifecycleModeLine />", () => {
@@ -98,6 +95,8 @@ describe("<HostLifecycleModeLine />", () => {
   });
 
   it("clicking it requests a reveal on general/general-host-lifecycle and navigates to general", async () => {
+    const setSection = vi.fn();
+    publishSettingsSurface(setSection);
     const host = buildLifecycleHost(
       view({
         desired: { mode: "ask", rev: 1, updatedBy: null, updatedAt: null },
@@ -107,21 +106,15 @@ describe("<HostLifecycleModeLine />", () => {
 
     const button = await screen.findByTestId("host-overview-lifecycle-line");
     expect(useSettingsSearchStore.getState().pendingReveal).toBeNull();
-    expect(navigateToSettingsSection).not.toHaveBeenCalled();
 
     fireEvent.click(button);
 
-    const pendingReveal = useSettingsSearchStore.getState().pendingReveal;
-    expect(pendingReveal).not.toBeNull();
-    expect(pendingReveal?.section).toBe("general");
-    expect(pendingReveal?.anchor).toBe(
-      GENERAL.definitions.hostLifecycle.anchor,
-    );
-    expect(navigateToSettingsSection).toHaveBeenCalledWith("general");
-    // The reveal is armed before navigating, per the source's own comment -
-    // both calls landed by the time the click handler returned, so the
-    // pending reveal must already be set at the moment navigation fires.
-    expect(useSettingsSearchStore.getState().pendingReveal).not.toBeNull();
+    expect(setSection).toHaveBeenCalledExactlyOnceWith("general");
+    expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+      section: "general",
+      anchor: GENERAL.definitions.hostLifecycle.anchor,
+      place: null,
+    });
   });
 
   it("renders nothing when the desired mode is 'none'", async () => {

@@ -406,26 +406,41 @@ test("cancels a visible reorder line on Escape without saving", async () => {
   );
 });
 
-test("drops a thread branch on a bot without changing bot order", async () => {
+test("refuses a thread over its own descendant and over another bot", async () => {
   const page = getPage();
   await serveDefaultOrder(page);
   await startDrag(page, threadRow(page), "Alpha thread");
+  const highlight = list(page).getByTestId("thread-parent-highlight");
   const child = await centreOf(grandchildThreadRow(page));
   await page.mouse.move(child.x, child.y, { steps: 8 });
   await nextFrames(page, 2);
-  const highlight = list(page).getByTestId("thread-parent-highlight");
   await expect(highlight).toHaveCount(0);
   const bot = await centreOf(botRow(page, BOT_B));
   await page.mouse.move(bot.x, bot.y, { steps: 8 });
-  await expect(highlight).toBeVisible();
+  await nextFrames(page, 2);
+  await expect(highlight).toHaveCount(0);
+  await page.mouse.up();
+  await expect(overlay(page)).toHaveCount(0);
+  expect(
+    await page.evaluate(() => window.__taskPanelBotReorderProbe?.moves()),
+  ).toEqual([]);
+});
+
+test("drops a nested thread on its own bot without changing bot order", async () => {
+  const page = getPage();
+  await serveDefaultOrder(page);
+  await startDrag(page, grandchildThreadRow(page), "Alpha grandchild thread");
+  const bot = await centreOf(botRow(page, BOT_A));
+  await page.mouse.move(bot.x, bot.y, { steps: 8 });
+  await expect(list(page).getByTestId("thread-parent-highlight")).toBeVisible();
   await page.mouse.up();
   await expect
     .poll(() => page.evaluate(() => window.__taskPanelBotReorderProbe?.moves()))
     .toEqual([
       {
         epicId: EPIC_ID,
-        chatId: "bot-reorder-thread",
-        newParentId: BOT_B,
+        chatId: THREAD_GRANDCHILD_ID,
+        newParentId: BOT_A,
         threadAction: "move",
       },
     ]);
@@ -455,13 +470,14 @@ test("drops a nested thread directly on another thread", async () => {
 test("cancels a thread move if the highlighted bot starts changing computers", async () => {
   const page = getPage();
   await serveDefaultOrder(page);
-  await startDrag(page, threadRow(page), "Alpha thread");
-  const bot = await centreOf(botRow(page, BOT_B));
+  await startDrag(page, grandchildThreadRow(page), "Alpha grandchild thread");
+  const bot = await centreOf(botRow(page, BOT_A));
   await page.mouse.move(bot.x, bot.y, { steps: 8 });
   const highlight = list(page).getByTestId("thread-parent-highlight");
   await expect(highlight).toBeVisible();
-  await page.evaluate(() =>
-    window.__taskPanelBotReorderProbe?.setPendingMove("bot-reorder-b", true),
+  await page.evaluate(
+    (id) => window.__taskPanelBotReorderProbe?.setPendingMove(id, true),
+    BOT_A,
   );
   await expect(highlight).toHaveCount(0);
   await page.mouse.up();

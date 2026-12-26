@@ -1,0 +1,514 @@
+import { useState, type ReactNode } from "react";
+import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
+import {
+  GITHUB_ACCOUNT_COPY as COPY,
+  GITHUB_CONNECT_COPY as CONNECT_COPY,
+  type GithubSignIn,
+} from "@traycer/protocol/environment/connector-installs";
+import {
+  CONNECTOR_LIST_COPY as LIST_COPY,
+  connectorAddress,
+} from "@traycer/protocol/environment/connector-list";
+import {
+  githubHeadView,
+  type GithubHeadView,
+} from "@traycer/protocol/environment/github-account-view";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import type { GithubOperationScope } from "@/hooks/environment/github-account-operations";
+import {
+  githubSignInChanged,
+  useGithubUnlinkCostMutation,
+  useGithubUnlinkMutation,
+} from "@/hooks/environment/use-github-accounts";
+import type { GithubConnection } from "@/hooks/environment/use-github-connect";
+import { useWriteSlot } from "@/hooks/use-write-slot";
+import { ConnectorAttempt, ConnectorAttemptFailed } from "./connector-attempt";
+import { ConnectorBotList, ConnectorBotsButton } from "./connector-bots";
+import {
+  attemptInstalledAccount,
+  canToggleConnector,
+  connectorBots,
+  connectorConfigured,
+  connectorSwitchedOff,
+  githubToolsAlone,
+  hasGithubTools,
+  listedBots,
+  serverWithEnabled,
+} from "./connector-list-model";
+import {
+  ConnectorMenu,
+  ConnectorRowHead,
+  ConnectorRowPanel,
+  ConnectorStatus,
+} from "./connector-list-row";
+import { githubConnectLines } from "./connector-selection";
+import type { ConnectorRowPage } from "./connector-settled-row";
+import { DiffersOnLink } from "./environment-host-controls";
+import {
+  GithubAccountLine,
+  GithubConnectLine,
+  GithubLine,
+} from "./github-account-line";
+import { GithubAgentsDialog } from "./github-agents-dialog";
+import { GithubAvatar } from "./github-avatar";
+import { OnGithub } from "./github-dialog";
+import { GithubUnlinkQuestion } from "./github-questions";
+import { RemoveServerDialog } from "./remove-server-dialog";
+import { focusConnectorMenu } from "./use-connector-focus";
+import { useLastUsage, useRowPanel } from "./use-row-panel";
+import { useServerRemoval, useServerSwitch } from "./use-server-writes";
+
+interface GithubRowProps {
+  readonly page: ConnectorRowPage;
+  readonly connection: GithubConnection;
+}
+
+/** GitHub's row, with a line under it for every account it holds. */
+export function GithubListRow(
+  props: GithubRowProps & {
+    readonly managed: readonly ConfigurationConnectorServer[];
+    readonly legacy: readonly ConfigurationConnectorServer[];
+  },
+): ReactNode {
+  const { page, connection, managed, legacy } = props;
+  const accounts = connection.row?.github.accounts ?? [];
+  const { listed, added } = githubConnectLines(accounts, connection.connects);
+  const alone = githubToolsAlone(connection, managed);
+  const lines = accounts.length + added.length + alone.length + legacy.length;
+  return (
+    <>
+      <GithubHead
+        page={page}
+        connection={connection}
+        connecting={connection.connects.length > 0}
+        configured={legacy.some(connectorConfigured)}
+      />
+      {lines === 0 ? null : (
+        <ul className="ml-15 flex min-w-0 flex-col pb-1 @max-[420px]:ml-3">
+          {accounts.map((account) => (
+            <GithubAccountLine
+              key={account.linkId}
+              page={page}
+              connection={connection}
+              account={account}
+              connect={listed.get(account.linkId) ?? null}
+              toolsServer={managed.find(
+                (server) => server.serverId === account.toolsServerId,
+              )}
+            />
+          ))}
+          {added.map((connect) => (
+            <GithubConnectLine
+              key={connect.installationId}
+              canEdit={page.canEdit}
+              connection={connection}
+              connect={connect}
+            />
+          ))}
+          {alone.map((server) => (
+            <GithubToolsLine
+              key={server.serverId}
+              page={page}
+              server={server}
+              busy={connection.busy}
+            />
+          ))}
+          {legacy.map((server) => (
+            <HandAddedLine
+              key={server.serverId}
+              page={page}
+              server={server}
+              busy={connection.busy}
+            />
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+interface GithubHeadProps extends GithubRowProps {
+  /** A line below connects without a browser, or says why it couldn't. */
+  readonly connecting: boolean;
+  /** A server added by hand works. */
+  readonly configured: boolean;
+}
+
+function GithubHead(props: GithubHeadProps): ReactNode {
+  const { attempt, row, listOpen, closeList } = props.connection;
+  const accounts = row?.github.accounts ?? [];
+  if (attempt?.state.kind === "failed") {
+    if (!attemptInstalledAccount(attempt, accounts))
+      return (
+        <ConnectorAttemptFailed
+          view={attempt}
+          title="GitHub"
+          catalogueId="github"
+          bots={null}
+        />
+      );
+  } else if (attempt !== null && attempt.state.kind !== "github-switch")
+    return (
+      <ConnectorAttempt
+        view={attempt}
+        title="GitHub"
+        catalogueId="github"
+        bots={null}
+        onCopyRequest={null}
+      />
+    );
+  if (listOpen && accounts.length === 0 && !props.connecting)
+    return (
+      <ConnectorRowHead
+        name="GitHub"
+        catalogueId="github"
+        wraps={false}
+        status={
+          <ConnectorStatus name="GitHub" tone="busy" line={COPY.chooseAccount}>
+            {null}
+          </ConnectorStatus>
+        }
+        actions={
+          <Button
+            type="button"
+            variant="ghost"
+            size="default-touch"
+            onClick={closeList}
+          >
+            {LIST_COPY.cancel}
+          </Button>
+        }
+      />
+    );
+  return <GithubSettledHead {...props} />;
+}
+
+function GithubSettledHead(props: GithubHeadProps): ReactNode {
+  const { page, connection } = props;
+  const { disconnecting } = connection;
+  const usedBy = connectorBots(connection.row, useLastUsage(page.usage));
+  const [open, setOpen] = useRowPanel(usedBy);
+  const listed = open === "bots" ? listedBots(usedBy) : null;
+  const github = connection.row?.github;
+  const accounts = github?.accounts ?? [];
+  // An account on its way out no longer counts.
+  const view: GithubHeadView = props.configured
+    ? { tone: "done", line: COPY.connected, signsInFor: null }
+    : githubHeadView({
+        signIn: github?.signIn,
+        accounts: accounts.filter(({ linkId }) => linkId !== disconnecting),
+      });
+  const moving =
+    props.connecting ||
+    accounts.some(
+      ({ linkId, status }) =>
+        linkId === disconnecting && status !== "awaiting_approval",
+    );
+  return (
+    <>
+      <ConnectorRowHead
+        name="GitHub"
+        catalogueId="github"
+        wraps={false}
+        status={
+          github === undefined && connection.isFetching ? (
+            <MutedAgentSpinner />
+          ) : (
+            <ConnectorStatus
+              name="GitHub"
+              tone={github === undefined ? "plain" : view.tone}
+              line={github === undefined ? COPY.unavailable : view.line}
+            >
+              {null}
+            </ConnectorStatus>
+          )
+        }
+        actions={
+          <>
+            <ConnectorBotsButton
+              usedBy={usedBy}
+              whenNone={null}
+              expanded={open === "bots"}
+              onToggle={() => setOpen(open === "bots" ? null : "bots")}
+            />
+            {page.canEdit && github !== undefined && !moving ? (
+              <GithubHeadActions connection={connection} view={view} />
+            ) : null}
+          </>
+        }
+      />
+      {listed === null ? null : (
+        <ConnectorRowPanel>
+          <ConnectorBotList
+            usedBy={listed}
+            catalogueId="github"
+            canEdit={page.canEdit}
+            adding={null}
+          />
+        </ConnectorRowPanel>
+      )}
+    </>
+  );
+}
+
+function GithubHeadActions(props: {
+  readonly connection: GithubConnection;
+  readonly view: GithubHeadView;
+}): ReactNode {
+  const { connection, view } = props;
+  const { scope } = connection;
+  const signIn = connection.row?.github.signIn;
+  const signsIn = view.signsInFor !== null;
+  return (
+    <>
+      <Button
+        type="button"
+        variant={view.tone === "failed" ? "default" : "outline"}
+        size="default-touch"
+        disabled={connection.busy}
+        onClick={connection.connect}
+      >
+        {signsIn ? COPY.signIn : COPY.addAccount}
+        {signsIn ? <OnGithub /> : null}
+      </Button>
+      {scope !== null &&
+      (signIn?.status === "linked" || signIn?.status === "ended") ? (
+        <GithubUserMenu
+          key={JSON.stringify([scope.environmentId, scope.viewerId])}
+          connection={connection}
+          scope={scope}
+          signIn={signIn}
+        />
+      ) : null}
+    </>
+  );
+}
+
+/** The person's own GitHub user here: another one, or none. */
+function GithubUserMenu(props: {
+  readonly connection: GithubConnection;
+  readonly scope: GithubOperationScope;
+  readonly signIn: GithubSignIn;
+}): ReactNode {
+  const { connection, scope, signIn } = props;
+  const { login, version } = signIn;
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  const cost = useGithubUnlinkCostMutation(() => scope);
+  const unlink = useGithubUnlinkMutation(() => scope);
+  const slot = useWriteSlot<"unlink">();
+  const close = (): void => cost.reset();
+  const ask = (menu: HTMLElement): void => {
+    setOpener(menu);
+    connection.say(null);
+    cost.mutate(version, {
+      onError: () => connection.say(CONNECT_COPY.unlinkFailed),
+    });
+  };
+  const confirm = (asked: string): void => {
+    const release = slot.take("unlink");
+    if (release === null) return;
+    unlink.mutate(asked, {
+      onSuccess: close,
+      onError: (error) => {
+        close();
+        connection.say(
+          githubSignInChanged(error)
+            ? CONNECT_COPY.changed
+            : CONNECT_COPY.unlinkFailed,
+        );
+      },
+      onSettled: release,
+    });
+  };
+  return (
+    <>
+      <ConnectorMenu
+        name="GitHub"
+        pending={cost.isPending}
+        held={connection.busy}
+        items={[
+          {
+            label: COPY.switchUser,
+            opensPanel: false,
+            destructive: false,
+            onSelect: () => connection.start({ trip: "switch" }),
+          },
+          ...(login === null
+            ? []
+            : [
+                {
+                  label: COPY.unlinkUser(login),
+                  opensPanel: false,
+                  destructive: true,
+                  onSelect: ask,
+                },
+              ]),
+        ]}
+      />
+      {opener === null || cost.data === undefined ? null : (
+        <GithubUnlinkQuestion
+          loss={cost.data.loss}
+          pending={slot.holder !== null}
+          returnFocusTo={opener}
+          onClose={close}
+          onConfirm={() => confirm(cost.data.version)}
+        />
+      )}
+    </>
+  );
+}
+
+/** An account's tools while the accounts themselves can't be read. */
+function GithubToolsLine(props: {
+  readonly page: ConnectorRowPage;
+  readonly server: ConfigurationConnectorServer;
+  readonly busy: boolean;
+}): ReactNode {
+  const { page, server } = props;
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  if (opener !== null && !page.canEdit) setOpener(null);
+  const login = server.managedGithub?.accountLogin ?? null;
+  const name = login ?? server.name;
+  return (
+    <GithubLine
+      id={server.serverId}
+      nameId={undefined}
+      name={name}
+      picture={<GithubAvatar login={login} organization={false} />}
+      tone={null}
+      line={null}
+      wraps={false}
+      buttons={
+        page.canEdit && hasGithubTools(server) ? (
+          <ConnectorMenu
+            name={name}
+            items={[
+              {
+                label: COPY.agents,
+                opensPanel: false,
+                destructive: false,
+                onSelect: setOpener,
+              },
+            ]}
+            pending={false}
+            held={props.busy}
+          />
+        ) : null
+      }
+    >
+      {opener === null ? null : (
+        <GithubAgentsDialog
+          name={name}
+          server={server}
+          providers={page.providers}
+          onIssue={page.onIssue}
+          returnFocusTo={opener}
+          onClose={() => setOpener(null)}
+        />
+      )}
+    </GithubLine>
+  );
+}
+
+/** A GitHub server somebody added by hand, before accounts had lines. */
+function HandAddedLine(props: {
+  readonly page: ConnectorRowPage;
+  readonly server: ConfigurationConnectorServer;
+  readonly busy: boolean;
+}): ReactNode {
+  const { page, server, busy } = props;
+  const writes = {
+    server,
+    displayName: server.name,
+    fence: null,
+    onIssue: page.onIssue,
+  };
+  const { switching, shown, setServerEnabled } = useServerSwitch(writes);
+  const { removing, removeServer } = useServerRemoval(writes);
+  const [opener, setOpener] = useState<HTMLElement | null>(null);
+  // A right that returns must not bring back a question its loss took away.
+  if (opener !== null && !page.canEdit) setOpener(null);
+  const effectiveServer = serverWithEnabled(server, shown);
+  const off = connectorSwitchedOff(effectiveServer);
+  const address = connectorAddress(server);
+  const difference = page.differences.get(server.serverId);
+  return (
+    <GithubLine
+      id={server.serverId}
+      nameId={undefined}
+      name={server.name}
+      picture={null}
+      tone="plain"
+      line={off ? LIST_COPY.off(address) : address}
+      wraps={false}
+      buttons={
+        <>
+          {difference === undefined ? null : (
+            <DiffersOnLink
+              hosts={page.overrideHosts}
+              diffingHostIds={[...difference.keys()]}
+              filteredProviderTargets={difference}
+              tab="providers"
+              providerId={null}
+              segment="connectors"
+              focusKey={server.serverId}
+              returnTo={{ section: "mcp-servers", label: LIST_COPY.title }}
+              hostFilterLabel={server.name}
+              className={undefined}
+            />
+          )}
+          {page.canEdit && off ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="default-touch"
+              aria-label={`${LIST_COPY.turnOn} ${server.name}`}
+              disabled={
+                switching ||
+                removing ||
+                !canToggleConnector(effectiveServer, page.held || busy)
+              }
+              onClick={(event) => {
+                focusConnectorMenu(event.currentTarget);
+                setServerEnabled(true);
+              }}
+            >
+              {LIST_COPY.turnOn}
+            </Button>
+          ) : null}
+          {page.canEdit ? (
+            <ConnectorMenu
+              name={server.name}
+              items={[
+                {
+                  label: COPY.disconnect,
+                  opensPanel: false,
+                  destructive: true,
+                  onSelect: setOpener,
+                },
+              ]}
+              pending={switching || removing}
+              held={page.held || busy}
+            />
+          ) : null}
+        </>
+      }
+    >
+      {opener === null ? null : (
+        <RemoveServerDialog
+          server={server}
+          displayName={server.name}
+          disconnects
+          linear={false}
+          bots={null}
+          effect={null}
+          pending={removing}
+          returnFocusTo={opener}
+          onOpenChange={() => setOpener(null)}
+          onConfirm={() => removeServer(true, () => setOpener(null))}
+        />
+      )}
+    </GithubLine>
+  );
+}

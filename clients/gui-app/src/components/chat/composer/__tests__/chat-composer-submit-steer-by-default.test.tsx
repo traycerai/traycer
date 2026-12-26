@@ -120,6 +120,7 @@ function mount(input: Mount) {
       onSideChat: null,
       targetHostId: null,
       queueEditTargetId: input.queueEditTargetId ?? null,
+      supplyFiles: () => null,
       getDraftBlobBridgeSupported: () => false,
       getSteerWithOtherSettingsEndsTurn: () => input.settingsEndTurn === true,
     }),

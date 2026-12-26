@@ -635,26 +635,20 @@ describe("HostDangerZone", () => {
       return screen.getByRole("dialog");
     }
 
-    it("withdraws a typed Destroy confirmation when team edit access ends", () => {
+    it("lets a team viewer destroy a pod", () => {
       const pod = teamPod("awake");
       const changeRole = renderAsEditor(pod);
-      fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
+      changeRole("viewer");
+      const destroy = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Destroy",
+      });
+      expect(destroy.disabled).toBe(false);
+      fireEvent.click(destroy);
       fireEvent.change(screen.getByLabelText("Type the name to confirm"), {
         target: { value: pod.sandbox?.summary?.displayName },
       });
-      expect(
-        screen.getByTestId<HTMLButtonElement>("confirm-action").disabled,
-      ).toBe(false);
-      changeRole("viewer");
-      expect(screen.queryByRole("dialog")).toBeNull();
-      changeRole("editor");
-      expect(screen.queryByRole("dialog")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Destroy" }));
-      expect(
-        screen.getByTestId<HTMLInputElement>("sandbox-confirm-destroy-typed")
-          .value,
-      ).toBe("");
-      expect(destroySandbox).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByTestId("confirm-action"));
+      expect(destroySandbox).toHaveBeenCalledTimes(1);
     });
 
     it.each(["starting", "awake", null] as const)(

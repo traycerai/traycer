@@ -46,7 +46,7 @@ import {
   withholdLandingImagePresence,
   writeHeldHashKeys,
 } from "@/lib/composer/landing-image-store";
-import { landingLiveImageRootHashes } from "@/lib/composer/landing-image-budget";
+import { landingLiveRootHashes } from "@/lib/composer/landing-image-budget";
 import {
   addStoredImageHashes,
   registerPhoneTaskDraftImageRootSource,
@@ -181,7 +181,7 @@ export async function reconcile(): Promise<void> {
   const stored = await imageHashKeys();
   // Throws where a root source cannot be read, as the read after the reclaims
   // below does: nothing is deleted or released on a partial set.
-  const liveRoots = landingLiveImageRootHashes();
+  const liveRoots = landingLiveRootHashes();
   // Other accounts and unclaimed browser drafts share this image partition.
   if (stored.length > 0) addStoredImageHashes(liveRoots);
   const sessionKeys = sessionHashKeys();
@@ -213,7 +213,7 @@ export async function reconcile(): Promise<void> {
   let kept = 0;
   for (const hash of orphans) {
     const outcome = await reclaimImageBytes(hash, () => {
-      const current = landingLiveImageRootHashes();
+      const current = landingLiveRootHashes();
       addStoredImageHashes(current);
       return current.has(hash);
     });
@@ -233,7 +233,7 @@ export async function reconcile(): Promise<void> {
   // await, and releasing a session entry revokes an object-URL a live <img> may
   // be painting from. The release is synchronous from here on, so this read is
   // the current one when it is used.
-  const rootsAfterReclaim = landingLiveImageRootHashes();
+  const rootsAfterReclaim = landingLiveRootHashes();
   // A write still holding a hash keeps its session entry: its caller has not
   // inserted the image yet, and the next sweep would reclaim the bytes.
   for (const hash of writeHeldHashKeys()) rootsAfterReclaim.add(hash);
@@ -262,7 +262,7 @@ export async function reconcile(): Promise<void> {
 async function reconcileDesktop(desktop: DraftImagesBridge): Promise<void> {
   await ensureMeasuredImageSizes();
   // Throws where a root source cannot be read: nothing is released.
-  const liveRoots = landingLiveImageRootHashes();
+  const liveRoots = landingLiveRootHashes();
   for (const hash of writeHeldHashKeys()) liveRoots.add(hash);
   for (const hash of sessionHashKeys()) {
     if (!liveRoots.has(hash)) releaseSession(hash);
@@ -279,7 +279,7 @@ function rootedCandidates(
   candidates: ReadonlyArray<string>,
 ): ReadonlySet<string> | null {
   try {
-    const roots = landingLiveImageRootHashes();
+    const roots = landingLiveRootHashes();
     for (const hash of sessionHashKeys()) roots.add(hash);
     for (const hash of writeHeldHashKeys()) roots.add(hash);
     addStoredImageHashes(roots);

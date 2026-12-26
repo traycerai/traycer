@@ -3,8 +3,7 @@ import { GENERAL } from "@/components/settings/panels/general-settings.definitio
 import { Button } from "@/components/ui/button";
 import { useRunnerHostLifecycleQuery } from "@/hooks/runner/use-runner-host-lifecycle-query";
 import { hostLifecycleRunLine } from "@/lib/host/host-lifecycle-copy";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { navigateToSettingsAnchor } from "@/lib/settings-navigation";
 
 /**
  * The local host Overview's lifecycle link on the header fact line - "keeps
@@ -32,16 +31,10 @@ export function HostLifecycleModeLine(): ReactNode {
           variant="link"
           size="inline-xs"
           onClick={() => {
-            // Armed before navigating, as a search result's reveal is: the
-            // watcher beside the panel outlet polls for the anchor until its
-            // deadline, so the order of the two never matters.
-            useSettingsSearchStore
-              .getState()
-              .requestReveal(
-                "general",
-                GENERAL.definitions.hostLifecycle.anchor,
-              );
-            navigateToSettingsSection("general");
+            navigateToSettingsAnchor(
+              "general",
+              GENERAL.definitions.hostLifecycle.anchor,
+            );
           }}
           data-testid="host-overview-lifecycle-line"
         >

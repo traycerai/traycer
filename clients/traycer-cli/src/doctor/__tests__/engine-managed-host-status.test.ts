@@ -17,6 +17,7 @@ import type { IWebSocketFactory } from "../../../../shared/host-transport/ws-fac
 // test's time budget: on a cold machine that first load alone outlasts it.
 // Each test still evaluates its own copy after `vi.resetModules()`.
 import "../engine";
+import "@traycer/protocol/host/registry";
 
 // `traycer doctor` on a managed machine (a sandbox) asks the host for
 // `host.status` through the managed door. A status check the host never
@@ -192,6 +193,8 @@ beforeEach(async () => {
   process.env.HOME = workHome;
   process.env.USERPROFILE = workHome;
   vi.resetModules();
+  // The first call loads it, and fake time would run on while it does.
+  await (await import("../../internal/host-contract")).loadHostContract();
   doorSockets = [];
   dropAfterRequest = false;
   errorAfterOpen = false;

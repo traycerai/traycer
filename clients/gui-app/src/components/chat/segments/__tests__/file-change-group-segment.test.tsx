@@ -205,7 +205,6 @@ function groupElement(input: RenderGroupInput) {
           }}
         >
           <FileChangeGroupSegment
-            findUnitId={null}
             files={input.files}
             artifacts={groupArtifactFolderChanges(
               input.artifactRows,

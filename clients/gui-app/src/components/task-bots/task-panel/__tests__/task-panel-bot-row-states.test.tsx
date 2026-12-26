@@ -21,6 +21,11 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
 import {
@@ -41,6 +46,10 @@ import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import {
+  setPausedServices,
+  usePausedServicesStore,
+} from "@/stores/task-bots/paused-services-store";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
@@ -78,6 +87,26 @@ let client: HostClient<HostRpcRegistry>;
 let tabId = "";
 let current: TaskBotState = restState();
 let tooltipsSuppressed = true;
+let indicators: SurfaceNotificationIndicators = { epics: {}, chats: {} };
+
+/** The bot's host reports a reply from it that the person has not read. */
+function unreadReply(chatId: string): SurfaceNotificationIndicators {
+  const answer = {
+    epics: {},
+    chats: {
+      [chatId]: {
+        pendingApproval: false,
+        pendingInterview: false,
+        pendingFork: false,
+        unreadFailure: false,
+        unreadDone: true,
+        unreadCount: 0,
+        unreadWorthReading: true,
+      },
+    },
+  };
+  return { ...answer, byOriginHostId: { [HOST_ID]: answer } };
+}
 
 function restState(): TaskBotState {
   return {
@@ -157,9 +186,15 @@ let redraw: () => void = () => undefined;
 
 function renderRow(state: Partial<TaskBotState>): HTMLElement {
   current = stateFrom(state);
-  const view = render(<Panel />, { wrapper: Providers });
+  const store = createNotificationIndicatorsStore(indicators);
+  const panel = (): ReactNode => (
+    <NotificationIndicatorsContext value={store}>
+      <Panel />
+    </NotificationIndicatorsContext>
+  );
+  const view = render(panel(), { wrapper: Providers });
   redraw = () => {
-    view.rerender(<Panel />);
+    view.rerender(panel());
   };
   return screen.getByTestId("task-panel-bot-row");
 }
@@ -225,6 +260,7 @@ beforeEach(() => {
   client = spine.createRequester(mockLocalHostEntry);
   current = restState();
   tooltipsSuppressed = true;
+  indicators = { epics: {}, chats: {} };
 });
 
 afterEach(() => {
@@ -235,6 +271,7 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useInitialChatHandoffStore.getState().resetForTests();
+  usePausedServicesStore.setState({ byTask: new Map() });
   useAuthStore.setState(useAuthStore.getInitialState());
   act(() => {
     useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
@@ -243,6 +280,21 @@ afterEach(() => {
 
 function activityWord(row: HTMLElement): string {
   return activityWords(row);
+}
+
+/** The service holds this bot's messages back, as the task's read says. */
+function pause(chatId: string): void {
+  act(() => {
+    setPausedServices(EPIC_ID, new Map([[chatId, "Slack"]]));
+  });
+}
+
+function follows(first: Element, second: Element): boolean {
+  return (
+    (first.compareDocumentPosition(second) &
+      Node.DOCUMENT_POSITION_FOLLOWING) !==
+    0
+  );
 }
 
 describe("a bot's row for each activity, Needs you and Failed", () => {
@@ -260,7 +312,7 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
   );
 
   it.each(COMBINATIONS)(
-    "%s, needs you %s, failed %s: says its word and the labels that hold, with no count",
+    "%s, needs you %s, failed %s: says its word, or no Idle beside a label, with no count",
     (activity, word, needsYou, failed) => {
       const row = renderRow({
         activity,
@@ -269,12 +321,15 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
         activeWorkers: activity === "idle" ? 0 : 3,
       });
 
-      const words = activityWord(row);
-      if (activity === "idle") {
+      if (activity === "idle" && (needsYou || failed)) {
+        expect(drawnByTestId(row, "bot-activity-word")).toHaveLength(0);
+        expect(drawnByTestId(row, "bot-activity-time")).toHaveLength(0);
+      } else if (activity === "idle") {
+        const words = activityWord(row);
         expect(words).toMatch(new RegExp(`^${word} · \\S`));
         expect(onlyDrawn(row, "bot-activity-word").textContent).toBe(word);
       } else {
-        expect(words).toBe(word);
+        expect(activityWord(row)).toBe(word);
         expect(drawnByTestId(row, "bot-activity-time")).toHaveLength(0);
       }
       const marks = within(row).getByTestId("bot-state-marks");
@@ -286,14 +341,17 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
       expect(drawnByTestId(row, "bot-needs-you-label")).toHaveLength(
         needsYou ? 1 : 0,
       );
-      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(
+      expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(
         failed ? 1 : 0,
       );
-      // No digit anywhere on the line but in a resting bot's time.
+      for (const ping of drawnByTestId(row, "bot-failed-ping")) {
+        expect(ping.getAttribute("data-ping-count")).toBe("1");
+        expect(ping.querySelector(".sr-only")?.textContent).toBe("Failed");
+      }
+      // No digit on the line but the failed ping's one and a resting bot's time.
       for (const part of [
         ...drawnByTestId(row, "bot-activity-word"),
         ...drawnByTestId(row, "bot-needs-you-label"),
-        ...drawnByTestId(row, "side-tab-failed-chip"),
       ]) {
         expect(part.textContent).not.toMatch(/\d/);
       }
@@ -310,13 +368,9 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
 
     const word = onlyDrawn(row, "bot-activity-word");
     const label = onlyDrawn(row, "bot-needs-you-label");
-    const chip = onlyDrawn(row, "side-tab-failed-chip");
-    const follows = (first: Element, second: Element): boolean =>
-      (first.compareDocumentPosition(second) &
-        Node.DOCUMENT_POSITION_FOLLOWING) !==
-      0;
+    const ping = onlyDrawn(row, "bot-failed-ping");
     expect(follows(word, label)).toBe(true);
-    expect(follows(label, chip)).toBe(true);
+    expect(follows(label, ping)).toBe(true);
   });
 });
 
@@ -347,19 +401,13 @@ describe("a bot's resting words", () => {
     expect(activityWord(waiting)).toBe("Waiting");
   });
 
-  it("keeps the resting word and its time beside both labels", () => {
-    act(() => {
-      useThreadReadStore.setState({
-        byChatId: {
-          [BOT_ID]: { lastSeenAt: SEEN_AT },
-        },
-      });
-    });
+  it("keeps Replied and its time beside both labels", () => {
+    indicators = unreadReply(BOT_ID);
     const row = renderRow({ needsYou: "approval", failed: true });
 
-    expect(activityWord(row)).toMatch(/^Idle · \S+/);
+    expect(activityWord(row)).toMatch(/^Replied · \S+/);
     expect(within(row).getByTestId("bot-needs-you-label")).toBeTruthy();
-    expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
+    expect(onlyDrawn(row, "bot-failed-ping")).toBeTruthy();
   });
 
   it("does not say Replied for a bot the person saw after its last move", () => {
@@ -372,6 +420,67 @@ describe("a bot's resting words", () => {
     });
 
     expect(activityWord(renderRow({}))).toMatch(/^Idle /);
+  });
+});
+
+describe("a bot whose service holds its messages back", () => {
+  it("reads Idle, its time and Slack paused, on its own row alone", () => {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const other = chatProjection("row-states-other", {
+      title: "Other helper",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "bot",
+      updatedAt: UPDATED_AT,
+    });
+    handle.store.setState((state) => ({
+      chats: {
+        allIds: [...state.chats.allIds, other.id],
+        byId: { ...state.chats.byId, [other.id]: other },
+      },
+    }));
+    pause(BOT_ID);
+    render(<Panel />, { wrapper: Providers });
+
+    const rows = screen.getAllByTestId("task-panel-bot-row");
+    const [paused, quiet] = ["Needle helper", "Other helper"].map((name) => {
+      const row = rows.find((candidate) =>
+        within(candidate).queryByRole("button", { name }),
+      );
+      if (row === undefined) throw new Error(`no row for ${name}`);
+      return row;
+    });
+
+    expect(activityWord(paused)).toMatch(/^Idle · \S+/);
+    expect(onlyDrawn(paused, "bot-paused-label").textContent).toBe(
+      "Slack paused",
+    );
+    expect(activityWord(quiet)).toMatch(/^Idle · \S+/);
+    expect(drawnByTestId(quiet, "bot-paused-label")).toHaveLength(0);
+  });
+
+  it("drops the label once the service has stopped holding them back", () => {
+    pause(BOT_ID);
+    const row = renderRow({});
+    expect(onlyDrawn(row, "bot-paused-label")).toBeTruthy();
+
+    act(() => {
+      setPausedServices(EPIC_ID, new Map());
+    });
+
+    expect(drawnByTestId(row, "bot-paused-label")).toHaveLength(0);
+  });
+
+  it("stands after Needs you and before Failed", () => {
+    pause(BOT_ID);
+    const row = renderRow({ needsYou: "reply", failed: true });
+
+    const label = onlyDrawn(row, "bot-needs-you-label");
+    const paused = onlyDrawn(row, "bot-paused-label");
+    const ping = onlyDrawn(row, "bot-failed-ping");
+    expect(follows(label, paused)).toBe(true);
+    expect(follows(paused, ping)).toBe(true);
   });
 });
 

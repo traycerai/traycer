@@ -28,6 +28,8 @@ export interface ComposerDictation {
   readonly dictationPreparing: DictationPreparingStatus | null;
   /** A speech session can still write a transcript into this composer. */
   readonly dictationSessionOpen: boolean;
+  /** Ends the session: no transcript of it is written any more. */
+  readonly cancelDictation: () => void;
 }
 
 /**
@@ -166,5 +168,6 @@ export function useComposerDictation(
     dictationControl,
     dictationPreparing: dictationAvailability.preparing,
     dictationSessionOpen: dictation.sessionOpen,
+    cancelDictation: dictation.cancel,
   };
 }

@@ -1,6 +1,7 @@
 import "../../../../__tests__/test-browser-apis";
 import { presentLiveFrame } from "./browser-peek-tile-live-frame";
 
+import type { ReactElement } from "react";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
@@ -28,6 +29,15 @@ import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibili
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
+}));
+/** `null` is a phone or a web page. */
+const desktopWindowId = vi.hoisted((): { value: string | null } => ({
+  value: null,
+}));
+
+vi.mock("@/lib/windows/desktop-window-id", () => ({
+  useDesktopWindowId: () => desktopWindowId.value,
+  readDesktopWindowId: () => desktopWindowId.value,
 }));
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
@@ -126,6 +136,42 @@ function renderTile(native: boolean): {
 
   reports.length = 0;
   return { stream, reports };
+}
+
+/** The tile on a host at 2.10, its tab driven by an agent or not. */
+function agentTabTile(
+  base: BrowserSessionsState,
+  agentDriven: boolean,
+): ReactElement {
+  const item = peekSessions(PEEK_NODE, null).items[0];
+  return (
+    <BrowserSessionsContext.Provider
+      value={{
+        ...base,
+        supportsSharedAgentInput: true,
+        items: [
+          {
+            ...item,
+            tabs: item.tabs.map((tab) => ({ ...tab, agentDriven })),
+          },
+        ],
+      }}
+    >
+      <PaneSurfaceActivityContext.Provider
+        value={{ visible: true, focused: true }}
+      >
+        <BrowserPeekTile
+          scope={{ kind: "epic", epicId: "epic-1" }}
+          visible={hookState.visible}
+          onConvertToPip={() => {}}
+          onRequestNewTab={null}
+          onRequestCloseTab={null}
+          node={PEEK_NODE}
+          completeMeans="ended"
+        />
+      </PaneSurfaceActivityContext.Provider>
+    </BrowserSessionsContext.Provider>
+  );
 }
 
 function presentJpegFrame(
@@ -360,6 +406,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     hookState.visible = true;
+    desktopWindowId.value = null;
     hookState.streamClient = new ScreencastLineStreamClient(
       true,
       CURRENT_SCREENCAST_LINE,
@@ -702,7 +749,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     },
   );
 
-  it("delivers a press during an agent's burst on a host at 2.10 with no claim or size change, then fits on the first press after the burst", () => {
+  it("delivers a press during an agent's burst on a host at 2.10 with no claim or size change, then fits when the burst ends, with no second press", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
     const reports: SentReport[] = [];
@@ -710,43 +757,16 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
       Promise.resolve(),
     );
     let stream: FakeStreamSession | null = null;
-    const base = sessionsState((report) => {
-      reports.push({
-        claim: report.claim,
-        framesBefore: stream?.sentFrames.length ?? 0,
-      });
-    }, true);
-    const item = peekSessions(PEEK_NODE, null).items[0];
-    const tile = (agentDriven: boolean) => (
-      <BrowserSessionsContext.Provider
-        value={{
-          ...base,
-          setViewport,
-          supportsSharedAgentInput: true,
-          items: [
-            {
-              ...item,
-              tabs: item.tabs.map((tab) => ({ ...tab, agentDriven })),
-            },
-          ],
-        }}
-      >
-        <PaneSurfaceActivityContext.Provider
-          value={{ visible: true, focused: true }}
-        >
-          <BrowserPeekTile
-            scope={{ kind: "epic", epicId: "epic-1" }}
-            visible={hookState.visible}
-            onConvertToPip={() => {}}
-            onRequestNewTab={null}
-            onRequestCloseTab={null}
-            node={PEEK_NODE}
-            completeMeans="ended"
-          />
-        </PaneSurfaceActivityContext.Provider>
-      </BrowserSessionsContext.Provider>
-    );
-    const view = renderPeekTile(tile(true));
+    const base = {
+      ...sessionsState((report) => {
+        reports.push({
+          claim: report.claim,
+          framesBefore: stream?.sentFrames.length ?? 0,
+        });
+      }, true),
+      setViewport,
+    };
+    const view = renderPeekTile(agentTabTile(base, true));
     stream = fixtureLiveStream(hookState);
     presentLiveFrame(stream);
     reports.length = 0;
@@ -761,14 +781,39 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     expect(claims(reports)).toEqual([]);
     expect(setViewport).not.toHaveBeenCalled();
 
-    view.rerender(tile(false));
+    view.rerender(agentTabTile(base, false));
+
+    expectClaimedAfter(reports, during.index);
+    expect(setViewport).not.toHaveBeenCalled();
+  });
+
+  it("claims for a press during an agent's burst in the desktop app only once the host has the press", () => {
+    desktopWindowId.value = "window-a";
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    const reports: SentReport[] = [];
+    let stream: FakeStreamSession | null = null;
+    const base = sessionsState((report) => {
+      reports.push({
+        claim: report.claim,
+        framesBefore: stream?.sentFrames.length ?? 0,
+      });
+    }, true);
+    // Opened in the background, so only the press asks.
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    renderPeekTile(agentTabTile(base, true));
+    stream = fixtureLiveStream(hookState);
+    presentLiveFrame(stream);
+    focus.mockRestore();
+    expect(claims(reports)).toEqual([]);
+    const button = overlayButton();
+
     fireEvent.pointerDown(button, pressInit("mouse", 1));
     fireEvent.pointerUp(button, pressInit("mouse", 0));
-    const after = lastPointerFrame(stream, "up");
-    emitInputAck(stream, 1, after.seq);
+    emitArmed(stream, 1);
 
-    expectClaimedAfter(reports, after.index);
-    expect(setViewport).not.toHaveBeenCalled();
+    expectClaimOnlyAfterAck(stream, reports, lastPointerFrame(stream, "up"));
+    expect(claims(reports)).toHaveLength(1);
   });
 
   it("ends a scrolling finger that a pinch takes during an agent's burst, so the first claim after the burst does not wait on it", () => {
@@ -780,38 +825,9 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
         framesBefore: stream?.sentFrames.length ?? 0,
       });
     }, true);
-    const item = peekSessions(PEEK_NODE, null).items[0];
-    const tile = (agentDriven: boolean) => (
-      <BrowserSessionsContext.Provider
-        value={{
-          ...base,
-          supportsSharedAgentInput: true,
-          items: [
-            {
-              ...item,
-              tabs: item.tabs.map((tab) => ({ ...tab, agentDriven })),
-            },
-          ],
-        }}
-      >
-        <PaneSurfaceActivityContext.Provider
-          value={{ visible: true, focused: true }}
-        >
-          <BrowserPeekTile
-            scope={{ kind: "epic", epicId: "epic-1" }}
-            visible={hookState.visible}
-            onConvertToPip={() => {}}
-            onRequestNewTab={null}
-            onRequestCloseTab={null}
-            node={PEEK_NODE}
-            completeMeans="ended"
-          />
-        </PaneSurfaceActivityContext.Provider>
-      </BrowserSessionsContext.Provider>
-    );
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-    const view = renderPeekTile(tile(true));
+    const view = renderPeekTile(agentTabTile(base, true));
     stream = fixtureLiveStream(hookState);
     presentLiveFrame(stream);
     reports.length = 0;
@@ -837,7 +853,7 @@ describe("BrowserPeekTile Fit claim from a press on the page", () => {
     emitInputAck(stream, 1, lastPointerFrame(stream, "wheel").seq);
     expect(claims(reports)).toEqual([]);
 
-    view.rerender(tile(false));
+    view.rerender(agentTabTile(base, false));
     fireEvent.pointerDown(
       screen.getByRole("textbox", { name: "Browser address" }),
       pressInit("mouse", 1),

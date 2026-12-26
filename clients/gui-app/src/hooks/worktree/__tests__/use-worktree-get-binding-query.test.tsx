@@ -318,12 +318,15 @@ describe("worktree binding observer inventory", () => {
       ),
     );
     expect(directObservers).toEqual([
-      "components/epic-canvas/renderers/chat-tile.tsx",
+      "components/epic-canvas/renderers/chat-tile-on-screen.tsx",
       "hooks/worktree/use-worktree-get-binding-query.ts",
     ]);
 
     const chatSource = readFileSync(
-      path.join(guiAppSrc, "components/epic-canvas/renderers/chat-tile.tsx"),
+      path.join(
+        guiAppSrc,
+        "components/epic-canvas/renderers/chat-tile-on-screen.tsx",
+      ),
       "utf8",
     );
     expect(chatSource).toMatch(

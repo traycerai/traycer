@@ -67,7 +67,10 @@ export function LandingTerminalGestureProvider(props: {
   // re-resolves the placement and hands this provider a new client. A draft
   // opened for one machine (`LandingDraftTab.namedHostId`) names it, as its
   // composer does, so the terminal beside it lists and creates there too.
-  const placement = useComposerPlacement(useLandingDraftNamedHostId(draftId));
+  const placement = useComposerPlacement(
+    useLandingDraftNamedHostId(draftId),
+    draftId,
+  );
   // A terminal asked for from outside the panel on another host (the
   // Automations row's Open terminal) is opened on THAT host, folderless,
   // without moving the composer: while it is unserved the panel targets the

@@ -1,7 +1,8 @@
 import { URL } from "node:url";
-import { shell, session, type Session, type WebContents } from "electron";
+import { session, type Session, type WebContents } from "electron";
 import { log } from "./logger";
 import { confirmDestructiveInMain } from "./confirm-destructive";
+import { openWithSystemHandler } from "./open-external";
 import { CONTENT_SECURITY_POLICY } from "../../shared/content-security-policy";
 import { isDevBuild } from "../../config";
 import { devRendererOriginFromEnv } from "../../ipc-contracts/dev-renderer-origin";
@@ -35,7 +36,7 @@ export const SAFE_EXTERNAL_SCHEMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Schemes that must NEVER be handed to `shell.openExternal` - the ones that
+ * Schemes that must NEVER be handed to the system's handler - the ones that
  * turn an OS hand-off into a local-code or credential-exfiltration primitive.
  * `file:` is here (and also stays blocked as a guest navigation), so an http(s)
  * page cannot reach it by any door. `about:` is dangerous for every value but
@@ -56,7 +57,7 @@ export const DANGEROUS_EXTERNAL_SCHEMES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The scheme is never allowed near `shell.openExternal`: it is in the dangerous
+ * The scheme is never allowed near the system's handler: it is in the dangerous
  * denylist, or it is an `about:` other than `about:blank`. Both launch
  * primitives self-guard on this so a future or mistaken caller cannot turn the
  * OS hand-off into a local-code door - defense in depth behind the caller's own
@@ -88,10 +89,10 @@ function isAllowedNavigationOrigin(origin: string): boolean {
 }
 
 /**
- * Centralized gate for `shell.openExternal`. Rejects opaque/non-web schemes
+ * Centralized gate for `openWithSystemHandler`. Rejects opaque/non-web schemes
  * (`javascript:`, `data:`, `file:`, `vbscript:`, `chrome:`...) which can
  * exfiltrate credentials or invoke local apps. Renderer call sites should
- * route through this rather than calling `shell.openExternal` directly.
+ * route through this rather than calling `openWithSystemHandler` directly.
  */
 export async function safelyOpenExternal(url: string): Promise<boolean> {
   let parsed: URL;
@@ -106,7 +107,7 @@ export async function safelyOpenExternal(url: string): Promise<boolean> {
     return false;
   }
   try {
-    await shell.openExternal(url);
+    await openWithSystemHandler(url);
     return true;
   } catch {
     log.error("[security] openExternal failed");
@@ -144,7 +145,7 @@ export async function launchExternalFromGuest(url: string): Promise<boolean> {
     return false;
   }
   try {
-    await shell.openExternal(url);
+    await openWithSystemHandler(url);
     return true;
   } catch (err) {
     log.error("[security] guest external open failed", { scheme, err });

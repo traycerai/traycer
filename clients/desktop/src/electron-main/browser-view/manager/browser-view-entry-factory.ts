@@ -108,6 +108,14 @@ interface BrowserViewEntryFactoryOptions {
     entry: BrowserViewEntry,
     trigger: BrowserViewDesktopInput,
   ) => void;
+  readonly observeGuestTouch: (
+    entry: BrowserViewEntry,
+    type:
+      | "touchStart"
+      | "touchCancel"
+      | "gestureScrollBegin"
+      | "gestureScrollEnd",
+  ) => void;
   /** The guest started to scroll, for the person or an injected command. */
   readonly observeGuestScroll: (
     entry: BrowserViewEntry,
@@ -187,6 +195,7 @@ export class BrowserViewEntryFactory {
     entry: BrowserViewEntry,
     trigger: BrowserViewDesktopInput,
   ) => void;
+  private readonly observeGuestTouch: BrowserViewEntryFactoryOptions["observeGuestTouch"];
   private readonly observeGuestScroll: (
     entry: BrowserViewEntry,
     phase: BrowserViewGuestScrollPhase,
@@ -231,6 +240,7 @@ export class BrowserViewEntryFactory {
     this.closeEntry = options.closeEntry;
     this.noteCrashedGuest = options.noteCrashedGuest;
     this.observeDesktopInput = options.observeDesktopInput;
+    this.observeGuestTouch = options.observeGuestTouch;
     this.observeGuestScroll = options.observeGuestScroll;
     this.observeGuestMouse = options.observeGuestMouse;
     this.takeGuestMouse = options.takeGuestMouse;
@@ -334,6 +344,13 @@ export class BrowserViewEntryFactory {
         },
         "input-event": (_event: Event, input: InputEvent): void => {
           this.agentFocus.handleGuestInput(entry, input);
+          if (
+            input.type === "touchStart" ||
+            input.type === "touchCancel" ||
+            input.type === "gestureScrollBegin" ||
+            input.type === "gestureScrollEnd"
+          )
+            this.observeGuestTouch(entry, input.type);
           const phase = scrollPhase(input.type);
           if (phase !== null) this.observeGuestScroll(entry, phase);
           switch (input.type) {
@@ -349,9 +366,13 @@ export class BrowserViewEntryFactory {
             case "touchEnd":
               if (!isFromDebugger(input)) releasePress("touch");
               break;
-            // `touchScrollStarted` can stay away in a pinch.
+            // `touchScrollStarted` can stay away in a pinch, but this one also
+            // comes for a scroll that a style then refuses.
             case "gestureScrollBegin":
               entry.debugSession?.notifyTouchScrollStarted();
+              break;
+            case "touchScrollStarted":
+              entry.debugSession?.notifyTouchScrollStepped();
               break;
             case "touchCancel":
               if (pressed === "touch") cancelPress();
@@ -374,6 +395,7 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
+          if (!isMainFrame) entry.pictureChildRevision = Symbol();
           this.throttling.pageArrived(entry);
           this.agentFocus.frameCommitted(
             entry,
@@ -382,6 +404,14 @@ export class BrowserViewEntryFactory {
           );
           if (isMainFrame) this.observeNavigation(entry, "commit");
           this.findClosedFrames(entry);
+        },
+        // The page kept the person on it (`beforeunload`): the reload or load
+        // that asked is over, and Electron reports no other end for it.
+        "will-prevent-unload": (): void => {
+          if (!entry.identity.lifecycle.accepted) return;
+          if (entry.status !== "loading") return;
+          entry.requestedUrl = entry.currentUrl;
+          this.setStatus(entry, "ready", null);
         },
         "did-stop-loading": (): void => {
           this.agentFocus.loadingStopped(entry);
@@ -398,6 +428,7 @@ export class BrowserViewEntryFactory {
           routingId: number,
         ): void => {
           if (isSameDocument) return;
+          if (!isMainFrame) entry.pictureChildRevision = Symbol();
           this.agentFocus.frameReadyToCommit(entry, { processId, routingId });
           if (isMainFrame) this.observeNavigation(entry, "ready");
         },
@@ -415,6 +446,7 @@ export class BrowserViewEntryFactory {
           isInPlace: boolean,
           isMainFrame: boolean,
         ): void => {
+          if (!isMainFrame && !isInPlace) entry.pictureChildRevision = Symbol();
           if (isMainFrame && !isInPlace) {
             cancelPress();
             this.agentFocus.navigationStarted(entry);
@@ -436,6 +468,7 @@ export class BrowserViewEntryFactory {
           processId: number,
           routingId: number,
         ): void => {
+          if (!isMainFrame) entry.pictureChildRevision = Symbol();
           this.throttling.pageArrived(entry);
           this.agentFocus.frameCommitted(
             entry,

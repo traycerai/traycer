@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
+import { TaskAvatarSheetMenu } from "@/components/task-bots/task-avatar-sheet-menu";
 import { TaskTypeMenu } from "@/components/task-bots/task-type-menu";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { TaskLabelsSubmenu } from "./task-labels-submenu";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
@@ -8,16 +10,13 @@ import {
   TaskMoveSubmenu,
   type TaskMoveSource,
 } from "@/components/task-move/task-move-submenu";
+import { historyItemIsOrganizable } from "@/components/epics/history-row-facts";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Button } from "@/components/ui/button";
-import { MoreHorizontal, Tag } from "lucide-react";
+import { Tag } from "lucide-react";
 import {
   ContextMenuItem,
   ContextMenuSeparator,
@@ -46,7 +45,7 @@ export function TaskOrganizationMenu(props: {
   const hasView = useOrganizationView((view) => view !== undefined, Object.is);
   const moving = useTaskMoveFreeze(props.taskId) !== null;
   const isMobile = useIsMobileViewport();
-  const showType = props.includeType;
+  const showType = !useIsAssistantTask(props.taskId) && props.includeType;
   const showLabels = organization !== null && hasView;
   const showUpdatePrompt =
     organization !== null && !hasView && organization.hostSupport === false;
@@ -65,11 +64,18 @@ export function TaskOrganizationMenu(props: {
   return (
     <>
       {showType ? (
-        <TaskTypeMenu
-          taskId={props.taskId}
-          canEdit={props.canEdit}
-          dropdown={isDropdown}
-        />
+        <>
+          <TaskTypeMenu
+            taskId={props.taskId}
+            canEdit={props.canEdit}
+            dropdown={isDropdown}
+          />
+          <TaskAvatarSheetMenu
+            taskId={props.taskId}
+            canEdit={props.canEdit}
+            dropdown={isDropdown}
+          />
+        </>
       ) : null}
       {showType && hasOrganizationEntry && isMobile ? <MenuSeparator /> : null}
       {labelsEntry}
@@ -118,45 +124,6 @@ function organizationLabelsEntry(input: {
   );
 }
 
-export function TaskOrganizationDropdown(props: {
-  readonly taskId: string;
-  readonly canEdit: boolean;
-  readonly title: string;
-  readonly moveSource: TaskMoveSource;
-}) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={`Organize ${props.title}`}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => event.stopPropagation()}
-        >
-          <MoreHorizontal />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-max min-w-40">
-        <TaskMoveSubmenu
-          taskId={props.taskId}
-          title={props.title}
-          source={props.moveSource}
-          dropdown
-        />
-        <TaskOrganizationMenu
-          taskId={props.taskId}
-          canEdit={props.canEdit}
-          title={props.title}
-          dropdown
-          includeType
-          rightsUnknown={false}
-        />
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 export function HistoryTaskOrganizationMenu({
   item,
   canEdit,
@@ -164,8 +131,7 @@ export function HistoryTaskOrganizationMenu({
   readonly item: HistoryItem;
   readonly canEdit: boolean;
 }) {
-  if (item.taskType === "phase" || item.isLocalHome || item.isPreservedOrphan)
-    return null;
+  if (!historyItemIsOrganizable(item)) return null;
   return (
     <>
       <TaskMoveSubmenu
@@ -182,25 +148,6 @@ export function HistoryTaskOrganizationMenu({
         rightsUnknown={false}
       />
     </>
-  );
-}
-
-export function HistoryOrganizationDropdown({
-  item,
-  canEdit,
-}: {
-  readonly item: HistoryItem;
-  readonly canEdit: boolean;
-}) {
-  if (item.taskType === "phase" || item.isLocalHome || item.isPreservedOrphan)
-    return null;
-  return (
-    <TaskOrganizationDropdown
-      taskId={item.epicId}
-      canEdit={canEdit}
-      title={item.title}
-      moveSource={moveSourceOf(item)}
-    />
   );
 }
 

@@ -3,7 +3,8 @@ import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
-import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility-context";
+import { usePaneCloseAutoFocusGuard } from "@/components/epic-tabs/pane-visibility-context";
+import { PaneFocusedContent } from "@/components/ui/pane-focused-content";
 import {
   DialogOverlayBoundaryContext,
   nestedOverlayBoundary,
@@ -65,11 +66,7 @@ function DropdownMenuContent({
   children,
   ...props
 }: DropdownMenuContentProps) {
-  // A modal menu drives `hideOthers` + scroll-lock while open, so a background
-  // split pane un-presents it by unmounting. The guard preventDefaults Radix's
-  // The close-autofocus half lives in `usePaneAwareContentGuard`.
-  const { paneFocused, handleCloseAutoFocus } =
-    usePaneAwareContentGuard(onCloseAutoFocus);
+  const handleCloseAutoFocus = usePaneCloseAutoFocusGuard(onCloseAutoFocus);
   // Concealed region (see `portal-concealment-context`): un-present the
   // portal; it re-presents intact when the region returns.
   const concealed = usePortalConcealed();
@@ -80,50 +77,54 @@ function DropdownMenuContent({
   // Read above the early returns so hook order does not depend on presentation.
   const safeAreaInsets = useSafeAreaCollisionPadding();
   const contentRef = useOverlayDragSuppressionRef(ref);
-  if (!paneFocused || concealed) return null;
+  if (concealed) return null;
   const portalContainer = container ?? surfaceContainer ?? null;
   const touchMenu = appearance === "touch-menu";
   return (
     <>
       {touchMenu ? (
         <DropdownMenuPrimitive.Portal container={portalContainer ?? undefined}>
-          <div
-            aria-hidden
-            data-slot="dropdown-menu-backdrop"
-            className="pointer-events-none fixed inset-0 z-50 bg-black/25 duration-100 animate-in fade-in-0 motion-reduce:animate-none dark:bg-black/45"
-          />
+          <PaneFocusedContent>
+            <div
+              aria-hidden
+              data-slot="dropdown-menu-backdrop"
+              className="pointer-events-none fixed inset-0 z-50 bg-black/25 duration-100 animate-in fade-in-0 motion-reduce:animate-none dark:bg-black/45"
+            />
+          </PaneFocusedContent>
         </DropdownMenuPrimitive.Portal>
       ) : null}
       <DropdownMenuPrimitive.Portal container={portalContainer ?? undefined}>
-        <DropdownMenuPrimitive.Content
-          ref={contentRef}
-          data-slot="dropdown-menu-content"
-          data-appearance={appearance}
-          sideOffset={sideOffset}
-          align={align}
-          collisionPadding={collisionPadding ?? safeAreaInsets}
-          className={cn(
-            // `max-w-safe-dvw` is primitive-owned and sits ahead of the caller's
-            // `className`, so an unmodified caller `max-w-*` displaces it -
-            // CSS allows one width clamp per element, so the cap is a default,
-            // not a floor. It only conflicts at all because the token is
-            // registered in `cn()`'s merge config (`lib/utils.ts`).
-            "group/dropdown-menu-content z-50 max-h-(--radix-dropdown-menu-content-available-height) w-(--radix-dropdown-menu-trigger-width) max-w-safe-dvw min-w-32 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
-            touchMenu &&
-              "pointer-coarse:touch-chrome w-auto min-w-56 max-w-[min(18rem,var(--radix-dropdown-menu-content-available-width),var(--safe-area-width))] rounded-3xl p-1.5 shadow-2xl ring-foreground/12 dark:ring-foreground/15",
-            className,
-          )}
-          onCloseAutoFocus={handleCloseAutoFocus}
-          {...props}
-        >
-          {/* Mounted with the open menu: no hover card opens meanwhile. */}
-          <MenuOpenMarker />
-          <DialogOverlayBoundaryContext.Provider
-            value={nestedOverlayBoundary(portalContainer)}
+        <PaneFocusedContent>
+          <DropdownMenuPrimitive.Content
+            ref={contentRef}
+            data-slot="dropdown-menu-content"
+            data-appearance={appearance}
+            sideOffset={sideOffset}
+            align={align}
+            collisionPadding={collisionPadding ?? safeAreaInsets}
+            className={cn(
+              // `max-w-safe-dvw` is primitive-owned and sits ahead of the caller's
+              // `className`, so an unmodified caller `max-w-*` displaces it -
+              // CSS allows one width clamp per element, so the cap is a default,
+              // not a floor. It only conflicts at all because the token is
+              // registered in `cn()`'s merge config (`lib/utils.ts`).
+              "group/dropdown-menu-content z-50 max-h-(--radix-dropdown-menu-content-available-height) w-(--radix-dropdown-menu-trigger-width) max-w-safe-dvw min-w-32 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+              touchMenu &&
+                "pointer-coarse:touch-chrome w-auto min-w-56 max-w-[min(18rem,var(--radix-dropdown-menu-content-available-width),var(--safe-area-width))] rounded-3xl p-1.5 shadow-2xl ring-foreground/12 dark:ring-foreground/15",
+              className,
+            )}
+            onCloseAutoFocus={handleCloseAutoFocus}
+            {...props}
           >
-            {children}
-          </DialogOverlayBoundaryContext.Provider>
-        </DropdownMenuPrimitive.Content>
+            {/* Mounted with the open menu: no hover card opens meanwhile. */}
+            <MenuOpenMarker />
+            <DialogOverlayBoundaryContext.Provider
+              value={nestedOverlayBoundary(portalContainer)}
+            >
+              {children}
+            </DialogOverlayBoundaryContext.Provider>
+          </DropdownMenuPrimitive.Content>
+        </PaneFocusedContent>
       </DropdownMenuPrimitive.Portal>
     </>
   );

@@ -51,6 +51,7 @@ const state = vi.hoisted(() => ({
     readonly seedStorageState: (
       input: BrowserViewEnsureTab,
       webContents: { readonly session: object },
+      isWanted: () => boolean,
     ) => Promise<BrowserStorageState | null>;
     readonly observePrimaryProfileOrigin: (
       url: string,
@@ -451,6 +452,7 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
         seedStorageState: null,
       }),
       { session: remoteSession },
+      () => true,
     );
     expect(unseeded).toBeNull();
 
@@ -460,6 +462,7 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
         seedStorageState: seedPayload,
       }),
       { session: remoteSession },
+      () => true,
     );
     expect(isolatedSeed).toBeNull();
 
@@ -469,6 +472,7 @@ describe("browser-view-ipc remote partition and primary-jar isolation", () => {
         seedStorageState: seedPayload,
       }),
       { session: remoteSession },
+      () => true,
     );
     expect(remotePrimarySeed).toEqual({
       cookies: [],

@@ -207,6 +207,14 @@ function advanceClock(milliseconds: number): void {
   });
 }
 
+/** Timeouts at their real pace, which `waitForSettled` can step. */
+function useSteppedClock(): void {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout"],
+    shouldAdvanceTime: true,
+  });
+}
+
 function useGraceClock(): void {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 }
@@ -274,8 +282,28 @@ async function waitForPill(): Promise<void> {
   });
 }
 
+/**
+ * How long the pill holds "Saving changes" before it may say "All changes
+ * synced" (`SYNCED_SETTLE_MS`).
+ */
+const SYNCED_HOLD_MS = 750;
+
+/**
+ * Waits for `check`, stepping the clock over the hold instead of sitting it
+ * out. The wait's own limit is on that clock too, so it is counted in steps.
+ */
+async function waitForSettled(check: () => void): Promise<void> {
+  await waitFor(
+    () => {
+      vi.advanceTimersByTime(SYNCED_HOLD_MS);
+      check();
+    },
+    { timeout: 20 * SYNCED_HOLD_MS },
+  );
+}
+
 async function waitForSyncedPill(): Promise<void> {
-  await waitFor(() => {
+  await waitForSettled(() => {
     expect(pill().getAttribute("data-text")).toBe("All changes synced");
     expect(pill().getAttribute("data-severity")).toBe("steady");
   });
@@ -772,6 +800,7 @@ function expectNoRedDot(): void {
 }
 
 beforeEach(() => {
+  useSteppedClock();
   routePresenceFeed(null);
   __resetAgentActivityStoreForTests();
 });
@@ -797,7 +826,7 @@ describe("open-session durability status in the connection pill", () => {
     const { handle } = rig;
     try {
       renderStatus(handle, undefined);
-      await waitFor(() => {
+      await waitForSettled(() => {
         expect(pill().getAttribute("aria-label")).toBe("All changes synced");
         expect(
           screen.getByTestId("comment-room-availability").textContent,
@@ -837,7 +866,7 @@ describe("open-session durability status in the connection pill", () => {
 
     try {
       renderStatus(handle, undefined);
-      await waitFor(() => {
+      await waitForSettled(() => {
         expect(pill().getAttribute("aria-label")).toBe("All changes synced");
       });
 
@@ -874,7 +903,7 @@ describe("open-session durability status in the connection pill", () => {
         answer.resolve({ hostId: POOL_HOST_ID });
         await drain(handle);
       });
-      await waitFor(() => {
+      await waitForSettled(() => {
         const settled = handle.store
           .getState()
           .writeCommands.find((command) => command.commandId === commandId);
@@ -901,7 +930,7 @@ describe("open-session durability status in the connection pill", () => {
 
     try {
       renderStatus(handle, undefined);
-      await waitFor(() => {
+      await waitForSettled(() => {
         expect(pill().getAttribute("aria-label")).toBe("All changes synced");
       });
 
@@ -1022,7 +1051,7 @@ describe("open-session durability status in the connection pill", () => {
         lane.callbacks.onBodySync(frame("synced"));
         await drain(handle);
       });
-      await waitFor(() =>
+      await waitForSettled(() =>
         expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
       );
       const fragment = handle.store
@@ -1062,7 +1091,7 @@ describe("open-session durability status in the connection pill", () => {
         lane.callbacks.onBodySync(frame("synced"));
         await drain(handle);
       });
-      await waitFor(() =>
+      await waitForSettled(() =>
         expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
       );
     } finally {
@@ -1110,7 +1139,7 @@ describe("open-session durability status in the connection pill", () => {
         lane.callbacks.onDoc(doc, Y.encodeStateAsUpdate(seed));
         await drain(handle);
       });
-      await waitFor(() =>
+      await waitForSettled(() =>
         expect(pill().getAttribute("aria-label")).toBe("All changes synced"),
       );
       await act(async () => {
@@ -1430,7 +1459,7 @@ describe("open-session durability status in the connection pill", () => {
 
         if (coverageFirst) {
           await acknowledgeCoverage();
-          await waitFor(() => {
+          await waitForSettled(() => {
             expect(pill().getAttribute("aria-label")).toBe(
               "All changes synced",
             );
@@ -1444,7 +1473,7 @@ describe("open-session durability status in the connection pill", () => {
           await acknowledgeCoverage();
         }
 
-        await waitFor(() => {
+        await waitForSettled(() => {
           expect(pill().getAttribute("aria-label")).toBe("All changes synced");
           expect(epicHasUnsyncedEdits(EPIC_ID)).toBe(false);
         });
@@ -1480,9 +1509,11 @@ describe("open-session durability status in the connection pill", () => {
         const button = await screen.findByRole("button", {
           name: "Create comment",
         });
-        expect(pill().getAttribute("aria-label") === "All changes synced").toBe(
-          statusFirst,
-        );
+        await waitForSettled(() => {
+          expect(
+            pill().getAttribute("aria-label") === "All changes synced",
+          ).toBe(statusFirst);
+        });
 
         fireEvent.click(button);
         await waitFor(() => {
@@ -1505,7 +1536,7 @@ describe("open-session durability status in the connection pill", () => {
             commentId: "comment-1",
           });
         });
-        await waitFor(() => {
+        await waitForSettled(() => {
           expect(pill().getAttribute("aria-label")).toBe("All changes synced");
         });
       } finally {
@@ -1537,6 +1568,7 @@ describe("open-session durability status in the connection pill", () => {
 
       try {
         renderStatus(handle, <CommentWriteButton client={client} />);
+        await waitForSyncedPill();
         fireEvent.click(
           await screen.findByRole("button", { name: "Create comment" }),
         );
@@ -1578,6 +1610,7 @@ describe("open-session durability status in the connection pill", () => {
         expect(notice.duration).toBeUndefined();
         expect(handle.store.getState().poolCommentWrites.size).toBe(0);
         if (!detach) {
+          await waitForSyncedPill();
           expect(pill().getAttribute("aria-label")).toBe("All changes synced");
         }
       } finally {
@@ -1716,7 +1749,7 @@ describe("open-session durability status in the connection pill", () => {
       expect(pill().getAttribute("aria-label")).toContain(STALE_AGENT_MESSAGE);
       expect(pillLiveRegion(rendered.container).textContent).toBe("");
 
-      vi.useRealTimers();
+      useSteppedClock();
       const statusLine = screen.getByTestId("epic-connection-status");
       expect(statusLine.textContent).toContain("All changes synced");
       expect(statusLine.textContent).toContain(STALE_AGENT_MESSAGE);

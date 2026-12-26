@@ -38,6 +38,13 @@ export const SWIPE_NAV_SCREEN_ATTRIBUTE = "data-swipe-nav-screen";
  */
 export const SWIPE_NAV_EXCLUDE_ATTRIBUTE = "data-swipe-nav-exclude";
 
+/**
+ * Spread on what may not outlive its moment. A frozen screen is shown again
+ * long after it was taken, and is held until then: the running call's controls
+ * would be dead ones, and its captions would be kept after the call.
+ */
+export const SWIPE_NAV_EXCLUDE_PROPS = { [SWIPE_NAV_EXCLUDE_ATTRIBUTE]: "" };
+
 /** One scrollable region of a frozen screen, and where it was scrolled to. */
 export interface ScreenSnapshotScroll {
   /** The element inside {@link ScreenSnapshot.node}, not the one copied from. */

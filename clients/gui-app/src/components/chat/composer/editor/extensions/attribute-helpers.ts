@@ -36,6 +36,9 @@ export const MENTION_ATTRIBUTE_NAMES: ReadonlyArray<string> = [
   "contextType",
   "id",
   "hostId",
+  // The name of the `hostId` computer of a file or folder dragged in from the
+  // app's own file views, for the agent alone.
+  "hostName",
   "path",
   "pathKind",
   "relPath",
@@ -57,6 +60,10 @@ export const MENTION_ATTRIBUTE_NAMES: ReadonlyArray<string> = [
   // below for GitHub; the browser-tab arm reuses it for the tab's address.
   "tabId",
   "sessionId",
+  // Dashboard request (`ContextType.DashboardRequest`): what it is about, with
+  // `tabId` above.
+  "widgetId",
+  "copyOf",
   // Bot reference (`ContextType.Bot`): the LLM projection names the bot's
   // trunk agent, so a node without `botTrunkChatId` tells the agent nothing
   // it can message.

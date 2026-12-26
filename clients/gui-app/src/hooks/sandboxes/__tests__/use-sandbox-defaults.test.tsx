@@ -11,13 +11,10 @@ import {
   type EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import {
-  readConfigurationItems,
-  readConfigurationItemsSettled,
-} from "@traycer-clients/shared/environment/configuration-settings";
-import {
   ITEM_ROUTE_KINDS,
   MANAGED_PROFILE_IDENTITY_CAPABILITY,
 } from "@traycer-clients/shared/environment/authn-environment-schemas";
+import { readConfigurationItems } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -28,15 +25,21 @@ import {
   type TestSignIn,
 } from "@/hooks/environment/__tests__/test-sign-in";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
-import { useConfigurationRevision } from "@/hooks/environment/use-configuration-revision";
+import {
+  useConfigurationRevision,
+  useConfigurationRevisionCheck,
+} from "@/hooks/environment/use-configuration-revision";
 import { useConfigurationItemMutations } from "@/hooks/environment/team/use-configuration-item-mutations";
 import {
   ENVIRONMENT_CLOUD_QUERY_SCOPE,
   beginEnvironmentCloudRead,
   invalidateEnvironmentReads,
   useEnvironmentCloudOwnRead,
-  useEnvironmentCloudQuery,
 } from "@/hooks/environment/use-environment-cloud";
+import {
+  useEnvironmentItemsQuery,
+  type ItemsPage,
+} from "@/hooks/environment/use-environment-items-query";
 import {
   SANDBOX_DEFAULTS_KEY,
   SANDBOX_DEFAULTS_KIND,
@@ -354,14 +357,18 @@ async function settled(queryClient: QueryClient): Promise<void> {
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 }
 
+/** A page that draws every item kind, beside the one kind the defaults are. */
+const EVERY_KIND_PAGE: ItemsPage = {
+  name: "every-kind",
+  kinds: ITEM_ROUTE_KINDS,
+};
+
 function useFullItems(environmentId: string) {
-  return useEnvironmentCloudQuery({
-    method: "environment.configuration.items",
-    params: { environmentId },
-    cacheKeyIdentity: [],
-    mapResponse: (response) => response.items,
+  return useEnvironmentItemsQuery({
+    page: EVERY_KIND_PAGE,
+    environmentId,
     enabled: true,
-    poll: false,
+    mapItems: (items) => items,
   });
 }
 
@@ -387,25 +394,6 @@ describe("the nine-environment defaults lookup", () => {
       DIRECTORY.map((entry) => entry.environmentId).sort(),
     );
     expect(kindsOf(reads)).toEqual(DIRECTORY.map(() => SANDBOX_DEFAULTS_KIND));
-  });
-
-  it("keeps a full configuration read on every item kind", async () => {
-    const cloud = auth.environmentCloud();
-
-    await readConfigurationItems(cloud, "env-team-1", [
-      MANAGED_PROFILE_IDENTITY_CAPABILITY,
-    ]);
-    const withCapability = itemReads(0);
-    await readConfigurationItemsSettled(cloud, "env-team-1");
-    const settledReads = itemReads(withCapability.length);
-
-    expect(kindsOf(withCapability)).toEqual(SANDBOX_DEFAULTS_FULL_KINDS);
-    expect(kindsOf(settledReads)).toEqual(SANDBOX_DEFAULTS_FULL_KINDS);
-    expect(
-      new Set(
-        [...withCapability, ...settledReads].map((read) => read.environmentId),
-      ),
-    ).toEqual(new Set(["env-team-1"]));
   });
 });
 
@@ -628,6 +616,108 @@ describe("rereads of the shared items method", () => {
   });
 });
 
+describe("a revision check beside a full items read", () => {
+  /** A page that follows the environment's revision and reads its items. */
+  function mountReader(environmentId: string) {
+    const { wrapper, queryClient } = mountClient();
+    const view = renderHook(
+      (current: string) => {
+        useConfigurationRevision(current, "personal");
+        return {
+          items: useFullItems(current).data,
+          check: useConfigurationRevisionCheck(),
+        };
+      },
+      { wrapper, initialProps: environmentId },
+    );
+    return { view, queryClient };
+  }
+
+  /** Until the page has had `environmentId`'s revision answered. */
+  async function checked(queryClient: QueryClient, environmentId: string) {
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getQueryCache()
+          .getAll()
+          .some(
+            (query) =>
+              query.state.data !== undefined &&
+              query.queryKey.includes("environment.configuration.revision") &&
+              JSON.stringify(query.queryKey).includes(`"${environmentId}"`),
+          ),
+      ).toBe(true),
+    );
+  }
+
+  /** Holds the first read of each kind; a later one answers `later`. */
+  function holdFirstReads(first: ServerRow, later: ServerRow) {
+    const held = deferred<void>();
+    const asked = new Set<string>();
+    server.itemsOverride = (request) => {
+      const kind = new URL(request.url).searchParams.get("kind") ?? "";
+      const row = asked.has(kind) ? later : first;
+      const answer = json(200, {
+        items: row.kind === kind ? [authnRow(row)] : [],
+      });
+      if (asked.has(kind)) return answer;
+      asked.add(kind);
+      return held.promise.then(() => answer);
+    };
+    return held;
+  }
+
+  it("asks again, on the next check, a first read another computer's save overtook", async () => {
+    server.revisions.set("env-1", 2);
+    const held = holdFirstReads(storageRow(1), storageRow(2));
+    const { view, queryClient } = mountReader("env-1");
+    await checked(queryClient, "env-1");
+    await act(async () => {
+      held.resolve();
+      await held.promise;
+    });
+    await settled(queryClient);
+    expect(view.result.current.items?.map((row) => row.revision)).toEqual([1]);
+
+    act(() => view.result.current.check("env-1"));
+
+    await waitFor(() =>
+      expect(view.result.current.items?.map((row) => row.revision)).toEqual([
+        2,
+      ]),
+    );
+  });
+
+  it("reads each kind once when another account signs in on the open page", async () => {
+    server.rows.set("env-1", [storageRow(1)]);
+    server.revisions.set("env-2", 5);
+    const { view, queryClient } = mountReader("env-1");
+    await waitFor(() => expect(view.result.current.items).toBeDefined());
+    await checked(queryClient, "env-1");
+    await settled(queryClient);
+    const mark = requests.length;
+    const held = holdFirstReads(storageRow(1), storageRow(1));
+
+    act(() => {
+      signIn.switchTo("user-b");
+      view.rerender("env-2");
+    });
+    await checked(queryClient, "env-2");
+    await act(async () => {
+      held.resolve();
+      await held.promise;
+    });
+    await settled(queryClient);
+
+    expect(
+      itemReads(mark)
+        .filter((read) => read.environmentId === "env-2")
+        .map((read) => read.kind)
+        .sort(),
+    ).toEqual(SANDBOX_DEFAULTS_FULL_KINDS);
+  });
+});
+
 describe("an account switch while a defaults read is in flight", () => {
   it("answers each account its own defaults and drops a stale answer, on A to B to A", async () => {
     const era0 = auth.environmentCloud();
@@ -669,7 +759,7 @@ describe("an account switch while a defaults read is in flight", () => {
     const before = requests.length;
     expect(era0.onOriginSignIn()).toBe(false);
     await expect(
-      readConfigurationItems(era0, "env-1", []),
+      readConfigurationItems(era0, "env-1", [SANDBOX_DEFAULTS_KIND], []),
     ).rejects.toBeInstanceOf(EnvironmentCloudError);
     expect(requests).toHaveLength(before);
   });

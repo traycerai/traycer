@@ -36,6 +36,7 @@ import { useEffect } from "react";
 import {
   QueryClient,
   QueryClientProvider,
+  notifyManager,
   useMutation,
 } from "@tanstack/react-query";
 import {
@@ -107,14 +108,11 @@ import type {
 } from "@/lib/sandboxes/staged-sandbox-run";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import {
-  autoSizingAlternateRegion,
-  autoSizingCatalogue,
-  autoSizingCatalogueWithRegions,
-  autoSizingScalarNoRatesCatalogue,
-} from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
+import { autoSizingCatalogue } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 import {
   landingDraftOwnSurfaceKey,
+  newBotSurfaceKey,
+  newConversationSurfaceKey,
   tabSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
@@ -123,13 +121,33 @@ import {
   userSubscription,
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
-import { notEnoughCreditsLine } from "@/lib/sandboxes/sandbox-strings";
+import {
+  notEnoughCreditsLine,
+  stoppedSandboxLine,
+} from "@/lib/sandboxes/sandbox-strings";
+import { composerDoc } from "@/lib/persist/__tests__/mirrored-draft-delivery-test-support";
+import { sendStartPage } from "@/lib/sandboxes/__tests__/start-page-send.fixture";
+import { followStartPageOpenings } from "@/lib/sandboxes/start-page-opening";
+import {
+  resetLandingDraftsForTests,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import {
+  clearOpeningSends,
+  readStartPageOpening,
+} from "@/stores/sandboxes/opening-send-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 
 const mocks = vi.hoisted(() => ({
   runVerb: vi.fn<(verb: SandboxLifecycleVerb) => Promise<SandboxVerbOutcome>>(),
@@ -468,6 +486,7 @@ function Harness(props: {
     ownerId: null,
     claimsSend: false,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   const runner = useStagedSandboxRunner();
   useEffect(() => {
@@ -527,6 +546,8 @@ function unsupportedEnvironmentStatus(): HostRpcError {
 }
 
 beforeEach(() => {
+  clearSandboxPageRequest();
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   useSetupAfter.setState(new Map(), true);
   mocks.runVerb.mockReset();
   mocks.runVerb.mockResolvedValue({ kind: "settled", state: "stopped" });
@@ -576,6 +597,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setSystemTabModalApi(null);
   vi.useRealTimers();
   latestSend = null;
   latestRunner = null;
@@ -860,10 +882,14 @@ describe("useStagedSandboxSend's setup line", () => {
     expect(
       within(failure).getByRole("button", { name: "Retry" }),
     ).toBeDefined();
-    expect(
-      within(failure).getByRole("button", { name: "Details" }),
-    ).toBeDefined();
+    const details = within(failure).getByRole("button", { name: "Details" });
     expect(readStagedSandbox(SURFACE)).not.toBeNull();
+    fireEvent.click(details);
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx-1",
+      created: null,
+      returnTo: null,
+    });
   });
 
   describe("Stop while a start or resume is under way", () => {
@@ -1208,132 +1234,17 @@ function expectNoFailureCostSentence(text: string): void {
   expect(text).not.toContain("Nothing was billed");
 }
 
-describe("useStagedSandboxSend's setup line prices and names what it stages", () => {
-  function detail(): string {
-    fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
-    return screen.getByTestId("sandbox-setup-line-detail").textContent;
-  }
-
+describe("useStagedSandboxSend's setup line", () => {
   /** The detail as it stands: open already while taking longer or failed. */
   function shownDetail(): string {
     return screen.getByTestId("sandbox-setup-line-detail").textContent;
   }
 
-  it.each([
-    {
-      size: "fixed",
-      state: "suspended" as const,
-      row: { priceMcPerHour: { awakeMc: 210, suspendedMc: 4, stoppedMc: 2 } },
-      line: "$0.21",
-    },
-    {
-      // A 2/4 start on the 50 GB default disk, last awake at 4/8.
-      size: "grown",
-      state: "suspended" as const,
-      row: {
-        cpus: 2,
-        memoryMb: 4_096,
-        diskMb: 51_200,
-        grows: { cpus: 16, memoryMb: 65_536 },
-        priceMcPerHour: {
-          awakeMc: 263,
-          suspendedMc: 7,
-          stoppedMc: 7,
-          offer: { startAwakeMc: 135, ceilingAwakeMc: 1_444 },
-        },
-      },
-      line: "$0.14–$1.44",
-    },
-  ])(
-    "prices a resting sandbox of a $size size from its list row, exactly",
-    ({ row, line, state }) => {
-      mocks.sandboxes = [
-        sandboxSummaryFixture({
-          id: "sbx-distractor",
-          state: "suspended",
-          priceMcPerHour: { awakeMc: 210, suspendedMc: 4, stoppedMc: 2 },
-        }),
-        sandboxSummaryFixture({ id: "sbx-1", state, ...row }),
-      ];
-      stageExisting();
-      mount(vi.fn());
-
-      const text = detail();
-      expect(text).toContain(`${line} an hour while awake · uses your credits`);
-      expect(text).not.toContain("Billed by the hour");
-      expect(text).not.toContain("from $");
-    },
-  );
-
-  it("shows the 200 GB range on a staged create's setup line", () => {
-    mocks.catalogue = autoSizingCatalogue();
-    stageCreated("booting", null);
-    const current = readStagedSandbox(SURFACE);
-    if (current === null || current.target.kind !== "new") {
-      throw new Error("Expected the staged new sandbox");
-    }
-    useStagedSandboxStore.getState().setTarget(SURFACE, {
-      ...current.target,
-      shape: {
-        ...current.target.shape,
-        cpus: 4,
-        memoryMb: 8_192,
-        diskMb: 204_800,
-        region: "us-east",
-      },
-    });
-    mount(vi.fn());
-
-    expect(detail()).toContain(
-      "$0.28–$1.47 an hour while awake · uses your credits",
-    );
-  });
-
-  it("uses a selected alternate region's rates on the staged setup line", () => {
-    const [provider] = autoSizingCatalogue().providers;
-    const [east] = provider.regions;
-    mocks.catalogue = autoSizingCatalogueWithRegions([
-      east,
-      autoSizingAlternateRegion(),
-    ]);
-    stageCreated("booting", null);
-    const current = readStagedSandbox(SURFACE);
-    if (current === null || current.target.kind !== "new") {
-      throw new Error("Expected the staged new sandbox");
-    }
-    useStagedSandboxStore.getState().setTarget(SURFACE, {
-      ...current.target,
-      shape: {
-        ...current.target.shape,
-        cpus: 4,
-        memoryMb: 8_192,
-        diskMb: 204_800,
-        region: "us-west",
-      },
-    });
-    mount(vi.fn());
-
-    expect(detail()).toContain(
-      "$0.32–$1.64 an hour while awake · uses your credits",
-    );
-  });
-
-  it("shows a scalar exact quote without unit rates or an offer on a staged create", () => {
-    mocks.catalogue = autoSizingScalarNoRatesCatalogue();
+  it("leaves the hourly quote out of the expanded steps", () => {
     stageCreated("booting", null);
     mount(vi.fn());
-
-    expect(detail()).toContain("$0.14 an hour while awake · uses your credits");
-  });
-
-  it("says the hour is billed, unpriced, when the row names no rate", () => {
-    mocks.sandboxes = [
-      sandboxSummaryFixture({ id: "sbx-1", priceMcPerHour: null }),
-    ];
-    stageExisting();
-    mount(vi.fn());
-
-    expect(detail()).toContain("Billed by the hour while awake");
+    fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
+    expect(shownDetail()).not.toContain("an hour while awake");
   });
 
   it("says you pay while it is awake once the resume is ticked, in the taking-longer line", () => {
@@ -1473,6 +1384,7 @@ function DraftComposer(props: {
     ownerId: props.draftId,
     claimsSend: false,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -2366,6 +2278,33 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
     ).toBeNull();
   });
 
+  it("takes the task's pin off its sleeping sandbox when another host is chosen", () => {
+    const surfaceKey = newConversationSurfaceKey("epic-1");
+    const pin = newBotSurfaceKey("epic-1");
+    const store = useStagedSandboxStore.getState();
+    store.stage(surfaceKey, {
+      kind: "existing",
+      hostId: NEW_HOST,
+      sandboxId: "sbx-1",
+      name: "api-refactor",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    store.begin(surfaceKey, false, Date.now(), false);
+    store.report(surfaceKey, {
+      failure: { kind: "credits", shortfallMc: 120 },
+    });
+    useSurfaceHostSelectionStore.getState().setSelection(pin, NEW_HOST);
+    mountOn(surfaceKey, vi.fn());
+
+    fireEvent.click(screen.getByRole("button", { name: "Use This computer" }));
+
+    expect(readStagedSandbox(surfaceKey)).toBeNull();
+    expect(
+      useSurfaceHostSelectionStore.getState().selections[pin],
+    ).toBeUndefined();
+  });
+
   it("keeps every message wording once a send took the stage", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     stageCreated("creating", {
@@ -2435,7 +2374,7 @@ describe("useStagedSandboxSend's setup line on a start that carries no message",
 });
 
 describe("useStagedSandboxSend when its sandbox rested on its own", () => {
-  function listCreated(state: "suspended" | "awake"): void {
+  function listCreated(state: "suspended" | "awake" | "stopped"): void {
     mocks.sandboxes = [
       sandboxSummaryFixture({ id: "sbx-1", hostId: NEW_HOST, state }),
     ];
@@ -2476,6 +2415,69 @@ describe("useStagedSandboxSend when its sandbox rested on its own", () => {
     mount(vi.fn());
 
     expect(readStagedSandbox(SURFACE)?.phase).toBe("creating");
+  });
+
+  // The other page's effect runs first, and the list shows the rest before the
+  // Stop is answered.
+  it("says which sandbox was stopped when the Start page without the press ends the stage", async () => {
+    const draftId = "draft-a";
+    const previousAuth = useAuthStore.getState();
+    onTestFinished(() => useAuthStore.setState(previousAuth, true));
+    // The opening keeps its drafts only for a signed-in owner.
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: "user-1", userName: "user-1", email: "" },
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    const stopFollowing = followStartPageOpenings();
+    onTestFinished(() => {
+      stopFollowing();
+      clearOpeningSends();
+      resetLandingDraftsForTests();
+    });
+    stageCreated("applying", null);
+    useStagedSandboxStore
+      .getState()
+      .report(SURFACE, { ownerId: draftId, sendTaken: true });
+    sendStartPage(draftId, composerDoc("fix the login bug"));
+    listCreated("awake");
+    const stopAnswer = Promise.withResolvers<SandboxVerbOutcome>();
+    mocks.runVerb.mockReturnValueOnce(stopAnswer.promise);
+    const client = new QueryClient();
+    const pages = () => (
+      <QueryClientProvider client={client}>
+        <div data-testid="page-without-press">
+          <Harness surfaceKey={SURFACE} openTerminal={vi.fn()} />
+        </div>
+        <div data-testid="page-pressed">
+          <Harness surfaceKey={SURFACE} openTerminal={vi.fn()} />
+        </div>
+      </QueryClientProvider>
+    );
+    const view = render(pages());
+
+    fireEvent.click(
+      within(screen.getByTestId("page-pressed")).getByTestId(
+        "sandbox-setup-stop",
+      ),
+    );
+    // Stop stays drawn while it is pending: wait for the pages to hear of it.
+    await act(
+      () => new Promise<void>((done) => notifyManager.schedule(() => done())),
+    );
+    expect(client.isMutating()).toBe(1);
+    listCreated("stopped");
+    view.rerender(pages());
+
+    expect(readStartPageOpening(draftId)?.phase).toEqual({
+      kind: "ended",
+      line: stoppedSandboxLine("api-refactor", false),
+    });
+    await act(async () => {
+      stopAnswer.resolve({ kind: "settled", state: "stopped" });
+      await stopAnswer.promise;
+    });
   });
 });
 
@@ -2725,6 +2727,7 @@ describe("useStagedSandboxSend's refused resubmit", () => {
         ownerId: null,
         claimsSend: false,
         chooseAnotherHostLabel: "Use This computer",
+        onChooseModel: undefined,
       });
       useStagedSandboxHandoff({
         surfaceKey: SURFACE,
@@ -3250,6 +3253,7 @@ function TabComposer(props: {
     ownerId: props.tabId,
     claimsSend: true,
     chooseAnotherHostLabel: "Use This computer",
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -3942,6 +3946,7 @@ function AuthDraftComposer(props: {
           props.auth.isCommittedLocalIdentityAdmitted(accountId),
       };
     },
+    onChooseModel: undefined,
   });
   useStagedSandboxHandoff({
     surfaceKey: SURFACE,
@@ -4336,6 +4341,7 @@ describe("useStagedSandboxSend's preparation", () => {
       ownerId: "draft-1",
       claimsSend: false,
       chooseAnotherHostLabel: "Use This computer",
+      onChooseModel: undefined,
     });
     useEffect(() => {
       latestSend = send;
@@ -4379,6 +4385,7 @@ describe("useStagedSandboxSend's preparation", () => {
 
     const prepared = preparation();
     if (prepared === null) throw new Error("a funded personal stage prepares");
+    expect(prepared.costLine).toContain("uses your credits");
     act(() => prepared.run(false));
 
     expect(mocks.runStagedSandbox).toHaveBeenCalledTimes(1);

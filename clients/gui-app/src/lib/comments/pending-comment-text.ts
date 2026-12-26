@@ -21,12 +21,13 @@ function failureText(reason: PendingCommentFailure): string {
     case "E_COMMENT_BOARD_STALE":
     case "page-changed":
       return SELECT_AGAIN;
+    case "E_COMMENT_BOARD_UNAVAILABLE":
+      return "Connect a computer to save this comment.";
     case "page-unreadable":
       return "The page could not be read. Try again.";
     case "unsent":
     case "not-insertable":
     case "E_INVALID_ARGUMENT":
-    case "E_COMMENT_BOARD_UNAVAILABLE":
     case "E_COMMENT_TID_COLLISION":
     case "E_COMMENT_THREAD_ID_TAKEN":
       return SAVE_COMMENT_FAILED;

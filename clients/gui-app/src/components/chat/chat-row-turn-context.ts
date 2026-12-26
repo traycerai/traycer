@@ -35,3 +35,16 @@ export function useChatRowSendRecord():
   | null {
   return use(ChatRowSendRecordContext);
 }
+
+/**
+ * Whether the enclosing assistant row or subagent card is still actively
+ * running. Defaults to `true` outside a row so standalone markdown callers keep
+ * their own `isStreaming` prop; `false` once a row's `runState` has cleared
+ * (finished, stopped, failed, or restored from saved history, even when a
+ * persisted block kept `status: "streaming"`).
+ */
+export const ChatRowStreamingContext = createContext<boolean>(true);
+
+export function useIsChatRowStreaming(): boolean {
+  return use(ChatRowStreamingContext);
+}

@@ -244,6 +244,31 @@ describe("acquireSharedGlobalResourceStream across the window's suspension", () 
 });
 
 describe("shared global resource stream", () => {
+  it("passes a holder's request for current names on until that holder lets go", () => {
+    const client = new FakeStreamClient(false);
+    const [first, second] = [0, 1].map(() =>
+      acquireSharedGlobalResourceStream(
+        client,
+        "host-a",
+        holderCallbacks(() => undefined),
+      ),
+    );
+    try {
+      const [session] = client.sessions;
+      session.negotiatedSchemaVersion = { major: 1, minor: 8 };
+      session.emitStatus("open");
+
+      first.refreshNames();
+      expect(session.framesOfKind("refreshNames")).toHaveLength(1);
+      first.close();
+      first.refreshNames();
+      expect(session.framesOfKind("refreshNames")).toHaveLength(1);
+    } finally {
+      first.close();
+      second.close();
+    }
+  });
+
   it("keeps the first open after an auth redial and rebuilds once after a real drop", () => {
     const client = new FakeStreamClient(false);
     const first = acquireSharedGlobalResourceStream(

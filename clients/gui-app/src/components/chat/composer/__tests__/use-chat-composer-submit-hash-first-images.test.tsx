@@ -3,7 +3,10 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
-import { useChatComposerSubmit } from "@/components/chat/composer/use-chat-composer-submit";
+import {
+  useChatComposerSubmit,
+  type ComposerFilesSupply,
+} from "@/components/chat/composer/use-chat-composer-submit";
 import type { ChatComposerSubmitInput } from "@/components/chat/composer/chat-composer";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
@@ -12,6 +15,23 @@ import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-s
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { messageFiles } from "@/lib/composer/message-files";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+  fileComputer,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+
+vi.mock("@/lib/reportable-error-toast", () => ({
+  reportableErrorToast: toasts.error,
+}));
 
 const imageStoreMocks = vi.hoisted(() => ({
   sessionImageBytes: vi.fn<(hash: string) => Uint8Array | null>(() => null),
@@ -164,6 +184,8 @@ function mountSubmit(args: {
   readonly taskId: string;
   readonly editor: ComposerPromptEditorHandle;
   readonly onSubmitMessage: (input: ChatComposerSubmitInput) => boolean;
+  readonly queueEditTargetId: string | null;
+  readonly supplyFiles: ComposerFilesSupply;
 }) {
   const toolbarStore = createComposerToolbarStore({
     purpose: "run",
@@ -209,7 +231,8 @@ function mountSubmit(args: {
       onSubmitMessage: args.onSubmitMessage,
       onSideChat: null,
       targetHostId: null,
-      queueEditTargetId: null,
+      queueEditTargetId: args.queueEditTargetId,
+      supplyFiles: args.supplyFiles,
       getDraftBlobBridgeSupported: () => false,
     }),
   );
@@ -262,6 +285,8 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
       taskId: "chat-fast-path",
       editor: fakeEditor(hashOnlyImageDoc()),
       onSubmitMessage: submit,
+      queueEditTargetId: null,
+      supplyFiles: () => null,
     });
 
     act(() => {
@@ -294,6 +319,8 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
       taskId: "chat-cold-hash",
       editor: fakeEditor(hashOnlyImageDoc()),
       onSubmitMessage: submit,
+      queueEditTargetId: null,
+      supplyFiles: () => null,
     });
 
     // Recovery and rendering preserve the content hash without eagerly
@@ -334,6 +361,8 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
       taskId: "chat-host-only-hash",
       editor: fakeEditor(hashOnlyImageDoc()),
       onSubmitMessage: submit,
+      queueEditTargetId: null,
+      supplyFiles: () => null,
     });
 
     act(() => {
@@ -370,6 +399,8 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
       taskId: "chat-double-dispatch",
       editor: fakeEditor(hashOnlyImageDoc()),
       onSubmitMessage: submit,
+      queueEditTargetId: null,
+      supplyFiles: () => null,
     });
 
     act(() => {
@@ -418,6 +449,8 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
       taskId,
       editor: editor.handle,
       onSubmitMessage: submit,
+      queueEditTargetId: null,
+      supplyFiles: () => null,
     });
 
     act(() => {
@@ -483,6 +516,8 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
       taskId: "chat-second-submit-during-await",
       editor: fakeEditor(hashOnlyImageDoc()),
       onSubmitMessage: submit,
+      queueEditTargetId: null,
+      supplyFiles: () => null,
     });
 
     act(() => {
@@ -541,3 +576,85 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
 //    `putDraftBlobs` against a faked `drafts.putBlob`.
 //  - "typing during the await is preserved" for THIS hook: still pinned above,
 //    over the byte-resolution await, which is the only await it has left.
+
+describe("useChatComposerSubmit: a message's files", () => {
+  const HOST = "files-host";
+  const SENDS = [
+    { label: "a send", queueEditTargetId: null },
+    { label: "a queued message's edit", queueEditTargetId: "queue-1" },
+  ];
+
+  beforeEach(() => {
+    toasts.error.mockClear();
+  });
+
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+  });
+
+  it.each(SENDS)(
+    "uploads what the computer lacks before $label goes out",
+    async ({ queueEditTargetId }) => {
+      installHostDirectoryRows([sandboxHostEntry(HOST, null)]);
+      const file = await deviceFile("a.csv");
+      const computer = fileComputer({
+        hostId: HOST,
+        files: [file],
+        held: [file],
+      });
+      const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+      const { result } = mountSubmit({
+        taskId: "chat-files",
+        editor: fakeEditor(docOfDeviceFiles([file])),
+        onSubmitMessage: submit,
+        queueEditTargetId,
+        supplyFiles: computer.supply,
+      });
+
+      act(() => {
+        result.current.submitDraft("enter");
+      });
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+
+      expect(computer.put).toHaveBeenCalledTimes(1);
+      expect(computer.put.mock.invocationCallOrder[0]).toBeLessThan(
+        submit.mock.invocationCallOrder[0],
+      );
+      expect(
+        messageFiles(submit.mock.calls[0][0].content).map(({ hash }) => hash),
+      ).toEqual([file.hash]);
+    },
+  );
+
+  it.each(SENDS)(
+    "keeps the draft and names the file when $label cannot be given it",
+    async ({ queueEditTargetId }) => {
+      installHostDirectoryRows([
+        sandboxHostEntry(HOST, { id: "team-1", name: "Team" }),
+      ]);
+      const file = await deviceFile("a.csv");
+      const computer = fileComputer({ hostId: HOST, files: [file], held: [] });
+      const editor = mutableEditor(docOfDeviceFiles([file]));
+      const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+      const { result } = mountSubmit({
+        taskId: "chat-files-missing",
+        editor: editor.handle,
+        onSubmitMessage: submit,
+        queueEditTargetId,
+        supplyFiles: computer.supply,
+      });
+
+      act(() => {
+        result.current.submitDraft("enter");
+      });
+      await waitFor(() =>
+        expect(result.current.annotationPreparationPending).toBe(false),
+      );
+      await waitFor(() => expect(toasts.error).toHaveBeenCalledTimes(1));
+
+      expect(toasts.error.mock.calls[0][0]).toBe("a.csv isn't available.");
+      expect(submit).not.toHaveBeenCalled();
+      expect(editor.clearCalls()).toBe(0);
+    },
+  );
+});

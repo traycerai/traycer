@@ -13,10 +13,10 @@ import {
   callAgentHostRpcWithDispatch,
   PLACED_AGENT_RESPONSE_TIMEOUT_MS,
   PLAIN_DISPATCH,
-  parseCanonicalHostResponse,
   parseUserInput,
   toAgentCliError,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId, resolveSenderAgentId } from "../internal/agent-context";
 import { parseCreateProfileSelection } from "../internal/profile-selection";
 import {

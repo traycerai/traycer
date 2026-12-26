@@ -109,6 +109,7 @@ window.__dataChannelMessageSize = {
     if (sdp === undefined) throw new Error("no offer");
     const answer = await peer.answerOffer(
       capSdpMaxMessageSize(sdp, negotiatedCap),
+      null,
     );
     await offerer.setRemoteDescription({
       type: "answer",

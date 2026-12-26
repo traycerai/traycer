@@ -28,6 +28,7 @@ import type { createChatSessionStore } from "@/stores/chats/chat-session-store";
 
 vi.mock("@/lib/epic-selectors", () => ({
   useOpenEpicId: () => "epic-1",
+  useChatById: () => null,
 }));
 
 const hostEntryRef = vi.hoisted((): { value: HostDirectoryEntry | null } => ({
@@ -41,6 +42,7 @@ const globalClientRef = vi.hoisted(
   (): { value: HostClient<HostRpcRegistry> | null } => ({ value: null }),
 );
 vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
   useHostClient: () => {
     if (globalClientRef.value === null) {
       throw new Error("test: globalClientRef not configured");

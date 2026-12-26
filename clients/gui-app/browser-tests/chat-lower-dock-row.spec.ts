@@ -50,7 +50,7 @@ interface Start {
   readonly chips: ChipsState;
   readonly view?: ViewState;
   readonly chat?: ChatMode;
-  readonly preset?: "compact" | "default";
+  readonly preset?: "compact" | "detailed";
   readonly agents?: number;
   readonly background?: number;
   readonly failed?: number;
@@ -98,11 +98,11 @@ async function open(page: Page, given: Start): Promise<void> {
   await page.waitForFunction(() => window.__lowerDock?.ready === true);
   await expect(page.locator("[data-composer-shell]")).toBeVisible();
   if (start.restored === true) {
-    await expect(page.locator("[data-restored-chat-dock-pane]")).toBeVisible();
+    await expect(page.locator("[data-opening-chat-dock-pane]")).toBeVisible();
     const siblingPanes = await page.evaluate((transcriptSelector) => {
       const transcript = document.querySelector(transcriptSelector);
       const restoredPane = document.querySelector(
-        "[data-restored-chat-dock-pane]",
+        "[data-opening-chat-dock-pane]",
       );
       const chatPane = transcript?.closest("[data-chat-pane]") ?? null;
       return (
@@ -1248,7 +1248,7 @@ function expectSameBox(
 }
 
 for (const width of [1280, 390] as const) {
-  for (const preset of ["compact", "default"] as const) {
+  for (const preset of ["compact", "detailed"] as const) {
     test.describe(`bot worker line parity between Focus and Detailed at ${String(width)}px (${preset} preset)`, () => {
       test.use({ viewport: { width, height: 800 }, deviceScaleFactor: 1 });
 
@@ -1347,7 +1347,7 @@ test.describe("Stop all in the open working workers list", () => {
   }
 });
 
-for (const preset of ["compact", "default"] as const) {
+for (const preset of ["compact", "detailed"] as const) {
   test.describe(`Stop all touch hit target at 390x800 (${preset} preset)`, () => {
     test.use({
       viewport: { width: 390, height: 800 },

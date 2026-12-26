@@ -21,6 +21,7 @@ interface FakeSession {
   readonly partition: string;
   readonly proxyConfigs: ProxyConfig[];
   setProxy(config: ProxyConfig): Promise<void>;
+  setCertificateVerifyProc(): void;
   clearStorageData(): Promise<void>;
   clearCache(): Promise<void>;
   readonly cookies: {
@@ -45,6 +46,7 @@ function getOrCreateSession(partition: string): FakeSession {
   const created: FakeSession = {
     partition,
     proxyConfigs: [],
+    setCertificateVerifyProc: () => undefined,
     setProxy: async (config) => {
       created.proxyConfigs.push(config);
       if (state.setProxyDeferred !== null) {
@@ -237,6 +239,7 @@ describe("webview guest birth remote partition proxy gate", () => {
       openSession: () => new FakeTunnelSessionPort(true, "supported"),
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     networksList.push(networks);
@@ -314,6 +317,7 @@ describe("webview guest birth remote partition proxy gate", () => {
       openSession: () => null,
       closeGuests: async () => undefined,
       lookup: async () => [],
+      fetchTrustAnchor: async () => null,
       onPartitionDelta: () => false,
     });
     networksList.push(networks);

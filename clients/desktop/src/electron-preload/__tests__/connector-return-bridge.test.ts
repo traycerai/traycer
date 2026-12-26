@@ -91,6 +91,25 @@ describe("buildConnectorReturnBridge", () => {
     expect(observed).toEqual([delivery]);
   });
 
+  it("passes a Try again on with no receipt, and drops a delivery that names none", () => {
+    const bridge = buildConnectorReturnBridge();
+    const attemptId = "550e8400-e29b-41d4-a716-446655440000";
+    const observed: ConnectorReturnDelivery[] = [];
+    bridge.setConnectorReturnOwners([]);
+    const subscription = bridge.onConnectorReturn((value) =>
+      observed.push(value),
+    );
+
+    fake.takes.push({ attemptId, receipt: null }, null);
+    emitAvailable();
+    expect(observed).toStrictEqual([{ attemptId, receipt: null }]);
+
+    fake.takes.push({ attemptId }, null);
+    emitAvailable();
+    expect(observed).toHaveLength(1);
+    subscription.dispose();
+  });
+
   it("does not log a thrown handler's private error and continues draining", () => {
     const bridge = buildConnectorReturnBridge();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

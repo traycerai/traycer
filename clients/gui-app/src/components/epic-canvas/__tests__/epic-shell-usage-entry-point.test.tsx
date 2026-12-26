@@ -1,5 +1,5 @@
 import { useState, type ReactElement, type ReactNode } from "react";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -180,7 +180,7 @@ const liveHostClientSpine = new HostClient<HostRpcRegistry>({
       },
       "host.usage.sandboxSummary": (request) => {
         sandboxSummaryCallCount.current += 1;
-        return taskSandboxUsageAnswer(request, {
+        return sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [],
@@ -320,6 +320,7 @@ function EntryPointInSession(): ReactNode {
         </DropdownMenuContent>
       </DropdownMenu>
       <EpicUsageMenuDialog
+        viewTabId="view-tab"
         epicId={EPIC_ID}
         open={usageOpen}
         onOpenChange={setUsageOpen}
@@ -378,7 +379,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
@@ -429,7 +430,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
@@ -462,7 +463,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>,
@@ -499,7 +500,7 @@ describe("<EpicUsageRequestDialog /> and <EpicUsageMenuItem /> - real host RPC r
       <QueryClientProvider client={queryClient}>
         <TestRouterProvider>
           <TooltipProvider>
-            <EpicUsageRequestDialog epicId={EPIC_ID} />
+            <EpicUsageRequestDialog epicId={EPIC_ID} viewTabId="view-tab" />
           </TooltipProvider>
         </TestRouterProvider>
       </QueryClientProvider>

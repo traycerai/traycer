@@ -577,6 +577,22 @@ export function useEpicAgentActivity(
   return useAgentActivityStore(selector);
 }
 
+const NO_RUN_STARTS: ReadonlyMap<string, number> = new Map();
+
+/**
+ * When each working agent's run started, epoch ms, by agent id. An agent is
+ * missing while its host has not said, and a host before that field never
+ * does.
+ */
+export function useEpicAgentRunStarts(
+  epicId: string,
+): ReadonlyMap<string, number> {
+  return useAgentActivityStore(
+    (state) =>
+      selectEpicAgentActivity(state.byHost, epicId).since ?? NO_RUN_STARTS,
+  );
+}
+
 function makeSelectEpicAgentActivity(
   epicId: string | null,
 ): (state: AgentActivityState) => EpicAgentActivity {

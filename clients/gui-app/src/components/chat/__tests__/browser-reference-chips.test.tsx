@@ -22,7 +22,9 @@ afterEach(() => {
 describe("BrowserReferenceChips (ticket 08 disambiguation)", () => {
   it("renders nothing without annotations", () => {
     const { container } = render(
-      wrapper(<BrowserReferenceChips annotations={[]} />),
+      wrapper(
+        <BrowserReferenceChips findUnitId="annotations" annotations={[]} />,
+      ),
     );
     expect(container.firstChild).toBeNull();
   });
@@ -78,7 +80,14 @@ function sentAnnotation(): BrowserAnnotationRecord {
 
 describe("BrowserReferenceChips sent annotation card", () => {
   it("renders a card keyed by annotationId with no remove button", () => {
-    render(wrapper(<BrowserReferenceChips annotations={[sentAnnotation()]} />));
+    render(
+      wrapper(
+        <BrowserReferenceChips
+          findUnitId="annotations"
+          annotations={[sentAnnotation()]}
+        />,
+      ),
+    );
 
     const card = screen.getByTestId("browser-annotation-card");
     expect(card.getAttribute("data-annotation-id")).toBe("ann-7f3a");

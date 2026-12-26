@@ -21,6 +21,7 @@ import {
   applySkeletonChunk,
   applyWindowedSnapshot,
   emptyTranscriptWindow,
+  skeletonOrdinalByRowId,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
@@ -594,7 +595,7 @@ describe("transcriptListRows", () => {
     });
 
     expect(kinds(rows)).toEqual([
-      "P:0",
+      "H:r-0",
       "P:1",
       "P:2",
       "P:3",
@@ -604,9 +605,7 @@ describe("transcriptListRows", () => {
       "P:7",
       "P:8",
     ]);
-    expect(rows.slice(0, 9).every((row) => row.kind === "placeholder")).toBe(
-      true,
-    );
+    expect(rows.slice(1).every((row) => row.kind === "placeholder")).toBe(true);
   });
 
   it("does not expose a known nonempty void as an empty chat", () => {
@@ -631,7 +630,7 @@ describe("transcriptListRows", () => {
     });
   });
 
-  it("does not append a span-backed synthetic row after void placeholders", () => {
+  it("keeps a span-backed synthetic row in place without appending a duplicate", () => {
     const syntheticId = "forked-chat-link:event-1";
     const rows = transcriptListRows({
       splitLongTurns: true,
@@ -646,7 +645,7 @@ describe("transcriptListRows", () => {
       rendered: [modelWithoutPersistentMessageId(syntheticId)],
     });
 
-    expect(kinds(rows)).toEqual(["P:0"]);
+    expect(kinds(rows)).toEqual([`H:${syntheticId}`]);
   });
 
   it("keeps a skeleton-named live row after void placeholders", () => {
@@ -707,6 +706,64 @@ describe("transcriptListRows", () => {
     });
 
     expect(kinds(rows)).toEqual(["P:0", "H:pending-user"]);
+  });
+
+  it("keeps the reading position and pending send when a range reveals a restart before the snapshot", () => {
+    const before = windowOf({
+      rowCount: 6,
+      skeleton: ["old", "reply", "next", "gap", "later", "tail"].map((id) =>
+        skeletonEntry(id),
+      ),
+      skeletonComplete: true,
+      invalidated: false,
+      spans: [span(1, ["reply", "next"]), span(5, ["tail"])],
+      staleSpans: [span(0, ["old", "reply"])],
+    });
+    const rendered = [
+      model("old"),
+      model("reply"),
+      model("next"),
+      model("tail"),
+      pendingModel("send"),
+    ];
+    const draw = (window: TranscriptWindow) =>
+      kinds(
+        transcriptListRows({
+          window,
+          rendered,
+          splitLongTurns: true,
+          oldHistory: null,
+        }),
+      );
+    // A late range sees a new epoch before the reindex announcement. Unlike
+    // applyIndexChange this invalidation leaves the fresh spans in place.
+    const interrupted = applyRangeResponse(
+      before,
+      {
+        requestId: "before-restart",
+        epoch: before.epoch + 1,
+        fromOrdinal: 3,
+        rowIds: [],
+        messages: [],
+        events: [],
+        rowContext: {},
+        reachedStart: false,
+        reachedEnd: false,
+      },
+      null,
+      null,
+    );
+    expect(interrupted.invalidated).toBe(true);
+    expect(draw(before)).toEqual([
+      "H:old",
+      "H:reply",
+      "H:next",
+      "P:3",
+      "P:4",
+      "H:tail",
+      "H:send",
+    ]);
+    expect(draw(interrupted)).toEqual(draw(before));
   });
 
   it("a send-induced reindex keeps every drawn row on screen through the void", () => {
@@ -2508,6 +2565,159 @@ describe("the carried skeleton through a void", () => {
     }
   });
 
+  it("bounds prefix and carry ordinal builds across a large rebase and discarded replay", async () => {
+    const rowIds = Array.from({ length: 1024 }, (_unused, index) =>
+      index === 1022 ? "worker-skills:row-1022" : `row-${index}`,
+    );
+    const initial = opened(rowIds);
+    let prefixBuilds = 0;
+    let carryBuilds = 0;
+    const countBuilds = (
+      skeleton: TranscriptWindow["skeleton"],
+      increment: () => void,
+    ): TranscriptWindow["skeleton"] =>
+      new Proxy(skeleton, {
+        get(target, property, receiver): unknown {
+          if (property === "forEach") {
+            return (
+              callback: (
+                entry: RowSkeletonEntry | undefined,
+                ordinal: number,
+                entries: readonly (RowSkeletonEntry | undefined)[],
+              ) => void,
+            ) => {
+              increment();
+              target.forEach(callback);
+            };
+          }
+          return Reflect.get(target, property, receiver);
+        },
+      });
+    const observedCarry = countBuilds(initial.skeleton, () => {
+      carryBuilds += 1;
+    });
+    const rebased = reindexed(
+      { ...initial, skeleton: observedCarry },
+      2,
+      rowIds.length,
+    );
+    const partialChunk = chunk(
+      rebased,
+      0,
+      heterogeneous(rowIds.slice(0, 512)),
+      false,
+    );
+    const observedPrefix = countBuilds(partialChunk.skeleton, () => {
+      prefixBuilds += 1;
+    });
+    const partial = { ...partialChunk, skeleton: observedPrefix };
+    expect(partial.skeleton[0]).toBe(initial.skeleton[0]);
+    expect(partial.skeleton[511]).toBe(initial.skeleton[511]);
+    const rowsFor = (window: TranscriptWindow) =>
+      transcriptListRows({
+        splitLongTurns: true,
+        oldHistory: null,
+        window,
+        rendered: [],
+      });
+
+    const partialRows = rowsFor(partial);
+    expect(keys(partialRows)).toEqual(rowIds);
+    expect(partialRows[1022]).toMatchObject({
+      kind: "placeholder",
+      key: "worker-skills:row-1022",
+      provenance: "carried",
+    });
+
+    const unavailableRows = rowsFor({
+      ...partial,
+      unavailableRowIds: [rowIds[0]],
+      unavailableRowOrdinals: [0],
+    });
+    expect(unavailableRows[0]).toMatchObject({
+      kind: "placeholder",
+      key: rowIds[0],
+      unavailable: true,
+    });
+    const availableRows = rowsFor(partial);
+    expect(availableRows[0]).toMatchObject({
+      kind: "placeholder",
+      key: rowIds[0],
+    });
+    expect(availableRows[0]).not.toHaveProperty("unavailable");
+
+    const drawnWindow = windowOf({
+      rowCount: partial.rowCount,
+      spans: [
+        {
+          ...span(1022, ["worker-skills:row-1022"]),
+          messages: [userRecord("worker-skills:row-1022")],
+        },
+      ],
+      skeleton: partial.skeleton,
+      carriedSkeleton: partial.carriedSkeleton,
+      skeletonComplete: false,
+      invalidated: false,
+    });
+    const otherPane = () =>
+      transcriptListRows({
+        splitLongTurns: true,
+        oldHistory: null,
+        window: { ...drawnWindow, screenScope: partial.screenScope },
+        rendered: [model("worker-skills:row-1022")],
+      });
+    const drawnRows = otherPane();
+    expect(drawnRows[1]).toBe(partialRows[1]);
+    expect(
+      keys(drawnRows).filter((key) => key === "worker-skills:row-1022"),
+    ).toHaveLength(1);
+    expect(drawnRows[1022]?.kind).toBe("hydrated");
+    expect(rowsFor(partial)[1022]).toEqual(partialRows[1022]);
+    expect(otherPane()[1022]?.kind).toBe("hydrated");
+
+    const finished = chunk(
+      partial,
+      512,
+      heterogeneous(rowIds.slice(512)),
+      true,
+    );
+    const finishedRows = rowsFor(finished);
+    expect(finishedRows[1]).toBe(partialRows[1]);
+    expect(keys(finishedRows)).toEqual(rowIds);
+    expect(provenances(finishedRows)).toEqual(rowIds.map(() => "index"));
+    expect(finished.skeleton[700]).toBe(initial.skeleton[700]);
+    expect(finished.carriedSkeleton).toEqual([]);
+
+    prefixBuilds = 0;
+    carryBuilds = 0;
+    const discardedRows = rowsFor(partial);
+    const replayedRows = rowsFor(partial);
+    expect(keys(discardedRows)).toEqual(rowIds);
+    expect(keys(replayedRows)).toEqual(rowIds);
+    expect(prefixBuilds).toBeLessThanOrEqual(1);
+    expect(carryBuilds).toBeLessThanOrEqual(1);
+    const prefixOrdinals = skeletonOrdinalByRowId(observedPrefix);
+    const carryOrdinals = skeletonOrdinalByRowId(observedCarry);
+    expect(skeletonOrdinalByRowId(observedPrefix)).toBe(prefixOrdinals);
+    expect(skeletonOrdinalByRowId(observedCarry)).toBe(carryOrdinals);
+    expect(prefixOrdinals.get("row-511")).toBe(511);
+    expect(carryOrdinals.get("worker-skills:row-1022")).toBe(1022);
+
+    const currentAgain = rowsFor(finished);
+    finishedRows.forEach((row, ordinal) => {
+      expect(currentAgain[ordinal]).toBe(row);
+    });
+
+    await Promise.resolve();
+
+    const prefixAfterIdle = skeletonOrdinalByRowId(observedPrefix);
+    const carryAfterIdle = skeletonOrdinalByRowId(observedCarry);
+    expect(prefixAfterIdle).not.toBe(prefixOrdinals);
+    expect(carryAfterIdle).not.toBe(carryOrdinals);
+    expect(prefixBuilds).toBe(2);
+    expect(carryBuilds).toBe(2);
+  });
+
   it("gives a renamed row its new seat mid-void without dropping its key", () => {
     // The replacement index inserts a row before the carried range, so every
     // carried ordinal after it is stale. A chunk landing WHILE the window is
@@ -2606,7 +2816,7 @@ describe("the carried skeleton through a void", () => {
     ).toEqual(["a", "b", "c", unplacedRowKey(3), unplacedRowKey(4)]);
   });
 
-  it("carries a partial replacement into a second void", () => {
+  it("keeps the last complete keys across an interrupted replacement", () => {
     const voided = reindexed(opened(["a", "b", "c"]), 2, 3);
     const partial = chunk(voided, 0, heterogeneous(["a"]), false);
     const second = reindexed(partial, 3, 3);
@@ -2619,7 +2829,7 @@ describe("the carried skeleton through a void", () => {
           oldHistory: null,
         }),
       ),
-    ).toEqual(["a", unplacedRowKey(1), unplacedRowKey(2)]);
+    ).toEqual(["a", "b", "c"]);
   });
 
   it("empties the list on a zero-row void and carries nothing past it", () => {
@@ -2644,6 +2854,28 @@ describe("the carried skeleton through a void", () => {
         }),
       ),
     ).toEqual([unplacedRowKey(0), unplacedRowKey(1)]);
+  });
+
+  it("does not put a second slot beside a reply moved up by the replacement prefix", () => {
+    const window = windowOf({
+      rowCount: 4,
+      spans: [],
+      staleSpans: [span(2, ["held", "next"])],
+      skeleton: [skeletonEntry("first"), skeletonEntry("held")],
+      carriedSkeleton: ["removed", "first", "held", "next", "last"].map((id) =>
+        skeletonEntry(id),
+      ),
+      skeletonComplete: false,
+      invalidated: false,
+    });
+    const rows = transcriptListRows({
+      window,
+      rendered: [model("held"), model("next")],
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(keys(rows)).toEqual(["first", "held", "next"]);
+    expect(kinds(rows)).toEqual(["P:0", "H:held", "H:next"]);
   });
 
   it("keeps a hole in the carry an unplaced key", () => {
@@ -2861,7 +3093,7 @@ describe("the carried skeleton through a void", () => {
   it("gives a row the skeleton or the carry holds twice one placeholder", () => {
     // A null-revision snapshot restreams into the array it already holds, so a
     // chunk moving `c` earlier leaves its old entry standing behind it - and a
-    // void mid-stream carries both.
+    // void mid-stream returns to the last complete order.
     const restreaming = chunk(
       snapshot(opened(["a", "b", "c", "d"]), 1, 4),
       0,
@@ -2874,7 +3106,7 @@ describe("the carried skeleton through a void", () => {
       "c",
       "d",
     ]);
-    // Before the void, the authoritative tier holds the same two copies.
+    // Before the void the prefix wins over the inherited copy.
     const restreamRows = transcriptListRows({
       splitLongTurns: true,
       oldHistory: null,
@@ -2882,13 +3114,13 @@ describe("the carried skeleton through a void", () => {
       rendered: [],
     });
     expectUniqueKeys(restreamRows);
-    expect(keys(restreamRows)).toEqual(["x", unplacedRowKey(1), "c", "d"]);
+    expect(keys(restreamRows)).toEqual(["x", "c", unplacedRowKey(2), "d"]);
     expect(restreamRows.filter((row) => row.key === "c")).toEqual([
       expect.objectContaining({ kind: "placeholder", provenance: "index" }),
     ]);
 
     const voided = reindexed(restreaming, 2, 4);
-    expect(voided.carriedSkeleton).toBe(restreaming.skeleton);
+    expect(voided.carriedSkeleton).toBe(restreaming.carriedSkeleton);
 
     const rows = transcriptListRows({
       window: voided,
@@ -2897,7 +3129,7 @@ describe("the carried skeleton through a void", () => {
       oldHistory: null,
     });
     expectUniqueKeys(rows);
-    expect(keys(rows)).toEqual(["x", unplacedRowKey(1), "c", "d"]);
+    expect(keys(rows)).toEqual(["a", "b", "c", "d"]);
     expect(rows.filter((row) => row.key === "c")).toEqual([
       expect.objectContaining({ kind: "placeholder", provenance: "carried" }),
     ]);

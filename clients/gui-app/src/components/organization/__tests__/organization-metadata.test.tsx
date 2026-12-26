@@ -9,6 +9,7 @@ import {
 import {
   customTaskLabel,
   ownTaskLabel,
+  systemTaskLabel,
 } from "@/__tests__/organization-label-fixtures";
 import type { DrawnTaskOrganization } from "@/hooks/organization/organization-context";
 import { useImportedUnseenStore } from "@/stores/session-import/imported-unseen-store";
@@ -32,10 +33,6 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
     await load<typeof import("@/hooks/organization/organization-context")>();
   return { ...actual, useOrganization: () => state.organization };
 });
-
-vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
-  useEpicCollaboratorsQuery: () => ({ data: { flatRows: [] } }),
-}));
 
 function historyItem(overrides: Partial<HistoryItem>): HistoryItem {
   return {
@@ -140,26 +137,26 @@ describe("organization history metadata", () => {
 });
 
 describe("the labels History shows first", () => {
-  // Another person's label comes first as the host lists them, then the
-  // person's own `beta` and `Alpha`: the order the sidebar bar draws them in
-  // puts their own by name, ignoring case, and other people's after.
+  // The system label's name sorts before the team label's, so only its kind
+  // can put it last.
   const fallback: DrawnTaskOrganization = {
     labels: [
-      customTaskLabel({ ownerId: "user-2", name: "Gamma", color: "#c58af9" }),
+      systemTaskLabel("imported"),
+      customTaskLabel({ ownerId: "team-1", name: "Zed", color: "#c58af9" }),
       ownTaskLabel("beta", "#8ab4f8"),
       ownTaskLabel("Alpha", "#f28b82"),
     ],
   };
 
-  it("draws the chips and the label count in the sidebar's order, whatever order the task lists them in", () => {
+  it("draws the chips and the label count by name with system labels last, naming no owner", () => {
     render(
       <OrganizationMetadata taskId="epic-1" canEdit fallback={fallback} />,
     );
 
     const chips = screen.getByRole("button", { name: /^Task organization/ });
-    expect(chips.textContent).toBe("Alphabeta+1");
+    expect(chips.textContent).toBe("Alphabeta+2");
     expect(chips.getAttribute("aria-label")).toBe(
-      "Task organization: Label: Alpha (You); Label: beta (You); Label: Gamma (Shared · user-2)",
+      "Task organization: Label: Alpha; Label: beta; Label: Zed; Label: imported (System)",
     );
   });
 
@@ -167,7 +164,9 @@ describe("the labels History shows first", () => {
     render(<OrganizationDetails taskId="epic-1" fallback={fallback} />);
 
     expect(
-      screen.getAllByText(/^(Alpha|beta|Gamma)/).map((row) => row.textContent),
-    ).toEqual(["Alpha · You", "beta · You", "Gamma · Shared · user-2"]);
+      screen
+        .getAllByText(/^(Alpha|beta|Zed|imported)/)
+        .map((row) => row.textContent),
+    ).toEqual(["Alpha", "beta", "Zed", "imported · System"]);
   });
 });

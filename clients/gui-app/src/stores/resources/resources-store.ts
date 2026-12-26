@@ -37,7 +37,7 @@ import type {
 
 export type ResourcesStreamClientHandle = Pick<
   ResourcesStreamClient,
-  "close" | "setDemand"
+  "close" | "setDemand" | "refreshNames"
 >;
 
 export type ResourcesStreamClientFactory = (
@@ -127,6 +127,7 @@ export interface ResourcesStoreHandle {
   readonly scope: ResourcesStreamScope;
   readonly store: UseBoundStore<StoreApi<ResourcesState>>;
   readonly setDemand: (demand: ResourcesSubscribeDemand) => void;
+  readonly refreshNames: () => void;
   /**
    * Closes the stream and keeps the last projection; {@link resume} opens a
    * fresh one, whose snapshot replaces it. While suspended no frame arrives and
@@ -484,6 +485,9 @@ export function createResourcesStore(
     setDemand: (next) => {
       demand = next;
       streamClient?.setDemand(next);
+    },
+    refreshNames: () => {
+      streamClient?.refreshNames();
     },
     suspend: () => {
       if (disposed || suspended) return;

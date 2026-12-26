@@ -1,21 +1,18 @@
 import { use, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
-import { addBotAction } from "@/components/task-bots/task-panel-actions";
+import { useAddBotAction } from "@/components/task-bots/task-panel-actions";
 import { Button } from "@/components/ui/button";
 import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
-import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
-import { TaskPanelBotsTab } from "./task-panel-bots-tab";
+import { TaskPanelBotsTab, WaitingBots } from "./task-panel-bots-tab";
 import {
+  useBotListPresentation,
   ListNamedByPanelHeaderContext,
   TaskBotsSearchingContext,
   TaskPanelScrollerContext,
   TaskRailBotsContext,
   type TaskRailBots,
 } from "./task-rail-context";
-import { useDraftTaskBots } from "./use-draft-task-bots";
-import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 
 function useTaskRailBots(): TaskRailBots {
   const value = use(TaskRailBotsContext);
@@ -28,6 +25,14 @@ function useTaskRailBots(): TaskRailBots {
 interface RailBodyProps {
   readonly epicId: string;
   readonly tabId: string;
+}
+
+export function WaitingBotsRail(props: RailBodyProps) {
+  return (
+    <RailBodyFrame>
+      <WaitingBots {...props} />
+    </RailBodyFrame>
+  );
 }
 
 /** The Bots rail panel: the task's bots with their threads under them. */
@@ -51,16 +56,19 @@ export function BotsRailBody(props: RailBodyProps): ReactNode {
  * While a search's results stand in for the list there is no list to count.
  */
 export function BotsRailCount(props: RailBodyProps): ReactNode {
-  const { bots } = useTaskRailBots();
-  const teammateBots = use(TeammateTaskBotsContext);
-  const drafts = useDraftTaskBots(props.epicId, props.tabId, bots);
+  const { rowCount, bots } = useTaskRailBots();
   const searching = use(TaskBotsSearchingContext)?.searching === true;
-  if (searching) return null;
+  const { count } = useBotListPresentation({
+    epicId: props.epicId,
+    tabId: props.tabId,
+    first: bots.at(0)?.chat.id,
+    rowCount,
+  });
+  if (searching || count === null) return null;
   return (
-    <RailHeaderCount
-      epicId={props.epicId}
-      count={bots.length + drafts.length + teammateBots.length}
-    />
+    <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+      {String(count)}
+    </span>
   );
 }
 
@@ -68,13 +76,16 @@ export function BotsRailCount(props: RailBodyProps): ReactNode {
  * The Bots header's add control, which belongs to the list: gone while the
  * section is folded or a search's results stand in for the list.
  */
-export function BotsRailAdd(props: RailBodyProps): ReactNode {
-  const addBot = addBotAction;
+export function BotsRailAdd(
+  props: RailBodyProps & { readonly disabled?: boolean },
+): ReactNode {
+  const addBot = useAddBotAction(props.epicId);
   const folded = use(PanelSectionFoldedContext);
   const searching = use(TaskBotsSearchingContext)?.searching === true;
   if (addBot === null || folded || searching) return null;
   return (
     <RailHeaderAdd
+      disabled={props.disabled === true}
       label="Add a bot"
       onClick={() => {
         addBot(props.epicId);
@@ -83,26 +94,8 @@ export function BotsRailAdd(props: RailBodyProps): ReactNode {
   );
 }
 
-/**
- * No count until the task's records have answered: before then the list is
- * still loading, and a teammate's bots, which come from elsewhere, would
- * make a part of the list read as all of it.
- */
-function RailHeaderCount(props: {
-  readonly epicId: string;
-  readonly count: number;
-}): ReactNode {
-  const loaded = useEpicSnapshotLoaded();
-  const handoff = useNewTaskHandoff(props.epicId);
-  if (!loaded && handoff === null) return null;
-  return (
-    <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
-      {String(props.count)}
-    </span>
-  );
-}
-
 function RailHeaderAdd(props: {
+  readonly disabled: boolean;
   readonly label: string;
   readonly onClick: () => void;
 }): ReactNode {
@@ -117,6 +110,7 @@ function RailHeaderAdd(props: {
         type="button"
         variant="muted"
         size="icon-sm"
+        disabled={props.disabled}
         aria-label={props.label}
         onClick={(event) => {
           event.stopPropagation();

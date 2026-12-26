@@ -26,6 +26,8 @@ import { SwitcherSimulatorsList } from "@/components/epic-canvas/mobile/switcher
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
 import { SwitcherCommentsList } from "@/components/epic-canvas/mobile/switcher-comments-list";
 import { SwitcherLastTileRow } from "@/components/epic-canvas/mobile/switcher-last-tile-row";
+import { isLeftPanelAvailable } from "@/components/epic-canvas/sidebar/left-panel-registry";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useMobileTileReading } from "@/components/epic-canvas/mobile/use-mobile-tile-level2-form";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
@@ -99,7 +101,7 @@ function isEmbedOriginatedTileRef(ref: EpicCanvasTileRef): boolean {
 
 /**
  * The task's tiles, by category: a category bar in the desktop rail's panels in
- * the user's rail order (the ones switched off in Settings > Layout behind a
+ * the user's rail order (the ones switched off in Settings' Layout tab behind a
  * trailing More), over the active category -
  * flat lists for Terminals/Browsers/Artifacts, the shared comments panel for
  * Comments, and the embedded desktop File-tree / Git-diff / Pull-requests /
@@ -118,9 +120,17 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
   const setActivePanelId = useLeftPanelStore((s) => s.setActivePanelId);
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
+  const assistantTask = useIsAssistantTask(epicId);
   const categories = useMemo(
-    () => switcherCategories(rail, visibilityOverrides, listedInSheet),
-    [rail, visibilityOverrides],
+    () =>
+      switcherCategories(
+        rail,
+        visibilityOverrides,
+        (panelId) =>
+          listedInSheet(panelId) &&
+          isLeftPanelAvailable(panelId, assistantTask),
+      ),
+    [assistantTask, rail, visibilityOverrides],
   );
   const activeCategory = shownCategory(categories, railCategory);
 

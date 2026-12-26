@@ -118,6 +118,23 @@ export function fileAttachmentIdentities(
   return keys;
 }
 
+/** The digest of every file attached to `content`. */
+export function fileHashesFromContent(
+  content: JsonContent,
+): ReadonlyArray<string> {
+  const hashes: string[] = [];
+  const visit = (node: JsonContent): void => {
+    if (node.type === FILE_ATTACHMENT_NODE_TYPE) {
+      const hash = stringValue(node.attrs?.hash);
+      if (hash !== null) hashes.push(hash);
+      return;
+    }
+    node.content?.forEach(visit);
+  };
+  visit(content);
+  return hashes;
+}
+
 /** What an upload's outcome does to a file node: stored, or gone. */
 export type FileNodeSettlement =
   | { readonly kind: "stored" }
@@ -164,12 +181,20 @@ export function containsFileAttachments(content: JsonContent): boolean {
  * reach the agent as an unavailable file.
  */
 export function containsPendingFileAttachment(content: JsonContent): boolean {
-  return someNode(
-    content,
-    (node) =>
-      node.type === FILE_ATTACHMENT_NODE_TYPE &&
-      isPendingFileAttachmentAttrs(node.attrs),
+  return someNode(content, isPendingFileNode);
+}
+
+function isPendingFileNode(node: JsonContent): boolean {
+  return (
+    node.type === FILE_ATTACHMENT_NODE_TYPE &&
+    isPendingFileAttachmentAttrs(node.attrs)
   );
+}
+
+/** The node ids of the draft's files that are not yet confirmed on the host. */
+export function pendingFileAttachmentIds(content: JsonContent): string[] {
+  if (isPendingFileNode(content)) return [stringValue(content.attrs?.id) ?? ""];
+  return content.content?.flatMap(pendingFileAttachmentIds) ?? [];
 }
 
 export type FileAttachmentFamily =

@@ -265,7 +265,7 @@ export interface StatusBarRateLimitHttpRefetch {
  * The cluster as a whole. The three non-segment arms are distinct on purpose:
  * "no provider reports windows" and "you hid them all" have different remedies,
  * and a single empty state would send a user to Settings ▸ Providers to fix
- * something they did in Settings ▸ Layout.
+ * something they did in Settings' Layout tab.
  */
 export type StatusBarRateLimitCluster =
   | { readonly kind: "no-providers" }

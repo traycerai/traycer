@@ -7,9 +7,10 @@ import {
   type CourierDocumentDisplayInput,
 } from "@/components/courier/courier-documents";
 import {
-  courierDocumentsListOrder,
   courierDocumentTag,
+  type CourierDocumentsLayout,
 } from "@/components/courier/courier-documents-rows";
+import { courierDocumentsListFindUnitId } from "@/components/courier/courier-find-units";
 import {
   FileArtifactIcon,
   StaticEpicNodeIcon,
@@ -34,69 +35,74 @@ import { useCourierDisclosure } from "@/components/courier/use-courier-disclosur
 export function CourierDocumentsList(props: {
   readonly id: string;
   readonly lineId: string;
-  readonly documents: ReadonlyArray<CourierDocumentChange>;
+  readonly list: CourierDocumentsLayout["list"];
 }): ReactNode {
   return (
     <ul
       id={props.id}
+      data-chat-find-unit={courierDocumentsListFindUnitId(props.lineId)}
       aria-label="Documents"
       className="m-0 mt-1.5 flex w-full max-w-108 list-none flex-col rounded-2xl border border-input bg-card p-1 text-left"
     >
-      {courierDocumentsListOrder(props.documents).map((document) => (
+      {props.list.map(({ document, namedInLine }) => (
         <DocumentListRow
           key={document.artifactId}
           lineId={props.lineId}
           document={document}
+          namedInLine={namedInLine}
         />
       ))}
     </ul>
   );
 }
 
-function DocumentListRow(props: {
+interface DocumentListRowProps {
   readonly lineId: string;
   readonly document: CourierDocumentChange;
-}): ReactNode {
-  const { document, lineId } = props;
+  /** The line above names it too, where find counts it. */
+  readonly namedInLine: boolean;
+}
+
+function DocumentListRow(props: DocumentListRowProps): ReactNode {
+  const { document } = props;
   const input = courierDocumentDisplayInput(document);
   return (
     <EpicSessionGate
       fallback={
         <DocumentListRowView
-          lineId={lineId}
-          document={document}
+          {...props}
           display={sessionlessArtifactRowDisplay(input)}
           diffShown={false}
         />
       }
     >
-      <LiveDocumentListRow lineId={lineId} document={document} input={input} />
+      <LiveDocumentListRow {...props} input={input} />
     </EpicSessionGate>
   );
 }
 
-function LiveDocumentListRow(props: {
-  readonly lineId: string;
-  readonly document: CourierDocumentChange;
+function LiveDocumentListRow({
+  input,
+  ...row
+}: DocumentListRowProps & {
   readonly input: CourierDocumentDisplayInput;
 }): ReactNode {
   return (
     <DocumentListRowView
-      lineId={props.lineId}
-      document={props.document}
-      display={useCourierDocumentDisplay(props.input)}
+      {...row}
+      display={useCourierDocumentDisplay(input)}
       diffShown
     />
   );
 }
 
-function DocumentListRowView(props: {
-  readonly lineId: string;
-  readonly document: CourierDocumentChange;
-  readonly display: ArtifactRowDisplay;
-  /** Whether the row can show its changes: only inside the task. */
-  readonly diffShown: boolean;
-}): ReactNode {
+function DocumentListRowView(
+  props: DocumentListRowProps & {
+    readonly display: ArtifactRowDisplay;
+    /** Whether the row can show its changes: only inside the task. */
+    readonly diffShown: boolean;
+  },
+): ReactNode {
   const { document, display } = props;
   const [diffChosen, setDiffOpen] = useCourierDisclosure(
     `courier-documents:${props.lineId}:${document.artifactId}`,
@@ -128,6 +134,7 @@ function DocumentListRowView(props: {
     );
   const title = (
     <span
+      data-find-skip={props.namedInLine ? "" : undefined}
       className={cn(
         "min-w-0 truncate text-foreground/90",
         display.isDeleted && "text-muted-foreground line-through",
@@ -155,6 +162,7 @@ function DocumentListRowView(props: {
           </span>
         )}
         <span
+          data-find-skip=""
           className={cn(
             "shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground",
             document.change === "created" &&
@@ -193,7 +201,7 @@ function DocumentListRowView(props: {
         ) : null}
       </div>
       {diffOpen ? (
-        <div className="px-2 py-2">
+        <div data-find-skip="" className="px-2 py-2">
           <SnapshotHashInlineDiff
             filePath="index.md"
             beforeHash={diff.beforeHash}

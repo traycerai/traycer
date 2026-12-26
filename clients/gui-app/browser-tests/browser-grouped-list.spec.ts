@@ -296,6 +296,80 @@ test("the task switcher shows the same groups at phone width with touch-sized he
   await expect(header(page, WORK)).toHaveAttribute("aria-expanded", "false");
 });
 
+// A phone has no room beside the filter menu, so "Open links on" takes its
+// place: what is on screen, and where the focus goes, are real-browser claims.
+test.describe("Open links on, on a touch phone", () => {
+  test.use({
+    viewport: { width: 412, height: 846 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  const filterButton = (page: Page): Locator =>
+    page.getByTestId("switcher-browsers-filter");
+  const filterMenu = (page: Page): Locator =>
+    page.getByTestId("epic-browsers-panel-filter-menu");
+
+  test("the computers show in the filter menu itself, on screen, with a way back", async ({
+    page,
+  }) => {
+    await openList(page, { width: 360, mobile: true });
+    const menu = filterMenu(page);
+    const openLinksOn = menu.getByRole("menuitem", { name: "Open links on" });
+    const showOffline = menu.getByRole("menuitemcheckbox", {
+      name: "Show offline hosts",
+    });
+    const computers = menu.getByRole("listbox");
+
+    await filterButton(page).tap();
+    await openLinksOn.tap();
+    await expect(computers.getByRole("option")).toHaveCount(3);
+    await expect(page.getByRole("menu")).toHaveCount(1);
+    await settleAnimations(page);
+    const box = await boxOf(menu);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(412);
+
+    await menu.getByRole("menuitem", { name: "Back" }).tap();
+    await expect(showOffline).toBeVisible();
+    await expect(computers).toHaveCount(0);
+
+    await openLinksOn.tap();
+    await computers.getByRole("option").filter({ hasText: "This Mac" }).tap();
+    await expect(menu).toBeHidden();
+    await filterButton(page).tap();
+    await expect(showOffline).toBeVisible();
+    await expect(computers).toHaveCount(0);
+  });
+
+  test("from a keyboard the focus follows the menu onto the computers and back", async ({
+    page,
+  }) => {
+    await openList(page, { width: 360, mobile: true });
+    // On touch a focused search field would raise the keyboard.
+    expect(
+      await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+    ).toBe(true);
+    const menu = filterMenu(page);
+
+    await filterButton(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      menu.getByRole("menuitemcheckbox", { name: "Show offline hosts" }),
+    ).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      menu.getByRole("menuitem", { name: "Open links on" }),
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(menu.getByRole("listbox")).toBeFocused();
+
+    await menu.getByRole("menuitem", { name: "Back" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(menu).toBeFocused();
+  });
+});
+
 // Rendered evidence for review: a screenshot of each configuration, attached
 // to the test report. The claims above are geometric; these are for eyes.
 for (const shot of [

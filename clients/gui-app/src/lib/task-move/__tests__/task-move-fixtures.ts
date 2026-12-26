@@ -72,6 +72,7 @@ export function makeServer(input: {
     oauthConnected: false,
     oauthPresent: false,
     ownCredential: false,
+    hasCustomHeaders: false,
     ...input.overrides,
   };
 }
@@ -187,8 +188,6 @@ export const INPUTS: MoveInputs = {
       sandboxState: null,
     },
   ],
-  viewerUserId: "user-recipient",
-  notInPersonal: [],
   preview: {
     refusals: [],
     losesAccess: [{ kind: "person", userId: "user-priya" }, { kind: "link" }],
@@ -200,7 +199,12 @@ export const INPUTS: MoveInputs = {
   activeTurnChatIds: new Set(),
   runningShellChatIds: new Set(),
   destinationAccess: { canEdit: true, transportReadOnly: false },
-  destinationSecrets: { status: "ok", names: new Set() },
+  destinationSecrets: {
+    status: "ok",
+    names: new Set(),
+    computerNames: new Set(),
+  },
+  secretsReachComputers: false,
   destinationConnectors: {
     services: { status: "ok", services: [] },
     servers: { status: "ok", servers: [] },

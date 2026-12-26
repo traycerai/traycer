@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   noteFromStroke,
+  notePinSpot,
   penOutline,
   resizedNote,
   type CanvasStroke,
@@ -367,5 +368,30 @@ describe("noteDimensions", () => {
       width: 12,
       height: 12,
     });
+  });
+});
+
+describe("the pin of a Text", () => {
+  // jsdom lays nothing out: the line's width is the one thing stood in for.
+  it("measures its words once for every pin, and again once the Text is edited", () => {
+    const width = vi
+      .spyOn(HTMLElement.prototype, "offsetWidth", "get")
+      .mockReturnValue(120);
+    const note: CanvasNote = { type: "title", text: "Launch" };
+    const spot = (placed: CanvasNote, shownWidth: number) =>
+      notePinSpot({
+        note: placed,
+        frame: { x: 10, y: 20, w: shownWidth, h: 64 },
+      });
+
+    expect(spot(note, 320)).toEqual({ x: 134, y: 24 });
+    // Another pin, and a resize under way: the words end where the box does.
+    expect(spot(note, 80)).toEqual({ x: 86, y: 24 });
+    expect(width).toHaveBeenCalledOnce();
+
+    spot({ ...note, text: "Launch plan" }, 320);
+
+    expect(width).toHaveBeenCalledTimes(2);
+    width.mockRestore();
   });
 });

@@ -1,5 +1,7 @@
+import { useHoldChatPaint } from "./chat-first-paint";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
+import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
 import { CourierLine } from "@/components/courier/courier-line";
 import {
   isLinesOnly,
@@ -7,6 +9,14 @@ import {
 } from "@/components/courier/courier-lines";
 import { SandboxSetupTranscriptContext } from "@/components/sandbox-setup/sandbox-setup-transcript-context";
 import { OldHistoryFoldRow } from "@/components/courier/old-history-fold-row";
+import {
+  OutsideFoldBoxPart,
+  OutsideFoldDivider,
+  OutsideFoldEnd,
+  OutsideFoldRow,
+} from "@/components/courier/outside-fold-divider";
+import { FOLD_LINE_ATTRIBUTE } from "@/components/courier/new-fold-lines";
+import { useHoldAroundFold } from "@/components/courier/use-hold-around-fold";
 import {
   sameSetupTranscriptLayout,
   setupTranscriptLayout,
@@ -50,8 +60,15 @@ import {
 import { appLogger } from "@/lib/logger";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import { cn } from "@/lib/utils";
+import { drawnExternalEvent } from "@/components/chat/external-sender-label";
+import {
+  hasOpenCard,
+  missedIncidentsOf,
+} from "@/components/chat/missed-incidents";
 import { ChatEmptyState } from "@/components/chat/chat-empty-state";
+import { BotServiceLines } from "@/components/chat/bot-service-lines";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
+import { TranscriptEndInsetContext } from "@/components/chat/transcript-end-inset-context";
 import {
   TranscriptShownContext,
   type TranscriptShownListener,
@@ -64,6 +81,7 @@ import {
 import {
   CourierThreadContext,
   useCourierThreadMarks,
+  DetailedUnreadRowContext,
 } from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
@@ -85,8 +103,8 @@ import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-sto
 import { chatTimelineGetItemType } from "@/components/chat/chat-messages-scroll-helpers";
 import { registerPanelResizeParticipant } from "@/lib/layout/panel-resizing-class";
 import {
-  captureChatTimelineVisibleRows,
-  clearChatTimelineVisibleRows,
+  holdOffscreenRowWidths,
+  releaseRowWidths,
 } from "@/components/chat/chat-timeline-panel-resize-snapshot";
 import {
   computeStableTranscriptListRows,
@@ -97,7 +115,11 @@ import {
 import { useFullscreenPinnedRowKeys } from "@/lib/sandbox/overlay-owner";
 import { ChatTranscriptPlaceholderRow } from "./chat-transcript-placeholder-row";
 import type { ChatTranscriptRowHeightMemory } from "./chat-transcript-row-height-memory";
-import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import type {
+  OutsideFoldEdges,
+  OutsideFoldHead,
+  TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
 import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
 import {
   useChatTimelineFollowLatch,
@@ -196,6 +218,7 @@ export interface ChatTimelineOldHistory {
 }
 
 export interface ChatTimelineProps {
+  readonly firstMessageHeader?: ReactNode;
   /**
    * An old chat's cut, or `null` for every other chat: each old row is drawn
    * classic whatever the chat's skin, and the fold item opens and closes.
@@ -247,6 +270,7 @@ export interface ChatTimelineProps {
    * restore.
    */
   readonly initialScrollAtEnd?: boolean;
+  readonly openingTail?: boolean;
   /**
    * The initial mount parks at the tail with the reader NOT following: a saved
    * reading position has no row to land on yet, and the restore waiting for it
@@ -339,6 +363,19 @@ export interface ChatTimelineProps {
   }) => void;
 }
 
+function useOpeningDrawDistance(openingTail: boolean | undefined) {
+  // Render only the viewport until the first end position has painted.
+  const [visibleOnly, setVisibleOnly] = useState(openingTail);
+  useLayoutEffect(() => {
+    if (!visibleOnly) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setVisibleOnly(false));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [visibleOnly]);
+  return visibleOnly ? 0 : undefined;
+}
+
 /**
  * LegendList-owned chat transcript. Renders our existing `ChatMessage` rows
  * unchanged. Bottom-follow is a strict 1px edge, owned by
@@ -352,6 +389,7 @@ export interface ChatTimelineProps {
  */
 export const ChatTimeline = memo(function ChatTimeline({
   rows: inputRows,
+  firstMessageHeader,
   rowIndex,
   onVisibleRowRangeChange,
   taskTitle,
@@ -362,6 +400,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   onScroll,
   className,
   initialScrollAtEnd = true,
+  openingTail,
   initialParkAtEnd = false,
   initialScrollIndex = null,
   contentInsetEndAdjustment = 0,
@@ -392,6 +431,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   oldHistory,
   ...rest
 }: ChatTimelineProps) {
+  const drawDistance = useOpeningDrawDistance(openingTail);
   const [mount] = useState(() => ({}));
   const rows = useMemo(() => {
     const previous =
@@ -438,7 +478,6 @@ export const ChatTimeline = memo(function ChatTimeline({
               const style = getComputedStyle(rendered);
               return (
                 style.visibility !== "hidden" &&
-                style.contentVisibility !== "hidden" &&
                 style.display !== "none" &&
                 rendered.getAttribute("data-follow-unavailable") ===
                   renderedRowStamp(row)
@@ -450,7 +489,6 @@ export const ChatTimeline = memo(function ChatTimeline({
             const style = getComputedStyle(rendered);
             return (
               style.visibility !== "hidden" &&
-              style.contentVisibility !== "hidden" &&
               rendered.getAttribute("data-row-key") === row.key &&
               rendered.getAttribute("data-follow-stamp") ===
                 renderedRowStamp(row.model)
@@ -558,6 +596,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     reportShownOnceMeasured();
   }, [reportShownOnceMeasured]);
   const rowsHeld = useRowsHeldUnseen(shownListener);
+  useHoldChatPaint(drawsList && rowsHeld);
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);
@@ -583,17 +622,23 @@ export const ChatTimeline = memo(function ChatTimeline({
   const listHeader = useMemo(
     () => (
       <>
+        {firstMessageHeader}
         {CHAT_TIMELINE_LIST_HEADER}
         {header}
         {setupHeader}
       </>
     ),
-    [header, setupHeader],
+    [firstMessageHeader, header, setupHeader],
   );
   // The list takes a null footer for no footer, which changes how it holds to
   // the end, so the fragment keeps one present in a bot's chat.
   const listFooter = useMemo(
-    () => <>{courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}</>,
+    () => (
+      <>
+        <BotServiceLines />
+        {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+      </>
+    ),
     [courierSkin],
   );
 
@@ -655,6 +700,7 @@ export const ChatTimeline = memo(function ChatTimeline({
           rowKey={item.key}
           message={item.model}
           part={item.part}
+          outsideFold={item.outsideFold ?? null}
         />
       );
       // One shape with or without setup rows: the row keeps its slot, so setup
@@ -907,8 +953,8 @@ export const ChatTimeline = memo(function ChatTimeline({
 
   // Registers this mounted timeline as a panel-resize
   // participant so a divider drag's capture pass (see
-  // `lib/layout/panel-resizing-class.ts`) can mark ITS OWN currently visible
-  // rows right before the freeze class lands - see `ChatTimelineRow`'s own
+  // `lib/layout/panel-resizing-class.ts`) can hold ITS OWN rows out of view at
+  // their width right before the drag begins - see `ChatTimelineRow`'s own
   // doc comment for the freeze mechanism. `useLayoutEffect`, not `useEffect`:
   // registration must be live before the browser can paint a state where a
   // drag could start. Cleared defensively on unmount (in addition to
@@ -918,11 +964,11 @@ export const ChatTimeline = memo(function ChatTimeline({
   useLayoutEffect(() => {
     const capture = (): void => {
       const node = listRef.current?.getScrollableNode();
-      if (node) captureChatTimelineVisibleRows(node);
+      if (node) holdOffscreenRowWidths(node);
     };
     const clear = (): void => {
       const node = listRef.current?.getScrollableNode();
-      if (node) clearChatTimelineVisibleRows(node);
+      if (node) releaseRowWidths(node);
     };
     const unregister = registerPanelResizeParticipant({ capture, clear });
     return () => {
@@ -938,94 +984,97 @@ export const ChatTimeline = memo(function ChatTimeline({
   return (
     <NavigationHighlightStoreContext value={navigationHighlightStore}>
       <ChatTimelineRowCtx value={rowSharedStore}>
-        <LegendList<TranscriptListRow>
-          ref={listRef}
-          data={rows}
-          readerAnchor={committedReaderAnchor}
-          keyExtractor={chatTimelineKeyExtractor}
-          getItemType={getItemType}
-          renderItem={renderItem}
-          extraData={extraData}
-          estimatedItemSize={90}
-          alwaysRender={alwaysRender}
-          // Keep LegendList's proximity threshold explicit for onEndReached and
-          // presentation consumers. Follow ownership deliberately reads only
-          // fresh DOM geometry inside the latch; this 10% band can never
-          // re-attach a detached reader.
-          onEndReachedThreshold={CHAT_TIMELINE_NEAR_END_THRESHOLD}
-          initialScrollAtEnd={initialScrollAtEnd || initialParkAtEnd}
-          initialScrollIndex={initialScrollIndex ?? undefined}
-          contentInsetEndAdjustment={contentInsetEndAdjustment}
-          // The library's own `maintainScrollAtEnd` is never passed - every
-          // one of its internal call sites (data/item/footer/layout) no-ops
-          // when this prop is falsy, so leaving it unset makes them
-          // categorically unreachable. Bottom-follow is reimplemented in
-          // `chat-timeline-follow-latch.ts` and driven imperatively from
-          // the callbacks below instead - see that module's doc comment for
-          // why the library's own cached threshold could not be trusted,
-          // render-gated or not.
-          //
-          // The explicit zero still narrows `isWithinMaintainScrollAtEndThreshold`
-          // (used internally by the library's own content-inset compensation)
-          // to `distanceFromEnd <= 0` rather than its 10%-of-viewport default.
-          // The separate `isAtEnd` calculation owns the 1px edge tolerance.
-          maintainScrollAtEndThreshold={0}
-          // SIZE is always on: it keeps a detached reader pixel-stable when
-          // content above the viewport changes HEIGHT - a nested chain-open in
-          // find, a row remeasuring above the reader.
-          //
-          // DATA rides the row shape, because the two things it is asked to
-          // tell apart arrive on the same signal. The library treats any row
-          // object it cannot prove equal as a structural data change, and while
-          // that channel is on it arms an MVCP anchor lock on every such pass.
-          // A held lock stops the library recalculating item positions inline
-          // and defers them to an animation frame; a row that grows is laid out
-          // by the browser immediately while the offsets of the rows after it
-          // are only rewritten a frame later, so the frame in between paints
-          // those rows inside the grown row's band. A streaming reply hands over
-          // a changed array on every token, well inside the lock's 300ms expiry,
-          // so leaving DATA on holds that lock - and that overlap - for the
-          // whole stream.
-          //
-          // The rows themselves distinguish the two: a streaming token changes a
-          // row's CONTENT in place, while an insert, a removal, a move, or a
-          // placeholder replaced by its hydrated row under the same key changes
-          // the row shape - each row's key and kind. Only structural changes
-          // need the data anchor lock, so that channel is on for exactly those
-          // commits.
-          // Content-only passes can still refresh unmeasured height estimates;
-          // patches/@legendapp%2Flist@3.3.4.patch compensates via the SIZE channel,
-          // without the lock, while recalculating positions inline before paint.
-          //
-          // Deliberately NOT `itemsAreEqual`: the library reuses that same
-          // comparator to decide whether a mounted container refreshes its item
-          // data, so calling same-key rows equal would freeze a streaming row's
-          // rendered content in place.
-          maintainVisibleContentPosition={resolveChatTimelineMvcp(
-            keySequenceChanged,
-          )}
-          onItemSizeChanged={handleItemSizeChanged}
-          onItemSizeOscillation={handleItemSizeOscillation}
-          onScroll={handleScroll}
-          onMetricsChange={handleMetricsChange}
-          onViewableItemsChanged={handleViewableItemsChanged}
-          showsVerticalScrollIndicator
-          className={cn(
-            CHAT_TIMELINE_SCROLLER_CLASS,
-            rowsHeld && "invisible",
-            className,
-          )}
-          style={
-            {
-              "--transcript-end-inset": `${contentInsetEndAdjustment}px`,
-            } as CSSProperties
-          }
-          {...TRANSCRIPT_LAYOUT_PASSIVE}
-          ListHeaderComponent={listHeader}
-          ListFooterComponent={listFooter}
-          onLoad={handleLoad}
-          {...rest}
-        />
+        <TranscriptEndInsetContext value={contentInsetEndAdjustment}>
+          <LegendList<TranscriptListRow>
+            ref={listRef}
+            data={rows}
+            readerAnchor={committedReaderAnchor}
+            keyExtractor={chatTimelineKeyExtractor}
+            getItemType={getItemType}
+            renderItem={renderItem}
+            extraData={extraData}
+            estimatedItemSize={90}
+            drawDistance={drawDistance}
+            alwaysRender={alwaysRender}
+            // Keep LegendList's proximity threshold explicit for onEndReached and
+            // presentation consumers. Follow ownership deliberately reads only
+            // fresh DOM geometry inside the latch; this 10% band can never
+            // re-attach a detached reader.
+            onEndReachedThreshold={CHAT_TIMELINE_NEAR_END_THRESHOLD}
+            initialScrollAtEnd={initialScrollAtEnd || initialParkAtEnd}
+            initialScrollIndex={initialScrollIndex ?? undefined}
+            contentInsetEndAdjustment={contentInsetEndAdjustment}
+            // The library's own `maintainScrollAtEnd` is never passed - every
+            // one of its internal call sites (data/item/footer/layout) no-ops
+            // when this prop is falsy, so leaving it unset makes them
+            // categorically unreachable. Bottom-follow is reimplemented in
+            // `chat-timeline-follow-latch.ts` and driven imperatively from
+            // the callbacks below instead - see that module's doc comment for
+            // why the library's own cached threshold could not be trusted,
+            // render-gated or not.
+            //
+            // The explicit zero still narrows `isWithinMaintainScrollAtEndThreshold`
+            // (used internally by the library's own content-inset compensation)
+            // to `distanceFromEnd <= 0` rather than its 10%-of-viewport default.
+            // The separate `isAtEnd` calculation owns the 1px edge tolerance.
+            maintainScrollAtEndThreshold={0}
+            // SIZE is always on: it keeps a detached reader pixel-stable when
+            // content above the viewport changes HEIGHT - a nested chain-open in
+            // find, a row remeasuring above the reader.
+            //
+            // DATA rides the row shape, because the two things it is asked to
+            // tell apart arrive on the same signal. The library treats any row
+            // object it cannot prove equal as a structural data change, and while
+            // that channel is on it arms an MVCP anchor lock on every such pass.
+            // A held lock stops the library recalculating item positions inline
+            // and defers them to an animation frame; a row that grows is laid out
+            // by the browser immediately while the offsets of the rows after it
+            // are only rewritten a frame later, so the frame in between paints
+            // those rows inside the grown row's band. A streaming reply hands over
+            // a changed array on every token, well inside the lock's 300ms expiry,
+            // so leaving DATA on holds that lock - and that overlap - for the
+            // whole stream.
+            //
+            // The rows themselves distinguish the two: a streaming token changes a
+            // row's CONTENT in place, while an insert, a removal, a move, or a
+            // placeholder replaced by its hydrated row under the same key changes
+            // the row shape - each row's key and kind. Only structural changes
+            // need the data anchor lock, so that channel is on for exactly those
+            // commits.
+            // Content-only passes can still refresh unmeasured height estimates;
+            // patches/@legendapp%2Flist@3.3.4.patch compensates via the SIZE channel,
+            // without the lock, while recalculating positions inline before paint.
+            //
+            // Deliberately NOT `itemsAreEqual`: the library reuses that same
+            // comparator to decide whether a mounted container refreshes its item
+            // data, so calling same-key rows equal would freeze a streaming row's
+            // rendered content in place.
+            maintainVisibleContentPosition={resolveChatTimelineMvcp(
+              keySequenceChanged,
+            )}
+            onItemSizeChanged={handleItemSizeChanged}
+            onItemSizeOscillation={handleItemSizeOscillation}
+            onScroll={handleScroll}
+            onMetricsChange={handleMetricsChange}
+            onViewableItemsChanged={handleViewableItemsChanged}
+            showsVerticalScrollIndicator
+            className={cn(
+              CHAT_TIMELINE_SCROLLER_CLASS,
+              rowsHeld && "invisible",
+              className,
+            )}
+            style={
+              {
+                "--transcript-end-inset": `${contentInsetEndAdjustment}px`,
+              } as CSSProperties
+            }
+            {...TRANSCRIPT_LAYOUT_PASSIVE}
+            ListHeaderComponent={listHeader}
+            ListFooterComponent={listFooter}
+            onLoad={handleLoad}
+            {...rest}
+          />
+        </TranscriptEndInsetContext>
       </ChatTimelineRowCtx>
     </NavigationHighlightStoreContext>
   );
@@ -1092,6 +1141,7 @@ const SEEDED_ROW_SHARED_STATE: ChatTimelineRowSharedState = {
  * `OpeningChatTranscript`).
  */
 export function SeededChatTimeline(props: {
+  readonly firstMessageHeader?: ReactNode;
   readonly rows: ReadonlyArray<TranscriptListRow>;
   /** The message box's height, reserved under the last row as the list does. */
   readonly contentInsetEndAdjustment: number;
@@ -1103,58 +1153,94 @@ export function SeededChatTimeline(props: {
   const rowSharedStore = useChatTimelineRowSharedStore(SEEDED_ROW_SHARED_STATE);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
   // At the end, where a fresh chat's list starts, through every size the list,
-  // its rows and the inset under them settle at.
+  // its rows and the inset under them settle at, until the person scrolls up
+  // and for as long as they stay there.
+  const followsEndRef = useRef(true);
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     const content = contentRef.current;
     if (scroller === null || content === null) return;
+    let end = 0;
     const toEnd = (): void => {
+      if (!followsEndRef.current) return;
       scroller.scrollTop = scroller.scrollHeight;
+      end = scroller.scrollTop;
+    };
+    // A size that changed since leaves the list short of its end without a
+    // scroll: only a position above the last one is the person's.
+    const onScroll = (): void => {
+      const { scrollTop, clientHeight, scrollHeight } = scroller;
+      if (scrollHeight - clientHeight - scrollTop <= 1) {
+        followsEndRef.current = true;
+        end = scrollTop;
+      } else if (scrollTop < end - 1) followsEndRef.current = false;
     };
     toEnd();
-    const observer = new ResizeObserver(toEnd);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    const start = headerRef.current;
+    let height = start?.getBoundingClientRect().height ?? 0;
+    const observer = new ResizeObserver(() => {
+      const previous = height;
+      height = start?.getBoundingClientRect().height ?? 0;
+      if (followsEndRef.current) toEnd();
+      else if (height !== previous && scroller.scrollTop >= previous) {
+        // A detached reader already past the header keeps the same text
+        // in view when setup changes height, as in the live list.
+        scroller.scrollTop += height - previous;
+      }
+    });
+    if (start !== null) observer.observe(start);
     observer.observe(scroller);
     observer.observe(content);
     return () => {
+      scroller.removeEventListener("scroll", onScroll);
       observer.disconnect();
     };
   }, [rows, contentInsetEndAdjustment]);
   return (
     <NavigationHighlightStoreContext value={highlightStore}>
       <ChatTimelineRowCtx value={rowSharedStore}>
-        <div
-          ref={scrollerRef}
-          className={CHAT_TIMELINE_SCROLLER_CLASS}
-          style={
-            {
-              "--transcript-end-inset": `${contentInsetEndAdjustment}px`,
-            } as CSSProperties
-          }
-          {...TRANSCRIPT_LAYOUT_PASSIVE}
-        >
-          <div ref={contentRef} className={SEEDED_CONTENT_CLASS}>
-            <div>
-              {CHAT_TIMELINE_LIST_HEADER}
-              {header}
+        <TranscriptEndInsetContext value={contentInsetEndAdjustment}>
+          <div
+            ref={scrollerRef}
+            className={CHAT_TIMELINE_SCROLLER_CLASS}
+            style={
+              {
+                "--transcript-end-inset": `${contentInsetEndAdjustment}px`,
+              } as CSSProperties
+            }
+            {...TRANSCRIPT_LAYOUT_PASSIVE}
+          >
+            <div ref={contentRef} className={SEEDED_CONTENT_CLASS}>
+              <div ref={headerRef}>
+                {props.firstMessageHeader}
+                {CHAT_TIMELINE_LIST_HEADER}
+                {header}
+              </div>
+              <div className="relative">
+                {rows.map((row) =>
+                  row.kind === "hydrated" ? (
+                    <div key={row.key} className={SEEDED_ITEM_CLASS}>
+                      <ChatTimelineRow
+                        rowKey={row.key}
+                        message={row.model}
+                        part={row.part}
+                        outsideFold={row.outsideFold ?? null}
+                      />
+                    </div>
+                  ) : null,
+                )}
+              </div>
+              <div>
+                <BotServiceLines />
+                {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+              </div>
+              <div style={{ height: contentInsetEndAdjustment }} />
             </div>
-            <div className="relative">
-              {rows.map((row) =>
-                row.kind === "hydrated" ? (
-                  <div key={row.key} className={SEEDED_ITEM_CLASS}>
-                    <ChatTimelineRow
-                      rowKey={row.key}
-                      message={row.model}
-                      part={row.part}
-                    />
-                  </div>
-                ) : null,
-              )}
-            </div>
-            {courierSkin ? null : <div>{CHAT_TIMELINE_LIST_FOOTER}</div>}
-            <div className="h-(--transcript-end-inset)" />
           </div>
-        </div>
+        </TranscriptEndInsetContext>
       </ChatTimelineRowCtx>
     </NavigationHighlightStoreContext>
   );
@@ -1182,27 +1268,21 @@ function chatTimelineKeyExtractor(item: TranscriptListRow): string {
  * replaces: the row gap belongs under its LAST part, and the boundaries inside
  * it carry none. Each part's body already pads itself `py-1` at both ends, so
  * two adjacent parts meet at 8px - the same `gap-2` the body puts between two
- * items of one part.
+ * items of one part. Nor do those inside an open fold's box, and what follows a
+ * fold stands close under it, as in a bot's conversation.
  */
 function chatTimelineRowBottomPaddingClassName(
   part: TranscriptRowPart | null,
   closeToNext: boolean,
+  outsideFold: OutsideFoldEdges | null,
 ): string {
-  if (part !== null && part.index < part.count - 1) return "pb-0";
-  if (closeToNext) return "pb-2 [--chat-row-pad-bottom:0.5rem]";
+  const insideBox = outsideFold?.box?.last === false;
+  if (insideBox || (part !== null && part.index < part.count - 1)) {
+    return "pb-0";
+  }
+  if (closeToNext || outsideFold !== null)
+    return "pb-2 [--chat-row-pad-bottom:0.5rem]";
   return "pb-6 [--chat-row-pad-bottom:1.5rem]";
-}
-
-/** The assistant estimate (14rem) is tuned for
- *  multi-paragraph turns; a synthesized `role: "system"` row (the fork
- *  marker, the collapsed setup card) is a single hairline-ruled line, so
- *  reusing that estimate overshoots badly for the pre-measurement paint. */
-function chatTimelineRowSizeHintClassName(
-  role: ChatMessageModel["role"],
-): string {
-  if (role === "user") return "[contain-intrinsic-size:auto_8rem]";
-  if (role === "system") return "[contain-intrinsic-size:auto_4rem]";
-  return "[contain-intrinsic-size:auto_14rem]";
 }
 
 // A discarded render can only offer candidates. Each reuse checks the
@@ -1233,29 +1313,24 @@ function useCommittedKeySequenceChanged(
  * frames over 1.5x budget, 50-75ms long tasks); a count-only ResizeObserver
  * pass recorded substantial multi-row churn per pointermove (~22 entries in
  * a typical callback - not literally every mounted row on every event).
- * During a panel-resize drag (`traycer-panel-resizing` on `<html>`),
- * `ChatTimeline`'s capture pass (wired through
- * `registerPanelResizeParticipant`) marks each row that was on-screen at
- * drag START with `data-panel-resize-visible`; only UNMARKED rows flip to
- * `content-visibility: hidden` below - marked rows stay live and can still
- * re-render/remeasure normally. The `auto` keyword in the per-role
- * `contain-intrinsic-size` hints below means a row that was already laid out
- * before the drag keeps its own last-remembered size once hidden; the
- * accompanying role length (8rem/4rem/14rem) is only the fallback for a row
- * that mounts already-frozen, i.e. has no remembered size to fall back on
- * (CSS Sizing Level 4's "last remembered size" - `auto` prefers it when one
- * exists, the length is the no-memory fallback, not the other way around).
- * So LegendList's measured heights survive the freeze untouched and one
+ * For the length of a panel-resize drag, `ChatTimeline`'s capture pass (wired
+ * through `registerPanelResizeParticipant`) holds each row that was out of
+ * view at drag START at the width it had; the rows on screen stay live and
+ * re-render/remeasure normally. Layout containment keeps a held row's layout
+ * its own, so with an unchanged width the engine reuses it at every pointer
+ * move, LegendList's measured heights survive the drag untouched and one
  * reflow on release restores content at the final width.
  */
 const ChatTimelineRow = memo(function ChatTimelineRow({
   rowKey,
   message,
   part,
+  outsideFold,
 }: {
   rowKey: string;
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
+  outsideFold: OutsideFoldEdges | null;
 }) {
   const sharedStore = use(ChatTimelineRowCtx);
   if (sharedStore === null) {
@@ -1264,6 +1339,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   const share = useChatTimelineRowShare(sharedStore, message);
   const readingWidth = useReadingWidthStyle();
   const marks = useCourierThreadMarks();
+  const detailedNew = use(DetailedUnreadRowContext);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const highlightStore = use(NavigationHighlightStoreContext);
   const highlightGeneration = useRowNavigationHighlightGeneration(
@@ -1291,6 +1367,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
           rowKey={rowKey}
           message={message}
           part={part}
+          outsideFold={outsideFold}
           marks={marks}
           highlightRow={highlightRow}
           share={share}
@@ -1299,6 +1376,15 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
     );
   }
 
+  const said = (
+    <ChatMessage
+      message={message}
+      actions={share.actions}
+      backgroundToolBlockIds={share.backgroundToolBlockIds}
+      nextStepActions={share.nextStepActions}
+      part={part}
+    />
+  );
   return (
     <div
       ref={rowRef}
@@ -1310,27 +1396,26 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         // The message box's column, as a bot's row has it
         // (`chat-transcript-column.ts`).
         CHAT_TRANSCRIPT_COLUMN_CLASS,
-        "rounded-lg [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
+        "rounded-lg [contain:layout_paint_style]",
         // The gap BELOW a row, which a split turn's inner boundaries must not
         // have: each part's own `py-1` meets its neighbour's for exactly the
         // `gap-2` the turn has between items when it is drawn whole.
         chatTimelineRowBottomPaddingClassName(
           part,
           message.closeToNext === true,
+          outsideFold,
         ),
         readingWidth.className,
         highlightRow && CHAT_NAVIGATION_HIGHLIGHT_CLASSNAME,
-        chatTimelineRowSizeHintClassName(message.role),
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      <ChatMessage
-        message={message}
-        actions={share.actions}
-        backgroundToolBlockIds={share.backgroundToolBlockIds}
-        nextStepActions={share.nextStepActions}
-        part={part}
-      />
+      {detailedNew === rowKey ? <CourierNewDivider /> : null}
+      {outsideFold === null ? (
+        said
+      ) : (
+        <OutsideFoldRow fold={outsideFold}>{said}</OutsideFoldRow>
+      )}
     </div>
   );
 });
@@ -1342,16 +1427,22 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
  * its top edge rises into the gap above it, which its row's paint clip
  * reaches over (`index.css`). A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
- * every row already drawn as it was. A phone's runs stand closer.
+ * every row already drawn as it was. A phone's runs stand closer. The items of
+ * an open fold's box meet, so the box's sides run on between them.
  */
 function courierRowPaddingClassName(
   afterRunEnd: boolean,
   phone: boolean,
+  outsideFold: OutsideFoldEdges | null,
 ): string {
-  if (!afterRunEnd) return "pb-2 [--chat-row-pad-bottom:0.5rem]";
-  return phone
-    ? "pt-1.75 pb-2 [--chat-row-pad-top:0.4375rem] [--chat-row-pad-bottom:0.5rem]"
-    : "pt-2.5 pb-2 [--chat-row-pad-top:0.625rem] [--chat-row-pad-bottom:0.5rem]";
+  const box = outsideFold?.box ?? null;
+  const above = phone
+    ? "pt-1.75 [--chat-row-pad-top:0.4375rem]"
+    : "pt-2.5 [--chat-row-pad-top:0.625rem]";
+  return cn(
+    afterRunEnd && (box === null || box.first) && above,
+    (box === null || box.last) && "pb-2 [--chat-row-pad-bottom:0.5rem]",
+  );
 }
 
 function ChatTimelineWithoutRows(props: {
@@ -1400,6 +1491,7 @@ function CourierTimelineRow({
   rowKey,
   message,
   part,
+  outsideFold,
   marks,
   highlightRow,
   share,
@@ -1407,6 +1499,7 @@ function CourierTimelineRow({
   rowKey: string;
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
+  outsideFold: OutsideFoldEdges | null;
   marks: CourierThreadMarks;
   highlightRow: boolean;
   share: ChatTimelineRowShare;
@@ -1420,30 +1513,27 @@ function CourierTimelineRow({
   const cardRunTime = timesShown
     ? (marks.cardRunTime.get(rowKey) ?? null)
     : null;
-  const { actions } = share;
-  // The lines a turn opens with, above its first part's divider and face:
-  // they belong to no bubble. A turn of nothing but lines is only them.
-  const leading =
-    message.role === "assistant" && (part === null || part.index === 0)
-      ? message.segments.slice(0, leadingLineCount(message.segments))
-      : [];
-  // Messages bots or threads sent this chat: a line naming them, with no
-  // face, bubble or actions.
-  const received = message.role === "user" ? courierExchangeOf(message) : null;
-  const linesOnly = received !== null || isLinesOnly(message.segments);
+  const foldHead = outsideFold?.head ?? null;
+  const { rowRef, lineRef } = useHoldAroundFold(rowKey, outsideFold);
   return (
     <div
+      ref={rowRef}
       data-message-id={message.id}
       data-row-key={rowKey}
       data-follow-stamp={renderedRowStamp(message)}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
         CHAT_TRANSCRIPT_COLUMN_CLASS,
-        "flex flex-col rounded-lg [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-        courierRowPaddingClassName(marks.afterRunEnd.has(rowKey), phone),
+        "flex flex-col rounded-lg [contain:layout_paint_style]",
+        courierRowPaddingClassName(
+          marks.afterRunEnd.has(rowKey),
+          phone,
+          outsideFold,
+        ),
+        // A skills line that has nothing to tell yet leaves no gap for it.
+        "empty:p-0",
         readingWidth.className,
         highlightRow && COURIER_NAVIGATION_HIGHLIGHT_CLASSNAME,
-        chatTimelineRowSizeHintClassName(message.role),
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
@@ -1455,27 +1545,118 @@ function CourierTimelineRow({
           {day}
         </span>
       )}
-      {leading.map((segment) => (
-        <CourierLine key={segment.id} item={segment} />
-      ))}
-      {received === null ? null : (
-        <CourierBotExchangeLine exchange={received} />
+      {foldHead === null ? null : (
+        <CourierFoldHead
+          head={foldHead}
+          message={message}
+          unread={marks.unreadFrom === rowKey}
+          lineRef={lineRef}
+        />
       )}
-      {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
-      {linesOnly ? null : (
-        <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
-          <ChatMessage
-            message={message}
-            actions={actions}
-            backgroundToolBlockIds={share.backgroundToolBlockIds}
-            nextStepActions={share.nextStepActions}
-            part={part}
-          />
-        </CourierRowAuthor>
+      {foldHead?.open === false ? null : (
+        <CourierRowContent
+          rowKey={rowKey}
+          message={message}
+          part={part}
+          marks={marks}
+          share={share}
+          outsideFold={outsideFold}
+        />
       )}
       {cardRunTime === null ? null : (
         <span className={COURIER_CARD_RUN_TIME_CLASSNAME}>{cardRunTime}</span>
       )}
+      <OutsideFoldEnd fold={outsideFold} />
     </div>
+  );
+}
+
+/** A fold's divider. A closed fold hides the New line's place, so the line stands above it. */
+function CourierFoldHead(props: {
+  readonly head: OutsideFoldHead;
+  readonly message: ChatMessageModel;
+  readonly unread: boolean;
+  readonly lineRef: RefObject<HTMLDivElement | null>;
+}): ReactNode {
+  const { head, message, unread, lineRef } = props;
+  const missed = missedIncidentsOf(message);
+  // A person's message has its writer's line between the divider and its bubble.
+  const overCard =
+    head.open &&
+    (drawnExternalEvent(message) !== null ||
+      (missed !== null && hasOpenCard(missed)));
+  return (
+    <div
+      ref={lineRef}
+      {...{ [FOLD_LINE_ATTRIBUTE]: "" }}
+      className={overCard ? "pb-3" : undefined}
+    >
+      {unread && !head.open ? <CourierNewDivider /> : null}
+      <OutsideFoldDivider head={head} />
+    </div>
+  );
+}
+
+/** What a row of a bot's conversation says: its lines, then its bubbles. */
+function CourierRowContent(props: {
+  readonly rowKey: string;
+  readonly message: ChatMessageModel;
+  readonly part: TranscriptRowPart | null;
+  readonly marks: CourierThreadMarks;
+  readonly share: ChatTimelineRowShare;
+  readonly outsideFold: OutsideFoldEdges | null;
+}): ReactNode {
+  const { rowKey, message, part, marks, share, outsideFold } = props;
+  // The lines a turn opens with, above its first part's divider and face:
+  // they belong to no bubble. A turn of nothing but lines is only them.
+  const leading =
+    message.role === "assistant" && (part === null || part.index === 0)
+      ? message.segments.slice(0, leadingLineCount(message.segments))
+      : [];
+  // Messages bots or threads sent this chat: a line naming them, with no
+  // face, bubble or actions.
+  const received = message.role === "user" ? courierExchangeOf(message) : null;
+  const linesOnly = received !== null || isLinesOnly(message.segments);
+  const said = (
+    <ChatMessage
+      message={message}
+      actions={share.actions}
+      backgroundToolBlockIds={share.backgroundToolBlockIds}
+      nextStepActions={share.nextStepActions}
+      part={part}
+    />
+  );
+  // The box is one thing with one time: no face stands beside a part of it.
+  if (outsideFold?.box !== undefined) {
+    return (
+      <OutsideFoldBoxPart
+        box={outsideFold.box}
+        underDivider={outsideFold.head !== null}
+      >
+        {leading.map((segment) => (
+          <CourierLine key={segment.id} item={segment} />
+        ))}
+        {linesOnly ? null : said}
+      </OutsideFoldBoxPart>
+    );
+  }
+  return (
+    <>
+      {leading.map((segment) => (
+        <CourierLine key={segment.id} item={segment} />
+      ))}
+      {received === null ? null : (
+        <CourierBotExchangeLine
+          exchange={received}
+          findUnitId={courierLineFindUnitId(message.id)}
+        />
+      )}
+      {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
+      {linesOnly ? null : (
+        <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
+          {said}
+        </CourierRowAuthor>
+      )}
+    </>
   );
 }

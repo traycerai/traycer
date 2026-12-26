@@ -94,6 +94,7 @@ afterEach(() => {
   }
   window.localStorage.removeItem(LAST_LOCAL_HOST_ID_STORAGE_KEY);
   useSettingsHostScopeStore.getState().reset();
+  vi.useRealTimers();
 });
 
 describe("HostDirectoryService with hasLocalHost: false and a persisted local host id", () => {
@@ -920,5 +921,199 @@ describe("HostDirectoryService - announcing a concluded listing against the flee
 
     expect(fleetRefresh).toHaveBeenCalled();
     expect(observed).toContain(true);
+  });
+});
+
+describe("HostDirectoryService - failed reads on a shell without a local host", () => {
+  const recovered: HostDirectoryEntry = {
+    ...registryTwinOfPersistedId,
+    hostId: "retry-host",
+  };
+
+  it("retries a failed first read after one second and stops retrying after a commit", async () => {
+    vi.useFakeTimers();
+    const outcomes: RemoteHostFetchOutcome[] = [
+      { kind: "failed" },
+      { kind: "hosts", entries: [recovered] },
+    ];
+    const fetcher: RemoteHostFetcher = vi.fn(
+      (): Promise<RemoteHostFetchOutcome> =>
+        Promise.resolve(
+          outcomes.shift() ?? { kind: "hosts", entries: [recovered] },
+        ),
+    );
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: makeHost(false, null),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+
+    await directory.start();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(directory.findById(recovered.hostId)).toEqual(recovered);
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("backs repeated failures off through the capped retry waits", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(() => Promise.resolve({ kind: "failed" } as const));
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: makeHost(false, null),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    for (const [wait, expected] of [
+      [1_000, 2],
+      [2_000, 3],
+      [4_000, 4],
+      [8_000, 5],
+      [15_000, 6],
+      [30_000, 7],
+      [30_000, 8],
+    ]) {
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(fetcher).toHaveBeenCalledTimes(expected - 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetcher).toHaveBeenCalledTimes(expected);
+    }
+  });
+
+  it("leaves retries to the shell when a desktop host rides registry pushes", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(() => Promise.resolve({ kind: "failed" } as const));
+    const host = makeHost(true, localSnapshot);
+    vi.spyOn(host, "onRegisteredHostsChange").mockReturnValue({
+      dispose: vi.fn(),
+    });
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: host,
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("network return interrupts a waiting retry, and does nothing when there is no retry", async () => {
+    vi.useFakeTimers();
+    const outcomes: RemoteHostFetchOutcome[] = [
+      { kind: "failed" },
+      { kind: "failed" },
+      { kind: "failed" },
+      { kind: "failed" },
+      { kind: "failed" },
+      { kind: "failed" },
+      { kind: "hosts", entries: [recovered] },
+    ];
+    const fetcher: RemoteHostFetcher = vi.fn(
+      (): Promise<RemoteHostFetchOutcome> =>
+        Promise.resolve(
+          outcomes.shift() ?? { kind: "hosts", entries: [recovered] },
+        ),
+    );
+    const host = makeHost(false, null);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: host,
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    for (const delay of [1_000, 2_000, 4_000, 8_000, 15_000]) {
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    expect(fetcher).toHaveBeenCalledTimes(6);
+    host.emitNetworkPathChanged();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(7));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(directory.findById(recovered.hostId)).toEqual(recovered);
+    host.emitNetworkPathChanged();
+    await Promise.resolve();
+    expect(fetcher).toHaveBeenCalledTimes(7);
+  });
+
+  it("leaves a read already in flight alone when the network returns", async () => {
+    let settle: (outcome: RemoteHostFetchOutcome) => void = () => undefined;
+    const pending = new Promise<RemoteHostFetchOutcome>((resolve) => {
+      settle = resolve;
+    });
+    const fetcher = vi
+      .fn<RemoteHostFetcher>()
+      .mockImplementationOnce(() => pending);
+    const host = makeHost(false, null);
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: host,
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.startSeeded();
+    host.emitNetworkPathChanged();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    settle({ kind: "failed" });
+    await vi.waitFor(() => expect(directory.hasFailedDiscovery()).toBe(true));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops remembered rows and emits before the replacement account's read answers", async () => {
+    let identity: string | null = "user-a";
+    const pending: Array<(outcome: RemoteHostFetchOutcome) => void> = [];
+    const directory = makeDirectory({
+      authContextId: () => identity,
+      credentialGeneration: () => 1,
+      runnerHost: makeHost(false, null),
+      localHostIdSeeder: null,
+      remoteFetcher: () =>
+        new Promise((resolve) => {
+          pending.push(resolve);
+        }),
+    });
+    await directory.startSeeded();
+    directory.seedRememberedRows("user-a", [recovered]);
+    const snapshots: string[][] = [];
+    directory.onChange((entries) =>
+      snapshots.push(entries.map((item) => item.hostId)),
+    );
+
+    identity = "user-b";
+    const replacementRead = directory.refresh();
+
+    expect(pending).toHaveLength(2);
+    expect(await directory.list()).toEqual([]);
+    expect(snapshots).toContainEqual([]);
+    pending[1]?.({ kind: "hosts", entries: [] });
+    await replacementRead;
+    pending[0]?.({ kind: "failed" });
+  });
+
+  it("cancels the pending retry on disposal", async () => {
+    vi.useFakeTimers();
+    const fetcher = vi.fn(() => Promise.resolve({ kind: "failed" } as const));
+    const directory = makeDirectory({
+      authContextId: null,
+      credentialGeneration: null,
+      runnerHost: makeHost(false, null),
+      localHostIdSeeder: null,
+      remoteFetcher: fetcher,
+    });
+    await directory.start();
+    directory.dispose();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
+import { SETTINGS_ROW_CHANGED } from "@/components/settings/appearance/appearance-changes";
 import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
 import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { Switch } from "@/components/ui/switch";
-import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
+import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { trackSettingChanged } from "@/lib/analytics";
 import {
   GIT_DIFF_INDICATOR_STYLE_LABELS,
@@ -13,6 +14,7 @@ import {
   type GitDiffIndicatorStyle,
   type GitDiffViewMode,
 } from "@/lib/diff/diff-viewer-preferences";
+import { isDiffLayoutRowAvailable } from "@/lib/settings/settings-availability";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 const MODE_OPTIONS: ReadonlyArray<{
@@ -38,17 +40,16 @@ const INDICATOR_OPTIONS: ReadonlyArray<{
  */
 export function DiffViewerSettingsSection(): ReactNode {
   // The stored choice, not the rendered one: this door edits what a window
-  // wide enough for two columns shows. The Layout row is withheld while the
-  // window is narrower than that, where every diff renders one column
-  // regardless (`useDiffViewerPreferences`). Width is read here rather than
-  // through the row's `availableWhen`, which keys on shell facts: the row
-  // stays searchable, and it is back the moment the window is widened or
-  // the device rotated.
-  const narrowWindow = useIsNarrowWindow();
+  // wide enough for two columns shows (`useDiffViewerPreferences`).
+  const showsLayout = isDiffLayoutRowAvailable(
+    useSettingsAvailabilityContext(),
+  );
   const preferences = useSettingsStore((state) => state.diffViewerPreferences);
   const patchPreferences = useSettingsStore(
     (state) => state.patchDiffViewerPreferences,
   );
+  const held = { diffViewerPreferences: preferences };
+  const shipped = useSettingsStore.getInitialState().diffViewerPreferences;
   const patch = (next: DiffViewerPreferencesPatch): void => {
     trackSettingChanged("appearance", "diffViewerPreferences");
     patchPreferences(next);
@@ -62,9 +63,16 @@ export function DiffViewerSettingsSection(): ReactNode {
       dataTestId={undefined}
       fill={false}
     >
-      {narrowWindow ? null : (
+      {!showsLayout ? null : (
         <SettingsRow
           row={APPEARANCE.definitions.diffLayout}
+          onRevert={
+            SETTINGS_ROW_CHANGED.diffLayout(held)
+              ? () => {
+                  patch({ mode: shipped.mode });
+                }
+              : undefined
+          }
           control={
             <SettingsSegmentedControl
               value={preferences.mode}
@@ -80,6 +88,13 @@ export function DiffViewerSettingsSection(): ReactNode {
       )}
       <SettingsRow
         row={APPEARANCE.definitions.diffLineNumbers}
+        onRevert={
+          SETTINGS_ROW_CHANGED.diffLineNumbers(held)
+            ? () => {
+                patch({ lineNumbers: shipped.lineNumbers });
+              }
+            : undefined
+        }
         control={
           <Switch
             checked={preferences.lineNumbers}
@@ -92,6 +107,13 @@ export function DiffViewerSettingsSection(): ReactNode {
       />
       <SettingsRow
         row={APPEARANCE.definitions.diffBackgrounds}
+        onRevert={
+          SETTINGS_ROW_CHANGED.diffBackgrounds(held)
+            ? () => {
+                patch({ backgrounds: shipped.backgrounds });
+              }
+            : undefined
+        }
         control={
           <Switch
             checked={preferences.backgrounds}
@@ -104,6 +126,13 @@ export function DiffViewerSettingsSection(): ReactNode {
       />
       <SettingsRow
         row={APPEARANCE.definitions.diffGutterMarks}
+        onRevert={
+          SETTINGS_ROW_CHANGED.diffGutterMarks(held)
+            ? () => {
+                patch({ indicatorStyle: shipped.indicatorStyle });
+              }
+            : undefined
+        }
         control={
           <SettingsSegmentedControl
             value={preferences.indicatorStyle}
@@ -118,6 +147,13 @@ export function DiffViewerSettingsSection(): ReactNode {
       />
       <SettingsRow
         row={APPEARANCE.definitions.diffWordWrap}
+        onRevert={
+          SETTINGS_ROW_CHANGED.diffWordWrap(held)
+            ? () => {
+                patch({ wordWrap: shipped.wordWrap });
+              }
+            : undefined
+        }
         control={
           <Switch
             checked={preferences.wordWrap}
@@ -130,6 +166,13 @@ export function DiffViewerSettingsSection(): ReactNode {
       />
       <SettingsRow
         row={APPEARANCE.definitions.diffIgnoreWhitespace}
+        onRevert={
+          SETTINGS_ROW_CHANGED.diffIgnoreWhitespace(held)
+            ? () => {
+                patch({ ignoreWhitespace: shipped.ignoreWhitespace });
+              }
+            : undefined
+        }
         control={
           <Switch
             checked={preferences.ignoreWhitespace}

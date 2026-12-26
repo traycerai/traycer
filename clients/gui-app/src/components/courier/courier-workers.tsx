@@ -24,10 +24,8 @@ import { useCourierLine } from "@/components/courier/courier-skin-context";
 import { WorkerModelsPreload } from "@/components/courier/worker-models";
 import { useChatFailuresIn } from "@/components/notifications/notification-indicator-context";
 import { useChatIndicatorHostScopes } from "@/components/notifications/use-chat-indicator-host-scopes";
-import {
-  chatWorkerRows,
-  taskChatRowOf,
-} from "@/components/task-bots/task-panel/task-bots-model";
+import { chatWorkerRows } from "@/components/task-bots/task-panel/task-bots-model";
+import { taskChatRows } from "@/components/task-bots/task-panel/use-task-bots";
 import { useTaskChatIndicatorHostScopes } from "@/components/task-bots/task-panel/task-chat-indicator-host-scopes";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
@@ -182,11 +180,7 @@ function workerRowsSelector(
     const { byId } = state.chats;
     const chats = chatWorkerRows({
       chatId,
-      chats: state.chats.allIds.flatMap((id) =>
-        Object.hasOwn(byId, id)
-          ? [taskChatRowOf(byId[id], state.chatRecordStarters)]
-          : [],
-      ),
+      chats: taskChatRows(state.chats, state.chatRecordStarters),
       uncheckedChatIds: uncheckedTaskChatIds(state),
     });
     const harnessIds = new Map<string, string>();

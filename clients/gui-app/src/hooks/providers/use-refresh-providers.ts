@@ -8,6 +8,12 @@ import { useCallback } from "react";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
+import {
+  endKeptSave,
+  keptProviderSaves,
+  keptSavesOn,
+  type KeptSave,
+} from "@/lib/environment/kept-saves";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
@@ -23,6 +29,8 @@ type ProvidersListResponse = ResponseOfMethod<
 
 type RefreshContext = {
   readonly hostId: string | null;
+  /** What the pages drew over the list at the press. */
+  readonly kept: readonly KeptSave<ProvidersListResponse>[];
 };
 
 /**
@@ -85,7 +93,13 @@ function useRefreshProvidersMutation(
     mapVariables: (variables: ProvidersListRequest) => variables,
     options: {
       mutationKey: providersMutationKeys.refresh(),
-      onMutate: () => ({ hostId: client?.getActiveHostId() ?? null }),
+      onMutate: () => {
+        const hostId = client?.getActiveHostId() ?? null;
+        return {
+          hostId,
+          kept: hostId === null ? [] : keptSavesOn(keptProviderSaves, hostId),
+        };
+      },
       onSuccess: async (data: ProvidersListResponse, _variables, ctx) => {
         if (ctx.hostId === null) return;
         if (expectedEnvironmentId !== null) {
@@ -103,6 +117,10 @@ function useRefreshProvidersMutation(
         // commit helper invalidates every entry except `providers.list`, so
         // this single call covers it. Invalidating them again here would
         // re-stale what it just refetched.
+        //
+        // The person asked for what the computer has. It may have answered from
+        // before a save made since the press, so that one stays drawn.
+        for (const save of ctx.kept) endKeptSave(keptProviderSaves, save);
         await commitAuthoritativeProvidersList({
           queryClient,
           hostId: ctx.hostId,

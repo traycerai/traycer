@@ -34,6 +34,7 @@ import {
   servingBehaviour,
   type PublishedCloudChat,
 } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
+import type { TriggerProposalSession } from "@/components/chat/segments/trigger-proposal-context";
 import type { ChatReplicaReadResponse } from "@traycer/protocol/host/epic/chat-replica-read";
 import type {
   CloudChatIdentity,
@@ -146,6 +147,7 @@ import type {
   ChatSessionStoreHandle,
   ChatStreamClientHandle,
 } from "@/stores/chats/chat-session-store";
+import { noteHostListRead } from "@/lib/chats/chat-continuing-on-host";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
@@ -171,6 +173,10 @@ import {
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
+import { resetChatRemoteDeletionRegistryForTesting } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
+import { resetTileSurfaceEnvironmentRegistryForTesting } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
@@ -180,8 +186,12 @@ import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import type { ChatSandboxState } from "@/lib/sandboxes/chat-sandbox-state";
+import type {
+  ChatBoxSandbox,
+  ChatSandboxState,
+} from "@/lib/sandboxes/chat-sandbox-state";
 import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -238,8 +248,9 @@ export const deadTileBannerContainerProps: DeadTileBannerContainerProps[] = [];
 interface ChatTileSessionViewProps {
   readonly cloudChat: CloudChatSummary | undefined;
   readonly readOnlyNotice: string | null;
-  readonly restingSandbox?: ChatSandboxState;
+  readonly restingSandbox?: ChatBoxSandbox;
   readonly handle: ChatSessionStoreHandle;
+  readonly triggerSession: TriggerProposalSession | null;
 }
 
 export const chatTileSessionViewCalls: ChatTileSessionViewProps[] = [];
@@ -677,11 +688,6 @@ vi.mock("@/components/chat/chat-fork-dialog", () => ({
   ChatForkDialog: () => null,
 }));
 
-vi.mock(
-  "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch",
-  () => ({ STABLE_TILE_SURFACE_HOST_ENABLED: false }),
-);
-
 vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
   const actual = await vi.importActual<
     typeof import("@/components/epic-canvas/renderers/chat-tile")
@@ -690,6 +696,9 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
     typeof import("@/components/epic-canvas/renderers/dead-tile-banner")
   >("@/components/epic-canvas/renderers/dead-tile-banner");
   const { useContext } = await import("react");
+  const { TriggerProposalContext } = await vi.importActual<
+    typeof import("@/components/chat/segments/trigger-proposal-context")
+  >("@/components/chat/segments/trigger-proposal-context");
   const { useChatOwnerCopyFacts } = await vi.importActual<
     typeof import("@/hooks/environment/use-team-environment-ownership")
   >("@/hooks/environment/use-team-environment-ownership");
@@ -702,18 +711,24 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
   const { ChatStateLineContext } = await vi.importActual<
     typeof import("@/components/epic-canvas/renderers/chat-state-line")
   >("@/components/epic-canvas/renderers/chat-state-line");
+  const { ChatSandboxFooter } = await vi.importActual<
+    typeof import("@/components/chat/chat-sandbox-footer")
+  >("@/components/chat/chat-sandbox-footer");
   return {
     // The composer slot as the real one fills it: a sandbox state line with
-    // its actions when the tile hands one, else the read-only notice.
+    // its actions when the tile hands one, else the read-only notice. Under it,
+    // the sandbox's footer line.
     ChatTileSessionView: (
       props: ComponentProps<typeof actual.ChatTileSessionView>,
     ) => {
       const stateLine = useContext(ChatStateLineContext);
+      const triggerSession = useContext(TriggerProposalContext);
       chatTileSessionViewCalls.push({
         cloudChat: props.cloudChat,
         readOnlyNotice: props.readOnlyNotice,
         restingSandbox: props.restingSandbox,
         handle: props.handle,
+        triggerSession,
       });
       if (transcriptQueryTestState.useRealChatSessionView) {
         return <actual.ChatTileSessionView {...props} />;
@@ -728,21 +743,30 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
               {stateLine.actions}
             </>
           )}
+          <ChatSandboxFooter
+            line={props.sandboxLine}
+            typingStarts={props.restingSandbox?.kind === "resting"}
+            changeHost={null}
+          />
         </div>
       );
     },
     // The real actions run the clone offer, like the container below; their
     // own buttons are pinned by `dead-tile-banner-container.test.tsx`.
-    SandboxEndActions: (props: {
-      readonly sourceHostId: string;
-      readonly sourceOwnerUserId: string;
-      readonly publishedSourceListing: CloudChatSummary | null;
+    SandboxLineActions: (props: {
+      readonly chat: {
+        readonly sourceHostId: string;
+        readonly sourceOwnerUserId: string;
+        readonly publishedSourceListing: CloudChatSummary | null;
+      };
     }) => (
       <span
         data-testid="sandbox-end-actions"
-        data-source-host={props.sourceHostId}
-        data-source-owner={props.sourceOwnerUserId}
-        data-source-harness={props.publishedSourceListing?.runSettingsSummary}
+        data-source-host={props.chat.sourceHostId}
+        data-source-owner={props.chat.sourceOwnerUserId}
+        data-source-harness={
+          props.chat.publishedSourceListing?.runSettingsSummary
+        }
       />
     ),
     // Stubbed at the container boundary - the real container runs the clone
@@ -776,7 +800,6 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
           environmentOwned={ownership.environmentOwned}
           showsPublishedCopy={props.showsPublishedCopy}
           onAction={() => undefined}
-          continueTargetLabel={null}
           actionPending={false}
           extraActions={
             props.renderExtraActions
@@ -1459,12 +1482,10 @@ export function mountPublishedChatCanvas() {
   let canvasServingWitness: RetainingChatServingWitness | null = null;
 
   const poolAtRestWitness: RetainingChatServingWitness = {
-    verdictFor: () => "at-rest",
     subscribe: () => () => undefined,
     retain: () => () => undefined,
     reopen: () => undefined,
     servingFor: () => null,
-    endedUnservedFor: () => false,
   };
 
   type PoolDirectoryListener = Parameters<
@@ -1823,6 +1844,7 @@ export function mountPublishedChatCanvas() {
 
   function markCanvasOwnerDead(fixture: CanvasAuthorityFixture): void {
     markHostDead(fixture, OWNER_NODE.hostId, fixture.ownerSessionId);
+    publishTestSelectionAuthority(fixture.authority.engine);
   }
 
   function markHostDead(
@@ -1960,6 +1982,7 @@ export function mountPublishedChatCanvas() {
     });
   }
 
+  /** The owner's record of a chat with a copy in Traycer cloud. */
   function seedOwnerRecord(ownerUserId: string, hostId: string): void {
     const chat: ChatProjection = {
       id: OWNER_NODE.id,
@@ -1978,6 +2001,13 @@ export function mountPublishedChatCanvas() {
     };
     session.store.setState({
       chats: { allIds: [chat.id], byId: { [chat.id]: chat } },
+      chatRecordHeads: {
+        [chatRecordKey(ownerUserId, hostId, chat.id)]: {
+          headSha256: "a".repeat(64),
+          throughRecordSeq: 1,
+          publishedAt: 2,
+        },
+      },
     });
   }
 
@@ -2159,6 +2189,18 @@ export function mountPublishedChatCanvas() {
     installLegendListTestClock();
     setLegendListScrollContainerScrollHeightOverride(700);
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    const tabRef = { kind: "epic", id: TAB_ID } as const;
+    useTabsStore.setState((state) => ({
+      ...state,
+      items: [
+        { kind: "tab", id: `tab:${tabRef.kind}:${tabRef.id}`, ref: tabRef },
+      ],
+      activeItemId: `tab:${tabRef.kind}:${tabRef.id}`,
+      stripOrder: [tabRef],
+    }));
+    resetChatRemoteDeletionRegistryForTesting();
+    resetTileSurfaceMembershipForTesting();
+    resetTileSurfaceEnvironmentRegistryForTesting();
     mountTeamPageOnPoolBuild(personalPoolSource(), {});
     fixtureState.accountBinding = requireTeamHostBinding();
     fixtureState.accountBinding.hostClient.setRequestContext(
@@ -2247,6 +2289,8 @@ export function mountPublishedChatCanvas() {
     session.dispose();
     __setChatStreamClientFactoryForTests(null);
     __getChatSessionRegistryForTests().disposeForEpic(TASK_ID);
+    // A chat opened from its host counts as back there until that list is read.
+    noteHostListRead(OWNER_NODE.hostId, TASK_ID, new Set());
     for (const fixture of poolSessionFixtures) fixture.close();
     poolSessionFixtures = [];
     retireAllRemoteSessions();
@@ -2257,6 +2301,10 @@ export function mountPublishedChatCanvas() {
     sessionClientHostId = null;
     __resetAppLocalNotificationsStoreForTests();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    resetChatRemoteDeletionRegistryForTesting();
+    resetTileSurfaceMembershipForTesting();
+    resetTileSurfaceEnvironmentRegistryForTesting();
   });
   return {
     TAB_ID,

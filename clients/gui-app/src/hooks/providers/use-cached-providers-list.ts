@@ -1,10 +1,11 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import {
   removedProfilesForProvider,
   type RemovedProviderProfile,
@@ -44,6 +45,35 @@ export function useCachedProvidersList(
   return hostId === null
     ? undefined
     : queryClient.getQueryData<ProvidersListResponse>(providersListKey(hostId));
+}
+
+export interface CachedProvidersListRead {
+  readonly list: ProvidersListResponse | undefined;
+  readonly readFailed: boolean;
+}
+
+export interface CachedProvidersListSource {
+  readonly read: () => CachedProvidersListRead;
+  /** Hears a new list and a failed read alike. */
+  readonly subscribe: (onChange: () => void) => () => void;
+}
+
+/** Never fetches, and the caller is not drawn when the list changes. */
+export function useCachedProvidersListSource(
+  hostId: string | null,
+): CachedProvidersListSource {
+  const queryClient = useQueryClient();
+  const subscribe = useQueryEntrySubscribe(
+    hostId === null ? null : providersListKey(hostId),
+  );
+  const read = useCallback(() => {
+    if (hostId === null) return { list: undefined, readFailed: false };
+    const state = queryClient.getQueryState<ProvidersListResponse>(
+      providersListKey(hostId),
+    );
+    return { list: state?.data, readFailed: state?.status === "error" };
+  }, [hostId, queryClient]);
+  return useMemo(() => ({ read, subscribe }), [read, subscribe]);
 }
 
 export interface CachedProviderProfilesRead {

@@ -2,7 +2,7 @@ import { useRef, type ReactNode, type RefObject } from "react";
 import { ChevronRight, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InspectorBackRow } from "@/components/layout-editor/inspector/inspector-back-row";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { SURFACE_AREAS } from "@/components/layout-editor/inspector/layout-areas";
 import {
   sessionChangeLines,

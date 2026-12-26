@@ -3,6 +3,7 @@ import { SnapshotErrorBanner } from "@/components/epic-canvas/snapshots/snapshot
 import {
   SnapshotLoadingContext,
   useSnapshotLoading,
+  useSnapshotShown,
   type SnapshotLoadingContextValue,
 } from "@/components/epic-canvas/snapshots/snapshot-loading-context-value";
 
@@ -25,12 +26,13 @@ interface SnapshotGateProps {
 }
 
 export function SnapshotGate(props: SnapshotGateProps) {
-  const { snapshotLoaded, snapshotFetchError } = useSnapshotLoading();
+  const { snapshotFetchError } = useSnapshotLoading();
+  const shown = useSnapshotShown();
   if (snapshotFetchError !== null) {
     return (
       <SnapshotErrorBanner error={snapshotFetchError} className={undefined} />
     );
   }
-  if (!snapshotLoaded) return props.skeleton;
+  if (!shown) return props.skeleton;
   return props.children;
 }

@@ -7,7 +7,10 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
+import { CourierActionLineContext } from "@/components/courier/use-courier-touch-line";
 import {
   CourierBotReactionCallLine,
   CourierBotReactionMark,
@@ -711,5 +714,56 @@ describe("CourierReactionPicker", () => {
       ),
     );
     expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+});
+
+describe("CourierReactionPicker on a touch screen", () => {
+  function pressReact(offReason: string | null): void {
+    render(
+      <TooltipProvider>
+        <CourierActionLineContext
+          value={{ size: "icon-sm-touch", tooltipBoundary: null }}
+        >
+          <ChatSendOffReasonContext value={offReason}>
+            <CourierReactionPicker
+              blockId="block-1"
+              current={null}
+              onPick={vi.fn()}
+            />
+          </ChatSendOffReasonContext>
+        </CourierActionLineContext>
+      </TooltipProvider>,
+    );
+    fireEvent.pointerDown(screen.getByRole("button", { name: "React" }), {
+      button: 0,
+    });
+  }
+
+  function toastTexts(): string[] {
+    return toast
+      .getToasts()
+      .flatMap((entry) =>
+        "title" in entry && typeof entry.title === "string"
+          ? [entry.title]
+          : [],
+      );
+  }
+
+  it("opens a menu of the reactions at a press", () => {
+    pressReact(null);
+
+    expect(screen.getByRole("menu")).not.toBeNull();
+    expect(screen.getAllByTestId("courier-reaction-choice")).toHaveLength(6);
+  });
+
+  it("opens no menu while sends are off, and says why at the press", () => {
+    const toastsBefore = toastTexts().length;
+
+    pressReact("Preparing Claude Code… 40%");
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(toastTexts().slice(toastsBefore)).toEqual([
+      "Preparing Claude Code… 40%",
+    ]);
   });
 });

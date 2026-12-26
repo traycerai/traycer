@@ -216,6 +216,15 @@ describe("SampleWorkspaceBody - content", () => {
   // and background panels, the pinned todo and the queued message - so a
   // return to hand-drawn headers fails every one of them.
   it("mounts the real dock panels with sample data, the composer, and the sample context chip", () => {
+    useLayoutStore.setState({
+      overrides: {
+        changedFiles: { size: "full" },
+        runningAgents: { size: "full" },
+        background: { size: "full" },
+        sandboxes: { size: "full" },
+        todo: { size: "full" },
+      },
+    });
     renderBody();
 
     const changes = screen.getByTestId("accumulated-changes-panel");
@@ -303,6 +312,7 @@ describe("SampleWorkspaceBody - pointable, under the edit firewall", () => {
       "access",
       "model",
       "mic",
+      "call",
     ]) {
       const node = regionNode(regionId);
       expect(node.closest("[inert]")).toBeNull();
@@ -598,6 +608,24 @@ describe("SampleWorkspaceBody - a hidden dock member's ghost", () => {
     ).not.toBe("chat-dock-compact-strip");
     expect(screen.getByTestId("accumulated-changes-panel")).not.toBeNull();
     expect(screen.queryByTestId("chat-dock-chip-filesChanged")).toBeNull();
+  });
+});
+
+describe("SampleWorkspaceBody - a Hidden Call", () => {
+  it("is off the sample composer until the editor points at it", () => {
+    useLayoutStore.setState({
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      overrides: { call: { shown: "hidden" } },
+    });
+    renderSession();
+
+    expect(screen.queryByRole("button", { name: "Call" })).toBeNull();
+
+    act(() => {
+      useLayoutEditorStore.getState().setHovered("call");
+    });
+
+    expect(regionNode("call").getAttribute("data-ghost")).toBe("1");
   });
 });
 

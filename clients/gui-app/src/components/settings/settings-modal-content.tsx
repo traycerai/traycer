@@ -2,11 +2,12 @@ import {
   SettingsDefaultHost,
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
-import { useLayoutEffect, type ReactNode } from "react";
+import { use, useLayoutEffect, useRef, type ReactNode } from "react";
 import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
 import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
 import { GettingStartedSettingsPanel } from "./panels/getting-started-settings-panel";
 import { SettingsDensityContext } from "@/providers/settings-density-context";
+import { SettingsPaneContext } from "@/components/settings/settings-pane-context";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
 import {
   isSettingsSectionVisible,
@@ -18,7 +19,6 @@ import { BrowserSettingsPanel } from "@/components/settings/panels/browser-setti
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
 import { OpeningBehaviorPanel } from "@/components/settings/panels/opening-behavior-panel";
 import { KeybindingsSettingsPanel } from "@/components/settings/panels/keybindings-settings-panel";
 import { ShellSettingsPanel } from "@/components/settings/panels/shell-settings-panel";
@@ -31,10 +31,8 @@ import { AppDiagnosticsSettingsPanel } from "@/components/settings/panels/app-di
 import { AppNotificationsSettingsPanel } from "@/components/settings/panels/app-notifications-settings-panel";
 import { AlertsSettingsPanel } from "@/components/settings/panels/alerts-settings-panel";
 import { DiagnosticsSettingsPanel } from "@/components/settings/panels/diagnostics-settings-panel";
-import {
-  McpServersSettingsPanel,
-  ProvidersSettingsPanel,
-} from "@/components/settings/panels/providers-settings-panel";
+import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { McpServersSettingsPanel } from "@/components/settings/environment/environment-mcp-servers";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { AgentsSettingsPanel } from "@/components/settings/panels/agents-settings-panel";
 import { PermissionsSettingsPanel } from "@/components/settings/panels/permissions-settings-panel";
@@ -48,9 +46,12 @@ import { LocalMovePageOr } from "@/components/settings/environment/local-move-pa
 import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
 import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
 import { MembersSettingsPanel } from "@/components/settings/environment/members-settings-panel";
+import { useConnectorsPageStore } from "@/stores/settings/connectors-page-store";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { useApplyRequestedConnectorsPage } from "@/hooks/settings/use-apply-requested-connectors-page";
 import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
+import { useAdoptRetiredLayout } from "@/components/settings/appearance/use-adopt-retired-layout";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
@@ -83,7 +84,9 @@ export function SettingsModalContent(
     ? shown
     : "general";
   useSkillReviewEndsWithSkills(section);
+  useAdoptRetiredLayout(props.section, setSection);
   const held = useOpenSettingsHost();
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const content = (
     <SettingsDensityContext.Provider value="compact">
       <div className="flex min-h-0 min-w-0 flex-1">
@@ -99,14 +102,17 @@ export function SettingsModalContent(
               `useSettingsAnchorReveal`. Marked here, by the surface, rather
               than by each panel, so a bespoke panel cannot opt out of it. */}
         <div
+          ref={paneRef}
           data-settings-panel-pane
           className="relative min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
         >
-          {/* The id asked for, not the page it resolves to: a retired one
-              also names the tab to open there. */}
-          <SettingsPanelForSection
-            section={section === shown ? requested : section}
-          />
+          <SettingsPaneContext value={paneRef}>
+            {/* The id asked for, not the page it resolves to: a retired one
+                also names the tab to open there. */}
+            <SettingsPanelForSection
+              section={section === shown ? requested : section}
+            />
+          </SettingsPaneContext>
         </div>
       </div>
     </SettingsDensityContext.Provider>
@@ -129,7 +135,8 @@ const SETTINGS_PANELS = {
   // (`shownSettingsSection`), as their routes redirect there.
   "browser-agent-access": PermissionsSettingsPanel,
   appearance: AppearanceSettingsPanel,
-  layout: LayoutSettingsPanel,
+  // Retired: a tab of Appearance, opened by its route.
+  layout: AppearanceSettingsPanel,
   "opening-behavior": OpeningBehaviorPanel,
   "app-notifications": AppNotificationsSettingsPanel,
   alerts: AlertsSettingsPanel,
@@ -173,7 +180,7 @@ export function SettingsPanelForSection(props: {
   // it sits here rather than in either surface: both the modal and the routed
   // tab render their panel THROUGH this function, so one watcher covers both
   // and there is no arrangement of surfaces that gets two of them.
-  useSettingsAnchorReveal(section);
+  useSettingsAnchorReveal(section, use(SettingsPaneContext));
   const retiredSetup = props.section === "machine-setup";
   // Before paint, so the page never shows its list first.
   useLayoutEffect(() => {
@@ -183,11 +190,15 @@ export function SettingsPanelForSection(props: {
   const pendingSandboxRequest = useSandboxesPageStore(
     (state) => section === "sandboxes" && state.requestedConfiguration !== null,
   );
+  const pendingConnectorsRequest = useConnectorsPageStore(
+    (state) => section === "mcp-servers" && state.requested !== null,
+  );
   return (
     <SettingsSectionContext value={section}>
       <SettingsRetiredHostTabContext value={retiredHostTab}>
         <EnvironmentPickUpkeep />
         {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
+        {pendingConnectorsRequest ? <ApplyConnectorsPageRequest /> : null}
         {/* Outside the frame: a Local pick's offer page reads no configuration. */}
         <LocalMovePageOr section={section}>
           <PersonalPageFrame section={section}>
@@ -202,5 +213,10 @@ export function SettingsPanelForSection(props: {
 // Resolve the destination even when the current Local pick has no Sandboxes page.
 function ApplySandboxesPageRequest(): null {
   useApplyRequestedSandboxesConfiguration();
+  return null;
+}
+
+function ApplyConnectorsPageRequest(): null {
+  useApplyRequestedConnectorsPage();
   return null;
 }

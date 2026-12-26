@@ -2,6 +2,13 @@ import {
   readFocusedHostNotificationPresence,
   subscribeHostNotificationPresence,
 } from "@/lib/notifications/notification-presence";
+import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import {
+  isRecoveryReply,
+  isReplyBubble,
+  isReplySend,
+} from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { use, useEffect, useState, useSyncExternalStore } from "react";
 import type {
   ChatHistoryFact,
@@ -19,6 +26,7 @@ import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { chatRowUntold } from "@/lib/chats/chat-row-untold";
 import {
   isNewTaskBotPending,
   useNewTaskBotsVersion,
@@ -28,6 +36,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   useCourierDetailedView,
   useCourierViewChoice,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import {
   isTailHydrated,
@@ -150,13 +159,36 @@ export function useChatViewPending(
 ): boolean {
   return useMaybeEpicStore(
     (s) =>
-      !courierChat &&
-      s.chatRecordListReaders > 0 &&
-      !Object.hasOwn(s.chats.byId, chatId) &&
-      !s.chatRecordListAuthoritative &&
-      !s.chatRecordListFailed,
+      !courierChat && s.chatRecordListReaders > 0 && chatRowUntold(s, chatId),
     false,
   );
+}
+
+/**
+ * What the app waits for before it can say which view this chat shows. The
+ * `list` of the task's chats is being read, and says whether the chat is a
+ * bot's. The `answer` is what the chat's own first answer brings or is soon
+ * followed by: a bot's history, which decides whether it draws as a
+ * conversation, or that list where the tile does not wait for it. `null` once
+ * it can say, and where the person keeps bots in Detailed view, which neither
+ * changes.
+ */
+export function useCourierViewWait(chatId: string): "list" | "answer" | null {
+  const courierChat = useIsCourierChat(chatId);
+  const listRead = useChatViewPending(chatId, courierChat);
+  const untold = useMaybeEpicStore(
+    (s) => !courierChat && chatRowUntold(s, chatId),
+    false,
+  );
+  const onTaskHost = use(TabHostContext) === useEpicSessionHostId();
+  const history = useResolvedChatHistoryFact(chatId);
+  const choice = useCourierViewChoice(chatId);
+  const byDefault = useDefaultDetailedView();
+  if (choice === "detailed" || (choice === null && byDefault)) return null;
+  if (untold) return listRead && onTaskHost ? "list" : "answer";
+  return courierChat && choice === null && history?.state === "pending"
+    ? "answer"
+    : null;
 }
 
 /**
@@ -167,12 +199,30 @@ export function useChatViewPending(
  * keeps the way back.
  */
 export function useCourierViewSwitchOffered(chatId: string): boolean {
+  return useCourierViewSwitch(chatId) === "enabled";
+}
+
+/** Accessible name of the eye and the text of the matching drawer item. */
+export function courierViewSwitchLabel(view: {
+  readonly disabled: boolean;
+  readonly detailed: boolean;
+}): string {
+  if (view.disabled) return "Send a message to switch to Focused view";
+  return view.detailed ? "Leave detailed view" : "Detailed view";
+}
+
+/** An old bot explains the unavailable switch. Commands still require "enabled". */
+export function useCourierViewSwitch(
+  chatId: string,
+): "enabled" | "disabled" | "hidden" {
   const courierChat = useIsCourierChat(chatId);
+  const bot = useIsBotChat(chatId);
   const detailed = useCourierDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
   const chosen = useCourierViewChoice(chatId) !== null;
-  if (!viewSelectable(history, chosen)) return false;
-  return courierChat && (detailed || history?.state !== "unfolded");
+  if (!courierChat || !viewSelectable(history, chosen)) return "hidden";
+  if (detailed || history?.state !== "unfolded") return "enabled";
+  return bot ? "disabled" : "hidden";
 }
 
 /**
@@ -187,49 +237,30 @@ function viewSelectable(
   return history?.state !== "pending" || chosen;
 }
 
-/**
- * Whether this is a bot's chat that, as loaded here, holds nothing yet: a
- * view picked in it is also this device's default view. A published copy whose
- * record the task does not hold is a bot's when its summary says so.
- */
-export function useIsUnwrittenBot(
-  chatId: string,
-  loaded: boolean,
-  hasMessages: boolean,
-): boolean {
+/** A published copy whose record the task does not hold is a bot when its summary says so. */
+function useIsBotChat(chatId: string): boolean {
   const cloudContext = use(PublishedCloudChatHistoryContext);
   const cloudBot =
     cloudContext !== null &&
     cloudContext.chatId === chatId &&
     cloudContext.chatKind === "bot" &&
     cloudContext.threadOf === undefined;
-  const bot = useMaybeEpicStore(
+  return useMaybeEpicStore(
     (s) =>
       Object.hasOwn(s.chats.byId, chatId)
         ? taskChatRole(s, chatId) === "bot"
         : cloudBot,
     cloudBot,
   );
-  return bot && loaded && !hasMessages;
 }
 
-/**
- * Whether the eye floating over this chat's conversation is drawn
- * (`CourierFloatingEye`): where the switch is
- * offered, once the chat is loaded, and the chat holds messages or is a bot
- * nothing has been written in yet, and always while it is in Detailed view,
- * which the eye is the way out of. The same on a phone, the chat its header
- * is for included: the drawer's menu holds the switch as well.
- */
-export function useCourierViewEyeShown(
+/** A view picked before the bot has any messages is also this device's default. */
+export function useIsUnwrittenBot(
   chatId: string,
   loaded: boolean,
   hasMessages: boolean,
 ): boolean {
-  const offered = useCourierViewSwitchOffered(chatId);
-  const detailed = useCourierDetailedView(chatId);
-  const unwrittenBot = useIsUnwrittenBot(chatId, loaded, hasMessages);
-  return offered && loaded && (hasMessages || detailed || unwrittenBot);
+  return useIsBotChat(chatId) && loaded && !hasMessages;
 }
 
 /**
@@ -326,6 +357,115 @@ export function useMarkCourierChatSeen(input: {
   ]);
 }
 
+// A task list can lag even the first live snapshot. Only a reached send
+// proves the chat has a newer reply. Turn creation and completion times
+// can both differ from the send time.
+function replyTime(block: OpenContentBlock): number | null {
+  if (block.type === "tool_call") {
+    const request = block.request;
+    return isReplySend(
+      personMessageOf(block),
+      Boolean(request && (request.input !== null || request.secret !== null)),
+    )
+      ? (block.startedAt ?? block.timestamp)
+      : null;
+  }
+  return block.type === "text" &&
+    isRecoveryReply(block) &&
+    isReplyBubble({ kind: "text", browserSession: block.browserSession })
+    ? block.timestamp
+    : null;
+}
+
+function openingReplyThrough(
+  window: TranscriptWindow,
+  through: number,
+  openedAt: number,
+): number {
+  const ids = new Set<string>();
+  for (const span of window.spans) {
+    for (const id of span.messageIds) ids.add(id);
+  }
+  let latest = through;
+  for (const id of ids) {
+    const message = window.records.messages.get(id)?.record;
+    if (message?.role !== "assistant") continue;
+    for (const block of message.blocks) {
+      const at = replyTime(block);
+      if (at !== null && at > latest && at <= openedAt) latest = at;
+    }
+  }
+  return latest;
+}
+
+// A queued press belongs to the visit. A count belongs to the narrower
+// interval that was actually requested, which can change during opening.
+export interface CourierVisit {
+  readonly after: number;
+  readonly openedAt: number;
+}
+
+export interface OpeningUnread {
+  readonly visit: CourierVisit;
+  readonly interval: CourierUnseen;
+}
+
+interface Opening {
+  readonly visit: CourierVisit;
+  readonly listed: boolean;
+  readonly sampled: boolean;
+  readonly unread: OpeningUnread | null;
+}
+
+function captureOpening(
+  after: number | null,
+  updatedAt: number | null,
+  listed: boolean,
+): Opening | null {
+  if (after === null || after === 0) return null;
+  // A row already present on show is evidence even if the sending
+  // computer's clock runs ahead of this device.
+  const visit = { after, openedAt: Math.max(Date.now(), updatedAt ?? 0) };
+  return {
+    visit,
+    listed: listed && updatedAt !== null,
+    sampled: false,
+    unread:
+      updatedAt === null
+        ? null
+        : { visit, interval: { after, upTo: Math.max(after, updatedAt) } },
+  };
+}
+
+function advanceOpening(
+  held: Opening,
+  updatedAt: number | null,
+  listed: boolean,
+  transcript: TranscriptWindow | undefined,
+): Opening {
+  const firstList = !held.listed && listed && updatedAt !== null;
+  const firstSnapshot = !held.sampled && transcript !== undefined;
+  const readRow = firstList || (held.unread === null && updatedAt !== null);
+  if (!readRow && !firstSnapshot) return held;
+
+  const { visit, unread } = held;
+  let through = unread?.interval.upTo ?? visit.after;
+  // A late list may already include sends made during this visit. Sample
+  // each source once, even when the other has already proved some unread.
+  if (readRow) through = Math.max(through, Math.min(updatedAt, visit.openedAt));
+  if (firstSnapshot)
+    through = openingReplyThrough(transcript, through, visit.openedAt);
+  return {
+    visit,
+    listed: held.listed || firstList,
+    sampled: held.sampled || firstSnapshot,
+    unread:
+      unread?.interval.upTo === through
+        ? unread
+        : { visit, interval: { after: visit.after, upTo: through } },
+  };
+}
+
 /**
  * What was new in this conversation when it last came on screen: after what
  * the person had seen, up to where the conversation stood. Held while it
@@ -333,10 +473,15 @@ export function useMarkCourierChatSeen(input: {
  * watches is not new; gone the next time it is shown. `null` while it is off
  * screen, and for a conversation never seen or with no record on this device.
  */
-export function useCourierUnseenOnShow(chatId: string): CourierUnseen | null {
+export function useCourierUnseenOnShow(
+  chatId: string,
+  bot: boolean,
+  transcript: TranscriptWindow | undefined,
+): OpeningUnread | null {
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
   const shown = paneVisible && tabSelected;
+  const viewer = useThreadReadStore((state) => state.viewerId);
   const lastSeenAt = useThreadReadStore((state) =>
     Object.hasOwn(state.byChatId, chatId)
       ? state.byChatId[chatId].lastSeenAt
@@ -349,15 +494,28 @@ export function useCourierUnseenOnShow(chatId: string): CourierUnseen | null {
         : null,
     null,
   );
-  const unseen = (): CourierUnseen | null =>
-    !shown || lastSeenAt === null || lastSeenAt === 0 || updatedAt === null
-      ? null
-      : { after: lastSeenAt, upTo: updatedAt };
-  const [held, setHeld] = useState(() => ({ shown, unseen: unseen() }));
-  if (held.shown !== shown) {
-    setHeld({ shown, unseen: unseen() });
+  const listed = useMaybeEpicStore((s) => s.chatRecordListAuthoritative, false);
+  // The device receipt can advance before the first list or the chat's kind
+  // arrives. Keep the original lower bound and the instant of this opening.
+  const capture = () => ({
+    chatId,
+    viewer,
+    shown,
+    opening: shown ? captureOpening(lastSeenAt, updatedAt, listed) : null,
+  });
+  const [held, setHeld] = useState(capture);
+  if (
+    held.viewer !== viewer ||
+    held.chatId !== chatId ||
+    held.shown !== shown
+  ) {
+    setHeld(capture());
+    return null;
   }
-  return held.unseen;
+  if (!bot || !held.opening) return null;
+  const opening = advanceOpening(held.opening, updatedAt, listed, transcript);
+  if (opening !== held.opening) setHeld({ ...held, opening });
+  return opening.unread;
 }
 
 /** Bubbles sent after `after` and by `upTo` are new. */

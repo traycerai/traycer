@@ -1,8 +1,15 @@
-import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { sendOnPress } from "@/hooks/use-write-press";
+import type { HostRpcRegistry } from "@/lib/host";
+import {
+  toastFromHostError,
+  showHostUpdateNeededForGesture,
+} from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { hashKey, useQueryClient, type Mutation } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import {
+  use,
   useLayoutEffect,
   useEffect,
   useCallback,
@@ -23,20 +30,24 @@ import {
   type DeletedArtifactsListResponseV20,
 } from "@traycer/protocol/host/epic/artifact-versions";
 import type { EpicReadArtifactObjectWant } from "@traycer/protocol/host/epic/artifact-objects";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+  mayHaveReachedHost,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { FileArtifactViewer } from "@/components/epic-canvas/renderers/file-artifact-viewer";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { HtmlArtifactFrame } from "@/components/html-artifact/html-artifact-frame";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { KeptFilesSection } from "@/components/epic-canvas/deleted-artifacts/kept-files-section";
 import { useDeletedArtifactKindSupport } from "@/hooks/epic/use-deleted-artifact-kind-support";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -57,6 +68,7 @@ import type { DeletedArtifactsTileRef } from "@/stores/epics/canvas/types";
 import type { DeletedArtifactsSlice } from "@/stores/epics/open-epic/types";
 import { useIndexDeletionsGeneration } from "@/stores/epics/artifact-index/use-index-deletions-generation";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useTileFindStore } from "@/stores/tile-find";
 
 const DELETED_AT_FORMATTER = new Intl.DateTimeFormat(undefined, {
   month: "short",
@@ -436,16 +448,6 @@ function DeletedArtifactsTileContent(props: {
             objectRestoreDates.current.set(variables, entry.deletedAt);
             reviveObject.mutate(variables);
           }}
-          // Until the deleted list answers, this layout may still give way to
-          // the records one, which would drop the section's open dialogs.
-          keptFiles={
-            deleted.data !== undefined || deleted.isError ? (
-              <KeptFilesSection
-                epicId={props.node.epicId}
-                canChange={canRestore}
-              />
-            ) : null
-          }
         />
         <DeletedArtifactPreviewPane
           epicId={props.node.epicId}
@@ -639,6 +641,13 @@ function useDeletedListPages(
   return { cursors, loadMore, listAgain };
 }
 
+interface RestorePress {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly deleteId: string;
+  readonly hostId: string;
+}
+
 /** The records list is paged in the order the host supplies. */
 function RecordsDeletedArtifactsTile(props: {
   readonly epicId: string;
@@ -695,25 +704,131 @@ function RecordsDeletedArtifactsTile(props: {
     { mutationKey: restoreMutationKey },
     selectPendingRecordsRestore,
   );
-  const revive = useHostScopedMutationForClient(client, {
-    method: "epic.deletedArtifacts.revive",
-    mutationKey: restoreMutationKey,
-    errorMessage: RESTORE_FAILED_COPY,
-    invalidateMethods: ["epic.deletedArtifacts.list"],
-    onSuccess: (result) => {
-      if (result.source === "records" && result.status === "queued") {
-        setRequested((prior) =>
-          new Set(prior).add(restoreKey(result.artifactId, result.deleteId)),
-        );
-      }
-    },
-  });
   const recordsPages = pages.flatMap((page) =>
     page.data?.source === "records" ? [page.data] : [],
   );
   const entries = [props.firstPage, ...recordsPages].flatMap(
     (page) => page.entries,
   );
+  const visible = useTileBodyVisible();
+  const active = useRef(new Map<string, RestorePress>());
+  const queryClient = useQueryClient();
+  useLayoutEffect(() => {
+    const presses = active.current;
+    return () => {
+      presses.clear();
+    };
+  }, [client, queryHostId, epicId]);
+  useLayoutEffect(() => {
+    for (const key of active.current.keys()) {
+      if (
+        !visible ||
+        !props.canRestore ||
+        !entries.some(
+          (entry) => restoreKey(entry.artifactId, entry.deleteId) === key,
+        )
+      )
+        active.current.delete(key);
+    }
+  });
+
+  const method = "epic.deletedArtifacts.revive";
+  const revive = useHostMutation<
+    HostRpcRegistry,
+    typeof method,
+    unknown,
+    RestorePress
+  >({
+    client,
+    method,
+    mapVariables: ({ epicId, artifactId, deleteId }) => ({
+      epicId,
+      artifactId,
+      deleteId,
+    }),
+    resolveResponse: async (first, target, _redispatch, press) => {
+      const { hostId, epicId, artifactId, deleteId } = target;
+      const key = restoreKey(artifactId, deleteId);
+      const current = () =>
+        active.current.get(key) === target &&
+        client?.getActiveHostId() === hostId;
+      let result = first;
+      // A waiting answer is the only outcome that guarantees no submission.
+      while (
+        result.source === "records" &&
+        result.status === "waiting-for-text"
+      ) {
+        if (
+          client === null ||
+          !current() ||
+          result.artifactId !== artifactId ||
+          result.deleteId !== deleteId
+        )
+          break;
+        // Hiding the tile stops the next FIFO dispatch. A write already
+        // sent still owns its pending state and its eventual answer.
+        try {
+          result = await sendOnPress(press, method, null, () =>
+            client.requestWithOptions(
+              method,
+              { epicId, artifactId, deleteId, continueWaiting: true },
+              {
+                signal: undefined,
+                dispatchSignal: guardHostDispatch(
+                  new AbortController().signal,
+                  current,
+                ),
+                idempotencyKey: null,
+                responseTimeoutMs: null,
+                requiredHostMethodVersion: {
+                  method,
+                  version: { major: 2, minor: 1 },
+                },
+              },
+            ),
+          );
+        } catch (error) {
+          if (
+            !current() &&
+            error instanceof HostRequestAbortedError &&
+            !mayHaveReachedHost(error)
+          )
+            break;
+          throw error;
+        }
+      }
+      return result;
+    },
+    options: {
+      mutationKey: restoreMutationKey,
+      retry: false,
+      onSuccess: (result) => {
+        if (result.source === "records" && result.status === "queued") {
+          setRequested((prior) =>
+            new Set(prior).add(restoreKey(result.artifactId, result.deleteId)),
+          );
+        }
+      },
+      onError: (error) => {
+        toastFromHostError(error, RESTORE_FAILED_COPY);
+      },
+      onSettled: (result, _error, target) => {
+        const key = restoreKey(target.artifactId, target.deleteId);
+        if (active.current.get(key) === target) active.current.delete(key);
+        if (
+          result?.source === "records" &&
+          result.status === "waiting-for-text"
+        )
+          return;
+        void queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(
+            target.hostId,
+            "epic.deletedArtifacts.list",
+          ),
+        });
+      },
+    },
+  });
   const lastPage = recordsPages.at(-1) ?? props.firstPage;
   const nextCursor = lastPage.nextCursor;
   const selected =
@@ -781,13 +896,26 @@ function RecordsDeletedArtifactsTile(props: {
                         restoreKey(entry.artifactId, entry.deleteId),
                       )
                     }
-                    onClick={() =>
-                      revive.mutate({
-                        epicId: props.epicId,
+                    onClick={() => {
+                      const hostId = client?.getActiveHostId();
+                      const key = restoreKey(entry.artifactId, entry.deleteId);
+                      if (
+                        !hostId ||
+                        hostId !== queryHostId ||
+                        !visible ||
+                        !props.canRestore ||
+                        active.current.has(key)
+                      )
+                        return;
+                      const target = {
+                        hostId,
+                        epicId,
                         artifactId: entry.artifactId,
                         deleteId: entry.deleteId,
-                      })
-                    }
+                      };
+                      active.current.set(key, target);
+                      revive.mutate(target);
+                    }}
                   >
                     {pendingRestores.includes(
                       restoreKey(entry.artifactId, entry.deleteId),
@@ -867,10 +995,6 @@ function RecordsDeletedArtifactsTile(props: {
               Load more
             </Button>
           ) : null}
-          <KeptFilesSection
-            epicId={props.epicId}
-            canChange={props.canRestore}
-          />
         </div>
         <RecordsDeletedPreview epicId={props.epicId} selected={selected} />
       </div>
@@ -1073,7 +1197,6 @@ function DeletedArtifactList(props: {
   readonly onRetry: () => void;
   readonly onSelect: (artifactId: string) => void;
   readonly onRestore: (entry: DeletedArtifactEntry) => void;
-  readonly keptFiles: ReactNode;
 }): ReactNode {
   const empty = !props.loading && !props.failed && props.entries.length === 0;
 
@@ -1139,7 +1262,6 @@ function DeletedArtifactList(props: {
           );
         })}
       </div>
-      {props.keptFiles}
     </div>
   );
 }
@@ -1332,6 +1454,13 @@ function DeletedObjectPreviewPane(props: {
   readonly readsContent: boolean;
 }): ReactNode {
   const title = props.entry.title ?? "Untitled artifact";
+  const tileInstanceId = use(TileFindContext)?.tileInstanceId;
+  const closeFind = useTileFindStore((state) => state.close);
+  // The item that was searched goes, and the search with it.
+  useEffect(() => {
+    if (tileInstanceId === undefined) return undefined;
+    return () => closeFind(tileInstanceId);
+  }, [closeFind, tileInstanceId]);
   return (
     <section
       aria-label="Deleted artifact preview"

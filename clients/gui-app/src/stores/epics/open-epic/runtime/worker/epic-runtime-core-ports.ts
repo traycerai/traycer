@@ -1,4 +1,3 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type {
   BodyOwnerCoverage,
   LanePinEvidence,
@@ -6,6 +5,7 @@ import type {
 import {
   SUPERSEDED_BODY_GRANT,
   type ConfirmedChatMutation,
+  type UnlistedChatRows,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * {@link EpicRuntimeCorePorts} over a composed {@link EpicReplicaRuntime}.
@@ -100,7 +100,7 @@ export interface EpicRuntimeCorePortSource {
   ): Promise<ArtifactBodyTakeoverSeed | null>;
   readBodySessionRecords?(
     input: RuntimeWorkerCallRequest<"body/session-records">,
-  ): Promise<readonly ArtifactSeedCoverage[]>;
+  ): Promise<RuntimeWorkerCallResponse<"body/session-records">>;
   acceptBodyCarry?(
     input: RuntimeWorkerCallRequest<"body/accept-carry">,
     isCurrentTarget: () => boolean,
@@ -212,6 +212,7 @@ export interface EpicRuntimeCorePortSource {
   applyChatRecordTouches(patches: readonly RecordListRecencyPatch[]): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyUnlistedChatRows(change: UnlistedChatRows): void;
   markChatRecordListAuthoritative(): void;
   markChatRecordListNotAuthoritative(): void;
   beginPendingChatCreation(pending: PendingChatCreation): void;
@@ -857,7 +858,8 @@ export function buildEpicRuntimeCorePorts(
       readTakeoverSeed: (input) =>
         source.readBodyTakeoverSeed?.(input) ?? Promise.resolve(null),
       readSessionRecords: (input) =>
-        source.readBodySessionRecords?.(input) ?? Promise.resolve([]),
+        source.readBodySessionRecords?.(input) ??
+        Promise.resolve({ records: [] }),
       acceptCarry: (input) => {
         const { artifactId, binding: expected, target, docGuid } = input;
         if (!matchesBodyBinding(expected) || target.docGuid !== docGuid) {
@@ -1070,6 +1072,7 @@ type RecordPlaneCommand = Extract<
       | "apply-chat-record-touches"
       | "apply-chat-record-deltas"
       | "apply-confirmed-chat-mutation"
+      | "apply-unlisted-chat-rows"
       | "mark-chat-records-authoritative"
       | "mark-chat-records-not-authoritative";
   }
@@ -1110,6 +1113,7 @@ function isRecordPlaneCommand(
     case "apply-chat-records":
     case "apply-chat-record-touches":
     case "apply-confirmed-chat-mutation":
+    case "apply-unlisted-chat-rows":
     case "apply-chat-record-deltas":
     case "mark-chat-records-authoritative":
     case "mark-chat-records-not-authoritative":
@@ -1148,6 +1152,9 @@ function applyRecordPlaneCommand(
       return;
     case "apply-confirmed-chat-mutation":
       source.applyConfirmedChatMutation(command.payload.mutation);
+      return;
+    case "apply-unlisted-chat-rows":
+      source.applyUnlistedChatRows(command.payload.change);
       return;
     case "apply-chat-record-deltas":
       source.applyChatRecordDeltas(command.payload.deltas);

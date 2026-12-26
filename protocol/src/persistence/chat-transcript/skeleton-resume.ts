@@ -174,13 +174,30 @@ function canonicalEntry(entry: RowSkeletonEntry): string {
       // know it (and strips it) still agrees on every other row.
       personReaction: OMITTED_FROM_DIGEST,
       usage: entry.usage === undefined ? null : canonicalUsage(entry.usage),
+      // The same rule as `personReaction`, after it: an entry of a stream
+      // without a Focused index digests exactly as it did before 1.72.
+      focusedClass: OMITTED_FROM_DIGEST,
+      focusedExchangeAgentIds: OMITTED_FROM_DIGEST,
     };
   const values = Object.values(fields).filter(
     (value) => value !== OMITTED_FROM_DIGEST,
   );
-  return JSON.stringify(
-    entry.personReaction === true ? [...values, "personReaction"] : values,
-  );
+  const withReaction =
+    entry.personReaction === true ? [...values, "personReaction"] : values;
+  if (
+    entry.focusedClass === undefined &&
+    entry.focusedExchangeAgentIds === undefined
+  ) {
+    return JSON.stringify(withReaction);
+  }
+  return JSON.stringify([
+    ...withReaction,
+    [
+      "focused",
+      entry.focusedClass ?? null,
+      entry.focusedExchangeAgentIds ?? null,
+    ],
+  ]);
 }
 
 /**

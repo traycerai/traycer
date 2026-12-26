@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   environmentConnectorSummarySchema,
+  SENTRY_APPROVAL_ENDED,
   type EnvironmentConnectorSummary,
+  type SentryWaitingReason,
 } from "@traycer/protocol/environment/connector-installs";
 import {
+  connectedGithubAccount,
   proposalCardView,
   type ProposalCardView,
   type ProposalEnvironmentRead,
@@ -74,22 +77,71 @@ function row(
   });
 }
 
+/** Sentry at Acme, as the list reports it while its admin has a say. */
+function sentryAt(
+  status: "awaiting_approval" | "connected",
+  statusReason: SentryWaitingReason | typeof SENTRY_APPROVAL_ENDED,
+  tools: ToolsStatus | null,
+): EnvironmentConnectorSummary {
+  const installKey = "77777777-7777-4777-8777-777777777777";
+  return environmentConnectorSummarySchema.parse({
+    catalogueId: "sentry",
+    tools:
+      tools === null
+        ? null
+        : { status: tools, serverId: SELECTED_TOOLS_SERVER_ID },
+    events: {
+      status,
+      installs: [
+        {
+          id: installKey,
+          environmentId: "env-1",
+          provider: "sentry",
+          vendorAccountId: "org-acme",
+          vendorAccountLabel: "Acme",
+          botAddress: null,
+          status,
+          statusReason,
+        },
+      ],
+    },
+    actionSnapshot: {
+      tools:
+        tools === null
+          ? null
+          : {
+              serverId: SELECTED_TOOLS_SERVER_ID,
+              updatedAt: "2026-12-12T08:30:00.000Z",
+            },
+      install: {
+        installKey,
+        ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+        credentialRevision: 1,
+      },
+    },
+  });
+}
+
 function success(
   connectors: readonly EnvironmentConnectorSummary[],
 ): ProposalServicesRead {
-  return { kind: "success", connectors };
+  return { kind: "success", connectors, readAt: Date.now() };
 }
 
 function view(input: {
   readonly catalogueId?: string;
+  readonly purpose?: "notes";
   readonly dismissed?: boolean;
+  readonly githubOwner?: string | null;
   readonly environment?: ProposalEnvironmentRead;
   readonly services?: ProposalServicesRead;
   readonly connectReady?: boolean;
 }): ProposalCardView {
   return proposalCardView({
     catalogueId: input.catalogueId ?? "slack",
+    purpose: input.purpose,
     dismissed: input.dismissed ?? false,
+    githubOwner: input.githubOwner ?? null,
     environment: input.environment ?? ENVIRONMENT,
     services: input.services ?? success([]),
     connectReady: input.connectReady ?? true,
@@ -203,6 +255,8 @@ describe("proposalCardView", () => {
           name: "Slack",
           connectEnabled: connectReady,
           reconnect: false,
+          forNotes: false,
+          approval: null,
         });
       }
     },
@@ -233,6 +287,7 @@ describe("proposalCardView", () => {
           kind: "connect",
           connectEnabled: connectReady,
           reconnect: true,
+          forNotes: false,
         });
       }
     },
@@ -284,6 +339,44 @@ describe("proposalCardView", () => {
       ).toEqual({ kind: "connected", name: "GitHub" });
     });
 
+    it("matches a repository's connected GitHub account regardless of case, and keeps Connect when only another account is connected", () => {
+      const acme = githubAccount(1, { accountLogin: "AcMe" });
+      const other = githubAccount(2, { accountLogin: "octo-other" });
+      const disconnected = githubAccount(3, {
+        accountLogin: "acme",
+        status: "disconnected",
+      });
+
+      expect(
+        connectedGithubAccount(githubRow([other, acme], true), "aCmE"),
+      ).toEqual(acme);
+      expect(
+        view({
+          catalogueId: "github",
+          githubOwner: "aCmE",
+          services: success([githubRow([other, acme], true)]),
+        }),
+      ).toEqual({ kind: "connected", name: "GitHub" });
+
+      expect(
+        connectedGithubAccount(githubRow([other, disconnected], true), "acme"),
+      ).toBeNull();
+      expect(
+        view({
+          catalogueId: "github",
+          githubOwner: "acme",
+          services: success([githubRow([other, disconnected], true)]),
+        }),
+      ).toEqual({
+        kind: "connect",
+        name: "GitHub",
+        connectEnabled: true,
+        reconnect: false,
+        forNotes: false,
+        approval: null,
+      });
+    });
+
     it.each([
       ["no account", []],
       [
@@ -314,9 +407,115 @@ describe("proposalCardView", () => {
             name: "GitHub",
             connectEnabled: connectReady,
             reconnect: false,
+            forNotes: false,
+            approval: null,
           });
         }
       },
     );
+  });
+  describe("Sentry's own admin", () => {
+    it.each([
+      ["asked for", "sentry_admin_requested", "requested"],
+      ["past its link's end", "sentry_admin_link_ended", "link-ended"],
+      ["approved", "sentry_admin_approved", "approved"],
+    ] as const)(
+      "waits for an admin once it is %s, and is not a Reconnect",
+      (_state, statusReason, phase) => {
+        // Its tools are signed in, so the service reads as partly connected.
+        for (const tools of ["connected", "disconnected"] as const) {
+          expect(
+            view({
+              catalogueId: "sentry",
+              services: success([
+                sentryAt("awaiting_approval", statusReason, tools),
+              ]),
+            }),
+          ).toMatchObject({
+            kind: "connect",
+            name: "Sentry",
+            reconnect: false,
+            forNotes: false,
+            approval: { phase, place: "Acme" },
+          });
+        }
+      },
+    );
+
+    it("offers Reconnect, and no wait, once its approval ended on a connected service", () => {
+      expect(
+        view({
+          catalogueId: "sentry",
+          services: success([
+            sentryAt("connected", SENTRY_APPROVAL_ENDED, null),
+          ]),
+        }),
+      ).toMatchObject({
+        kind: "connect",
+        name: "Sentry",
+        reconnect: true,
+        forNotes: false,
+        approval: null,
+      });
+    });
+  });
+
+  describe("a proposal to add notes", () => {
+    /** A connected PagerDuty whose connection says `addsNotes`, or nothing. */
+    function pagerDuty(
+      addsNotes: boolean | undefined,
+    ): EnvironmentConnectorSummary {
+      const entry = row("pagerduty", null, "connected");
+      return environmentConnectorSummarySchema.parse({
+        ...entry,
+        events: {
+          status: "connected",
+          installs: entry.events?.installs.map((install) => ({
+            ...install,
+            ...(addsNotes === undefined ? {} : { addsNotes }),
+          })),
+        },
+      });
+    }
+
+    it("offers to connect a connected service again that may not add them", () => {
+      expect(
+        view({
+          catalogueId: "pagerduty",
+          purpose: "notes",
+          services: success([pagerDuty(false)]),
+        }),
+      ).toEqual({
+        kind: "connect",
+        name: "PagerDuty",
+        connectEnabled: true,
+        reconnect: false,
+        forNotes: true,
+        approval: null,
+      });
+    });
+
+    it.each([
+      ["may add notes", true],
+      ["doesn't say whether it may, as from an older server", undefined],
+    ])("is connected once the connection %s", (_label, addsNotes) => {
+      expect(
+        view({
+          catalogueId: "pagerduty",
+          purpose: "notes",
+          services: success([pagerDuty(addsNotes)]),
+        }),
+      ).toEqual({ kind: "connected", name: "PagerDuty" });
+    });
+
+    it("is an ordinary Connect while nothing is connected", () => {
+      expect(
+        view({
+          catalogueId: "pagerduty",
+          purpose: "notes",
+          services: success([row("pagerduty", null, "disconnected")]),
+        }),
+      ).toMatchObject({ kind: "connect", forNotes: false });
+    });
   });
 });

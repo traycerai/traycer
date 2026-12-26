@@ -75,7 +75,7 @@ describe("an agent message card's peer in another open task", () => {
     const mascot = screen.getByTestId("bot-mascot-bot");
     const drawn = mascot.querySelector(MASCOT_SVG)?.outerHTML;
     cleanup();
-    render(<BotMascot chatId="bot" appearance={SAVED_LOOK} />);
+    render(<BotMascot chatId="bot" appearance={SAVED_LOOK} taskId={null} />);
     expect(drawn).toBe(
       screen.getByTestId("bot-mascot-bot").querySelector(MASCOT_SVG)?.outerHTML,
     );

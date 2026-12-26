@@ -24,6 +24,7 @@ export function CanvasDrawingLayer({
   };
   return (
     <div
+      data-canvas-drawing-layer=""
       className="pointer-events-auto absolute inset-0 cursor-crosshair touch-none"
       aria-label={`Draw ${tool}`}
       onPointerDown={(event) => {

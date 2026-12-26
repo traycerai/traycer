@@ -1,4 +1,10 @@
-import { act, render, type RenderResult } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  type RenderResult,
+} from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -16,7 +22,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
-import { LayoutSettingsPanel } from "@/components/settings/panels/layout-settings-panel";
+import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import {
   HARNESS_LOCAL_HOST,
@@ -25,6 +31,7 @@ import {
   openEpicSession,
   seedResourceStreams,
   resetToShippedLayout,
+  sweepAct,
   tick,
   normalisedMintedIds,
   type SweepMount,
@@ -76,7 +83,7 @@ export async function mountSweepWindow(
 }
 
 /**
- * The real Settings ▸ Layout panel, mounted once beside nothing else, in the
+ * The real Layout tab of Settings, mounted once beside nothing else, in the
  * same providers and stores as the windows. The sweep never operates it: it is
  * where the controls a person can operate are LISTED from, so the plan is held
  * to the page rather than to its own idea of the page.
@@ -126,7 +133,7 @@ async function mountSweepTree(
       <SweepProviders queryClient={queryClient} runnerHost={runnerHost}>
         {windowKind === "panel" ? (
           <div data-sweep-root>
-            <LayoutSettingsPanel />
+            <AppearanceSettingsPanel />
           </div>
         ) : (
           <SweepColumn windowKind={windowKind} session={session} />
@@ -145,13 +152,21 @@ async function mountSweepTree(
   });
 
   const view: RenderResult = render(<RouterProvider router={router} />);
-  await act(async () => {
+  await sweepAct(async () => {
     await router.load();
   });
+  if (windowKind === "panel") {
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Layout" }));
+  }
   const container = view.container;
+  // Only Layout's controls are the panel's to list: Look's stay mounted beside.
+  const layoutTab =
+    windowKind === "panel"
+      ? screen.getByRole("tabpanel", { name: "Layout" })
+      : null;
 
   const mount: SweepMount = {
-    root: () => sweepRoot(container),
+    root: () => layoutTab ?? sweepRoot(container),
     rawHtml: () => sweepRoot(container).innerHTML,
     signature: () => normalisedMintedIds(sweepRoot(container).innerHTML),
     apply: async (write) => {

@@ -33,6 +33,7 @@ export function FixtureOrganizationContext(props: {
       supported: true,
       hostSupport: true,
       userId: FIXTURE_ORGANIZATION_OWNER_ID,
+      createsTeamLabels: true,
       ...organizationViewSource(organizationViewOf(taskLabels)),
       register: () => () => undefined,
       command: (action) => {

@@ -48,12 +48,9 @@ vi.mock("sonner", () => ({ toast: { info: toasts.info } }));
 vi.mock("@/lib/settings-navigation", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/settings-navigation")>()),
   navigateToSettingsSection: navigation.navigateToSettingsSection,
-  // Mocked alongside its sibling rather than spied on separately: the door
-  // calls it by its own name, but `navigateToLayoutArea`'s own body calls
-  // `navigateToSettingsSection` through the SAME module's closure, not
-  // through this mocked export object - so overriding only the section
-  // navigator would leave the area navigator on its real implementation,
-  // which needs a published modal API this suite never stands up.
+  // The area navigator reaches Settings inside its own module, which the
+  // section navigator's mock does not replace: left real, it writes the
+  // reveal store the exit tests do not assert.
   navigateToLayoutArea: navigation.navigateToLayoutArea,
 }));
 
@@ -198,6 +195,7 @@ beforeEach(() => {
   // The redirect reaches a Settings surface unless a test says otherwise; the
   // door only speaks up when it does not.
   navigation.navigateToSettingsSection.mockReturnValue(true);
+  navigation.navigateToLayoutArea.mockReturnValue(true);
   toasts.info.mockReset();
   navigateToTabIntent.mockReset();
   publishModalApi(null);
@@ -241,7 +239,10 @@ describe("the width gate (L-02, 5.1)", () => {
     expect(open(null)).toBe(false);
 
     expect(useLayoutEditorStore.getState().session).toBeNull();
-    expect(navigation.navigateToSettingsSection).toHaveBeenCalledWith("layout");
+    expect(navigation.navigateToLayoutArea).toHaveBeenCalledExactlyOnceWith(
+      null,
+    );
+    expect(navigation.navigateToSettingsSection).not.toHaveBeenCalled();
     expect(toasts.info).not.toHaveBeenCalled();
     // Nothing was claimed on the way out: another window can still open it.
     expect(window.localStorage.getItem(LAYOUT_EDITOR_LEASE_KEY)).toBeNull();
@@ -252,6 +253,7 @@ describe("the width gate (L-02, 5.1)", () => {
     // `HostReadyGate` - the redirect reaches nothing, and the press would
     // otherwise be silently dead.
     navigation.navigateToSettingsSection.mockReturnValue(false);
+    navigation.navigateToLayoutArea.mockReturnValue(false);
     setViewportWidth(700);
 
     expect(open(null)).toBe(false);
@@ -390,7 +392,7 @@ describe("the system overlay the editor opens under (L-91)", () => {
   });
 
   it("leaves the overlay alone when the width gate redirects into it", () => {
-    // Below the gate the door sends the user INTO Settings > Layout; closing
+    // Below the gate the door sends the user INTO Settings' Layout tab; closing
     // the overlay would shut the surface the redirect is about to use.
     const overlay = publishModalApi({ kind: "settings", section: "layout" });
     setViewportWidth(700);
@@ -436,7 +438,7 @@ describe("the command palette the door was reached from (L-134)", () => {
 
   it("leaves the width-gate redirect without a session to dismiss for", () => {
     // Below the gate there is no canvas to open, so the door redirects into
-    // Settings > Layout - and the palette's own dismissal is the palette's
+    // Settings' Layout tab - and the palette's own dismissal is the palette's
     // business on that path, not a layer the door has to put down first.
     useCommandPaletteStore.setState({ open: true });
     setViewportWidth(700);

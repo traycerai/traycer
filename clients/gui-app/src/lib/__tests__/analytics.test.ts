@@ -182,6 +182,21 @@ describe("analytics", () => {
     expect(rejected).toEqual([]);
   });
 
+  it("accepts a usage image exported from every surface that offers it", async () => {
+    const { AnalyticsEvent, sanitizeAnalyticsProperties } =
+      await import("@/lib/analytics");
+
+    for (const source of ["epic_dialog", "settings", "task_dashboard"]) {
+      const exported = { action: "copy", source };
+      expect(
+        sanitizeAnalyticsProperties(
+          AnalyticsEvent.UsageImageExported,
+          exported,
+        ),
+      ).toEqual(exported);
+    }
+  });
+
   it("rejects an allowed key with a value outside its event taxonomy", async () => {
     const { AnalyticsEvent, sanitizeAnalyticsProperties } =
       await import("@/lib/analytics");
@@ -844,16 +859,11 @@ describe("analytics", () => {
 
       for (const category of ["task", "collaboration", "system"] as const) {
         for (const section of ["attention", "recent"] as const) {
-          // `home` is the fourth surface and it is a REGRESSION guard, not a
-          // completeness one: Home's prompt rows go through the same
-          // `activationResultHandler`, and while the validator listed only the
-          // other three the whole event failed here and never reached
-          // `posthog.capture` - invisibly, because the TYPE already allowed it.
           for (const surface of [
             "center",
             "toast",
             "native",
-            "home",
+            "strip",
           ] as const) {
             for (const outcome of ["success", "failure"] as const) {
               expect(
@@ -1343,21 +1353,10 @@ describe("analytics", () => {
           draft_count: "1",
         }),
       ).toBeNull();
-      // `page` was Home's entry point before H09-H12 retired it; it is not a
-      // member of `AnalyticsDraftEntryPoint` any more.
       expect(
         sanitizeAnalyticsProperties(AnalyticsEvent.DraftsListOpened, {
           surface: "start_page",
           entry_point: "page",
-          draft_count: "1",
-        }),
-      ).toBeNull();
-      // `home` was the surface before H09-H12 moved Drafts to the avatar
-      // menu; it is not a member of `AnalyticsDraftSurface` any more.
-      expect(
-        sanitizeAnalyticsProperties(AnalyticsEvent.DraftsListOpened, {
-          surface: "home",
-          entry_point: "menu",
           draft_count: "1",
         }),
       ).toBeNull();
@@ -1675,34 +1674,11 @@ describe("Layout page settings analytics", () => {
     ).toEqual({ source: "direct_ui", section: "layout" });
   });
 
-  // Home reported two Layout rows and reports neither now: the view switch
-  // went with the flat reading, and the density segment went because the two
-  // spacings were barely distinguishable (user ruling, 2026-09-12). Nothing
-  // can emit either id - but the runtime allowlist is what a stray emit would
-  // be checked against, so it has to stop ACCEPTING them rather than merely
-  // stop being called. An unallowlisted setting id drops the whole event
-  // rather than the one property.
-  //
-  // The `layout.statusBar.*`, `layout.sidebar.*`, `layout.composer.*` and
-  // `layout.preset.*` ids join the list here for the same reason (L-46, L-54):
-  // Layout fires no per-control `setting_changed` at all now that
-  // `layout_snapshot` reports it (`trackLayoutSetting` and every one of these
-  // ids were deleted with the old visual editor's analytics).
-  //
-  // The five camelCase ids at the top are the LAST emitters of that shape to
-  // go. They were the old Layout page's relocated rows, and when the page
-  // went there was nothing left to fire them - a vocabulary the sanitizer
-  // still accepted and no site could produce. Deleting them from
-  // `AnalyticsSetting` is what makes a future emit a compile error; this is
-  // the runtime half.
   it.each([
     "chatTurnMinimapSide",
-    "homeTabEnabled",
     "pinContextUsageBreakdown",
     "showGlobalResourceMonitor",
     "showNavigatorResourceStats",
-    "layout.home.density",
-    "layout.home.view",
     "layout.preset.compact",
     "layout.preset.default",
     "layout.preset.detailed",

@@ -5,8 +5,10 @@ import {
   type TaskListBadgeColor,
   type TaskListSection,
 } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
-import { useSurfaceHostPin } from "@/hooks/host/use-surface-host-pin";
+import {
+  useComposerSurfaceHostKey,
+  useComposerSurfaceHostPin,
+} from "@/hooks/host/use-composer-surface-host-pin";
 import { useHostOwnerTeamId } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 
@@ -54,7 +56,7 @@ export function useNewConversationTargets(
 export function useNewTaskTeamId(): string | null {
   const surfaceKey = useComposerSurfaceHostKey();
   const staged = useStagedSandbox(surfaceKey);
-  const { resolvedHostId } = useSurfaceHostPin(surfaceKey);
+  const { resolvedHostId } = useComposerSurfaceHostPin();
   const hostTeamId = useHostOwnerTeamId(resolvedHostId);
   if (staged !== null && staged.phase !== "handoff") {
     const configuration = staged.target.configuration;

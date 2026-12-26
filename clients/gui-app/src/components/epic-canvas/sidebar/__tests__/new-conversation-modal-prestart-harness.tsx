@@ -92,6 +92,7 @@ export async function mountPrestartModal(): Promise<void> {
                   parentId={null}
                   hostId={null}
                   dismissPickerRef={dismissPickerRef}
+                  inTile={false}
                   onSubmitted={() => undefined}
                 />
               </NewConversationTransientContext.Provider>

@@ -31,7 +31,7 @@ vi.mock("../logger", () => ({
 // pre-cutover Commander program rejects `--intent` as an unknown option and
 // exits before the command body runs - whatever image the slot holds at that
 // instant, including one the CLI's own pre-parse self-refresh
-// (`refreshCliSlotBeforeCommand`, awaited in `runEntry` before
+// (`refreshCliSlotBeforeCommand`, awaited in `runCliEntry` before
 // `program.parseAsync`) has just staged. A `--version` preflight cannot
 // substitute for it: that proves the image which ANSWERED, not the image that
 // runs next. `allowUnknownOption` is never enabled on root, `host` or
@@ -95,7 +95,7 @@ describe("an rc-era parser exits on --intent with nothing executed", () => {
     expect(err).toBeInstanceOf(CommanderError);
     if (!(err instanceof CommanderError)) return;
     expect(err.code).toBe("commander.unknownOption");
-    // `runEntry`'s parse-failure path finishes with `err.exitCode` when it has
+    // `runCliEntry`'s parse-failure path finishes with `err.exitCode` when it has
     // one, else 1; Commander's own unknown-option exit code is 1.
     expect(err.exitCode).toBe(1);
     expect(stderr.join("")).toContain("unknown option '--intent'");
@@ -171,7 +171,7 @@ describe("the shipped parser forwards the bound intent RAW to the command body",
       cgroupRelocationModule,
       "acknowledgeRelocationEntry",
     ).mockImplementation(() => undefined);
-    // Throwing rather than exiting: `runEntry` records `process.exitCode` and
+    // Throwing rather than exiting: `runCliEntry` records `process.exitCode` and
     // lets the loop drain, so nothing on these paths should reach
     // `process.exit` at all - and a real exit would take the whole suite down.
     vi.spyOn(process, "exit").mockImplementation((): never => {

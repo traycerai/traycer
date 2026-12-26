@@ -1006,7 +1006,8 @@ describe("<WindowsBridgeProvider />", () => {
         tabId: string,
       ) => fake.bridge.requestOpenEpicInNewWindow(epicId, title, tabId),
       ownership: {
-        snapshot: () => fake.bridge.ownership.snapshot(),
+        snapshot: (admission: number | undefined) =>
+          fake.bridge.ownership.snapshot(admission),
         onChange: (
           handler: Parameters<typeof fake.bridge.ownership.onChange>[0],
         ) => fake.bridge.ownership.onChange(handler),

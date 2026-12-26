@@ -144,6 +144,7 @@ export function parseLandingDraft(
     return null;
   }
   const returnedSandbox = parseJsonValue(obj.returnedSandbox) ?? null;
+  const keptWorkspace = parseJsonValue(obj.keptWorkspace) ?? null;
   const sandboxSetupFixFile = parseJsonValue(obj.sandboxSetupFixFile);
   const sandboxSetupOrigin = parseJsonValue(obj.sandboxSetupOrigin);
   const sandboxSetupStage = parseJsonValue(obj.sandboxSetupStage);
@@ -175,6 +176,10 @@ export function parseLandingDraft(
     ...(typeof obj.namedHostId === "string" && obj.namedHostId.length > 0
       ? { namedHostId: obj.namedHostId }
       : {}),
+    ...(typeof obj.ruleHostId === "string" && obj.ruleHostId.length > 0
+      ? { ruleHostId: obj.ruleHostId }
+      : {}),
+    ...(keptWorkspace === null ? {} : { keptWorkspace }),
     ...(typeof obj.mirrorHostId === "string" && obj.mirrorHostId.length > 0
       ? { mirrorHostId: obj.mirrorHostId }
       : {}),

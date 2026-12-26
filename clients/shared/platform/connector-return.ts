@@ -2,6 +2,7 @@ import { stringify } from "uuid";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
+  connectorReturnAttemptIdSchema,
   connectorReturnPrepareBodySchema,
   connectorReturnProviderSchema,
   connectorReturnSelectionSchema,
@@ -43,7 +44,8 @@ export interface ConnectorReturnStore {
 
 export interface ConnectorReturnDelivery {
   readonly attemptId: string;
-  readonly receipt: string;
+  /** Null when the page asks for a new attempt, which proves nothing. */
+  readonly receipt: string | null;
 }
 
 export function parseConnectorReturn(
@@ -57,6 +59,13 @@ export function parseConnectorReturn(
     !connectorReturnPrepareBodySchema.shape.scheme.safeParse(scheme).success
   ) {
     return null;
+  }
+  const again = `${scheme}://connector/retry#`;
+  if (url.startsWith(again)) {
+    const attemptId = url.slice(again.length);
+    return connectorReturnAttemptIdSchema.safeParse(attemptId).success
+      ? { attemptId, receipt: null }
+      : null;
   }
   const prefix = `${scheme}://connector/return#`;
   if (url.length !== prefix.length + 64 || !url.startsWith(prefix)) return null;

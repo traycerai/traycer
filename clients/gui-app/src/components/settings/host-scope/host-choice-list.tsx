@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
@@ -23,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Command, CommandInput } from "@/components/ui/command";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useOwnEscapeKey } from "@/hooks/ui/use-own-escape-key";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
 import { cn } from "@/lib/utils";
 import { HostChoiceFilters } from "./host-choice-filters";
@@ -219,8 +219,10 @@ function HostChoiceHeading(props: {
   return (
     <div
       className={cn(
-        props.heading && props.hasRefresh ? "pe-16" : "pe-9",
-        "flex shrink-0 items-center gap-1 py-1.5",
+        props.heading && props.hasRefresh
+          ? "pe-16 pointer-coarse:pe-[92px]"
+          : "pe-9 pointer-coarse:pe-[48px]",
+        "flex shrink-0 items-center gap-1 py-1.5 pointer-coarse:min-h-[44px]",
         // The title, or the back arrow's glyph, starts on the rows' icon column.
         props.expanded ? "ps-1.75" : "ps-3",
       )}
@@ -270,6 +272,7 @@ function HostChoiceEndControls(props: {
       aria-label="Close picker"
       variant="ghost"
       size="icon-xs"
+      className="pointer-coarse:size-[44px]"
       onClick={props.onDismiss}
     >
       <X aria-hidden />
@@ -280,7 +283,7 @@ function HostChoiceEndControls(props: {
     return (
       <div
         data-slot="host-choice-end-controls"
-        className="absolute end-1 top-1 flex items-center gap-1"
+        className="absolute end-1 top-1 flex items-center gap-1 pointer-coarse:end-0 pointer-coarse:top-0 pointer-coarse:gap-0"
       >
         {props.refreshControl}
         {close}
@@ -440,25 +443,7 @@ export function HostChoiceList(props: HostChoiceListProps): ReactNode {
     }
   });
 
-  useEffect(() => {
-    // Radix dismisses on document capture, before the list's React key handler.
-    // An overlay portalled out of this list keeps its own Escape.
-    const node = root.current;
-    const view = node?.ownerDocument.defaultView;
-    if (!node || !view) return;
-    const protectEscape = (event: globalThis.KeyboardEvent): void => {
-      if (
-        event.key !== "Escape" ||
-        !(event.target instanceof Node) ||
-        !node.contains(event.target)
-      )
-        return;
-      if (event.isComposing) event.stopPropagation();
-      else event.preventDefault();
-    };
-    view.addEventListener("keydown", protectEscape, true);
-    return () => view.removeEventListener("keydown", protectEscape, true);
-  }, []);
+  useOwnEscapeKey(root);
 
   function changeSearch(value: string): void {
     info.dismiss();

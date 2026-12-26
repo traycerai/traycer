@@ -93,8 +93,8 @@ vi.mock("@/components/epic-canvas/renderers/browser-catalog-context", () => ({
     refetch: vi.fn(),
   }),
 }));
-vi.mock("@/components/epic-canvas/renderers/browser-sessions-context", () => ({
-  useBrowserSessionsContext: () => ({ hostId: state.localHostId }),
+vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
+  useCanvasHostId: () => state.localHostId,
 }));
 vi.mock("@/hooks/browser/use-browser-catalog-actions", () => ({
   useBrowserCatalogActions: () => ({

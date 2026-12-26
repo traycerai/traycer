@@ -64,7 +64,9 @@ vi.mock(
   }),
 );
 vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
+  readsHostBindingsFromPool: () => false,
   useHostEnvironmentBindings: () => ({
+    accountByHostId: new Map(),
     byHostId: fixture.local
       ? new Map()
       : new Map([

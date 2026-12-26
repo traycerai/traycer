@@ -11,6 +11,10 @@ import {
   usePersonalHostName,
   usePersonalHostState,
 } from "@/components/settings/personal/personal-page-context";
+import {
+  OverflowButtonTooltip,
+  TruncatedTextWithTooltip,
+} from "@/components/settings/truncated-text-with-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useMayChangeServedEnvironment } from "@/hooks/environment/use-served-environment-row";
@@ -43,6 +47,9 @@ function servedEnvironmentName(status: EnvironmentStatusResponse): string {
  * - Project scope: nothing. A project's entries stay with the project.
  *
  * Nothing on a host that is not set up for an environment's settings.
+ *
+ * A mark takes at most half of a wide row, so a long name in it leaves room
+ * for the entry's own. The row is the `@container` that says how wide it is.
  */
 export function PersonalEntryMark(props: {
   readonly target: PersonalMarkTarget;
@@ -65,17 +72,24 @@ export function PersonalEntryMark(props: {
   const environmentName = servedEnvironmentName(state.status);
   if (applied) {
     return (
-      <Badge variant="secondary" data-testid="personal-entry-mark">
-        {environmentName}
+      <Badge
+        variant="secondary"
+        className="max-w-full @xl:max-w-1/2"
+        data-testid="personal-entry-mark"
+      >
+        <TruncatedTextWithTooltip text={environmentName} className="truncate" />
       </Badge>
     );
   }
   return (
     <span
-      className="flex items-center gap-2 text-ui-xs text-muted-foreground"
+      className="flex max-w-full min-w-0 flex-wrap items-center gap-x-2 @xl:max-w-1/2 text-ui-xs text-muted-foreground"
       data-testid="local-entry-mark"
     >
-      On {hostName ?? "this host"} only
+      <TruncatedTextWithTooltip
+        text={`On ${hostName ?? "this host"} only`}
+        className="truncate"
+      />
       {props.target.entryKind === "mcp" ? (
         <AddToPersonalButton
           entryKind="mcp"
@@ -107,6 +121,7 @@ export function AddToPersonalButton(props: {
   const promote = useProvidersPromoteToPersonal(props.environmentName);
   const mayChange = useMayChangeServedEnvironment();
   const [refusal, setRefusal] = useState<string | null>(null);
+  const label = addToConfigurationLabel(props.environmentName);
   const supported =
     version !== null &&
     version !== false &&
@@ -124,41 +139,44 @@ export function AddToPersonalButton(props: {
           {refusal}
         </span>
       )}
-      <Button
-        type="button"
-        variant="link"
-        size="inline-xs"
-        disabled={promote.isPending}
-        data-testid="add-to-personal"
-        onClick={() => {
-          setRefusal(null);
-          promote.mutate(
-            {
-              providerId: props.providerId,
-              entryKind: props.entryKind,
-              scope: "global",
-              workspaceRoot: null,
-              name: props.name,
-              expectedEnvironmentId: null,
-            },
-            {
-              onSuccess: (outcome) => {
-                if (outcome.kind === "refused") setRefusal(outcome.text);
+      <OverflowButtonTooltip label={label}>
+        <Button
+          type="button"
+          variant="link"
+          size="inline-xs"
+          className="max-w-full"
+          disabled={promote.isPending}
+          data-testid="add-to-personal"
+          onClick={() => {
+            setRefusal(null);
+            promote.mutate(
+              {
+                providerId: props.providerId,
+                entryKind: props.entryKind,
+                scope: "global",
+                workspaceRoot: null,
+                name: props.name,
+                expectedEnvironmentId: null,
               },
-            },
-          );
-        }}
-      >
-        {addToConfigurationLabel(props.environmentName)}
-        {promote.isPending ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant={undefined}
-            tone="muted"
-          />
-        ) : null}
-      </Button>
+              {
+                onSuccess: (outcome) => {
+                  if (outcome.kind === "refused") setRefusal(outcome.text);
+                },
+              },
+            );
+          }}
+        >
+          <span className="truncate">{label}</span>
+          {promote.isPending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+          ) : null}
+        </Button>
+      </OverflowButtonTooltip>
     </>
   );
 }

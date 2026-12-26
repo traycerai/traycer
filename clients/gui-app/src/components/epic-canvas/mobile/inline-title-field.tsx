@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLongPress } from "@/hooks/ui/use-long-press";
+import { blurUnmarked } from "@/lib/dom/blur-unmarked";
 import { cn } from "@/lib/utils";
 
 interface InlineTitleFieldProps {
@@ -176,7 +177,7 @@ export function InlineTitleInput(props: {
       if (isBlocked?.() === true) return;
       settledRef.current = true;
       commit(event.currentTarget.value);
-      event.currentTarget.blur();
+      blurUnmarked(event.currentTarget);
       return;
     }
     if (event.key === "Escape") {
@@ -186,7 +187,7 @@ export function InlineTitleInput(props: {
       event.stopPropagation();
       settledRef.current = true;
       onEnd();
-      event.currentTarget.blur();
+      blurUnmarked(event.currentTarget);
     }
   };
 
@@ -200,6 +201,9 @@ export function InlineTitleInput(props: {
       onChange={(event) => setDraft(event.target.value)}
       onBlur={handleBlur}
       onKeyDown={handleKeyDown}
+      // Android otherwise offers "next", which leaves for the message box and
+      // not through Return.
+      enterKeyHint="done"
       aria-label={inputLabel}
       data-testid={`${testId}-input`}
       // No padding in either state, so entering an edit swaps the control

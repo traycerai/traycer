@@ -94,6 +94,7 @@ import {
   toastFromRunnerErrorWithOptions,
 } from "@/lib/runner-error-toast";
 import { ownValue } from "@/lib/own-value";
+import { APPEARANCE_LABEL } from "@/lib/settings-sections";
 
 // "opened" is the honest terminal state for a public-draft open when nothing
 // was ever privately delivered (no-DSN Case B, or a definite failure) - never
@@ -117,7 +118,6 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/draft/new": "New task draft",
   "/draft/$draftId": "Task draft",
   "/sample-workspace": "Sample workspace",
-  "/home": "Home",
   "/onboarding": "Onboarding",
   "/settings": "Settings",
   "/settings/": "Settings",
@@ -126,7 +126,7 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/alerts": "Settings - Alerts",
   "/settings/app-diagnostics": "Settings - App diagnostics",
   "/settings/app-notifications": "Settings - Sounds",
-  "/settings/appearance": "Settings - Appearance",
+  "/settings/appearance": `Settings - ${APPEARANCE_LABEL}`,
   "/settings/browser": "Settings - Browser",
   "/settings/browser-agent-access": "Settings - Browser agent access",
   "/settings/machine-setup": "Settings - Machine setup",
@@ -143,7 +143,7 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/settings/general": "Settings - General",
   "/settings/host": "Settings - Host",
   "/settings/keybindings": "Settings - Keybindings",
-  "/settings/layout": "Settings - Layout",
+  "/settings/layout": `Settings - ${APPEARANCE_LABEL}`,
   "/settings/link-phone": "Settings - Link mobile app",
   "/settings/notifications": "Settings - Notifications",
   "/settings/opening-behavior": "Settings - Opening behavior",

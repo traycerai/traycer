@@ -7,7 +7,6 @@ import {
   DialogFooter,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { focusReturnTarget } from "@/components/ui/overlay-focus-return";
 import {
   appliesToOf,
   consequenceLine,
@@ -127,16 +126,11 @@ function NarrowQuestion(props: {
         className="flex w-[min(92vw,28rem)] flex-col sm:max-w-md"
         onCloseAutoFocus={(event) => {
           // The panel's Apply that asked is gone by now; the keyboard goes
-          // back to the "Applies to" button, where the person was, or near
-          // it while the write it sent keeps the button off.
+          // back to the "Applies to" button, where the person was.
           const button = props.trigger.current;
-          const target =
-            button === null || !button.isConnected
-              ? null
-              : focusReturnTarget(button);
-          if (target === null) return;
+          if (button === null || !button.isConnected) return;
           event.preventDefault();
-          target.focus();
+          button.focus();
         }}
       >
         <div className="flex flex-col gap-1.5 p-5">

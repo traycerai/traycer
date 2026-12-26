@@ -141,6 +141,7 @@ function mountBarInTile(editor: Editor): HTMLElement {
         commentAction={{ onStart: () => {} }}
         sendToAction={hostSendToAction}
         suppressBubbleMenu={false}
+        dock={null}
       />
     </EditorContext.Provider>,
     { container: tile },
@@ -172,6 +173,7 @@ describe("ArtifactToolbar actions", () => {
           commentAction={{ onStart: () => {} }}
           sendToAction={hostSendToAction}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
     );
@@ -214,6 +216,7 @@ describe("ArtifactToolbar actions", () => {
             },
           }}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
     );
@@ -255,6 +258,7 @@ describe("ArtifactToolbar actions", () => {
           commentAction={{ onStart: () => {} }}
           sendToAction={hostSendToAction}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
     );
@@ -294,6 +298,7 @@ describe("ArtifactToolbar actions", () => {
           commentAction={{ onStart: () => {} }}
           sendToAction={hostSendToAction}
           suppressBubbleMenu={false}
+          dock={null}
         />
       </EditorContext.Provider>,
     );

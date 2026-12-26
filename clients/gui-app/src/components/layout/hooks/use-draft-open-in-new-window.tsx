@@ -3,6 +3,7 @@ import {
   prepareLandingDraftSandboxMove,
   type LandingDraftSandboxMove,
 } from "@/lib/sandboxes/staged-sandbox-close";
+import { endStartPageOpeningBeforeCopy } from "@/lib/sandboxes/start-page-opening";
 import { withoutTabRecovery } from "@/lib/tab-recovery/history";
 import { useCallback, useMemo } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -398,6 +399,11 @@ export function useDraftOpenInNewWindowFlow(
         return;
       }
       const scope = marked?.scope ?? null;
+      // Only now: a refused move leaves the start running.
+      if (!endStartPageOpeningBeforeCopy(draftId)) {
+        scope?.end();
+        return;
+      }
       const state: DraftMoveState = {
         confirmed: false,
         uncertain: false,

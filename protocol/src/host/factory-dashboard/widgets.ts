@@ -83,7 +83,7 @@ export type FactoryItemsWidgetQuery = z.infer<
   typeof factoryItemsWidgetQuerySchema
 >;
 
-function factoryWidgetFields() {
+export function factoryWidgetFields() {
   return {
     widgetId: factoryWidgetIdSchema,
     /** Null shows the widget's default title. */
@@ -93,23 +93,53 @@ function factoryWidgetFields() {
   };
 }
 
+/** A `work` widget, the same in `@1` and `@2`. */
+export function factoryWorkWidgetVariant() {
+  return z
+    .object({
+      ...factoryWidgetFields(),
+      source: z.literal("work"),
+      query: factoryMetricQueryBodySchema,
+    })
+    .refine(
+      (widget) =>
+        widget.visualization !== "timeseries" || widget.query.bucket === "day",
+      {
+        message: "a work time series needs bucket day",
+        path: ["query", "bucket"],
+      },
+    );
+}
+
+/**
+ * One pinned custom metric version, `host.factory.metrics.custom`, the same
+ * in `@1` and `@2`. A stat draws the window total, a timeseries one point a
+ * day.
+ */
+export function factoryCustomWidgetVariant() {
+  return z
+    .object({
+      ...factoryWidgetFields(),
+      source: z.literal("custom"),
+      query: factoryCustomMetricQuerySchema,
+      visualization: z.enum(["stat", "timeseries"]),
+    })
+    .superRefine((widget, ctx) => {
+      const bucket = widget.visualization === "stat" ? "total" : "day";
+      if (widget.query.bucket !== bucket) {
+        ctx.addIssue({
+          code: "custom",
+          message: `a custom ${widget.visualization} reads bucket ${bucket}`,
+          path: ["query", "bucket"],
+        });
+      }
+    });
+}
+
+/** `@1`'s widget. Frozen: `@2` widgets are `factoryWidgetSchemaV2`. */
 export const factoryWidgetSchema = lazySchema(() =>
   z.discriminatedUnion("source", [
-    z
-      .object({
-        ...factoryWidgetFields(),
-        source: z.literal("work"),
-        query: factoryMetricQueryBodySchema,
-      })
-      .refine(
-        (widget) =>
-          widget.visualization !== "timeseries" ||
-          widget.query.bucket === "day",
-        {
-          message: "a work time series needs bucket day",
-          path: ["query", "bucket"],
-        },
-      ),
+    factoryWorkWidgetVariant(),
     z.object({
       ...factoryWidgetFields(),
       source: z.literal("usage"),
@@ -120,27 +150,7 @@ export const factoryWidgetSchema = lazySchema(() =>
       source: z.literal("items"),
       query: factoryItemsWidgetQuerySchema,
     }),
-    /**
-     * One pinned custom metric version, `host.factory.metrics.custom`. A stat
-     * draws the window total, a timeseries one point a day.
-     */
-    z
-      .object({
-        ...factoryWidgetFields(),
-        source: z.literal("custom"),
-        query: factoryCustomMetricQuerySchema,
-        visualization: z.enum(["stat", "timeseries"]),
-      })
-      .superRefine((widget, ctx) => {
-        const bucket = widget.visualization === "stat" ? "total" : "day";
-        if (widget.query.bucket !== bucket) {
-          ctx.addIssue({
-            code: "custom",
-            message: `a custom ${widget.visualization} reads bucket ${bucket}`,
-            path: ["query", "bucket"],
-          });
-        }
-      }),
+    factoryCustomWidgetVariant(),
   ]),
 );
 export type FactoryWidget = z.infer<typeof factoryWidgetSchema>;

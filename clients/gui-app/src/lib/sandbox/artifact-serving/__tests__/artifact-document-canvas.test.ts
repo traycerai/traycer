@@ -1,6 +1,12 @@
 import { JSDOM, VirtualConsole, type DOMWindow } from "jsdom";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseCanvasBox, parseCanvasElement } from "../../canvas-bridge";
+import { MAX_INBOUND_MESSAGE_BYTES } from "../../bridge-host";
+import {
+  CANVAS_SCROLLED_LISTS_MAX,
+  parseCanvasBox,
+  parseCanvasElement,
+  parseCanvasScroll,
+} from "../../canvas-bridge";
 import { buildHtmlSelectionPrelude } from "../../canvas-bootstrap";
 import type { SandboxTheme } from "../../theme-map";
 import {
@@ -8,6 +14,7 @@ import {
   type ArtifactDocumentOptions,
 } from "../artifact-document";
 import { buildHtmlViewerPrelude } from "../../html-viewer-bootstrap";
+import { buildPageFindPrelude } from "../../page-find-prelude";
 
 const NONCE = "canvas-doc-nonce";
 const STAMP = "data-traycer-pos";
@@ -99,7 +106,7 @@ describe("the canvas bootstrap is a separate script", () => {
   it("follows the ordinary bootstrap and precedes the page", () => {
     const composed = buildArtifactDocument(html, optionsFor(true));
     const scripts = scriptsOf(composed);
-    expect(scripts).toHaveLength(2);
+    expect(scripts).toHaveLength(3);
     expect(scripts[1]).toContain("traycer/canvas/hit-test");
     expect(scripts[1]).toContain(JSON.stringify(NONCE));
     expect(scripts[0]).not.toContain("traycer/canvas/");
@@ -152,12 +159,13 @@ describe("an ordinary document is untouched by the canvas option", () => {
   );
 
   it.each(pages)(
-    "carries only the viewer prelude after the bootstrap, no stamps and no canvas channel: %s",
+    "carries only the viewer and find preludes after the bootstrap, no stamps and no canvas channel: %s",
     (html) => {
       const composed = buildArtifactDocument(html, optionsFor(undefined));
-      const scripts = scriptsOf(composed);
-      expect(scripts).toHaveLength(2);
-      expect(scripts[1]).toBe(buildHtmlViewerPrelude());
+      expect(scriptsOf(composed)).toHaveLength(3);
+      expect(composed).toContain(
+        buildHtmlViewerPrelude() + buildPageFindPrelude(),
+      );
       expect(composed).not.toContain(STAMP);
       expect(composed).not.toContain("traycer/canvas/");
       expect(composed).not.toContain("canvasBootstrap");
@@ -221,6 +229,38 @@ interface Page {
   readonly observers: ObserverRecord[];
   /** Runs the animation frames the page asked for, once each. */
   readonly flushFrames: () => void;
+  /** The browser records a paint entry. */
+  readonly paint: () => void;
+}
+
+/**
+ * jsdom has no `PerformanceObserver`. This one hands out paint entries as a
+ * browser does: an observer that asks for buffered ones also gets those
+ * recorded before it began, and a disconnected one gets no more.
+ */
+function installPaintObserver(window: DOMWindow): () => void {
+  const observers = new Set<() => void>();
+  let painted = false;
+  Object.defineProperty(window, "PerformanceObserver", {
+    value: class {
+      private readonly deliver: () => void;
+      constructor(callback: (entries: null, observer: unknown) => void) {
+        this.deliver = () => callback(null, this);
+      }
+      observe(options: { type: string; buffered: boolean }): void {
+        if (options.type !== "paint") return;
+        observers.add(this.deliver);
+        if (painted && options.buffered) this.deliver();
+      }
+      disconnect(): void {
+        observers.delete(this.deliver);
+      }
+    },
+  });
+  return () => {
+    painted = true;
+    for (const deliver of [...observers]) deliver();
+  };
 }
 
 interface ObserverRecord {
@@ -254,6 +294,7 @@ function runCanvasPage(markup: string): Page {
       this.record.observed.delete(target);
     }
   };
+  const paint = installPaintObserver(window);
   // The page's frames are driven by the test, not a clock.
   const frames: FrameRequestCallback[] = [];
   window.requestAnimationFrame = (callback) => frames.push(callback);
@@ -290,6 +331,7 @@ function runCanvasPage(markup: string): Page {
     },
     deliverFrom: dispatchFrom,
     observers,
+    paint,
     flushFrames: () => {
       for (const frame of frames.splice(0)) frame(0);
     },
@@ -360,6 +402,277 @@ describe("the canvas bootstrap in a running page", () => {
       new page.window.ErrorEvent("error", { message: "early" }),
     );
     expect(page.canvasPosts()).toEqual([]);
+  });
+
+  const painted = (page: Page) =>
+    page
+      .canvasPosts()
+      .filter((message) => message.method === "traycer/canvas/painted");
+
+  it("reports its first paint once", () => {
+    const page = runCanvasPage(MARKUP);
+    loaded(page);
+    expect(painted(page)).toEqual([]);
+
+    // First paint and first contentful paint are two entries.
+    page.paint();
+    page.paint();
+
+    expect(painted(page)).toEqual([
+      {
+        jsonrpc: "2.0",
+        method: "traycer/canvas/painted",
+        params: { nonce: NONCE },
+      },
+    ]);
+  });
+
+  it("reports a paint that came before it loaded", () => {
+    const page = runCanvasPage(MARKUP);
+    page.paint();
+    expect(painted(page)).toEqual([]);
+
+    loaded(page);
+
+    expect(painted(page)).toHaveLength(1);
+  });
+
+  it("says how far it is scrolled, and scrolls where it is told", () => {
+    const page = runCanvasPage(MARKUP);
+    loaded(page);
+    Object.defineProperty(page.window, "scrollX", { value: 3 });
+    Object.defineProperty(page.window, "scrollY", { value: 240 });
+    const scrolls: unknown[] = [];
+    page.window.scrollTo = (options: unknown) => {
+      scrolls.push(options);
+    };
+
+    page.deliver(request(1, "scroll-position", {}));
+    page.deliver(request(2, "scroll-to", { x: 5, y: 60 }));
+
+    expect(page.canvasPosts()).toEqual([
+      {
+        jsonrpc: "2.0",
+        id: 1,
+        result: { x: 3, y: 240, lists: [], nonce: NONCE },
+      },
+      { jsonrpc: "2.0", id: 2, result: { nonce: NONCE } },
+    ]);
+    expect(scrolls).toEqual([{ left: 5, top: 60, behavior: "instant" }]);
+  });
+
+  it.each([
+    ["no position", {}],
+    ["half a position", { x: 1 }],
+    ["a number as text", { x: "1", y: 2 }],
+    ["a null coordinate", { x: 1, y: null }],
+  ])("does not scroll to %s", (_label, params) => {
+    const page = runCanvasPage(MARKUP);
+    loaded(page);
+    const scrolls: unknown[] = [];
+    page.window.scrollTo = (options: unknown) => {
+      scrolls.push(options);
+    };
+
+    page.deliver(request(1, "scroll-to", params));
+
+    expect(page.canvasPosts()).toEqual([]);
+    expect(scrolls).toEqual([]);
+  });
+
+  describe("lists scrolled inside the page", () => {
+    /** jsdom has no layout, so the offsets and `scrollTo` are written on. */
+    function listAt(
+      page: Page,
+      selector: string,
+      left: number,
+      top: number,
+    ): { readonly element: Element; readonly scrolls: unknown[] } {
+      const element = page.window.document.querySelector(selector);
+      if (element === null) throw new Error(`no ${selector} in the fixture`);
+      const scrolls: unknown[] = [];
+      Object.defineProperties(element, {
+        scrollLeft: { value: left },
+        scrollTop: { value: top },
+        scrollTo: { value: (options: unknown) => scrolls.push(options) },
+      });
+      return { element, scrolls };
+    }
+
+    /** The list at the bottom of ten boxes, beside another just like it. */
+    const deep = (name: string): string =>
+      `${"<div>".repeat(10)}<ul class="${name}"></ul>${"</div>".repeat(10)}`;
+
+    const LISTS = `<div id="list"></div><p class="twin"></p><p class="twin"></p>${deep("first")}${deep("second")}`;
+
+    interface LoadedPage {
+      readonly page: Page;
+      readonly pageScrolls: unknown[];
+    }
+
+    const loadedLists = (): LoadedPage => loadedPage(LISTS);
+
+    function loadedPage(markup: string): LoadedPage {
+      const page = runCanvasPage(markup);
+      loaded(page);
+      const pageScrolls: unknown[] = [];
+      page.window.scrollTo = (options: unknown) => {
+        pageScrolls.push(options);
+      };
+      return { page, pageScrolls };
+    }
+
+    /** The lists the page reports, as the app reads them. */
+    function reported(page: Page) {
+      page.deliver(request(9, "scroll-position", {}));
+      return parseCanvasScroll(page.canvasPosts().at(-1)?.result)?.lists;
+    }
+
+    it("reports each scrolled list with a selector that finds only it", () => {
+      const { page } = loadedLists();
+      const named = listAt(page, "#list", 0, 40).element;
+      const nested = listAt(page, ".second", 7, 0).element;
+
+      for (const list of [named, nested])
+        list.dispatchEvent(new page.window.Event("scroll"));
+
+      const lists = reported(page);
+      const selector = lists?.[1].selector ?? "";
+      expect(lists).toEqual([
+        { selector: "#list", x: 0, y: 40 },
+        { selector, x: 7, y: 0 },
+      ]);
+      expect([...page.window.document.querySelectorAll(selector)]).toEqual([
+        nested,
+      ]);
+    });
+
+    it("leaves out a list that is gone and one that is back at its top", () => {
+      const { page } = loadedLists();
+      const gone = listAt(page, ".first", 0, 40).element;
+      const atTop = listAt(page, "#list", 0, 0).element;
+      for (const list of [gone, atTop])
+        list.dispatchEvent(new page.window.Event("scroll"));
+
+      gone.remove();
+
+      expect(reported(page)).toEqual([]);
+    });
+
+    it("carries a full set of lists, and takes a new one once another is gone", () => {
+      const count = CANVAS_SCROLLED_LISTS_MAX + 1;
+      const { page } = loadedPage(
+        Array.from({ length: count }, (_, i) => `<p id="n${i}"></p>`).join(""),
+      );
+      const lists = Array.from(
+        { length: count },
+        (_, i) => listAt(page, `#n${i}`, 0, 1).element,
+      );
+      for (const list of lists)
+        list.dispatchEvent(new page.window.Event("scroll"));
+      const last = { selector: `#n${count - 1}`, x: 0, y: 1 };
+      reported(page);
+      // As posted: the app's own reading stops at the same number.
+      expect(page.canvasPosts().at(-1)?.result?.lists).toHaveLength(
+        CANVAS_SCROLLED_LISTS_MAX,
+      );
+      expect(reported(page)).not.toContainEqual(last);
+
+      lists[0].remove();
+      lists[count - 1].dispatchEvent(new page.window.Event("scroll"));
+
+      expect(reported(page)).toContainEqual(last);
+    });
+
+    it("keeps the answer under the bridge's limit when ids are long and not ASCII", () => {
+      const ids = Array.from(
+        { length: CANVAS_SCROLLED_LISTS_MAX },
+        (_, i) => `${"界".repeat(1900)}-${i}`,
+      );
+      const { page } = loadedPage(
+        ids.map((id) => `<p id="${id}"></p>`).join(""),
+      );
+      for (const i of ids.keys())
+        listAt(page, `[id$="-${i}"]`, 0, 1).element.dispatchEvent(
+          new page.window.Event("scroll"),
+        );
+
+      expect(reported(page)).not.toHaveLength(0);
+      const answer = JSON.stringify(page.canvasPosts().at(-1));
+      expect(new TextEncoder().encode(answer).length).toBeLessThan(
+        MAX_INBOUND_MESSAGE_BYTES,
+      );
+    });
+
+    it("scrolls the list it is told to, and reports it at once", () => {
+      const { page } = loadedLists();
+      const list = listAt(page, "#list", 0, 40);
+
+      page.deliver(
+        request(1, "scroll-to", {
+          x: 0,
+          y: 0,
+          lists: [{ selector: "#list", x: 0, y: 40 }],
+        }),
+      );
+
+      expect(list.scrolls).toEqual([{ left: 0, top: 40, behavior: "instant" }]);
+      // No scroll event yet: the page knows it moved this one.
+      expect(reported(page)).toEqual([{ selector: "#list", x: 0, y: 40 }]);
+    });
+
+    it.each([
+      ["fits two elements", ".twin"],
+      ["fits none", "#gone"],
+      ["is not a selector", "#("],
+    ])("leaves a list alone when the selector %s", (_label, selector) => {
+      const { page, pageScrolls } = loadedLists();
+      const twin = listAt(page, ".twin", 0, 0);
+      const other = listAt(page, "#list", 0, 0);
+
+      page.deliver(
+        request(1, "scroll-to", {
+          x: 0,
+          y: 60,
+          lists: [
+            { selector, x: 0, y: 40 },
+            { selector: "#list", x: 0, y: 10 },
+          ],
+        }),
+      );
+
+      expect(twin.scrolls).toEqual([]);
+      expect(other.scrolls).toEqual([
+        { left: 0, top: 10, behavior: "instant" },
+      ]);
+      expect(pageScrolls).toHaveLength(1);
+      expect(page.canvasPosts()).toEqual([
+        { jsonrpc: "2.0", id: 1, result: { nonce: NONCE } },
+      ]);
+    });
+
+    it("skips malformed entries, and still scrolls the page and the rest", () => {
+      const { page, pageScrolls } = loadedLists();
+      const list = listAt(page, "#list", 0, 0);
+
+      page.deliver(
+        request(1, "scroll-to", {
+          x: 5,
+          y: 60,
+          lists: [
+            null,
+            "#list",
+            { x: 1, y: 1 },
+            { selector: "#list", x: "1", y: 1 },
+            { selector: "#list", x: 1 },
+            { selector: "#list", x: 2, y: 30 },
+          ],
+        }),
+      );
+
+      expect(pageScrolls).toEqual([{ left: 5, top: 60, behavior: "instant" }]);
+      expect(list.scrolls).toEqual([{ left: 2, top: 30, behavior: "instant" }]);
+    });
   });
 
   it("answers set-mode with the nonce once loaded", () => {
@@ -1977,6 +2290,7 @@ describe("startup errors in a real composed document", () => {
           }
         };
         window.requestAnimationFrame = () => 0;
+        installPaintObserver(window);
       },
     });
     const { window } = dom;

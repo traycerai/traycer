@@ -58,13 +58,16 @@ vi.mock("@/lib/drafts/stash-migration", () => ({
 vi.mock("@/hooks/host/use-composer-surface-host-pin", async () => {
   const { useSurfaceHostSelectionStore, composerSurfaceKey } =
     await import("@/stores/host/surface-host-selection-store");
+  // The drafts' mirror reads the pick, not the host a new task would start on.
+  const useComposerSurfacePick = () => ({
+    honoredSelection:
+      useSurfaceHostSelectionStore(
+        (state) => state.selections[composerSurfaceKey(null)],
+      ) ?? null,
+  });
   return {
-    useComposerSurfaceHostPin: () => ({
-      honoredSelection:
-        useSurfaceHostSelectionStore(
-          (state) => state.selections[composerSurfaceKey(null)],
-        ) ?? null,
-    }),
+    useComposerSurfaceHostPin: useComposerSurfacePick,
+    useComposerSurfacePick,
   };
 });
 vi.mock("@/hooks/host/use-effective-host-id", () => ({

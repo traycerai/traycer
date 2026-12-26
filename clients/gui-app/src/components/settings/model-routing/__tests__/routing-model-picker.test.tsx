@@ -307,6 +307,11 @@ describe("RoutingModelPicker", () => {
     });
     await user.click(trigger());
     screen.getByText("No computer is online");
+    expect(
+      screen.getByRole("button", {
+        name: "Refresh providers & models — No computer is online",
+      }),
+    ).toHaveProperty("disabled", true);
     await user.click(screen.getByRole("tab", { name: /Pattern/ }));
     await user.type(screen.getByRole("textbox", { name: "Pattern" }), "*opus*");
     expect(screen.queryByText(/matches|signed out/)).toBeNull();

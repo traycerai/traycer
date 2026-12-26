@@ -1706,6 +1706,22 @@ describe("ensureHost over a service registration that is another user's, or kept
     expect(controller.start).not.toHaveBeenCalled();
   });
 
+  it("reports the disabled task found during registration instead of expecting a start", async () => {
+    readHostInstallRecordMock.mockResolvedValue(installedRecord);
+    const controller = makeController("not-installed");
+    controller.install = vi.fn(async () => {
+      reportServiceInstallKeptDisabled();
+    });
+    createServiceControllerMock.mockReturnValue(controller);
+
+    await expect(ensureHost(makeOpts({}))).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_REGISTRATION_DISABLED,
+      exitCode: 1,
+    });
+    expect(controller.install).toHaveBeenCalledOnce();
+    expect(controller.start).not.toHaveBeenCalled();
+  });
+
   // The escalation's rewrite of a task whose owner disabled it carries the
   // switch over and starts nothing. The read that gated the rewrite could not
   // tell (`unknown`), so the rewrite's own read is what says so: the outcome

@@ -10,6 +10,8 @@ import type { BotPick } from "@/lib/skill-store/skills-pick";
 interface TaskBot {
   readonly taskId: string;
   readonly chatId: string;
+  /** The computer it runs on, null where its task names none. */
+  readonly hostId: string | null;
 }
 
 export type OpenBotSkills = (bot: TaskBot) => void;
@@ -53,7 +55,7 @@ export function useOpenBotSkills(): {
   const open = useCallback<OpenBotSkills>(
     (bot) =>
       mutate(bot, {
-        onSuccess: openBotSkills,
+        onSuccess: (pick) => openBotSkills(pick, bot.hostId),
         onError: () => {
           toast.error("Couldn't open this bot's skills.");
         },

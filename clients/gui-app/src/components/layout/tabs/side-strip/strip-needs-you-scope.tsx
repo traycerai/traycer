@@ -8,7 +8,7 @@ import {
   type NeedsYouItem,
 } from "@/stores/notifications/needs-you-items";
 import { useNeedsYouItemsStillWaiting } from "@/stores/task-bots/needs-you-prompts";
-import { useMobileStripForm } from "../mobile-strip-form-context";
+import { usePhoneTaskList } from "./strip-agents-mode";
 import { stabilizerOf, useKeyedSource } from "./keyed-source";
 import {
   stripEpicIdsOf,
@@ -39,7 +39,7 @@ export function StripNeedsYouScope(props: {
   // row's pill, so its nested row and its pill agree.
   const items = useNeedsYouItemsStillWaiting(
     useNeedsYouItems("all"),
-    useMobileStripForm() !== null,
+    usePhoneTaskList(),
   );
   const sample = useSampleScene();
   // Each task's prompts keep their identity while unchanged, so only a task

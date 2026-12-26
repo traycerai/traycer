@@ -70,7 +70,7 @@ function resolveOverrides(
 ): LayoutOverrides {
   const stored: Record<string, unknown> = isRecord(value) ? value : {};
   const resolved: MutableLayoutOverrides = {
-    homeTab: shownPatch(stored.homeTab),
+    tracyTab: shownPatch(stored.tracyTab),
     usageLimits: usageLimitsPatch(stored.usageLimits, legacyBasePreset),
     resourceMonitor: resourceMonitorPatch(stored.resourceMonitor),
     minimap: shownPatch(stored.minimap),
@@ -89,6 +89,7 @@ function resolveOverrides(
     access: accessPatch(stored.access),
     model: modelPatch(stored.model),
     mic: shownPatch(stored.mic),
+    call: shownPatch(stored.call),
     railBots: railPatch(stored.railBots),
     railTerminals: railPatch(stored.railTerminals),
     railBrowsers: railPatch(stored.railBrowsers),

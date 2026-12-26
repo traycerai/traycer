@@ -3332,6 +3332,38 @@ describe("config saves on a team's computer or sandbox", () => {
     },
   );
 
+  it.each([
+    {
+      name: "authn's answer",
+      arrange: () => {
+        hostPlacements = [{ ...teamsComputer("Acme"), kind: "sandbox" }];
+      },
+      message:
+        "This sandbox belongs to Acme. Change this in Settings \u25B8 Acme.",
+    },
+    {
+      name: "the host's credential while authn is out of reach",
+      arrange: failFetch,
+      message:
+        "This sandbox belongs to a team. Change this in Settings \u25B8 your team.",
+    },
+  ])(
+    "calls a team's sandbox with a sign-in a sandbox, from $name",
+    async ({ arrange, message }) => {
+      await signInAndEnroll();
+      await writeHostCredential("device-credentials.json", TEAM_CLAIMS);
+      await seedSomethingToChange();
+      runHost("host-test-1", {});
+      arrange();
+
+      await expectRefusedWithoutWriting(
+        setOne,
+        CLI_ERROR_CODES.CONFIG_TEAM_HOST,
+        message,
+      );
+    },
+  );
+
   it("still answers the four reads on a team's computer", async () => {
     await signInAndEnroll();
     await seedSomethingToChange();

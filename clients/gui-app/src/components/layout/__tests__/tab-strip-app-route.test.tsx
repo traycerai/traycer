@@ -67,6 +67,14 @@ vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
 vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
   VisibleScreenPublisher: () => null,
 }));
+// Always mounted by RootComponent too, and it takes connector links from the
+// runner host this harness does not build.
+vi.mock("@/components/layout/bridges/connector-link-bridge", () => ({
+  ConnectorLinkBridge: () => null,
+}));
+vi.mock("@/components/connector-app-link-host", () => ({
+  ConnectorAppLinkHost: () => null,
+}));
 vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
   useAppIconBadge: () => undefined,
 }));
@@ -140,7 +148,10 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
-  const client = { getActiveHostId: () => null };
+  const client = {
+    getActiveHostId: () => null,
+    onChange: () => () => undefined,
+  };
   return {
     ...actual,
     useHostClient: () => client,
@@ -150,6 +161,9 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
+vi.mock("@/components/layout/voice/call-outcome-notice", () => ({
+  CallOutcomeNotice: () => null,
+}));
 vi.mock("@/components/layout/bridges/tray-open-epic-bridge", () => ({
   TrayOpenEpicBridge: () => null,
 }));

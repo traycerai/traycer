@@ -682,7 +682,6 @@ describe("Save and next queue", () => {
         query=""
         differs={false}
         listSegment="computers"
-        canEdit
         reveal={reveal}
         onQueryChange={() => undefined}
         onToggleDiffers={() => undefined}

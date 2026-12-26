@@ -54,6 +54,7 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 interface TestDndEvent {
   readonly active: {
     readonly data: { readonly current: unknown };
@@ -2724,7 +2725,7 @@ describe("<QueuedMessagePanel /> with a carried front row from the real store", 
     });
     const sendOne = (): string => {
       const action = handle.store.getState().sendMessage({
-        content: content("carried drag prompt"),
+        content: sendable(content("carried drag prompt")),
         sender: { type: "user", userId: "owner-carry-dnd" },
         settings: SETTINGS,
         attachments: [],

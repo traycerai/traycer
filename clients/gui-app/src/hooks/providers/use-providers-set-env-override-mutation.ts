@@ -4,11 +4,17 @@ import type {
   RequestOfMethod,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import { readServingTierHostId } from "@/lib/host/app-serving-decision";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useHostMutation } from "@/hooks/host/use-host-query";
-import { useSettingsSave } from "@/hooks/environment/use-settings-save";
-import { providerStateAnswer } from "@/hooks/providers/provider-state-answer";
+import { useKeptSettingsSave } from "@/hooks/environment/use-settings-save";
+import { providerVariableChange } from "@/hooks/providers/kept-provider-changes";
+import { savedProviderAnswer } from "@/hooks/providers/provider-state-answer";
+import {
+  keptProviderSaves,
+  type KeptChange,
+} from "@/lib/environment/kept-saves";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
@@ -24,6 +30,8 @@ const SAVED_KINDS = ["env_override"] as const;
 export function useProvidersSetEnvOverride(
   readValue: () => string | null,
   clearValueInput: () => void,
+  /** For a caller whose next step runs on the computer with the variable. */
+  untilComputerHasIt: boolean,
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "providers.setEnvOverride">,
   HostRpcError,
@@ -32,7 +40,22 @@ export function useProvidersSetEnvOverride(
 > {
   const client = useHostClient();
   const queryClient = useQueryClient();
-  const prepareSave = useSettingsSave(client, SAVED_KINDS);
+  const prepareSave = useKeptSettingsSave(
+    client,
+    SAVED_KINDS,
+    keptProviderSaves,
+  );
+  const changeOf = ({
+    providerId,
+    key,
+    value,
+  }: RequestOfMethod<
+    HostRpcRegistry,
+    "providers.setEnvOverride"
+  >): KeptChange<ProvidersListResponse> | null =>
+    untilComputerHasIt
+      ? null
+      : providerVariableChange(providerId, key, { key, value });
   const cloudSource = useEnvironmentCloud();
   return useHostMutation<
     HostRpcRegistry,
@@ -50,13 +73,14 @@ export function useProvidersSetEnvOverride(
           { method: "providers.setEnvOverride", request },
           followClient.getActiveHostId(),
           pressedOn,
+          changeOf(request),
         ),
       answerSaved: ({ request, client: savedOn }) =>
-        providerStateAnswer(
-          savedOn,
-          request.providerId,
-          "providers.setEnvOverride",
-        ),
+        savedProviderAnswer(queryClient, savedOn, {
+          providerId: request.providerId,
+          method: "providers.setEnvOverride",
+          change: changeOf(request),
+        }),
     },
     options: {
       mutationKey: providersMutationKeys.setEnvOverride(),

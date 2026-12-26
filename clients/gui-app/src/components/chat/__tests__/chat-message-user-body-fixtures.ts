@@ -89,6 +89,48 @@ export function deliveryUserActions(
   };
 }
 
+export const INLINE_EDIT_INITIAL_CONTENT: JsonContent = {
+  type: "doc",
+  content: [
+    {
+      type: "paragraph",
+      content: [{ type: "text", text: "Edit this message" }],
+    },
+  ],
+};
+
+export function editingUserActions(
+  content: JsonContent,
+): ChatMessageUserActions {
+  return {
+    type: "user",
+    deliveryPhase: null,
+    enabled: true,
+    confirmingDelete: false,
+    editing: {
+      isActive: true,
+      initialContent: content,
+      currentContent: content,
+      pending: false,
+      canSubmit: false,
+      slashProviderId: "claude",
+      slashProfileId: null,
+      mentionRoots: [],
+      fallbackToGlobalMentionRoots: true,
+      currentEpicId: "epic-1",
+      currentChatId: "chat-1",
+      clearsLaterMessages: false,
+      onSnapshot: () => undefined,
+      onSubmit: () => undefined,
+      onCancel: () => undefined,
+    },
+    onEdit: () => undefined,
+    onDeleteRequest: () => undefined,
+    onDeleteConfirm: () => undefined,
+    onDeleteCancel: () => undefined,
+  };
+}
+
 export const MARKS: CourierThreadMarks = {
   dayBefore: new Map(),
   botBubbleTime: new Map(),

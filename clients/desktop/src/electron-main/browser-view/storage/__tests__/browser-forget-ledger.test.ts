@@ -1246,24 +1246,32 @@ describe("bracketUnclearedForgets", () => {
   // CodeRabbit regression: the ledger's own domains list is bounded to
   // BROWSER_FORGET_LEDGER_MAX_DOMAINS for the wire, but the bracket's
   // accumulator is not - it exists precisely so a burst of forgets during a
-  // read cannot lose one to that bound. Recorded one at a time, the shape a
-  // real caller (a login import) actually forgets in.
+  // read cannot lose one to that bound. The last are recorded one at a time, the
+  // shape a real caller (a login import) actually forgets in; the rest in one
+  // go, as each record writes the ledger to disk.
   it("holds every site recorded while open past the ledger's own MAX_DOMAINS bound, is idempotent, and stops accumulating once closed", async () => {
     const bracket = bracketUnclearedForgets();
     const total = BROWSER_FORGET_LEDGER_MAX_DOMAINS + 5;
-    const domains: string[] = [];
-    const revisions: number[] = [];
-    for (let i = 0; i < total; i += 1) {
-      const domain = `site-${i}.example`;
-      domains.push(domain);
+    const domains = Array.from(
+      { length: total },
+      (_, i) => `site-${i}.example`,
+    );
+    const together = await recordForgottenBrowserSites(domains.slice(0, -10));
+    if (together === null) throw new Error("expected the batch to be recorded");
+    const revisions = [together];
+    for (const domain of domains.slice(-10)) {
       revisions.push(await recordForgottenBrowserSite(domain));
     }
     await markBrowserForgetLedgerClearedMany(revisions);
 
-    // The ledger's own rows stay bounded...
-    expect(
-      browserForgetLedgerDigestForHost("some-host").domains.length,
-    ).toBeLessThanOrEqual(BROWSER_FORGET_LEDGER_MAX_DOMAINS);
+    // The ledger's own rows stay bounded, the first five sites dropped...
+    const kept = browserForgetLedgerDigestForHost("some-host").domains.map(
+      (entry) => entry.domain,
+    );
+    expect(kept).toHaveLength(BROWSER_FORGET_LEDGER_MAX_DOMAINS);
+    for (const domain of domains.slice(0, 5)) {
+      expect(kept).not.toContain(domain);
+    }
 
     const closed = bracket.close();
     // ...but the bracket saw every one of them, including the first five the
@@ -1281,7 +1289,7 @@ describe("bracketUnclearedForgets", () => {
     const afterRevision = await recordForgottenBrowserSite("after-close.test");
     await markBrowserForgetLedgerCleared(afterRevision);
     expect(bracket.close().domains.has("after-close.test")).toBe(false);
-  }, 20_000);
+  });
 });
 
 describe("withoutUnclearedForgets", () => {

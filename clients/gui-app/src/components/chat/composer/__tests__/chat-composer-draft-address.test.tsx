@@ -91,6 +91,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
 }));
 // The tile-open seam: the terminal the refusal opens is recorded, not drawn.
@@ -218,6 +219,7 @@ vi.mock("@/hooks/composer/use-composer-paste", async (importOriginal) => ({
     onDragLeave: () => undefined,
     attachImageFiles: () => undefined,
     attachFiles: () => undefined,
+    resumeFileUpload: null,
     dragOverlayVariant: null,
     isIngestingImages: false,
     isResolvingFilePaths: false,
@@ -344,6 +346,7 @@ function mountComposer() {
         steerProtocolSupported
         autoPermissionModeProtocolSupported={null}
         ultracodeProtocolSupported={false}
+        supplyFiles={() => null}
         getDraftBlobBridgeSupported={() => false}
         getActiveTurnForSteer={() => null}
         editingQueueItemId={null}

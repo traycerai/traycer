@@ -5,6 +5,7 @@ import type { SetTaskKindRequest } from "@traycer/protocol/host/epic/task-kind";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import type { ListedTaskKind } from "@/lib/epics/listed-task-kind";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
@@ -19,6 +20,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The request, plus the host that serves the task. */
 export interface SetTaskKindVariables extends SetTaskKindRequest {
+  readonly kind: ListedTaskKind;
   readonly hostId: string;
 }
 
@@ -64,7 +66,7 @@ function readsTask(queryKey: readonly unknown[], epicId: string): boolean {
 }
 
 /** What a failed change of kind says, by the kind asked for. */
-function setTaskKindFailed(kind: SetTaskKindRequest["kind"]): string {
+function setTaskKindFailed(kind: ListedTaskKind): string {
   return kind === "factory"
     ? "Couldn't make this task a factory."
     : "Couldn't make this factory a task.";

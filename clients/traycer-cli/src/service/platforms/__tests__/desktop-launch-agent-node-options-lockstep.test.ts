@@ -5,8 +5,8 @@
  * `inject-host-launch-agent.cjs` is a CommonJS prepack script in a package that
  * does not depend on this one, so it cannot import {@link HOST_V8_FLAGS} and
  * necessarily HARDCODES the value. Duplication that nothing checks is how the
- * two stop agreeing: the 16 -> 64 raise had to find this second copy by
- * grepping, and the next change to the cap has no reason to look.
+ * two stop agreeing, and a change to the cap has no reason to look for a
+ * second copy.
  *
  * ## What drift actually costs, stated honestly
  *
@@ -17,14 +17,13 @@
  * `--max-semi-space-size` and re-appends the canonical one. So a stale plist
  * mis-sizes the supervisor's own young generation and nothing else; the host
  * gets the right cap either way. That strip is deliberate and is what carries
- * the raise to machines nobody reinstalls.
+ * a changed cap to machines nobody reinstalls.
  *
  * It is still worth pinning. A plist that disagrees with the source of truth is
  * what an operator sees in `launchctl print`, and a value that looks
  * authoritative while being ignored is a worse thing to debug than one that is
- * merely wrong. And the reasoning for the number - the allocation bursts it has
- * to sit above, and the kill criterion that reverts it - lives in one place; a
- * second copy drifting away from that comment is how the number becomes folklore.
+ * merely wrong. And the reasoning for the number lives in one place; a second
+ * copy drifting away from that comment is how the number becomes folklore.
  *
  * This test lives in the CLI package rather than the desktop one because this
  * package owns the source of truth, and it reads the desktop's file by path (no
@@ -63,7 +62,7 @@ function readInjectScript(): string {
  *
  * Throws rather than returning null on a miss, because every caller here would
  * otherwise assert against `undefined` and report "expected undefined to be
- * --max-semi-space-size=64" - which reads as a drifted VALUE when the actual
+ * --max-semi-space-size=16" - which reads as a drifted VALUE when the actual
  * failure is a renamed or restructured constant, and sends the reader to the
  * wrong file.
  */

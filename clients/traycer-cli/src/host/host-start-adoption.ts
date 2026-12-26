@@ -3,8 +3,8 @@ import {
   consumeHostStartAdoption as consumeAtHome,
   readHostStartAdoptionNonce as readNonceAtHome,
   readHostRestartSuccessorNonce,
-  type HostStartAdoptionLease,
   type HostStartAdoptionConsumeResult,
+  type PublishedHostStartAdoptionLease,
 } from "@traycer-clients/shared/host-start-adoption";
 import {
   acquireUpdateAttemptLock,
@@ -34,6 +34,7 @@ export {
   type HostStartAdoptionGrant,
   type HostStartAdoptionConsumeResult,
   type HostStartAdoptionPublisher,
+  type PublishedHostStartAdoptionLease,
 } from "@traycer-clients/shared/host-start-adoption";
 
 export async function publishHostStartAdoption(
@@ -41,7 +42,7 @@ export async function publishHostStartAdoption(
   options: WithCliUpdateContenderOptions,
   serviceLabel: string,
   origin: HostStartOrigin,
-): Promise<HostStartAdoptionLease> {
+): Promise<PublishedHostStartAdoptionLease> {
   const publishedAtMs = Date.now();
   await retireExitedTeardownProcessesForStart(capability, () =>
     requireCliUpdateMutationCapability(capability, options),
@@ -70,6 +71,7 @@ export async function publishHostStartAdoption(
       }
     },
     cancel: () => lease.cancel(),
+    withdraw: () => lease.withdraw(),
   };
 }
 
@@ -97,6 +99,18 @@ export async function findHostStartAdoptionNonce(
     });
     return null;
   }
+}
+
+/**
+ * The nonce a live publisher is offering this service label right now. Unlike
+ * {@link readHostStartAdoptionNonce} it never waits for an update's grant, so
+ * a supervisor can ask it from inside its own admission.
+ */
+export function readOfferedHostStartAdoptionNonce(
+  environment: Environment,
+  serviceLabel: string,
+): Promise<string | null> {
+  return readNonceAtHome(hostHomeDir(environment), serviceLabel);
 }
 
 export async function readHostStartAdoptionNonce(

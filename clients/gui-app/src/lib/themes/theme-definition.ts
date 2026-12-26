@@ -110,6 +110,7 @@ export const themeTokens = [
   },
 ] as const;
 export type ThemeToken = (typeof themeTokens)[number]["key"];
+export type ThemeColors = Partial<Record<ThemeToken, string>>;
 export const themeTokenNames = themeTokens.map((token) => token.key);
 export function isThemeToken(value: string): value is ThemeToken {
   return themeTokens.some((token) => token.key === value);

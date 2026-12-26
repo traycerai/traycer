@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   BrowserScreencastClientFrame,
@@ -205,6 +206,14 @@ function Harness(props: {
           data-testid="ime-input"
           {...session.imeHandlers}
         />
+        {(["cut", "copy"] as const).map((action) => (
+          <button
+            key={action}
+            type="button"
+            data-testid={action}
+            onClick={() => session.chooseTouchMenuAction(action)}
+          />
+        ))}
       </div>
     </div>
   );
@@ -1377,4 +1386,115 @@ describe("useScreencastSession input the browser abandons", () => {
     });
     expect(pointers(harness)).toEqual(["down", "up"]);
   });
+});
+
+describe("useScreencastSession cut after a takeover", () => {
+  const originalClipboard = Object.getOwnPropertyDescriptor(
+    navigator,
+    "clipboard",
+  );
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    if (originalClipboard === undefined)
+      Reflect.deleteProperty(navigator, "clipboard");
+    else Object.defineProperty(navigator, "clipboard", originalClipboard);
+  });
+
+  it.each([
+    { ending: "a failed frame", kind: "failed" },
+    { ending: "a complete frame", kind: "complete" },
+    { ending: "closing the tile", kind: "closed" },
+  ] as const)(
+    "$ending ends the wait and tells the person once",
+    async ({ kind }) => {
+      vi.stubGlobal(
+        "ClipboardItem",
+        class {
+          readonly items: Record<string, Promise<Blob>>;
+          constructor(items: Record<string, Promise<Blob>>) {
+            this.items = items;
+          }
+        },
+      );
+      const writes: Promise<Blob>[] = [];
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          write: async (
+            items: { readonly items: Record<string, Promise<Blob>> }[],
+          ) => {
+            const text = items[0].items["text/plain"];
+            writes.push(text);
+            await text;
+          },
+        },
+      });
+      let toasted: () => void = () => undefined;
+      const nextTold = (): Promise<void> =>
+        new Promise<void>((resolve) => {
+          toasted = resolve;
+        });
+      const error = vi.spyOn(toast, "error").mockImplementation(() => {
+        toasted();
+        return "toast";
+      });
+      const harness = createScreencastClientHarness("cut-after-takeover", {
+        major: 2,
+        minor: 9,
+      });
+      const view = render(<Harness client={harness.client} />);
+      act(() => {
+        harness.setStatus("open");
+      });
+      act(() => {
+        fireEvent.focus(view.getByTestId("ime-input"));
+      });
+      act(() => {
+        harness.emitServerFrame({
+          kind: "armed",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+        });
+      });
+      act(() => {
+        fireEvent.click(view.getByTestId("cut"));
+        fireEvent.click(view.getByTestId("copy"));
+      });
+      expect(
+        harness.sentClientFrames.filter((f) => f.kind === "touchMenuAction"),
+      ).toHaveLength(2);
+
+      // The copy fails with the takeover; the cut goes on waiting.
+      const copyFailed = nextTold();
+      act(() => {
+        harness.emitServerFrame({
+          kind: "revoked",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          cause: "stolen",
+        });
+      });
+      await copyFailed;
+      await expect(writes[1]).rejects.toThrow();
+      expect(error).toHaveBeenCalledExactlyOnceWith("Could not copy text");
+
+      const cutFailed = nextTold();
+      act(() => {
+        if (kind === "closed") view.unmount();
+        else
+          harness.emitServerFrame(
+            kind === "failed"
+              ? { kind, hasBinaryPayload: false, reason: "the capture stopped" }
+              : { kind, hasBinaryPayload: false },
+          );
+      });
+      await cutFailed;
+
+      await expect(writes[0]).rejects.toThrow();
+      expect(error).toHaveBeenCalledTimes(2);
+    },
+  );
 });

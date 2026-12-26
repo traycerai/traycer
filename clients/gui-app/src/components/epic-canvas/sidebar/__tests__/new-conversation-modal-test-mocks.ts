@@ -80,7 +80,11 @@ vi.mock(
   }),
 );
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: () => false,
+    preparation: null,
+    line: null,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 vi.mock("@/components/composer/pool-composer-actions", () => ({
@@ -150,6 +154,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
       submitTarget: target,
       hostLabelFor: () => target.hostLabel,
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     };
   },
 }));
@@ -395,6 +402,7 @@ vi.mock("@/stores/epics/canvas/store", () => ({
         if (testState.titleWriteError !== null) throw testState.titleWriteError;
       }),
       clearChatTitlePending: vi.fn(),
+      closeConfirmedDeletedAgentTiles: vi.fn(),
     }),
   },
 }));

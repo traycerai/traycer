@@ -1,5 +1,13 @@
 import { encodeManagedCliOpen } from "@traycer/protocol/host/managed-cli-auth";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   createLocalGrantRpcSocketFactory,
   type LocalGrantRpcSocketFactory,
@@ -12,6 +20,7 @@ import { readHostPidMetadata } from "../../host/pid-metadata";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import { resolveHostAuth } from "../host-auth";
 import { createManagedHostRequest, PLAIN_DISPATCH } from "../host-rpc";
+import { loadHostContract } from "../host-contract";
 import {
   isManagedCliAuth,
   MANAGED_ACCOUNT_UNCONFIRMED,
@@ -85,6 +94,11 @@ function storeCredential(token: string, identity: ManagedCliIdentity): void {
 }
 
 let peer: LocalGrantRpcSocketFactory;
+
+// The first call loads it, and fake time would run on while it does.
+beforeAll(async () => {
+  await loadHostContract();
+});
 
 beforeEach(() => {
   vi.resetAllMocks();

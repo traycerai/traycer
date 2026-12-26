@@ -23,7 +23,10 @@ import {
   a2aSendDeliveryView,
   type A2ASendDeliveryView,
 } from "./a2a-send-delivery";
-import type { SegmentEndState } from "@/stores/composer/chat-store";
+import type {
+  SegmentEndState,
+  ToolSegment as ToolSegmentData,
+} from "@/stores/composer/chat-store";
 import { deriveA2ASendCollapsibleKey } from "@/components/chat/chat-collapsible-key";
 import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find";
 import { ChatMessageTimestamp } from "@/components/chat/chat-message-timestamp";
@@ -45,6 +48,7 @@ import { AgentMessageBody } from "./agent-message-body";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
 import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { ReplyExpectedIcon, ReplyExpectedNote } from "./reply-expected";
+import { ProposalRequestShell } from "./request-shell";
 import { SegmentCard } from "./segment-card";
 import { SegmentPanel } from "./segment-panel";
 import { SegmentRow } from "./segment-row";
@@ -71,15 +75,20 @@ import { ManagedCommandStartSegment } from "./managed-command-start-segment";
 import { SkillChangeCard } from "./skill-change-card";
 import { isTraycerBrowserReplToolName } from "@traycer/protocol/host/agent/gui/browser-tools";
 import { McpAppRow } from "./mcp-app-row";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
+import { DashboardPreviewCard } from "./dashboard-preview-card";
 import { FeedbackDraftCard } from "./feedback-draft-card";
+import { ChannelRequest } from "./channel-request";
 import { ConnectorProposalLive } from "./connector-proposal-live";
 import { DeferredTriggerProposal } from "./deferred-trigger-proposal";
 import { TriggerProposalLive } from "./trigger-proposal-live";
+import { WebhookCardLive } from "./webhook/webhook-card-live";
 import type {
   ConnectorProposalStamp,
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
 import { ArtifactRow } from "./artifact-row";
 import { ToolImageGallery } from "./tool-image-gallery";
 import { genericToolRowName } from "./tool-row-display";
@@ -108,6 +117,9 @@ interface ToolSegmentProps {
   // Where a cross-host send stands. Non-null adds the offline note or turns
   // the card to not-delivered for the receiving host (`a2aSendDeliveryView`).
   agentMessageDelivery: AgentMessageDelivery | null;
+  // The block's own status, the only one that tells a completed call from one
+  // that failed with no error text. A dashboard preview is drawn by it alone.
+  status?: ToolSegmentData["status"];
   isStreaming: boolean;
   // Terminal outcome when the turn ended mid-call (else null): drives a neutral
   // "stopped"/"superseded" badge instead of a spinner.
@@ -138,6 +150,8 @@ interface ToolSegmentProps {
   connectorProposal?: ConnectorProposalStamp;
   triggerProposal?: TriggerProposalStamp;
   deferredTriggerProposal?: DeferredTriggerProposalStamp;
+  // One of the bot's webhooks, as its card. Absent for every other call.
+  webhook?: WebhookStamp;
   // The skill change of a block the host wrote for one (null otherwise).
   // Routes the block to the skill card.
   skillChange: ToolCallSkillChange | null;
@@ -305,6 +319,15 @@ function renderToolStreamingFooter(props: {
 }
 
 function renderTriggerProposal(props: ToolSegmentProps) {
+  if (props.webhook !== undefined) {
+    return (
+      <WebhookCardLive
+        blockId={props.id}
+        stamp={props.webhook}
+        startedAt={props.startedAt}
+      />
+    );
+  }
   if (props.deferredTriggerProposal !== undefined) {
     return (
       <DeferredTriggerProposal
@@ -324,20 +347,55 @@ function renderTriggerProposal(props: ToolSegmentProps) {
   return null;
 }
 
+function renderConnectorProposal(
+  props: ToolSegmentProps,
+  {
+    catalogueId,
+    channel,
+    dismissed,
+    place,
+    purpose,
+    repository,
+  }: ConnectorProposalStamp,
+) {
+  if (channel !== undefined) {
+    return (
+      <ChannelRequest
+        blockId={props.id}
+        catalogueId={catalogueId}
+        channel={channel}
+        dismissed={dismissed}
+        keepsDismissed={false}
+        renderRequest={(request) => (
+          <ProposalRequestShell
+            blockId={props.id}
+            request={request}
+            askedAt={props.startedAt}
+          />
+        )}
+      />
+    );
+  }
+  return (
+    <ConnectorProposalLive
+      blockId={props.id}
+      catalogueId={catalogueId}
+      purpose={purpose}
+      dismissed={dismissed}
+      repository={repository}
+      place={place}
+      environmentResolver={undefined}
+      connect={undefined}
+      dismiss={undefined}
+    />
+  );
+}
+
 export function ToolSegment(props: ToolSegmentProps) {
   const proposal = renderTriggerProposal(props);
   if (proposal !== null) return proposal;
   if (props.connectorProposal !== undefined) {
-    return (
-      <ConnectorProposalLive
-        blockId={props.id}
-        catalogueId={props.connectorProposal.catalogueId}
-        dismissed={props.connectorProposal.dismissed}
-        environmentResolver={undefined}
-        connect={undefined}
-        dismiss={undefined}
-      />
-    );
+    return renderConnectorProposal(props, props.connectorProposal);
   }
   if (props.toolName === "image_generation" && props.variant === "card") {
     return (
@@ -398,7 +456,6 @@ export function ToolSegment(props: ToolSegmentProps) {
       <SkillChangeCard
         change={props.skillChange}
         findUnitId={props.headerFindUnitId}
-        look="card"
       />
     );
   }
@@ -427,6 +484,18 @@ export function ToolSegment(props: ToolSegmentProps) {
         command={runShellCommand(props.inputDetail)}
         variant={props.variant}
         headerFindUnitId={props.headerFindUnitId}
+      />
+    );
+  }
+  const { status } = props;
+  const previewed =
+    status === undefined ? null : dashboardPreviewCall({ ...props, status });
+  if (previewed !== null) {
+    return (
+      <DashboardPreviewCard
+        call={previewed}
+        renderRequest={undefined}
+        fallback={<GenericToolSegment {...props} />}
       />
     );
   }
@@ -615,7 +684,10 @@ function GenericToolHeader(props: GenericToolHeaderProps) {
   const Icon = isTraycerBrowserReplToolName(props.toolName) ? Globe2 : Wrench;
   const label = genericToolRowName(props.toolName);
   const status = (
-    <span className="ml-auto flex shrink-0 items-center gap-1.5">
+    <span
+      data-find-skip=""
+      className="ml-auto flex shrink-0 items-center gap-1.5"
+    >
       <ToolHeaderElapsedLabel elapsed={props.elapsed} />
       <ToolBadge state={props.badgeState} endState={props.endState} />
     </span>
@@ -685,24 +757,20 @@ function ToolHeaderElapsedLabel(props: {
 }) {
   if (props.elapsed.kind === "live") {
     return (
-      <span data-find-skip className="contents">
-        <ElapsedTime
-          startedAt={props.elapsed.startedAt}
-          durationMs={null}
-          isStreaming
-        />
-      </span>
+      <ElapsedTime
+        startedAt={props.elapsed.startedAt}
+        durationMs={null}
+        isStreaming
+      />
     );
   }
   if (props.elapsed.kind === "static") {
     return (
-      <span data-find-skip className="contents">
-        <ElapsedTime
-          startedAt={null}
-          durationMs={props.elapsed.durationMs}
-          isStreaming={false}
-        />
-      </span>
+      <ElapsedTime
+        startedAt={null}
+        durationMs={props.elapsed.durationMs}
+        isStreaming={false}
+      />
     );
   }
   return null;

@@ -39,8 +39,8 @@ listenForErrorReportOptIn(self);
 
 installEpicRuntimeCore(
   startEpicRuntimeWorkerHost(createMessageTargetTransport(scope)),
-  (host) => {
-    const factories = buildProxiedRuntimeFactories(host);
+  (host, facts) => {
+    const factories = buildProxiedRuntimeFactories(host, facts);
     const { laneSelection } = factories;
     return {
       ...factories,

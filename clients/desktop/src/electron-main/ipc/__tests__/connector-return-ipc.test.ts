@@ -597,4 +597,63 @@ describe("ConnectorReturnInbox", () => {
       ),
     ).toBeNull();
   });
+
+  it("brings the app forward for an unknown Try again link and gives one window only its id", () => {
+    const { inbox, bridge, docs, windows } = setup(["recent", "old"]);
+    hydrate(bridge, docs, "recent", [], "doc-recent");
+    hydrate(bridge, docs, "old", [], "doc-old");
+    const retry = { attemptId: ATTEMPT_C, receipt: null };
+    inbox.receive(retry);
+
+    expect(bridge.sends).toEqual([
+      {
+        windowId: "recent",
+        channel: RunnerHostEvent.connectorReturnAvailable,
+        payload: undefined,
+      },
+    ]);
+    const recent = docs.get("recent");
+    if (recent === undefined) throw new Error("missing recent fixture");
+    const take = (): unknown =>
+      bridge.sync(
+        RunnerHostSync.takeConnectorReturn,
+        recent,
+        recent.mainFrame,
+        "doc-recent",
+      );
+    expect(take()).toStrictEqual(retry);
+    expect(windows.focusById).toHaveBeenCalledExactlyOnceWith("recent");
+
+    // Opened again: the app comes forward, and nothing is handed out twice.
+    inbox.receive(retry);
+    expect(windows.focusById).toHaveBeenCalledTimes(2);
+    expect(bridge.sends).toHaveLength(1);
+    expect(take()).toBeNull();
+  });
+
+  it("gives Try again to the window that started the attempt, apart from its return", () => {
+    const { inbox, bridge, docs } = setup(["recent", "owner"]);
+    hydrate(bridge, docs, "recent", [], "doc-recent");
+    hydrate(bridge, docs, "owner", [ATTEMPT_A], "doc-owner");
+    const returned = delivery(ATTEMPT_A, "fake-receipt-before-retry");
+    const retry = { attemptId: ATTEMPT_A, receipt: null };
+    inbox.receive(returned);
+    inbox.receive(retry);
+
+    expect(bridge.sends.map((send) => send.windowId)).toEqual([
+      "owner",
+      "owner",
+    ]);
+    const owner = docs.get("owner");
+    if (owner === undefined) throw new Error("missing owner fixture");
+    const take = (): unknown =>
+      bridge.sync(
+        RunnerHostSync.takeConnectorReturn,
+        owner,
+        owner.mainFrame,
+        "doc-owner",
+      );
+    expect(take()).toStrictEqual(returned);
+    expect(take()).toStrictEqual(retry);
+  });
 });

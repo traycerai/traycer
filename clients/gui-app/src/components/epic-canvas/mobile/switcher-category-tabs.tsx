@@ -120,7 +120,7 @@ function fadeClassForEdges(edges: ScrollEdges): string | null {
  * `TabsList` whose triggers take natural width and scroll horizontally when the
  * categories overflow phone width, then - pinned outside the scroller, so it
  * never scrolls away - a "More" menu holding the panels the user turned off in
- * Settings > Layout. Rendered inside the sheet's `Tabs` root so chip selection
+ * Settings' Layout tab. Rendered inside the sheet's `Tabs` root so chip selection
  * flows through Radix; a More pick goes through `onSelect`, the same handler.
  * A panel picked from More gets its chip at the end of the bar while it is
  * shown, so the shown panel is always a selected tab, named on screen and
@@ -237,7 +237,7 @@ export function SwitcherCategoryTabs(props: {
 }
 
 /**
- * The trailing "More" entry: the panels turned off in Settings > Layout, which
+ * The trailing "More" entry: the panels turned off in Settings' Layout tab, which
  * stay reachable here because the phone has no other route to their contents.
  * Picking one selects it exactly as its chip would. The button and its items
  * are the 44px touch targets the bar's chips are; `min-h-[44px]` and not

@@ -1,12 +1,24 @@
 import {
   browserScreencastServerFrameSchema,
+  browserScreencastV214,
+  browserScreencastV215,
+  browserScreencastV216,
+  BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
+  BROWSER_SCREENCAST_RESIZED_EMBEDS_MINOR,
+  BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
   browserScreencastServerFrameV25Schema,
   browserScreencastServerFrameV26Schema,
   browserScreencastServerFrameV27Schema,
+  browserScreencastServerFrameV28Schema,
   BROWSER_SCREENCAST_CHANNEL_TOUCH_MINOR,
   BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
+  BROWSER_SCREENCAST_LONG_TYPING_MINOR,
+  BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
+  BROWSER_TOUCH_PICTURE_LIMIT,
+  type BrowserTouchPicture,
   BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
+  BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   BROWSER_SCREENCAST_TOUCH_GESTURES_MINOR,
   browserScreencastServerFrameV22Schema,
@@ -56,6 +68,7 @@ export type BrowserScreencastStreamClientOptions =
  */
 export class BrowserScreencastStreamClient {
   private readonly session: IStreamSession;
+  private live = false;
   private readonly callbacks: BrowserScreencastStreamCallbacks;
   private closed: boolean;
 
@@ -68,13 +81,67 @@ export class BrowserScreencastStreamClient {
       this.handleServerFrame(envelope, binaryPayload);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
+      this.live = status === "open";
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
     });
   }
 
+  servesResizedEmbeds(): boolean {
+    const v = this.session.getNegotiatedSchemaVersion();
+    return (
+      v !== null &&
+      v.major === 2 &&
+      v.minor >= BROWSER_SCREENCAST_RESIZED_EMBEDS_MINOR
+    );
+  }
+
+  private supportsTypingStamp(): boolean {
+    const v = this.session.getNegotiatedSchemaVersion();
+    return (
+      !this.closed &&
+      v?.major === 2 &&
+      v.minor >= BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR
+    );
+  }
+
+  servesTouchPictures(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      !this.closed &&
+      version?.major === 2 &&
+      version.minor >= BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR
+    );
+  }
+
+  sendTouchPicture(header: BrowserTouchPicture, bytes: Uint8Array): boolean {
+    if (
+      !this.live ||
+      !this.servesTouchPictures() ||
+      bytes.length > BROWSER_TOUCH_PICTURE_LIMIT ||
+      bytes.length <= header.stripBytes
+    )
+      return false;
+    this.session.sendClientFrame(header, bytes);
+    return true;
+  }
+
   sendClientFrame(frame: BrowserScreencastClientFrame): void {
+    if (frame.kind === "touchPicture" || frame.kind === "typingPicture") return;
+    if (
+      frame.kind === "keyboard" &&
+      frame.typing &&
+      !this.supportsTypingStamp()
+    )
+      return;
     if (this.closed) return;
     const version = this.session.getNegotiatedSchemaVersion();
+    if (
+      (frame.kind === "relayReady" ||
+        frame.kind === "relayPromoted" ||
+        frame.kind === "relayCancel") &&
+      !this.servesRelayHandoff()
+    )
+      return;
     if (frame.kind === "composition" && !this.servesComposition()) return;
     if (
       (frame.kind === "touchSelectionHandle" ||
@@ -238,25 +305,76 @@ export class BrowserScreencastStreamClient {
     );
   }
 
+  /**
+   * Whether the host serves `@2.14` or later: it queues long typing for every
+   * tab. `false` until a version is negotiated, as an older host, which drops
+   * what is over 32 waiting steps.
+   */
+  servesLongTyping(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_LONG_TYPING_MINOR))
+    );
+  }
+
+  /**
+   * Whether the host serves `@2.12` or later: it names each page's first
+   * picture (`videoMark`) and answers `videoMarkNeeded`. `false` until a
+   * version is negotiated.
+   */
+  servesVideoMarks(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_VIDEO_MARK_MINOR))
+    );
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
     this.session.close();
   }
 
+  private servesRelayHandoff(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 2 &&
+      version.minor >= BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR
+    );
+  }
+
   private handleServerFrame(
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const schema = this.servesTouchGestures()
-      ? browserScreencastServerFrameSchema
-      : this.servesFieldHints()
-        ? browserScreencastServerFrameV27Schema
-        : this.supportsNativeTouch()
-          ? browserScreencastServerFrameV26Schema
-          : this.servesComposition()
-            ? browserScreencastServerFrameV25Schema
-            : browserScreencastServerFrameV22Schema;
+    const negotiated = this.session.getNegotiatedSchemaVersion();
+    const schema =
+      negotiated !== null &&
+      negotiated.major === 2 &&
+      negotiated.minor >= BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR
+        ? browserScreencastServerFrameSchema
+        : this.servesTouchPictures()
+          ? browserScreencastV216.serverFrameSchema
+          : this.servesRelayHandoff()
+            ? browserScreencastV215.serverFrameSchema
+            : this.servesVideoMarks()
+              ? browserScreencastV214.serverFrameSchema
+              : this.servesTouchGestures()
+                ? browserScreencastServerFrameV28Schema
+                : this.servesFieldHints()
+                  ? browserScreencastServerFrameV27Schema
+                  : this.supportsNativeTouch()
+                    ? browserScreencastServerFrameV26Schema
+                    : this.servesComposition()
+                      ? browserScreencastServerFrameV25Schema
+                      : browserScreencastServerFrameV22Schema;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       // Issue paths only - a `dialogOpened` frame carries page-authored text

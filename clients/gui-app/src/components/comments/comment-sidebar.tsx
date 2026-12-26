@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { MessageSquarePlus, MessageSquareWarning } from "lucide-react";
 import { type CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
+import { HIDDEN_WHILE_TYPING_CLASS } from "@/components/epic-canvas/mobile/hidden-while-typing";
 import { cn } from "@/lib/utils";
 import { shortcutHintsVisible } from "@/lib/keybindings/shortcut-hints";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
@@ -17,6 +18,7 @@ import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending
 import {
   useActiveThreadId,
   useCommentThreadsStore,
+  useFlashThread,
 } from "@/stores/comments/comment-threads-store";
 import {
   filterThreadsByStatus,
@@ -102,6 +104,9 @@ export function CommentSidebar(props: CommentSidebarProps) {
   } = props;
 
   const [filter, setFilter] = useState<CommentThreadStatusFilter>("open");
+  // Every way of opening a comment, a pin or a toast say, files a new flash.
+  const opened = useFlashThread(epicId);
+  const [seenOpened, setSeenOpened] = useState(opened);
   const activeThreadId = useActiveThreadId(epicId);
   const setActiveThread = useCommentThreadsStore((s) => s.setActiveThread);
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
@@ -132,6 +137,19 @@ export function CommentSidebar(props: CommentSidebarProps) {
     [laneDroppedAt, laneThreads, query.data],
   );
   const threads = useThreadsWithPending(epicId, artifactId, resolved);
+
+  // An unresolved comment that is opened behind the Resolved filter gets its
+  // card on screen, once: a filter picked after that stays.
+  if (opened !== seenOpened) {
+    const thread = threads?.find(
+      ({ threadId }) => threadId === opened?.threadId,
+    );
+    if (opened === null || thread !== undefined) {
+      setSeenOpened(opened);
+      if (filter === "resolved" && thread?.resolved === false)
+        setFilter("open");
+    }
+  }
 
   const pinNumbers = useMemo((): ReadonlyMap<string, number> | null => {
     if (
@@ -199,8 +217,11 @@ export function CommentSidebar(props: CommentSidebarProps) {
     >
       <Tabs
         value={filter}
-        onValueChange={(v) => setFilter(v as CommentThreadStatusFilter)}
-        className="px-3 pt-2"
+        onValueChange={(v) => {
+          setSeenOpened(opened);
+          setFilter(v as CommentThreadStatusFilter);
+        }}
+        className={cn("px-3 pt-2", HIDDEN_WHILE_TYPING_CLASS)}
       >
         <TabsList className="w-full">
           <TabsTrigger value="open">Open</TabsTrigger>
@@ -382,7 +403,12 @@ function ThreadList(
   return (
     <div className="flex flex-col gap-3">
       {multiple ? (
-        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 bg-background py-1">
+        <div
+          className={cn(
+            "sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 bg-background py-1",
+            HIDDEN_WHILE_TYPING_CLASS,
+          )}
+        >
           <Button
             type="button"
             variant="ghost"

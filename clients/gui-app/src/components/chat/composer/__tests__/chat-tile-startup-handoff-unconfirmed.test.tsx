@@ -1,459 +1,312 @@
 /**
- * Text typed before the chat's host answers: discarded when access is refused,
- * not carried into a new window or out of an owned agent chat whose message
- * box closes, and kept mounted while its confirmed pane is hidden. Setup:
- * `chat-tile-startup-handoff-test-support.tsx`.
+ * Text typed before the chat's host answers, when no answer lets it be sent:
+ * stored as the chat's draft when access is refused, the chat moves to a new
+ * window, its message box closes or the window goes, and dropped when the
+ * account changed. What is typed after the box went is kept for the chat's own
+ * box. A confirmed editor stays mounted while its pane is hidden.
+ * Setup: `chat-tile-startup-handoff-test-support.tsx`.
  */
 import {
   address,
   answers,
-  CHAT,
-  ChatLowerDock,
-  composerLocks,
+  chatDraftKey,
   draftStore,
-  EPIC,
-  harnessRow,
+  keys,
+  maySave,
   installChatTileStartupHandoffHooks,
-  queryClient,
-  RESTORED_BINDING,
-  RestoredChatComposerOwner,
-  restoredPlacementAtPresentation,
-  restoredPlacementUi,
   savedDraft,
-  setCommittedSettings,
-  surfaceProps,
-  Surfaces,
+  savedText,
   TILE,
-  TileContext,
   tileUi,
-  TooltipProvider,
   USER,
 } from "./chat-tile-startup-handoff-test-support";
-import { use, useLayoutEffect, type ReactNode } from "react";
-import { QueryClientProvider } from "@tanstack/react-query";
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterProvider,
-} from "@tanstack/react-router";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { assert, describe, expect, it, onTestFinished, vi } from "vitest";
-import type { DesktopWindowsBridge } from "@/lib/windows/types";
-
-// The desktop move IPC is the boundary between the source and destination
-// renderers. The source still runs its real move and record-removal code.
-const desktopMove = vi.hoisted(() => ({
-  bridge: null as Pick<
-    DesktopWindowsBridge,
-    "requestOpenEpicInNewWindow"
-  > | null,
-}));
-vi.mock("@/lib/windows/desktop-epic-ownership", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/lib/windows/desktop-epic-ownership")
-  >()),
-  getDesktopEpicOwnershipBridge: () => desktopMove.bridge,
-}));
 
 installChatTileStartupHandoffHooks();
 
 describe("text typed before the chat's host answers", () => {
-  it("discards window-local input when access is refused", async () => {
-    const user = userEvent.setup();
-    const view = render(restoredPlacementUi("pending", false, null));
-    const editor = await screen.findByRole("textbox");
+  it.each(["pagehide", "close", "agent chat"] as const)(
+    "saves once without an editor on %s",
+    async (reason) => {
+      const user = userEvent.setup({ delay: null });
+      const view = render(tileUi(TILE, false, undefined));
+      expect(screen.queryByRole("textbox")).toBeNull();
+      await user.keyboard("pending words");
+      if (reason === "pagehide") window.dispatchEvent(new Event("pagehide"));
+      if (reason === "close") keys.dropStartupKeysUnless(null);
+      if (reason === "agent chat")
+        view.rerender(tileUi(TILE, true, { messageInput: false }));
+      expect(savedText()).toContain("pending words");
+      expect(savedDraft()?.revision).toBe(1);
+      expect(savedDraft()?.resetEpoch).toBe(1);
+      window.dispatchEvent(new Event("pagehide"));
+      expect(keys.takeStartupKeys(TILE, USER, undefined)).toBeNull();
+      expect(savedDraft()?.revision).toBe(1);
+      expect(answers.submitDraft).not.toHaveBeenCalled();
+    },
+  );
 
-    await user.click(editor);
-    await user.keyboard("unsent after refusal");
-    expect(editor.textContent).toContain("unsent after refusal");
-
-    view.rerender(restoredPlacementUi("refused", false, null));
-
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(savedDraft()).toBeUndefined();
-    expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
-    expect(answers.submitDraft).not.toHaveBeenCalled();
-  });
-
-  it("moves a pending chat immediately, releases the source record and opens on the saved draft", async () => {
-    const { useEpicOpenInNewWindowFlow } =
-      await import("@/components/layout/hooks/use-epic-open-in-new-window");
-    const { StableTileSurfaceHost } =
-      await import("@/components/epic-canvas/surface-host/stable-tile-surface-host");
-    const { publishTileSurfaceEnvironment } =
-      await import("@/components/epic-canvas/surface-host/tile-surface-environment-registry");
-    const { buildSyntheticTileSurfaceEnvironment } =
-      await import("@/components/epic-canvas/surface-host/__tests__/synthetic-tile-surface-fixture");
-    const { SelectedRestoredChatDraftContext } =
-      await import("@/lib/composer/restored-chat-draft");
-    const { WindowsBridgeContext } =
-      await import("@/providers/windows-bridge-context");
-    const { pane } =
-      await import("@/stores/epics/canvas/__tests__/canvas-test-fixtures");
-    const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
-    const { useTabsStore } = await import("@/stores/tabs/store");
-
-    const { viewTabId, tileInstanceId } = TILE;
-    const hostId = RESTORED_BINDING.hostId;
-    useEpicCanvasStore.setState({
-      tabsById: {
-        [viewTabId]: { tabId: viewTabId, epicId: EPIC, name: "Task" },
-      },
-      canvasByTabId: {
-        [viewTabId]: {
-          root: pane("pane-1", [tileInstanceId]),
-          activePaneId: "pane-1",
-          tilesByInstanceId: {
-            [tileInstanceId]: {
-              id: CHAT,
-              instanceId: tileInstanceId,
-              type: "chat",
-              name: "Chat",
-              hostId,
-            },
-          },
-          sizesByGroupId: {},
+  it("becomes the chat's draft before the app is told it may quit", async () => {
+    const asks: Array<(request: { requestId: string }) => void> = [];
+    const answered = Promise.withResolvers<string>();
+    Reflect.set(window, "runnerHost", {
+      appLifecycle: {
+        setUnsyncedEditsSnapshot: () => Promise.resolve(),
+        onQuitRequested: () => ({ dispose: () => undefined }),
+        respondToQuitRequest: () => Promise.resolve(),
+        onGetFreshUnsyncedSnapshot: (ask: (typeof asks)[number]) => {
+          asks.push(ask);
+          return { dispose: () => undefined };
+        },
+        respondFreshUnsyncedSnapshot: () => {
+          answered.resolve(savedText());
+          return Promise.resolve();
         },
       },
-      openTabOrder: [viewTabId],
-      activeTabId: viewTabId,
     });
-    const ref = { kind: "epic" as const, id: viewTabId };
-    useTabsStore.getState().ensurePresent(ref);
-    useTabsStore.getState().focusRef(ref);
-    const slot = buildSyntheticTileSurfaceEnvironment(tileInstanceId, {
-      identity: {
-        instanceId: tileInstanceId,
-        tileKind: "chat",
-        contentId: CHAT,
-        epicId: EPIC,
-        hostId,
-      },
-      placement: { epicId: EPIC, viewTabId, paneId: "pane-1", hostId },
-    });
-    publishTileSurfaceEnvironment({
-      ...slot,
-      services: { ...slot.services, openEpicHandle: null },
-    });
-
-    const requestMove = vi
-      .fn<DesktopWindowsBridge["requestOpenEpicInNewWindow"]>()
-      .mockResolvedValue({ result: "moved", windowId: "destination" });
-    desktopMove.bridge = { requestOpenEpicInNewWindow: requestMove };
     onTestFinished(() => {
-      desktopMove.bridge = null;
-      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-      useTabsStore.setState(useTabsStore.getInitialState(), true);
+      Reflect.deleteProperty(window, "runnerHost");
+    });
+    const { QuitInterceptBridge } =
+      await import("@/components/layout/bridges/quit-intercept-bridge");
+    const user = userEvent.setup({ delay: null });
+    render(
+      <>
+        {tileUi(TILE, false, undefined)}
+        <QuitInterceptBridge />
+      </>,
+    );
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await user.keyboard("typed before quitting");
+    expect(savedDraft()).toBeUndefined();
+
+    act(() => {
+      for (const ask of asks) ask({ requestId: "quit-1" });
     });
 
-    const savedContent = {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "saved draft" }] },
-      ],
-    };
-    const store = draftStore.useComposerDraftStore;
-    store.getState().setSnapshot(address, savedContent, null);
-
-    function SourceWindow() {
-      const { requestOpenInNewWindow } = useEpicOpenInNewWindowFlow();
-      return (
-        <QueryClientProvider client={queryClient}>
-          <TooltipProvider delayDuration={0}>
-            <button
-              type="button"
-              onClick={() =>
-                requestOpenInNewWindow({
-                  epicId: EPIC,
-                  tabId: viewTabId,
-                  title: "Task",
-                })
-              }
-            >
-              Open in New Window
-            </button>
-            <WindowsBridgeContext
-              value={{
-                bridge: null,
-                hasHydrated: true,
-                restoredChat: { tile: TILE, localHostId: hostId },
-              }}
-            >
-              <SelectedRestoredChatDraftContext value={RESTORED_BINDING}>
-                <StableTileSurfaceHost renderRecordBody={() => null} />
-              </SelectedRestoredChatDraftContext>
-            </WindowsBridgeContext>
-          </TooltipProvider>
-        </QueryClientProvider>
-      );
-    }
-
-    const user = userEvent.setup();
-    const router = createRouter({
-      routeTree: createRootRoute({
-        component: SourceWindow,
-        notFoundComponent: () => null,
-      }),
-      history: createMemoryHistory({ initialEntries: ["/"] }),
-    });
-    const source = render(<RouterProvider router={router} />);
-    const original = await screen.findByRole("textbox");
-    const recordId = `stable-tile-surface-record-${tileInstanceId}`;
-    expect(screen.getByTestId(recordId).contains(original)).toBe(true);
-    expect(original.textContent).toBe("saved draft");
-    await user.click(original);
-    await user.keyboard("old window only");
-    expect(original.textContent).toContain("old window only");
-
-    await user.click(
-      screen.getByRole("button", { name: "Open in New Window" }),
-    );
-    await waitFor(() => expect(screen.queryByTestId(recordId)).toBeNull());
-    expect(requestMove.mock.calls).toEqual([[EPIC, "Task", viewTabId]]);
-    expect(original.isConnected).toBe(false);
-    await composerLocks.idle();
-    expect(draftStore.readStoredComposerDraftContent(address)).toEqual(
-      savedContent,
-    );
-
-    // Model a fresh renderer reading the saved record at startup. The source
-    // stays mounted so the removal above cannot be caused by this new editor.
-    const { storage } = store.persist.getOptions();
-    assert(storage !== undefined);
-    store.persist.setOptions({
-      storage: { ...storage, setItem: () => undefined },
-    });
-    try {
-      store.setState(store.getInitialState(), true);
-    } finally {
-      store.persist.setOptions({ storage });
-    }
-    await store.persist.rehydrate();
-    expect(savedDraft()?.content).toEqual(savedContent);
-    const destination = render(restoredPlacementUi("pending", false, null));
-    expect((await destination.findByRole("textbox")).textContent).toBe(
-      "saved draft",
-    );
-    expect(source.queryByTestId(recordId)).toBeNull();
+    expect(await answered.promise).toContain("typed before quitting");
+    expect(savedDraft()?.revision).toBe(1);
   });
 
-  it("keeps a confirmed editor and lower row mounted while its pane is hidden", async () => {
-    const user = userEvent.setup();
-    const view = render(restoredPlacementUi("pending", true, null));
-    const editor = await screen.findByRole("textbox");
-    await user.click(editor);
-    await user.keyboard("confirmed draft");
-    view.rerender(restoredPlacementUi("writable", true, null));
-    expect(screen.getByRole("textbox")).toBe(editor);
-    const row = screen.getByTestId("live-lower-row");
-
-    view.rerender(
-      restoredPlacementAtPresentation("writable", true, null, false),
-    );
-    expect(editor.isConnected).toBe(true);
-    expect(row.isConnected).toBe(true);
-    expect(editor.closest("[inert]")).not.toBeNull();
-
-    view.rerender(restoredPlacementUi("writable", true, null));
-    expect(screen.getByRole("textbox")).toBe(editor);
-    expect(screen.getByTestId("live-lower-row")).toBe(row);
-    expect(editor.textContent).toContain("confirmed draft");
-  });
-
-  it("keeps the confirmed restored editor's ordinary Send presentation under a host-read-only hold", async () => {
-    const { RestoredComposerContext } =
-      await import("../restored-chat-composer-context");
-    answers.showToolbar = true;
-    answers.harnesses = [harnessRow("claude", {})];
-    setCommittedSettings({
-      ultracode: false,
-      harnessId: "claude",
-      model: "sonnet",
-      permissionMode: "full_access",
-      reasoningEffort: null,
-      serviceTier: null,
-      agentMode: "regular",
-      profileId: null,
-    });
-    const user = userEvent.setup();
-    function ConfirmRestoredDraft(): null {
-      const owner = use(RestoredComposerContext);
-      useLayoutEffect(() => owner?.settle(true), [owner]);
-      return null;
-    }
-    function confirmedOwnerUi(options: {
-      readonly readOnly: boolean;
-      readonly composing: boolean;
-      readonly presented: boolean;
-    }): ReactNode {
-      const inert =
-        !options.presented || (options.readOnly && !options.composing);
-      return (
-        <QueryClientProvider client={queryClient}>
-          <TooltipProvider delayDuration={0}>
-            <div inert={inert} data-testid="hosted-record">
-              <RestoredChatComposerOwner
-                binding={RESTORED_BINDING}
-                showPending
-                liveRouteMatches
-                livePresented={options.presented}
-                maySettle
-                liveReadOnly={options.readOnly}
-                composing={options.composing}
-              >
-                <ConfirmRestoredDraft />
-                <ChatLowerDock tile={TILE} onElement={() => undefined}>
-                  <TileContext value={TILE}>
-                    <Surfaces
-                      {...surfaceProps(true, {
-                        restoredDraft: { mayEdit: () => true },
-                      })}
-                    />
-                  </TileContext>
-                </ChatLowerDock>
-              </RestoredChatComposerOwner>
-            </div>
-          </TooltipProvider>
-        </QueryClientProvider>
-      );
-    }
-
+  it("retries an already mounted editor only after access and the original claim", async () => {
+    const { protectOwnedStartupText } =
+      await import("@/lib/composer/protect-owned-startup-text");
+    maySave.allowed = false;
+    const user = userEvent.setup({ delay: null });
+    await user.keyboard("abc");
     const view = render(
-      confirmedOwnerUi({ readOnly: false, composing: false, presented: true }),
+      tileUi(TILE, true, { accessPending: true, canAct: false }),
     );
     const editor = await screen.findByRole("textbox");
-    const send = () =>
-      screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
-    await user.click(editor);
-    await user.keyboard("confirmed text");
-    expect(send().disabled).toBe(false);
-    expect(answers.submit?.sendDisabled).toBe(false);
-    expect(editor.textContent).toContain("confirmed text");
-
-    view.rerender(
-      confirmedOwnerUi({ readOnly: true, composing: false, presented: true }),
-    );
-    expect(screen.getByRole("textbox")).toBe(editor);
-    expect(editor.closest("[inert]")).not.toBeNull();
-    expect(send().disabled).toBe(false);
-    expect(answers.submit?.sendDisabled).toBe(true);
-
-    view.rerender(
-      confirmedOwnerUi({ readOnly: false, composing: false, presented: true }),
-    );
-    expect(screen.getByRole("textbox")).toBe(editor);
-    expect(editor.closest("[inert]")).toBeNull();
-    expect(send().disabled).toBe(false);
-    expect(answers.submit?.sendDisabled).toBe(false);
-    expect(editor.textContent).toContain("confirmed text");
-
-    // The IME exemption removes inert, so the explicit send gate must remain.
-    view.rerender(
-      confirmedOwnerUi({ readOnly: true, composing: true, presented: true }),
-    );
-    expect(screen.getByRole("textbox")).toBe(editor);
-    expect(editor.closest("[inert]")).toBeNull();
-    expect(send().disabled).toBe(true);
-    expect(answers.submit?.sendDisabled).toBe(true);
-
-    // A hidden record stays inert even while composition exempts its inner
-    // read-only boundary, and its composer keeps the explicit send gate.
-    view.rerender(
-      confirmedOwnerUi({ readOnly: true, composing: true, presented: false }),
-    );
-    expect(editor.isConnected).toBe(true);
-    expect(editor.closest("[inert]")).not.toBeNull();
-    expect(answers.submit?.sendDisabled).toBe(true);
-    expect(answers.submitDraft).not.toHaveBeenCalled();
-    view.unmount();
-
-    // An ordinary hosted tile is inert under the same host hold, while its
-    // original Send prop stays false.
-    render(<div inert>{tileUi(TILE, true, undefined)}</div>);
-    const ordinaryEditor = await screen.findByRole("textbox");
-    expect(ordinaryEditor.closest("[inert]")).not.toBeNull();
-    expect(send().disabled).toBe(false);
-    expect(answers.submit?.sendDisabled).toBe(false);
+    expect(editor.textContent).toBe("");
+    view.rerender(tileUi(TILE, true, undefined));
+    expect(editor.textContent).toBe("");
+    expect(keys.takeStartupKeys(TILE, USER, "other-host")).toBeNull();
+    const install = () =>
+      protectOwnedStartupText(
+        { tile: TILE, userId: USER, hostId: answers.tabHostId },
+        () => maySave.allowed,
+      );
+    act(() => {
+      const remove = install();
+      remove();
+    });
+    maySave.allowed = true;
+    expect(keys.takeStartupKeys(TILE, USER, answers.tabHostId)).toBeNull();
+    act(() => {
+      onTestFinished(install());
+    });
+    await waitFor(() => expect(editor.textContent).toBe("abc"));
+    expect(keys.takeStartupKeys(TILE, USER, answers.tabHostId)).toBeNull();
   });
 
-  it("discards pre-verdict input in an owned agent chat when its message box closes", async () => {
-    const { createLegacyChatSessionHarness, emitLegacySnapshot } =
-      await import("@/stores/chats/__tests__/chat-session-test-support");
-    const { RestoredChatLiveVerdict } =
-      await import("../restored-chat-composer");
-    const identity = {
-      epicId: EPIC,
-      chatId: CHAT,
-      hostId: RESTORED_BINDING.hostId,
-      snapshotHostId: RESTORED_BINDING.hostId,
-      userId: USER,
-    };
-    const chat = createLegacyChatSessionHarness(identity);
-    const handle = { ...chat.handle, servingHostId: RESTORED_BINDING.hostId };
-    function agentSurface(snapshotLoaded: boolean): ReactNode {
-      return (
-        <QueryClientProvider client={queryClient}>
-          <TooltipProvider delayDuration={0}>
-            <RestoredChatComposerOwner
-              binding={RESTORED_BINDING}
-              showPending
-              liveRouteMatches
-              livePresented
-              maySettle
-              liveReadOnly={false}
-              composing={false}
-            >
-              <RestoredChatLiveVerdict
-                tile={TILE}
-                hostId={RESTORED_BINDING.hostId}
-                handle={handle}
-                isCopy={false}
-                readOnlyReason={null}
-                messageInput={false}
-              />
-              <ChatLowerDock tile={TILE} onElement={() => undefined}>
-                <TileContext value={TILE}>
-                  <Surfaces
-                    {...surfaceProps(snapshotLoaded, { messageInput: false })}
-                  />
-                </TileContext>
-              </ChatLowerDock>
-            </RestoredChatComposerOwner>
-          </TooltipProvider>
-        </QueryClientProvider>
+  it("retains the original draft until a refused navigation save is accepted exactly once", async () => {
+    let claimed = false;
+    const retry = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const save = vi.fn(() => retry);
+    onTestFinished(
+      keys.protectStartupKeys(TILE, {
+        hostId: answers.tabHostId,
+        userId: USER,
+        canSave: () => claimed,
+        save,
+      }),
+    );
+    await userEvent.setup({ delay: null }).keyboard("abc");
+    const leave = () =>
+      keys.mayLeaveStartupTile(
+        TILE.viewTabId,
+        (id) => id === TILE.tileInstanceId,
       );
-    }
+    expect(leave()).toBe(false);
+    expect(save).not.toHaveBeenCalled();
+    expect(keys.hasStartupText(TILE)).toBe(true);
+    claimed = true;
+    expect(leave()).toBe(false);
+    expect(keys.hasStartupText(TILE)).toBe(false);
+    expect(leave()).toBe(false);
+    expect(leave()).toBe(true);
+    expect(save.mock.calls).toEqual([["abc"]]);
+    expect(retry).toHaveBeenCalledTimes(2);
+  });
 
-    try {
-      const user = userEvent.setup();
-      const view = render(agentSurface(false));
-      const editor = await screen.findByRole("textbox");
-      await user.click(editor);
-      await user.keyboard("unsent agent draft");
-      expect(editor.textContent).toContain("unsent agent draft");
-      expect(savedDraft()).toBeUndefined();
+  it("requires the interrupted edit to be acknowledged before a later move", async () => {
+    const retry = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const save = vi.fn(() => retry);
+    onTestFinished(
+      keys.protectStartupKeys(TILE, {
+        hostId: answers.tabHostId,
+        userId: USER,
+        canSave: () => true,
+        save,
+      }),
+    );
+    await userEvent.setup({ delay: null }).keyboard("abc");
+    keys.dropStartupKeysUnless(null);
+    expect(save.mock.calls).toEqual([["abc"]]);
+    expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(false);
+    expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(true);
+    expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(true);
+    expect(retry).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
 
-      act(() =>
-        emitLegacySnapshot(chat.callbacks(), identity, {
-          pendingFallback: undefined,
-          pendingReturn: undefined,
-        }),
+  it("keeps a refused editor delivery pending until main accepts the exact edit", async () => {
+    const port = await import("@/lib/persist/landing-sends-port");
+    const desktop = vi.spyOn(port, "desktopLandingSends").mockReturnValue(true);
+    onTestFinished(() => {
+      desktop.mockRestore();
+    });
+    await userEvent.setup({ delay: null }).keyboard("abc");
+    render(tileUi(TILE, true, undefined));
+    await waitFor(() => expect(savedText()).toContain("abc"));
+    expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(false);
+    const current = savedDraft();
+    assert(current);
+    await act(() =>
+      draftStore.useComposerDraftStore.setState({
+        drafts: {
+          [chatDraftKey(address)]: { ...current, draftEditId: "accepted-edit" },
+        },
+      }),
+    );
+    expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(true);
+    expect(savedDraft()?.revision).toBe(current.revision);
+  });
+
+  it.each(["first and second", "corrected"])(
+    "allows a move once main accepts %s in the same interrupted draft",
+    async (words) => {
+      const port = await import("@/lib/persist/landing-sends-port");
+      const desktop = vi
+        .spyOn(port, "desktopLandingSends")
+        .mockReturnValue(true);
+      onTestFinished(() => {
+        desktop.mockRestore();
+      });
+      await userEvent.setup({ delay: null }).keyboard("first");
+      keys.dropStartupKeysUnless(null);
+      expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(false);
+      const store = draftStore.useComposerDraftStore;
+      store.getState().setSnapshot(
+        address,
+        {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: words }],
+            },
+          ],
+        },
+        null,
       );
-      view.rerender(agentSurface(true));
+      expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(false);
+      const current = savedDraft();
+      assert(current);
+      store.setState({
+        drafts: {
+          [chatDraftKey(address)]: { ...current, draftEditId: "accepted-edit" },
+        },
+      });
+      expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(true);
+      expect(savedText()).toContain(words);
+    },
+  );
 
-      expect(screen.queryByRole("textbox")).toBeNull();
-      expect(
-        screen.getByText(
-          "Workers take their work from their bot. Message the bot instead.",
-        ),
-      ).toBeTruthy();
-      expect(savedDraft()).toBeUndefined();
-      expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
-      expect(answers.authoredEdits).toEqual([]);
-    } finally {
-      chat.handle.dispose();
-    }
+  it("cannot acknowledge a rejected interruption with a newer draft", async () => {
+    const port = await import("@/lib/persist/landing-sends-port");
+    const desktop = vi.spyOn(port, "desktopLandingSends").mockReturnValue(true);
+    onTestFinished(() => {
+      desktop.mockRestore();
+    });
+    await userEvent.setup({ delay: null }).keyboard("first");
+    keys.dropStartupKeysUnless(null);
+    expect(savedText()).toContain("first");
+    expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(false);
+    draftStore.useComposerDraftStore.getState().replaceDraft(
+      address,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: "another edit" }],
+          },
+        ],
+      },
+      null,
+    );
+    answers.authoredEdits = [];
+    expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(false);
+    expect(answers.authoredEdits).toEqual([]);
+    expect(savedText()).toContain("another edit");
+  });
+
+  it("keeps the prefix when a move precedes the desktop claim and saves it only once on retry", async () => {
+    maySave.allowed = false;
+    const user = userEvent.setup({ delay: null });
+    await user.keyboard("first");
+    expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(false);
+    expect(savedDraft()).toBeUndefined();
+    await user.keyboard(" second");
+    maySave.allowed = true;
+    expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(true);
+    expect(keys.saveStartupKeysBeforeMove(TILE.viewTabId)).toBe(true);
+    expect(savedText()).toContain("first second");
+    expect(savedDraft()?.revision).toBe(1);
+  });
+
+  it("does not save an unclaimed draft or pass words to a same-id reopen", async () => {
+    maySave.allowed = false;
+    await userEvent.setup({ delay: null }).keyboard("private");
+    keys.dropStartupKeysUnless(null);
+    maySave.allowed = true;
+    keys.bindStartupKeysToChat(TILE);
+    expect(keys.takeStartupKeys(TILE, USER, undefined)).toBeNull();
+    expect(savedDraft()).toBeUndefined();
+  });
+
+  it("drops the prefix on account change", async () => {
+    await userEvent.setup({ delay: null }).keyboard("private");
+    keys.bindStartupKeysToAccount("other");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(savedDraft()).toBeUndefined();
+  });
+
+  it("keeps typing through a read-only copy until the editor arrives", async () => {
+    const user = userEvent.setup({ delay: null });
+    const view = render(tileUi(TILE, false, undefined));
+    await user.keyboard("abc");
+    view.rerender(tileUi(TILE, true, { isCopy: true, messageInput: false }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await user.keyboard("def");
+    view.rerender(tileUi(TILE, true, undefined));
+    expect((await screen.findByRole("textbox")).textContent).toBe("abcdef");
+    window.dispatchEvent(new Event("pagehide"));
+    expect(savedText()).toContain("abcdef");
+    expect(answers.authoredEdits).toEqual([address]);
   });
 });

@@ -36,7 +36,6 @@ describe("<ReasoningSegment />", () => {
   it("shows the live 'Thinking' label and tail preview while streaming", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Considering the options"
         isStreaming
         durationMs={null}
@@ -54,7 +53,6 @@ describe("<ReasoningSegment />", () => {
   it("does not mark reasoning markdown as quotable", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Considering the options"
         isStreaming
         durationMs={null}
@@ -75,7 +73,6 @@ describe("<ReasoningSegment />", () => {
   it("collapses to a 'Thought for Xs' summary once completed", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Considering the options"
         isStreaming={false}
         durationMs={12000}
@@ -93,7 +90,6 @@ describe("<ReasoningSegment />", () => {
   it("falls back to 'Thought' when no duration is known", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Considering the options"
         isStreaming={false}
         durationMs={null}
@@ -109,7 +105,6 @@ describe("<ReasoningSegment />", () => {
   it("expands the full trace on click", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming={false}
         durationMs={3000}
@@ -127,7 +122,6 @@ describe("<ReasoningSegment />", () => {
   it("expands the streaming preview when the block body (not just the chevron) is clicked", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Considering the options"
         isStreaming
         durationMs={null}
@@ -148,7 +142,6 @@ describe("<ReasoningSegment />", () => {
   it("collapses again when the expanded trace body is re-clicked", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming={false}
         durationMs={3000}
@@ -169,7 +162,6 @@ describe("<ReasoningSegment />", () => {
   it("does not collapse when the click ends a text selection (click-drag)", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming={false}
         durationMs={3000}
@@ -201,7 +193,6 @@ describe("<ReasoningSegment />", () => {
       <div>
         <p data-testid="outside">unrelated selectable text</p>
         <ReasoningSegment
-          findUnitId={null}
           markdown="Detailed chain of thought"
           isStreaming={false}
           durationMs={3000}
@@ -231,7 +222,6 @@ describe("<ReasoningSegment />", () => {
   it("links the header to the body region via aria-controls only when shown", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming={false}
         durationMs={3000}
@@ -253,7 +243,6 @@ describe("<ReasoningSegment />", () => {
   it("rolls a multi-hour reasoning duration up to 'Xh Ym Zs'", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Considering the options"
         isStreaming={false}
         durationMs={3_661_000}
@@ -269,7 +258,6 @@ describe("<ReasoningSegment />", () => {
   it("renders no header of its own when headerless, and shows the trace anyway", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming={false}
         durationMs={3000}
@@ -295,7 +283,6 @@ describe("<ReasoningSegment />", () => {
   it("does not draw a rail of its own - the container already owns one", () => {
     const { container } = render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming
         durationMs={null}
@@ -318,7 +305,6 @@ describe("<ReasoningSegment />", () => {
     // every run permanently expanded.
     const { rerender } = render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming={false}
         durationMs={3000}
@@ -331,7 +317,6 @@ describe("<ReasoningSegment />", () => {
 
     rerender(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming={false}
         durationMs={3000}
@@ -351,7 +336,6 @@ describe("<ReasoningSegment />", () => {
     // flip - otherwise a trace being read vanishes when a sibling arrives.
     const { rerender } = render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming={false}
         durationMs={3000}
@@ -367,7 +351,6 @@ describe("<ReasoningSegment />", () => {
 
     rerender(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming={false}
         durationMs={3000}
@@ -391,7 +374,6 @@ describe("<ReasoningSegment />", () => {
     render(
       <>
         <ReasoningSegment
-          findUnitId={null}
           markdown="Detailed chain of thought"
           isStreaming={false}
           durationMs={3000}
@@ -448,7 +430,6 @@ describe("<ReasoningSegment />", () => {
   it("keeps its hidden control alive through its own disclosure", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming
         durationMs={null}
@@ -486,7 +467,6 @@ describe("<ReasoningSegment />", () => {
   // itself - dropping the caret to the top of the transcript on the way out.
   it("drops its hidden control once completion makes it meaningless, handing focus to the trace", () => {
     const props = {
-      findUnitId: null,
       markdown: "Detailed chain of thought",
       durationMs: null,
       bodyBoundedByParent: false,
@@ -528,7 +508,6 @@ describe("<ReasoningSegment />", () => {
   // fails it. Do not read a surviving single-guard mutant as untested.
   it("leaves focus alone when the header survives completion", () => {
     const props = {
-      findUnitId: null,
       markdown: "Detailed chain of thought",
       durationMs: null,
       bodyBoundedByParent: false,
@@ -558,7 +537,6 @@ describe("<ReasoningSegment />", () => {
   // stop this alone, so only removing both fails this test.
   it("does not reclaim focus the reader has moved elsewhere", () => {
     const props = {
-      findUnitId: null,
       markdown: "Detailed chain of thought",
       durationMs: null,
       bodyBoundedByParent: false,
@@ -603,7 +581,6 @@ describe("<ReasoningSegment />", () => {
   // now settled off the event itself, not off the next render.
   it("does not reclaim focus after the reader clicks away to nothing", async () => {
     const props = {
-      findUnitId: null,
       markdown: "Detailed chain of thought",
       durationMs: null,
       bodyBoundedByParent: false,
@@ -645,7 +622,6 @@ describe("<ReasoningSegment />", () => {
     render(
       <LiveActivityPromoteContext.Provider value={promote}>
         <ReasoningSegment
-          findUnitId={null}
           markdown="Consider `code`\n\n[a link](https://example.com)"
           isStreaming
           durationMs={null}
@@ -686,7 +662,6 @@ describe("<ReasoningSegment />", () => {
   it("does not collapse the trace when a nested <summary> is clicked", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown={DETAILS_TRACE}
         isStreaming={false}
         durationMs={3000}
@@ -721,7 +696,6 @@ describe("<ReasoningSegment />", () => {
     render(
       <LiveActivityPromoteContext.Provider value={promote}>
         <ReasoningSegment
-          findUnitId={null}
           markdown={DETAILS_TRACE}
           isStreaming
           durationMs={null}
@@ -746,7 +720,6 @@ describe("<ReasoningSegment />", () => {
   // Where the click cannot be seen it only ever pins.
   it("does not un-pin a completed headerless trace on a second invisible click", () => {
     const props = {
-      findUnitId: null,
       markdown: "Detailed chain of thought",
       isStreaming: false,
       durationMs: 3000,
@@ -793,7 +766,6 @@ describe("<ReasoningSegment />", () => {
   // surviving mutant.
   it("still hands off when removal itself blurs the control", () => {
     const props = {
-      findUnitId: null,
       markdown: "Detailed chain of thought",
       durationMs: null,
       bodyBoundedByParent: false,
@@ -831,7 +803,6 @@ describe("<ReasoningSegment />", () => {
   it("names the hidden control for the action it will perform", () => {
     render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Detailed chain of thought"
         isStreaming
         durationMs={null}
@@ -858,7 +829,6 @@ describe("<ReasoningSegment />", () => {
     render(
       <LiveActivityPromoteContext.Provider value={promote}>
         <ReasoningSegment
-          findUnitId={null}
           markdown="Detailed chain of thought"
           isStreaming
           durationMs={null}
@@ -905,7 +875,6 @@ describe("<ReasoningSegment /> default disclosure follows Thinking's size", () =
   function renderCompleted() {
     return render(
       <ReasoningSegment
-        findUnitId={null}
         markdown="Considering the options"
         isStreaming={false}
         durationMs={12000}

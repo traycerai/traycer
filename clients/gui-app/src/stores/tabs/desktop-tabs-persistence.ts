@@ -1,4 +1,3 @@
-import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import {
   appliedClearCount,
   boundAccountPreferences,
@@ -36,7 +35,6 @@ import {
 } from "@/stores/tabs/layout";
 import {
   discardLegacyTabsSourceActiveSelection,
-  layoutHomeIsActive,
   migrateTabsPersistedState,
   setTabsLocalPersistenceEnabled,
   useTabsStore,
@@ -45,18 +43,23 @@ import {
   isRegisteredTabKind,
   TAB_KIND_SPLIT_ELIGIBILITY,
 } from "@/stores/tabs/tab-kind-policy";
-import { homeRoutePath, isHomePath } from "@/stores/tabs/kinds/home";
 import { SETTINGS_PATHS } from "@/stores/tabs/settings-paths";
 import {
   canMutateTabSplits,
   setTabSplitCompatibility,
 } from "@/stores/tabs/tab-split-compatibility";
+import {
+  clearDesktopLandingAdmission,
+  desktopLandingAdmission,
+  setDesktopLandingAdmission,
+} from "@/stores/tabs/desktop-landing-admission";
 import { isTabStructurallyLocked } from "@/stores/tabs/tab-structural-lock";
 import {
   closedHeaderPlacementSchema,
   restoreHeaderLayout,
   type HeaderLayoutRecovery,
 } from "@/lib/tab-recovery/header-layout";
+import { dropStartupKeys } from "@/lib/composer/startup-keys";
 import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
@@ -87,7 +90,7 @@ type DesktopTabsPersistenceBridge = Pick<
   "perWindowState"
 >;
 
-interface DesktopTabsHydration {
+export interface DesktopTabsHydration {
   readonly route: string;
   readonly revision: number;
 }
@@ -111,8 +114,6 @@ let landingRouteState: "unobserved" | "waiting" | "ready" | "done" =
 let admittedLandingRoute: string | null = null;
 let admittedLandingAdmission: number | null = null;
 let admittedLandingClearRevision = 0;
-let appliedLandingAdmission: number | null = null;
-let accountScopedLanding = false;
 interface AppliedPendingLandingDraft {
   readonly id: string;
   readonly admission: number;
@@ -226,11 +227,16 @@ function admittedLandingRouteOf(
 export function observeDesktopLandingRoute(
   snapshot: DesktopPerWindowSnapshot,
 ): void {
+  const previous = desktopLandingAdmission();
   const applied = snapshot.landingAdmissionId ?? null;
-  if (snapshot.landingRoutePending === true || applied !== null)
-    accountScopedLanding = true;
-  let changed = appliedLandingAdmission !== applied;
-  appliedLandingAdmission = applied;
+  setDesktopLandingAdmission({
+    accountScoped:
+      previous.accountScoped ||
+      snapshot.landingRoutePending === true ||
+      applied !== null,
+    applied,
+  });
+  let changed = previous.applied !== applied;
   if (changed) activeController?.offerDeclinedWrite();
   appliedPendingLandingDraft = pendingLandingDraftOf(snapshot);
   if (landingRouteState === "ready" && admittedLandingRoute !== null) {
@@ -285,22 +291,23 @@ export function desktopLandingRoutePending(): boolean {
 }
 export function desktopPendingLandingStartAdmission(): number | null {
   const admission = desktopWriteAdmission();
+  const { applied } = desktopLandingAdmission();
   if (
     !desktopLandingRoutePending() ||
-    appliedLandingAdmission === null ||
+    applied === null ||
     admission === null ||
-    appliedLandingAdmission !==
-      agreedDesktopLandingAdmission(appliedLandingAdmission)
+    applied !== agreedDesktopLandingAdmission(applied)
   )
     return null;
   const clearRevision = currentDesktopClearRevision();
   return clearRevision !== null &&
     clearRevision >= 0 &&
     clearRevision === (admission.clearRevision ?? 0)
-    ? appliedLandingAdmission
+    ? applied
     : null;
 }
 export function noteDesktopStartupNavigation(): void {
+  dropStartupKeys();
   startupNavigation = true;
   startupNavigationId += 1;
   const auth = useAuthStore.getState();
@@ -502,21 +509,6 @@ function savedDraftSelection(
     : null;
 }
 
-/** The one-open rule runs before tab hydration can focus a late startup row. */
-export function desktopStartupDraftToKeepOpen(
-  snapshot: DesktopPerWindowSnapshot,
-): string | null {
-  if (
-    landingRouteState !== "waiting" ||
-    snapshot.landingRoutePending === true ||
-    snapshot.landingAdmissionId === undefined ||
-    snapshot.landingAdmissionId !== appliedLandingAdmission ||
-    hasStartupNavigationIntent()
-  )
-    return null;
-  return savedDraftSelection(snapshot)?.id ?? null;
-}
-
 function hydrateDesktopTabsWithSelection(
   snapshot: DesktopPerWindowSnapshot,
   compatible: boolean,
@@ -687,8 +679,7 @@ function placeLandingDrafts(
     placed = withPlacementHistory(placed, placements);
   if (
     selectionBeforePlacements.activeItemId !== null ||
-    navigationLayout !== null ||
-    layoutHomeIsActive(selectionBeforePlacements)
+    navigationLayout !== null
   )
     placed = keepSelectionAfterPlacements(placed, selectionBeforePlacements);
   return placed;
@@ -761,10 +752,7 @@ function rememberRestoredRoute(
   else if (!isValidNeutralRoute(pendingNeutralRestoredRoute, layout)) {
     const neutralLayout = flattenLayoutRefs(layout)
       .filter((ref) => ref.kind === "draft")
-      .reduce(
-        (current, ref) => removeLayoutRef(current, ref, isHomeTabEnabled()),
-        layout,
-      );
+      .reduce((current, ref) => removeLayoutRef(current, ref), layout);
     pendingNeutralRestoredRoute = restoreRoute(neutralLayout, null);
   }
 }
@@ -835,7 +823,8 @@ function landingRouteProofCurrent(
   return (
     ref?.kind === "draft" &&
     admission !== null &&
-    agreedDesktopLandingAdmission(appliedLandingAdmission) === admission &&
+    agreedDesktopLandingAdmission(desktopLandingAdmission().applied) ===
+      admission &&
     currentDesktopClearRevision() === clearRevision &&
     (tabSourceRefs().some(
       (source) => source.kind === "draft" && source.id === ref.id,
@@ -886,8 +875,7 @@ export function clearDesktopTabsPersistence(): void {
   admittedLandingRoute = null;
   admittedLandingAdmission = null;
   admittedLandingClearRevision = 0;
-  appliedLandingAdmission = null;
-  accountScopedLanding = false;
+  clearDesktopLandingAdmission();
   appliedPendingLandingDraft = null;
   startupNavigation = false;
   startupNavigationId = 0;
@@ -987,14 +975,12 @@ function createDesktopTabsPersistenceController(
   let declined = false;
   const schedule = (): void => {
     if (disposed || failed) return;
-    const landingAdmission = agreedDesktopLandingAdmission(
-      appliedLandingAdmission,
-    );
+    const { accountScoped, applied } = desktopLandingAdmission();
+    const landingAdmission = agreedDesktopLandingAdmission(applied);
     // A new account can already be installed while the strip still shows the old one.
     if (
-      (accountScopedLanding || desktopWriteAdmission() !== null) &&
-      (landingAdmission === null ||
-        landingAdmission !== appliedLandingAdmission)
+      (accountScoped || desktopWriteAdmission() !== null) &&
+      (landingAdmission === null || landingAdmission !== applied)
     ) {
       declined = true;
       return;
@@ -1004,7 +990,7 @@ function createDesktopTabsPersistenceController(
       supersede();
       return;
     }
-    const layout = withoutSampleWorkspace(currentLayout(), isHomeTabEnabled());
+    const layout = withoutSampleWorkspace(currentLayout());
     const activeItem = layout.items.find(
       (item) => item.id === layout.activeItemId,
     );
@@ -1013,7 +999,6 @@ function createDesktopTabsPersistenceController(
     let route = activeRoute;
     if (routePath(activeRoute) === "/sample-workspace") {
       route = backing === null ? "/" : routeForRef(layout, backing);
-      if (layoutHomeIsActive(layout)) route = "/home";
     }
     if (!isProjectionCoherent(route, layout)) {
       supersede();
@@ -1095,11 +1080,10 @@ function createDesktopTabsPersistenceController(
       });
     writeChain = write;
     return write.catch((error: unknown) => {
+      const { applied } = desktopLandingAdmission();
       const admissionStillActive =
-        landingAdmission ===
-          agreedDesktopLandingAdmission(appliedLandingAdmission) &&
-        (landingAdmission === null ||
-          landingAdmission === appliedLandingAdmission);
+        landingAdmission === agreedDesktopLandingAdmission(applied) &&
+        (landingAdmission === null || landingAdmission === applied);
       if (!rejectedByAdmission && admissionStillActive) {
         failed = true;
         clearTimer();
@@ -1171,11 +1155,6 @@ function isProjectionCoherent(
   layout: PersistedTabStripLayout,
 ): boolean {
   if (route === null) return false;
-  // Home holds the selection with no item and no ref, so every ref-backed
-  // check below would call it incoherent - and an incoherent projection is
-  // never scheduled, which would silently stop persisting layout changes for
-  // as long as Home is the surface on screen.
-  if (layoutHomeIsActive(layout)) return isHomePath(routePath(route) ?? "");
   const ref = routeRef(routePath(route));
   if (ref === null)
     return layout.items.length === 0 && routePath(route) === "/";
@@ -1279,13 +1258,7 @@ function sanitizeDesktopLayout(
     (ref) => isSourceBackedTabKind(ref.kind) && !sourceKeys.has(refKey(ref)),
   );
   const withoutMissing = missing.reduce(removeMissingRef, persisted);
-  const repaired = repairLayout(withoutMissing, isRegisteredTabKind);
-  // Same distinction `committedLayout` draws: a null active id is a snapshot
-  // that never carried one for `repairLayout`, and a snapshot that was sitting
-  // on Home for us.
-  return layoutHomeIsActive(withoutMissing)
-    ? { ...repaired, activeItemId: null }
-    : repaired;
+  return repairLayout(withoutMissing, isRegisteredTabKind);
 }
 
 function removeMissingRef(
@@ -1316,16 +1289,10 @@ function removeMissingRef(
   };
 }
 
-/**
- * The active item after a removal. Home keeps its null selection - it names no
- * item, so the membership test below would read it as a stale id and hand the
- * selection to whichever task tab happens to sit first.
- */
 function survivingActiveItemId(
   layout: PersistedTabStripLayout,
   items: ReadonlyArray<StripItem>,
 ): string | null {
-  if (layoutHomeIsActive(layout)) return null;
   if (items.some((candidate) => candidate.id === layout.activeItemId)) {
     return layout.activeItemId;
   }
@@ -1407,10 +1374,6 @@ function restoreRoute(
   layout: PersistedTabStripLayout,
   activeRoute: string | null,
 ): string {
-  // Ahead of the persisted route: Home names no item and no ref, so none of the
-  // lookups below can recover it, and a snapshot left on Home would restore
-  // onto whichever task tab happens to sit first in the strip.
-  if (layoutHomeIsActive(layout)) return homeRoutePath();
   const active = activeRoute === null ? null : routeRef(routePath(activeRoute));
   if (
     active !== null &&
@@ -1468,9 +1431,6 @@ function routeForRef(layout: PersistedTabStripLayout, ref: TabRef): string {
       : `/epics/${encodeURIComponent(tab.epicId)}/${encodeURIComponent(tab.tabId)}`;
   }
   if (ref.kind === "draft") return `/draft/${encodeURIComponent(ref.id)}`;
-  // A `home` ref never reaches here: it is not a layout ref (`validRef` refuses
-  // one) and not a source ref, so nothing this module walks can produce it.
-  if (ref.kind === "home") return "/";
   const lastPath = layout.systemTabs[ref.kind]?.lastPath ?? null;
   if (
     lastPath !== null &&

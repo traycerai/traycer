@@ -609,6 +609,7 @@ function surfacesProps(patch: {
     },
     composer: {
       sessionSettingsSeed: null,
+      supplyFiles: () => null,
       fallbackSettingsSeed: null,
       nodeId: CHAT_ID,
       isActive: true,
@@ -1599,12 +1600,13 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     expect(screen.getByTestId("chat-dock-chip-todo")).not.toBeNull();
   });
 
-  // The Default preset draws every dock member as a full row rather than a
-  // chip - no `setRegionValues` call in this test folds anything. The queue
+  // The Detailed preset draws every dock member as a full row rather than a
+  // chip. The queue
   // still draws below every one of them, exactly as it does when members are
   // chips (G1-G2): its fixed position does not depend on how the rows above
   // it are sized.
-  it("draws the queue below the other rows in the Default preset", () => {
+  it("draws the queue below the other rows in the Detailed preset", () => {
+    useLayoutStore.getState().applyPreset("detailed");
     const props = surfacesProps({
       restoreContext: {
         ...EMPTY_RESTORE,
@@ -1859,6 +1861,7 @@ describe("useChatDockChrome's Sandboxes pill", () => {
   });
 
   it("leaves a full-size member unfolded, with content", () => {
+    useLayoutStore.getState().setRegionValues("sandboxes", { size: "full" });
     const chrome = chromeFor([sandboxSummaryFixture({})]);
 
     expect(chrome.folded.has("sandboxes")).toBe(false);
@@ -1958,6 +1961,7 @@ describe("useChatDockChrome's Goal pill", () => {
   );
 
   it("draws nothing for a Hidden goal, neither row nor pill", async () => {
+    useLayoutStore.getState().setRegionValues("goal", { size: "full" });
     renderSurfaces({
       ...surfacesProps({
         restoreContext: EMPTY_RESTORE,
@@ -2023,6 +2027,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
   });
 
   it("prints the sandbox's own idle period on the row", async () => {
+    useLayoutStore.getState().setRegionValues("sandboxes", { size: "full" });
     const binding = createFakeSandboxBinding();
     binding.auth.listSandboxes.mockResolvedValue({
       kind: "ok",
@@ -2066,6 +2071,7 @@ describe("the dock's Sandboxes member over the sandbox list", () => {
   });
 
   it("gives the composer its own top padding while the member is Hidden", async () => {
+    useLayoutStore.getState().setRegionValues("sandboxes", { size: "full" });
     const binding = createFakeSandboxBinding();
     binding.auth.listSandboxes.mockResolvedValue({
       kind: "ok",

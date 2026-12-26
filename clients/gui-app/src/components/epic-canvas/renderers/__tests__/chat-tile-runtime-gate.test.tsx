@@ -171,6 +171,7 @@ function session(
     connectionStatus: "connecting",
     retries: null,
     onRetry: vi.fn(),
+    changeHost: null,
     ...overrides,
   };
 }

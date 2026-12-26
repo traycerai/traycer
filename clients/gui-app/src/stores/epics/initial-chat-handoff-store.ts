@@ -35,9 +35,11 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { EdgeDropPosition } from "@/stores/epics/canvas/tile-tree";
-import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
+import {
+  registerContentRootSource,
+  registerExtraImageRootSource,
+} from "@/lib/composer/landing-image-budget";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
-import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import { createRecordMapStorage } from "@/lib/persist/record-map-storage";
 import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
 import { installDesktopUndeliveredSendsFollow } from "@/lib/persist/cross-window-rehydrate";
@@ -85,6 +87,11 @@ export interface TaskOpening {
     readonly revision: number;
     readonly kind: EpicCreateIntentStep["kind"];
   } | null;
+  /**
+   * The `intent` storage still holds, while this window's newer one waits for
+   * the chat's open view to end the record. In memory only.
+   */
+  readonly storedIntent?: TaskOpening["intent"];
   /** In send order, so a sibling can verify a shorter queue after a crash. */
   readonly sentFollowUps?: readonly Pick<
     TaskFollowUp,
@@ -531,6 +538,52 @@ function withPendingConsumeKey(
 
 let setHandoffMemory: StoreApi<InitialChatHandoffStore>["setState"];
 
+/** How many views of a chat this window has open, by record and chat. */
+const openChatViews = new Map<string, number>();
+
+function chatViewKey(scope: InitialChatHandoffScope, chatId: string): string {
+  return JSON.stringify([initialChatHandoffKey(scope), chatId]);
+}
+
+/**
+ * An open chat deletes its record once the first message has started, and a
+ * restart before then hears the request's progress again, so progress after
+ * the saved commit is not worth a write of its own.
+ */
+function progressCanWait(
+  row: InitialChatHandoff,
+  next: InitialChatHandoff,
+): boolean {
+  const kind = next.opening?.intent?.kind;
+  return (
+    desktopUndeliveredSends() &&
+    row.opening?.committed === true &&
+    row.chatId !== null &&
+    (kind === "chat-committed" || kind === "delivered") &&
+    openChatViews.has(chatViewKey(row, row.chatId))
+  );
+}
+
+function withStoredIntent(
+  next: InitialChatHandoff,
+  row: InitialChatHandoff,
+): InitialChatHandoff {
+  if (!next.opening || !row.opening) return next;
+  const { storedIntent = row.opening.intent } = row.opening;
+  return { ...next, opening: { ...next.opening, storedIntent } };
+}
+
+function withoutStoredIntent(handoff: InitialChatHandoff): InitialChatHandoff {
+  if (handoff.opening?.storedIntent === undefined) return handoff;
+  const { storedIntent: _stored, ...opening } = handoff.opening;
+  return { ...handoff, opening };
+}
+
+function openingAsStored(opening: TaskOpening): TaskOpening {
+  const { storedIntent, ...rest } = opening;
+  return storedIntent === undefined ? rest : { ...rest, intent: storedIntent };
+}
+
 const handoffState: StateCreator<
   InitialChatHandoffStore,
   [],
@@ -624,8 +677,13 @@ const handoffState: StateCreator<
       recordOpeningAnswer: (scope, actionId, response) => {
         const row = selectInitialChatHandoff(get(), scope);
         if (row === null) return false;
-        const next = openingAnswer(row, scope, actionId, response);
-        if (next === null) return false;
+        const answered = openingAnswer(row, scope, actionId, response);
+        if (answered === null) return false;
+        if (progressCanWait(row, answered))
+          return updateHandoff(setHandoffMemory, scope, (current) =>
+            current === row ? withStoredIntent(answered, row) : null,
+          );
+        const next = withoutStoredIntent(answered);
         try {
           if (
             !updateHandoff(set, scope, (current) =>
@@ -954,6 +1012,9 @@ const handoffState: StateCreator<
                       key,
                       {
                         ...handoff,
+                        ...(handoff.opening === undefined
+                          ? {}
+                          : { opening: openingAsStored(handoff.opening) }),
                         content: stripBase64ImageNodes(handoff.content),
                       },
                     ],
@@ -1507,6 +1568,43 @@ export function selectShowsInitialChatHandoff(
   );
 }
 
+/**
+ * Counts an open view of a chat and returns its close. When the last view
+ * closes with the record still there, the progress that waited is saved: the
+ * chat may not open again for days, and every start until then would ask the
+ * host about a request it has finished.
+ */
+export function trackChatView(
+  scope: InitialChatHandoffScope,
+  chatId: string,
+): () => void {
+  const key = chatViewKey(scope, chatId);
+  openChatViews.set(key, (openChatViews.get(key) ?? 0) + 1);
+  return () => {
+    const left = (openChatViews.get(key) ?? 1) - 1;
+    if (left > 0) {
+      openChatViews.set(key, left);
+      return;
+    }
+    openChatViews.delete(key);
+    const row = selectInitialChatHandoff(
+      useInitialChatHandoffStore.getState(),
+      scope,
+    );
+    if (row?.chatId !== chatId || row.opening?.storedIntent === undefined)
+      return;
+    try {
+      updateHandoff(
+        (update) => useInitialChatHandoffStore.setState(update),
+        scope,
+        withoutStoredIntent,
+      );
+    } catch {
+      // Storage keeps the committed record, which a restart picks up as it is.
+    }
+  };
+}
+
 /** Delivery survives a sign-in change, but the outgoing renderer presentation ends. */
 export function clearNewTaskOpenings(): void {
   const { newTaskOpenings, sentDrafts } = useInitialChatHandoffStore.getState();
@@ -1912,25 +2010,25 @@ installDesktopUndeliveredSendsFollow(
   persistKey(STORE_KEYS.initialChatHandoff),
 );
 
+function unconsumedHandoffs() {
+  // Unknown until this window has read the handoffs from main.
+  requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.initialChatHandoff));
+  return Object.values(useInitialChatHandoffStore.getState().handoffs).filter(
+    (handoff) => handoff.status !== "failed",
+  );
+}
+
+registerContentRootSource({
+  contents: () =>
+    unconsumedHandoffs().flatMap((handoff) => [
+      handoff.content,
+      ...(handoff.followUps ?? []).flatMap((item) => item.content ?? []),
+    ]),
+});
+
 registerExtraImageRootSource({
-  hashes: () => {
-    // Unknown until this window has read the handoffs from main.
-    requireUndeliveredSendsLoaded(persistKey(STORE_KEYS.initialChatHandoff));
-    const hashes: string[] = [];
-    for (const handoff of Object.values(
-      useInitialChatHandoffStore.getState().handoffs,
-    )) {
-      if (handoff.status === "failed") continue;
-      hashes.push(...blobHashesFromContent(handoff.content));
-      for (const item of handoff.followUps ?? []) {
-        if (item.content !== undefined)
-          hashes.push(...blobHashesFromContent(item.content));
-      }
-      if (handoff.browserAnnotations !== undefined)
-        hashes.push(
-          ...collectAnnotationImageHashes(handoff.browserAnnotations),
-        );
-    }
-    return hashes;
-  },
+  hashes: () =>
+    unconsumedHandoffs().flatMap((handoff) =>
+      collectAnnotationImageHashes(handoff.browserAnnotations ?? []),
+    ),
 });

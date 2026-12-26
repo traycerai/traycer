@@ -42,7 +42,9 @@ vi.mock(
 );
 // The computer's own binding read, which needs no cloud verdict.
 vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
+  readsHostBindingsFromPool: () => false,
   useHostEnvironmentBindings: () => ({
+    accountByHostId: new Map(),
     byHostId: new Map([
       [
         "host-a",

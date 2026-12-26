@@ -9,11 +9,13 @@ import {
   callHostRpcAtEndpoint,
   callHostRpcAtResolvedEndpoint,
   callHostRpcWithDispatch,
-  canonicalResponseSchemaFor,
-  parseCanonicalHostResponse,
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "../host-rpc";
+import {
+  canonicalResponseSchemaFor,
+  parseCanonicalHostResponse,
+} from "../canonical-host-response";
 import { buildAgentSendCommand } from "../../commands/agent-send";
 import { resolveHostAuth } from "../host-auth";
 import { nextCasePerson, type CasePerson } from "./case-person-test-support";
@@ -76,16 +78,17 @@ import {
   agentGetProviderProfileRateLimitsResponseSchemaV8,
 } from "@traycer/protocol/host/agent/profiles";
 import { worktreeListAllForHostResponseSchemaV16 } from "@traycer/protocol/host";
+import { browserScreencastServerFrameSchema } from "@traycer/protocol/host/browser/contracts";
 import { listTerminalsResponseSchemaV23 } from "@traycer/protocol/host/terminal/unary-schemas";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV114,
-  hostNotificationsSubscribeServerFrameSchemaV111,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV116,
+  hostNotificationsSubscribeServerFrameSchemaV112,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import {
   simulatorSessionsServerFrameSchemaV11,
   simulatorStreamServerFrameSchemaV10,
 } from "@traycer/protocol/host/simulator/stream-contracts";
-import { artifactSubscribeServerFrameSchemaV19 } from "@traycer/protocol/host/epic/artifact-subscribe";
+import { artifactSubscribeServerFrameSchemaV110 } from "@traycer/protocol/host/epic/artifact-subscribe";
 
 /**
  * Mirrors `getLatestContract`'s traversal (highest major -> its
@@ -2830,6 +2833,16 @@ describe("versioned stream frame schemas in commands", () => {
   });
 });
 
+describe("canonical stream frame pairing (browser screencast)", () => {
+  it("browserScreencastServerFrameSchema is the canonical serverFrameSchema for browser.screencast", () => {
+    expect(
+      latestStreamServerFrameSchema(
+        hostStreamRpcRegistry["browser.screencast"],
+      ),
+    ).toBe(browserScreencastServerFrameSchema);
+  });
+});
+
 describe("canonical stream frame pairing (simulator streams)", () => {
   // The shared `simulator-*-stream-client.ts` wrappers parse with these two
   // explicit versioned schemas (sessions `V11`, stream `V10`); a later minor
@@ -2852,29 +2865,29 @@ describe("canonical stream frame pairing (simulator streams)", () => {
 });
 
 describe("canonical stream frame pairing (artifact stream)", () => {
-  it("artifactSubscribeServerFrameSchemaV19 is the canonical serverFrameSchema for artifact.subscribe", () => {
+  it("artifactSubscribeServerFrameSchemaV110 is the canonical serverFrameSchema for artifact.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["artifact.subscribe"],
       ),
-    ).toBe(artifactSubscribeServerFrameSchemaV19);
+    ).toBe(artifactSubscribeServerFrameSchemaV110);
   });
 });
 
 describe("canonical stream frame pairing (notification feeds)", () => {
-  it("hostNotificationsSubscribeServerFrameSchemaV111 is the canonical serverFrameSchema for host.notifications.feed.subscribe", () => {
+  it("hostNotificationsSubscribeServerFrameSchemaV112 is the canonical serverFrameSchema for host.notifications.feed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.feed.subscribe"],
       ),
-    ).toBe(hostNotificationsSubscribeServerFrameSchemaV111);
+    ).toBe(hostNotificationsSubscribeServerFrameSchemaV112);
   });
 
-  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV114 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
+  it("hostNotificationsCloudFeedSubscribeServerFrameSchemaV116 is the canonical serverFrameSchema for host.notifications.cloudFeed.subscribe", () => {
     expect(
       latestStreamServerFrameSchema(
         hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"],
       ),
-    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV114);
+    ).toBe(hostNotificationsCloudFeedSubscribeServerFrameSchemaV116);
   });
 });

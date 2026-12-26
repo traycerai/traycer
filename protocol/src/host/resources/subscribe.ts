@@ -737,6 +737,32 @@ export const resourcesSubscribeV17 = defineStreamRpcContract({
   clientFrameSchema: resourcesSubscribeClientFrameSchemaV15,
 });
 
+/**
+ * `@1.8` lets a client that is about to show process names ask for current
+ * ones. The host reads names only, answers with an ordinary `update` when one
+ * changed, and samples no more often for it.
+ */
+export const resourcesSubscribeClientFrameSchemaV18 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...resourcesSubscribeClientFrameSchemaV15.options,
+    z.object({
+      kind: z.literal("refreshNames"),
+      hasBinaryPayload: z.literal(false),
+    }),
+  ]),
+);
+export type ResourcesSubscribeClientFrameV18 = z.infer<
+  typeof resourcesSubscribeClientFrameSchemaV18
+>;
+
+export const resourcesSubscribeV18 = defineStreamRpcContract({
+  method: "resources.subscribe",
+  schemaVersion: { major: 1, minor: 8 } as const,
+  openRequestSchema: resourcesSubscribeOpenRequestV11Schema,
+  serverFrameSchema: resourcesSubscribeServerFrameSchemaV17,
+  clientFrameSchema: resourcesSubscribeClientFrameSchemaV18,
+});
+
 // ── `resources.kill@1.0` — unary ────────────────────────────────────────────
 // Terminates the entire process subtree beneath each requested pid (graceful
 // SIGTERM, then SIGKILL escalation for survivors). Brand-new method, NOT on the

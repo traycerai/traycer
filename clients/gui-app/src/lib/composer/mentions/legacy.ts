@@ -40,6 +40,8 @@ export function createLegacyMentionAttachment(path: string): MentionAttachment {
     relPath: path,
     absolutePath: null,
     workspacePath: null,
+    hostId: null,
+    hostName: null,
     label: basenameOfPath(path) || path,
     description: "",
   };
@@ -180,6 +182,27 @@ function legacyEntityMentionAttachment(path: string): MentionAttachment | null {
       tabId: "",
       sessionId: "",
       url: "",
+    };
+  }
+
+  const requestMatch = path.match(/^dashboard-request:([^/\s]+)$/u);
+  if (requestMatch !== null) {
+    // Its task and what it is about are not in the text.
+    return {
+      kind: "mention",
+      contextType: "dashboard-request",
+      path,
+      pathKind: null,
+      relPath: null,
+      absolutePath: null,
+      workspacePath: null,
+      label: "Dashboard request",
+      description: "",
+      epicId: "",
+      requestId: requestMatch[1],
+      tabId: null,
+      widgetId: null,
+      copyOf: null,
     };
   }
 

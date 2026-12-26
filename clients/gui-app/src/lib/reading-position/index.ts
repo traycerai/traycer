@@ -4,7 +4,7 @@ export {
   deactivateReadingPositionAccount,
   deleteReadingPositionsForContent,
   deleteReadingPositionsForEpic,
-  deleteReadingPositionView,
+  deleteReadingPositionViews,
   flushLiveReadingPositions,
   flushLiveReadingPositionViews,
   flushPendingReadingPositionWrites,

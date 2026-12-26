@@ -2,7 +2,13 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { defineRpcContract } from "@traycer/protocol/framework/versioned-rpc";
 
-export const taskKindSchema = lazySchema(() => z.enum(["task", "factory"]));
+/**
+ * `assistant` is a person's one personal-assistant task (`assistantTaskIdFor`).
+ * It is set at creation and never by `epic.setTaskKind`, and no list returns it.
+ */
+export const taskKindSchema = lazySchema(() =>
+  z.enum(["task", "factory", "assistant"]),
+);
 export type TaskKind = z.infer<typeof taskKindSchema>;
 
 /**

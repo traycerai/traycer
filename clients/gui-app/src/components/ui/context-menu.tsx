@@ -2,7 +2,8 @@ import * as React from "react";
 import { ContextMenu as ContextMenuPrimitive } from "radix-ui";
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { usePaneAwareContentGuard } from "@/components/epic-tabs/pane-visibility-context";
+import { usePaneCloseAutoFocusGuard } from "@/components/epic-tabs/pane-visibility-context";
+import { PaneFocusedContent } from "@/components/ui/pane-focused-content";
 import { DialogOverlayBoundaryContext } from "@/providers/dialog-overlay-boundary-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
@@ -31,11 +32,7 @@ function ContextMenuContent({
   children,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
-  // A modal context menu drives `hideOthers` + scroll-lock while open, so a
-  // background split pane un-presents it by unmounting. That unmount runs Radix
-  // The close-autofocus half lives in `usePaneAwareContentGuard`.
-  const { paneFocused, handleCloseAutoFocus } =
-    usePaneAwareContentGuard(onCloseAutoFocus);
+  const handleCloseAutoFocus = usePaneCloseAutoFocusGuard(onCloseAutoFocus);
   // Concealed region (see `portal-concealment-context`): un-present with the
   // region, exactly like the pane case above.
   const concealed = usePortalConcealed();
@@ -47,29 +44,31 @@ function ContextMenuContent({
   // `safe-area-collision-padding.ts` and `dropdown-menu.tsx`).
   const safeAreaInsets = useSafeAreaCollisionPadding();
   const contentRef = useOverlayDragSuppressionRef(ref);
-  if (!paneFocused || concealed) return null;
+  if (concealed) return null;
   // During the exit animation, hover must not let a closed menu item steal
   // focus from the control its action just opened (for example, inline rename).
   return (
     <ContextMenuPrimitive.Portal>
-      <ContextMenuPrimitive.Content
-        ref={contentRef}
-        data-slot="context-menu-content"
-        collisionPadding={collisionPadding ?? safeAreaInsets}
-        className={cn(
-          "z-50 max-h-(--radix-context-menu-content-available-height) max-w-safe-dvw min-h-0 min-w-40 overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:pointer-events-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
-          className,
-        )}
-        onCloseAutoFocus={handleCloseAutoFocus}
-        {...props}
-      >
-        {/* Mounted with the open menu: no hover card opens meanwhile. */}
-        <MenuOpenMarker />
-        {/* This menu portals to `document.body`, so its submenus do too. */}
-        <DialogOverlayBoundaryContext.Provider value={null}>
-          {children}
-        </DialogOverlayBoundaryContext.Provider>
-      </ContextMenuPrimitive.Content>
+      <PaneFocusedContent>
+        <ContextMenuPrimitive.Content
+          ref={contentRef}
+          data-slot="context-menu-content"
+          collisionPadding={collisionPadding ?? safeAreaInsets}
+          className={cn(
+            "z-50 max-h-(--radix-context-menu-content-available-height) max-w-safe-dvw min-h-0 min-w-40 overflow-x-hidden overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-foreground/10 data-[state=closed]:overflow-hidden data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:pointer-events-none data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+            className,
+          )}
+          onCloseAutoFocus={handleCloseAutoFocus}
+          {...props}
+        >
+          {/* Mounted with the open menu: no hover card opens meanwhile. */}
+          <MenuOpenMarker />
+          {/* This menu portals to `document.body`, so its submenus do too. */}
+          <DialogOverlayBoundaryContext.Provider value={null}>
+            {children}
+          </DialogOverlayBoundaryContext.Provider>
+        </ContextMenuPrimitive.Content>
+      </PaneFocusedContent>
     </ContextMenuPrimitive.Portal>
   );
 }

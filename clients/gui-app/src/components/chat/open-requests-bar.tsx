@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { ChevronDown, ChevronUp, Reply } from "lucide-react";
@@ -16,7 +17,10 @@ import {
   useChatAttachmentScope,
 } from "@/components/chat/chat-attachment-scope-context";
 import { ChatSurfaceAttentionContext } from "@/components/chat/chat-surface-attention-context";
-import { fileEditPathSummary } from "@traycer/protocol/host/agent/gui/approval-text";
+import {
+  askedPost,
+  fileEditPathSummary,
+} from "@traycer/protocol/host/agent/gui/approval-text";
 import { ChatDockPhoneLineContext } from "@/components/chat/chat-dock-compact-context";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import {
@@ -26,9 +30,10 @@ import {
 } from "@/components/chat/chat-dock-overlay-list";
 import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
 import {
-  RequestPermissionCard,
+  listeningAsk,
   type PermissionSubject,
-} from "@/components/chat/segments/request-permission-card";
+} from "@/components/chat/segments/request-card-text";
+import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
 import { questionReplyText } from "@/components/chat/segments/request-question-values";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { courierBotNameOf } from "@/components/courier/use-courier-chat-scope";
@@ -117,7 +122,13 @@ function requestTitle(
         KIND_NOUN.input.label
       );
     case "permission": {
-      const approval = request.payload.approval;
+      const { approval, change, listening } = request.payload;
+      if (change !== undefined) return change.question;
+      if (listening !== undefined)
+        return (
+          askedPost(approval.card.toolName, approval.card.description)
+            ?.question ?? listeningAsk(listening)
+        );
       if (approval.kind === "fileEdit") {
         return fileEditPathSummary(
           approval.card.operation,
@@ -125,7 +136,9 @@ function requestTitle(
         );
       }
       const { toolName, description, input } = approval.card;
-      const shown = approvalDisplay(toolName, description, input).description;
+      const shown =
+        askedPost(toolName, description)?.question ??
+        approvalDisplay(toolName, description, input).description;
       return shown.length > 0 ? shown : toolName;
     }
     case "secret":
@@ -426,12 +439,15 @@ function ChildRequestCard(props: {
       chatId: chat.id,
       hostId: chat.hostId,
       hostVersion: null,
+      imageWaitsFor: null,
       client: null,
     };
   }, [chat.hostId, chat.id, scope]);
-  const approval = request.payload.approval;
+  const { approval, listening } = request.payload;
   let subject: PermissionSubject;
-  if (approval.kind === "fileEdit") {
+  if (listening !== undefined) {
+    subject = { kind: "listening", listening };
+  } else if (approval.kind === "fileEdit") {
     subject = {
       kind: "fileEdit",
       paths: approval.card.paths,
@@ -499,6 +515,9 @@ export function ChildRequestSessions(props: {
   ));
 }
 
+const NOOP_ATTENTION_SUBSCRIBE = (): (() => void) => () => undefined;
+const NOT_ATTENDING = (): boolean => false;
+
 /**
  * A child's card is answered from its parent's bar, so a person attending the
  * parent attends the child too: its host then holds the push and bell for it
@@ -513,7 +532,11 @@ function ChildRequestSession(props: {
   const attention = use(ChatSurfaceAttentionContext);
   const surfaceId =
     attention === null ? null : `child-requests:${attention.surfaceId}`;
-  const attending = attention?.attending ?? false;
+  const attending = useSyncExternalStore(
+    attention?.subscribe ?? NOOP_ATTENTION_SUBSCRIBE,
+    attention?.getAttending ?? NOT_ATTENDING,
+    NOT_ATTENDING,
+  );
   useEffect(() => {
     if (handle === null || surfaceId === null || !attending) return undefined;
     handle.setSurfaceAttending(surfaceId, true);

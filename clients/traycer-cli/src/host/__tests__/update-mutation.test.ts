@@ -173,6 +173,7 @@ const stagedSource: StagedHostInstallSource = {
   archiveIsTemporary: true,
   acquiredFromLocalSource: false,
   executablePath: "/tmp/staging/traycer-host",
+  executableSha256: "c".repeat(64),
   version: "2.0.0",
   runtimeVersion: null,
   source: { kind: "registry", value: "2.0.0" },

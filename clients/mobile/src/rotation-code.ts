@@ -1,0 +1,164 @@
+import { SecureStoragePlugin } from "capacitor-secure-storage-plugin";
+import {
+  deriveCodeChallenge,
+  generateCodeVerifier,
+} from "@traycer-clients/shared/auth/pkce";
+
+/**
+ * The one-time code a refresh sends so that authn can replay the refresh token
+ * it committed when the reply was lost: without it, a retry after the server's
+ * short grace window reads as a reused token and signs the person out. The
+ * phone's form of the desktop's spent-base marker
+ * (`protocol/src/config/credentials-mutation.ts`).
+ *
+ * Storage that fails never holds a refresh back: authn replays for any code
+ * inside that grace window, so waiting longer could only lose it. It talks to
+ * the plugin itself to tell "could not read" from "no code": Android's
+ * implementation rejects a read that could not decrypt as "does not exist".
+ * Its `set` also resolves when it stored nothing, so a code counts as saved
+ * only once it has been read back. iOS can answer a keychain error as an empty
+ * key list or an empty value, which does read as no code; the code held in
+ * memory covers that while the app runs.
+ */
+const ROTATION_CODE_KEY = "traycer.rotation-code";
+
+/** Waits between reads of an unreadable code, kept well inside the grace window. */
+const READ_AGAIN_AFTER_MS = [100, 300, 600];
+
+interface SavedRotationCode {
+  readonly spentTokenDigest: string;
+  readonly rotationCode: string;
+}
+
+interface HeldRotationCode extends SavedRotationCode {
+  /** Read from storage, so a restart finds it. */
+  readonly saved: boolean;
+}
+
+export class RotationCodeStore {
+  private held: HeldRotationCode | null = null;
+
+  /**
+   * The code to send with a spend of `refreshToken`: the one held or saved for
+   * that token, otherwise a new one. It is saved before this returns where
+   * storage allows, and each later spend of the token tries again until it is.
+   */
+  async loadOrCreate(refreshToken: string): Promise<string> {
+    // PKCE's two primitives have the shapes needed here: 32 random bytes and a
+    // SHA-256, both base64url.
+    const spentTokenDigest = await deriveCodeChallenge(refreshToken);
+    if (this.held?.spentTokenDigest !== spentTokenDigest) {
+      this.held = await savedOrNewRotationCode(spentTokenDigest);
+    } else if (!this.held.saved) {
+      const stored = await writeRotationCode(this.held);
+      this.held = {
+        ...this.held,
+        saved: stored?.rotationCode === this.held.rotationCode,
+      };
+    }
+    return this.held.rotationCode;
+  }
+
+  /**
+   * Drops the code at sign-out and at a new sign-in. The item is overwritten,
+   * not removed: the plugin cannot remove one it can no longer decrypt, and one
+   * left behind would delay the next login's first refresh. Best-effort.
+   */
+  async forget(): Promise<void> {
+    this.held = null;
+    try {
+      const keys = await SecureStoragePlugin.keys();
+      if (!keys.value.includes(ROTATION_CODE_KEY)) return;
+      await SecureStoragePlugin.set({ key: ROTATION_CODE_KEY, value: "" });
+    } catch (error) {
+      console.warn("[auth] clearing the rotation code failed", error);
+    }
+  }
+}
+
+async function savedOrNewRotationCode(
+  spentTokenDigest: string,
+): Promise<HeldRotationCode> {
+  const found = await readAgainWhileUnreadable();
+  if (found?.spentTokenDigest === spentTokenDigest) {
+    return { ...found, saved: true };
+  }
+  const next: SavedRotationCode = {
+    spentTokenDigest,
+    rotationCode: generateCodeVerifier(),
+  };
+  const stored = await writeRotationCode(next);
+  // A failed write leaves what was there. A code for this token, which the
+  // read above missed, is the one authn may be waiting for.
+  return stored?.spentTokenDigest === spentTokenDigest
+    ? { ...stored, saved: true }
+    : { ...next, saved: false };
+}
+
+/** The saved code, or `null` when there is none or it stays unreadable. */
+async function readAgainWhileUnreadable(): Promise<SavedRotationCode | null> {
+  for (const waitMs of READ_AGAIN_AFTER_MS) {
+    try {
+      return await readSavedRotationCode();
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+  }
+  return readSavedRotationCode().catch((error: unknown) => {
+    console.warn("[auth] reading the rotation code failed", error);
+    return null;
+  });
+}
+
+/** Writes the code and answers what storage holds afterwards. Never rejects. */
+async function writeRotationCode(
+  code: SavedRotationCode,
+): Promise<SavedRotationCode | null> {
+  try {
+    await SecureStoragePlugin.set({
+      key: ROTATION_CODE_KEY,
+      value: JSON.stringify({
+        spentTokenDigest: code.spentTokenDigest,
+        rotationCode: code.rotationCode,
+      }),
+    });
+  } catch (error) {
+    console.warn("[auth] saving the rotation code failed", error);
+  }
+  return readSavedRotationCode().catch(() => null);
+}
+
+/** Rejects when a listed item cannot be read. */
+async function readSavedRotationCode(): Promise<SavedRotationCode | null> {
+  const keys = await SecureStoragePlugin.keys();
+  if (!keys.value.includes(ROTATION_CODE_KEY)) return null;
+  const item = await SecureStoragePlugin.get({ key: ROTATION_CODE_KEY });
+  return parseSavedRotationCode(item.value);
+}
+
+/** Anything but a whole record reads as none: it is written before a spend. */
+function parseSavedRotationCode(raw: string): SavedRotationCode | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    !("spentTokenDigest" in parsed) ||
+    !("rotationCode" in parsed)
+  ) {
+    return null;
+  }
+  const { spentTokenDigest, rotationCode } = parsed;
+  if (
+    typeof spentTokenDigest !== "string" ||
+    typeof rotationCode !== "string" ||
+    !/^[A-Za-z0-9_-]{43}$/.test(rotationCode)
+  ) {
+    return null;
+  }
+  return { spentTokenDigest, rotationCode };
+}

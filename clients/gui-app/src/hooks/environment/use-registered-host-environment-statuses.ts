@@ -1,9 +1,17 @@
-import { useCallback } from "react";
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  notifyManager,
+  QueriesObserver,
   queryOptions,
   useQueries,
   useQueryClient,
-  type QueryKey,
+  type QueryObserverOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { EnvironmentStatusResponseV12 } from "@traycer/protocol/host/environment-schemas";
@@ -49,8 +57,13 @@ function movePollWanted(status: StatusAnswer | undefined): boolean {
   );
 }
 
+interface StatusHost {
+  readonly hostId: string;
+  readonly connectable: boolean;
+}
+
 /**
- * `environment.status` for each host in `hostIds`, one Query per host
+ * `environment.status` for each host in `hosts`, one Query per host
  * through that host's own requester, unpolled. The key is the one
  * `useHostQuery` files the same read under, so a page that polls one host's
  * status (the Personal frame, the Overview) keeps that host's row current
@@ -59,23 +72,49 @@ function movePollWanted(status: StatusAnswer | undefined): boolean {
  * A computer is polled, on the status policy's own lanes, only while its
  * cached status says its move is running or its Local row is still standing
  * after the move is done; a computer at rest is read once.
- *
- * Map entries are `null` until a host answers, and for a host that cannot
- * (`connectable` false is never dialled).
  */
-export function useRegisteredHostEnvironmentStatuses(
-  hosts: ReadonlyArray<{
-    readonly hostId: string;
-    readonly connectable: boolean;
-  }>,
-): {
-  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV12 | null>;
-  readonly failedHostIds: ReadonlySet<string>;
-} {
+function useStatusQueryInputs(hosts: ReadonlyArray<StatusHost>) {
   useEnvironmentStatusLifecycle(hosts.map((host) => host.hostId));
   const binding = useHostBinding();
   const queryClient = useQueryClient();
   const coordinator = getConditionPollEpisodeCoordinator(queryClient);
+  return hosts.map((host) => {
+    const queryKey = queryKeys.hostMethod<HostRpcRegistry, typeof METHOD>(
+      host.hostId,
+      METHOD,
+      EMPTY_PARAMS,
+    );
+    const cached = queryClient.getQueryData<StatusAnswer>(queryKey);
+    const polling = movePollWanted(cached)
+      ? coordinator.pollOptionsFor(METHOD, true)
+      : {};
+    return {
+      hostId: host.hostId,
+      binding,
+      enabled: host.connectable && binding !== null,
+      queryKey,
+      polling,
+    };
+  });
+}
+
+/**
+ * Each host's status, and which hosts could not be read. Map entries are
+ * `null` until a host answers, and for a host that cannot (`connectable`
+ * false is never dialled).
+ */
+export function useRegisteredHostEnvironmentStatuses(
+  hosts: ReadonlyArray<StatusHost>,
+): {
+  readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV12 | null>;
+  readonly failedHostIds: ReadonlySet<string>;
+} {
+  const queries = useStatusQueryInputs(hosts).map(
+    ({ binding, enabled, hostId, polling }) => ({
+      ...environmentStatusQueryOptions(binding, hostId, enabled),
+      ...polling,
+    }),
+  );
   const combine = useCallback(
     (
       results: Array<
@@ -93,22 +132,89 @@ export function useRegisteredHostEnvironmentStatuses(
     },
     [hosts],
   );
-  return useQueries({
-    queries: hosts.map((host) => {
-      const options = environmentStatusQueryOptions(
-        binding,
-        host.hostId,
-        host.connectable && binding !== null,
-      );
-      const key: QueryKey = options.queryKey;
-      const cached = queryClient.getQueryData<StatusAnswer>(key);
-      const polling = movePollWanted(cached)
-        ? coordinator.pollOptionsFor(METHOD, true)
-        : {};
-      return { ...options, ...polling };
-    }),
-    combine,
-  });
+  return useQueries({ queries, combine });
+}
+
+/**
+ * The answers alone, for a reader that draws nothing from a failed read. A
+ * host asked again after a failure moves between "failed" and "pending" with
+ * no answer in either, so the map keeps its identity until an answer or the
+ * list of hosts changes, and its readers do not render.
+ */
+export function useRegisteredHostEnvironmentAnswers(
+  hosts: ReadonlyArray<StatusHost>,
+): ReadonlyMap<string, EnvironmentStatusResponseV12 | null> {
+  const queryClient = useQueryClient();
+  const defaultedQueries = useStatusQueryInputs(hosts).map(
+    ({ binding, enabled, hostId, polling, queryKey }) => {
+      const observerOptions: QueryObserverOptions = {
+        queryKey,
+        queryFn: environmentStatusQueryFn(binding, hostId),
+        meta: stampHostRpcMethod(undefined, METHOD),
+        enabled,
+        staleTime: STATUS_STALE_MS,
+        refetchOnWindowFocus: false,
+        ...polling,
+      };
+      const defaulted = queryClient.defaultQueryOptions(observerOptions);
+      defaulted._optimisticResults = "optimistic";
+      return defaulted;
+    },
+  );
+  // Plain answers by host, which the query library keeps while each is equal.
+  // Reading any other field would wake the reader when that field moves.
+  const combine = useCallback(
+    (results: ReadonlyArray<UseQueryResult>) =>
+      Object.fromEntries(
+        hosts.map(({ hostId }, index) => [
+          hostId,
+          (results[index]?.data as EnvironmentStatusResponseV12 | undefined) ??
+            null,
+        ]),
+      ),
+    [hosts],
+  );
+  // Subscribe to the combined answers rather than `useQueries`'s raw result
+  // array, whose identity changes on error retries even when answers stay equal.
+  const [observer] = useState(
+    () =>
+      new QueriesObserver<
+        Readonly<Record<string, EnvironmentStatusResponseV12 | null>>
+      >(queryClient, defaultedQueries, { combine }),
+  );
+  const subscribe = useCallback(
+    (onStoreChange: () => void) =>
+      observer.subscribe(notifyManager.batchCalls(onStoreChange)),
+    [observer],
+  );
+  const getSnapshot = () => {
+    const [, getCombined, track] = observer.getOptimisticResult(
+      defaultedQueries,
+      combine,
+    );
+    return getCombined(track());
+  };
+  const answers = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  useEffect(() => {
+    observer.setQueries(defaultedQueries, { combine });
+  }, [observer, defaultedQueries, combine]);
+  return useMemo(() => new Map(Object.entries(answers)), [answers]);
+}
+
+function environmentStatusQueryFn(
+  binding: Pick<HostRuntimeBinding<HostRpcRegistry>, "hostClient"> | null,
+  hostId: string,
+) {
+  return ({
+    signal,
+  }: {
+    readonly signal: AbortSignal;
+  }): Promise<EnvironmentStatusResponseV12> =>
+    withHostQueryErrorBoundary(METHOD, async () => {
+      const client = resolveNamedHostClient(binding, hostId);
+      if (client === null) throw hostClientUnavailableError(METHOD);
+      return client.requestWithSignal(METHOD, EMPTY_PARAMS, signal);
+    });
 }
 
 /**
@@ -131,12 +237,7 @@ export function environmentStatusQueryOptions(
       METHOD,
       EMPTY_PARAMS,
     ),
-    queryFn: ({ signal }): Promise<EnvironmentStatusResponseV12> =>
-      withHostQueryErrorBoundary(METHOD, async () => {
-        const client = resolveNamedHostClient(binding, hostId);
-        if (client === null) throw hostClientUnavailableError(METHOD);
-        return client.requestWithSignal(METHOD, EMPTY_PARAMS, signal);
-      }),
+    queryFn: environmentStatusQueryFn(binding, hostId),
     meta: stampHostRpcMethod(undefined, METHOD),
     enabled,
     staleTime: STATUS_STALE_MS,

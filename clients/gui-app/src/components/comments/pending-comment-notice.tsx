@@ -1,5 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { useTaskPanelDrawerCloseThen } from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { Button } from "@/components/ui/button";
 import {
   commentDraftOwner,
@@ -12,6 +14,7 @@ import {
   retryPendingComment,
 } from "@/lib/comments/pending-comment-sender";
 import { pendingCommentText } from "@/lib/comments/pending-comment-text";
+import { listPendingComment } from "@/stores/comments/pending-comment-sight-store";
 import {
   isPendingCommentEditable,
   usePendingComment,
@@ -19,6 +22,7 @@ import {
   type PendingComment,
   type PendingCommentStatus,
 } from "@/stores/comments/pending-comment-store";
+import { cn } from "@/lib/utils";
 
 function PendingText(props: { readonly status: PendingCommentStatus }) {
   const { status } = props;
@@ -57,6 +61,7 @@ function EditButton(props: {
 }) {
   const { request, draft } = props.entry;
   const { epicId, artifactId, ids } = request;
+  const closeDrawerThen = useTaskPanelDrawerCloseThen();
   const canOpen = useSyncExternalStore(
     subscribeToCommentEditors,
     () => commentDraftOwner(epicId, artifactId, draft) !== null,
@@ -69,8 +74,12 @@ function EditButton(props: {
       size="sm"
       disabled={!canOpen}
       onClick={() => {
+        const edit = (): void => editPendingComment(epicId, ids.threadId);
         props.onReveal();
-        editPendingComment(epicId, ids.threadId);
+        // The phone's drawer lies over the box, and a press that closes it
+        // lands outside the box, which would ask about discarding the text.
+        if (closeDrawerThen === null) edit();
+        else closeDrawerThen(edit);
       }}
     >
       Edit
@@ -87,6 +96,15 @@ export function PendingCommentNotice(props: {
 }) {
   const { epicId, threadId } = props;
   const entry = usePendingComment(epicId, threadId);
+  const viewTabId = useEpicViewTabId();
+  const pending = entry !== null;
+  useEffect(
+    () =>
+      pending && viewTabId !== null
+        ? listPendingComment(viewTabId, threadId)
+        : undefined,
+    [pending, viewTabId, threadId],
+  );
   if (entry === null || entry.status.state === "saved") return null;
   const { status } = entry;
   return (
@@ -120,12 +138,19 @@ export function PendingCommentNotice(props: {
 export function PendingPinChip(props: {
   readonly threadId: string;
   readonly status: PendingCommentStatus | undefined;
+  /** Of the pin: right of one that stands after the words it is on. */
+  readonly side: "left" | "right";
 }) {
-  const { threadId, status } = props;
+  const { threadId, status, side } = props;
   useEffect(() => notePendingPinDrawn(threadId), [threadId]);
   if (status?.state !== "saving" && status?.state !== "checking") return null;
   return (
-    <span className="pointer-events-none absolute right-full mr-1 rounded-sm border border-border bg-popover px-1.5 py-0.5 text-ui-xs font-normal whitespace-nowrap text-popover-foreground shadow-sm">
+    <span
+      className={cn(
+        "pointer-events-none absolute rounded-sm border border-border bg-popover px-1.5 py-0.5 text-ui-xs font-normal whitespace-nowrap text-popover-foreground shadow-sm",
+        side === "left" ? "right-full mr-1" : "left-full ml-1",
+      )}
+    >
       {pendingCommentText(status)}
     </span>
   );

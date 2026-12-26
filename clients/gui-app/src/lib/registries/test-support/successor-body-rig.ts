@@ -31,6 +31,7 @@ import type {
   StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
+import { epicStatusSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/status-subscribe";
 import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
@@ -104,6 +105,11 @@ export interface ProofBodyLane {
     docGuid: string,
     doc: Y.Doc,
     extras: { readonly publishedSeq?: number },
+  ): void;
+  /** Answers one question about what arrived of earlier documents. */
+  sessionRecords(
+    question: StreamFrameEnvelope,
+    arrived: readonly ArtifactSeedCoverage[],
   ): void;
   refuseNotFound(): void;
   /** The stream loses its connection, or gets it back. */
@@ -293,6 +299,25 @@ function installProofSpy(minorOf: (sessionIndex: number) => number): ProofSpy {
               },
               null,
             ),
+          sessionRecords: (question, arrived) => {
+            const asked: unknown = question["sessions"];
+            const sessions = Array.isArray(asked) ? asked.map(String) : [];
+            send(
+              {
+                kind: "sessionRecords",
+                ...base,
+                docGuid: question["docGuid"],
+                requestId: question["requestId"],
+                records: sessions.map((docGuid) => {
+                  const known = arrived.find((one) => one.docGuid === docGuid);
+                  return known === undefined
+                    ? { result: "none", docGuid }
+                    : { result: "record", ...known };
+                }),
+              },
+              null,
+            );
+          },
           refuseNotFound: () =>
             send(
               {
@@ -457,12 +482,28 @@ export function textOf(doc: Y.Doc, artifactId: string): string[] {
 }
 
 /** A receipt: a snapshot of a server's copy, under its document guid. */
-function snapshotCoverage(docGuid: string, doc: Y.Doc): ArtifactSeedCoverage {
+/** Every edit of `docGuid` that `doc` holds now, as a server names it. */
+export function snapshotCoverage(
+  docGuid: string,
+  doc: Y.Doc,
+): ArtifactSeedCoverage {
   const bytes = Y.encodeSnapshot(Y.snapshot(doc));
   const binary = Array.from(bytes, (byte) => String.fromCharCode(byte)).join(
     "",
   );
   return { docGuid, snapshotBase64: btoa(binary) };
+}
+
+function roleLost(server: Pick<ProofServer, "authorityEpoch">) {
+  const frame = epicStatusSubscribeServerFrameSchemaV11.parse({
+    kind: "permissionChanged",
+    hasBinaryPayload: false,
+    authorityEpoch: server.authorityEpoch,
+    securityEpoch: 2,
+    permissionRole: null,
+  });
+  if (frame.kind !== "permissionChanged") throw new Error("expected a role");
+  return frame;
 }
 
 function stateSnapshot(authorityEpoch: string, artifactId: string) {
@@ -509,6 +550,8 @@ export interface ProofServer {
   answers: boolean;
   /** The position the server states on its next answer. */
   answerPosition: number | undefined;
+  /** What it answers when asked which edits of earlier documents arrived. */
+  arrived: readonly ArtifactSeedCoverage[];
   /** The document stream the app has open on this server, or null. */
   stream(): ProofBodyLane | null;
   /** Every batch the app sent this server, on any stream, while it was open. */
@@ -582,9 +625,16 @@ export interface MoveOptions {
   readonly sameAs?: ProofServer;
   /** The seed carries a receipt: a snapshot of this server's copy as it is now. */
   readonly receiptFrom?: ProofServer;
+  /** Runs while the move waits: its session is open, and nothing was sent on it. */
+  readonly beforeReady?: () => void;
+  /** What the server says arrived of earlier documents; nothing by default. */
+  readonly arrived?: readonly ArtifactSeedCoverage[];
+  /** What moves the window, instead of the selection leaving or finding a computer. */
+  readonly movedBy?: () => void;
 }
 
 export interface ProofScenario {
+  readonly epicId: string;
   readonly artifactId: string;
   /** The first server: the one the window opened on. */
   readonly first: ProofServer;
@@ -628,7 +678,14 @@ export interface ProofScenario {
    */
   reconnect(server: ProofServer): void;
   /** The server's task status fails for good: its status lane closes with a fatal that is not retryable. */
-  fail(server: ProofServer): void;
+  fail(server: Pick<ProofServer, "statusLane">): void;
+  /** The server says the person may not open the task: no role, then the fatal. */
+  refuse(server: Pick<ProofServer, "statusLane" | "authorityEpoch">): void;
+  /**
+   * The next session the app opens, which never gets to serve: the test ends
+   * it with `fail` or `refuse`. The one after it is the next server's.
+   */
+  opensInVain(): Promise<Pick<ProofServer, "statusLane" | "authorityEpoch">>;
   faultWorker(server: ProofServer): void;
   retryAfterWorkerFault(server: ProofServer): void;
   /**
@@ -775,8 +832,10 @@ export async function openProofScenario(
     readonly seedPosition: number | undefined;
     readonly sameAs: ProofServer | undefined;
     readonly receiptFrom: Pick<ProofServer, "guid" | "doc"> | undefined;
+    readonly arrived?: readonly ArtifactSeedCoverage[];
     readonly omitArtifactRecord?: boolean;
     readonly deferBodySeed?: boolean;
+    readonly beforeReady?: () => void;
   }
   interface ServerRecord {
     readonly server: ProofServer;
@@ -789,8 +848,12 @@ export async function openProofScenario(
     readonly deferBodySeed: boolean;
     seeded: boolean;
     taken: number;
+    /** The questions about earlier documents it has answered. */
+    readonly answered: WeakSet<StreamFrameEnvelope>;
   }
   const records: ServerRecord[] = [];
+  /** Sessions the app opened that never got to serve. */
+  let inVain = 0;
   // A server sends its copy on every stream the app opens.
   const seededLanes = new WeakSet<ProofBodyLane>();
   const flushAll = async (): Promise<void> => {
@@ -825,6 +888,15 @@ export async function openProofScenario(
           await spy.workers[record.sessionIndex]?.flush();
         });
       }
+      for (const { envelope } of lane.clientFrames) {
+        if (envelope.kind !== "needSessionRecords") continue;
+        if (record.answered.has(envelope)) continue;
+        record.answered.add(envelope);
+        await act(async () => {
+          lane.sessionRecords(envelope, server.arrived);
+          await spy.workers[record.sessionIndex]?.flush();
+        });
+      }
       const writes = server.received().slice(record.taken);
       if (writes.length === 0 || !server.answers) continue;
       record.taken += writes.length;
@@ -855,7 +927,7 @@ export async function openProofScenario(
     for (;;) {
       const index = records.length;
       const copy = options.openedByApp.get(index);
-      if (copy === undefined || spy.sessions.length <= index) return;
+      if (copy === undefined || spy.sessions.length <= index + inVain) return;
       const previous = records.at(index - 1)?.server;
       assertTestFixture(previous, "expected the previous pool");
       const paragraphs =
@@ -910,8 +982,10 @@ export async function openProofScenario(
     seedPosition: move.seedPosition,
     sameAs: move.sameAs,
     receiptFrom: move.receiptFrom,
+    arrived: move.arrived,
     omitArtifactRecord: move.omitArtifactRecord === true,
     deferBodySeed: move.deferBodySeed === true,
+    beforeReady: move.beforeReady,
   });
 
   // The session for the next server is open and has had its snapshots.
@@ -922,16 +996,19 @@ export async function openProofScenario(
       seedPosition,
       sameAs,
       receiptFrom,
+      arrived,
       omitArtifactRecord,
       deferBodySeed,
+      beforeReady,
     }: SessionSeed,
   ): Promise<ServerRecord> => {
     const host = hosts[index];
     assertTestFixture(host, "expected a host for this server");
     const earlier = records.find((record) => record.server === sameAs);
     const epoch = earlier?.epoch ?? `${name}-${String(index)}`;
-    await waitFor(() => expect(spy.sessions).toHaveLength(index + 1));
-    const session = spy.sessions.at(index);
+    const sessionIndex = index + inVain;
+    await waitFor(() => expect(spy.sessions).toHaveLength(sessionIndex + 1));
+    const session = spy.sessions.at(sessionIndex);
     assertTestFixture(session, "expected the next host's session");
     await waitFor(() => {
       expect(session.status).not.toBeNull();
@@ -940,6 +1017,7 @@ export async function openProofScenario(
     const { status, state } = session;
     assertTestFixture(status, "expected the status lane");
     assertTestFixture(state, "expected the state lane");
+    beforeReady?.();
     act(() => {
       status.onConnectionStatus("open", null, null, null);
       state.onConnectionStatus("open", null, null, null);
@@ -956,7 +1034,7 @@ export async function openProofScenario(
     onTestFinished(() => doc.destroy());
     Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed));
     const record: ServerRecord = {
-      sessionIndex: index,
+      sessionIndex,
       epoch,
       guid: earlier?.guid ?? `${epoch}-guid`,
       doc,
@@ -968,6 +1046,7 @@ export async function openProofScenario(
       deferBodySeed: deferBodySeed === true,
       seeded: false,
       taken: 0,
+      answered: new WeakSet(),
       server: {
         hostId: host.hostId,
         authorityEpoch: epoch,
@@ -984,6 +1063,7 @@ export async function openProofScenario(
         },
         answers: true,
         answerPosition: undefined,
+        arrived: arrived ?? [],
         stream: () => streamOf(record),
         received: () => session.bodyLanes.flatMap((lane) => lane.updates),
         refresh: (edit, extras) => {
@@ -1041,7 +1121,34 @@ export async function openProofScenario(
     act(() => fault("test runtime worker exited"));
   }
 
+  /** The status lane closes with a fatal that is not retryable. */
+  function closeForGood(
+    server: Pick<ProofServer, "statusLane">,
+    code: string,
+    reason: string,
+  ): void {
+    act(() =>
+      server.statusLane.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          details: {
+            code,
+            reason,
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: false,
+          },
+          signInVerdict: null,
+        },
+        null,
+        null,
+      ),
+    );
+  }
+
   return {
+    epicId,
     artifactId,
     first: firstRecord.server,
     shown: shownTexts,
@@ -1080,7 +1187,11 @@ export async function openProofScenario(
       const previous = hosts[index - 1];
       assertTestFixture(target, "expected a host for the next server");
       assertTestFixture(previous, "expected a previous host");
-      if (target.hostId === POOL_HOST_ID) {
+      // The app may have dialed again before it gave the last attempt up.
+      if (inVain > 0) inVain = spy.sessions.length - records.length;
+      if (move.movedBy !== undefined) {
+        act(move.movedBy);
+      } else if (target.hostId === POOL_HOST_ID) {
         authority.goCold(previous.hostId);
       } else {
         // A computer that comes back has lost its connection first.
@@ -1165,30 +1276,36 @@ export async function openProofScenario(
       faultWorker(server);
       act(() => getEpicSessionController().retry(epicId));
     },
-    fail: (server) => {
-      const record = records.find((entry) => entry.server === server);
-      assertTestFixture(record, "expected a server of this scenario");
-      const session = spy.sessions.at(record.sessionIndex);
-      assertTestFixture(session?.status, "expected the status lane");
-      const { status } = session;
+    fail: (server) =>
+      closeForGood(
+        server,
+        "POOL_TASK_UNAVAILABLE",
+        "The pool cannot serve this task",
+      ),
+    opensInVain: async () => {
+      const index = records.length + inVain;
+      inVain += 1;
+      const lane = await waitFor(() => {
+        const status = spy.sessions.at(index)?.status;
+        assertTestFixture(status, "expected the status lane being opened");
+        return status;
+      });
+      return { statusLane: lane, authorityEpoch: `${name}-${String(index)}` };
+    },
+    refuse: (server) => {
       act(() => {
-        status.onConnectionStatus(
-          "closed",
-          {
-            kind: "fatalError",
-            details: {
-              code: "POOL_TASK_UNAVAILABLE",
-              reason: "The pool cannot serve this task",
-              incompatibleMethods: null,
-              upgradeGuidance: null,
-              retryable: false,
-            },
-            signInVerdict: null,
-          },
-          null,
-          null,
+        server.statusLane.onConnectionStatus("open", null, null, null);
+        server.statusLane.onSnapshot(
+          statusSnapshot(server.authorityEpoch),
+          true,
         );
       });
+      act(() => server.statusLane.onTransition(roleLost(server), true));
+      closeForGood(
+        server,
+        "EPIC_ACCESS_DENIED",
+        "The task is not available to this viewer",
+      );
     },
   };
 }

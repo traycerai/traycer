@@ -24,6 +24,7 @@ import {
   hostDoorStateFor,
   noteHostDoorState,
 } from "@/stores/host/host-door-state-store";
+import { appHostDoorObserver } from "@/lib/host/host-door-observer";
 import { installAuthValidationFetch } from "../../../__tests__/test-browser-apis";
 
 /**
@@ -72,6 +73,15 @@ function StartedRuntime(props: {
 async function startProvider(
   messengerFactory: () => IHostMessenger<HostRpcRegistry>,
 ): Promise<HostRuntimeBinding<HostRpcRegistry>> {
+  return (await startProviderWithShell(messengerFactory)).binding;
+}
+
+async function startProviderWithShell(
+  messengerFactory: () => IHostMessenger<HostRpcRegistry>,
+): Promise<{
+  readonly binding: HostRuntimeBinding<HostRpcRegistry>;
+  readonly runnerHost: MockRunnerHost;
+}> {
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "http://localhost:5005",
@@ -106,7 +116,19 @@ async function startProvider(
   );
   const binding = await started.promise;
   expect(useAuthStore.getState().status).toBe("signed-in");
-  return binding;
+  return { binding, runnerHost };
+}
+
+/** A pass for `hostId` reaches the app's store, as after an answered mint. */
+async function obtainPass(runnerHost: MockRunnerHost, hostId: string) {
+  const tokens = runnerHost.hostTokens;
+  await tokens.adopt(
+    "user-1",
+    hostId,
+    { token: `pass-${hostId}`, expiresAtMs: Date.now() + 3_600_000 },
+    tokens.era("user-1"),
+    () => true,
+  );
 }
 
 /** One status read of the computer through the runtime's own client, to its end. */
@@ -135,6 +157,50 @@ describe("the unary messenger HostRuntimeProvider composes", () => {
     clearHostDoorState(HOST_ID);
     useAuthStore.getState().setSignedOut();
     restoreFetch();
+  });
+
+  it.each(["token-unavailable", "token-expired"] as const)(
+    "drops %s for a sleeping computer once a pass is obtained",
+    async (kind) => {
+      const { runnerHost } = await startProviderWithShell(failingTransport);
+      noteHostDoorState({ hostId: HOST_ID, kind, detail: null });
+
+      await obtainPass(runnerHost, HOST_ID);
+
+      expect(hostDoorStateFor(HOST_ID)).toBeNull();
+    },
+  );
+
+  it("drops the notice for an awake computer at its pass, and keeps it off when it connects", async () => {
+    const { runnerHost } = await startProviderWithShell(failingTransport);
+    noteHostDoorState({
+      hostId: HOST_ID,
+      kind: "token-unavailable",
+      detail: null,
+    });
+
+    await obtainPass(runnerHost, HOST_ID);
+    expect(hostDoorStateFor(HOST_ID)).toBeNull();
+    const release = appHostDoorObserver(HOST_ID).admitted();
+
+    expect(hostDoorStateFor(HOST_ID)).toBeNull();
+    release();
+  });
+
+  it("keeps a notice a pass does not answer, and one for another computer", async () => {
+    const { runnerHost } = await startProviderWithShell(failingTransport);
+    noteHostDoorState({ hostId: HOST_ID, kind: "not-admitted", detail: null });
+    await obtainPass(runnerHost, HOST_ID);
+    expect(hostDoorStateFor(HOST_ID)?.kind).toBe("not-admitted");
+
+    noteHostDoorState({
+      hostId: HOST_ID,
+      kind: "token-unavailable",
+      detail: null,
+    });
+    await obtainPass(runnerHost, "another-computer");
+
+    expect(hostDoorStateFor(HOST_ID)?.kind).toBe("token-unavailable");
   });
 
   it("sends a call once to a computer nobody is signed in on", async () => {

@@ -445,6 +445,10 @@ describe("Team provider action failures and result privacy", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "Add a profile",
     });
+    // Only a picked color is saved after sign-in.
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Use color #8b5cf6" }),
+    );
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Sign in" }),
     );

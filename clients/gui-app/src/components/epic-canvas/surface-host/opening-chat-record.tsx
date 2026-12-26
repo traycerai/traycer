@@ -13,18 +13,21 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
+import { OpeningContextUsage } from "@/components/chat/context-usage-chip";
+import { OpeningBotBoxContext } from "@/components/layout/voice/composer-call-context";
+import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
-} from "@/components/chat/composer/restored-chat-composer";
+} from "@/components/chat/composer/opening-chat-composer";
 import {
   OpeningBotContext,
   useCourierChatSkin,
   useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
 import {
+  openingPreviews,
   openingQueueItems,
   queueOpeningFollowUp,
   useChatTileOpening,
@@ -36,7 +39,7 @@ import {
   type OpeningRecord,
 } from "@/components/epic-canvas/surface-host/opening-record";
 import type { TileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import {
   holdPendingTaskSelection,
   holdPendingTaskText,
@@ -64,18 +67,13 @@ export function OpeningChatRecordDock(
   const { chatId, hostId } = chat;
   const owner = useAuthStore((state) => state.profile?.userId === chat.userId);
   const initial = useChatTileOpening(chat, true);
+  const olderHost = useHostRunsOlderTraycer(hostId);
   // Both transcripts are children of this record. Keep the local previews
   // here while the live list acquires its own chat-scoped attachment URLs.
   const [images] = useState(() => {
-    if (!owner || initial === null) return null;
-    const first = initial.rows.message;
-    const urls = new Map<string, string>();
-    for (const item of first.attachments) {
-      if (item.kind !== "image" || item.hash === null) continue;
-      const url = sessionObjectUrl(item.hash);
-      if (url !== null) urls.set(item.hash, url);
-    }
-    return urls.size === 0 ? null : { messageId: first.messageId, urls };
+    return owner && initial !== null
+      ? openingPreviews(initial.rows.message)
+      : null;
   });
   const previews =
     owner && namesOpeningTile(props.environment, tile) ? images : null;
@@ -85,7 +83,17 @@ export function OpeningChatRecordDock(
   );
   return (
     <OpeningBotContext value={openingBot}>
-      <OpeningChatDockOwner {...props} initial={initial} />
+      <OpeningBotBoxContext
+        value={
+          owner &&
+          !olderHost &&
+          props.environment?.presentation.readOnly !== true
+            ? chat
+            : null
+        }
+      >
+        <OpeningChatDockOwner {...props} initial={initial} />
+      </OpeningBotBoxContext>
     </OpeningBotContext>
   );
 }
@@ -118,13 +126,24 @@ function OpeningChatDockOwner(
             workspaceControls: (
               <OpeningWorkspaceControls
                 chat={chat}
+                usageChip={
+                  <OpeningContextUsage harnessId={settings.harnessId} />
+                }
                 viewTabId={tile.viewTabId}
               />
             ),
             onSubmitMessage: (input) =>
               queueOpeningFollowUp(chat, input, steerByDefault),
             topSpacing: lineDrawn || queued ? "connected" : "normal",
-            restoredDraft: unsent,
+            openingDraft: unsent,
+            sendDisabled: false,
+            sendDisabledHint: null,
+            sendDisabledNotice: "toast",
+            // The first message is on its way, as a running turn: Stop is
+            // drawn as one, and it is inert until the chat's own box, which
+            // can act on it, takes the box's place.
+            activeTurnStatus: "running",
+            stopDisabled: false,
           },
     [
       chat,
@@ -163,10 +182,10 @@ const mayAlwaysEdit = (): boolean => true;
  * in the same editor; a Send that ends without the task takes it back.
  * `undefined` once the create is answered.
  */
-function useUnsentOpeningDraft(epicId: string): RestoredChatDraft | undefined {
+function useUnsentOpeningDraft(epicId: string): OpeningChatDraft | undefined {
   const pending = useTaskCreatePending(epicId);
   const confirmRef = useRef<(() => void) | null>(null);
-  const draft = useMemo<RestoredChatDraft>(
+  const draft = useMemo<OpeningChatDraft>(
     () => ({
       mayEdit: mayAlwaysEdit,
       onConfirmation: (confirm) => {
@@ -184,6 +203,8 @@ function useUnsentOpeningDraft(epicId: string): RestoredChatDraft | undefined {
         holdSelection: (selection) => {
           holdPendingTaskSelection(epicId, selection);
         },
+        placeholder: null,
+        sendOnly: false,
       },
     }),
     [epicId],

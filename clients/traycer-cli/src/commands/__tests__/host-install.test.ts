@@ -516,6 +516,9 @@ function sampleStaged(): StagedHostInstallSource {
     archiveIsTemporary: true,
     acquiredFromLocalSource: false,
     executablePath,
+    executableSha256: createHash("sha256")
+      .update(executableBytes)
+      .digest("hex"),
     version: "2.0.0",
     runtimeVersion: null,
     source: { kind: "registry", value: "2.0.0" },
@@ -992,7 +995,7 @@ describe("buildHostInstallCommand", () => {
     expect(JSON.stringify(result.data)).not.toContain('"token"');
   });
 
-  it("reports that a token install is still being confirmed before waiting for its receipt", async () => {
+  it("reports that a token install is still being confirmed while waiting for its receipt", async () => {
     const prepared = {
       environmentId: "environment-acme",
       tokenHash: "c".repeat(64),
@@ -1012,18 +1015,16 @@ describe("buildHostInstallCommand", () => {
       previous: null,
       installGeneration: "id:install-2.0.0",
     });
-    mocks.waitForTeamTokenInstallMock.mockImplementation(async () => {
-      expect(ctx.progress).toHaveBeenCalledWith(
-        expect.objectContaining({
-          stage: "host-team",
-          message: "Waiting for this computer to join the team…",
-        }),
-      );
-      return receipt;
-    });
+    mocks.waitForTeamTokenInstallMock.mockResolvedValue(receipt);
 
     await buildHostInstallCommand(baseArgs({ team: "environment-acme" }))(ctx);
 
+    expect(ctx.progress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stage: "host-team",
+        message: "Waiting for this computer to join the team…",
+      }),
+    );
     expect(mocks.waitForTeamTokenInstallMock).toHaveBeenCalledTimes(1);
   });
 

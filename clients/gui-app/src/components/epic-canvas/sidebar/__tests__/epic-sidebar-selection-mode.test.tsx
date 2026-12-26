@@ -139,6 +139,7 @@ interface TestState {
   /** The worker-published arm and selected mode the artifact panel reads. */
   installedArm: "legacy" | "lanes" | null;
   artifactRecordMode: ArtifactRecordMode | null;
+  artifactRecordDisplayMode: ArtifactRecordMode | null;
   /**
    * Whether `epic.listChatRecords` has answered. While false a persisted
    * nested row can still be absent from the tree, so the delete disclosure
@@ -225,6 +226,7 @@ const testState = vi.hoisted<TestState>(() => ({
   snapshotLoaded: true,
   installedArm: "legacy",
   artifactRecordMode: null,
+  artifactRecordDisplayMode: null,
   chatRecordListAuthoritative: true,
   survivingBot: true,
   chatRecordListFailed: false,
@@ -322,10 +324,6 @@ vi.mock("@/components/epic-canvas/dnd/epic-canvas-dnd-context-value", () => ({
     interactionLocked: false,
     clearDropPreview: () => undefined,
   }),
-}));
-
-vi.mock("@/components/epic-canvas/snapshots/snapshot-loading-context", () => ({
-  SnapshotGate: (props: { readonly children: ReactNode }) => props.children,
 }));
 
 vi.mock("@/components/epic-canvas/add-node-dropdown", () => ({
@@ -948,6 +946,7 @@ vi.mock("@/stores/epics/left-panel-store", async (importOriginal) => {
       selector({
         clearAcknowledgedRootCreatePending: vi.fn(),
         clearLocalRootCreatePending: vi.fn(),
+        panelSectionCollapsedByPanelId: {},
         setAcknowledgedRootCreatePending: vi.fn(),
         setActivePanelId: vi.fn(),
         setLocalRootCreatePending: vi.fn(),
@@ -1095,6 +1094,7 @@ vi.mock("@/lib/epic-selectors", async () => {
     },
     useEpicPermissionRole: () => testState.permissionRole,
     useRegisteredEpicPermissionRole: () => testState.permissionRole,
+    useEpicShown: () => testState.snapshotLoaded,
     useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
     useEpicTreeIndex: () => testState.tree,
     useEpicTreeNode: (nodeId: string) =>
@@ -1111,6 +1111,7 @@ function fakeEpicStoreState() {
     snapshotLoaded: testState.snapshotLoaded,
     installedArm: testState.installedArm,
     artifactRecordMode: testState.artifactRecordMode,
+    artifactRecordDisplayMode: testState.artifactRecordDisplayMode,
     // Whether the chat record list has answered. True in every fixture that
     // predates the delete disclosure's readiness read, which is the settled
     // state every count assertion here is about.
@@ -1278,6 +1279,7 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
   };
 });
 
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import {
   EpicLeftPanelHost,
   EpicLeftPanelLoadingHost,
@@ -1302,7 +1304,16 @@ const queryClient = new QueryClient({
 function render(ui: ReactElement) {
   return renderWithoutQueryClient(ui, {
     wrapper: ({ children }) => (
-      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queryClient}>
+        <SnapshotLoadingProvider
+          value={{
+            snapshotLoaded: testState.snapshotLoaded,
+            snapshotFetchError: null,
+          }}
+        >
+          {children}
+        </SnapshotLoadingProvider>
+      </QueryClientProvider>
     ),
   });
 }
@@ -1353,6 +1364,7 @@ describe("epic sidebar selection mode", () => {
     testState.snapshotLoaded = true;
     testState.installedArm = "legacy";
     testState.artifactRecordMode = null;
+    testState.artifactRecordDisplayMode = null;
     testState.chatRecordListAuthoritative = true;
     testState.chatRecordListFailed = false;
     testState.chatPublicationRedirectRevision = null;
@@ -1831,9 +1843,15 @@ describe("epic sidebar selection mode", () => {
       );
       expect(screen.getByTestId("confirm-action")).toBeTruthy();
 
+      testState.artifactRecordDisplayMode = testState.artifactRecordMode;
       testState.artifactRecordMode = null;
       if (rerender) {
         view.rerender(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+        expect(screen.queryByTestId("artifacts-panel-skeleton")).toBeNull();
+        expect(screen.getByTestId("epic-sidebar-item-spec-root")).toBeTruthy();
+        expect(
+          screen.getByTestId("epic-sidebar-item-ticket-child"),
+        ).toBeTruthy();
       } else {
         fireEvent.click(screen.getByTestId("confirm-action"));
       }
@@ -2470,7 +2488,7 @@ describe("artifact tree on a mounting surface", () => {
     ]);
   });
 
-  it("shows the row's controls with their own row-tall hit area when the surface reveals them", () => {
+  it("shows the row's controls with their own hit area when the surface reveals them", () => {
     renderArtifactsOnSurface(mountedArtifactSurface({}));
 
     const more = screen.getByTestId("epic-sidebar-more-spec-root");
@@ -2479,16 +2497,7 @@ describe("artifact tree on a mounting surface", () => {
 
     const add = screen.getByTestId("epic-sidebar-add-spec-root");
     expect(add.className).not.toContain("opacity-0");
-    expect(add.className).toContain("before:inset-x-[calc(");
     expect(add.hasAttribute("data-own-hit-area")).toBe(true);
-  });
-
-  it("keeps the row 28px tall on touch too", () => {
-    renderArtifactsOnSurface(mountedArtifactSurface({}));
-
-    const row = screen.getByTestId("epic-sidebar-item-spec-root");
-    expect(row.className).toContain("h-7");
-    expect(row.className).not.toContain("h-11");
   });
 
   it("keeps the controls hover-revealed and compact when the surface does not reveal them", () => {

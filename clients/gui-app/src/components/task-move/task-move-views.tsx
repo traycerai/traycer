@@ -8,7 +8,7 @@ import {
   Plug,
   Server,
 } from "lucide-react";
-import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
+import { ConnectorMarkBox } from "@/components/settings/environment/connector-mark";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -117,35 +117,34 @@ export function TaskMoveOverviewView(props: {
         <DialogTitle>{header.title}</DialogTitle>
         <DialogDescription>{header.description}</DialogDescription>
       </DialogHeader>
-      <div
-        className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4"
-        data-testid="task-move-overview"
-      >
-        {overview === null ? (
-          <p
-            className="flex items-center gap-2 text-muted-foreground"
-            data-testid="task-move-checking"
-          >
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-              tone="muted"
+      {mode.kind === "direct" && (
+        <div
+          className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4"
+          data-testid="task-move-overview"
+        >
+          {overview === null ? (
+            <p
+              className="flex items-center gap-2 text-muted-foreground"
+              data-testid="task-move-checking"
+            >
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+                tone="muted"
+              />
+              Checking bots and setup
+            </p>
+          ) : (
+            <OverviewBody
+              overview={overview}
+              rechecking={props.rechecking}
+              focusDetails={props.focusDetails}
+              actions={actions}
             />
-            {mode.kind === "accept"
-              ? "Checking your computers and setup"
-              : "Checking bots and setup"}
-          </p>
-        ) : (
-          <OverviewBody
-            overview={overview}
-            mode={mode}
-            rechecking={props.rechecking}
-            focusDetails={props.focusDetails}
-            actions={actions}
-          />
-        )}
-      </div>
+          )}
+        </div>
+      )}
       <DialogFooter className="items-center">
         {mode.kind === "accept" ? (
           <>
@@ -190,24 +189,24 @@ export function TaskMoveOverviewView(props: {
         >
           Cancel
         </Button>
-        <Button
-          type="button"
-          disabled={overview === null || overview.plan === null || busy}
-          aria-busy={props.starting}
-          onClick={actions.onStart}
-          data-testid="task-move-start"
-        >
-          {props.starting ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          {mode.kind === "accept"
-            ? "Accept and move"
-            : (overview?.moveLabel ?? `Move to ${mode.teamName}`)}
-        </Button>
+        {mode.kind === "direct" ? (
+          <Button
+            type="button"
+            disabled={overview === null || overview.plan === null || busy}
+            aria-busy={props.starting}
+            onClick={actions.onStart}
+            data-testid="task-move-start"
+          >
+            {props.starting ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            {overview?.moveLabel ?? `Move to ${mode.teamName}`}
+          </Button>
+        ) : null}
       </DialogFooter>
     </>
   );
@@ -226,9 +225,9 @@ function reviewHeaderOf(
     ]
       .filter((part): part is string => part !== null)
       .join(" · ");
-    const ownership = `You’ll own and pay for this task; ${team} loses access.`;
+    const ownership = `This task belongs to ${team}. Team tasks can only move to another team.`;
     return {
-      title: `Take over “${taskTitle}”?`,
+      title: `Move request for “${taskTitle}”`,
       description: meta.length > 0 ? `${meta}. ${ownership}` : ownership,
     };
   }
@@ -478,18 +477,13 @@ function SetupSummaryRow(props: {
 
 function OverviewBody(props: {
   readonly overview: MoveOverview;
-  readonly mode: TaskMoveReviewMode;
   readonly rechecking: boolean;
   readonly focusDetails: boolean;
   readonly actions: TaskMoveOverviewActions;
 }): ReactNode {
-  const { overview, mode, actions, focusDetails } = props;
+  const { overview, actions, focusDetails } = props;
 
-  const showSetupRow =
-    overview.setup.hasRows ||
-    (mode.kind === "accept" &&
-      overview.setup.alreadyConfiguredSummary !== null);
-
+  const showSetupRow = overview.setup.hasRows;
   return (
     <>
       {overview.blockers.map((blocker, index) => (
@@ -507,23 +501,21 @@ function OverviewBody(props: {
           onPickTarget={actions.onPickTarget}
         />
 
-        {mode.kind === "direct" ? (
-          <OverviewRow label="Access" action={null}>
-            {overview.access.lossLine !== null ? (
-              <>
-                <p>{overview.access.lossLine}</p>
-                <Sub>
-                  {overview.access.readersLine} {overview.access.governanceLine}
-                </Sub>
-              </>
-            ) : (
-              <>
-                <p>{overview.access.readersLine}</p>
-                <Sub>{overview.access.governanceLine}</Sub>
-              </>
-            )}
-          </OverviewRow>
-        ) : null}
+        <OverviewRow label="Access" action={null}>
+          {overview.access.lossLine !== null ? (
+            <>
+              <p>{overview.access.lossLine}</p>
+              <Sub>
+                {overview.access.readersLine} {overview.access.governanceLine}
+              </Sub>
+            </>
+          ) : (
+            <>
+              <p>{overview.access.readersLine}</p>
+              <Sub>{overview.access.governanceLine}</Sub>
+            </>
+          )}
+        </OverviewRow>
 
         {overview.localGit === null ? null : (
           <LocalGitRow
@@ -686,6 +678,7 @@ function secretRowStatusLabel(row: PreMoveSecretRow): string {
 
 /** Read-only `Integrations & secrets` breakdown inside the move dialog. */
 export function TaskMoveSetupDetailsView(props: {
+  readonly taskId: string;
   readonly breadcrumbLabel: string;
   readonly destinationLabel: string;
   readonly setup: TaskMoveSetupModel;
@@ -753,6 +746,7 @@ export function TaskMoveSetupDetailsView(props: {
                         : `${row.providerLabel} · ${row.scopeLabel}`}
                     </p>
                     <BotAttributionLine
+                      taskId={props.taskId}
                       bots={[row.bot]}
                       suffix={slackImpactSuffix(row)}
                     />
@@ -794,7 +788,11 @@ export function TaskMoveSetupDetailsView(props: {
                     <p className="truncate font-mono text-ui-sm font-medium">
                       {row.key}
                     </p>
-                    <BotAttributionLine bots={row.bots} suffix={null} />
+                    <BotAttributionLine
+                      taskId={props.taskId}
+                      bots={row.bots}
+                      suffix={null}
+                    />
                   </div>
                 </div>
                 <span
@@ -824,7 +822,11 @@ export function TaskMoveSetupDetailsView(props: {
                   />
                   <div className="min-w-0">
                     <p className="truncate font-medium">{row.name}</p>
-                    <BotAttributionLine bots={row.bots} suffix="MCP tools" />
+                    <BotAttributionLine
+                      taskId={props.taskId}
+                      bots={row.bots}
+                      suffix="MCP tools"
+                    />
                   </div>
                 </div>
                 <span
@@ -861,6 +863,7 @@ export function TaskMoveSetupDetailsView(props: {
                         : `${row.providerLabel} · ${row.scopeLabel}`}
                     </p>
                     <BotAttributionLine
+                      taskId={props.taskId}
                       bots={[row.bot]}
                       suffix={otherImpactSuffix(row)}
                     />
@@ -874,8 +877,9 @@ export function TaskMoveSetupDetailsView(props: {
           </ul>
         ) : (
           <p className="text-muted-foreground">
-            Everything moving bots use is configured in {props.destinationLabel}
-            .
+            {setup.checking
+              ? `Checking the setup in ${props.destinationLabel}…`
+              : `Everything moving bots use is configured in ${props.destinationLabel}.`}
           </p>
         )}
 
@@ -972,31 +976,21 @@ export function SetupMarkBox(props: {
   const initial = props.fallbackName.trim().slice(0, 1).toUpperCase();
   const fallback =
     initial.length > 0 ? (
-      <span className="text-ui-xs font-semibold text-muted-foreground">
-        {initial}
-      </span>
+      <span className="text-ui-xs font-semibold">{initial}</span>
     ) : (
-      <Plug className="size-4 text-muted-foreground" />
+      <Plug className="size-4" />
     );
   return (
-    <span
-      aria-hidden
-      className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground/6"
-    >
-      {props.catalogueId === null ? (
-        fallback
-      ) : (
-        <ConnectorMarkImage
-          id={props.catalogueId}
-          className="size-4"
-          fallback={fallback}
-        />
-      )}
-    </span>
+    <ConnectorMarkBox
+      id={props.catalogueId}
+      className="size-8 rounded-md text-muted-foreground"
+      fallback={fallback}
+    />
   );
 }
 
 function BotAttributionLine(props: {
+  readonly taskId: string;
   readonly bots: ReadonlyArray<SetupBotRef>;
   readonly suffix: string | null;
 }): ReactNode {
@@ -1016,6 +1010,7 @@ function BotAttributionLine(props: {
           key={bot.chatId}
           chatId={bot.chatId}
           appearance={bot.appearance}
+          taskId={props.taskId}
           size="xs"
         />
       ))}

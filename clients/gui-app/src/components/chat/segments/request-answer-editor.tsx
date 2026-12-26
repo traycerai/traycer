@@ -78,7 +78,9 @@ export function RequestAnswerEditor(props: {
       }}
     >
       {props.text.length === 0 ? (
-        <span className="text-muted-foreground">{props.placeholder}</span>
+        <span data-find-skip="" className="text-muted-foreground">
+          {props.placeholder}
+        </span>
       ) : (
         <ComposerContentRenderer
           content={props.content ?? docFromText(props.text)}

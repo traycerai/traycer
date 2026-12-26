@@ -168,6 +168,38 @@ export function bodyBatchContainsProof(
   return containsDeleteRanges(batch.deletes, proof.deletes);
 }
 
+/** Whether two proofs name a struct or a deletion in common. */
+export function bodyProofsOverlap(
+  left: BodyBatchProof,
+  right: BodyBatchProof,
+): boolean {
+  for (const [client, ranges] of left.structs) {
+    const named = right.structs.get(client) ?? [];
+    if (
+      named.some((part) =>
+        ranges.some(
+          (range) => range.clock < part.end && part.clock < range.end,
+        ),
+      )
+    )
+      return true;
+  }
+  for (const [client, deletions] of left.deletes.clients) {
+    const named = right.deletes.clients.get(client) ?? [];
+    if (
+      named.some((part) =>
+        deletions.some(
+          (range) =>
+            range.clock < part.clock + part.len &&
+            part.clock < range.clock + range.len,
+        ),
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
 export function snapshotContainsBodyProof(
   snapshot: Y.Snapshot,
   proof: BodyBatchProof,

@@ -22,7 +22,7 @@ import {
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { hostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
+import { hostRunsOlderTraycer } from "@/lib/host/older-host";
 import { appLogger } from "@/lib/logger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { ARTIFACT_SUBSCRIBE_METHOD } from "@traycer-clients/shared/host-transport/artifact-stream-client";

@@ -37,8 +37,13 @@ import { OrganizationProvider } from "@/hooks/organization/organization-provider
 import {
   useOrganization,
   useOrganizationTasks,
+  useTaskCatalogOwnerId,
   useTaskOrganization,
 } from "@/hooks/organization/organization-context";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   cloudEpicTasksQueryKey,
   LIST_CLOUD_TASKS_REQUEST,
@@ -81,6 +86,7 @@ const state = vi.hoisted(() => {
   const client = {
     getActiveHostId: () => identity.hostId,
     getRequestContextUserId: () => identity.userId,
+    onChange: () => () => undefined,
   };
   // What the host answered at its last handshake: `null` before any.
   const support: { current: boolean | null } = { current: true };
@@ -147,6 +153,7 @@ vi.mock("@/stores/auth/auth-store", () => ({
       selector: (auth: {
         readonly status: "signed-in";
         readonly contextMetadata: { readonly userId: string } | null;
+        readonly shareableTeams: readonly never[];
       }) => T,
     ): T => selector(authSnapshot()),
     {
@@ -159,9 +166,11 @@ vi.mock("@/stores/auth/auth-store", () => ({
 function authSnapshot(): {
   readonly status: "signed-in";
   readonly contextMetadata: { readonly userId: string } | null;
+  readonly shareableTeams: readonly never[];
 } {
   return {
     status: "signed-in",
+    shareableTeams: [],
     contextMetadata:
       state.identity.authUserId === null
         ? null
@@ -256,6 +265,7 @@ function renderProvider(queryClient: QueryClient, children: ReactNode) {
 }
 
 function resetStores(): void {
+  resetNegotiatedManifests();
   state.stream.current = null;
   state.viewFromCache = false;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -292,6 +302,15 @@ function OrganizationRenderProbe() {
   );
 }
 
+function TeamLabelCreationProbe() {
+  const organization = useOrganization();
+  return (
+    <output data-testid="creates-team-labels">
+      {String(organization?.createsTeamLabels)}
+    </output>
+  );
+}
+
 function TaskOrganizationRenderProbe(props: { readonly taskId: string }) {
   const organization = useTaskOrganization(props.taskId, undefined);
   return (
@@ -299,6 +318,11 @@ function TaskOrganizationRenderProbe(props: { readonly taskId: string }) {
       {organization?.labels.map((label) => label.name).join(",") || "none"}
     </output>
   );
+}
+
+function TaskCatalogOwnerProbe(props: { readonly taskId: string }) {
+  const ownerId = useTaskCatalogOwnerId(props.taskId);
+  return <output data-testid="task-catalog-owner">{ownerId}</output>;
 }
 
 /** A History-style consumer: it registers `task-1` for a chunk subscription. */
@@ -368,6 +392,24 @@ afterEach(() => {
 });
 
 describe("OrganizationProvider lifecycle projection", () => {
+  it.each([
+    { minor: 2, creates: "true" },
+    { minor: 1, creates: "false" },
+  ])(
+    "lets a team label be created only where organization.command reads its owner (1.$minor)",
+    ({ minor, creates }) => {
+      recordNegotiatedHostManifest("host-1", {
+        "organization.command": { major: 1, minor },
+      });
+
+      renderProvider(new QueryClient(), <TeamLabelCreationProbe />);
+
+      expect(screen.getByTestId("creates-team-labels").textContent).toBe(
+        creates,
+      );
+    },
+  );
+
   it("commits a token-only account-wide frame once, with no render of its own for the identity re-read", async () => {
     // Each notification reaches the provider as it is made, so a re-read
     // that rendered would commit on its own instead of batching with the view.
@@ -847,6 +889,39 @@ describe("OrganizationProvider lifecycle projection", () => {
 
       push("", { historyInvalidation: "marker-2" });
       expect(invalidateQueries).toHaveBeenCalledWith(historyScope);
+    });
+
+    it("keeps the team catalog a streamed task entry names", async () => {
+      const { push, hasSubscription } = streamFrames();
+      const queryClient = new QueryClient();
+      queryClient.setQueryData(
+        organizationKeys.view("host-1", "user-1"),
+        emptyView(),
+      );
+      renderProvider(
+        queryClient,
+        <>
+          <RegisteredTaskProbe />
+          <TaskCatalogOwnerProbe taskId="task-1" />
+        </>,
+      );
+      await waitFor(() => expect(hasSubscription("task-1")).toBe(true));
+
+      push("task-1", {
+        taskLabels: {
+          "task-1": {
+            ...viewWithUrgentTask().taskLabels["task-1"],
+            catalogOwnerId: "team-1",
+          },
+        },
+      });
+
+      expect(screen.getByTestId("task-organization-task-1").textContent).toBe(
+        "Urgent",
+      );
+      expect(screen.getByTestId("task-catalog-owner").textContent).toBe(
+        "team-1",
+      );
     });
 
     it("keeps the last marker across an account-wide answer that omits it", () => {

@@ -632,7 +632,7 @@ describe("EnvironmentProviderSource profile editing", () => {
       needsLink: false,
       enabled: true,
     };
-    const pickedColor = "#ef4444";
+    const pickedColor = "#10b981";
     const reread = { ...stored, name: "Home" };
     let current = teamProfile({
       key: "claude:work",

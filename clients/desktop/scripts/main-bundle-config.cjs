@@ -6,6 +6,7 @@ const path = require("node:path");
 const esbuild = require("esbuild");
 
 const workspaceRoot = path.resolve(__dirname, "..");
+const protocolRoot = path.resolve(workspaceRoot, "../../protocol");
 
 /**
  * Every bundle the main process and its windows load: `entry` from the
@@ -53,9 +54,16 @@ const bundleOptions = {
   format: "cjs",
   tsconfig: path.resolve(workspaceRoot, "tsconfig.main.json"),
   external: ["electron", "*.node", "font-list"],
-  // Its CommonJS entry is a UMD wrapper that loads its siblings through a
-  // `require` parameter, which esbuild cannot follow.
-  alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
+  alias: {
+    // Its CommonJS entry is a UMD wrapper that loads its siblings through a
+    // `require` parameter, which esbuild cannot follow.
+    "jsonc-parser": "jsonc-parser/lib/esm/main.js",
+    // The CommonJS build, which esbuild wraps in a function of its own. The ES
+    // build fills a table of 32,768 entries in the bundle's start code, and one
+    // long loop there makes V8 compile that whole function to machine code,
+    // about 4 MB it never frees.
+    fflate: require.resolve("fflate", { paths: [protocolRoot] }),
+  },
   // Source maps are useful when the packaged app surfaces a stack trace
   // through electron-log; "external" keeps them out of app.asar.
   sourcemap: "external",
@@ -68,7 +76,8 @@ const bundleOptions = {
   charset: "ascii",
   minifyWhitespace: true,
   // No `keepNames`, and no bytecode step after this: main sends the source of
-  // `isOnFrameContent` into web pages, which have none of esbuild's helpers.
+  // `guest-frames.ts` functions into web pages, which have none of esbuild's
+  // helpers.
   // Sentry's proxy module emits this warning for entry points with no
   // default export. The proxy is never imported for its default.
   logOverride: { "import-is-undefined": "silent" },

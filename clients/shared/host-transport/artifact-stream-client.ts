@@ -46,13 +46,15 @@ import {
   artifactSubscribeServerFrameSchemaV15,
   artifactSubscribeServerFrameSchemaV17,
   artifactSubscribeServerFrameSchemaV18,
+  artifactSubscribeServerFrameSchemaV19,
+  artifactSubscribeServerFrameSchemaV110,
   type ArtifactPlacing,
   type ArtifactSubscribeClientFrameV10,
   type ArtifactSubscribeClientFrameV16,
-  type ArtifactSubscribeClientFrameV17,
   type ArtifactSubscribeClientFrameV18,
   type ArtifactSubscribeSeedOffer,
   type ArtifactSubscribeServerFrameV18,
+  type ArtifactSubscribeServerFrameV110,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
@@ -75,6 +77,8 @@ const ARTIFACT_SERVER_FRAME_SCHEMAS = [
   artifactSubscribeServerFrameSchemaV15,
   artifactSubscribeServerFrameSchemaV17,
   artifactSubscribeServerFrameSchemaV18,
+  artifactSubscribeServerFrameSchemaV19,
+  artifactSubscribeServerFrameSchemaV110,
 ];
 
 type ArtifactServerFrame<Kind extends ArtifactSubscribeServerFrameV18["kind"]> =
@@ -93,7 +97,10 @@ export type ArtifactDocAckFrame = ArtifactServerFrame<"docAck">;
 export type ArtifactAwarenessFrame = ArtifactServerFrame<"awareness">;
 export type ArtifactUnavailableFrame = ArtifactServerFrame<"unavailable">;
 export type ArtifactBodySyncFrame = ArtifactServerFrame<"bodySync">;
-export type ArtifactSessionRecordsFrame = ArtifactServerFrame<"sessionRecords">;
+export type ArtifactSessionRecordsFrame = Extract<
+  ArtifactSubscribeServerFrameV110,
+  { readonly kind: "sessionRecords" }
+>;
 export type ArtifactPlacedRefusedFrame = ArtifactServerFrame<"placedRefused">;
 
 export interface ArtifactStreamCallbacks {
@@ -148,8 +155,17 @@ export interface ArtifactStreamClientOptions {
   readonly callbacks: ArtifactStreamCallbacks;
 }
 
+/** A proxy must check the opening and deadline once more at the socket. */
+export interface ArtifactWriteSession extends IStreamSession {
+  sendPlacedFrame?(
+    envelope: StreamFrameEnvelope,
+    bytes: Uint8Array,
+    expires: number,
+  ): void;
+}
+
 export class ArtifactStreamClient {
-  private readonly session: IStreamSession;
+  private readonly session: ArtifactWriteSession;
   private readonly artifactId: string;
   private readonly callbacks: ArtifactStreamCallbacks;
   private closed = false;
@@ -199,13 +215,19 @@ export class ArtifactStreamClient {
     docGuid: string,
     updateBytes: Uint8Array,
     placed: ArtifactPlacing | null,
-  ): void {
-    if (this.closed) return;
+    expires: number | null,
+  ): void | false {
+    if (this.closed) return false;
     const version = this.session.getNegotiatedSchemaVersion();
     const states =
       placed !== null &&
       version?.major === 1 &&
       version.minor >= ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR;
+    if (
+      expires !== null &&
+      (!states || !this.streamOpen || this.writableDocGuid !== docGuid)
+    )
+      return false;
     const frame: ArtifactSubscribeClientFrameV18 = {
       kind: "applyUpdate",
       artifactId: this.artifactId,
@@ -213,7 +235,9 @@ export class ArtifactStreamClient {
       ...(states ? { placed } : {}),
       hasBinaryPayload: true,
     };
-    this.session.sendClientFrame(frame, updateBytes);
+    if (expires !== null && this.session.sendPlacedFrame)
+      this.session.sendPlacedFrame(frame, updateBytes, expires);
+    else this.session.sendClientFrame(frame, updateBytes);
   }
 
   /** States a read need on the current writable subscription. */
@@ -243,12 +267,14 @@ export class ArtifactStreamClient {
 
   /**
    * Asks what saved revisions hold of the documents in `sessions`. False when
-   * this connection cannot be asked, so no answer comes.
+   * this connection cannot be asked, so no answer comes. A host that does not
+   * know `heldSince` is asked without it.
    */
   needSessionRecords(
     docGuid: string,
     requestId: string,
     sessions: readonly string[],
+    heldSince: number | undefined,
   ): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     if (
@@ -258,12 +284,16 @@ export class ArtifactStreamClient {
       version.minor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR
     )
       return false;
-    const frame: ArtifactSubscribeClientFrameV17 = {
+    const states =
+      heldSince !== undefined &&
+      version.minor >= ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR;
+    const frame: ArtifactSubscribeClientFrameV18 = {
       kind: "needSessionRecords",
       artifactId: this.artifactId,
       docGuid,
       requestId,
       sessions: [...sessions],
+      ...(states ? { heldSince } : {}),
       hasBinaryPayload: false,
     };
     this.session.sendClientFrame(frame, null);
@@ -298,10 +328,10 @@ export class ArtifactStreamClient {
       (version === null
         ? undefined
         : ARTIFACT_SERVER_FRAME_SCHEMAS[version.minor]) ??
-      artifactSubscribeServerFrameSchemaV18;
+      artifactSubscribeServerFrameSchemaV110;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) return;
-    const frame: ArtifactSubscribeServerFrameV18 = parsed.data;
+    const frame: ArtifactSubscribeServerFrameV110 = parsed.data;
     // The address invariant the contract STATES but cannot enforce: every
     // non-`pong` frame names the artifact it belongs to, and it must be this
     // stream's. Bodies share one multiplexed connection with every other open
@@ -344,8 +374,9 @@ export class ArtifactStreamClient {
       }
       case "unavailable": {
         if (binaryPayload !== null) return;
+        if (frame.code === "identityChanged") return;
         this.writableDocGuid = null;
-        this.callbacks.onUnavailable(frame);
+        this.callbacks.onUnavailable({ ...frame, code: frame.code });
         return;
       }
       case "bodySync": {

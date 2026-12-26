@@ -9,7 +9,15 @@ import {
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type {
   OrganizationAction,
   OrganizationView,
@@ -25,7 +33,12 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
-import { useAuthStore } from "@/stores/auth/auth-store";
+import { useAuthStore, type EpicShareableTeam } from "@/stores/auth/auth-store";
+import {
+  OrganizationContext,
+  type OrganizationContextValue,
+} from "@/hooks/organization/organization-context";
+import { organizationContextOf } from "@/__tests__/organization-label-fixtures";
 import { toast } from "sonner";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
 import { captureOrganizationDialogOpener } from "@/components/organization/organization-dialog-focus";
@@ -43,7 +56,7 @@ import {
 } from "@/components/ui/context-menu";
 
 const state = vi.hoisted(() => {
-  const currentView: OrganizationView = {
+  const view: OrganizationView = {
     catalog: [],
     groups: { version: "0", groups: [], memberships: [] },
     appearances: [{ taskId: "task-1", version: "0", color: null, icon: null }],
@@ -53,31 +66,13 @@ const state = vi.hoisted(() => {
     pending: [],
     failures: [],
   };
-  const command = vi.fn<(action: OrganizationAction) => Promise<void>>(() =>
-    Promise.resolve(),
-  );
-  const openDialog = vi.fn<(dialog: OrganizationDialog) => void>();
-  const organization = {
-    supported: true,
-    userId: "user-1",
-    readView: () => currentView,
-    subscribeView: () => () => undefined,
-    register: vi.fn((_key: string, _taskIds: readonly string[]) => () => {
-      return undefined;
-    }),
-    openDialog,
-    command,
-    refresh: () => Promise.resolve(),
-  };
-  const collaboratorRows: Array<{
-    readonly userId: string;
-    readonly displayName: string;
-  }> = [];
   return {
-    command,
-    collaboratorRows,
-    organization,
-    view: currentView,
+    view,
+    command: vi.fn<(action: OrganizationAction) => Promise<void>>(() =>
+      Promise.resolve(),
+    ),
+    openDialog: vi.fn<(dialog: OrganizationDialog) => void>(),
+    createsTeamLabels: true,
   };
 });
 
@@ -93,30 +88,30 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 
-function withQueryClient(ui: ReactNode): ReactNode {
-  return <QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>;
+/** What the provider publishes, read from `state` at each render. */
+function organizationValue(): OrganizationContextValue {
+  return {
+    ...organizationContextOf(undefined),
+    readView: () => state.view,
+    command: state.command,
+    openDialog: state.openDialog,
+    createsTeamLabels: state.createsTeamLabels,
+  };
+}
+
+function withProviders(ui: ReactNode): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <OrganizationContext value={organizationValue()}>
+        {ui}
+      </OrganizationContext>
+    </QueryClientProvider>
+  );
 }
 
 function render(ui: ReactNode) {
-  return renderUi(withQueryClient(ui));
+  return renderUi(withProviders(ui));
 }
-
-vi.mock("@/hooks/organization/organization-context", async (load) => {
-  const actual =
-    await load<typeof import("@/hooks/organization/organization-context")>();
-  const { organizationViewHookOverrides } =
-    await import("@/__tests__/organization-view-source");
-  const overrides = organizationViewHookOverrides(
-    () => state.organization.readView(),
-    actual.taskOrganization,
-  );
-  return {
-    ...actual,
-    useOrganization: () => state.organization,
-    useOrganizationTasks: () => state.organization,
-    ...overrides,
-  };
-});
 
 vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
   TabColorPicker: (props: {
@@ -138,12 +133,6 @@ vi.mock("@/lib/host", () => ({
   useHostClient: () => ({}),
 }));
 
-vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
-  useEpicCollaboratorsQuery: () => ({
-    data: { flatRows: state.collaboratorRows },
-  }),
-}));
-
 /** Traycer cloud serves while the only registered computer is offline. */
 function serveFromCloudWithOfflineComputer(): void {
   mountTestSelectionAuthority({
@@ -161,7 +150,8 @@ function serveFromCloudWithOfflineComputer(): void {
 function resetOrganization(): void {
   state.command.mockReset();
   state.command.mockImplementation(() => Promise.resolve());
-  state.organization.openDialog.mockReset();
+  state.openDialog.mockReset();
+  state.createsTeamLabels = true;
   state.view.catalog = [];
   state.view.groups = {
     version: "0",
@@ -172,7 +162,6 @@ function resetOrganization(): void {
     { taskId: "task-1", version: "0", color: null, icon: null },
   ];
   state.view.taskLabels = {};
-  state.collaboratorRows.length = 0;
 }
 
 function renderDialog(dialog: OrganizationDialog) {
@@ -182,7 +171,7 @@ function renderDialog(dialog: OrganizationDialog) {
 function FocusHarness(props: { readonly initialDialog: OrganizationDialog }) {
   const [dialog, setDialog] = useState<OrganizationDialog | null>(null);
   const [showOpener, setShowOpener] = useState(true);
-  state.organization.openDialog.mockImplementation((next) => setDialog(next));
+  state.openDialog.mockImplementation((next) => setDialog(next));
 
   return (
     <>
@@ -292,9 +281,7 @@ describe("organization dialogs", () => {
     state.view.taskLabels = { "task-1": { labels: [], removed: [] } };
     serveFromCloudWithOfflineComputer();
     renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
-    expect(
-      screen.getByText("You can inspect labels and copy them to your catalog."),
-    ).toBeTruthy();
+    expect(screen.getByText("You can view this task's labels.")).toBeTruthy();
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
@@ -384,71 +371,25 @@ describe("organization dialogs", () => {
     await waitFor(() => expect(document.activeElement).toBe(document.body));
   });
 
-  it("lets a viewer inspect and copy a foreign label without editing assignments", async () => {
-    const user = userEvent.setup();
-    const foreign = label({
-      ownerId: "owner-2",
-      labelId: "label-2",
-      name: "Shared",
-    });
+  it("shows a viewer a label their catalogs do not hold, with nothing to change it", () => {
     state.view.taskLabels = {
-      "task-1": { labels: [appliedLabel(foreign)], removed: [] },
+      "task-1": {
+        catalogOwnerId: "team-1",
+        labels: [
+          appliedLabel(
+            label({ ownerId: "team-1", labelId: "label-2", name: "Roadmap" }),
+          ),
+        ],
+        removed: [],
+      },
     };
     renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
 
-    expect(screen.queryByLabelText("Remove Shared from task")).toBeNull();
-    expect(screen.getByPlaceholderText("Search labels…")).toBeTruthy();
-    await user.click(
-      screen.getByRole("button", { name: "Copy Shared to my labels" }),
-    );
-    await user.click(screen.getByRole("button", { name: "Copy label" }));
-
-    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
-    expect(state.command.mock.calls[0]?.[0]).toMatchObject({
-      kind: "catalog",
-      command: {
-        operation: "copy",
-        taskId: "task-1",
-        sourceOwnerId: "owner-2",
-        sourceLabelId: "label-2",
-        choice: { kind: "create", name: "Shared" },
-      },
-    });
-  });
-
-  it("requires an explicit reuse choice when copying collides with an owned label", async () => {
-    const user = userEvent.setup();
-    const foreign = label({
-      ownerId: "owner-2",
-      labelId: "label-2",
-      name: "Shared",
-    });
-    state.view.catalog = [
-      label({ ownerId: "user-1", labelId: "label-1", name: "Shared" }),
-    ];
-    state.view.taskLabels = {
-      "task-1": { labels: [appliedLabel(foreign)], removed: [] },
-    };
-    renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
-
-    await user.click(
-      screen.getByRole("button", { name: "Copy Shared to my labels" }),
-    );
-    const copyButton = screen.getByRole("button", { name: "Copy label" });
-    expect(copyButton.hasAttribute("disabled")).toBe(true);
-    expect(state.command).not.toHaveBeenCalled();
-
-    await user.click(
-      screen.getByRole("button", { name: "Use existing label" }),
-    );
-    await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
-    expect(state.command.mock.calls[0]?.[0]).toMatchObject({
-      kind: "catalog",
-      command: {
-        operation: "copy",
-        choice: { kind: "reuse", labelId: "label-1" },
-      },
-    });
+    expect(screen.getByText("Roadmap")).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Options for Roadmap" }),
+    ).toBeNull();
   });
 
   it("does not treat an optimistic create-and-apply catalog entry as a duplicate", async () => {
@@ -496,11 +437,11 @@ describe("organization dialogs", () => {
     expect(state.command).toHaveBeenCalledTimes(2);
 
     rendered.rerender(
-      withQueryClient(
+      withProviders(
         <OrganizationDialogHost dialog={dialog} onClose={onClose} />,
       ),
     );
-    expect(screen.queryByText(/You already have a label named/)).toBeNull();
+    expect(screen.queryByText(/already exists/)).toBeNull();
 
     const resolve = resolveAttach;
     if (resolve === undefined) {
@@ -629,7 +570,7 @@ describe("organization dialogs", () => {
     await user.click(screen.getByRole("button", { name: "Create label" }));
     await user.type(screen.getByLabelText("Name"), " existing ");
 
-    expect(screen.getByText(/You already have a label named/)).toBeTruthy();
+    expect(screen.getByText(/already exists/)).toBeTruthy();
     expect(
       screen
         .getByRole("button", { name: "Create and apply" })
@@ -655,13 +596,13 @@ describe("organization dialogs", () => {
 
     await user.type(name, "CAFE 🐼");
 
-    expect(screen.queryByText(/You already have a label named/)).toBeNull();
+    expect(screen.queryByText(/already exists/)).toBeNull();
     expect(createButton.hasAttribute("disabled")).toBe(false);
 
     await user.clear(name);
     await user.type(name, "CAFE 🦋");
 
-    expect(screen.getByText(/You already have a label named/)).toBeTruthy();
+    expect(screen.getByText(/already exists/)).toBeTruthy();
     expect(createButton.hasAttribute("disabled")).toBe(true);
   });
 
@@ -714,17 +655,11 @@ describe("organization dialogs", () => {
     });
   });
 
-  it("shows complete read-only label ownership details to a viewer, and no group an older host still sends", () => {
-    const first = label({
-      ownerId: "owner-a",
-      labelId: "label-a",
-      name: "QA Beta 0923 — Long label for overflow verification",
-    });
-    const second = label({
-      ownerId: "owner-b",
-      labelId: "label-b",
-      name: "QA Beta 0923 — Long label for overflow verification",
-    });
+  it("shows a viewer every label on the task with no owner caption, and no group an older host still sends", () => {
+    const names = [
+      "QA Beta 0923 — Long label for overflow verification",
+      "QA Beta 0923 — Second long label for overflow verification",
+    ];
     state.view.groups = {
       version: "0",
       groups: [
@@ -739,14 +674,12 @@ describe("organization dialogs", () => {
     };
     state.view.taskLabels = {
       "task-1": {
-        labels: [appliedLabel(first), appliedLabel(second)],
+        labels: names.map((name) =>
+          appliedLabel(label({ ownerId: "user-1", labelId: name, name })),
+        ),
         removed: [],
       },
     };
-    state.collaboratorRows.push(
-      { userId: "owner-a", displayName: "Alice Long Collaborator Name" },
-      { userId: "owner-b", displayName: "Bob Long Collaborator Name" },
-    );
 
     renderDialog({ kind: "labels", taskId: "task-1", canEdit: false });
 
@@ -754,22 +687,220 @@ describe("organization dialogs", () => {
       screen.getByRole("heading", { name: "Task organization" }),
     ).toBeTruthy();
     expect(screen.queryByLabelText("Group")).toBeNull();
-    const labelsSection = screen.getByLabelText("Labels");
-    expect(labelsSection.textContent).toContain("Alice Long Collaborator Name");
-    expect(labelsSection.textContent).toContain("Bob Long Collaborator Name");
-    expect(
-      screen.getAllByText(
-        "QA Beta 0923 — Long label for overflow verification",
-      ),
-    ).toHaveLength(2);
-    expect(
-      screen.getAllByRole("button", {
-        name: "Copy QA Beta 0923 — Long label for overflow verification to my labels",
-      }),
-    ).toHaveLength(2);
+    expect(screen.getByLabelText("Labels").textContent).toBe(names.join(""));
     expect(screen.getByPlaceholderText("Search labels…")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create label" })).toBeNull();
-    expect(screen.queryByLabelText(/Remove/)).toBeNull();
     expect(state.command).not.toHaveBeenCalled();
+  });
+
+  describe("one catalog per task", () => {
+    const MINE = label({ ownerId: "user-1", labelId: "mine", name: "Mine" });
+    const TEAM_BUG = label({
+      ownerId: "team-1",
+      labelId: "team-bug",
+      name: "Bug",
+    });
+    const ELSEWHERE = label({
+      ownerId: "team-9",
+      labelId: "elsewhere",
+      name: "Ops",
+    });
+    const NEW_LABEL_ID = "00000000-0000-4000-8000-000000000001";
+
+    function team(teamId: string, slug: string): EpicShareableTeam {
+      return { teamId, slug, avatarUrl: null };
+    }
+
+    function joinTeams(teams: readonly EpicShareableTeam[]): void {
+      useAuthStore.setState({ shareableTeams: teams });
+    }
+
+    function teamTask(catalog: readonly LabelDefinition[]): void {
+      state.view.catalog = [...catalog];
+      state.view.taskLabels = {
+        "task-1": { catalogOwnerId: "team-1", labels: [], removed: [] },
+      };
+    }
+
+    function headings(): readonly (string | null)[] {
+      return screen
+        .queryAllByRole("heading", { level: 3 })
+        .map((heading) => heading.textContent);
+    }
+
+    function commands(): readonly OrganizationAction[] {
+      return state.command.mock.calls.map(([action]) => action);
+    }
+
+    beforeEach(() => {
+      const randomUuid = vi
+        .spyOn(crypto, "randomUUID")
+        .mockReturnValue(NEW_LABEL_ID);
+      onTestFinished(() => {
+        randomUuid.mockRestore();
+      });
+    });
+
+    it("lists the team's catalog alone on a team's task", () => {
+      teamTask([MINE, TEAM_BUG, ELSEWHERE]);
+      renderDialog({ kind: "labels", taskId: "task-1", canEdit: true });
+
+      expect(screen.getAllByRole("checkbox")).toHaveLength(1);
+      expect(screen.getByRole("checkbox", { name: "Bug" })).toBeTruthy();
+      expect(headings()).toEqual([]);
+    });
+
+    it("creates a team task's label in the team's catalog, then attaches it", async () => {
+      const user = userEvent.setup();
+      teamTask([TEAM_BUG]);
+      renderDialog({ kind: "labels", taskId: "task-1", canEdit: true });
+
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+      await user.type(screen.getByLabelText("Name"), "Fresh");
+      await user.click(
+        screen.getByRole("button", { name: "Create and apply" }),
+      );
+
+      await waitFor(() => expect(commands()).toHaveLength(2));
+      expect(commands()).toMatchObject([
+        {
+          kind: "catalog",
+          command: {
+            operation: "create",
+            labelId: NEW_LABEL_ID,
+            name: "Fresh",
+            ownerId: "team-1",
+          },
+        },
+        {
+          kind: "labels",
+          taskId: "task-1",
+          operations: [{ operation: "attach", labelId: NEW_LABEL_ID }],
+        },
+      ]);
+    });
+
+    it("takes a name another catalog holds, and refuses one the task's catalog holds", async () => {
+      const user = userEvent.setup();
+      teamTask([MINE, TEAM_BUG]);
+      renderDialog({ kind: "labels", taskId: "task-1", canEdit: true });
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+      const name = screen.getByLabelText("Name");
+
+      await user.type(name, "mine");
+      expect(screen.queryByText(/already exists/)).toBeNull();
+
+      await user.clear(name);
+      await user.type(name, "bug");
+      expect(
+        screen.getByText("A label named “Bug” already exists."),
+      ).toBeTruthy();
+    });
+
+    it.each([
+      {
+        who: "a member of the team",
+        member: true,
+        createsTeamLabels: true,
+        offered: true,
+      },
+      {
+        who: "a member on a host that cannot create a team's label",
+        member: true,
+        createsTeamLabels: false,
+        offered: false,
+      },
+      {
+        who: "someone outside the team",
+        member: false,
+        createsTeamLabels: true,
+        offered: false,
+      },
+    ])(
+      "offers Create label on a team's task with no label yet to $who: $offered",
+      ({ member, createsTeamLabels, offered }) => {
+        state.createsTeamLabels = createsTeamLabels;
+        joinTeams(member ? [team("team-1", "Acme")] : []);
+        teamTask([]);
+
+        renderDialog({ kind: "labels", taskId: "task-1", canEdit: true });
+
+        expect(
+          screen.queryByRole("button", { name: "Create label" }) !== null,
+        ).toBe(offered);
+      },
+    );
+
+    it.each([
+      { createsTeamLabels: true, named: ["Beta", "Acme"] },
+      { createsTeamLabels: false, named: ["Acme"] },
+    ])(
+      "heads Manage Labels by catalog, keeping an empty team only where its labels can be created ($createsTeamLabels)",
+      ({ createsTeamLabels, named }) => {
+        state.createsTeamLabels = createsTeamLabels;
+        joinTeams([team("team-2", "Beta"), team("team-1", "Acme")]);
+        state.view.catalog = [ELSEWHERE, TEAM_BUG, MINE];
+
+        renderDialog({ kind: "manage-labels" });
+
+        expect(headings()).toEqual(["Your labels", ...named, "Team labels"]);
+      },
+    );
+
+    it("leaves out of a Manage Labels search the catalogs with no match", async () => {
+      const user = userEvent.setup();
+      joinTeams([team("team-1", "Acme")]);
+      state.view.catalog = [MINE, TEAM_BUG];
+      renderDialog({ kind: "manage-labels" });
+
+      await user.type(
+        screen.getByRole("searchbox", { name: "Search labels" }),
+        "bug",
+      );
+      expect(headings()).toEqual(["Acme"]);
+
+      await user.type(
+        screen.getByRole("searchbox", { name: "Search labels" }),
+        "zz",
+      );
+      expect(headings()).toEqual([]);
+      expect(screen.getByText("No matching labels")).toBeTruthy();
+    });
+
+    it("creates in the catalog chosen under Add to, refusing only that catalog's names", async () => {
+      const user = userEvent.setup();
+      joinTeams([team("team-1", "Acme")]);
+      state.view.catalog = [MINE, TEAM_BUG];
+      renderDialog({ kind: "manage-labels" });
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+
+      await user.type(screen.getByLabelText("Name"), "Mine");
+      expect(
+        screen.getByText("A label named “Mine” already exists."),
+      ).toBeTruthy();
+      await user.click(screen.getByRole("combobox", { name: "Add to" }));
+      await user.click(screen.getByRole("option", { name: "Acme" }));
+      expect(screen.queryByText(/already exists/)).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+
+      await waitFor(() => expect(commands()).toHaveLength(1));
+      expect(commands()[0]).toMatchObject({
+        kind: "catalog",
+        command: { operation: "create", name: "Mine", ownerId: "team-1" },
+      });
+    });
+
+    it("offers no catalog choice where only the person's own can be created in", async () => {
+      const user = userEvent.setup();
+      state.createsTeamLabels = false;
+      joinTeams([team("team-1", "Acme")]);
+      state.view.catalog = [MINE, TEAM_BUG];
+      renderDialog({ kind: "manage-labels" });
+
+      await user.click(screen.getByRole("button", { name: "Create label" }));
+
+      expect(screen.getByLabelText("Name")).toBeTruthy();
+      expect(screen.queryByRole("combobox", { name: "Add to" })).toBeNull();
+    });
   });
 });

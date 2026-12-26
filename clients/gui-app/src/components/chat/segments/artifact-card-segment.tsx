@@ -343,7 +343,10 @@ function ArtifactKindMeta(props: {
       ? (STATUS_LABELS[props.status] ?? null)
       : null;
   return (
-    <span className="truncate text-ui-xs text-muted-foreground">
+    <span
+      data-find-skip=""
+      className="truncate text-ui-xs text-muted-foreground"
+    >
       {statusLabel !== null ? `${kindLabel} · ${statusLabel}` : kindLabel}
     </span>
   );
@@ -386,6 +389,7 @@ function ArtifactSummaryControl(props: {
         onClick={props.onOpen}
         onAuxClick={onMiddleClick(props.onOpen)}
         aria-label={`Open ${props.openTitle}`}
+        data-find-include="true"
         className={className}
       >
         {content}
@@ -564,7 +568,7 @@ function ObjectArtifactCardLabel(
       <span className="min-w-0 flex-1 truncate">
         {props.title || EPIC_NODE_LABELS[props.artifactKind]}
       </span>
-      <span className="text-muted-foreground">
+      <span data-find-skip="" className="text-muted-foreground">
         {EPIC_NODE_SENTENCE_NOUNS[props.artifactKind]}
       </span>
     </span>
@@ -667,7 +671,10 @@ export function ObjectCardFrame(props: {
         >
           {props.title}
         </span>
-        <span className="truncate text-ui-xs text-muted-foreground">
+        <span
+          data-find-skip=""
+          className="truncate text-ui-xs text-muted-foreground"
+        >
           {props.kindLine}
         </span>
       </span>
@@ -704,6 +711,7 @@ export function ObjectCardFrame(props: {
             onClick={onOpen}
             onAuxClick={onMiddleClick(onOpen)}
             aria-label={`Open ${props.title}`}
+            data-find-include="true"
             className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
           >
             {content}
@@ -766,6 +774,7 @@ function FileArtifactCardShell(props: {
       onClick={onOpen}
       onAuxClick={onMiddleClick(onOpen)}
       aria-label={`Open ${openTitle}`}
+      data-find-include="true"
       className={cn(
         "w-full rounded-md border border-border/60 px-2.5 py-2 text-left text-ui-sm hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none",
         isDragging ? "cursor-grabbing" : "cursor-pointer",
@@ -1073,7 +1082,7 @@ function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
         {header}
       </ArtifactCardHeaderRow>
       {diffOpen && change !== null ? (
-        <div className="px-2.5 py-2.5">
+        <div data-find-skip="" className="px-2.5 py-2.5">
           <SnapshotHashInlineDiff
             filePath="index.md"
             beforeHash={change.beforeHash}

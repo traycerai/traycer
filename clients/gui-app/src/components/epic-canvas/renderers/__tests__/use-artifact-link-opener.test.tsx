@@ -41,7 +41,13 @@ const mocks = vi.hoisted(() => {
     ]),
     navigate: vi.fn(),
     openTile,
-    epicHandle: { store: {} },
+    epicHandle: {
+      store: {
+        getState: () => ({ artifactRecordMode: null }),
+        getInitialState: () => ({ artifactRecordMode: null }),
+        subscribe: () => () => undefined,
+      },
+    },
     // A STABLE object reference returned on every call, matching how the
     // real hook (context/Zustand-backed) behaves - a fresh literal per call
     // would destabilize every memo/callback downstream of it for reasons

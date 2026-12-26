@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
@@ -28,7 +28,6 @@ import {
   type SandboxesPageRequest,
   type SandboxesTab,
 } from "@/stores/sandboxes/sandboxes-page-store";
-import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
 /** The group's pick for a configuration, or `null` until its team's environment is known. */
@@ -121,7 +120,6 @@ function requestedAnchor(request: SandboxesPageRequest): string | null {
  */
 export function useApplyRequestedSandboxesConfiguration(): void {
   const reads = useSandboxConfigurations();
-  const openedDetails = useRef<number | null>(null);
   const requested = useSandboxesPageStore((s) => s.requestedConfiguration);
   const { environmentId: personalEnvironmentId, resolved: personalRead } =
     usePersonalEnvironment(requested?.kind === "setup");
@@ -135,11 +133,6 @@ export function useApplyRequestedSandboxesConfiguration(): void {
     if (requestedAct !== environment.acts) {
       clearRequestedSandboxesConfiguration();
       return;
-    }
-    const summary = requested.kind === "sandbox" ? requested.summary : null;
-    if (summary !== null && openedDetails.current !== requestedAct) {
-      openedDetails.current = requestedAct;
-      openSandboxDetails(summary.id);
     }
     const pick = requestedPick(requested, reads, personalEnvironmentId);
     if (pick === null && !(reads.complete && personalRead)) return;

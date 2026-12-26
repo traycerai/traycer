@@ -250,6 +250,36 @@ describe("parseLandingDraft", () => {
     expect(parseLandingDraft(base)?.namedHostId).toBeUndefined();
   });
 
+  it("keeps the host the order placed a draft on and the folders set aside, and reads their absence as none", () => {
+    const base = {
+      id: "draft-placed",
+      content: { type: "doc", content: [{ type: "paragraph" }] },
+      selection: null,
+      lastTouchedAt: 1,
+      settings: null,
+      workspace: null,
+    };
+    const kept = {
+      folders: ["/work/repo"],
+      folderInfoByPath: {},
+      primaryPath: "/work/repo",
+    };
+
+    const placed = parseLandingDraft({
+      ...base,
+      ruleHostId: "host-sandbox",
+      keptWorkspace: kept,
+    });
+    const plain = parseLandingDraft(base);
+
+    expect(placed).toMatchObject({
+      ruleHostId: "host-sandbox",
+      keptWorkspace: kept,
+    });
+    expect(plain?.ruleHostId).toBeUndefined();
+    expect(plain?.keptWorkspace).toBeUndefined();
+  });
+
   it.each([true, false])(
     "restores an explicit folder seed state of %s",
     (workspaceSeedPending) => {

@@ -1,4 +1,5 @@
-import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { use } from "react";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 
 /**
@@ -12,11 +13,13 @@ import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
  * the duration of every session - a second set of members the editor does not
  * own.
  *
+ * The pane is asked only during a session: a rail that asked at all times
+ * would draw, icons and all, whenever its task is shown or left.
+ *
  * Its own module rather than a second export beside `LeftPanelRailDivider`, so
  * the component file stays a component file.
  */
 export function useRailDividersEditing(): boolean {
   const session = useLayoutEditorStore((state) => state.session !== null);
-  const visible = usePaneVisible();
-  return session && visible;
+  return session && use(PaneVisibilityContext);
 }

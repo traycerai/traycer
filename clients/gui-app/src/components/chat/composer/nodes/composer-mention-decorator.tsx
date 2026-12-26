@@ -8,6 +8,7 @@ import {
   GitBranch,
   GitPullRequest,
   Layers,
+  LayoutDashboard,
   Monitor,
 } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
@@ -22,6 +23,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
 import { useLiveBrowserSession } from "@/lib/browser-view/sessions/use-live-browser-session";
 import { resolveTabTitle } from "@/lib/browser-view/browser-tab-display";
+import { mentionChipLabel } from "@/lib/composer/mentions/attachments";
 import { basenameOfPath } from "@/lib/path";
 import {
   EpicArtifactIcon,
@@ -64,6 +66,14 @@ function DecoratorIcon({
   if (mention.contextType === "host") {
     return (
       <Monitor className={cn(className, "text-muted-foreground")} aria-hidden />
+    );
+  }
+  if (mention.contextType === "dashboard-request") {
+    return (
+      <LayoutDashboard
+        className={cn(className, "text-muted-foreground")}
+        aria-hidden
+      />
     );
   }
   if (mention.contextType === "worktree") {
@@ -264,9 +274,6 @@ function StaticMentionDecorator({
   const target = openable ? mentionTarget(mention) : null;
   const isPathMention =
     mention.contextType === "file" || mention.contextType === "folder";
-  const label = isPathMention
-    ? basenameOfPath(mention.path) || mention.path
-    : mention.label;
   const tooltip = isPathMention
     ? (mention.absolutePath ?? mention.path)
     : mention.description;
@@ -278,7 +285,7 @@ function StaticMentionDecorator({
         filename={filename}
         className={classNames.icon}
       />
-      <span className={classNames.text}>{label}</span>
+      <span className={classNames.text}>{mentionChipLabel(mention)}</span>
       {clipboardTwin}
     </>
   );

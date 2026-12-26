@@ -8,6 +8,8 @@ import {
 
 export interface SecretValueDraft {
   readonly value: string;
+  /** Renewed with every change of the value, and says nothing of it. */
+  readonly id: symbol;
   readonly revealed: boolean;
   readonly setValue: (value: string) => void;
   readonly setRevealed: (revealed: boolean) => void;
@@ -15,19 +17,26 @@ export interface SecretValueDraft {
   readonly clear: () => void;
 }
 
+function typedValue(value: string): Pick<SecretValueDraft, "value" | "id"> {
+  return { value, id: Symbol() };
+}
+
 /** A typed value, dropped and hidden again when the page is hidden. */
 export function useSecretValueDraft(): SecretValueDraft {
-  const [value, setValue] = useState("");
+  const [{ value, id }, setTyped] = useState(() => typedValue(""));
   const [revealed, setRevealed] = useState(false);
+  const setValue = useCallback((next: string): void => {
+    setTyped(typedValue(next));
+  }, []);
   const clear = useCallback((): void => {
     setValue("");
     setRevealed(false);
-  }, []);
+  }, [setValue]);
   useEffect(() => {
     window.addEventListener("pagehide", clear);
     return () => window.removeEventListener("pagehide", clear);
   }, [clear]);
-  return { value, revealed, setValue, setRevealed, clear };
+  return { value, id, revealed, setValue, setRevealed, clear };
 }
 
 /**

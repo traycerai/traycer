@@ -117,7 +117,7 @@ function BrowserDevOriginsControl(props: {
   readonly onRemove: (origin: string) => void;
 }): ReactNode {
   return (
-    <div className="flex max-w-[min(48vw,24rem)] flex-col gap-2">
+    <div className="flex flex-col gap-2">
       {props.origins.map((origin) => (
         <div
           key={origin}

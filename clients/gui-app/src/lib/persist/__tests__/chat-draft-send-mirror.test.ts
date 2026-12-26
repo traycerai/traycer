@@ -1,3 +1,4 @@
+import type { DraftDocument } from "@traycer/protocol/host";
 import { expect, it, vi } from "vitest";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
@@ -25,9 +26,67 @@ import {
   annotationRecord,
   confirmTaskMessage,
 } from "./chat-draft-send-recovery.fixture";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { NO_FILES } from "@/lib/composer/message-files";
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
+
+function staleEcho(draftId: string): DraftDocument {
+  return {
+    draftId,
+    kind: "chat-composer",
+    target: { ...address, blockId: null },
+    revision: 1,
+    lastTouchedAt: 1,
+    workspace: null,
+    supersedes: null,
+    ownerHostId: "host-a",
+    origin: "own",
+    adoption: { state: "adopted", hostId: "host-a" },
+    publication: {
+      status: "unpublished",
+      lastPublishedAt: null,
+      publishedRevision: null,
+      halted: null,
+    },
+    portable: {
+      content: composerDoc("old host echo"),
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
+
+it("does not credit a stale host revision to an unsaved edit inherited from another window", async () => {
+  const { main, ledger, renderer } = await harness.start();
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected the authored draft");
+  const sibling = await openRenderer(main, ledger, "w2");
+  const before = sibling.composer.readComposerDraftSnapshot(address);
+  expect(before.generation).toBeGreaterThan(before.syncedGeneration);
+  expect(before).toMatchObject({
+    draftId,
+    content: MESSAGE_CONTENT,
+    hostRevision: 0,
+  });
+
+  await sibling.mirror.applyIncomingDraftDocument(staleEcho(draftId));
+  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: MESSAGE_CONTENT,
+    hostRevision: 0,
+    generation: before.generation,
+    syncedGeneration: before.syncedGeneration,
+  });
+});
 
 it.each([
   ["retire", "save", "mirror"],
@@ -72,6 +131,9 @@ it.each([
       return bridge;
     });
 
+    // A window opened after typing inherits the dirty draft and rejects
+    // the stale echo. Start with a clean mirror so both writes can race.
+    const sibling = await openRenderer(main, ledger, "w2");
     const sender = await openRenderer(main, ledger, "w1");
     const composing = sender.composer.useComposerDraftStore.getState();
     composing.replaceDraft(
@@ -93,42 +155,11 @@ it.each([
     const { draftId } = sender.composer.readComposerDraftSnapshot(address);
     if (draftId === null) throw new Error("expected the submitted draft");
     sender.composer.recordComposerAuthoredEdit(address);
-    const sibling = await openRenderer(main, ledger, "w2");
-    await sibling.mirror.applyIncomingDraftDocument({
-      draftId,
-      kind: "chat-composer",
-      target: { ...address, blockId: null },
-      revision: 1,
-      lastTouchedAt: 1,
-      workspace: null,
-      supersedes: null,
-      ownerHostId: "host-a",
-      origin: "own",
-      adoption: { state: "adopted", hostId: "host-a" },
-      publication: {
-        status: "unpublished",
-        lastPublishedAt: null,
-        publishedRevision: null,
-        halted: null,
-      },
-      portable: {
-        content: {
-          type: "doc",
-          content: [
-            {
-              type: "paragraph",
-              content: [{ type: "text", text: "old host echo" }],
-            },
-          ],
-        },
-        selection: null,
-        runSettings: null,
-        composerMode: "chat",
-        blobHashes: [],
-        closed: false,
-      },
-    });
+    await sibling.mirror.applyIncomingDraftDocument(staleEcho(draftId));
     expect([...parked]).toEqual(["w1", "w2"]);
+    expect(sibling.composer.readComposerDraftSnapshot(address).content).toEqual(
+      composerDoc("old host echo"),
+    );
     const messageId = dispatchCaptured(sender);
     sender.composer.detachComposerDraftAfterDispatch(address);
     for (const step of order) {
@@ -278,7 +309,7 @@ it("rejects a changed payload reused with the already taken action", async () =>
   await main.flush();
   const original = {
     ...args,
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     browserAnnotations: [annotationRecord("a".repeat(64))],
     ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
   };
@@ -311,7 +342,7 @@ it("rejects a changed payload reused with the already taken action", async () =>
     .getState()
     .sendSeededUserMessage({
       ...args,
-      content: later,
+      content: sendable(later),
       ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
     });
   const frames = renderer.session.sent.filter((frame) => frame.kind === "send");
@@ -333,7 +364,7 @@ it("rejects a changed payload reused with the already taken action", async () =>
       ...original,
       messageId: "new-message",
       clientActionId: "new-action",
-      content: MESSAGE_CONTENT,
+      content: sendable(MESSAGE_CONTENT),
       ...renderer.mirror.captureComposerDraftDeliveries(address, "host-a"),
     }),
   ).not.toBeNull();
@@ -631,6 +662,7 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
       chat,
       {
         content: focusedContent,
+        files: NO_FILES,
         contentText: "Steer or downgrade",
         attachments: [],
         settings: PICKED_SETTINGS,
@@ -660,7 +692,7 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
     draftDeliveries: [],
     messageId: focusedFollowUp.messageId,
     clientActionId: focusedFollowUp.clientActionId,
-    content: focusedContent,
+    content: sendable(focusedContent),
     sender: { type: "user" as const, userId: target.accountId },
     settings: PICKED_SETTINGS,
     accountContext: focusedFollowUp.accountContext,
@@ -691,7 +723,7 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
   expect(
     session.sendSeededUserMessage({
       ...baseDispatch,
-      content: composerDoc("Tampered text"),
+      content: sendable(composerDoc("Tampered text")),
       deliveryPolicy: "after_turn",
     }),
   ).toBeNull();
@@ -714,6 +746,7 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
       chat,
       {
         content: detailedContent,
+        files: NO_FILES,
         contentText: "Detailed queue only",
         attachments: [],
         settings: PICKED_SETTINGS,
@@ -739,7 +772,7 @@ it("keeps a Focused opening follow-up desktop draft sendable on after_safe_point
     draftDeliveries: [],
     messageId: detailedFollowUp.messageId,
     clientActionId: detailedFollowUp.clientActionId,
-    content: detailedContent,
+    content: sendable(detailedContent),
     sender: { type: "user" as const, userId: target.accountId },
     settings: PICKED_SETTINGS,
     accountContext: detailedFollowUp.accountContext,

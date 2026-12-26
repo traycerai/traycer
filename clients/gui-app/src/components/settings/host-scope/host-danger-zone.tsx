@@ -127,7 +127,6 @@ function HostRemovalRow(props: {
       <DestroySandboxRow
         key={removal.id}
         sandbox={removal}
-        canEdit={canEdit}
         hostState={host.sandbox?.registryState ?? null}
         onDestroyed={props.onRemoved}
       />
@@ -149,7 +148,6 @@ function HostRemovalRow(props: {
 
 function DestroySandboxRow(props: {
   readonly sandbox: SandboxSummary;
-  readonly canEdit: boolean;
   /**
    * The registry's own state for the sandbox, `null` with no registry answer.
    * The host row's state, not this, decides that Destroy is offered.
@@ -159,7 +157,6 @@ function DestroySandboxRow(props: {
 }): ReactNode {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const operation = useSandboxOperation(props.sandbox.id);
-  if (confirmOpen && !props.canEdit) setConfirmOpen(false);
   return (
     <>
       <SettingsRow
@@ -170,8 +167,7 @@ function DestroySandboxRow(props: {
             variant="destructive"
             size="sm"
             disabled={
-              !props.canEdit ||
-              (operation?.kind === "pending" && operation.verb === "destroy")
+              operation?.kind === "pending" && operation.verb === "destroy"
             }
             onClick={() => setConfirmOpen(true)}
           >

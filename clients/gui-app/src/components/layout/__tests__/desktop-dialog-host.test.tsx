@@ -19,6 +19,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { Profiler } from "react";
 import { create, createStore } from "zustand";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
@@ -89,6 +90,8 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
       isError: false,
       refetch: vi.fn(),
     },
+    firstPageError: null,
+    refetch: () => Promise.resolve(undefined),
     fetchNextPage: vi.fn(),
     hasNextPage: false,
     isFetchingNextPage: false,
@@ -347,6 +350,7 @@ function createBaseRunnerHost(): IRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     updateHostVersionPolicy: () =>
       Promise.resolve({ kind: "network-error" as const }),
     readHostOwnership: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -409,6 +413,8 @@ function createBaseRunnerHost(): IRunnerHost {
     connectorReturnScheme: null,
     connectorReturnStore: null,
     onConnectorReturn: () => ({ dispose: () => undefined }),
+    onConnectorLink: () => ({ dispose: () => undefined }),
+    onConnectorAppLink: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),
@@ -469,6 +475,7 @@ function createBaseRunnerHost(): IRunnerHost {
         voiceSelection: null,
       }),
     mintVoiceSession: () => Promise.resolve({ kind: "dormant" as const }),
+    answerVoiceCard: () => Promise.resolve({ kind: "unavailable" as const }),
     endVoiceSession: () =>
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
@@ -559,6 +566,7 @@ function createDirtyEpicHandle(
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
     displayedWriterByArtifactId: {},
+    heldForRecordsByArtifactId: {},
     epicId,
     doc,
     awareness,
@@ -566,6 +574,7 @@ function createDirtyEpicHandle(
     installedArm: null,
     poolTaskStatus: null,
     artifactRecordMode: null,
+    artifactRecordDisplayMode: null,
     poolTaskUnserved: null,
     indexWrites: NO_INDEX_WRITES,
     poolReplacementWriteEvidence: null,
@@ -620,6 +629,7 @@ function createDirtyEpicHandle(
     liveUpdatesDelayed: false,
     outboundSyncBlocked: false,
     refusedChanges: [],
+    conversionLoss: null,
     durabilityLegsNegotiated: false,
     durabilityStatusNegotiated: false,
     retainedDurabilityStatus: null,
@@ -629,6 +639,7 @@ function createDirtyEpicHandle(
     accessLost: false,
     epicDeleted: null,
     snapshotLoaded: true,
+    reloading: false,
     snapshotFetchError: null,
     migration: {
       status: "idle",
@@ -714,6 +725,8 @@ function createDirtyEpicHandle(
     },
     applyChatRecordDeltas: () => undefined,
     applyChatRecordRefDeltas: () => undefined,
+    refusesChatRow: () => false,
+    applyChatRowsReadById: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,
@@ -799,11 +812,21 @@ function buildEpicTask(
   };
 }
 
+/** The phase of every commit that drew the dialogs' host. */
+const dialogHostCommits: string[] = [];
+
 function buildRouter(runnerHost: IRunnerHost, initialPath: string) {
   const rootRoute = createRootRoute({
     component: () => (
       <RunnerHostProvider runnerHost={runnerHost}>
-        <DesktopDialogHost />
+        <Profiler
+          id="dialogs"
+          onRender={(_id, phase) => {
+            dialogHostCommits.push(phase);
+          }}
+        >
+          <DesktopDialogHost />
+        </Profiler>
         <ReportIssueDialogHost />
       </RunnerHostProvider>
     ),
@@ -863,6 +886,7 @@ async function flushDialogEffects(): Promise<void> {
 
 function resetStores(): void {
   cloudEpicTasks.data = [];
+  dialogHostCommits.length = 0;
   useDesktopDialogStore.getState().close();
   useDesktopDialogStore.setState({
     reportIssueAvailable: false,
@@ -889,6 +913,20 @@ describe("<DesktopDialogHost />", () => {
   afterEach(() => {
     cleanup();
     resetStores();
+  });
+
+  it("draws nothing in a task switch while no dialog is open", async () => {
+    const store = useEpicCanvasStore.getState();
+    const first = store.openEpicTab("e-first", "First");
+    store.openEpicTab("e-second", "Second");
+    renderDesktopDialogHost(createRunnerHost([], [], []), "/");
+    await waitFor(() => expect(dialogHostCommits).toContain("mount"));
+    dialogHostCommits.length = 0;
+
+    act(() => useEpicCanvasStore.getState().setActiveTab(first));
+
+    expect(useEpicCanvasStore.getState().activeTabId).toBe(first);
+    expect(dialogHostCommits).toEqual([]);
   });
 
   it("renders About Details from the desktop support snapshot", async () => {

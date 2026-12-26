@@ -49,10 +49,10 @@ import { useStageFallbackHostLine } from "@/hooks/sandboxes/use-stage-fallback-h
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
-  hostNeedsUpdateToStart,
   useNeedsUpdateToStartNotice,
   useOlderTraycerHostIds,
 } from "@/lib/bots-in-tasks/older-computer";
+import { hostNeedsUpdateToStart } from "@/lib/host/older-host";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -77,6 +77,7 @@ import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useHostClient } from "@/lib/host";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
+import { capturedTaskPin } from "@/lib/composer/new-bot-pick";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
 import {
   chatForkSource,
@@ -127,10 +128,7 @@ import {
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { usePrimaryActionShortcut } from "@/hooks/use-primary-action-shortcut";
-import {
-  useInTaskSandboxStagingSurface,
-  type SandboxStagingSurface,
-} from "@/components/composer/use-sandbox-staging";
+import { useInTaskSandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
 import {
   handPendingSandboxSend,
   pickedRunSettings,
@@ -233,7 +231,7 @@ export interface ChatForkDialogTarget {
   readonly onlyHostIds: ReadonlySet<string> | null;
   /**
    * A New sandbox the chat host chip picked (the sandboxes redesign): the
-   * dialog opens with it staged, its consequences under the host list, and
+   * dialog opens with it staged, and
    * Fork creates it, waits for the agent there and forks onto it. `null`
    * stages nothing; `initialHostId` and `onlyHostIds` are `null` with it.
    */
@@ -440,16 +438,10 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     epicId,
     forkSurfaceKey,
     null,
-    null,
+    "fork",
   );
   const teamOnly = target !== null && target.onlyHostIds !== null;
-  const sandboxStaging = useMemo<SandboxStagingSurface | null>(
-    () =>
-      teamOnly || sandboxStagingSurface === null
-        ? null
-        : { ...sandboxStagingSurface, stageAction: "fork" },
-    [teamOnly, sandboxStagingSurface],
-  );
+  const sandboxStaging = teamOnly ? null : sandboxStagingSurface;
   // A staged fork refused at Fork, said in the dialog as the stage's check
   // reads now, so it follows the pick; any other host pick or stage, or the
   // dialog closing, retires it.
@@ -1144,6 +1136,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
       ultracode: toolbar.ultracode,
     });
     const submittedBy = useAuthStore.getState().profile?.userId ?? null;
+    const releaseTaskPin = capturedTaskPin(epicId);
     const createForkChat = (): void => {
       // A fork of the viewer's bot, or of a thread of it, on the bot's own
       // host is a thread of that bot. Such a fork attaches no team: that host
@@ -1207,6 +1200,9 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
                 { epicId, chatId: result.chatId },
               );
             applyWorktreeStagingWrite(lifetime, () => clearForkWorkspaces());
+            // The task's next bot starts where this one went.
+            if (thread === null && result.refusal === undefined)
+              releaseTaskPin();
             if (thread !== null) {
               openForkedThread({
                 taskId: epicId,
@@ -1471,6 +1467,7 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
           </p>
           <ActiveHostWorkspaceControls
             sandboxStaging={sandboxStaging}
+            folderless={false}
             // Locked while the create is in flight, like every other control in
             // this dialog. The host picker is LIVE here (`kind: "selected"`), so
             // an unlocked retarget would move `selectedHostId` out from under a

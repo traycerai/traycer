@@ -12,10 +12,12 @@ import { useHostClient } from "@/lib/host";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
+  useKeptSettingsSave,
   useSettingsItemExists,
-  useSettingsSave,
 } from "@/hooks/environment/use-settings-save";
-import { providerStateAnswer } from "@/hooks/providers/provider-state-answer";
+import { profileActionChange } from "@/hooks/providers/kept-provider-changes";
+import { savedProviderAnswer } from "@/hooks/providers/provider-state-answer";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
   confirmEnvironmentProfile,
@@ -59,7 +61,11 @@ export function useRecolorProviderProfileForClient(
   client: HostClient<HostRpcRegistry> | null,
 ): RecolorProviderProfileMutationResult {
   const queryClient = useQueryClient();
-  const prepareSave = useSettingsSave(client, PROFILE_SAVE_KINDS);
+  const prepareSave = useKeptSettingsSave(
+    client,
+    PROFILE_SAVE_KINDS,
+    keptProviderSaves,
+  );
   const cloudSource = useEnvironmentCloud();
   const environmentProfileExists = useSettingsItemExists(
     client,
@@ -84,13 +90,14 @@ export function useRecolorProviderProfileForClient(
           { method: "providers.setEnabled", request },
           sentOn.getActiveHostId(),
           pressedOn,
+          profileActionChange(request),
         ),
       answerSaved: ({ request, client: savedOn }) =>
-        providerStateAnswer(
-          savedOn,
-          request.providerId,
-          "providers.setEnabled",
-        ),
+        savedProviderAnswer(queryClient, savedOn, {
+          providerId: request.providerId,
+          method: "providers.setEnabled",
+          change: profileActionChange(request),
+        }),
     },
     options: {
       mutationKey: providersMutationKeys.recolorProfile(),

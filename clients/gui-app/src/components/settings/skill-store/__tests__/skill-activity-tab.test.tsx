@@ -9,9 +9,8 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
-import { SINCE_SEEN } from "@/lib/skill-store/skill-activity";
+import { OPENING_PERIOD, SINCE_SEEN } from "@/lib/skill-store/skill-activity";
 import {
   RELEASE_BOT,
   TEAM_OWNER,
@@ -30,23 +29,27 @@ import {
   byBotChat,
   byPerson,
   bySource,
+  byWorkerOf,
   diffLines,
+  laterSave,
   mountSkillsPageForPick,
   pullRequestEvent,
   unmountSkillsPage,
   whenQueryState,
 } from "./skill-store-test-support";
 import {
+  EARLIER_WORDS,
   NEW_WORDS,
-  postedSeen,
   clock,
   answerPeriod,
   openActivity,
   rowsOf,
+  outlineOf,
   happenedIn,
+  partsOf,
   readRow,
   rowSaying,
-  viewRow,
+  openRow,
   closeDialog,
 } from "./skill-activity-test-support";
 
@@ -70,26 +73,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const INFO = "A dot marks what is new since you last looked.";
-
 /** What `readRow` reads of each row, written one line per row. */
 function rowsSaying(
   lines: ReadonlyArray<
-    readonly [
-      name: string,
-      happened: string,
-      who: string,
-      when: string,
-      isNew: boolean,
-    ]
+    readonly [name: string, happened: string, who: string, when: string]
   >,
 ) {
-  return lines.map(([name, happened, who, when, isNew]) => ({
+  return lines.map(([name, happened, who, when]) => ({
     name,
     happened,
     who,
     when,
-    isNew,
   }));
 }
 
@@ -99,7 +93,7 @@ async function choosePeriod(user: UserEvent, label: string): Promise<void> {
 }
 
 describe("the Activity tab", () => {
-  it("dots its label, opens on the last 7 days and says what a dot marks", async () => {
+  it("dots its label, and opens on the last 7 days of its five periods", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     answerPeriod(shell, {
@@ -122,7 +116,6 @@ describe("the Activity tab", () => {
     expect(
       screen.getByRole("combobox", { name: "Period" }).textContent,
     ).toContain("Last 7 days");
-    expect(screen.getByRole("button", { name: INFO })).toBeTruthy();
     expect(screen.queryByText("New changes since you last looked")).toBeNull();
     await user.click(screen.getByRole("combobox", { name: "Period" }));
     expect(
@@ -161,7 +154,7 @@ describe("the Activity tab", () => {
     ).toBeTruthy();
   });
 
-  it("draws no dot for a pull request the person raised by hand, on its row or the label, and both for its merge", async () => {
+  it("dots its label for the merge of a pull request the person raised by hand, and not for raising it", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     const proposed = {
@@ -214,35 +207,93 @@ describe("the Activity tab", () => {
     expect(
       await screen.findByText("New changes since you last looked"),
     ).toBeTruthy();
+  });
+
+  it("tells what later bots put on a pull request as changed, a bot's saves in a row on one day as one row, except those of a bot the reader may not open", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    const on = (number: number) => ({
+      number,
+      skillId: "deploy",
+      name: `deploy-${String(number)}`,
+    });
+    const wren = byBotChat("chat-wren", "Wren", null);
+    const scribe = byBotChat("chat-scribe", "Scribe", null);
+    const hidden = byBotChat("chat-hidden", null, null);
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: at(4),
+      skills: [],
+      pullRequests: [],
+      laterSaves: [
+        laterSave({ ...on(7), at: at(2), by: byWorkerOf(wren, {}) }),
+        // On another pull request, which does not end Wren's run on #7.
+        laterSave({ ...on(9), at: at(3), by: scribe }),
+        // Another worker of the same bot, which is the same bot's save.
+        laterSave({
+          ...on(7),
+          at: at(5),
+          by: byWorkerOf(wren, { chatId: "chat-another-worker" }),
+        }),
+        laterSave({ ...on(7), at: at(8), by: scribe }),
+        laterSave({ ...on(7), at: at(10), by: wren }),
+        laterSave({ ...on(7), at: at(12), by: hidden }),
+        laterSave({ ...on(7), at: at(14), by: hidden }),
+        laterSave({ ...on(7), at: at(16), by: wren }),
+        // Yesterday, as the clock reads noon.
+        laterSave({ ...on(7), at: at(26 * 60), by: wren }),
+      ],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
 
     const table = await openActivity(userEvent.setup());
 
+    const changed7 = "Pull request #7 changed";
     expect(rowsOf(table).map(readRow)).toEqual(
       rowsSaying([
-        [
-          "deploy-notes",
-          "Pull request #7 merged",
-          "Proposed by Scribe",
-          "2m",
-          true,
-        ],
-        [
-          "deploy-notes",
-          "Pull request #7 raised",
-          "Proposed by Scribe",
-          "10m",
-          false,
-        ],
+        ["deploy-7", changed7, "Proposed by Wren", "2m"],
+        ["deploy-9", "Pull request #9 changed", "Proposed by Scribe", "3m"],
+        ["deploy-7", changed7, "Proposed by Scribe", "8m"],
+        ["deploy-7", changed7, "Proposed by Wren", "10m"],
+        ["deploy-7", changed7, "Proposed by a bot", "12m"],
+        ["deploy-7", changed7, "Proposed by a bot", "14m"],
+        ["deploy-7", changed7, "Proposed by Wren", "16m"],
+        ["deploy-7", changed7, "Proposed by Wren", "1d"],
       ]),
     );
   });
 
-  it("is a table with a row for each thing that happened, newest first by time, each saying what that change did and dotted when new", async () => {
+  it("dots its label when only a later bot's change to a pull request happened since the person last looked", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     answerPeriod(shell, {
       readAt,
       seenUpTo: at(15),
+      skills: [],
+      pullRequests: [],
+      laterSaves: [
+        laterSave({
+          at: at(2),
+          number: 7,
+          skillId: "deploy",
+          name: "deploy",
+          by: byBot("Wren"),
+        }),
+      ],
+    });
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+
+    expect(
+      await screen.findByText("New changes since you last looked"),
+    ).toBeTruthy();
+  });
+
+  it("is a table with a row for each thing that happened, newest first by time, each saying what that change did", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    answerPeriod(shell, {
+      readAt,
+      seenUpTo: readAt,
       skills: [
         activitySkill({
           skillId: "checks",
@@ -266,7 +317,6 @@ describe("the Activity tab", () => {
           skillId: "notes",
           places: [RELEASE_BOT],
           changes: [
-            // Their own change, newer than the seen moment: not new to them.
             activityChange({
               at: at(5),
               places: true,
@@ -302,15 +352,15 @@ describe("the Activity tab", () => {
       within(table)
         .getAllByRole("columnheader")
         .map((head) => head.textContent),
-    ).toEqual(["Skill", "What happened", "Who", "When", "Actions"]);
+    ).toEqual(["Skill", "What happened", "Who", "When"]);
     expect(rowsOf(table).map(readRow)).toEqual(
       rowsSaying([
-        ["triage", "Restored", "Scribe", "3m", true],
-        ["notes", "Edited · Applies to changed", "Ada", "5m", false],
-        ["checks", "Applies to changed", "Scribe", "10m", true],
-        ["checks", "Edited", "Scribe", "20m", false],
-        ["checks", "Created", "Scribe", "30m", false],
-        ["triage", "Removed", "Dana", "40m", false],
+        ["triage", "Restored", "Scribe", "3m"],
+        ["notes", "Edited · Applies to changed", "Ada", "5m"],
+        ["checks", "Applies to changed", "Scribe", "10m"],
+        ["checks", "Edited", "Scribe", "20m"],
+        ["checks", "Created", "Scribe", "30m"],
+        ["triage", "Removed", "Dana", "40m"],
       ]),
     );
     // Said, because a long table does not hold every row: the heads are the first.
@@ -318,6 +368,114 @@ describe("the Activity tab", () => {
     expect(
       rowsOf(table).map((each) => each.getAttribute("aria-rowindex")),
     ).toEqual(["2", "3", "4", "5", "6", "7"]);
+  });
+
+  // `boundary` changed exactly at the seen moment 15 minutes ago.
+  it.each([
+    {
+      when: "someone else's change is after the seen moment",
+      seenMinutesAgo: 15,
+      outline: [NEW_WORDS, "own", "other", EARLIER_WORDS, "boundary", "old"],
+    },
+    {
+      when: "only the person's own is after it",
+      seenMinutesAgo: 7,
+      outline: ["own", "other", "boundary", "old"],
+    },
+    {
+      when: "the person never looked",
+      seenMinutesAgo: null,
+      outline: [NEW_WORDS, "own", "other", "boundary", "old"],
+    },
+  ])(
+    "parts the rows by time under headings, which it numbers as rows, when $when",
+    async ({ seenMinutesAgo, outline }) => {
+      const shell = new SkillStoreShell();
+      const { readAt, at } = clock();
+      const changed = (skillId: string, minutes: number, mine: boolean) =>
+        activitySkill({
+          skillId,
+          changes: [activityChange({ at: at(minutes), mine })],
+        });
+      answerPeriod(shell, {
+        readAt,
+        seenUpTo: seenMinutesAgo === null ? null : at(seenMinutesAgo),
+        skills: [
+          changed("own", 5, true),
+          changed("other", 10, false),
+          changed("boundary", 15, false),
+          changed("old", 30, false),
+        ],
+        pullRequests: [],
+      });
+      mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+
+      const table = await openActivity(userEvent.setup());
+
+      expect(outlineOf(table)).toEqual(outline);
+      // The heads, then every heading and row.
+      const numbers = Array.from({ length: outline.length + 1 }, (_, index) =>
+        String(index + 1),
+      );
+      expect(table.getAttribute("aria-rowcount")).toBe(String(numbers.length));
+      expect(
+        within(table)
+          .getAllByRole("row")
+          .map((each) => each.getAttribute("aria-rowindex")),
+      ).toEqual(numbers);
+    },
+  );
+
+  it("leaves the rows on screen as they are, with the keyboard on one, as a newer answer brings the headings", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    const own = activitySkill({
+      skillId: "own",
+      changes: [activityChange({ at: at(5), mine: true })],
+    });
+    const old = activitySkill({
+      skillId: "old",
+      changes: [activityChange({ at: at(30) })],
+    });
+    const answer = (skills: readonly unknown[]) =>
+      answerPeriod(shell, {
+        readAt,
+        seenUpTo: at(15),
+        skills,
+        pullRequests: [],
+      });
+    answer([own, old]);
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const table = await openActivity(userEvent.setup());
+    const [ownButton, oldButton] = rowsOf(table).map((each) =>
+      within(each).getByRole("button"),
+    );
+    act(() => oldButton.focus());
+
+    answer([
+      activitySkill({
+        skillId: "theirs",
+        changes: [activityChange({ at: at(2) })],
+      }),
+      own,
+      old,
+    ]);
+    fireEvent.focus(window);
+    await within(table).findByText(NEW_WORDS);
+
+    expect(outlineOf(table)).toEqual([
+      NEW_WORDS,
+      "theirs",
+      "own",
+      EARLIER_WORDS,
+      "old",
+    ]);
+    const [, ownNow, oldNow] = rowsOf(table).map((each) =>
+      within(each).getByRole("button"),
+    );
+    expect(ownNow).toBe(ownButton);
+    expect(oldNow).toBe(oldButton);
+    expect(document.activeElement).toBe(oldButton);
   });
 
   it("draws who changed a skill beside their name: a person, a bot, a repository", async () => {
@@ -363,14 +521,14 @@ describe("the Activity tab", () => {
       "A bot",
     ]);
     const [person, bot, repository] = rowsOf(table).map(
-      (each) => within(each).getAllByRole("cell")[2],
+      (each) => partsOf(each)[2],
     );
     expect(within(person).getByTestId("person-avatar").textContent).toBe("D");
     expect(within(bot).getByTestId("bot-mascot-chat-scribe")).toBeTruthy();
     expect(repository.querySelector(".lucide-git-branch")).not.toBeNull();
   });
 
-  it("opens the skill from its name while it is listed, and leaves a name whose skill is not here as plain text", async () => {
+  it("makes a row one button that opens what changed, with Open skill while the Skills tab lists the skill", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.skills = [skillOn(TEAM_OWNER, "checks", [WHOLE_ENVIRONMENT])];
@@ -393,17 +551,23 @@ describe("the Activity tab", () => {
     const user = userEvent.setup();
 
     const table = await openActivity(user);
+    const [listed, unlisted] = rowsOf(table);
+    // The name is no link of its own.
+    expect(within(table).getAllByRole("button")).toHaveLength(2);
 
+    const unlistedBox = await openRow(user, unlisted);
     expect(
-      within(table).queryByRole("button", { name: "gone-from-list" }),
+      within(unlistedBox).queryByRole("button", { name: "Open skill" }),
     ).toBeNull();
-    expect(within(table).getByText("gone-from-list")).toBeTruthy();
-    // A long name is cut on its row, so each says itself whole on hover.
-    for (const name of ["checks", "gone-from-list"]) {
-      expect(tooltipTextNear(within(table).getByText(name))).toBe(name);
-    }
-    await user.click(within(table).getByRole("button", { name: "checks" }));
+    await closeDialog(user, unlistedBox);
+
+    const listedBox = await openRow(user, listed);
+    await user.click(
+      within(listedBox).getByRole("button", { name: "Open skill" }),
+    );
+    // The skill's own box, which has no Open skill.
     expect(await screen.findByRole("dialog", { name: "checks" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open skill" })).toBeNull();
   });
 
   it("gives each pull request event its own row: raised, merged and closed, with who proposed it", async () => {
@@ -463,48 +627,27 @@ describe("the Activity tab", () => {
 
     expect(rowsOf(table).map(readRow)).toEqual(
       rowsSaying([
-        ["deploys", "Pull request #8 closed", "Proposed by a bot", "5m", true],
-        [
-          "deploys",
-          "Pull request #7 merged",
-          "Proposed by Scribe",
-          "10m",
-          true,
-        ],
-        ["deploys", "Edited", "Scribe", "20m", false],
-        [
-          "new-runbook",
-          "Pull request #9 raised",
-          "Proposed by Scribe",
-          "25m",
-          false,
-        ],
-        [
-          "deploys",
-          "Pull request #7 raised",
-          "Proposed by Scribe",
-          "30m",
-          false,
-        ],
+        ["deploys", "Pull request #8 closed", "Proposed by a bot", "5m"],
+        ["deploys", "Pull request #7 merged", "Proposed by Scribe", "10m"],
+        ["deploys", "Edited", "Scribe", "20m"],
+        ["new-runbook", "Pull request #9 raised", "Proposed by Scribe", "25m"],
+        ["deploys", "Pull request #7 raised", "Proposed by Scribe", "30m"],
       ]),
     );
-    expect(
-      within(table).queryByRole("button", { name: "new-runbook" }),
-    ).toBeNull();
-    expect(
-      within(rowSaying(table, "Pull request #7 merged")).getByRole("button", {
-        name: "deploys",
-      }),
-    ).toBeTruthy();
   });
 
-  it("opens a pull request on GitHub from its View", async () => {
+  it("opens a pull request on GitHub from its row, whose arrow says so", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     answerPeriod(shell, {
       readAt,
       seenUpTo: readAt,
-      skills: [],
+      skills: [
+        activitySkill({
+          skillId: "notes",
+          changes: [activityChange({ at: at(9) })],
+        }),
+      ],
       pullRequests: [
         pullRequestEvent({
           at: at(5),
@@ -518,20 +661,19 @@ describe("the Activity tab", () => {
     });
     const { harness } = mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const opened = vi.spyOn(harness.runnerHost, "openExternalLink");
-    const user = userEvent.setup();
+    await openActivity(userEvent.setup());
 
-    await openActivity(user);
-    const view = screen.getByRole("button", { name: "View pull request #7" });
-    expect(view.querySelector(".lucide-external-link")).not.toBeNull();
-    await user.click(view);
+    // The one row with the arrow: the change beside it has none.
+    fireEvent.click(screen.getByRole("button", { name: /Opens on GitHub/ }));
 
     await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
     expect(opened).toHaveBeenCalledWith(
       "https://github.com/acme/skills/pull/7",
     );
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("View compares the skill just before that change with the version that change made", async () => {
+  it("opens a change's row on the skill just before it beside the version it made", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     for (const [version, text] of [
@@ -580,7 +722,7 @@ describe("the Activity tab", () => {
     const user = userEvent.setup();
     const table = await openActivity(user);
 
-    const edited = await viewRow(user, rowSaying(table, "Edited"));
+    const edited = await openRow(user, rowSaying(table, "Edited"));
     expect(within(edited).getByText("Edited · Scribe · 5m")).toBeTruthy();
     await within(edited).findByTestId("diff-patch");
     expect(diffLines()).toEqual({
@@ -590,7 +732,7 @@ describe("the Activity tab", () => {
     await closeDialog(user, edited);
 
     // Nothing was here just before a creation: only what it made.
-    const creation = await viewRow(user, rowSaying(table, "Created"));
+    const creation = await openRow(user, rowSaying(table, "Created"));
     expect(within(creation).getByText("Created · Dana · 9m")).toBeTruthy();
     await within(creation).findByTestId("diff-patch");
     expect(diffLines()).toEqual({ removed: [], added: ["first steps"] });
@@ -604,7 +746,7 @@ describe("the Activity tab", () => {
       happened: "Applies to changed",
     },
   ] as const)(
-    "View of $left shows the skill as it was and where it applied, with nothing beside it",
+    "opens $left on the skill as it was and where it applied, with nothing beside it",
     async ({ kind, happened }) => {
       const shell = new SkillStoreShell();
       const { readAt, at } = clock();
@@ -639,7 +781,7 @@ describe("the Activity tab", () => {
       const user = userEvent.setup();
 
       const table = await openActivity(user);
-      const dialog = await viewRow(user, rowSaying(table, happened));
+      const dialog = await openRow(user, rowSaying(table, happened));
 
       expect(await within(dialog).findByText("the steps")).toBeTruthy();
       expect(within(dialog).getByText("All of traycerai")).toBeTruthy();
@@ -647,7 +789,7 @@ describe("the Activity tab", () => {
     },
   );
 
-  it("offers no View of a change from a server that does not say what it made", async () => {
+  it("makes no button of a change from a server that does not say what it made", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     // Left out of the answer, which is not the null of a change that left
@@ -685,10 +827,10 @@ describe("the Activity tab", () => {
       "Removed",
       "Applies to changed",
     ]);
-    expect(within(table).queryByRole("button", { name: "View" })).toBeNull();
+    expect(within(table).queryByRole("button")).toBeNull();
   });
 
-  it("View shows the old and new chips when only where a skill applies changed", async () => {
+  it("shows the old and new chips when only where a skill applies changed", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.addVersion(
@@ -727,14 +869,14 @@ describe("the Activity tab", () => {
     const user = userEvent.setup();
 
     const table = await openActivity(user);
-    const dialog = await viewRow(user, rowSaying(table, "Applies to changed"));
+    const dialog = await openRow(user, rowSaying(table, "Applies to changed"));
 
     expect(await within(dialog).findByText("No file changes.")).toBeTruthy();
     expect(within(dialog).getByText("All of traycerai")).toBeTruthy();
     expect(within(dialog).getByText("Only Release bot")).toBeTruthy();
   });
 
-  it("does not link a removed skill that an older Skills listing still holds", async () => {
+  it("offers no Open skill for a removed skill that an older Skills listing still holds", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.addVersion("lived", { "SKILL.md": "steps" }, { name: "migrations" });
@@ -760,16 +902,13 @@ describe("the Activity tab", () => {
 
     const table = await openActivity(user);
 
-    expect(
-      within(table).queryByRole("button", { name: "migrations" }),
-    ).toBeNull();
-    const dialog = await viewRow(user, rowSaying(table, "Removed"));
+    const dialog = await openRow(user, rowSaying(table, "Removed"));
     expect(
       within(dialog).queryByRole("button", { name: "Open skill" }),
     ).toBeNull();
   });
 
-  it("takes Open skill away from an open View when a later answer says the skill was removed", async () => {
+  it("takes Open skill away from an open box when a later answer says the skill was removed", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     shell.addVersion(
@@ -801,7 +940,7 @@ describe("the Activity tab", () => {
     const user = userEvent.setup();
 
     const table = await openActivity(user);
-    const dialog = await viewRow(user, rowSaying(table, "Edited"));
+    const dialog = await openRow(user, rowSaying(table, "Edited"));
     expect(
       within(dialog).getByRole("button", { name: "Open skill" }),
     ).toBeTruthy();
@@ -831,7 +970,7 @@ describe("the Activity tab", () => {
     expect(screen.getByRole("dialog")).toBe(dialog);
   });
 
-  it("clears every dot on Mark all read, and the label's", async () => {
+  it("moves the seen moment once an answer is shown, and the next visit starts from there", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     answerPeriod(shell, {
@@ -843,109 +982,68 @@ describe("the Activity tab", () => {
           changes: [activityChange({ at: at(2) })],
         }),
       ],
-      pullRequests: [
-        pullRequestEvent({
-          at: at(3),
-          kind: "raised",
-          number: 7,
-          skillId: null,
-          name: "deploys",
-          by: byBot("Scribe"),
-        }),
-      ],
+      pullRequests: [],
     });
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const { harness } = mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    // The app keeps an answer after its tab closes, unlike the harness.
+    harness.queryClient.setQueryDefaults(
+      skillStoreQueryKeys.activity(SIGNED_IN_USER, ENVIRONMENT_ID, {
+        kind: "hours",
+        hours: OPENING_PERIOD.hours,
+      }),
+      { gcTime: Number.POSITIVE_INFINITY },
+    );
     const user = userEvent.setup();
 
     const table = await openActivity(user);
-    expect(rowsOf(table).map((each) => readRow(each).isNew)).toEqual([
-      true,
-      true,
+    expect(outlineOf(table)).toEqual([NEW_WORDS, "checks"]);
+    await waitFor(() => {
+      expect(shell.callsTo("seen").map((call) => call.body.upTo)).toContain(
+        readAt,
+      );
+    });
+
+    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
+    const again = await openActivity(user);
+    expect(outlineOf(again)).toEqual(["checks"]);
+  });
+
+  it("keeps what is new for the whole visit, also once the server says it was seen", async () => {
+    const shell = new SkillStoreShell();
+    const { readAt, at } = clock();
+    const checks = activitySkill({
+      skillId: "checks",
+      changes: [activityChange({ at: at(2) })],
+    });
+    const answer = (skills: readonly unknown[]) =>
+      answerPeriod(shell, {
+        readAt,
+        seenUpTo: at(15),
+        skills,
+        pullRequests: [],
+      });
+    answer([checks]);
+    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
+    const table = await openActivity(userEvent.setup());
+    // Once it holds the move, an answer says all of it was seen.
+    await waitFor(() => {
+      expect(shell.callsTo("seen")).not.toHaveLength(0);
+    });
+
+    const notes = activitySkill({
+      skillId: "notes",
+      changes: [activityChange({ at: at(20) })],
+    });
+    answer([checks, notes]);
+    fireEvent.focus(window);
+    await within(table).findByText("notes");
+
+    expect(outlineOf(table)).toEqual([
+      NEW_WORDS,
+      "checks",
+      EARLIER_WORDS,
+      "notes",
     ]);
-    await waitFor(() => {
-      expect(
-        shell.callsTo("seen").some((call) => call.body.upTo === readAt),
-      ).toBe(true);
-    });
-
-    const mark = screen.getByRole("button", { name: "Mark all read" });
-    expect((mark as HTMLButtonElement).disabled).toBe(false);
-    await user.click(mark);
-    await waitFor(() => {
-      expect(screen.queryByText(NEW_WORDS)).toBeNull();
-      expect((mark as HTMLButtonElement).disabled).toBe(true);
-    });
-    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
-    await waitFor(() => {
-      expect(
-        screen.queryByText("New changes since you last looked"),
-      ).toBeNull();
-    });
-  });
-
-  it("keeps the dots and says so when Mark all read fails", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    answerPeriod(shell, {
-      readAt,
-      seenUpTo: at(15),
-      skills: [
-        activitySkill({
-          skillId: "checks",
-          changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
-        }),
-      ],
-      pullRequests: [],
-    });
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await openActivity(user);
-    await waitFor(() => {
-      expect(
-        shell.callsTo("seen").some((call) => call.body.upTo === readAt),
-      ).toBe(true);
-    });
-    const marksBefore = shell.callsTo("seen").length;
-    shell.failing.set("seen", { kind: "no_response" });
-
-    await user.click(screen.getByRole("button", { name: "Mark all read" }));
-
-    expect(
-      await screen.findByText("Couldn't mark these changes as read."),
-    ).toBeTruthy();
-    expect(shell.callsTo("seen")).toHaveLength(marksBefore + 1);
-    expect(screen.getByText(NEW_WORDS)).toBeTruthy();
-    const mark = screen.getByRole("button", { name: "Mark all read" });
-    expect((mark as HTMLButtonElement).disabled).toBe(false);
-  });
-
-  it("shows no dots for what was already shown when Activity is opened again", async () => {
-    const shell = new SkillStoreShell();
-    const { readAt, at } = clock();
-    answerPeriod(shell, {
-      readAt,
-      seenUpTo: at(15),
-      skills: [
-        activitySkill({
-          skillId: "checks",
-          changes: [activityChange({ at: at(2), by: byBot("Scribe") })],
-        }),
-      ],
-      pullRequests: [],
-    });
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-    const user = userEvent.setup();
-
-    await openActivity(user);
-    expect(screen.getByText(NEW_WORDS)).toBeTruthy();
-    await waitFor(() => {
-      expect(postedSeen(shell, ENVIRONMENT_ID)).toBe(true);
-    });
-
-    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
-    const table = await openActivity(user);
-    expect(rowsOf(table).map((each) => readRow(each).isNew)).toEqual([false]);
   });
 
   it("says there were no changes, in the period's own words", async () => {

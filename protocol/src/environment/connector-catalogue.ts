@@ -348,13 +348,27 @@ export interface ConnectorServiceOnlyEntry {
   id: ConnectorProviderId;
   name: string;
   connectScope: "environment" | "bot";
+  /** Null for a service the Connectors list does not offer. */
+  category: string | null;
 }
+
+const SERVICE_ONLY_PLACES = {
+  discord: { connectScope: "environment", category: "Productivity" },
+  telegram: { connectScope: "bot", category: "Productivity" },
+  teams: { connectScope: "environment", category: "Productivity" },
+  webhook: { connectScope: "bot", category: "Development" },
+} as const satisfies Partial<
+  Record<
+    ConnectorProviderId,
+    Pick<ConnectorServiceOnlyEntry, "connectScope" | "category">
+  >
+>;
 
 export const CONNECTOR_SERVICE_ONLY_CATALOGUE: readonly ConnectorServiceOnlyEntry[] =
   (["discord", "telegram", "teams", "webhook"] as const).map((id) => ({
     id,
     name: connectorProviderLabel(id),
-    connectScope: id === "webhook" || id === "telegram" ? "bot" : "environment",
+    ...SERVICE_ONLY_PLACES[id],
   }));
 
 /** The direct-install provider behind each catalogue id that has one. */
@@ -530,6 +544,33 @@ export function canonicalizeMcpEndpointUrl(
     hostname,
     endpointHash: sha256HexUtf8(canonicalUrl),
   };
+}
+
+/** Keep the reserved endpoint out of custom connectors, including toolset routes. */
+export function isGithubMcpUrl(value: string | null): boolean {
+  if (!value) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+    if (
+      decodeURIComponent(url.hostname).toLowerCase().replace(/\.+$/, "") !==
+      "api.githubcopilot.com"
+    )
+      return false;
+  } catch {
+    return false;
+  }
+  let path = url.pathname;
+  for (let i = 0; i < 4; i++) {
+    if (/^\/+mcp(?:\/|$)/i.test(path.replaceAll("\\", "/"))) return true;
+    if (!path.includes("%")) return false;
+    try {
+      path = new URL(url.origin + decodeURIComponent(path)).pathname;
+    } catch {
+      return true;
+    }
+  }
+  return true;
 }
 
 /** Matches an HTTP(S) MCP URL to its built-in MCP catalogue entry, if any. */

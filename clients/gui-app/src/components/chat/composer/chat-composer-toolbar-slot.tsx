@@ -1,6 +1,8 @@
 import type { ChatActiveTurn } from "@traycer/protocol/host/agent/gui/subscribe";
-import { memo } from "react";
+import { memo, use } from "react";
 
+import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
+import { ComposerSendButton } from "@/components/home/composer/composer-send-button";
 import { ComposerMobileToolbar } from "@/components/home/mobile/composer-mobile-toolbar";
 import type { ComposerDictationControl } from "@/components/home/toolbar/composer-mic-button";
 import { ComposerToolbar } from "@/components/home/toolbar/composer-toolbar";
@@ -8,8 +10,11 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { DictationPreparingStatus } from "@/hooks/composer/use-dictation-availability";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
+import { cn } from "@/lib/utils";
 
 interface ChatComposerToolbarSlotProps {
+  /** Send alone, where the row's pickers have no chat to act on yet. */
+  readonly sendOnly: boolean;
   readonly store: ComposerToolbarStore;
   readonly onAttachImages: (files: ReadonlyArray<File>) => void;
   readonly onAttachFiles: (files: ReadonlyArray<File>) => void;
@@ -23,7 +28,6 @@ interface ChatComposerToolbarSlotProps {
   readonly dictation: ComposerDictationControl | null;
   readonly dictationPreparing: DictationPreparingStatus | null;
   readonly settingsLocked: boolean;
-  readonly settingsPending: boolean;
   /** The host "Add a profile" creates on - see `HarnessModelPicker`'s
    *  prop of the same name. */
   readonly createProfileHostId: string | null;
@@ -64,6 +68,8 @@ interface ChatComposerToolbarSlotProps {
  * moment of the choice and knows the mode being chosen (`AUTO_MID_TURN_NOTICE`).
  */
 function ChatComposerToolbarSlotImpl(props: ChatComposerToolbarSlotProps) {
+  const mobileViewport = useIsMobileViewport();
+  if (props.sendOnly) return <ComposerSendOnlyRow {...props} />;
   const toolbarProps = {
     store: props.store,
     onAttachImages: props.onAttachImages,
@@ -78,7 +84,7 @@ function ChatComposerToolbarSlotImpl(props: ChatComposerToolbarSlotProps) {
     dictation: props.dictation,
     dictationPreparing: props.dictationPreparing,
     settingsLocked: props.settingsLocked,
-    settingsPending: props.settingsPending,
+    settingsPending: false,
     createProfileHostId: props.createProfileHostId,
     runTargetHostId: props.runTargetHostId,
     terminalLoginSurface: props.terminalLoginSurface,
@@ -86,10 +92,44 @@ function ChatComposerToolbarSlotImpl(props: ChatComposerToolbarSlotProps) {
   };
   // A phone gets the phone composer's row, as the landing composer does: its
   // pickers open as bottom sheets.
-  return useIsMobileViewport() ? (
+  return mobileViewport ? (
     <ComposerMobileToolbar {...toolbarProps} />
   ) : (
     <ComposerToolbar {...toolbarProps} />
+  );
+}
+
+/** The toolbar's row, as high and as inset as with its pickers. */
+function ComposerSendOnlyRow(
+  props: Pick<
+    ChatComposerToolbarSlotProps,
+    | "canSubmit"
+    | "attachmentPending"
+    | "onSubmit"
+    | "activeTurnStatus"
+    | "stopDisabled"
+    | "onStopTurn"
+    | "composerDisabledHint"
+  >,
+) {
+  const focusRow = use(ComposerFocusLayoutContext);
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 items-center justify-end",
+        focusRow ? "shrink-0 pr-1.5" : "px-2.5 pb-2.5 pt-1",
+      )}
+    >
+      <ComposerSendButton
+        canSubmit={props.canSubmit}
+        attachmentPending={props.attachmentPending}
+        onSubmit={props.onSubmit}
+        activeTurnStatus={props.activeTurnStatus}
+        stopDisabled={props.stopDisabled}
+        onStopTurn={props.onStopTurn}
+        disabledHint={props.composerDisabledHint}
+      />
+    </div>
   );
 }
 

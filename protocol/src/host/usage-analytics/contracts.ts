@@ -8,7 +8,9 @@ import {
   hostSandboxResourcesRequestSchema,
   hostSandboxResourcesResponseSchema,
   hostSandboxUsageSummaryRequestSchema,
+  hostSandboxUsageSummaryRequestSchemaV20,
   hostSandboxUsageSummaryResponseSchema,
+  hostSandboxUsageSummaryResponseSchemaV20,
   hostUsageSummaryRequestSchema,
   hostUsageSummaryRequestSchemaV10,
   hostUsageSummaryRequestSchemaV30,
@@ -328,6 +330,66 @@ export const hostSandboxUsageSummaryV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostSandboxUsageSummaryRequestSchema,
   responseSchema: hostSandboxUsageSummaryResponseSchema,
+});
+
+/**
+ * `host.usage.sandboxSummary@2.0`: a page sorted by charge or by time awake.
+ * A MAJOR because the request is `.strict()`.
+ */
+export const hostSandboxUsageSummaryV20 = defineRpcContract({
+  method: "host.usage.sandboxSummary",
+  schemaVersion: { major: 2, minor: 0 } as const,
+  requestSchema: hostSandboxUsageSummaryRequestSchemaV20,
+  responseSchema: hostSandboxUsageSummaryResponseSchemaV20,
+});
+
+/** A `@1.0` page is by charge, and so is every page a `@1.0` host answers. */
+export const hostSandboxUsageSummaryUpgradeV10ToV20 = defineUpgradePath<
+  typeof hostSandboxUsageSummaryV10,
+  typeof hostSandboxUsageSummaryV20
+>({
+  from: hostSandboxUsageSummaryV10.schemaVersion,
+  to: hostSandboxUsageSummaryV20.schemaVersion,
+  upgradeRequest: (request) => ({
+    ...request,
+    page: request.page === null ? null : { ...request.page, sortBy: "charge" },
+  }),
+  upgradeResponse: (response) => ({
+    ...response,
+    sortedBy: response.totals === null ? null : "charge",
+  }),
+});
+
+/**
+ * `@2.0` -> `@1.0`. REFUSES a page by time awake: a `@1.0` host would answer
+ * by charge under the other order's name.
+ */
+export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
+  typeof hostSandboxUsageSummaryV20,
+  typeof hostSandboxUsageSummaryV10
+>({
+  from: hostSandboxUsageSummaryV20.schemaVersion,
+  to: hostSandboxUsageSummaryV10.schemaVersion,
+  downgradeRequest: (request) => {
+    if (request.page === null)
+      return { ok: true, value: { ...request, page: null } };
+    const { sortBy, ...page } = request.page;
+    if (sortBy !== "charge") {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message:
+            "host.usage.sandboxSummary@1.0 pages sandboxes by charge only",
+        },
+      };
+    }
+    return { ok: true, value: { ...request, page } };
+  },
+  downgradeResponse: (response) => {
+    const { sortedBy: _sortedBy, ...rest } = response;
+    return { ok: true, value: rest };
+  },
 });
 
 export const hostSandboxResourcesV10 = defineRpcContract({

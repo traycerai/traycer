@@ -68,6 +68,7 @@ vi.mock(
       snapshotLoaded: true,
       snapshotFetchError: null,
     }),
+    useSnapshotShown: () => true,
   }),
 );
 

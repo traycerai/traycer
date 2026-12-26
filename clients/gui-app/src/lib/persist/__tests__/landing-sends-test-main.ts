@@ -13,6 +13,7 @@ import { drainQuitState } from "../../../../../desktop/src/electron-main/desktop
 import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
+  type WriteAtEnd,
 } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
 import {
   registerLandingSendsIpc,
@@ -49,17 +50,31 @@ const quietLogger: DesktopStateLogger = {
 export class FaultyLandingSendsFs implements UndeliveredSendsFs {
   /** Writes the next calls fail, by step. */
   failNext: "write" | "rename" | null = null;
+  /** While it holds for what a save writes, a line or the whole list, that save fails. */
+  refusesSave: (data: string) => boolean = () => false;
 
   readFile(path: string): string {
     return nodeUndeliveredSendsFs.readFile(path);
   }
 
   writeFile(path: string, data: string): void {
+    if (this.refusesSave(data)) throw new Error("save refused");
     if (this.failNext === "write") {
       this.failNext = null;
       throw new Error("disk full");
     }
     nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
+  }
+
+  writeAt(path: string, at: number, data: string, end: WriteAtEnd): void {
+    // The save then writes the whole list, whose own step fails as well.
+    if (this.failNext !== null || this.refusesSave(data))
+      throw new Error("no line may be added");
+    nodeUndeliveredSendsFs.writeAt(path, at, data, end);
   }
 
   rename(from: string, to: string): void {

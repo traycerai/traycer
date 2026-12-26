@@ -37,9 +37,12 @@ function PersonalListProbe(): ReactNode {
 export function MovedComputerShell({
   harness,
   probePersonal,
+  children,
 }: {
   readonly harness: TeamPageHarness;
   readonly probePersonal: boolean;
+  /** What a suite mounts beside Settings, as the app root does. */
+  readonly children: ReactNode;
 }): ReactNode {
   return (
     <harness.Wrapper>
@@ -50,6 +53,7 @@ export function MovedComputerShell({
           {probePersonal ? <PersonalListProbe /> : null}
           <OnePlanMoveDialog />
           <MoveProgressDialog />
+          {children}
         </TooltipProvider>
       </RunnerHostProvider>
     </harness.Wrapper>

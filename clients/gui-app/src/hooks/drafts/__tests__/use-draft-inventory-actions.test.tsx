@@ -14,6 +14,11 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
+  keptBySweep,
+  keptFile,
+} from "@/lib/composer/__tests__/draft-file-sweep";
+import { markLandingDraftsReady } from "@/lib/composer/landing-image-gc";
+import {
   CHECKED_STORE_ID,
   negotiateDraftDeleteVersions,
   OWNER_HOST_ID,
@@ -256,7 +261,7 @@ describe("useDraftInventoryActions", () => {
     expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
       epicId: "epic-open-test",
       parentId: null,
-      hostId: row.ownerHostId,
+      hostId: null,
     });
     expect(
       useNewConversationModalOpenStore.getState().request?.requiresNamedHost,
@@ -616,6 +621,44 @@ describe("browser composer deletion without Web Locks", () => {
       useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.draftId,
     ).toBeNull();
   });
+
+  it.each(["onAutoClose", "onDismiss"] as const)(
+    "stops keeping a deleted draft's file when the toast reports %s",
+    async (gone) => {
+      markLandingDraftsReady();
+      const file = await keptFile();
+      const { row } = await listedHostedRow();
+      const key = chatDraftKey(address);
+      useComposerDraftStore.setState((state) => {
+        const listed = state.drafts[key];
+        if (listed === undefined) throw new Error("Missing hosted draft");
+        return {
+          drafts: {
+            ...state.drafts,
+            [key]: { ...listed, content: file.content },
+          },
+        };
+      });
+      await withAccountStorageLock(() => undefined);
+      file.end();
+      // The row the list draws is the stored draft's own document.
+      const stored = useComposerDraftStore.getState().drafts[key];
+      if (stored === undefined) throw new Error("Missing hosted draft");
+      const { outcome } = pressDelete({ ...row, content: stored.content });
+      expect(await outcome).toMatchObject({ deleted: true });
+      const deleted = toastFn.mock.calls.find(
+        ([title]) => title === "Deleted",
+      ) as [string, { [name in typeof gone]?: () => void }] | undefined;
+      const close = deleted?.[1][gone];
+      if (close === undefined) throw new Error("expected a toast that ends");
+
+      expect(await keptBySweep(file.hash)).toBe(true);
+      act(() => {
+        close();
+      });
+      expect(await keptBySweep(file.hash)).toBe(false);
+    },
+  );
 
   it.each(["without a witness", "an unsupported host"])(
     "refuses a browser press %s and records no receipt",

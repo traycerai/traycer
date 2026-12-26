@@ -27,8 +27,8 @@ import type {
 } from "@/lib/browser-view/sessions/screencast-controller";
 import type { ScreencastFrameSize } from "@/lib/browser-view/sessions/screencast-input-encoding";
 import type { FrameRegion } from "@/lib/browser-view/tiles/frame-region-crop";
-import { claimBackForTouchSelection } from "@/lib/browser-view/tiles/touch-selection-back";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
+import { useSystemBackClaim } from "@/lib/system-back-claims";
 import { cn } from "@/lib/utils";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
@@ -153,8 +153,12 @@ export function BrowserTouchLayer(props: {
   const isTouchOpen = useLastInputWasTouch();
   const presented = interactive && frameSize !== null;
   useLongPressTick(gestures, interactive);
-  useSelectionBackClaim(
-    presented && gestures.selection !== null,
+  const paneFocused = usePaneFocused();
+  // A task or pane behind stays mounted and keeps its selection, but Back
+  // belongs to what the person is looking at, as the bar's own presentation
+  // does (`PaneFocusedContent`).
+  useSystemBackClaim(
+    presented && gestures.selection !== null && paneFocused,
     props.onDismissSelection,
   );
   const pressedImage = usePressedImage(gestures.menu);
@@ -162,7 +166,7 @@ export function BrowserTouchLayer(props: {
   const { selection, drag } = gestures;
   const pageMenu = pageMenuOf(gestures.menu);
   const bar =
-    pageMenu !== null || held.active || hidden
+    pageMenu !== null || held.active || gestures.heldText || hidden
       ? null
       : barOf(gestures, props.fieldCaret);
   return (
@@ -420,24 +424,6 @@ function chooseBarAction(
   if (action !== "selectAll") putAway();
   session.onAction(action);
   if (action === "copy" && platform === "android") session.onDismissSelection();
-}
-
-/**
- * While a selection is up in the pane in front, the phone's Back dismisses
- * it first. A task or pane behind stays mounted and keeps its selection, but
- * Back belongs to what the person is looking at, as the bar's own
- * presentation does (`usePaneAwareContentGuard`).
- */
-function useSelectionBackClaim(
-  selected: boolean,
-  dismissSelection: () => void,
-): void {
-  const paneFocused = usePaneFocused();
-  const claims = selected && paneFocused;
-  useEffect(() => {
-    if (!claims) return undefined;
-    return claimBackForTouchSelection(dismissSelection);
-  }, [claims, dismissSelection]);
 }
 
 /**

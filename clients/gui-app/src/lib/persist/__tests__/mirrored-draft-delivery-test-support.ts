@@ -23,6 +23,7 @@ import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 export const identity = {
   epicId: "task",
@@ -68,6 +69,7 @@ export function createMirroredDraftDeliveryHarness() {
     openRendererBeforeSnapshot,
     alignRendererLaunchTime,
     start,
+    startMain,
   };
   afterEach(async () => {
     for (const dispose of cleanup.splice(0).reverse()) dispose();
@@ -152,7 +154,7 @@ export function createMirroredDraftDeliveryHarness() {
     };
   }
 
-  async function start() {
+  async function startMain() {
     window.localStorage.clear();
     const main = await DesktopStateTestMain.create();
     harness.preferences = main;
@@ -162,6 +164,11 @@ export function createMirroredDraftDeliveryHarness() {
       new ManualSendsClock(),
     );
     harness.retirements = ledger;
+    return { main, ledger };
+  }
+
+  async function start() {
+    const { main, ledger } = await startMain();
     return { main, ledger, renderer: await openRenderer(main, ledger, "w1") };
   }
 
@@ -170,7 +177,7 @@ export function createMirroredDraftDeliveryHarness() {
 
 export function dispatchCaptured(first: Renderer) {
   const dispatched = first.session.handle.store.getState().sendMessage({
-    content: MESSAGE_CONTENT,
+    content: sendable(MESSAGE_CONTENT),
     sender: { type: "user", userId: target.accountId },
     settings: PICKED_SETTINGS,
     attachments: [],

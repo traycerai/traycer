@@ -21,10 +21,9 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import {
-  approvalCardText,
+  askedPost,
   fileEditApprovalHeading,
   fileEditPathSummary,
-  nameIsWholeInput,
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { isJudgeUnavailableReason } from "@/components/chat/segments/approval-card-disclosure";
 import {
@@ -32,6 +31,7 @@ import {
   ApprovalDisplayFacts,
   JudgeReason,
   JudgeUnavailableLine,
+  PostApprovalDetails,
 } from "@/components/chat/segments/composer-slot-approval-queue";
 import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
 import { FileEditApprovalDetails } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
@@ -39,7 +39,23 @@ import {
   SettledFacts,
   UndeliveredNotice,
 } from "@/components/chat/segments/request-question-card";
-import { useRequestAnswerDownLink } from "@/components/chat/segments/request-answer-links";
+import { RequestChangeCard } from "@/components/chat/segments/request-change-card";
+import {
+  changePost,
+  denialNote,
+  listeningAsk,
+  permissionKind,
+  listeningVolume,
+  requestCardFindUnitId,
+  toolPermissionText,
+  type PermissionSubject,
+  type ToolPermissionText,
+} from "@/components/chat/segments/request-card-text";
+import { RequestAsker } from "@/components/chat/segments/request-asker";
+import {
+  useRequestAnswerDownLink,
+  useSettler,
+} from "@/components/chat/segments/request-answer-links";
 import {
   RequestAsk,
   RequestCommand,
@@ -47,7 +63,8 @@ import {
   RequestWhy,
 } from "@/components/chat/segments/request-shell";
 import {
-  outcomeLook,
+  listeningLook,
+  permissionLook,
   REQUEST_END_TARGET,
   REQUEST_PRIMARY_TARGET,
   REQUEST_TARGET,
@@ -77,25 +94,12 @@ import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
 import type { RequestDecision } from "@/stores/chats/chat-session-store";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { cn } from "@/lib/utils";
 
 type PermissionRequest = Extract<ChatRequest, { kind: "permission" }>;
 type PermissionApproval = PermissionRequest["payload"]["approval"];
-
-/**
- * What a permission is for, as the transcript records it: a tool call, at its
- * approval block, or a file edit, at its stamped `file_change` row with the
- * paths of the rows folded into it. A child's request in its parent's chat
- * has no block and passes the live card's.
- */
-export type PermissionSubject =
-  | { readonly kind: "tool"; readonly segment: ApprovalSegment }
-  | {
-      readonly kind: "fileEdit";
-      readonly paths: ReadonlyArray<string>;
-      readonly operation: string;
-    };
 
 /**
  * The subject with each edited path shown under the chat's workspace folder;
@@ -106,7 +110,7 @@ function withShownPaths(
   approval: PermissionApproval | null,
   worktreeBinding: RequestSession<"permission">["worktreeBinding"],
 ): PermissionSubject {
-  if (subject.kind === "tool") return subject;
+  if (subject.kind !== "fileEdit") return subject;
   const roots = mentionRootsFromWorktreeBinding(worktreeBinding);
   const paths =
     approval?.kind === "fileEdit" ? approval.card.paths : subject.paths;
@@ -129,6 +133,9 @@ interface ChildAgentLink {
  * scopes it may be allowed for, the judge's reason, when it was asked, a
  * settlement not yet delivered).
  *
+ * One that asks before a change in one of the bot's services is another card
+ * ({@link RequestChangeCard}).
+ *
  * `forChild` names the child agent whose request this is when the card is
  * drawn in its parent's chat, under the child's chat scope, with the way to
  * open the child.
@@ -149,10 +156,29 @@ export function RequestPermissionCard(props: {
     session.worktreeBinding,
   );
   const settlement = stamp.settlement ?? session.settlement;
+  const change = stamp.change ?? live?.payload.change;
+  if (change !== undefined) {
+    return (
+      <RequestChangeCard
+        requestId={stamp.requestId}
+        change={change}
+        post={changePost(change, subject)}
+        line={
+          props.subject.kind === "tool"
+            ? props.subject.segment.connectorLine
+            : undefined
+        }
+        settlement={settlement}
+        session={session}
+        aside={forChildAside(forChild)}
+      />
+    );
+  }
   if (settlement === null) {
     return (
       <OpenPermissionCard
         requestId={stamp.requestId}
+        askedIn={stamp.answersEvent?.messageId ?? null}
         subject={subject}
         session={session}
         forChild={forChild}
@@ -171,8 +197,16 @@ export function RequestPermissionCard(props: {
   );
 }
 
+function forChildAside(forChild: ChildAgentLink | null): ReactNode {
+  return forChild === null ? null : (
+    <span className="min-w-0 truncate">For {forChild.name}</span>
+  );
+}
+
 function OpenPermissionCard(props: {
   readonly requestId: string;
+  /** The outside message that the request answers. */
+  readonly askedIn: string | null;
   readonly subject: PermissionSubject;
   readonly session: RequestSession<"permission">;
   readonly forChild: ChildAgentLink | null;
@@ -188,7 +222,14 @@ function OpenPermissionCard(props: {
       </RequestWhy>
     );
   } else if (live !== null && session.supported) {
-    answer = (
+    const forListening = props.subject.kind === "listening";
+    answer = forListening ? (
+      <ListeningActions
+        requestId={props.requestId}
+        session={session}
+        forChild={forChild}
+      />
+    ) : (
       <PermissionActions
         requestId={props.requestId}
         request={live}
@@ -199,32 +240,24 @@ function OpenPermissionCard(props: {
     );
   }
   const approval = live?.payload.approval ?? null;
+  const find = useCardFind(props.requestId);
   return (
     <RequestShell
+      find={find}
       label="Permission request from the agent"
-      kind="Permission"
+      kind={permissionKind(props.subject)}
       askedAt={approval?.card.requestedAt ?? null}
-      aside={
-        forChild === null ? null : (
-          <span className="min-w-0 truncate">For {forChild.name}</span>
-        )
-      }
+      aside={forChildAside(forChild)}
       footer={answer}
       settled={null}
     >
-      {props.subject.kind === "fileEdit" ? (
-        <FileEditPermissionBody
-          subject={props.subject}
-          card={approval?.kind === "fileEdit" ? approval.card : null}
-          detailed={props.detailed}
-        />
-      ) : (
-        <ToolPermissionBody
-          segment={props.subject.segment}
-          approval={approval}
-          detailed={props.detailed}
-        />
-      )}
+      <PermissionBody
+        requestId={props.requestId}
+        subject={props.subject}
+        approval={approval}
+        detailed={props.detailed}
+      />
+      <RequestAsker messageId={props.askedIn} />
       {live === null ? null : (
         <LinkedRequestLine
           linkedRequestId={live.payload.linkedRequestId}
@@ -253,7 +286,10 @@ function SettledPermissionCard(props: {
   readonly detailed: boolean;
 }): ReactNode {
   const { subject, settlement, session } = props;
-  const look = outcomeLook(settlement.outcome);
+  const forListening = subject.kind === "listening";
+  const look = forListening
+    ? listeningLook(settlement)
+    : permissionLook(settlement);
   const summary = permissionSummary(subject);
   const outcomeSentence = permissionOutcomeLine(
     settlement.outcome,
@@ -263,10 +299,14 @@ function SettledPermissionCard(props: {
   const approval = session.live?.payload.approval ?? null;
   const chosen = CHOSEN_DECISION[settlement.outcome] ?? null;
   const answerLink = useRequestAnswerDownLink(props.requestId, settlement);
+  const find = useCardFind(props.requestId);
+  const note = denialNote(settlement);
+  const theirs = useSettler(settlement) === "other";
   return (
     <RequestShell
+      find={find}
       label="Permission request from the agent"
-      kind="Permission"
+      kind={permissionKind(subject)}
       askedAt={null}
       aside={null}
       settled={{
@@ -289,34 +329,36 @@ function SettledPermissionCard(props: {
         ) : null,
       }}
       footer={
-        <PermissionChoices
-          // The scopes it was offered are the live request's; once that is
-          // gone the card shows the one every card offers, plus the answer
-          // the person took.
-          scopes={session.live?.payload.allowScopes ?? ONCE_ONLY}
-          actions={null}
-          chosen={chosen}
-        />
+        forListening ? (
+          <ListeningChoices chosen={chosen} actions={null} />
+        ) : (
+          <PermissionChoices
+            // The scopes it was offered are the live request's; once that is
+            // gone the card shows the one every card offers, plus the answer
+            // the person took.
+            scopes={session.live?.payload.allowScopes ?? ONCE_ONLY}
+            actions={null}
+            chosen={chosen}
+          />
+        )
       }
     >
-      {subject.kind === "fileEdit" ? (
-        <FileEditPermissionBody
-          subject={subject}
-          card={approval?.kind === "fileEdit" ? approval.card : null}
-          detailed={props.detailed}
-        />
-      ) : (
-        <ToolPermissionBody
-          segment={subject.segment}
-          approval={approval}
-          detailed={props.detailed}
-        />
-      )}
-      {settlement.outcome === "denied" && settlement.note !== null ? (
+      <PermissionBody
+        requestId={props.requestId}
+        subject={subject}
+        approval={approval}
+        detailed={props.detailed}
+      />
+      {note === null ? null : (
         <p className="m-0 break-words text-foreground/85">
-          {session.isOwner ? "Your note" : "Note"}: {settlement.note}
+          {session.isOwner && !theirs ? "Your note" : "Note"}:{" "}
+          <span
+            data-chat-find-unit={requestCardFindUnitId(props.requestId, "note")}
+          >
+            {note}
+          </span>
         </p>
-      ) : null}
+      )}
       {outcomeSentence === null ? null : (
         <RequestWhy>{outcomeSentence}</RequestWhy>
       )}
@@ -354,6 +396,7 @@ function permissionOutcomeLine(
   subject: PermissionSubject,
   savesRules: boolean,
 ): string | null {
+  if (subject.kind === "listening") return null;
   const edit = subject.kind === "fileEdit";
   switch (outcome) {
     case "allowedInChat":
@@ -380,7 +423,8 @@ function permissionOutcomeLine(
 
 /**
  * What a permission was for: a shell call's whole command, an edit's paths,
- * or a call's name and input. The line cuts it; an opened line shows it whole.
+ * a place and its level, a post's question, or a call's name and input. The
+ * line cuts it; an opened line shows it whole.
  */
 function permissionSummary(subject: PermissionSubject): {
   readonly text: string;
@@ -392,10 +436,15 @@ function permissionSummary(subject: PermissionSubject): {
       mono: false,
     };
   }
+  if (subject.kind === "listening") {
+    return { text: listeningAsk(subject.listening), mono: false };
+  }
   const { segment } = subject;
   if (segment.inputDetail?.kind === "command") {
     return { text: segment.inputDetail.command, mono: true };
   }
+  const post = askedPost(segment.toolName, segment.description);
+  if (post !== null) return { text: post.question, mono: false };
   const text =
     toolHeaderLine(
       segment.toolName,
@@ -408,8 +457,55 @@ function permissionSummary(subject: PermissionSubject): {
   return { text, mono: true };
 }
 
+/** What a permission's shell says, by what it is for. */
+function PermissionBody(props: {
+  readonly requestId: string;
+  readonly subject: PermissionSubject;
+  readonly approval: PermissionApproval | null;
+  readonly detailed: boolean;
+}): ReactNode {
+  const { requestId, subject, approval, detailed } = props;
+  switch (subject.kind) {
+    case "fileEdit":
+      return (
+        <FileEditPermissionBody
+          requestId={requestId}
+          subject={subject}
+          card={approval?.kind === "fileEdit" ? approval.card : null}
+          detailed={detailed}
+        />
+      );
+    case "listening": {
+      const volume = listeningVolume(subject.listening);
+      return (
+        <RequestAsk>
+          <span data-chat-find-unit={requestCardFindUnitId(requestId, "asked")}>
+            {listeningAsk(subject.listening)}
+          </span>
+          {volume.length === 0 ? null : (
+            <span className="font-normal text-muted-foreground">
+              {" "}
+              · {volume}
+            </span>
+          )}
+        </RequestAsk>
+      );
+    }
+    case "tool":
+      return (
+        <ToolPermissionBody
+          requestId={requestId}
+          segment={subject.segment}
+          approval={approval}
+          detailed={detailed}
+        />
+      );
+  }
+}
+
 /** An edit's shell body: what it asks, and the files it touches. */
 function FileEditPermissionBody(props: {
+  readonly requestId: string;
   readonly subject: Extract<PermissionSubject, { kind: "fileEdit" }>;
   /** The live request's card, while it is on the stream. */
   readonly card: ChatFileEditApprovalState | null;
@@ -428,6 +524,7 @@ function FileEditPermissionBody(props: {
         operation={subject.operation}
         headline={null}
         paths={subject.paths}
+        pathsFindUnitId={requestCardFindUnitId(props.requestId, "details")}
         displayFacts={props.detailed ? (card?.displayFacts ?? []) : []}
       />
     </>
@@ -440,19 +537,24 @@ function FileEditPermissionBody(props: {
  * facts.
  */
 function ToolPermissionBody(props: {
+  readonly requestId: string;
   readonly segment: ApprovalSegment;
   /** The live request's card, while it is on the stream. */
   readonly approval: PermissionApproval | null;
   readonly detailed: boolean;
 }): ReactNode {
   const { approval, detailed } = props;
-  const { title, details } = toolPermissionContent(props.segment, approval);
   const card = approval?.kind === "tool" ? approval.card : null;
   const displayFacts = card?.displayFacts ?? [];
   return (
     <>
-      <RequestAsk>{title}</RequestAsk>
-      {details}
+      <ToolPermissionAsk
+        requestId={props.requestId}
+        text={toolPermissionText(
+          props.segment,
+          approval?.card.toolName ?? null,
+        )}
+      />
       {detailed && displayFacts.length > 0 ? (
         <ApprovalDisplayFacts facts={displayFacts} />
       ) : null}
@@ -463,47 +565,68 @@ function ToolPermissionBody(props: {
   );
 }
 
-interface PermissionContent {
-  readonly title: string;
-  readonly details: ReactNode;
-}
-
 /**
- * What a call asks, and its input as the shell shows it: a shell call's
- * command whole in the mono block; any other call by its name, with the body
- * the blocking approval card draws for its input.
+ * What a call asks, and its input as the shell shows it: a command whole in
+ * the mono block; any other call by its name, with the body the blocking
+ * approval card draws for its input.
  */
-function toolPermissionContent(
-  segment: ApprovalSegment,
-  approval: PermissionApproval | null,
-): PermissionContent {
-  if (segment.inputDetail?.kind === "command") {
-    return {
-      title: "Run this command?",
-      details: <RequestCommand command={segment.inputDetail.command} />,
-    };
+function ToolPermissionAsk(props: {
+  readonly requestId: string;
+  readonly text: ToolPermissionText;
+}): ReactNode {
+  const { requestId, text } = props;
+  const asked = requestCardFindUnitId(requestId, "asked");
+  switch (text.kind) {
+    case "command":
+      return (
+        <>
+          <RequestAsk>
+            {text.isShellCall ? "Run this command?" : "Allow this?"}
+          </RequestAsk>
+          <div data-chat-find-unit={asked}>
+            <RequestCommand command={text.command} />
+          </div>
+        </>
+      );
+    case "description":
+      return (
+        <RequestAsk>
+          {text.description === null ? (
+            "Allow this?"
+          ) : (
+            <span data-chat-find-unit={asked}>{text.description}</span>
+          )}
+        </RequestAsk>
+      );
+    case "post":
+      return (
+        <>
+          <RequestAsk>
+            <span data-chat-find-unit={asked}>{text.post.question}</span>
+          </RequestAsk>
+          <div
+            data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
+            className="flex min-w-0 flex-col gap-2"
+          >
+            <PostApprovalDetails post={text.post} input={text.input} />
+          </div>
+        </>
+      );
+    case "call":
+      return (
+        <>
+          <RequestAsk>
+            Use <span data-chat-find-unit={asked}>{text.name}</span>?
+          </RequestAsk>
+          <div
+            data-chat-find-unit={requestCardFindUnitId(requestId, "details")}
+            className="flex min-w-0 flex-col gap-2"
+          >
+            <ApprovalCallDetails toolName={null} text={text.input} />
+          </div>
+        </>
+      );
   }
-  const toolName = segment.toolName ?? approval?.card.toolName ?? null;
-  if (toolName === null) {
-    return { title: segment.description ?? "Allow this?", details: null };
-  }
-  const wholeInput = nameIsWholeInput(toolName, segment.inputDetail);
-  if (wholeInput) {
-    return {
-      title: "Allow this?",
-      details: <RequestCommand command={toolName} />,
-    };
-  }
-  const text = approvalCardText(
-    toolName,
-    segment.inputSummary,
-    segment.description ?? "",
-    segment.inputDetail,
-  );
-  return {
-    title: `Use ${bareToolName(toolName)}?`,
-    details: <ApprovalCallDetails toolName={null} text={text} />,
-  };
 }
 
 /**
@@ -789,6 +912,105 @@ function PermissionActions(props: {
   );
 }
 
+/** Allow or Not now, for a request to hear more in a place. */
+function ListeningActions(props: {
+  readonly requestId: string;
+  readonly session: RequestSession<"permission">;
+  readonly forChild: ChildAgentLink | null;
+}): ReactNode {
+  const { requestId, session, forChild } = props;
+  const [pressed, setPressed] = useState<ListeningDecision | null>(null);
+  return (
+    <>
+      <ListeningChoices
+        chosen={null}
+        actions={{
+          pressed: session.busy ? pressed : null,
+          busy: session.busy,
+          decide: (decision) => {
+            setPressed(decision);
+            session.decideRequest(requestId, decision, null);
+          },
+        }}
+      />
+      <OpenChildButton forChild={forChild} />
+    </>
+  );
+}
+
+type ListeningDecision = Extract<RequestDecision, "allowOnce" | "deny">;
+
+const LISTENING_CHOICES: ReadonlyArray<{
+  readonly decision: ListeningDecision;
+  readonly label: string;
+  readonly variant: "default" | "ghost";
+  readonly place: string;
+}> = [
+  {
+    decision: "allowOnce",
+    label: "Allow",
+    variant: "default",
+    place: REQUEST_PRIMARY_TARGET,
+  },
+  {
+    decision: "deny",
+    label: "Not now",
+    variant: "ghost",
+    place: REQUEST_TARGET,
+  },
+];
+
+/** The two answers. Frozen (`actions` null), the one chosen keeps its weight. */
+function ListeningChoices(props: {
+  readonly chosen: RequestDecision | null;
+  readonly actions: {
+    readonly busy: boolean;
+    readonly pressed: ListeningDecision | null;
+    readonly decide: (decision: ListeningDecision) => void;
+  } | null;
+}): ReactNode {
+  const { chosen, actions } = props;
+  return LISTENING_CHOICES.map(({ decision, label, variant, place }) => (
+    <Button
+      key={decision}
+      type="button"
+      size="sm"
+      variant={variant}
+      className={cn(place, chosen === decision && "disabled:opacity-100")}
+      disabled={actions === null || actions.busy}
+      onClick={actions === null ? undefined : () => actions.decide(decision)}
+    >
+      {chosen === decision ? <Check aria-hidden /> : null}
+      {label}
+      {actions?.pressed === decision ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+    </Button>
+  ));
+}
+
+function OpenChildButton(props: {
+  readonly forChild: ChildAgentLink | null;
+}): ReactNode {
+  const { forChild } = props;
+  if (forChild === null) return null;
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="link"
+      className={REQUEST_TARGET}
+      onClick={forChild.onOpen}
+    >
+      Open {forChild.name}
+    </Button>
+  );
+}
+
 type AllowScope = PermissionRequest["payload"]["allowScopes"][number];
 const ONCE_ONLY: ReadonlyArray<AllowScope> = ["once"];
 
@@ -832,17 +1054,7 @@ function PermissionChoices(props: {
           actions={actions}
         />
       ))}
-      {actions === null || actions.forChild === null ? null : (
-        <Button
-          type="button"
-          size="sm"
-          variant="link"
-          className={REQUEST_TARGET}
-          onClick={actions.forChild.onOpen}
-        >
-          Open {actions.forChild.name}
-        </Button>
-      )}
+      <OpenChildButton forChild={actions?.forChild ?? null} />
       <PermissionChoice
         decision="deny"
         label={chosen === "deny" ? "Denied" : "Deny…"}

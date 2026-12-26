@@ -8,6 +8,11 @@ import {
   type ReactNode,
 } from "react";
 import { SmilePlus } from "lucide-react";
+import { toast } from "sonner";
+import {
+  OFF_WITH_REASON_CLASS_NAME,
+  useChatSendOffReason,
+} from "@/components/chat/chat-send-off-reason-context";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -41,6 +46,7 @@ import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReactionChoices } from "@/components/courier/courier-reaction-choices";
 import { CourierFocusReactions } from "@/components/courier/courier-focus-menu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
+import { scrollParent } from "@/components/courier/scroll-parent";
 import {
   COURIER_REACTION_EMOJI,
   courierReactionName,
@@ -327,6 +333,7 @@ function CourierReactionRow(props: {
   // header, and keeps 8px from the list's edges.
   const [boundary, setBoundary] = useState<HTMLElement | null>(null);
   const [labelOpen, setLabelOpen] = useState(false);
+  const offReason = useChatSendOffReason();
   useCloseOnScroll(open, boundary, setOpen);
   const close = (how: RowClose): void => {
     closing.current = how;
@@ -344,6 +351,10 @@ function CourierReactionRow(props: {
     <Popover
       open={open}
       onOpenChange={(next) => {
+        if (next && offReason !== null) {
+          toast(offReason);
+          return;
+        }
         if (next) {
           picked.current = false;
           closing.current = null;
@@ -359,7 +370,7 @@ function CourierReactionRow(props: {
           the row is open. */}
       <PopoverTrigger asChild>
         <TooltipWrapper
-          label="React"
+          label={offReason ?? "React"}
           side="top"
           sideOffset={undefined}
           align={undefined}
@@ -381,6 +392,8 @@ function CourierReactionRow(props: {
             size={size}
             tabIndex={actionTabIndex(size)}
             aria-label="React"
+            aria-disabled={offReason !== null || undefined}
+            className={OFF_WITH_REASON_CLASS_NAME}
             data-courier-react-trigger={blockId}
           >
             <SmilePlus className="size-3.5" aria-hidden />
@@ -538,7 +551,9 @@ function CourierReactionMenu(props: {
   const { blockId, current, onPick } = props;
   const buttonRef = useRef<HTMLButtonElement>(null);
   const picked = useRef(false);
+  const [open, setOpen] = useState(false);
   const [labelOpen, setLabelOpen] = useState(false);
+  const offReason = useChatSendOffReason();
   // One opening sends at most once: a second click or Enter while the menu
   // closes would otherwise send again and undo the first (set, then clear).
   const choose = (emoji: CourierReactionEmoji | null): void => {
@@ -558,12 +573,18 @@ function CourierReactionMenu(props: {
   }
   return (
     <DropdownMenu
-      onOpenChange={(open) => {
-        if (open) picked.current = false;
+      open={open}
+      onOpenChange={(next) => {
+        if (next && offReason !== null) {
+          toast(offReason);
+          return;
+        }
+        if (next) picked.current = false;
+        setOpen(next);
       }}
     >
       <TooltipWrapper
-        label="React"
+        label={offReason ?? "React"}
         side="top"
         sideOffset={undefined}
         align={undefined}
@@ -583,6 +604,8 @@ function CourierReactionMenu(props: {
             size={size}
             tabIndex={actionTabIndex(size)}
             aria-label="React"
+            aria-disabled={offReason !== null || undefined}
+            className={OFF_WITH_REASON_CLASS_NAME}
             data-courier-react-trigger={blockId}
           >
             <SmilePlus className="size-3.5" aria-hidden />
@@ -637,14 +660,6 @@ function CourierReactionMenu(props: {
 
 function capitalized(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
-}
-
-function scrollParent(element: HTMLElement): HTMLElement | null {
-  for (let at = element.parentElement; at !== null; at = at.parentElement) {
-    const overflow = getComputedStyle(at).overflowY;
-    if (overflow === "auto" || overflow === "scroll") return at;
-  }
-  return null;
 }
 
 /**

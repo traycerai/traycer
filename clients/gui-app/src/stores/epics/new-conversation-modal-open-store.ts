@@ -2,6 +2,10 @@ import { create } from "zustand";
 
 import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
+import {
+  isNewConversationDraftOccupied,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 
 /**
  * Transient "open the New Conversation modal here" request. Set from the
@@ -46,6 +50,8 @@ export interface NewConversationModalOpenRequest {
   readonly requiresNamedHost?: boolean;
   /** Browse these models when recovering a sandbox send's draft. */
   readonly modelPickerHarnessId?: GuiHarnessId;
+  /** Mounts an open box again, which reads its draft only as it mounts. */
+  readonly box?: string;
 }
 
 interface NewConversationModalOpenStore {
@@ -73,3 +79,19 @@ export const useNewConversationModalOpenStore =
       return true;
     },
   }));
+
+/**
+ * Closes the task's open New bot box before a returned message is put in its
+ * empty draft: an open box does not follow this window's writes, and its first
+ * key would replace the message. A box with something in it keeps its draft.
+ */
+export function closeEmptyNewBotBox(
+  epicId: string,
+  userId: string | null,
+): void {
+  const { request, close } = useNewConversationModalOpenStore.getState();
+  if (request?.epicId !== epicId) return;
+  const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
+  if (!isNewConversationDraftOccupied(draftPatchesByEpicId[epicId], userId))
+    close();
+}

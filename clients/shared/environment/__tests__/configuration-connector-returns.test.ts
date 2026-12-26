@@ -13,6 +13,7 @@ import {
   startConnectorReturn,
 } from "../configuration-connector-returns";
 import { listConfigurationMcpServers } from "../configuration-settings";
+import { CONNECTOR_RETRY_LINK_CAPABILITY } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
   type EnvironmentCloud,
@@ -482,10 +483,11 @@ describe("connector return recovery requests", () => {
         { cloudId: "cloud", name: "Site", url: "https://site.atlassian.net" },
       ],
     };
-    const githubChoice = {
-      kind: "choose-github",
-      candidates: [],
-      allowAnother: true,
+    const githubSwitch = {
+      kind: "github-switch",
+      from: "octocat",
+      to: "hubot",
+      loss: { accounts: [], partial: [], requests: [], recognition: true },
     };
     const noStamps = { tools: null, install: null };
     const negativeCases = [
@@ -503,7 +505,12 @@ describe("connector return recovery requests", () => {
         result: { kind: "preview", workspaceLabel: "Team" },
       },
       { provider: "linear", operation: "status", result: site },
-      { provider: "linear", operation: "status", result: githubChoice },
+      {
+        provider: "linear",
+        operation: "status",
+        result: { kind: "github-accounts" },
+      },
+      { provider: "linear", operation: "status", result: githubSwitch },
       { provider: "linear", operation: "status", result: { kind: "linked" } },
       {
         provider: "github",
@@ -851,6 +858,11 @@ describe("connector return recovery requests", () => {
 
 describe("GitHub connector return requests", () => {
   function otherAuthorize(url: string) {
+    if (url.includes("/mcp/"))
+      return {
+        url: "https://mcp.example.test/authorize",
+        authorizationEndpoint: "https://mcp.example.test/authorize",
+      };
     if (url.includes("/linear/"))
       return { url: "https://linear.app/oauth/authorize" };
     if (url.includes("/teams/"))
@@ -866,7 +878,7 @@ describe("GitHub connector return requests", () => {
       case "capabilities":
         return {
           version: 1,
-          providers: ["github", "linear", "teams"],
+          providers: ["github", "linear", "mcp", "teams"],
           fixedMcpCatalogueIds: [],
         };
       case "prepare":
@@ -908,7 +920,7 @@ describe("GitHub connector return requests", () => {
     await chooseConnectorReturn(cloud, githubTarget, {
       verifier: PROOF,
       phaseId: PHASE_ID,
-      choice: { kind: "github-another" },
+      choice: { kind: "github-switch" },
     });
     await relaunchConnectorReturn(cloud, githubTarget, {
       verifier: PROOF,
@@ -926,8 +938,14 @@ describe("GitHub connector return requests", () => {
     ]);
     expect(headerByOperation).toEqual([
       ["capabilities", undefined],
-      ["prepare", "github-connect"],
-      ["start", "github-connect"],
+      [
+        "prepare",
+        `github-connect,github-account-list,${CONNECTOR_RETRY_LINK_CAPABILITY}`,
+      ],
+      [
+        "start",
+        `github-connect,github-account-list,${CONNECTOR_RETRY_LINK_CAPABILITY}`,
+      ],
       ["status", undefined],
       ["cancel", undefined],
       ["redeem", undefined],
@@ -939,8 +957,9 @@ describe("GitHub connector return requests", () => {
   });
 
   it.each([
-    ["linear", undefined],
-    ["teams", "teams-sign-in-first"],
+    ["linear", CONNECTOR_RETRY_LINK_CAPABILITY],
+    ["mcp", CONNECTOR_RETRY_LINK_CAPABILITY],
+    ["teams", `teams-sign-in-first,${CONNECTOR_RETRY_LINK_CAPABILITY}`],
   ] as const)(
     "sends %s the capability header %s on prepare and start",
     async (provider, header) => {
@@ -952,14 +971,24 @@ describe("GitHub connector return requests", () => {
         false,
         null,
       );
+      // A server somebody added signs in for its tools alone.
+      const custom = provider === "mcp";
       await prepareConnectorReturn(admission, {
         ...githubPrepare,
+        purpose: custom ? "tools" : "install",
         selection: {
-          catalogueId: provider,
-          part: "events",
-          offer: { tools: null, events: "disconnected" },
-          actionSnapshot: { tools: null, install: null },
-          serverId: null,
+          catalogueId: custom ? null : provider,
+          part: custom ? "tools" : "events",
+          offer: custom
+            ? { tools: "disconnected", events: null }
+            : { tools: null, events: "disconnected" },
+          actionSnapshot: {
+            tools: custom
+              ? { serverId: PHASE_ID, updatedAt: "2026-12-12T08:30:00.000Z" }
+              : null,
+            install: null,
+          },
+          serverId: custom ? PHASE_ID : null,
         },
       });
       await startConnectorReturn(admission, {
@@ -1082,43 +1111,35 @@ describe("GitHub connector return requests", () => {
     expect(requests).toHaveLength(2);
   });
 
-  it("accepts a choose-github answer only for GitHub and keeps the picker's own fields", async () => {
-    const choice = {
-      kind: "choose-github",
-      candidates: [
-        {
-          installationId: "42",
-          accountLogin: "traycerai",
-          accountType: "Organization",
-          token: "private",
-        },
-      ],
-      allowAnother: true,
-      future: true,
+  it("reads a GitHub user's account list and switch question, dropping what it doesn't know", async () => {
+    const loss = {
+      accounts: ["octo-org"],
+      partial: [{ accountLogin: "octocat", lost: 1, total: 3 }],
+      requests: [],
+      recognition: true,
     };
-    const github = fakeCloud(() => envelope(choice, PHASE_ID));
-    const answer = await redeemConnectorReturn(github.cloud, githubTarget, {
-      verifier: PROOF,
-      proof: { kind: "receipt", receipt: PROOF },
-    });
-    expect(answer.result).toEqual({
-      kind: "choose-github",
-      candidates: [
+    for (const [result, read] of [
+      [{ kind: "github-accounts", future: true }, { kind: "github-accounts" }],
+      [
         {
-          installationId: "42",
-          accountLogin: "traycerai",
-          accountType: "Organization",
+          kind: "github-switch",
+          from: "octocat",
+          to: "hubot",
+          loss: {
+            ...loss,
+            partial: [{ ...loss.partial[0], token: "private" }],
+          },
         },
+        { kind: "github-switch", from: "octocat", to: "hubot", loss },
       ],
-      allowAnother: true,
-    });
-    const linear = fakeCloud(() => envelope(choice, PHASE_ID));
-    await expect(
-      redeemConnectorReturn(linear.cloud, target, {
+    ] as const) {
+      const { cloud } = fakeCloud(() => envelope(result, PHASE_ID));
+      const answer = await redeemConnectorReturn(cloud, githubTarget, {
         verifier: PROOF,
         proof: { kind: "receipt", receipt: PROOF },
-      }),
-    ).rejects.toMatchObject({ kind: "unavailable" });
+      });
+      expect(answer.result).toEqual(read);
+    }
   });
 
   it("allows only a GitHub choice on a GitHub attempt, never a Jira one", async () => {
@@ -1139,7 +1160,7 @@ describe("GitHub connector return requests", () => {
         {
           verifier: PROOF,
           phaseId: PHASE_ID,
-          choice: { kind: "github", installationId: "42" },
+          choice: { kind: "github-switch" },
         },
       ),
     ).rejects.toMatchObject({ kind: "invalid" });
@@ -1396,6 +1417,23 @@ describe("GitHub refusal labels", () => {
       proof: { kind: "receipt", receipt: PROOF },
     });
     expect(answer.result).toEqual(bare(mismatch));
+  });
+
+  it("keeps the accounts, the place and the approval link of a service's refusal", async () => {
+    const refusal = {
+      kind: "refused",
+      code: "connector_provider_refused",
+      reason: "app_not_installed",
+      workspaceLabel: "Acme",
+      approvalUrl: "https://pagerduty.example/install",
+      accounts: { signedIn: "globex", connected: "acme" },
+    };
+    const { cloud } = fakeCloud(() => envelope(refusal, PHASE_ID));
+    const answer = await redeemConnectorReturn(cloud, target, {
+      verifier: PROOF,
+      proof: { kind: "receipt", receipt: PROOF },
+    });
+    expect(answer.result).toEqual(refusal);
   });
 
   it("keeps the refusal when the label is misplaced or not a GitHub login", async () => {

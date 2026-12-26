@@ -246,7 +246,12 @@ function OpenerChatIdentityMark(props: { readonly meta: OpenerChatRowMeta }) {
   const { meta } = props;
   if (meta.kind === "bot") {
     return (
-      <BotMascot chatId={meta.chatId} appearance={meta.appearance} size="xs" />
+      <BotMascot
+        chatId={meta.chatId}
+        appearance={meta.appearance}
+        taskId={meta.taskId}
+        size="xs"
+      />
     );
   }
   if (meta.kind === "thread") {
@@ -321,6 +326,7 @@ function OpenerChatRowTrailing(props: {
             <BotMascot
               chatId={meta.parentBot.botChatId}
               appearance={meta.parentBot.appearance}
+              taskId={meta.taskId}
               size="xs"
             />
           ) : null}

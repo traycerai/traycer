@@ -4642,7 +4642,7 @@ function buildHiddenHostLauncher(
     "  End If",
     "End If",
     // Exit 75 is the CLI's restart-into-refreshed-slot signal (see
-    // EXIT_RESTART_INTO_REFRESHED_SLOT in index.ts): the supervised entry
+    // EXIT_RESTART_INTO_REFRESHED_SLOT in cli-entry.ts): the supervised entry
     // just replaced the slot binary and wants to be relaunched from it. On
     // systemd and launchd the service manager does that relaunch; Task
     // Scheduler's only knob is RestartOnFailure - minute-granularity, three

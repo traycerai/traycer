@@ -1,27 +1,16 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
-  useSyncExternalStore,
+  useState,
 } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import {
-  isTeamSandboxHostDirectoryEntry,
-  readProcessHostRpcTierPlan,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import {
-  getNegotiatedHostMethods,
-  subscribeNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -36,16 +25,15 @@ import {
   patchCachedCloudChatOwnerHost,
   replaceMovedChatTabsInEpic,
 } from "@/lib/chats/chat-tab-ownership";
+import { transcriptIndexToOpen } from "@/lib/chats/transcript-index-to-open";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import { chatContinueMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import {
   evictStaleNotVisibleChatSessions,
   getChatSessionRegistry,
+  reopenFailedMoveChatSessions,
 } from "@/lib/registries/chat-session-registry";
-import {
-  authorizesCloudCapability,
-  useAuthStore,
-} from "@/stores/auth/auth-store";
+import { wakeSandboxOnPickAndReach } from "@/lib/sandboxes/sandbox-wake";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
@@ -56,72 +44,17 @@ import {
   type EpicArtifactRef,
 } from "@/stores/epics/canvas/types";
 
-const CONTINUE_METHOD = "chat.continueHere";
-
 /** The task lists that place a chat under its owning host. */
 const TASK_LIST_METHODS = ["epic.listCloudChats", "epic.listTaskHosts"];
 
-const NO_ENTRIES: readonly HostDirectoryEntry[] = [];
-
 /**
- * Whether the chat's own host is gone for good, as far as this device can
- * tell: no longer in the directory at all (a destroyed sandbox's host is
- * revoked), or a sandbox the server has destroyed or failed. The server's own
- * row is what the continue is decided on; this only chooses which action the
- * dead tile offers.
+ * A refusal the person can do something about:
+ *
+ * - `not-taken`: the chosen host cannot receive this chat.
+ * - `held-by-source`: the chat's record states no kind, so it stays with the
+ *   host it is on for as long as that host exists.
  */
-function sourceIsRemoved(entry: HostDirectoryEntry | null): boolean {
-  if (entry === null) return true;
-  if (!isRemoteHostDirectoryEntry(entry) || entry.sandbox === null) {
-    return false;
-  }
-  return (
-    entry.sandbox.state === "destroyed" || entry.sandbox.state === "failed"
-  );
-}
-
-/** The team that owns the environment `ownerUserId` names, or `null`. */
-function environmentTeamId(
-  environments: EnvironmentListResponse | undefined,
-  ownerUserId: string | null,
-): string | null {
-  if (environments === undefined || ownerUserId === null) return null;
-  const environment = environments.environments.find(
-    (candidate) =>
-      candidate.ownerKind === "organization" &&
-      candidate.environmentId === ownerUserId,
-  );
-  return environment === undefined ? null : environment.ownerId;
-}
-
-/**
- * Where a removed team sandbox's chat continues: the first awake sandbox of
- * the same team, in directory order, other than the source, that is not
- * known to lack the method. A host never dialed has no manifest yet, and
- * counts: the press dials it, and a refusal falls back to the clone.
- */
-function continueTargetHostId(
-  directory: readonly HostDirectoryEntry[],
-  teamId: string | null,
-  sourceHostId: string,
-): string | null {
-  if (teamId === null) return null;
-  const target = directory.find((entry) => {
-    if (
-      entry.hostId === sourceHostId ||
-      !isTeamSandboxHostDirectoryEntry(entry) ||
-      !isRemoteHostDirectoryEntry(entry) ||
-      entry.sandbox === null ||
-      entry.sandbox.ownerTeamId !== teamId ||
-      entry.sandbox.state !== "awake" ||
-      entry.sandbox.frozen
-    ) {
-      return false;
-    }
-    return canReceiveChat(entry.hostId);
-  });
-  return target === undefined ? null : target.hostId;
-}
+export type ChatMoveRefusal = "not-taken" | "held-by-source";
 
 /**
  * Re-reads the task's lists (`methods`, keyed by `taskId` or `epicId`), so
@@ -155,165 +88,6 @@ export function invalidateTaskLists(
   void queryClient
     .cancelQueries(filters)
     .then(() => queryClient.invalidateQueries(filters));
-}
-
-/**
- * Continue a removed team sandbox's chat on another sandbox of its team
- * (`chat.continueHere`), keeping the chat id: the server moves the chat's
- * authority there and the new host hydrates it from its published copy.
- *
- * The target is found from the chat's environment, not from the app-wide
- * host, which is never a team's. Each tile instance stays bound to its host
- * for life, so a continue swaps the old tab in place for a fresh instance on
- * the new host (or opens one if the old tab was already closed), which says it
- * is catching up until the chat is live there. A refusal for another
- * environment, a target without the method, or a chat that never was a team
- * sandbox's falls back to `fallback`, the dead tile's Clone.
- */
-export function useChatContinueHere(args: {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly sourceHostId: string;
-  /** The chat's owner: for a team sandbox's chat, its environment. */
-  readonly ownerUserId: string | null;
-  readonly name: string;
-  readonly fallback: () => void;
-}): {
-  readonly eligible: boolean;
-  /** The target sandbox's name, `null` when there is none. */
-  readonly targetLabel: string | null;
-  readonly continueHere: () => void;
-  readonly continuing: boolean;
-} {
-  const authorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const listApplies = authorized && readProcessHostRpcTierPlan().pool !== null;
-  const environments = useEnvironmentListQuery(listApplies).data;
-  const teamId = environmentTeamId(environments, args.ownerUserId);
-  const directory = useHostDirectoryList().data ?? NO_ENTRIES;
-  const readTarget = useCallback(
-    () => continueTargetHostId(directory, teamId, args.sourceHostId),
-    [directory, teamId, args.sourceHostId],
-  );
-  const targetHostId = useSyncExternalStore(
-    subscribeNegotiatedManifests,
-    readTarget,
-    readTarget,
-  );
-  const targetLabel = useMemo(
-    () =>
-      directory.find((entry) => entry.hostId === targetHostId)?.label ?? null,
-    [directory, targetHostId],
-  );
-  const sourceEntry = useHostDirectoryEntry(args.sourceHostId);
-  const action = useContinueMutation(args, targetHostId, targetLabel, null);
-  return {
-    eligible: targetHostId !== null && sourceIsRemoved(sourceEntry),
-    targetLabel,
-    ...action,
-  };
-}
-
-function sameTransferOwner(
-  source: HostDirectoryEntry,
-  target: HostDirectoryEntry,
-): boolean {
-  if (
-    !source.owner ||
-    !target.owner ||
-    source.owner.kind !== target.owner.kind ||
-    source.owner.id !== target.owner.id
-  )
-    return false;
-  return (
-    source.owner.kind === "user" ||
-    (isRemoteHostDirectoryEntry(target) &&
-      target.sandbox?.state === "awake" &&
-      !target.sandbox.frozen)
-  );
-}
-
-// A first pick can precede the destination's first handshake.
-function canReceiveChat(hostId: string): boolean {
-  return getNegotiatedHostMethods(hostId)?.has(CONTINUE_METHOD) !== false;
-}
-
-function moveCandidate(
-  source: HostDirectoryEntry | null,
-  target: HostDirectoryEntry,
-  offline: boolean,
-): boolean {
-  if (source === null || sourceIsRemoved(source)) return false;
-  // An offline source may have no handshake yet. The destination still
-  // asks for a Give before taking over from the saved transcript.
-  const gives = getNegotiatedHostMethods(source.hostId)?.has("chat.give");
-  return (
-    (gives ?? offline) &&
-    target.hostId !== source.hostId &&
-    target.transportDialability === "dialable" &&
-    sameTransferOwner(source, target) &&
-    canReceiveChat(target.hostId)
-  );
-}
-
-export function useOfflineMoveTargets(sourceHostId: string) {
-  const source = useHostDirectoryEntry(sourceHostId);
-  const directory = useHostDirectoryList();
-  const entries = directory.data ?? NO_ENTRIES;
-  // One flag per directory row keeps the snapshot stable across unrelated handshakes.
-  const readSupport = useCallback(
-    () =>
-      entries
-        .map((entry) => (moveCandidate(source, entry, true) ? "1" : "0"))
-        .join(""),
-    [entries, source],
-  );
-  const support = useSyncExternalStore(
-    subscribeNegotiatedManifests,
-    readSupport,
-    readSupport,
-  );
-  return {
-    loading: directory.isLoading,
-    targets: entries.filter((_, index) => support[index] === "1"),
-  };
-}
-
-export function useLiveChatContinueHere(args: {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly sourceHostId: string;
-  readonly targetHostId: string;
-  readonly offline?: boolean;
-  readonly name: string;
-  readonly onClose: () => void;
-}) {
-  const source = useHostDirectoryEntry(args.sourceHostId);
-  const target = useHostDirectoryEntry(args.targetHostId);
-  const readTarget = useCallback(() => {
-    return target !== null &&
-      moveCandidate(source, target, args.offline === true)
-      ? target.hostId
-      : null;
-  }, [args.offline, source, target]);
-  const targetHostId = useSyncExternalStore(
-    subscribeNegotiatedManifests,
-    readTarget,
-    readTarget,
-  );
-  const targetLabel = target?.label;
-  const action = useContinueMutation(
-    { ...args, fallback: null },
-    targetHostId,
-    targetLabel ?? null,
-    args.onClose,
-  );
-  return { targetHostId, targetLabel, ...action };
-}
-
-function liveMoveUnavailable(): void {
-  toast("This chat can't move to that computer right now.");
 }
 
 function makeReplacedChatTileRef(input: {
@@ -415,25 +189,71 @@ export function replaceMovedChatTabs(args: {
   }
   return replaced;
 }
-function useContinueMutation(
-  args: {
-    readonly epicId: string;
-    readonly chatId: string;
-    readonly sourceHostId: string;
-    readonly name: string;
-    readonly fallback: (() => void) | null;
-  },
-  targetHostId: string | null,
-  targetLabel: string | null,
-  onClose: (() => void) | null,
-) {
+
+/** The older refusal of a chat with no stated kind, behind a machine prefix. */
+function isKindUnstated(error: HostRpcError): boolean {
+  return (
+    error.code === "RPC_ERROR" && error.message.startsWith("KIND_UNSTATED:")
+  );
+}
+
+/**
+ * Moves a chat to `target` (`chat.continueHere`), keeping its id: `target`
+ * asks the chat's host to hand it over and takes the saved copy when nobody
+ * answers. Each tile stays bound to its host for life, so an accepted move
+ * swaps the old tab for a fresh one on the new host, or opens one.
+ *
+ * A sleeping `target` is woken first, and the move starts once it answers.
+ */
+export function useChatMove(args: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly sourceHostId: string;
+  readonly name: string;
+  readonly target: HostScopeOption | null;
+  /** A refusal's words, for a move whose dialog is gone when it is refused. */
+  readonly refusalMessage: (refusal: ChatMoveRefusal) => string;
+  readonly onClose: () => void;
+}): {
+  readonly move: () => void;
+  readonly waking: boolean;
+  readonly moving: boolean;
+  readonly refusal: ChatMoveRefusal | null;
+} {
+  const {
+    epicId,
+    chatId,
+    sourceHostId,
+    name,
+    target,
+    refusalMessage,
+    onClose,
+  } = args;
+  const targetHostId = target?.hostId ?? null;
+  const targetLabel = target?.name ?? null;
   const namedClient = useHostClientForHostId(targetHostId);
   const targetClient = targetHostId === null ? null : namedClient;
   const { openTile } = useEpicTileNavigation();
   const queryClient = useQueryClient();
-  const { epicId, chatId, sourceHostId, name, fallback } = args;
   const noun = chatNoun(useChatTitleKind(chatId));
-  const retryRef = useRef<(() => void) | null>(null);
+  const [refusal, setRefusal] = useState<ChatMoveRefusal | null>(null);
+  const [waking, setWaking] = useState(false);
+  const startRef = useRef<(() => void) | null>(null);
+  // `null` once the dialog is gone, which a move outlives.
+  const dialogRef = useRef<{ readonly close: () => void } | null>(null);
+  useLayoutEffect(() => {
+    dialogRef.current = { close: onClose };
+    return () => {
+      dialogRef.current = null;
+    };
+  }, [onClose]);
+  const wakeWaitRef = useRef<AbortController | null>(null);
+  useEffect(() => () => wakeWaitRef.current?.abort(), []);
+  const refuse = (reason: ChatMoveRefusal, operationId: string): void => {
+    clearChatLiveMoveForOperation(epicId, chatId, operationId);
+    if (dialogRef.current === null) toast(refusalMessage(reason));
+    else setRefusal(reason);
+  };
   const mutation = useHostMutation({
     client: targetClient,
     method: "chat.continueHere",
@@ -452,22 +272,22 @@ function useContinueMutation(
           return;
         }
         if (answer.kind === "refused") {
-          clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
           if (answer.reason === "other-environment") {
-            (fallback ?? liveMoveUnavailable)();
+            refuse("not-taken", variables.operationId);
             return;
           }
           if (answer.reason === "source-live") {
-            if (fallback === null) liveMoveUnavailable();
-            else
-              toast(`This ${noun}'s sandbox still exists. Resume it instead.`);
+            refuse("held-by-source", variables.operationId);
             return;
           }
+          clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
           if (answer.reason === "never-published") {
             toast(`This ${noun} has nothing saved to continue from.`);
+            dialogRef.current?.close();
             return;
           }
         }
+        dialogRef.current?.close();
         // Accepted, ready, or already moved by another press: open the
         // chat where it now belongs.
         const ownerHostId = answer.ownerHostId;
@@ -476,10 +296,11 @@ function useContinueMutation(
           return;
         }
         evictStaleNotVisibleChatSessions(epicId, chatId, ownerHostId);
+        reopenFailedMoveChatSessions(epicId, chatId, ownerHostId);
         completeChatLiveMoveRequest({
           epicId,
           chatId,
-          operationId: fallback === null ? variables.operationId : null,
+          operationId: variables.operationId,
           sourceHostId,
           ownerHostId,
           targetLabel: ownerHostId === targetHostId ? targetLabel : null,
@@ -530,32 +351,24 @@ function useContinueMutation(
           return;
         }
         if (isUnservedMethodCode(error.code)) {
-          clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
-          (fallback ?? liveMoveUnavailable)();
+          refuse("not-taken", variables.operationId);
           return;
         }
-        const toastFallbackMessage = `Couldn't continue this ${noun} here.`;
+        if (isKindUnstated(error)) {
+          refuse("held-by-source", variables.operationId);
+          return;
+        }
         let inlineErrorMessage: string | null = null;
         // The target refuses before the chat moves when its store cannot keep
-        // the chat's kind or thread, or when the chat states no kind for a
-        // copy to carry: the chat stays where it was. The latter rides
-        // `RPC_ERROR` with a machine prefix that is never shown.
-        if (
-          error.code === "CHAT_STORE_FEATURE_UNAVAILABLE" ||
-          (error.code === "RPC_ERROR" &&
-            error.message.startsWith("KIND_UNSTATED:"))
-        ) {
+        // the chat's kind or thread: the chat stays where it was.
+        if (error.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
           inlineErrorMessage = `This computer can't take this ${noun} yet.`;
           toast(`This ${noun} can't continue here yet.`);
         } else if (error.code === "TASK_UPDATING") {
           inlineErrorMessage = TASK_UPDATING_MESSAGE;
           toast(TASK_UPDATING_MESSAGE);
         } else {
-          toastFromHostError(error, toastFallbackMessage);
-        }
-        if (fallback !== null) {
-          clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
-          return;
+          toastFromHostError(error, `Couldn't continue this ${noun} here.`);
         }
         failChatLiveMove({
           epicId,
@@ -565,58 +378,73 @@ function useContinueMutation(
           targetHostId: targetHostId ?? sourceHostId,
           targetLabel,
           errorMessage: inlineErrorMessage,
-          retry: retryRef.current,
+          retry: startRef.current,
         });
+        dialogRef.current?.close();
       },
     },
   });
   const { mutate, isPending } = mutation;
-  const continueHere = useCallback(() => {
+  const start = useCallback(() => {
     if (targetHostId === null) return;
     evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
     // One id per press: the mutation's own retry (and a lost answer) reuses
     // it, so the server moves the chat at most once for this press.
     const operationId = crypto.randomUUID();
-    if (fallback === null) {
-      const sourceHandle = getChatSessionRegistry().peek(
-        epicId,
-        chatId,
-        sourceHostId,
-      );
-      const sourceState = sourceHandle?.store.getState() ?? null;
-      beginChatLiveMove({
-        epicId,
-        chatId,
-        operationId,
-        sourceHostId,
-        targetHostId,
-        targetLabel,
-        carriedMessages:
-          sourceState?.snapshotLoaded === true ? sourceState.messages : null,
-        carriedTranscriptWindow:
-          sourceState?.snapshotLoaded === true &&
-          sourceState.transcriptWindow.rowCount > 0
-            ? sourceState.transcriptWindow
-            : null,
-        retry: () => retryRef.current?.(),
-      });
-    }
-    mutate(
-      { operationId },
-      onClose === null ? undefined : { onSettled: onClose },
+    const sourceHandle = getChatSessionRegistry().peek(
+      epicId,
+      chatId,
+      sourceHostId,
     );
-  }, [
-    chatId,
-    epicId,
-    fallback,
-    mutate,
-    onClose,
-    sourceHostId,
-    targetHostId,
-    targetLabel,
-  ]);
+    // The rows on screen are carried: those of the view the chat is shown in,
+    // or the session's while that view is still loading behind them.
+    const shown = transcriptIndexToOpen({
+      epicId,
+      chatId,
+      hostId: sourceHostId,
+    });
+    const shownState =
+      sourceHandle?.transcripts?.storeOf(shown).getState() ?? null;
+    const sourceState =
+      shownState?.snapshotLoaded === true
+        ? shownState
+        : (sourceHandle?.store.getState() ?? null);
+    beginChatLiveMove({
+      epicId,
+      chatId,
+      operationId,
+      sourceHostId,
+      targetHostId,
+      targetLabel,
+      carriedMessages:
+        sourceState?.snapshotLoaded === true ? sourceState.messages : null,
+      carriedTranscriptWindow:
+        sourceState?.snapshotLoaded === true &&
+        sourceState.transcriptWindow.rowCount > 0
+          ? sourceState.transcriptWindow
+          : null,
+      retry: () => startRef.current?.(),
+    });
+    mutate({ operationId });
+  }, [chatId, epicId, mutate, sourceHostId, targetHostId, targetLabel]);
   useLayoutEffect(() => {
-    retryRef.current = continueHere;
-  }, [continueHere]);
-  return { continueHere, continuing: isPending };
+    startRef.current = start;
+  }, [start]);
+  const move = useCallback(() => {
+    if (target === null) return;
+    if (hostAnswersNow(target)) {
+      start();
+      return;
+    }
+    const wait = new AbortController();
+    wakeWaitRef.current = wait;
+    setWaking(true);
+    void wakeSandboxOnPickAndReach(target, wait.signal).then((reached) => {
+      if (wait.signal.aborted) return;
+      setWaking(false);
+      // The latest press: the row was read again while the host woke.
+      if (reached) startRef.current?.();
+    });
+  }, [start, target]);
+  return { move, waking, moving: isPending, refusal };
 }

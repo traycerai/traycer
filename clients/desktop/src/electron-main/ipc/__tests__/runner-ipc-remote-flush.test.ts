@@ -58,6 +58,7 @@ class FakeElectronCookieJar {
   registerPreloadScript(): string {
     return "preload";
   }
+  setCertificateVerifyProc(): void {}
   setDisplayMediaRequestHandler(): void {}
   readonly webRequest = {
     onBeforeRequest: (): void => undefined,
@@ -322,6 +323,7 @@ vi.mock("electron", async () => {
     setDevToolsWebContents(): void {}
     openDevTools(): void {}
     setWindowOpenHandler(): void {}
+    setWebRTCIPHandlingPolicy(): void {}
   }
   class FakeWindowWebContents extends EE {
     readonly id = 101;
@@ -479,6 +481,8 @@ vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
   },
   openRemoteTunnelSession: (target: RemoteHostDirectoryEntry) => {
     const port = new FakeTunnelSessionPort(true, "supported");
+    // Without it the app draws no tab of a sandbox.
+    if (target.sandbox !== null) port.egress = "supported";
     electronState.tunnelPorts.set(target.hostId, port);
     return port;
   },
@@ -582,7 +586,12 @@ class FakeHost extends EventEmitter implements IpcHostLifecycle {
 class FakeWindowRegistry implements IpcWindowRegistry {
   private readonly recordsById = new Map<string, IpcWindowRecord>();
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
-    this.recordsById.set(windowId, { windowId, webContentsId, window });
+    this.recordsById.set(windowId, {
+      windowId,
+      webContentsId,
+      window,
+      initialRoute: null,
+    });
   }
   remove(): void {}
   create(): Promise<string> {
@@ -960,7 +969,7 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     ).toMatchObject({ domain: "lock.test" });
   });
 
-  it("handles browserViewClearSavedLoginSite while a primary tab is open, and browserViewForgetLogins (suppresses removals, sends forgetRemotePartitionCookies per home, never sends forgetLogins on jar-free sandbox)", async () => {
+  it("handles browserViewClearSavedLoginSite while a primary tab is open, and browserViewForgetLogins (suppresses removals, sends forgetRemotePartitionCookies per home, tells an accepted personal sandbox forgetLogins too)", async () => {
     const { localSession, remoteSession, sandboxSession, invoke } =
       await setupBridgeAndOpenHosts();
     const remotePartition = remotePartitionFor("user-1", "remote-a");
@@ -1015,11 +1024,11 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
       sandboxSession.framesOfKind("forgetRemotePartitionCookies"),
     ).toHaveLength(1);
 
-    // forgetLogins went ONLY to jar-authorized connections (local + personal remote),
-    // NEVER to the jar-free personal sandbox connection!
+    // forgetLogins goes to each jar-authorized connection, and a personal
+    // sandbox that has accepted this desktop is one.
     expect(localSession.framesOfKind("forgetLogins")).toHaveLength(1);
     expect(remoteSession.framesOfKind("forgetLogins")).toHaveLength(1);
-    expect(sandboxSession.framesOfKind("forgetLogins")).toEqual([]);
+    expect(sandboxSession.framesOfKind("forgetLogins")).toHaveLength(1);
   });
   it("tells a personal sandbox a Remove all, hears its ack, and tells it nothing more at its next attach", async () => {
     const { sandboxSession, invoke } = await setupBridgeAndOpenHosts();
@@ -1049,6 +1058,24 @@ describe("RunnerIpcBridge eager remote-partition flush (quit, sleep/lock, forget
     ).length;
     sandboxSession.emitStatus("reconnecting");
     sandboxSession.emitStatus("open");
+    // The list waits for the sandbox's answer on this connection.
+    expect(
+      sandboxSession.framesOfKind("primaryProfileForgetLedger"),
+    ).toHaveLength(sent);
+    sandboxSession.emit(
+      { kind: "snapshot", hasBinaryPayload: false, sessions: [] },
+      null,
+    );
+    sandboxSession.emit(
+      {
+        kind: "remoteDesktopLifecycleAcceptance",
+        hasBinaryPayload: false,
+        desktopWindowId: "window-1",
+        accepted: true,
+        refusalReason: null,
+      },
+      null,
+    );
 
     const atAttach = sandboxSession.framesOfKind("primaryProfileForgetLedger");
     expect(atAttach).toHaveLength(sent + 1);

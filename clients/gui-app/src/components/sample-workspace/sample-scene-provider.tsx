@@ -11,7 +11,7 @@ export function SampleSceneProvider({
   readonly children: ReactNode;
 }) {
   // The sample workspace is a desktop-width scene: below the editor's width
-  // threshold the full-width Layout page is the form, so a sample tab left
+  // threshold Settings' Layout tab is the form, so a sample tab left
   // open on a narrow window has nothing to be a canvas for. The SAME threshold
   // the door and the session watcher read (L-64), never a second breakpoint.
   const fits = useLayoutEditorFitsWindow();

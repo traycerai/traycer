@@ -293,8 +293,8 @@ export interface SessionRegistryPolicy<TSession> {
    * after recovery".
    *
    * Distinct from {@link isEvictable}, which asks whether a session may be
-   * destroyed. This asks whether it is worth keeping. Chats and epics answer
-   * `true` unconditionally.
+   * destroyed. This asks whether it is worth keeping. Epics answer `true`
+   * unconditionally; chats do too, except on a sandbox once the stream closed.
    */
   retainWhenIdle(session: TSession): boolean;
 

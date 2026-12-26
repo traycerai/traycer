@@ -133,9 +133,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/canvas-artifact/canvas-selection-overlay.tsx": 2,
   "gui-app/src/components/canvas-artifact/use-canvas-fullscreen-surface.ts": 1,
   "gui-app/src/components/chat/chat-messages.tsx": 11,
-  // Marks editor input before Tiptap handles editing keys and layout-aware
-  // undo or redo. The event still goes to the editor's normal keymaps.
-  "gui-app/src/components/chat/composer/composer-prompt-editor.tsx": 5,
   "gui-app/src/components/chat/composer/menu/github-mention-filter-popover.tsx": 3,
   "gui-app/src/components/chat/composer/picker/suggestion-render.ts": 3,
   "gui-app/src/components/chat/composer/profile-rate-limit-switch-banner.tsx": 3,
@@ -176,9 +173,11 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // layout; Ctrl+N/J/P/K move the opener's list on the letters' labels, as
   // cmdk's own list keys do. A convention, not a registered chord.
   "gui-app/src/components/epic-canvas/canvas/pane-opener.tsx": 3,
-  "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 2,
+  // Both the saved and live tab strips activate a tab with Enter or Space.
+  "gui-app/src/components/epic-canvas/canvas/tab-strip.tsx": 4,
   "gui-app/src/components/epic-canvas/comm-graph/office/comm-graph-office-canvas.tsx": 1,
-  "gui-app/src/components/epic-canvas/document-preview/document-search-bar.tsx": 2,
+  // ArrowRight moves from a task menu's row to its pin: a named key.
+  "gui-app/src/components/epic-canvas/panels/task-action-control.tsx": 1,
   "gui-app/src/components/epic-canvas/pip/agent-browser-pip.tsx": 6,
   "gui-app/src/components/epic-canvas/renderers/managed-command-output-tile.tsx": 3,
   "gui-app/src/components/epic-canvas/renderers/terminal-tile-xterm.tsx": 5,
@@ -189,13 +188,23 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // its first press, and that key is replayed once the menu root mounts.
   // These are platform navigation keys, not registered shortcut identity.
   "gui-app/src/components/epic-canvas/sidebar/use-sidebar-row-dropdown-mount.ts": 2,
+  // A Tab from inside a hidden chat starts beside it: a named key, not a
+  // registered shortcut.
+  "gui-app/src/components/epic-canvas/surface-host/tile-surface-rest.ts": 1,
   "gui-app/src/components/epic-canvas/tile-find/tile-find-bar.tsx": 3,
   "gui-app/src/components/epic-canvas/tile-select-all-bridge.tsx": 2,
   // Seven viewer keys, plus the zoom percent input's Enter (commits) and
   // Escape (cancels) - named keys on a focused field, not registered chords.
   "gui-app/src/components/epic-canvas/zoom-controls/zoom-controls.tsx": 9,
-  // The search box's Escape (clears a non-empty query; not a registered chord).
-  "gui-app/src/components/epics/epics-list-panel.tsx": 1,
+  // Escape leaves the filter list, Space picks its highlighted row and Tab is
+  // left to the surface around it. None is a registered binding.
+  "gui-app/src/components/epics/history-browse-list.tsx": 3,
+  // Enter with Ctrl or Cmd sends the form; a named key on a focused field,
+  // not a registered chord.
+  "gui-app/src/components/factory-dashboard/changes/change-form.tsx": 1,
+  // A held Enter on Send that is off asks why once; a named key, not a
+  // registered chord.
+  "gui-app/src/components/home/composer/composer-send-button.tsx": 1,
   // Escape collapses an expanded desktop composer sheet; a named non-printable
   // key, not a registered chord (Mod+Shift+E uses chordFromEventCtrlAware).
   "gui-app/src/components/home/composer/composer-shell.tsx": 2,
@@ -236,18 +245,21 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/organization/task-labels-panel.tsx": 12,
   // The open menu keeps its own navigation keys, R refreshes the previewed
   // row's usage, ArrowRight moves from a row to its switch or sign-in button,
-  // and that button hands Left, Up, Down, Home and End back to its row. Named
-  // keys and a visible label's accelerator, not registered chords.
-  "gui-app/src/components/providers/profile-dropdown.tsx": 5,
+  // and ArrowLeft goes back. Named keys and a visible label's accelerator, not
+  // registered chords.
+  "gui-app/src/components/providers/profile-dropdown.tsx": 4,
   "gui-app/src/components/providers/profile-picker-list.tsx": 7,
   "gui-app/src/components/remote-folder-picker-dialog.tsx": 2,
   "gui-app/src/components/resources/resource-monitor-popover.tsx": 6,
   "gui-app/src/components/sandbox/sandbox-frame.tsx": 1,
   "gui-app/src/components/settings/controls/chord-capture-core.tsx": 2,
+  // Arrows, Home, End and the page keys open a part of the Connectors list:
+  // named navigation keys, not registered chords.
+  "gui-app/src/components/settings/environment/connector-list.tsx": 1,
   // Type-to-search needs the actual character the layout produced. Right
   // Arrow, Page Up/Down, Escape, Tab and Enter control inspection, dismissal
   // and selection within the picker. None resolve a registered binding.
-  "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 10,
+  "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 9,
   // Escape dismisses the sandbox card after any open select gets first use.
   "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
   // Save and next on the Hosts page is Alt+ArrowDown: a named non-printable
@@ -260,12 +272,18 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // Enter repeats are ignored in the open form and Escape dismisses it;
   // both are named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/secrets/use-secret-value-draft.ts": 2,
+  // A closed list that saves what is picked swallows a typed letter: any
+  // printable key and Space, not registered shortcut identity.
+  "gui-app/src/components/task-bots/ignore-typed-letter.ts": 2,
   // Escape closes an open dialog while its dismiss layer is still arming: a
   // named key, not a registered chord.
   "gui-app/src/components/ui/dialog.tsx": 1,
   "gui-app/src/components/ui/select.tsx": 1,
   "gui-app/src/components/worktree/worktree-pr-state-icons.tsx": 2,
   "gui-app/src/editor-core/links/artifact-link-popover.tsx": 3,
+  // Escape is left to the list that holds focus instead of the overlay around
+  // it. A named key, not registered shortcut identity.
+  "gui-app/src/hooks/ui/use-own-escape-key.ts": 1,
   // Track the named Control modifier to distinguish held Ctrl+wheel from a
   // trackpad pinch; this does not resolve a registered shortcut.
   "gui-app/src/hooks/ui/use-wheel-zoom.ts": 1,
@@ -292,9 +310,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": 5,
   // Text typed while the window starts, before anything has focus, is kept
   // and typed into the restored chat's message box once its editor is ready:
-  // a key is read to tell typing from other keys and to replay the character
-  // it types. Not a registered chord.
-  "gui-app/src/lib/composer/startup-keys.ts": 6,
+  // the keeper reads the character to recognize typing, append the text and
+  // notify the editor when the first character arrives.
+  "gui-app/src/lib/composer/startup-keys.ts": 7,
   "gui-app/src/lib/keybindings/bare-key-owner.ts": 1,
   "gui-app/src/lib/keybindings/chord.ts": 4,
   // Cmd+Fn+Delete deletes to the end of the line in every text box: the named

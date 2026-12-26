@@ -1,3 +1,8 @@
+import {
+  useSavedModelLook,
+  type ModelLookInput,
+  type SavedModelLook,
+} from "@/components/chat/chat-model-label";
 import { useStore } from "zustand";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
@@ -34,7 +39,14 @@ import {
   type ReasoningLevel,
   type ReasoningLevelOption,
 } from "@/components/home/data/landing-options";
-import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
+import {
+  useDeferredStart,
+  useListActivity,
+  useSurfaceActivity,
+} from "@/components/home/composer/surface-activity-hooks";
+import { ListsAskedApartContext } from "@/components/home/composer/surface-activity-context-internal";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import {
   chipModelName,
   type ComposerToolbarStore,
@@ -120,6 +132,7 @@ import {
   deriveHarnessModelPickerPresentation,
   formatReasoningPosition,
   modelPickerLabel,
+  pickerProfilePresentation,
   type HarnessModelPickerPresentation,
   type ReasoningStep,
 } from "@/components/home/pickers/harness-model-picker-presentation";
@@ -141,6 +154,11 @@ import { useProviderProfileEnablementPending } from "@/hooks/providers/use-provi
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useTooOldToConnectNotice } from "@/lib/bots-in-tasks/older-computer";
 import { computerNameFromLabel } from "@/lib/host/host-name";
+import {
+  AsleepSandboxContext,
+  useHostAsleep,
+  useUnlessAsleep,
+} from "@/lib/host/asleep-sandbox-context";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
 import {
@@ -184,7 +202,7 @@ import {
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
 import { isClaudeDefaultModel } from "@/lib/model-label";
-import { useHostReadinessController } from "@/components/layout/host-readiness-controller-context";
+import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 
 export type { ReasoningFooterConfig, ServiceTierFooterConfig };
@@ -225,6 +243,11 @@ export interface HarnessModelPickerEmbedding {
    * never lands on the model last used in a chat.
    */
   readonly providerSwitchModel: (harnessId: ProviderId) => string;
+  /**
+   * Whether the picker lists a provider at all: its rail entry, its models in
+   * a search, its ⌘-digit. `null` lists every provider the host has.
+   */
+  readonly listsHarness: ((harness: HarnessOption) => boolean) | null;
   /** Whether the list checks the store's selection as the chosen row. */
   readonly selectionMarked: boolean;
   /** The picker fills this with a function that opens it, the same path a
@@ -416,13 +439,17 @@ function useUltracodePickerControls(
   store: ComposerToolbarStore,
   withUltracode: boolean,
   selection: HarnessModelSelection,
-  selectedModel: ModelOption | null,
+  models: {
+    readonly selected: ModelOption | null;
+    readonly saved: SavedModelLook | null;
+  },
 ): {
   readonly footer: UltracodeFooterConfig | null;
   readonly requested: boolean;
   /** How the chip draws the request (Layout ▸ Model ▸ Ultracode), or `null`. */
   readonly chip: UltracodeStyle | null;
 } {
+  const selectedModel = models.selected;
   const ultracodeStyle = useRegionValue("model", "ultracodeStyle");
   const ultracode = useStore(store, (state) => state.ultracode);
   const carried = useStore(store, (state) => state.catalog.ultracodeCarried);
@@ -434,7 +461,10 @@ function useUltracodePickerControls(
       : undefined,
   );
   const onChange = useStore(store, (state) => state.setUltracode);
-  const requested = withUltracode && ultracode && offered === true;
+  const requested =
+    withUltracode &&
+    ultracode &&
+    (offered ?? modelUltracodeOffered(models.saved?.model ?? null)) === true;
   return {
     requested,
     chip: requested ? ultracodeStyle : null,
@@ -456,6 +486,38 @@ function useUltracodePickerControls(
   };
 }
 
+/** How the chip draws the pick until its computer's lists have it. */
+function useChipLook(
+  store: ComposerToolbarStore,
+  pick: Parameters<typeof pickerProfilePresentation>[0],
+  answers: Pick<
+    ModelLookInput,
+    "target" | "catalog" | "placeholder" | "accountAnswered"
+  >,
+): {
+  /** `null` for a sandbox's pick, which `chipModelName` names. */
+  readonly savedLook: SavedModelLook | null;
+  readonly heldModelName: string;
+} {
+  const account = useMemo(
+    () => pickerProfilePresentation(pick).profileAccentDot,
+    [pick],
+  );
+  const look = useSavedModelLook({
+    ...answers,
+    edited: useStore(store, (s) => s.pendingSettingsEmit),
+    selection: pick.selection,
+    raw: useStore(store, (s) => s.values.selection),
+    account,
+  });
+  const sandboxName = useStore(store, (s) =>
+    s.sandboxRunTarget === null ? null : chipModelName(s),
+  );
+  return sandboxName === null
+    ? { savedLook: look, heldModelName: look.name }
+    : { savedLook: null, heldModelName: sandboxName };
+}
+
 function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const {
     store,
@@ -472,6 +534,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     embedding,
   } = props;
   const activityEnabled = useSurfaceActivity();
+  const lists = useListActivity(activityEnabled);
+  const presence = useSurfacePresence(activityEnabled);
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
   const tileId = useComposerTileId();
   const hostStarting = useLandingModelPickerHostStarting(embedding, tileId);
@@ -493,12 +557,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const serviceTier = useStore(store, (s) => s.serviceTier);
   const setReasoning = useStore(store, (s) => s.setReasoning);
   const setServiceTier = useStore(store, (s) => s.setServiceTier);
-  const ultracodeControls = useUltracodePickerControls(
-    store,
-    withUltracode,
-    selection,
-    selectedModel,
-  );
   // The picker is the footer configs' only consumer, so they are derived here.
   const reasoningOptions = useMemo(
     () => findReasoningOptionsForModel(selectedModel),
@@ -565,12 +623,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const { openSettings } = useSystemTabModalActions();
 
   useEffect(() => {
-    if (activityEnabled || !visibleOpen) return;
-    return runAfterPaneActivationFocusIntent(
-      paneActivationFocusIntent,
-      closeOnly,
+    if (!visibleOpen) return;
+    return presence.whileAway(() =>
+      runAfterPaneActivationFocusIntent(paneActivationFocusIntent, closeOnly),
     );
-  }, [activityEnabled, closeOnly, paneActivationFocusIntent, visibleOpen]);
+  }, [closeOnly, paneActivationFocusIntent, presence, visibleOpen]);
 
   // The composer's target host, resolved ONCE here and threaded into every
   // catalog/provider read below. `useHostClientForHostId` pins a non-null id
@@ -583,14 +640,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     runTargetClient?.getActiveHostId() ??
     runTargetHostId ??
     UNKNOWN_HOST_PLACEHOLDER;
-  const harnessesQuery = useGuiHarnessesQueryForClient(runTargetClient, {
-    enabled: activityEnabled,
-    subscribed: activityEnabled,
-  });
-  const providersQuery = useProvidersListForClient(runTargetClient, {
-    enabled: activityEnabled,
-    subscribed: activityEnabled,
-  });
+  const harnessesQuery = useGuiHarnessesQueryForClient(runTargetClient, lists);
+  const providersQuery = useProvidersListForClient(runTargetClient, lists);
   const newerSignedInHarnessIds = useMemo(
     () =>
       new Set(
@@ -672,7 +723,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const createProfileClient = useHostClientForHostId(createProfileHostId);
   const createProfileProvidersQuery = useProvidersListForClient(
     createProfileClient,
-    { enabled: activityEnabled, subscribed: activityEnabled },
+    lists,
   );
   const createProfileStateByHarnessId = useMemo(
     () =>
@@ -696,10 +747,10 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       harnessesQuery.data === undefined
         ? []
         : orderModelPickerHarnesses(
-            harnessesQuery.data.harnesses,
+            listedHarnesses(seams.listsHarness, harnessesQuery.data.harnesses),
             newerSignedInHarnessIds,
           ),
-    [harnessesQuery.data, newerSignedInHarnessIds],
+    [harnessesQuery.data, newerSignedInHarnessIds, seams.listsHarness],
   );
   const selectedHarness = harnesses.find(
     (harness) => harness.id === selection.harnessId,
@@ -712,8 +763,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // hit a disabled provider's `listModels`/`listCommands`) for a harness the
   // user disabled or that isn't available. `harness-runtime.ts`'s
   // `prewarmCatalog` re-checks provider enablement for the same reason.
+  const readsTarget = useUnlessAsleep(targetHostId, activityEnabled);
   const selectedHarnessRefetchGate =
-    activityEnabled &&
+    readsTarget &&
     hostAnswersSelectedHarness(selectedHarnessAvailable, sandboxPick);
   const selectedModelsQuery = useGuiHarnessModelsQueryForClient(
     runTargetClient,
@@ -721,8 +773,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     null,
     {
       profileId: selection.profileId,
-      enabled: selectedHarnessRefetchGate,
-      subscribed: activityEnabled,
+      enabled: useListActivity(selectedHarnessRefetchGate).enabled,
+      subscribed: lists.subscribed,
     },
   );
   // Traycer, OpenRouter and Hugging Face fetch their model catalogs over
@@ -771,10 +823,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const selectedModelsQueryRef = useRef(selectedModelsQuery);
   const selectedCommandsQueryRef = useRef(selectedCommandsQuery);
   const selectedHarnessRefetchGateRef = useRef(selectedHarnessRefetchGate);
+  const presenceRef = useRef(presence);
   useEffect(() => {
     selectedModelsQueryRef.current = selectedModelsQuery;
     selectedCommandsQueryRef.current = selectedCommandsQuery;
     selectedHarnessRefetchGateRef.current = selectedHarnessRefetchGate;
+    presenceRef.current = presence;
   });
   // Shared by both intent effects below - a stable identity (empty deps) so
   // listing it as an effect dependency never itself retriggers them. Kept as
@@ -790,6 +844,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // `listCommands` does).
   const runSelectedHarnessIntentRefetch = useCallback(() => {
     if (!selectedHarnessRefetchGateRef.current) return;
+    // The gate stays open behind the screen, where a chat's saved settings can
+    // still move the selection.
+    if (!presenceRef.current.isOnScreen()) return;
     const models = selectedModelsQueryRef.current;
     if (
       harnessCatalogEntryNeedsRefresh({
@@ -861,10 +918,20 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const catalogHarnesses = useMemo(
     () =>
       orderModelPickerHarnesses(
-        withCloudTraycerModels(catalog.harnesses, harnesses, cloudTraycer),
+        withCloudTraycerModels(
+          listedHarnesses(seams.listsHarness, catalog.harnesses),
+          harnesses,
+          cloudTraycer,
+        ),
         newerSignedInHarnessIds,
       ),
-    [catalog.harnesses, cloudTraycer, harnesses, newerSignedInHarnessIds],
+    [
+      catalog.harnesses,
+      cloudTraycer,
+      harnesses,
+      newerSignedInHarnessIds,
+      seams.listsHarness,
+    ],
   );
   const degradedHarnessIds = useMemo(() => {
     const signedOut = degradedHarnessIdsFromProviderStates(
@@ -907,11 +974,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   });
   const selectedModels = selected.models;
   const modelsPending = selected.pending;
-  const heldModelName = useStore(store, (s) =>
-    s.sandboxRunTarget === null ? "" : chipModelName(s),
-  );
   const harnessesPending = harnessesQueryPending(
-    activityEnabled,
+    readsTarget,
     runTargetClient,
     harnessesQuery.isPending,
   );
@@ -928,41 +992,63 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       explicitProfileByHarness[selection.harnessId] === null,
     label: signedOutLocalLabel,
   });
+  const selectedProfiles = useMemo(
+    () => ({
+      selection,
+      selectedHarnessProfiles:
+        profilesByHarnessId.get(selection.harnessId) ?? [],
+      localPinLabel: selectedLocalPinLabel,
+      selectedHarnessRemovedProfiles: removedProfilesForHarness(
+        removedProfilesByHarnessId,
+        selection.harnessId,
+      ),
+    }),
+    [
+      profilesByHarnessId,
+      removedProfilesByHarnessId,
+      selectedLocalPinLabel,
+      selection,
+    ],
+  );
+  const { savedLook, heldModelName } = useChipLook(store, selectedProfiles, {
+    target: targetHostId,
+    catalog: selectedModelsQuery.data,
+    placeholder: selectedModelsQuery.isPlaceholderData,
+    accountAnswered: providersQuery.data !== undefined,
+  });
+  const ultracodeControls = useUltracodePickerControls(
+    store,
+    withUltracode,
+    selection,
+    { selected: selectedModel, saved: savedLook },
+  );
   const presentation = useMemo(
     () =>
       deriveHarnessModelPickerPresentation({
-        selection,
+        ...selectedProfiles,
         models: selectedModels,
         selectedModel,
         heldModelName,
+        savedLook,
         reasoningFooter,
         serviceTierFooter,
         maxModeContext,
         harnessesPending,
         modelsPending,
         selectedHarnessAvailable: selected.available,
-        selectedHarnessProfiles:
-          profilesByHarnessId.get(selection.harnessId) ?? [],
-        localPinLabel: selectedLocalPinLabel,
-        selectedHarnessRemovedProfiles: removedProfilesForHarness(
-          removedProfilesByHarnessId,
-          selection.harnessId,
-        ),
       }),
     [
       harnessesPending,
       modelsPending,
-      profilesByHarnessId,
-      removedProfilesByHarnessId,
       reasoningFooter,
+      savedLook,
       selected.available,
       selectedModels,
       selectedModel,
-      selection,
+      selectedProfiles,
       serviceTierFooter,
       heldModelName,
       maxModeContext,
-      selectedLocalPinLabel,
     ],
   );
   const trimmedQuery = query.trim();
@@ -1062,14 +1148,21 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     browsedProviderId: resolvedActiveProviderId,
     browsedProfileId: activePanelProfileId,
     catalogHarnesses,
-    catalogActive,
+    catalogActive: useUnlessAsleep(targetHostId, catalogActive),
     cloudTraycer,
   });
-  const listUnavailableLabel = restingModelsLabel({
+  const catalogHarnessesLoading = useUnlessAsleep(
+    targetHostId,
+    catalog.harnessesLoading,
+  );
+  const { listUnavailableLabel, refreshDisabledReason } = useModelListNotes({
+    open: visibleOpen,
     hostUnavailableLabel,
     target: sandboxPick.target,
-    harnessesLoading: catalog.harnessesLoading,
+    targetHostId,
+    harnessesLoading: catalogHarnessesLoading,
     entry: activeProvider,
+    cloudTraycer,
   });
   const harnessesFailed = harnessListFailed(
     catalog.harnessesError !== null,
@@ -1572,11 +1665,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         degradedHarnessIds={degradedHarnessIds}
         preparingByHarnessId={preparingByHarnessId}
         onRetryPack={handleRetryPack}
-        catalogHarnessesLoading={catalog.harnessesLoading}
+        catalogHarnessesLoading={catalogHarnessesLoading}
         onEntryChange={handleRailEntryChange}
         onProfileChange={handleProfileChange}
         onRefreshCatalog={handleRefreshCatalog}
         hostUnavailableLabel={listUnavailableLabel}
+        refreshDisabledReason={refreshDisabledReason}
         onOpenProviderSettings={openProviderSettings}
         onOpenHostUpdates={openHostUpdates}
         onClosePicker={closeOnly}
@@ -1601,7 +1695,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         reasoningPickerOpen={visibleOpen}
         serviceTierFooter={serviceTierFooter}
         maxModeContextKind={maxModeRowContextKind(maxModeContext)}
-        maxModeRequired={presentation.maxModeRequired}
+        maxModeRequired={presentation.maxModeListed}
         createProfileHostId={createProfileHostId}
         runTargetHostId={runTargetHostId}
         terminalLoginSurface={terminalLoginSurface}
@@ -1622,9 +1716,24 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
 function embeddingSeams(embedding: HarnessModelPickerEmbedding | null): {
   readonly onOpenChange: ((open: boolean) => void) | null;
   readonly footer: ReactNode | null;
+  readonly listsHarness: ((harness: HarnessOption) => boolean) | null;
 } {
-  if (embedding === null) return { onOpenChange: null, footer: null };
-  return { onOpenChange: embedding.onOpenChange, footer: embedding.footer };
+  if (embedding === null) {
+    return { onOpenChange: null, footer: null, listsHarness: null };
+  }
+  return {
+    onOpenChange: embedding.onOpenChange,
+    footer: embedding.footer,
+    listsHarness: embedding.listsHarness,
+  };
+}
+
+/** The rows `HarnessModelPickerEmbedding.listsHarness` keeps. */
+function listedHarnesses<T extends HarnessOption>(
+  listsHarness: ((harness: HarnessOption) => boolean) | null,
+  harnesses: ReadonlyArray<T>,
+): ReadonlyArray<T> {
+  return listsHarness === null ? harnesses : harnesses.filter(listsHarness);
 }
 
 /**
@@ -1803,11 +1912,62 @@ function hasNoReasoningLevels(
 }
 
 function HarnessModelPickerSurface(props: HarnessModelPickerProps) {
-  return props.presentation ? (
-    <PresentationHarnessModelPicker {...props} />
-  ) : (
-    <HarnessModelPickerImpl {...props} />
+  const askedApart = use(ListsAskedApartContext);
+  if (props.presentation) return <PresentationHarnessModelPicker {...props} />;
+  return (
+    <>
+      <HarnessModelPickerImpl {...props} />
+      {askedApart ? <HarnessModelPickerListReads {...props} /> : null}
+    </>
   );
+}
+
+/**
+ * Asks for the lists a closed picker shows, for one that only follows them
+ * (`useListActivity`); what an open one browses it asks for itself. After the
+ * picker, for the reason `ChatComposerListReads` stands after its box.
+ */
+function HarnessModelPickerListReads(props: HarnessModelPickerProps) {
+  const { store, runTargetHostId } = props;
+  const activityEnabled = useSurfaceActivity();
+  const visible = usePaneVisible();
+  const active = useDeferredStart(activityEnabled && visible);
+  const lists = { enabled: active, subscribed: active };
+  const runTargetClient = useHostClientForHostId(runTargetHostId);
+  const selection = useStore(store, (s) => s.selection);
+  const sandboxPick = useSandboxTraycerPick(store, selection.harnessId);
+  const harnesses = useGuiHarnessesQueryForClient(runTargetClient, lists);
+  useProvidersListForClient(runTargetClient, lists);
+  useProvidersListForClient(
+    useHostClientForHostId(props.createProfileHostId),
+    lists,
+  );
+  const listsHarness = embeddingSeams(props.embedding).listsHarness;
+  const selected = harnesses.data?.harnesses.find(
+    (harness) => harness.id === selection.harnessId,
+  );
+  const selectedAvailable =
+    selected?.available === true &&
+    (listsHarness === null || listsHarness(selected));
+  const readsTarget = useUnlessAsleep(
+    runTargetClient?.getActiveHostId() ??
+      runTargetHostId ??
+      UNKNOWN_HOST_PLACEHOLDER,
+    active,
+  );
+  useGuiHarnessModelsQueryForClient(
+    runTargetClient,
+    selection.harnessId,
+    null,
+    {
+      profileId: selection.profileId,
+      enabled:
+        readsTarget &&
+        hostAnswersSelectedHarness(selectedAvailable, sandboxPick),
+      subscribed: active,
+    },
+  );
+  return null;
 }
 export const HarnessModelPicker = memo(HarnessModelPickerSurface);
 
@@ -2559,8 +2719,7 @@ function useLandingModelPickerHostStarting(
   embedding: HarnessModelPickerEmbedding | null,
   tileId: string,
 ): boolean {
-  const { startPageAwaitingHost } = useHostReadinessController();
-  return startPageAwaitingHost && embedding === null && tileId === "landing";
+  return useAwaitsHostOnStartPage(embedding === null && tileId === "landing");
 }
 
 function resolvePickerCreateProfileGate(
@@ -2608,6 +2767,45 @@ function pickerLocalSignIn(input: {
 }
 
 /**
+ * What the picker says where a list or its refresh is not to be had. Open on a
+ * list that only the box's sleeping sandbox has, it starts the sandbox.
+ */
+function useModelListNotes(input: {
+  readonly open: boolean;
+  readonly hostUnavailableLabel: string | null;
+  readonly target: SandboxRunTarget;
+  readonly targetHostId: string | null;
+  readonly harnessesLoading: boolean;
+  readonly entry: GuiHarnessCatalogEntry | null;
+  /** Traycer's cloud rows, which no sandbox is asked for. */
+  readonly cloudTraycer: CloudTraycerModels | null;
+}): {
+  readonly listUnavailableLabel: string | null;
+  readonly refreshDisabledReason: string | undefined;
+} {
+  const asleep = useHostAsleep(input.targetHostId);
+  const label = "Models are listed once this sandbox is running.";
+  const listUnavailableLabel = restingModelsLabel({
+    ...input,
+    fromCloud: input.cloudTraycer !== null && input.entry?.id === "traycer",
+    asleep,
+    label,
+  });
+  const start = use(AsleepSandboxContext)?.start ?? null;
+  const needsSandbox =
+    input.open &&
+    input.hostUnavailableLabel === null &&
+    listUnavailableLabel !== null;
+  useEffect(() => {
+    if (needsSandbox) start?.();
+  }, [needsSandbox, start]);
+  return {
+    listUnavailableLabel,
+    refreshDisabledReason: asleep ? label : (listUnavailableLabel ?? undefined),
+  };
+}
+
+/**
  * A resting sandbox answers no list, and that is not a failure. What was last
  * read of it is still shown; the sentence stands where nothing was.
  */
@@ -2616,12 +2814,19 @@ function restingModelsLabel(args: {
   readonly target: SandboxRunTarget;
   readonly harnessesLoading: boolean;
   readonly entry: GuiHarnessCatalogEntry | null;
+  readonly fromCloud: boolean;
+  /** Whether the lists are the sandbox's own, which is asked nothing now. */
+  readonly asleep: boolean;
+  readonly label: string;
 }): string | null {
+  const { entry, label } = args;
   if (args.hostUnavailableLabel !== null) return args.hostUnavailableLabel;
-  if (args.target !== "resting" || args.harnessesLoading) return null;
-  return args.entry === null || args.entry.modelsError !== null
-    ? "Models are listed once this sandbox is running. Your next message wakes it."
-    : null;
+  if (args.target !== "resting" || args.fromCloud || args.harnessesLoading)
+    return null;
+  if (entry === null || entry.modelsError !== null) return label;
+  const unread =
+    entry.available && !entry.modelsLoading && entry.models.length === 0;
+  return args.asleep && unread ? label : null;
 }
 
 function harnessListFailed(failed: boolean, target: SandboxRunTarget): boolean {

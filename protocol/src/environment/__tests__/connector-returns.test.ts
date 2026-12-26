@@ -6,8 +6,14 @@ import {
   connectorReturnEnvelopeReaderSchema,
   connectorReturnEnvelopeSchema,
   connectorReturnErrorReaderSchema,
+  connectorReturnOutcomeAnswerReaderSchema,
+  connectorReturnOutcomeAnswerSchema,
   connectorReturnPrepareBodySchema,
+  connectorReturnProjectsCancelAnswerReaderSchema,
+  connectorReturnProjectsCancelAnswerSchema,
   connectorReturnRelaunchBodySchema,
+  connectorReturnReceiveAnswerReaderSchema,
+  connectorReturnReceiveAnswerSchema,
   connectorReturnRedeemBodySchema,
   connectorReturnSelectionSchema,
   connectorReturnStartBodySchema,
@@ -30,6 +36,15 @@ const baseSelection = {
   offer: { tools: null, events: "disconnected" },
   actionSnapshot: SNAPSHOT,
   serverId: null,
+} as const;
+
+const githubSelection = {
+  catalogueId: "github",
+  part: "events",
+  offer: { tools: null, events: "disconnected" },
+  actionSnapshot: SNAPSHOT,
+  serverId: null,
+  selectionVersion: SELECTION_VERSION,
 } as const;
 
 function envelope(result: unknown) {
@@ -102,15 +117,46 @@ describe("connector return wire schemas", () => {
     }
   });
 
+  it.each([
+    ["connect", { trip: "connect" }],
+    ["install", { trip: "install", accountLogin: "acme" }],
+    ["switch", { trip: "switch" }],
+    ["look", { trip: "look", accountId: "41" }],
+  ])("takes the %s trip on a GitHub events selection", (_name, trip) => {
+    const selection = { ...githubSelection, github: trip };
+
+    expect(connectorReturnSelectionSchema.parse(selection)).toEqual(selection);
+  });
+
+  it.each([
+    [
+      "a look that names no account",
+      { ...githubSelection, github: { trip: "look" } },
+    ],
+    [
+      "a trip on the person part",
+      { ...githubSelection, part: "person", github: { trip: "switch" } },
+    ],
+    [
+      "a trip beside a link id",
+      {
+        ...githubSelection,
+        githubLinkId: LINK_ID,
+        github: { trip: "install" },
+      },
+    ],
+    [
+      "a trip for another service",
+      { ...baseSelection, github: { trip: "connect" } },
+    ],
+  ])("refuses %s", (_name, selection) => {
+    expect(connectorReturnSelectionSchema.safeParse(selection).success).toBe(
+      false,
+    );
+  });
+
   it("requires GitHub selections to be exactly events or person with a lowercase version, an events offer and no tools or install", () => {
-    const valid = {
-      catalogueId: "github",
-      part: "events",
-      offer: { tools: null, events: "disconnected" },
-      actionSnapshot: SNAPSHOT,
-      serverId: null,
-      selectionVersion: SELECTION_VERSION,
-    } as const;
+    const valid = githubSelection;
     for (const part of ["events", "person"] as const) {
       expect(
         connectorReturnSelectionSchema.safeParse({ ...valid, part }).success,
@@ -430,55 +476,40 @@ describe("connector return wire schemas", () => {
     ).toBe(false);
   });
 
-  it("requires a GitHub choice to offer a candidate or another account", () => {
-    const candidate = {
-      installationId: "42",
-      accountLogin: "traycerai",
-      accountType: "Organization",
+  it("carries the account list and the Switch question to the app", () => {
+    const list = envelope({ kind: "github-accounts" });
+    const loss = {
+      accounts: ["acme"],
+      partial: [{ accountLogin: "acme-labs", lost: 2, total: 3 }],
+      requests: ["globex"],
+      recognition: true,
     };
-    for (const accepted of [
-      { candidates: [candidate], allowAnother: false },
-      { candidates: [candidate], allowAnother: true },
-      { candidates: [], allowAnother: true },
-    ]) {
-      expect(
-        connectorReturnEnvelopeSchema.safeParse(
-          envelope({ kind: "choose-github", ...accepted }),
-        ).success,
-      ).toBe(true);
-    }
-    expect(
-      connectorReturnEnvelopeSchema.safeParse(
-        envelope({
-          kind: "choose-github",
-          candidates: [],
-          allowAnother: false,
-        }),
-      ).success,
-    ).toBe(false);
-    expect(
-      connectorReturnEnvelopeReaderSchema.safeParse(
-        envelope({
-          kind: "choose-github",
-          candidates: [],
-          allowAnother: false,
-        }),
-      ).success,
-    ).toBe(false);
-    expect(
-      connectorReturnEnvelopeReaderSchema.parse(
-        envelope({
-          kind: "choose-github",
-          candidates: [{ ...candidate, token: "private" }],
-          allowAnother: false,
-          future: true,
-        }),
-      ).result,
-    ).toEqual({
-      kind: "choose-github",
-      candidates: [candidate],
-      allowAnother: false,
+    const question = envelope({
+      kind: "github-switch",
+      from: "samlee",
+      to: "sam-work",
+      loss,
     });
+    for (const written of [list, question]) {
+      expect(connectorReturnEnvelopeSchema.parse(written)).toEqual(written);
+    }
+    const additive = envelope({
+      kind: "github-switch",
+      from: "samlee",
+      to: "sam-work",
+      loss: {
+        ...loss,
+        partial: [{ ...loss.partial[0], futurePartFact: true }],
+        futureLossFact: true,
+      },
+      futureResult: true,
+    });
+    expect(connectorReturnEnvelopeSchema.safeParse(additive).success).toBe(
+      false,
+    );
+    expect(connectorReturnEnvelopeReaderSchema.parse(additive)).toEqual(
+      question,
+    );
   });
 
   it("accepts only the approved GitHub choices", () => {
@@ -486,6 +517,7 @@ describe("connector return wire schemas", () => {
     for (const choice of [
       { kind: "github", installationId: "42" },
       { kind: "github-another" },
+      { kind: "github-switch" },
       { kind: "jira", cloudId: "cloud-1" },
     ]) {
       expect(
@@ -495,6 +527,7 @@ describe("connector return wire schemas", () => {
     for (const choice of [
       { kind: "github", installationId: "" },
       { kind: "github-another", installationId: "42" },
+      { kind: "github-switch", installationId: "42" },
       { kind: "github", accountLogin: "traycerai" },
       { kind: "slack" },
     ]) {
@@ -554,6 +587,45 @@ describe("connector return with a second approval", () => {
         continuesToEvents: true,
       }).continuesToEvents,
     ).toBe(true);
+  });
+
+  it("reads whether the start takes a bot, and nothing else in its place", () => {
+    const older = {
+      version: 1,
+      providers: ["gitlab"],
+      fixedMcpCatalogueIds: [],
+    } as const;
+    for (const startsForBot of [undefined, false, "later"]) {
+      expect(
+        connectorReturnCapabilitiesReaderSchema.parse({
+          ...older,
+          startsForBot,
+        }),
+      ).toEqual(older);
+    }
+    expect(
+      connectorReturnCapabilitiesReaderSchema.parse({
+        ...older,
+        startsForBot: true,
+      }),
+    ).toEqual({ ...older, startsForBot: true });
+  });
+
+  it("takes on a start the bot Connect was begun from, by its whole key", () => {
+    const bot = {
+      taskId: "task-1",
+      botOwnerKey: "owner-1",
+      botChatId: "chat-1",
+    };
+    const start = { attemptId: ATTEMPT_ID, verifier: PROOF, forBot: bot };
+
+    expect(connectorReturnStartBodySchema.parse(start)).toEqual(start);
+    expect(
+      connectorReturnStartBodySchema.safeParse({
+        ...start,
+        forBot: { taskId: "task-1", botChatId: "chat-1" },
+      }).success,
+    ).toBe(false);
   });
 
   it("prepares a second approval only from the tools of a service that still needs its events", () => {
@@ -802,16 +874,30 @@ describe("connector return authorization destinations", () => {
     ).toBe(false);
   });
 
+  it("matches a Sentry organization's own install page, for Sentry alone", () => {
+    const url = "https://acme.sentry.io/sentry-apps/traycer/external-install/";
+
+    expect(matchesConnectorReturnAuthorization("sentry", { url })).toBe(true);
+    expect(
+      matchesConnectorReturnAuthorization("sentry", {
+        url: "https://acme.sentry.io/oauth/authorize/",
+      }),
+    ).toBe(false);
+    expect(matchesConnectorReturnAuthorization("slack", { url })).toBe(false);
+  });
+
   it("matches GitHub's authorize and installation paths and nothing else", () => {
     for (const url of [
       "https://github.com/login/oauth/authorize?client_id=app&state=opaque",
       "https://github.com/apps/traycer/installations/new",
       "https://github.com/apps/traycer/installations/new?state=opaque",
+      "https://github.com/apps/traycer/installations/new/permissions",
     ]) {
       expect(matchesConnectorReturnAuthorization("github", { url })).toBe(true);
     }
     for (const url of [
       "https://github.com/apps/traycer/installations/new/extra",
+      "https://github.com/apps/traycer/installations/new/permissions/extra",
       "https://github.com/login/oauth/authorize/",
       "https://github.com/login/oauth/access_token",
       "https://github.com.attacker.test/apps/traycer/installations/new",
@@ -861,5 +947,471 @@ describe("connector return authorization destinations", () => {
         authorizationEndpoint: "https://linear.app/oauth/authorize",
       }),
     ).toBe(false);
+  });
+});
+
+describe("connector return for bots' own Teams apps", () => {
+  const teams = {
+    ...baseSelection,
+    catalogueId: "teams",
+    teamsApproval: "full",
+  } as const;
+
+  it("names an approval only on a Teams events selection", () => {
+    for (const teamsApproval of ["full", "submit", "sign_in"]) {
+      const selection = { ...teams, teamsApproval };
+      expect(connectorReturnSelectionSchema.parse(selection)).toEqual(
+        selection,
+      );
+    }
+    const fromARow = { ...teams, botAddress: "bot-address" };
+    expect(connectorReturnSelectionSchema.parse(fromARow)).toEqual(fromARow);
+    for (const refused of [
+      { ...teams, teamsApproval: "each" },
+      { ...teams, teamsApproval: undefined, botAddress: "bot-address" },
+      { ...teams, catalogueId: "linear" },
+      {
+        ...teams,
+        part: "tools",
+        offer: { tools: "disconnected", events: "disconnected" },
+        actionSnapshot: {
+          tools: {
+            serverId: SERVER_ID,
+            updatedAt: "2026-12-23T00:00:00.000Z",
+          },
+          install: null,
+        },
+        serverId: SERVER_ID,
+      },
+    ])
+      expect(connectorReturnSelectionSchema.safeParse(refused).success).toBe(
+        false,
+      );
+  });
+
+  it("reads the capability as absent when the server is older or says something unknown", () => {
+    const older = {
+      version: 1,
+      providers: ["teams"],
+      fixedMcpCatalogueIds: [],
+    };
+    for (const teamsOwnApps of [undefined, false, { v: 2 }])
+      expect(
+        connectorReturnCapabilitiesReaderSchema.parse({
+          ...older,
+          teamsOwnApps,
+        }).teamsOwnApps,
+      ).toBeUndefined();
+    expect(
+      connectorReturnCapabilitiesReaderSchema.parse({
+        ...older,
+        teamsOwnApps: true,
+      }).teamsOwnApps,
+    ).toBe(true);
+  });
+});
+
+describe("connector return that an admin still has to approve", () => {
+  const returned = {
+    kind: "return",
+    scheme: "traycer",
+    attemptId: ATTEMPT_ID,
+    receipt: PROOF,
+    code: "ABCD1234",
+    expiresAtMs: 1_800_000_000_000,
+    copied: false,
+  };
+
+  it("says so only as false, which the lenient reader keeps and any other value it drops", () => {
+    const waiting = { ...returned, approved: false };
+    expect(connectorReturnReceiveAnswerSchema.parse(waiting)).toEqual(waiting);
+    expect(connectorReturnReceiveAnswerReaderSchema.parse(waiting)).toEqual(
+      waiting,
+    );
+    for (const approved of [true, "no"]) {
+      const answer = { ...returned, approved };
+      expect(connectorReturnReceiveAnswerSchema.safeParse(answer).success).toBe(
+        false,
+      );
+      expect(
+        connectorReturnReceiveAnswerReaderSchema.parse(answer),
+      ).toStrictEqual({ ...returned, approved: undefined });
+    }
+  });
+});
+
+describe("connector return admin approval link", () => {
+  const refusal = { kind: "refused", code: "service_permission", reason: null };
+
+  it("accepts only an https link, and the reader drops only a bad one", () => {
+    const linked = envelope({
+      ...refusal,
+      approvalUrl: "https://slack.com/admin/approve",
+    });
+    expect(connectorReturnEnvelopeSchema.parse(linked)).toEqual(linked);
+    expect(connectorReturnEnvelopeReaderSchema.parse(linked)).toEqual(linked);
+
+    const insecure = envelope({
+      ...refusal,
+      approvalUrl: "http://slack.com/admin/approve",
+    });
+    expect(connectorReturnEnvelopeSchema.safeParse(insecure).success).toBe(
+      false,
+    );
+    expect(connectorReturnEnvelopeReaderSchema.parse(insecure)).toEqual(
+      envelope(refusal),
+    );
+  });
+});
+
+describe("the accounts of a refused sign-in", () => {
+  const refusal = {
+    kind: "refused",
+    code: "connector_account_mismatch",
+    reason: null,
+  };
+
+  it.each([{ signedIn: "globex", connected: "acme" }, { signedIn: "globex" }])(
+    "names %o to the app",
+    (accounts) => {
+      const named = envelope({ ...refusal, accounts });
+      expect(connectorReturnEnvelopeSchema.parse(named)).toEqual(named);
+      expect(connectorReturnEnvelopeReaderSchema.parse(named)).toEqual(named);
+    },
+  );
+
+  it("never names only the account that the bots use", () => {
+    const half = envelope({ ...refusal, accounts: { connected: "acme" } });
+    expect(connectorReturnEnvelopeSchema.safeParse(half).success).toBe(false);
+    expect(connectorReturnEnvelopeReaderSchema.parse(half)).toEqual(
+      envelope(refusal),
+    );
+  });
+});
+
+describe("connector return browser answers", () => {
+  const names = {
+    workspaceLabel: "Acme Labs",
+    environmentName: "Personal",
+    botName: "Juno",
+    connectorName: "Acme tools",
+    catalogueId: "slack",
+  };
+  const retry = { scheme: "traycer", attemptId: ATTEMPT_ID };
+  const refusedExtras = {
+    reason: "admin_approval",
+    cause: "service_permission",
+    reference: "7F3A-91C2",
+    approvalUrl: "https://slack.com/admin/approve",
+    accounts: { signedIn: "globex", connected: "acme" },
+    retry,
+    adminMessage: true,
+  };
+
+  it.each([
+    [
+      "a receipt",
+      {
+        kind: "return",
+        scheme: null,
+        attemptId: ATTEMPT_ID,
+        receipt: PROOF,
+        code: "01234567",
+        expiresAtMs: 1_800_000_000_000,
+        copied: false,
+      },
+      { ...names, retry },
+    ],
+    [
+      "a project choice",
+      {
+        kind: "choose-projects",
+        attemptId: ATTEMPT_ID,
+        projects: { items: [{ id: "1", name: "Web" }], more: false },
+        expiresAtMs: 1_800_000_000_000,
+      },
+      { ...names, retry },
+    ],
+    [
+      "a refusal",
+      { kind: "refused", code: "access_denied" },
+      { ...names, ...refusedExtras },
+    ],
+  ])("reads %s with or without the new fields", (_name, answer, extras) => {
+    for (const written of [answer, { ...answer, ...extras }]) {
+      expect(connectorReturnReceiveAnswerSchema.parse(written)).toEqual(
+        written,
+      );
+      expect(connectorReturnReceiveAnswerReaderSchema.parse(written)).toEqual(
+        written,
+      );
+    }
+  });
+
+  it.each([
+    ["workspaceLabel", ""],
+    ["cause", "a_later_cause"],
+    ["reason", "Not A Key"],
+    ["reference", "7f3a-91c2"],
+    ["approvalUrl", "http://slack.com/admin/approve"],
+    ["retry", { scheme: null, attemptId: ATTEMPT_ID }],
+    ["adminMessage", false],
+  ])("drops a bad %s and keeps the answer", (field, value) => {
+    const answer = { kind: "refused", code: "access_denied" };
+    const bad = { ...answer, [field]: value };
+    expect(connectorReturnReceiveAnswerSchema.safeParse(bad).success).toBe(
+      false,
+    );
+    expect(connectorReturnReceiveAnswerReaderSchema.parse(bad)).toStrictEqual({
+      ...answer,
+      [field]: undefined,
+    });
+  });
+
+  it("reads a project choice whose list GitLab could not give", () => {
+    const answer = {
+      kind: "choose-projects",
+      attemptId: ATTEMPT_ID,
+      projects: null,
+      expiresAtMs: 1_800_000_000_000,
+    };
+
+    expect(connectorReturnReceiveAnswerSchema.parse(answer)).toEqual(answer);
+    expect(connectorReturnReceiveAnswerReaderSchema.parse(answer)).toEqual(
+      answer,
+    );
+  });
+
+  it("reads a project choice with everything the page shows", () => {
+    const group = { id: "9", name: "acme/payments", count: 4, selected: true };
+    const answer = {
+      kind: "choose-projects",
+      attemptId: ATTEMPT_ID,
+      projects: { items: [], more: false },
+      account: "sam-acme",
+      groups: [group],
+      all: false,
+      selected: ["1"],
+      loses: ["acme/old"],
+      expiresAtMs: 1_800_000_000_000,
+    };
+    const newer = { ...answer, groups: [{ ...group, extra: true }] };
+
+    expect(connectorReturnReceiveAnswerSchema.parse(answer)).toEqual(answer);
+    expect(connectorReturnReceiveAnswerSchema.safeParse(newer).success).toBe(
+      false,
+    );
+    expect(connectorReturnReceiveAnswerReaderSchema.parse(newer)).toEqual(
+      answer,
+    );
+  });
+
+  it("answers a cancel, with or without the way back to the app", () => {
+    for (const answer of [
+      { kind: "cancelled" },
+      { kind: "cancelled", retry },
+    ]) {
+      expect(connectorReturnProjectsCancelAnswerSchema.parse(answer)).toEqual(
+        answer,
+      );
+    }
+    const newer = { kind: "cancelled", retry, extra: true };
+    expect(
+      connectorReturnProjectsCancelAnswerSchema.safeParse(newer).success,
+    ).toBe(false);
+    expect(
+      connectorReturnProjectsCancelAnswerReaderSchema.parse(newer),
+    ).toEqual({ kind: "cancelled", retry });
+  });
+
+  it("reads how an attempt stands, and keeps it past a bad optional field", () => {
+    const connected = {
+      kind: "connected",
+      workspaceLabel: "Acme Labs",
+      botName: "Juno",
+    };
+    expect(connectorReturnOutcomeAnswerSchema.parse(connected)).toEqual(
+      connected,
+    );
+    const refused = { kind: "refused", code: "access_denied" };
+    const cancelled = { kind: "cancelled" };
+    for (const written of [
+      { kind: "unknown" },
+      cancelled,
+      { ...cancelled, retry, adminMessage: true },
+      refused,
+      { ...refused, ...refusedExtras },
+    ]) {
+      expect(connectorReturnOutcomeAnswerSchema.parse(written)).toEqual(
+        written,
+      );
+    }
+    const bad = { ...refused, reference: "nope" };
+    expect(connectorReturnOutcomeAnswerSchema.safeParse(bad).success).toBe(
+      false,
+    );
+    expect(connectorReturnOutcomeAnswerReaderSchema.parse(bad)).toStrictEqual({
+      ...refused,
+      reference: undefined,
+    });
+  });
+
+  it("reads a request to an owner with or without the account and its link", () => {
+    for (const written of [
+      { kind: "awaiting_approval" },
+      { kind: "awaiting_approval", accountLogin: null, ownerLink: null },
+      {
+        kind: "awaiting_approval",
+        accountLogin: "globex",
+        ownerLink: "https://traycer.ai/connect/github/acme-team/globex",
+      },
+    ]) {
+      expect(connectorReturnOutcomeAnswerSchema.parse(written)).toEqual(
+        written,
+      );
+      expect(connectorReturnOutcomeAnswerReaderSchema.parse(written)).toEqual(
+        written,
+      );
+    }
+    const bad = {
+      kind: "awaiting_approval",
+      accountLogin: "",
+      ownerLink: "http://traycer.ai/connect/github/acme-team/globex",
+    };
+    expect(connectorReturnOutcomeAnswerSchema.safeParse(bad).success).toBe(
+      false,
+    );
+    expect(connectorReturnOutcomeAnswerReaderSchema.parse(bad)).toStrictEqual({
+      kind: "awaiting_approval",
+      accountLogin: undefined,
+      ownerLink: undefined,
+    });
+  });
+
+  it.each(["github-accounts", "github-switch"])(
+    "reads %s as how an attempt stands",
+    (kind) => {
+      expect(connectorReturnOutcomeAnswerSchema.parse({ kind })).toEqual({
+        kind,
+      });
+    },
+  );
+});
+
+describe("connector return organization choice", () => {
+  const acme = { id: "org-1", name: "Acme", slug: "acme" };
+  const choice = {
+    kind: "choose-organization",
+    state: PROOF,
+    organizations: [acme],
+    expiresAtMs: 1_800_000_000_000,
+  };
+
+  it("offers at least one organization", () => {
+    for (const schema of [
+      connectorReturnReceiveAnswerSchema,
+      connectorReturnReceiveAnswerReaderSchema,
+    ]) {
+      expect(schema.parse(choice)).toEqual(choice);
+      expect(schema.safeParse({ ...choice, organizations: [] }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe("connector return organization label", () => {
+  it.each([
+    ["waiting", { kind: "waiting" }],
+    ["refused", { kind: "refused", code: "sentry_not_member", reason: null }],
+  ])("is optional on a %s attempt", (_kind, result) => {
+    for (const written of [
+      envelope(result),
+      envelope({ ...result, workspaceLabel: "Acme" }),
+    ]) {
+      expect(connectorReturnEnvelopeSchema.parse(written)).toEqual(written);
+      expect(connectorReturnEnvelopeReaderSchema.parse(written)).toEqual(
+        written,
+      );
+    }
+  });
+});
+
+describe("approval link with a token in its fragment", () => {
+  const tokenLink = "https://traycer.ai/sentry/approve#tok_abc123";
+
+  it("is kept on refusal envelopes and browser answers, while authorize stays fragment-free", () => {
+    const refusalEnvelope = envelope({
+      kind: "refused",
+      code: "sentry_admin_required",
+      reason: null,
+      approvalUrl: tokenLink,
+    });
+    expect(connectorReturnEnvelopeSchema.parse(refusalEnvelope)).toEqual(
+      refusalEnvelope,
+    );
+    expect(connectorReturnEnvelopeReaderSchema.parse(refusalEnvelope)).toEqual(
+      refusalEnvelope,
+    );
+
+    const refusalAnswer = {
+      kind: "refused",
+      code: "sentry_admin_required",
+      approvalUrl: tokenLink,
+    };
+    for (const schema of [
+      connectorReturnReceiveAnswerSchema,
+      connectorReturnReceiveAnswerReaderSchema,
+      connectorReturnOutcomeAnswerSchema,
+      connectorReturnOutcomeAnswerReaderSchema,
+    ]) {
+      expect(schema.parse(refusalAnswer)).toEqual(refusalAnswer);
+    }
+
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(
+        envelope({
+          kind: "authorize",
+          url: "https://sentry.io/oauth/authorize/#frag",
+        }),
+      ).success,
+    ).toBe(false);
+  });
+
+  it.each([
+    "http://traycer.ai/sentry/approve#tok_abc123",
+    "https://user@traycer.ai/sentry/approve#tok_abc123",
+    "https://traycer.ai/sentry/approve#tok bad",
+    "https://traycer.ai/sentry/approve#tok\\bad",
+  ])("refuses and drops an unsafe approval link %s", (badUrl) => {
+    const refusal = {
+      kind: "refused",
+      code: "sentry_admin_required",
+      reason: null,
+    };
+    expect(
+      connectorReturnEnvelopeSchema.safeParse(
+        envelope({ ...refusal, approvalUrl: badUrl }),
+      ).success,
+    ).toBe(false);
+    expect(
+      connectorReturnEnvelopeReaderSchema.parse(
+        envelope({ ...refusal, approvalUrl: badUrl }),
+      ),
+    ).toEqual(envelope(refusal));
+
+    const answer = { kind: "refused", code: "sentry_admin_required" };
+    expect(
+      connectorReturnReceiveAnswerSchema.safeParse({
+        ...answer,
+        approvalUrl: badUrl,
+      }).success,
+    ).toBe(false);
+    expect(
+      connectorReturnReceiveAnswerReaderSchema.parse({
+        ...answer,
+        approvalUrl: badUrl,
+      }),
+    ).toStrictEqual({ ...answer, approvalUrl: undefined });
   });
 });

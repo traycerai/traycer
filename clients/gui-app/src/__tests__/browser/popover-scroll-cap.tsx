@@ -151,7 +151,11 @@ if (SURFACE === "resources") {
             restricted: null,
           });
         });
-        return { close: () => undefined, setDemand: () => undefined };
+        return {
+          close: () => undefined,
+          setDemand: () => undefined,
+          refreshNames: () => undefined,
+        };
       },
     }),
   );

@@ -1,3 +1,7 @@
+import type {
+  RemoteMcpLoginRequest,
+  RemoteMcpLoginResult,
+} from "@traycer/protocol/host/mcp-remote-login";
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import {
   applyHostPqKeySignal,
@@ -104,6 +108,8 @@ import type {
   INotificationHost,
   IRendererCrashTelemetryHost,
   IRunnerHost,
+  IWebhookLinkSource,
+  OpenedWebhookLink,
   ISecureStorage,
   IServiceHost,
   ITokenStore,
@@ -208,6 +214,8 @@ import type {
   SandboxVersionPolicyFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionIndicator,
@@ -229,6 +237,8 @@ import type {
   SandboxPatchRequest,
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
+import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -363,6 +373,11 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult>;
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult>;
   endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
@@ -459,6 +474,9 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     code: string,
   ): Promise<RetainedStepUpVerifyFetchResult>;
+  readonly remoteMcpLogin?: (
+    request: RemoteMcpLoginRequest,
+  ) => Promise<RemoteMcpLoginResult>;
   openExternalLink(url: string): Promise<void>;
   getRegisteredUrlSchemes(
     schemes: readonly string[],
@@ -473,6 +491,9 @@ export interface DesktopPreloadBridge {
     handler: (delivery: ConnectorReturnDelivery) => void,
   ): Disposable;
   setConnectorReturnOwners?(attemptIds: readonly string[]): void;
+  onConnectorLink?(handler: (link: ConnectorLink) => void): Disposable;
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable;
+  onWebhookLink?(handler: (link: OpenedWebhookLink) => void): Disposable;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
   };
@@ -968,7 +989,9 @@ export interface DesktopWindowsBridge {
     completion: MarkedDraftMoveCompletion | null,
   ): Promise<boolean>;
   ownership: {
-    snapshot(): Promise<readonly OwnershipEntry[]>;
+    snapshot(
+      admission: number | undefined,
+    ): Promise<readonly OwnershipEntry[] | null>;
     claim(tabId: string, epicId: string): Promise<OwnershipClaimResult>;
     release(tabId: string): Promise<void>;
     onChange(handler: (entries: readonly OwnershipEntry[]) => void): {
@@ -1019,6 +1042,9 @@ export interface DesktopRunnerHostOptions {
  * process environment, so it is already a plain string when we read it here.
  */
 export class DesktopRunnerHost implements IRunnerHost {
+  readonly remoteMcpLogin?: (
+    request: RemoteMcpLoginRequest,
+  ) => Promise<RemoteMcpLoginResult>;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
   readonly environmentTransport = fetchEnvironmentTransport;
@@ -1096,6 +1122,8 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
+    if (options.bridge.remoteMcpLogin)
+      this.remoteMcpLogin = options.bridge.remoteMcpLogin;
     this.signInUrl = options.signInUrl;
     this.authnBaseUrl = options.bridge.authnBaseUrl;
     this.relayBaseUrl = options.bridge.relayBaseUrl;
@@ -1408,6 +1436,10 @@ export class DesktopRunnerHost implements IRunnerHost {
   readonly linkCodeScanner = null;
   readonly deviceDescriber = null;
   readonly linkLoginDeepLinks = null;
+  readonly webhookLinks: IWebhookLinkSource = {
+    onOpened: (handler) =>
+      this.bridge.onWebhookLink?.(handler) ?? { dispose: () => undefined },
+  };
 
   mintLinkLoginCode(
     bearerToken: string,
@@ -1629,6 +1661,14 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.mintVoiceSession(bearerToken, request);
   }
 
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult> {
+    return this.bridge.answerVoiceCard(bearerToken, voiceSessionId, request);
+  }
+
   endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
@@ -1710,7 +1750,7 @@ export class DesktopRunnerHost implements IRunnerHost {
   ): Promise<SandboxLifecycleVerbFetchResult> {
     const args = [bearerToken, sandboxId, verb, gesture, timeoutMs] as const;
     const wait = waitForCapacity === true && this.supportsCapacityWait();
-    if (verb === "suspend" && force === true)
+    if ((verb === "suspend" || verb === "stop") && force === true)
       return this.bridge.runSandboxVerb(
         ...args,
         false,
@@ -1804,6 +1844,16 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   setConnectorReturnOwners(attemptIds: readonly string[]): void {
     this.bridge.setConnectorReturnOwners?.(attemptIds);
+  }
+
+  onConnectorLink(handler: (link: ConnectorLink) => void): Disposable {
+    return (
+      this.bridge.onConnectorLink?.(handler) ?? { dispose: () => undefined }
+    );
+  }
+
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable {
+    return toDisposable(this.bridge.onConnectorAppLink(handler));
   }
 
   onAuthCallback(handler: () => void): Disposable {

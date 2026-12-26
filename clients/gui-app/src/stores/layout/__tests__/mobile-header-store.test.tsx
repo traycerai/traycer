@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   epicTabRightActionsKey,
+  historyRightActionsKey,
   landingTerminalRightActionsKey,
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
@@ -75,9 +76,9 @@ describe("useMobileHeaderStore right-actions registry", () => {
  * The display policy: the presented surface picks the entry. A focused draft
  * owns ITS landing terminal entry - keyed per hosting page, so a focus move
  * between two start pages never resolves the departing page's toggle; an epic
- * tab owns its own keyed entry; History and Settings present no surface
- * actions, which is what keeps a retained surface's registration from leaking
- * into their header; no focus at all presents nothing.
+ * tab owns its own keyed entry, and so does the History page; Settings presents
+ * no surface actions, which is what keeps a retained surface's registration
+ * from leaking into its header; no focus at all presents nothing.
  */
 describe("resolveMobileHeaderRightActionsKey", () => {
   it("resolves a draft to that draft's landing terminal entry", () => {
@@ -99,10 +100,13 @@ describe("resolveMobileHeaderRightActionsKey", () => {
     ).toBe(epicTabRightActionsKey("tab-1"));
   });
 
-  it("resolves History and Settings to no entry", () => {
+  it("resolves the History tab to the page's History entry", () => {
     expect(
       resolveMobileHeaderRightActionsKey({ kind: "history", id: "history" }),
-    ).toBeNull();
+    ).toBe(historyRightActionsKey("page"));
+  });
+
+  it("resolves Settings to no entry", () => {
     expect(
       resolveMobileHeaderRightActionsKey({ kind: "settings", id: "settings" }),
     ).toBeNull();

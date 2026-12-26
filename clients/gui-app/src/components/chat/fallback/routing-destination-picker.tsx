@@ -364,6 +364,7 @@ export function RoutingDestinationPicker(props: {
     () => ({
       trigger,
       providerSwitchModel: routingProviderSwitchModel,
+      listsHarness: null,
       selectionMarked: true,
       openRef,
       closeRef,

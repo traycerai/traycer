@@ -98,7 +98,10 @@ import { SidebarContent } from "@/components/ui/sidebar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useArtifactTreeSurface } from "./artifact-tree-surface";
+import {
+  FINGER_ARTIFACT_RESULT_CLASS,
+  useArtifactTreeSurface,
+} from "./artifact-tree-surface";
 import {
   ArtifactResultRevealButton,
   ArtifactSearchStatus,
@@ -429,7 +432,12 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
       // to nothing and is reported in place instead of opening anything.
       if (indexSession === null) {
         open(
-          epicNodeRefForNodeId(handle.store.getState(), hit.artifactId, hostId),
+          epicNodeRefForNodeId(
+            handle.store.getState(),
+            hit.artifactId,
+            hostId,
+            activeHostId,
+          ),
         );
         return;
       }
@@ -771,6 +779,7 @@ const ArtifactSearchResultRow = memo(function ArtifactSearchResultRow(
   props: ArtifactSearchResultRowProps,
 ) {
   const { hit, active, stale, onActivate, onHover } = props;
+  const fingerSized = useArtifactTreeSurface()?.revealRowControls ?? false;
   const title = displayTitle(hit.title, hit.kind);
   // The RPC breadcrumb includes the artifact's own folder slug last; drop it so
   // only the ancestor trail shows (the title already names the artifact) -
@@ -784,7 +793,13 @@ const ArtifactSearchResultRow = memo(function ArtifactSearchResultRow(
     hit.status !== null && Object.hasOwn(STATUS_DOT_CLASSES, hit.status);
 
   return (
-    <li role="presentation" className="flex min-w-0 items-start">
+    <li
+      role="presentation"
+      className={cn(
+        "flex min-w-0",
+        fingerSized ? "items-center" : "items-start",
+      )}
+    >
       <div
         id={props.optionId}
         role="option"
@@ -793,6 +808,7 @@ const ArtifactSearchResultRow = memo(function ArtifactSearchResultRow(
         aria-disabled={stale}
         className={cn(
           "min-w-0 flex-1 cursor-pointer rounded-md px-2 py-1.5 outline-none",
+          fingerSized && FINGER_ARTIFACT_RESULT_CLASS,
           active ? "bg-accent" : "hover:bg-accent/50",
           stale && "opacity-60",
         )}

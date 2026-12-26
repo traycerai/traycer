@@ -51,18 +51,12 @@ interface GestureInput {
 
 type Navigation = "ArrowUp" | "ArrowDown" | "Home" | "End";
 
-function nextIndex(
-  key: Navigation,
-  current: number,
-  count: number,
-  startAfterChecked: boolean,
-): number {
+function nextIndex(key: Navigation, current: number, count: number): number {
   if (key === "Home") return 0;
   if (key === "End") return count - 1;
   if (current >= 0)
     return (current + (key === "ArrowDown" ? 1 : -1) + count) % count;
-  if (key === "ArrowUp") return count - 1;
-  return startAfterChecked && count > 1 ? 1 : 0;
+  return key === "ArrowUp" ? count - 1 : 0;
 }
 
 /** Bind intent to what the person saw. A refresh can revoke it, but only input can arm it. */
@@ -129,16 +123,15 @@ export function useHostChoiceGestures({
     // Inspection revokes activation. Only a fresh move can use the inspected
     // row as its starting point, and only while the same row is still live.
     const origin = active ?? keyboardOrigin;
-    const index = origin ? rows.findIndex((row) => sameRow(origin, row)) : -1;
-    const row =
-      rows[
-        nextIndex(
-          key,
-          index,
-          rows.length,
-          shortlist && rows[0].hostId === selectedId,
-        )
-      ];
+    const originIndex = origin
+      ? rows.findIndex((row) => sameRow(origin, row))
+      : -1;
+    // With nothing highlighted, the shortlist moves from the checked row.
+    const index =
+      originIndex < 0 && shortlist
+        ? rows.findIndex((row) => row.hostId === selectedId)
+        : originIndex;
+    const row = rows[nextIndex(key, index, rows.length)];
     setHighlight(row);
     return row;
   }

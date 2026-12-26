@@ -154,6 +154,21 @@ export function landingDraftIsRetired(draftId: string): boolean {
   return landingDraftAdmission(draftId) === "retired";
 }
 
+/**
+ * {@link landingDraftIsRetired} for a caller that holds main's complete list.
+ * Main is asked only about a draft whose receipt this window still holds:
+ * the question hands main a receipt it lacks.
+ */
+export function landingDraftIsRetiredByList(
+  draftId: string,
+  retiredIds: ReadonlySet<string>,
+): boolean {
+  return (
+    retiredIds.has(draftId) ||
+    (readRetirement(draftId) !== undefined && landingDraftIsRetired(draftId))
+  );
+}
+
 /** Admission for draft data that can lag a desktop delivery notice. */
 export function landingDraftAdmission(draftId: string): LandingDraftAdmission {
   const retirement = readRetirement(draftId);

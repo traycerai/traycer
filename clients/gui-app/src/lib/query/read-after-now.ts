@@ -3,8 +3,9 @@ import { notifyManager, type QueryClient } from "@tanstack/react-query";
 /**
  * Calls `onAnswer` once, at the first good answer to a read that the entry
  * `queryHash` names begins after this call, whoever starts it. The answer to a
- * read already under way does not count, and after a failed read the wait goes
- * on to the next good one. Returns the stop.
+ * read already under way does not count, nor does data the app put there
+ * itself, and after a failed read the wait goes on to the next good one.
+ * Returns the stop.
  */
 export function onReadAfterNow(input: {
   readonly queryClient: QueryClient;
@@ -27,8 +28,10 @@ export function onReadAfterNow(input: {
   });
   const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
     if (event.type !== "updated" || event.query.queryHash !== queryHash) return;
-    if (event.action.type === "fetch") begun = true;
-    else if (event.action.type === "success" && begun) answered();
+    const { action } = event;
+    if (action.type === "fetch") begun = true;
+    else if (action.type === "success" && action.manual !== true && begun)
+      answered();
   });
   return stop;
 }

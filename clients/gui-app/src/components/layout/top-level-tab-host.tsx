@@ -1,8 +1,8 @@
 import { SoundtrackPlaybackControls } from "@/components/soundtrack/soundtrack-playback-controls";
 import {
   Suspense,
+  memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -15,7 +15,6 @@ import {
   type RefObject,
 } from "react";
 import { useDroppable } from "@dnd-kit/core";
-import { useNavigate } from "@tanstack/react-router";
 import { useShallow } from "zustand/react/shallow";
 import { cn } from "@/lib/utils";
 import { browserGuestCssSheetAnchorName } from "@/lib/browser-view/guest/persistent-browser-guest-host";
@@ -34,11 +33,6 @@ import {
 } from "@/stores/tabs/use-header-tabs";
 import { useDraftTaskReservations } from "@/stores/home/pending-task";
 import { useTabsStore } from "@/stores/tabs/store";
-import { useRegionShown } from "@/lib/layout-overrides";
-import { homeHeaderTab } from "@/stores/tabs/kinds/home";
-import { startNewTask } from "@/components/task-bots/new-conversation-actions";
-import { draftTabIntent, navigateToTabIntent } from "@/lib/tab-navigation";
-import { resumableLandingDraftId } from "@/stores/home/landing-draft-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import {
   acknowledgeEvictedSurfacesLeft,
@@ -77,6 +71,8 @@ import {
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { TabSurfaceActivityProvider } from "./tab-surface-activity";
+import { TaskChatOwners } from "./task-chat-owners";
+import { TaskEntranceLayer } from "./task-entrance-layer";
 import { SurfacePresentationBoundary } from "./surface-presentation-boundary";
 import {
   TopLevelSurfaceOwnActivationContext,
@@ -88,7 +84,6 @@ import {
   retainedTopLevelSurfaceKeys,
 } from "@/stores/tabs/top-level-surface-retention";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
-import { STABLE_TILE_SURFACE_HOST_ENABLED } from "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
 import { useRemeasureMovedSurfaces } from "@/components/epic-canvas/surface-host/use-remeasure-moved-surfaces";
 import {
@@ -123,23 +118,6 @@ export function TopLevelTabHost() {
   const surfaceFocusIntents = useRef(
     new Map<string, PaneActivationFocusIntent>(),
   );
-  const homeTabEnabled = useRegionShown("homeTab");
-  // Home holds the selection as `activeItemId === null`, so it is the one
-  // surface whose visibility is not a question about `items`.
-  const homeIsActive = homeTabEnabled && activeItemId === null;
-  // Home mounts on its FIRST activation and stays mounted from then on. Its
-  // surface reads live cross-task streams - running agents, pending prompts,
-  // every mounted epic's projection - so it has to be warm the moment the user
-  // comes back to it, which is why it is never unmounted once opened. But a
-  // window that never opens Home should pay none of that, and mounting on the
-  // flag alone charged every window for the life of the session. The latch is
-  // adjusted during render rather than in an effect - the same pattern
-  // `useMountedSurfaceKeys` uses below - so the activating render is the one
-  // that mounts, with no empty frame in between.
-  const [homeHasBeenActive, setHomeHasBeenActive] = useState(false);
-  if (homeIsActive && !homeHasBeenActive) setHomeHasBeenActive(true);
-  const homeIsMounted = homeTabEnabled && homeHasBeenActive;
-  useHomeTabDisabledFallback(homeTabEnabled, activeItemId);
   const hostBoundsRef = useRef<HTMLDivElement | null>(null);
   const [previewRatio, setPreviewRatio] = useState<number | null>(null);
   const activeItem = items.find((item) => item.id === activeItemId) ?? null;
@@ -196,17 +174,12 @@ export function TopLevelTabHost() {
     );
     if (left.length > 0) acknowledgeEvictedSurfacesLeft(left);
   }, [availableRefKeys, evictionHold, mountedRefKeys]);
-  const homeMount = useMemo<MountedTopLevelSurface>(
-    () => ({
-      tab: homeHeaderTab(),
-      owner: homeHeaderTab(),
-      placement: homeIsActive ? { kind: "single" } : { kind: "hidden" },
-      activity: { visible: homeIsActive, focused: homeIsActive },
-    }),
-    [homeIsActive],
-  );
   const activateSurface = useTopLevelSurfaceActivator();
   const pendingTaskTabs = usePendingTaskTabs();
+  const taskTabs = useMemo(
+    () => [...headerTabs, ...pendingTaskTabs.values()],
+    [headerTabs, pendingTaskTabs],
+  );
   // A hosted tile resolves the surface it is in; a pending task's surface is
   // selected as its draft.
   const ownersBySurfaceKey = useMemo(() => {
@@ -269,13 +242,7 @@ export function TopLevelTabHost() {
     >
       <PhaseMigrationControllerHost />
       <TaskMoveControllerHost />
-      {homeIsMounted ? (
-        <TopLevelSurfaceMount
-          mount={homeMount}
-          activateSurface={activateSurface}
-          surfaceFocusIntents={surfaceFocusIntents}
-        />
-      ) : null}
+      <TaskChatOwners tabs={taskTabs} />
       {mounts.map((mount) => (
         <TopLevelSurfaceMount
           key={tabRefKey(mount.tab)}
@@ -284,14 +251,19 @@ export function TopLevelTabHost() {
           surfaceFocusIntents={surfaceFocusIntents}
         />
       ))}
-      {STABLE_TILE_SURFACE_HOST_ENABLED ? (
-        <HostedTileSurfaceHostMount
-          tabsByRefKey={ownersBySurfaceKey}
-          activeItem={activeItem}
-          activateSurface={activateSurface}
-          surfaceFocusIntents={surfaceFocusIntents}
-        />
-      ) : null}
+      <HostedTileSurfaceHostMount
+        tabsByRefKey={ownersBySurfaceKey}
+        activeItem={activeItem}
+        activateSurface={activateSurface}
+        surfaceFocusIntents={surfaceFocusIntents}
+      />
+      <TaskEntranceLayer
+        frontTabId={
+          mounts.find(
+            ({ tab, activity }) => tab.kind === "epic" && activity.focused,
+          )?.tab.id ?? null
+        }
+      />
       {renderedActiveItem?.kind === "split" ? (
         <>
           <FillableSplitSlots item={renderedActiveItem} />
@@ -520,9 +492,7 @@ function TopLevelSurfaceMount(props: {
               visible={mount.activity.visible}
               focused={mount.activity.focused}
             >
-              {mount.tab.kind === "home" ||
-              mount.tab.kind === "draft" ||
-              mount.tab.kind === "settings" ? (
+              {mount.tab.kind === "draft" || mount.tab.kind === "settings" ? (
                 <SoundtrackPlaybackControls placement="surface" />
               ) : null}
               {/* A retained hidden tab must start its loading delay only when
@@ -532,7 +502,7 @@ function TopLevelSurfaceMount(props: {
                   mount.activity.visible ? <DelayedRoutePendingScreen /> : null
                 }
               >
-                <TabSurface tab={mount.tab} />
+                <TabSurface tab={mount.tab} visible={mount.activity.visible} />
               </Suspense>
             </SurfacePresentationBoundary>
           </TabSurfaceActivityProvider>
@@ -542,58 +512,6 @@ function TopLevelSurfaceMount(props: {
   );
 }
 
-/**
- * Turning the Home tab off while Home is the selected surface would leave the
- * window with `activeItemId === null` and nothing rendering it. Start New is
- * where that selection goes: it is the other surface reachable with no task
- * open, and it is what `/` resolved to before Home existed.
- *
- * Keyed on the FLIP, not on the flag's value: an app that boots with Home off
- * and an empty strip is the ordinary pre-Home empty state and must be left
- * exactly alone.
- *
- * IDEMPOTENT, and for the same reason `resolveSteppedLanding`'s draft arm is:
- * the existing Start New page is named explicitly, so toggling the setting off,
- * on, and off again re-selects the one draft instead of stacking a fresh tab
- * per flip. Only a window that has never had one mints.
- */
-function useHomeTabDisabledFallback(
-  enabled: boolean,
-  activeItemId: string | null,
-): void {
-  const navigate = useNavigate();
-  const previouslyEnabledRef = useRef(enabled);
-  useEffect(() => {
-    const previouslyEnabled = previouslyEnabledRef.current;
-    previouslyEnabledRef.current = enabled;
-    if (enabled || !previouslyEnabled || activeItemId !== null) return;
-    const existingDraftId = resumableLandingDraftId();
-    // REPLACE, because the entry being left is Home's own and Home has just
-    // stopped existing. Pushing over it puts a destination that renders
-    // nothing one Back press away, and Back is the one gesture a user
-    // reaches for when a surface changes under them.
-    if (existingDraftId === null) {
-      startNewTask({ replace: true });
-      return;
-    }
-    navigateToTabIntent(navigate, draftTabIntent(existingDraftId), {
-      replace: true,
-    });
-  }, [activeItemId, enabled, navigate]);
-}
-
-/**
- * The MRU keep-alive set, and the one surface deliberately left out of it.
- *
- * Home is mounted by `TopLevelTabHost` itself - latched on its first activation
- * and kept for the rest of the session - instead of competing for a slot here.
- * Two reasons: it reads live cross-task streams (running agents, pending
- * prompts) whose whole value is being warm the moment the user looks at them,
- * so an eviction after a few tab switches would defeat the surface's purpose;
- * and it has no strip ref, so there is no key for it to occupy a slot with in
- * the first place - `availableRefKeys` derives from `items`, which Home is
- * never in. It therefore cannot displace a task surface from the cap.
- */
 function useMountedSurfaceKeys(
   availableRefKeys: ReadonlyArray<string>,
   activeRefKeys: ReadonlyArray<string>,
@@ -763,7 +681,23 @@ function useFillableSlotDropActive(
   );
 }
 
-function TabSurface(props: { readonly tab: HeaderTab }): ReactNode {
+interface TabSurfaceProps {
+  readonly tab: HeaderTab;
+  readonly visible: boolean;
+}
+
+/**
+ * The host draws on every switch, for every mounted tab. The page of a tab that
+ * was hidden and stays hidden is not drawn with it. One being shown is, so
+ * nothing it reads while drawing is older than its showing.
+ */
+const TabSurface = memo(
+  TabSurfaceBody,
+  (previous, next) =>
+    !previous.visible && !next.visible && previous.tab === next.tab,
+);
+
+function TabSurfaceBody(props: TabSurfaceProps): ReactNode {
   switch (props.tab.kind) {
     case "epic":
       return <EpicTabSurface tab={props.tab} />;
@@ -775,8 +709,6 @@ function TabSurface(props: { readonly tab: HeaderTab }): ReactNode {
       return tabSurfaceDescriptor("history").render(props.tab);
     case "settings":
       return tabSurfaceDescriptor("settings").render(props.tab);
-    case "home":
-      return tabSurfaceDescriptor("home").render(props.tab);
   }
 }
 

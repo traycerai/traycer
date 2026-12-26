@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { tabRefKey } from "@/stores/tabs/layout";
 import type { HeaderTab } from "@/stores/tabs/types";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { assistantTabsOf } from "@/stores/tabs/assistant-tabs";
 import { fixedSystemTabItemId } from "@/stores/tabs/fixed-system-tabs";
 import { readTabStripLayout } from "@/stores/tabs/store";
 
@@ -17,10 +19,11 @@ export const useTabVisualOrderStore = create<{
 
 /**
  * `tabs` in the order the strip draws them; a tab it does not list follows, in
- * strip order. The person's Settings and History tabs drawn as fixed rows
- * above the desktop list (`fixedSystemTabItemId`) follow every other tab in
- * every view, Settings before History as their rows read, so a digit opens
- * the same tab whether the list is expanded or on the rail.
+ * strip order. The tabs drawn as fixed rows above the desktop list follow
+ * every other tab in every view, as their rows read: Tracy's
+ * (`assistantTabsOf`), then the person's Settings and History
+ * (`fixedSystemTabItemId`). So a digit opens the same tab whether the list is
+ * expanded or on the rail.
  */
 export function inVisualOrder(
   tabs: ReadonlyArray<HeaderTab>,
@@ -31,7 +34,11 @@ export function inVisualOrder(
     fixedSystemTabItemId(layout, kind) === null
       ? []
       : tabs.filter((tab) => tab.kind === kind);
-  const fixed = [...fixedOf("settings"), ...fixedOf("history")];
+  const fixed = [
+    ...assistantTabsOf(layout.items, tabs, readAssistantTaskId()).tabs,
+    ...fixedOf("settings"),
+    ...fixedOf("history"),
+  ];
   const rest = tabs.filter((tab) => !fixed.includes(tab));
   if (keys === null) return [...rest, ...fixed];
   const rank = new Map(keys.map((key, index) => [key, index]));

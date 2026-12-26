@@ -144,9 +144,10 @@ describe("kept words restored onto another computer's document", () => {
     expect(writesToServers(second.rig)).toBe(0);
   }, 20_000);
 
-  it("A line the writer replaced takes nothing from the same old line someone else added, where it may have been placed before the app closed", async () => {
+  it("A line the writer replaced takes nothing from a modified copy someone else added, where it may have been placed before the app closed", async () => {
     const name = nextName();
     const [old] = line();
+    const theirs = `${old} now`;
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
     await first.rig.type(first.edits.replace(0, old, "ask first"));
     await waitFor(async () =>
@@ -162,14 +163,14 @@ describe("kept words restored onto another computer's document", () => {
     const second = await startWorld({
       name,
       userId: FIRST_ACCOUNT,
-      makeBody: otherComputer(first, ["ask first", old]),
+      makeBody: otherComputer(first, ["ask first", theirs]),
       sessionRecords,
     });
 
     await waitFor(async () => {
       await second.rig.drive();
       expect(second.rig.snapshot()).toMatchObject({ held: null });
-      expect(second.rig.snapshot().shown).toContain(old);
+      expect(second.rig.snapshot().shown).toContain(theirs);
       expect(second.rig.snapshot().shown).toContain("ask first");
     });
   }, 20_000);

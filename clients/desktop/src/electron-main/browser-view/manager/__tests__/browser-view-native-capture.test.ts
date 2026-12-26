@@ -294,6 +294,24 @@ describe("BrowserViewNativeCapture input reporting", () => {
     expect(h.interactions).toEqual([h.entry]);
   });
 
+  it.each([
+    { trigger: "press", unsure: true },
+    { trigger: "keyboard", unsure: true },
+    { trigger: "wheel", unsure: false },
+  ] as const)(
+    "leaves a half-typed word unsure after a desktop $trigger: $unsure",
+    ({ trigger, unsure }) => {
+      const h = setup();
+      const { typedWord } = h.debugSessions.ensure(h.entry);
+      typedWord.replace("n", "caret", true, false);
+
+      h.capture.observeDesktopInput(h.entry, trigger);
+
+      const keys = typedWord.replace("ni", "open word", true, true);
+      expect(keys === null).toBe(unsure);
+    },
+  );
+
   it("reports takeover only while capture is running", () => {
     vi.useFakeTimers();
     const h = setup();
@@ -409,6 +427,74 @@ describe("BrowserViewNativeCapture window drawing", () => {
     source.start(CAPTURE_PARAMS, SILENT_SINK);
 
     expect(h.windowHolds).toEqual([]);
+  });
+
+  it("gives the debug session a drawn hold when touch gestures are enabled that holds and releases that tab's drawing", async () => {
+    const h = setup();
+    h.contents.debugger.responses.set("Page.getLayoutMetrics", {
+      cssVisualViewport: {
+        pageX: 0,
+        pageY: 0,
+        offsetX: 0,
+        offsetY: 0,
+        scale: 1,
+        clientWidth: 800,
+        clientHeight: 600,
+      },
+      cssContentSize: { width: 800, height: 600 },
+    });
+    const source = h.capture.createSource(h.entry);
+    assert(source.enableTouchGestures);
+    source.enableTouchGestures({
+      pageScale: () => undefined,
+      tapSettled: () => undefined,
+      touchGesture: () => undefined,
+      touchGlide: () => undefined,
+    });
+    const session = h.debugSessions.ensure(h.entry);
+    const lease = session.acquire();
+    await lease.ready();
+    h.contents.debugger.deferResponse("Input.dispatchTouchEvent", undefined);
+    void session.dispatch(
+      { kind: "root" },
+      {
+        kind: "cdpDispatchTouchEvent",
+        type: "touchStart",
+        touchPoints: [{ x: 40, y: 40, id: 1 }],
+        modifiers: null,
+        timestamp: null,
+        frameDocument: null,
+      },
+    );
+    await h.contents.debugger.until(() =>
+      h.contents.debugger.commands.some(
+        (command) => command.method === "Input.dispatchTouchEvent",
+      ),
+    );
+    expect(h.windowHolds).toEqual([]);
+
+    const onFirstDetach = (): void => {
+      h.contents.debugger.off("detach", onFirstDetach);
+      h.contents.debugger.rejectResponse(
+        "Input.dispatchTouchEvent",
+        undefined,
+        new Error("target closed while handling command"),
+      );
+      h.contents.debugger.deferResponse("Input.dispatchTouchEvent", undefined);
+    };
+    h.contents.debugger.on("detach", onFirstDetach);
+    lease.release();
+    await h.contents.debugger.until(() => h.windowHolds.length === 1);
+    expect(h.windowHolds).toEqual([h.entry]);
+
+    h.contents.debugger.resolveResponse(
+      "Input.dispatchTouchEvent",
+      undefined,
+      {},
+    );
+    await h.contents.debugger.until(() => !h.contents.debugger.isAttached());
+    expect(h.windowHolds).toEqual([]);
+    source.stop();
   });
 });
 
@@ -932,6 +1018,68 @@ describe("BrowserViewNativeCapture field reader", () => {
       source.stop();
     }
   });
+
+  it("refuses a letter for the old field once a page is there, while a further load runs", async () => {
+    const h = setup();
+    const { debugger: cdp } = h.contents;
+    cdp.responses.set("Page.getFrameTree", {
+      frameTree: { frame: { id: "main-frame" } },
+    });
+    cdp.responses.set("Page.createIsolatedWorld", { executionContextId: 77 });
+    cdp.responses.set("Runtime.evaluate", { result: { value: FIELD_SAMPLE } });
+    cdp.responses.set(`Runtime.evaluate:${BROWSER_FIELD_READER_STOP}`, {
+      result: { type: "undefined" },
+    });
+    const samples: BrowserFieldReaderSample[] = [];
+    const source = h.capture.createSource(h.entry);
+    const { enableTextField, setTextFieldObservation } = source;
+    if (enableTextField === undefined || setTextFieldObservation === undefined)
+      throw new Error("expected a source with a text field reader");
+    enableTextField(
+      (sample) => samples.push(sample),
+      () => undefined,
+    );
+    source.start(CAPTURE_PARAMS, SILENT_SINK);
+    try {
+      setTextFieldObservation(true, 1);
+      await vi.waitFor(() => expect(samples).toHaveLength(1));
+
+      h.capture.observeNavigation(h.entry, "start");
+      h.capture.observeNavigation(h.entry, "start");
+      h.capture.observeNavigation(h.entry, "commit");
+
+      await expect(
+        h.debugSessions.ensure(h.entry).dispatch(
+          { kind: "root" },
+          {
+            kind: "cdpApplyTextEdit",
+            operation: {
+              kind: "edit",
+              documentToken: FIELD_SAMPLE.documentToken,
+              targetToken: FIELD_SAMPLE.targetToken ?? "",
+              deleteBefore: 0,
+              deleteAfter: 0,
+              replaceComposing: false,
+              expectedSelection: null,
+              text: "x",
+              composing: false,
+            },
+          },
+        ),
+      ).resolves.toEqual({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "target-changed",
+        sample: null,
+        compositionNotSent: true,
+      });
+      expect(
+        cdp.commands.filter((command) => command.method === "Input.insertText"),
+      ).toEqual([]);
+    } finally {
+      source.stop();
+    }
+  });
 });
 
 describe("DesktopVideoHelperHost", () => {
@@ -1309,6 +1457,44 @@ describe("DesktopVideoHelperHost", () => {
       },
     };
   }
+
+  it("uses only a live helper's boolean false without changing the capture result", async () => {
+    const h = createVideoHelperHarness();
+    const owner = Symbol();
+    const failed = vi.fn();
+    const args = {
+      helperId: "vh",
+      owner,
+      entry: createNativeCaptureEntry(new FakeWebContents()),
+      url: "http://127.0.0.1:7777/browser-helper",
+      callbacks: h.callbacks,
+      viewportProbe: (expression: string) =>
+        expression === "check()" ? failed : null,
+    };
+    await h.host.openHelper(args);
+    const debug = h.createdViews[0]!.webContents.debugger;
+    const evaluate = (expression: string) =>
+      h.host.sendCdp("vh", owner, "Runtime.evaluate", { expression });
+    const miss = { result: { type: "boolean", value: false } };
+    debug.nextEvaluateResult = miss;
+    await evaluate("other()");
+    debug.nextEvaluateResult = { ...miss, exceptionDetails: {} };
+    await evaluate("check()");
+    debug.nextEvaluateResult = { result: { type: "number", value: 0 } };
+    await evaluate("check()");
+    expect(failed).not.toHaveBeenCalled();
+    debug.nextEvaluateResult = miss;
+    expect(await evaluate("check()")).toBe(miss);
+    expect(failed).toHaveBeenCalledTimes(1);
+    const later = Promise.withResolvers<unknown>();
+    debug.nextEvaluateResult = later.promise;
+    const stale = evaluate("check()");
+    await h.host.openHelper(args);
+    later.resolve(miss);
+    expect(await stale).toBe(miss);
+    expect(failed).toHaveBeenCalledTimes(1);
+    h.host.dispose();
+  });
 
   it("shares one hidden BrowserWindow across concurrent helpers and destroys it when the last closes", async () => {
     const h = createVideoHelperHarness();

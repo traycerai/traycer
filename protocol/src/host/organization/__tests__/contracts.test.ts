@@ -11,6 +11,12 @@ import {
   organizationCommandV10,
   organizationCommandV11,
   organizationCommandUpgradeV10ToV11,
+  organizationCommandV12,
+  organizationCommandUpgradeV11ToV12,
+  organizationReadV13,
+  organizationRefreshV12,
+  organizationRefreshV13,
+  organizationSubscribeV13,
   organizationCommandSchemaV10,
   organizationReadSchemaV10,
   organizationReadSchema,
@@ -384,13 +390,13 @@ describe("organization contract registry minors", () => {
     ).toEqual(v13Response);
   });
 
-  it("installs v1.0, v1.1 and v1.2 for unary organization reads", () => {
+  it("installs v1.0 to v1.3 for unary organization reads", () => {
     for (const method of [
       "organization.read",
       "organization.refresh",
     ] as const) {
       const line = hostRpcRegistry[method][1];
-      expect(line.latestMinor).toBe(2);
+      expect(line.latestMinor).toBe(3);
       expect(line.versions[0].contract.schemaVersion).toEqual({
         major: 1,
         minor: 0,
@@ -404,21 +410,99 @@ describe("organization contract registry minors", () => {
         major: 1,
         minor: 2,
       });
+      expect(line.versions[3].contract.schemaVersion).toEqual({
+        major: 1,
+        minor: 3,
+      });
     }
   });
 
   it("installs all subscribe minors while retaining the frozen v1.0 contract", () => {
     const line = hostStreamRpcRegistry["organization.subscribe"][1];
-    expect(line.latestMinor).toBe(2);
+    expect(line.latestMinor).toBe(3);
     expect(line.versions[0].contract).toBe(organizationSubscribeV10);
     expect(line.versions[1].contract).toBe(organizationSubscribeV11);
     expect(line.versions[2].contract).toBe(organizationSubscribeV12);
+    expect(line.versions[3].contract).toBe(organizationSubscribeV13);
   });
 
-  it("installs organization.command v1.0 and v1.1", () => {
+  it("installs organization.command v1.0 to v1.2", () => {
     const line = hostRpcRegistry["organization.command"][1];
-    expect(line.latestMinor).toBe(1);
+    expect(line.latestMinor).toBe(2);
     expect(line.versions[0].contract).toBe(organizationCommandV10);
     expect(line.versions[1].contract).toBe(organizationCommandV11);
+    expect(line.versions[2].contract).toBe(organizationCommandV12);
+  });
+});
+
+describe("label catalog ownership contract versions", () => {
+  const create = {
+    commandId: "command-1",
+    action: {
+      kind: "catalog",
+      command: {
+        operation: "create",
+        labelId: "label-1",
+        name: "Ops",
+        color: "#112233",
+        ownerId: "team-1",
+      },
+    },
+  };
+
+  it("carries a create's catalog owner from command v1.2 only", () => {
+    expect(organizationCommandV12.requestSchema.parse(create)).toEqual(create);
+    expect(
+      organizationCommandV11.requestSchema.parse(create).action,
+    ).not.toHaveProperty("command.ownerId");
+  });
+
+  it("upgrades a v1.1 command, a copy included, to v1.2 unchanged", () => {
+    const copy = organizationCommandV11.requestSchema.parse({
+      commandId: "command-2",
+      action: {
+        kind: "catalog",
+        command: {
+          operation: "copy",
+          taskId: "task-1",
+          sourceOwnerId: "other-user",
+          sourceLabelId: "label-1",
+          choice: { kind: "reuse", labelId: "label-2" },
+        },
+      },
+    });
+
+    const upgraded = organizationCommandUpgradeV11ToV12.upgradeRequest(copy);
+
+    expect(upgraded).toEqual(copy);
+    expect(organizationCommandV12.requestSchema.parse(upgraded)).toEqual(copy);
+  });
+
+  it("names each task's catalog owner from read, refresh and subscribe v1.3 only", () => {
+    const view = {
+      ...VIEW,
+      taskLabels: {
+        "task-1": { labels: [], removed: [], catalogOwnerId: "team-1" },
+      },
+    };
+    const frame = {
+      kind: "snapshot" as const,
+      hasBinaryPayload: false as const,
+      view,
+    };
+
+    for (const taskLabels of [
+      organizationReadV13.responseSchema.parse(view).taskLabels,
+      organizationRefreshV13.responseSchema.parse(view).taskLabels,
+      organizationSubscribeV13.serverFrameSchema.parse(frame).view.taskLabels,
+    ])
+      expect(taskLabels["task-1"]?.catalogOwnerId).toBe("team-1");
+
+    for (const taskLabels of [
+      organizationReadV12.responseSchema.parse(view).taskLabels,
+      organizationRefreshV12.responseSchema.parse(view).taskLabels,
+      organizationSubscribeV12.serverFrameSchema.parse(frame).view.taskLabels,
+    ])
+      expect(taskLabels["task-1"]).not.toHaveProperty("catalogOwnerId");
   });
 });

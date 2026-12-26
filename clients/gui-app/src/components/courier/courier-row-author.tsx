@@ -1,5 +1,6 @@
 import { use, type ReactNode } from "react";
 import { Bot } from "lucide-react";
+import { isConnectionNote } from "@/components/chat/external-sender-label";
 import { CourierRowAuthorsContext } from "@/components/courier/courier-thread-context";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
@@ -25,8 +26,9 @@ interface PersonFace {
 
 /**
  * Who another person's row shows: a Slack author as their card names them;
- * a member by the name their row carries or, for an answer the host
- * delivered, by `memberId`; "Teammate" for one the chat cannot name.
+ * a member, or a writer from another service, by the name their row carries
+ * or, for an answer the host delivered, by `memberId`; "Teammate" for one the
+ * chat cannot name.
  */
 function usePersonFace(
   message: ChatMessage,
@@ -66,8 +68,22 @@ function authorMark(
   return other ? "person" : undefined;
 }
 
-/** The 24px face column beside a group chat's bot and other people's rows. */
-const FACE_COLUMN = "w-6 shrink-0";
+/**
+ * Whether a row stands beside the face column: in a group chat, the bot's and
+ * other people's rows do, and so does a webhook's request, which is no one's,
+ * for its box to line up with their bubbles.
+ */
+function besideFaces(
+  group: boolean,
+  message: ChatMessage,
+  mark: "bot" | "person" | undefined,
+): boolean {
+  if (mark !== undefined) return true;
+  return group && message.externalMessage?.webhook !== undefined;
+}
+
+/** The 24px face column. */
+export const FACE_COLUMN = "w-6 shrink-0";
 
 /** The column a row's content stands in. */
 const CONTENT_COLUMN = "flex min-w-0 flex-1 flex-col";
@@ -91,20 +107,30 @@ export function CourierRowAuthor(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { rowKey, message, marks, children } = props;
-  const bot = marks.group && message.role === "assistant";
+  // The bot says it, on a row that ends the run before it and joins none.
+  const note = isConnectionNote(message);
+  const bot = marks.group && (note || message.role === "assistant");
   const author = useRowAuthor(message.id);
   const other = marks.group && marks.otherPersonRows.has(rowKey);
-  const opensRun = marks.authorStart.has(rowKey);
+  const mark = authorMark(bot, other);
+  const opensRun = note || marks.authorStart.has(rowKey);
+  const botOpens = bot && opensRun;
   const memberId = marks.otherPersonRows.get(rowKey) ?? null;
-  // A Slack message's card names its author itself.
-  const named = other && opensRun && message.slackMessage === undefined;
+  // The card of a message from Slack or another service names its author itself.
+  const named =
+    other &&
+    opensRun &&
+    message.slackMessage === undefined &&
+    message.externalMessage === undefined;
   return (
-    <div
-      className="flex w-full min-w-0 gap-2"
-      data-courier-author={authorMark(bot, other)}
-    >
-      <div className={cn(FACE_COLUMN, !bot && !other && "hidden")}>
-        {bot && opensRun ? <CourierRowBotFace author={author} /> : null}
+    <div className="flex w-full min-w-0 gap-2" data-courier-author={mark}>
+      <div
+        className={cn(
+          FACE_COLUMN,
+          !besideFaces(marks.group, message, mark) && "hidden",
+        )}
+      >
+        {botOpens ? <CourierRowBotFace author={author} /> : null}
         {other && opensRun ? (
           <CourierPersonAvatar
             message={message}
@@ -117,7 +143,7 @@ export function CourierRowAuthor(props: {
         {named ? (
           <CourierPersonNameLine message={message} memberId={memberId} />
         ) : null}
-        {bot && opensRun ? <CourierChatNameLine chatId={author} /> : null}
+        {botOpens ? <CourierChatNameLine chatId={author} /> : null}
         <CourierOtherPersonContext value={other}>
           {children}
         </CourierOtherPersonContext>
@@ -131,7 +157,7 @@ export function CourierRowAuthor(props: {
  * line when there is one. Their name says who it is, so it is hidden from a
  * screen reader.
  */
-function CourierPersonAvatar(props: {
+export function CourierPersonAvatar(props: {
   readonly message: ChatMessage;
   readonly memberId: string | null;
   readonly named: boolean;
@@ -265,7 +291,12 @@ function CourierBotFace(): ReactNode {
   return (
     <>
       <span className="sr-only">{scope.botName}</span>
-      <BotMascot chatId={botChatId} appearance={appearance} size="sm" />
+      <BotMascot
+        chatId={botChatId}
+        appearance={appearance}
+        taskId={null}
+        size="sm"
+      />
     </>
   );
 }

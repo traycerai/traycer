@@ -712,3 +712,54 @@ describe("a toolbar Back held across a same-document URL update", () => {
     expect(timesTold(mounted.fieldConflicts)).toBe(0);
   });
 });
+
+describe("the text of a mirrored field left in a phone's input", () => {
+  function phoneHoldingText(): MountedController {
+    const mounted = nativeTouchPhone();
+    mounted.controller.noteTextField(
+      field({
+        text: "old words",
+        selectionStart: 9,
+        selectionEnd: 9,
+        sampleSeq: 2,
+      }),
+    );
+    expect(mounted.imeInput.value).toBe("old words");
+    return mounted;
+  }
+
+  it("goes when another viewer takes the tab: the input holds only the empty mark", () => {
+    const mounted = phoneHoldingText();
+    mounted.controller.noteArmDisplaced();
+    expect(mounted.imeInput.value).toBe("\u200b");
+  });
+
+  it("is not typed again after that loss: a letter reaches the page once, on its own", () => {
+    const mounted = phoneHoldingText();
+    mounted.controller.noteArmDisplaced();
+    const lost = mounted.sent.length;
+    softLetter(mounted, "k");
+    mounted.controller.noteArmed(2);
+    expect(pageFrames(mounted.sent.slice(lost))).toEqual(["arm", "text k"]);
+  });
+
+  it("goes at a redial with the input not focused, and stays gone when another viewer takes the tab", () => {
+    const mounted = phoneHoldingText();
+    mounted.imeInput.blur();
+    mounted.controller.noteLocalFocusChange();
+    mounted.controller.noteStreamLost(true);
+    expect(mounted.imeInput.value).toBe("\u200b");
+    mounted.controller.noteStreamOpened(false);
+    mounted.controller.noteArmDisplaced();
+    expect(mounted.imeInput.value).toBe("\u200b");
+  });
+
+  it("stays through a focused reconnect, which keeps the field", () => {
+    const mounted = phoneHoldingText();
+    mounted.controller.noteStreamLost(true);
+    expect(mounted.controller.noteStreamOpened(true)).toMatchObject({
+      resumeField: { documentToken: "document-1", targetToken: "field-1" },
+    });
+    expect(mounted.imeInput.value).toBe("old words");
+  });
+});

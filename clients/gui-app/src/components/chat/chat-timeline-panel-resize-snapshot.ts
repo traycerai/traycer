@@ -1,57 +1,57 @@
 /**
- * The marker-scoped panel-resize freeze's imperative
- * visible-row snapshot. Pure DOM, no React and no LegendList API surface -
- * `chat-timeline.tsx` calls these from a `registerPanelResizeParticipant`
- * capture/clear pair (see `lib/layout/panel-resizing-class.ts`), once per
- * drag. `ChatTimelineRow`'s own freeze selector targets everything WITHOUT
- * this attribute, so marking is exact: only rows marked here stay live.
+ * Keeps a divider drag from laying out the rows nobody sees. Pure DOM, no
+ * React and no LegendList API surface - `chat-timeline.tsx` calls these from a
+ * `registerPanelResizeParticipant` capture/clear pair (see
+ * `lib/layout/panel-resizing-class.ts`), once per drag.
+ *
+ * A row out of view keeps the width it had when the drag began. Its own layout
+ * containment and an unchanged width let the engine reuse the row's layout at
+ * every pointer move, and its height, which LegendList has measured, stays the
+ * same. One reflow on release brings it to the final width.
+ *
+ * The row must stay drawn: a row holds size containers (`@container`, a diff),
+ * and Chromium 156 stops the page when `content-visibility` skips a box that
+ * holds one (`content-visibility-source.test.ts`).
  */
-export const PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE = "data-panel-resize-visible";
+const MESSAGE_ROW_SELECTOR = "[data-message-id][data-row-key]";
 
-const MESSAGE_ROW_SELECTOR = "[data-message-id]";
+function messageRows(scrollableNode: HTMLElement): HTMLElement[] {
+  return [
+    ...scrollableNode.querySelectorAll<HTMLElement>(MESSAGE_ROW_SELECTOR),
+  ];
+}
 
 /**
  * One-shot, bounded geometry walk over `scrollableNode`'s OWN mounted rows -
- * never the whole document, so each mounted `ChatTimeline` only ever marks
- * its own rows. A row is marked "visible" when its rect vertically
- * intersects the scrollable node's own viewport rect, boundary-inclusive (a
- * row straddling the edge counts as visible, so a reader never sees a hidden
- * sliver mid-drag). Rows are always full-width within the scroller, so only
- * the vertical axis matters.
+ * never the whole document, so each mounted `ChatTimeline` only ever holds its
+ * own rows. A row is on screen when its rect vertically intersects the
+ * scrollable node's own viewport rect, boundary-inclusive (a row straddling
+ * the edge counts, so a reader never sees a row at an old width). Rows are
+ * always full-width within the scroller, so only the vertical axis matters.
  *
- * Self-healing: every row is explicitly set OR unset on every call, so this
- * fully replaces the marker set relative to the currently mounted rows -
- * regardless of what markers were left over from an earlier call. This
- * matters because the registry (`lib/layout/panel-resizing-class.ts`)
- * isolates a participant's `clear` failure rather than letting it block the
- * drag lifecycle; without the explicit unset branch, a marker surviving a
- * failed clear would persist through every later capture too, silently
- * keeping an offscreen row live.
+ * Every read comes before the first write, so the walk costs one layout.
+ *
+ * Self-healing: widths an earlier drag left behind are taken off first. The
+ * registry isolates a participant's `clear` failure rather than letting it
+ * block the drag lifecycle, so a width can outlive its drag.
  */
-export function captureChatTimelineVisibleRows(
-  scrollableNode: HTMLElement,
-): void {
+export function holdOffscreenRowWidths(scrollableNode: HTMLElement): void {
+  releaseRowWidths(scrollableNode);
   const viewport = scrollableNode.getBoundingClientRect();
-  const rows =
-    scrollableNode.querySelectorAll<HTMLElement>(MESSAGE_ROW_SELECTOR);
-  for (const row of rows) {
+  const offscreen = messageRows(scrollableNode).flatMap((row) => {
     const rect = row.getBoundingClientRect();
-    if (rect.bottom >= viewport.top && rect.top <= viewport.bottom) {
-      row.setAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE, "true");
-    } else {
-      row.removeAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE);
-    }
+    return rect.bottom >= viewport.top && rect.top <= viewport.bottom
+      ? []
+      : [{ row, width: getComputedStyle(row).width }];
+  });
+  for (const { row, width } of offscreen) {
+    row.style.width = width;
   }
 }
 
-/** Clears only markers this same scrollable node's capture could have set. */
-export function clearChatTimelineVisibleRows(
-  scrollableNode: HTMLElement,
-): void {
-  const marked = scrollableNode.querySelectorAll<HTMLElement>(
-    `[${PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE}]`,
-  );
-  for (const row of marked) {
-    row.removeAttribute(PANEL_RESIZE_VISIBLE_ROW_ATTRIBUTE);
+/** Gives every row of this scrollable node the list's width again. */
+export function releaseRowWidths(scrollableNode: HTMLElement): void {
+  for (const row of messageRows(scrollableNode)) {
+    row.style.removeProperty("width");
   }
 }

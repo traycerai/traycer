@@ -2,6 +2,12 @@ import type { IncompatibilityUpgradeGuidance } from "@traycer/protocol/framework
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 
 /**
+ * The code a destination closes a chat with when a move there ended without
+ * the chat. Its reason is a whole sentence for the person.
+ */
+export const CHAT_MOVE_FAILED = "CHAT_MOVE_FAILED";
+
+/**
  * What a fatal chat close says, decided once for every surface that reports
  * it: the chat tile's body and the notification. Both ask the same two
  * questions in the same order, host update first, so one close never reads

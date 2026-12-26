@@ -1,5 +1,7 @@
 import type {
   BrowserWindowConstructorOptions,
+  KeyboardInputEvent,
+  NativeImage,
   MouseInputEvent,
   WebContents,
   WebFrameMain,
@@ -13,8 +15,15 @@ import type {
 import type {
   BrowserViewNativeTabCapability,
   BrowserViewNativeTabKey,
+  BrowserViewNativeTabStatusChange,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserStorageSession } from "./storage/browser-storage-state";
+
+/** A tab's status as main's own streams hear it. */
+export interface BrowserViewNativeTabReading extends BrowserViewNativeTabStatusChange {
+  /** The person gave the page input in the last minute (`electronTabState`). */
+  readonly inUse: boolean;
+}
 
 /**
  * One `createElectronTab` frame on its way into the native manager.
@@ -51,6 +60,16 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
    */
   readonly connectionId: string | null;
 }
+
+/**
+ * Asks the stream that holds `tab` for the saved logins of an address the
+ * person typed in it. `null` when it is not that stream's tab, or its home
+ * gives none this way; the promise answers `null` when nothing came.
+ */
+export type BrowserViewTypedAddressLogins = (
+  tab: BrowserViewNativeTabCapability,
+  url: string,
+) => Promise<BrowserViewEnsureTab | null> | null;
 
 /**
  * A home's sign-ins for one tab, and the forget-ledger revision the
@@ -137,6 +156,8 @@ export interface BrowserViewOrphanTabRelease extends BrowserViewNativeTabKey {
 export interface BrowserViewElectronTabCdpDispatch extends BrowserViewNativeTabCapability {
   readonly target: BrowserCdpTarget;
   readonly command: BrowserCdpCommand;
+  /** Whether its host sends two fingers that move together in one step. */
+  readonly sendsFingerPairs: boolean;
   /**
    * For an input command: why it may no longer be sent, or `null`. Read in
    * the same step that sends it, after every wait before that.
@@ -259,6 +280,7 @@ export interface BrowserViewCaptureOptions {
 }
 
 export interface BrowserViewCapturedImage {
+  resize?: NativeImage["resize"];
   getSize(): { readonly width: number; readonly height: number };
   toJPEG(quality: number): Uint8Array;
   toDataURL(): string;
@@ -328,13 +350,15 @@ export interface BrowserViewWebContents {
   /** Set only while this guest holds its window's keyboard focus. */
   readonly focusedFrame: BrowserViewFocusedFrame | null;
   readonly mainFrame?: WebFrameMain | null;
+  /** The page of the window that shows this guest. */
+  readonly hostWebContents?: object | null;
   readonly navigationHistory: BrowserViewNavigationHistory | undefined;
   /** Whether a key the page leaves runs the window's menu items: Electron's. */
   setIgnoreMenuShortcuts(ignore: boolean): void;
   loadURL(url: string): Promise<unknown>;
   executeJavaScript(script: string, userGesture: boolean): Promise<unknown>;
-  /** Sends a mouse event to the page itself, never to a page embedded in it. */
-  sendInputEvent(mouse: MouseInputEvent): void;
+  /** Sends an event to the page itself, never to a page embedded in it. */
+  sendInputEvent(input: MouseInputEvent | KeyboardInputEvent): void;
   /** Runs in a world of its own: page scripts cannot see or replace its globals. */
   executeJavaScriptInIsolatedWorld(
     worldId: number,

@@ -13,6 +13,7 @@ import {
   markedRuns,
   mocks,
   mount,
+  readListAnsweringAfter,
   pendingDispatchInFlight,
   reloadFromMain,
   seed,
@@ -30,7 +31,13 @@ import {
   type MarkedRow,
 } from "./marked-pending-send-harness";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { SANDBOX_CANNOT_OPEN_TASK_COPY } from "@/hooks/epic/use-epic-attach-environment-mutation";
 import {
   HostRequestAbortedError,
@@ -129,6 +136,7 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
       },
     });
     answerHost(SANDBOX_HOST, CODEX_READY);
+    readListAnsweringAfter(50);
     mount();
 
     await waitFor(() => {
@@ -293,14 +301,23 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
 
   it("refuses the repeat of an accepted create, once Retry sends the same request again", async () => {
     const row = await seedMarkedClaim("sending", false);
-    main.script("record-driver-receipt", "held", false);
+    // The first ask and the one after each of the four waits.
+    for (let ask = 0; ask < 5; ask += 1)
+      main.script("record-driver-receipt", "held", false);
     answerHost(SANDBOX_HOST, CODEX_READY);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     mount();
 
+    await main.whenAsked("record-driver-receipt", 1);
+    await act(() => vi.advanceTimersByTimeAsync(100 + 400 + 1_500 + 5_000));
+    vi.useRealTimers();
     const retry = await screen.findByTestId("pending-sandbox-dispatch-retry");
     await runsSettled();
     expect(createChatCalls()).toHaveLength(1);
-    expect(syncCount("record-driver-receipt")).toBe(1);
+    expect(syncCount("record-driver-receipt")).toBe(5);
     expect(syncCount("uncertain-driver")).toBe(1);
     expect(servedPending(row)).toMatchObject({
       dispatch: { status: "uncertain" },

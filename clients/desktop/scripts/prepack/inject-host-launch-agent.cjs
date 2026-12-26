@@ -147,7 +147,7 @@ const CLI_BINARY_NAME = "traycer";
 const HOST_START_COMPAT_LAUNCHER = `${PRODUCT_NAME} Host`;
 // Must stay in lockstep with the CLI's `service/host-node-options.ts:
 // HOST_V8_FLAGS` (this file is a CommonJS prepack script and cannot import it),
-// which carries the reasoning for the value and its kill criterion.
+// which carries the reasoning for the value.
 //
 // Drift here is self-healing for the HOST and only for the host: the plist
 // launches `traycer host start`, and the supervisor spawns the host through
@@ -156,7 +156,7 @@ const HOST_START_COMPAT_LAUNCHER = `${PRODUCT_NAME} Host`;
 // SUPERVISOR's own young generation and nothing else. Worth keeping correct
 // anyway - a plist that disagrees with the source of truth reads as a bug to
 // whoever finds it next, and `launchctl print` is where operators look.
-const HOST_NODE_OPTIONS = "--max-semi-space-size=64";
+const HOST_NODE_OPTIONS = "--max-semi-space-size=16";
 const HOST_SOFT_FILE_DESCRIPTOR_LIMIT = 8_192;
 // launchd's SIGKILL bound after the SIGTERM of a `bootout` or `kickstart -k`.
 // The CLI's `buildPlist` writes `LAUNCHD_EXIT_TIMEOUT_SECONDS`

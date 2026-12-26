@@ -153,22 +153,20 @@ function GeneratedImageContent(props: {
   if (image.status === "loading") {
     return (
       <div className="flex items-center justify-center text-ui-sm text-muted-foreground">
-        Waiting for image sync
+        Loading image…
       </div>
     );
   }
+  if (image.status === "computer-offline") {
+    return <AttachmentImageFailure alt={alt} reason={image.message} />;
+  }
   if (image.status === "unavailable") {
-    return (
-      <AttachmentImageFailure
-        alt={alt}
-        reason="This image is no longer available."
-      />
-    );
+    return <AttachmentImageFailure alt={alt} reason="Image unavailable" />;
   }
   if (sanitizedSvg.status === "loading") {
     return (
       <div className="flex items-center justify-center text-ui-sm text-muted-foreground">
-        Loading image
+        Loading image…
       </div>
     );
   }

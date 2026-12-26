@@ -1,6 +1,8 @@
 import { formatSettingsDate } from "@/lib/settings/settings-date";
 import type { DetailsRecovery } from "@/lib/settings-details-entry";
 
+export const DETAILS_LOAD_FAILED = "Couldn't load details.";
+
 /** A time the app has. One it does not have is left out, never "unknown". */
 export function detailsTime(at: number): string {
   return formatSettingsDate(at, true);

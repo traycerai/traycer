@@ -8,11 +8,12 @@ import { expectedHostOf } from "@/lib/host/expected-host";
 import { providersMutationKeys } from "@/lib/query-keys";
 import {
   onPressedSignIn,
-  pressedSignInEnded,
   useAuthSavePress,
-  useHandOverFromClient,
   type PressedCloudSave,
 } from "@/hooks/environment/use-environment-cloud";
+import { useKeepSave } from "@/hooks/environment/use-kept-saves";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
+import { profileNameChange } from "@/hooks/providers/kept-provider-changes";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useCachedProviderProfilesReader } from "./use-cached-providers-list";
@@ -36,7 +37,7 @@ export function useNameProfileRecordForClient(
     [client, hostId],
   );
   const reader = useCachedProviderProfilesReader(pinnedClient, providerId);
-  const handOver = useHandOverFromClient();
+  const keep = useKeepSave(keptProviderSaves);
   const press = useAuthSavePress(auth);
   return usePressCapturedMutation<
     string,
@@ -57,6 +58,7 @@ export function useNameProfileRecordForClient(
           const context = pinnedClient?.getRequestContext() ?? null;
           if (
             pinnedClient === null ||
+            hostId === null ||
             context === null ||
             context.abortSignal.aborted
           ) {
@@ -71,13 +73,18 @@ export function useNameProfileRecordForClient(
             { profileId: variables.profileId, name: variables.label },
             context.abortSignal,
           );
-          // The list re-read below comes from the computer's own copy, which
-          // has this write only once the computer has read the cloud's list
-          // again.
-          if (result.kind === "ok" && !pressedSignInEnded(pressed))
-            await handOver(pinnedClient, environmentId);
-          await reader.rereadList();
-          if (result.kind !== "ok") throw new Error(result.message);
+          if (result.kind !== "ok") {
+            void reader.rereadList();
+            throw new Error(result.message);
+          }
+          keep(
+            { client: pinnedClient, hostId, environmentId, pressed },
+            profileNameChange(
+              variables.providerId,
+              variables.profileId,
+              result.name,
+            ),
+          );
           return result.name;
         },
       ),

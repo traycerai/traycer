@@ -226,6 +226,23 @@ describe("Add skill, a repository that has no skills yet", () => {
     );
   });
 
+  it("ends on Settings, which lists the repository, as there is no skill to show yet", async () => {
+    const shell = shellFindingNone({});
+    takingTheFollow(shell);
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+    const dialog = await findAcmeWithoutSkills(user);
+
+    await user.click(followButton(dialog));
+    await closed();
+
+    expect(
+      screen
+        .getByRole("tab", { name: "Settings" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+  });
+
   it.each([
     { may: "may propose in", mayPropose: true, proposes: true },
     { may: "can only read", mayPropose: false, proposes: false },

@@ -14,6 +14,7 @@ import type {
   BrowserSessionInfo,
   BrowserTabInfo,
 } from "@traycer/protocol/host/browser/contracts";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
 import { PipPreviewSurface } from "@/components/epic-canvas/pip/pip-preview-surface";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
@@ -63,13 +64,13 @@ const PIP_DRAG_CLICK_SLOP_PX = 4;
 export function AgentBrowserPip(props: {
   readonly epicId: string;
   readonly viewTabId: string;
-  readonly surfaceVisible: boolean;
 }): ReactElement | null {
+  const surfaceVisible = usePaneVisible();
   const epicHandle = useMaybeOpenEpicHandle();
   const snapshot = usePipSnapshot(props.epicId);
   if (
     epicHandle === null ||
-    !props.surfaceVisible ||
+    !surfaceVisible ||
     (snapshot.target === null && snapshot.pendingTarget === null)
   ) {
     return null;

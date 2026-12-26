@@ -9,7 +9,7 @@ import {
 } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { EnvironmentTransportError } from "@traycer-clients/shared/environment/environment-cloud";
-import { readConfigurationItemsSettled } from "@traycer-clients/shared/environment/configuration-settings";
+import { readConfigurationItemKind } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   createAnswerNeedsFreshKey,
   createSandboxViaHttp,
@@ -27,7 +27,10 @@ import {
   type SandboxWakeOutcome,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import { fetchTeamEnvironmentViaHttp } from "@traycer-clients/shared/host-client/sandbox-secrets";
-import { sandboxDefaultsOf } from "@traycer-clients/shared/sandboxes/sandbox-defaults";
+import {
+  SANDBOX_DEFAULTS_KIND,
+  sandboxDefaultsOf,
+} from "@traycer-clients/shared/sandboxes/sandbox-defaults";
 import {
   configurationStageShape,
   stagePrice,
@@ -49,6 +52,7 @@ import {
 } from "../runner/errors";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import type { CommandContext } from "../runner/runner";
+import type { Output } from "../runner/output";
 import { flushStdio, writeStderr } from "../runner/std-write";
 import type { TaskSandboxPlan } from "../store/task-create-keys";
 import { readEpicId } from "./agent-context";
@@ -77,6 +81,7 @@ export async function planTaskSandbox(
   cloud: TaskCloud,
   teamSlug: string | null,
   selection: SandboxRunSelection,
+  output: Output,
 ): Promise<TaskSandboxPlan> {
   const team = cloud.user.teamSubscriptions.find(
     (subscription) => subscription.team.slug === teamSlug,
@@ -141,29 +146,29 @@ export async function planTaskSandbox(
   const defaultsEnvironment = environmentId ?? cloud.user.environments.personal;
   await checkedTaskBearer(cloud);
   // Desktop uses the catalogue defaults when saved defaults cannot be read.
+  let defaultsUnread = false;
   const defaults =
     defaultsEnvironment === null
       ? null
-      : await readConfigurationItemsSettled(
+      : await readConfigurationItemKind(
           cloud.environment,
           defaultsEnvironment,
+          SANDBOX_DEFAULTS_KIND,
+          [],
+          null,
         )
           .then(({ items }) => sandboxDefaultsOf(items).defaults)
           .catch((error: unknown) => {
-            const failures =
-              error instanceof AggregateError ? error.errors : [error];
-            const rejected = failures
-              .map((failure: unknown) =>
-                failure instanceof EnvironmentTransportError
-                  ? failure.originalError
-                  : failure,
-              )
-              .find(
-                (failure: unknown) =>
-                  failure instanceof CliError &&
-                  failure.code === CLI_ERROR_CODES.AUTH_REJECTED,
-              );
-            if (rejected !== undefined) throw rejected;
+            const failure =
+              error instanceof EnvironmentTransportError
+                ? error.originalError
+                : error;
+            if (
+              failure instanceof CliError &&
+              failure.code === CLI_ERROR_CODES.AUTH_REJECTED
+            )
+              throw failure;
+            defaultsUnread = true;
             return null;
           });
   const shape = configurationStageShape(catalogue.catalogue, defaults);
@@ -174,6 +179,12 @@ export async function planTaskSandbox(
   if (price === null || size === null) {
     throw sandboxError(
       "couldn't price your sandbox's default size. Try again.",
+    );
+  }
+  // The size and its price are the next line a person sees.
+  if (defaultsUnread) {
+    output.humanRequired(
+      "Couldn't read your saved sandbox size. Using the standard size.",
     );
   }
   const hourly =
@@ -533,7 +544,10 @@ export async function readyTaskSandbox(
         );
       }
       throw sandboxError(
-        sandboxWakeRefusalMessage(answer.failureCode) ??
+        sandboxWakeRefusalMessage(
+          answer.failureCode,
+          answer.filesStillSaving === true,
+        ) ??
           (answer.failureCode === undefined
             ? "couldn't wake the sandbox."
             : `couldn't wake the sandbox (${answer.failureCode}).`),

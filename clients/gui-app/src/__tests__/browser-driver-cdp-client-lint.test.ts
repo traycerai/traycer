@@ -59,12 +59,12 @@ const WEBSOCKET_ALLOWLIST: readonly string[] = [
 ];
 
 /**
- * A little below the real count (6 importers as of writing, the CI-run
+ * A little below the real count (4 importers, the CI-run
  * drivers having moved to Playwright) so one driver renamed or retired
  * doesn't redden this, while a glob that silently stopped matching anything
  * (an empty or near-empty result) still would.
  */
-const MIN_CDP_CLIENT_IMPORTERS = 5;
+const MIN_CDP_CLIENT_IMPORTERS = 3;
 
 /** `function connectCdp(`, `async function connectCdp(`, or `const connectCdp =`. */
 const OWN_CONNECT_CDP_DECLARATION =

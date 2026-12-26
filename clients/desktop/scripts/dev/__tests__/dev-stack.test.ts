@@ -1,5 +1,18 @@
+import { spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
-import { describe, expect, it } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
 const devStack = require("../dev-stack.cjs") as {
@@ -105,3 +118,113 @@ describe("buildChildEnv", () => {
     expect(childEnv.TRAYCER_DESKTOP_DEV_URL).toBe("http://127.0.0.1:39584");
   });
 });
+
+// The start runs for real, from a copy in a checkout of its own, with a `bun`
+// that only says where the dev server was told to keep compiled modules.
+describe.skipIf(process.platform === "win32")(
+  "the compiled modules a dev start keeps",
+  () => {
+    let root: string;
+    let script: string;
+    let kept: string;
+
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), "dev-stack-"));
+      const checkout = join(root, "checkout");
+      script = join(checkout, "scripts", "dev", "dev-stack.cjs");
+      kept = join(checkout, "node_modules", ".cache", "react-compiler");
+      mkdirSync(join(checkout, "scripts", "dev"), { recursive: true });
+      copyFileSync(require.resolve("../dev-stack.cjs"), script);
+      mkdirSync(join(root, "bin"));
+      writeFileSync(
+        join(root, "bin", "bun"),
+        '#!/bin/sh\necho "kept in: ${TRAYCER_REACT_COMPILER_CACHE_DIR-nowhere}"\n',
+        { mode: 0o755 },
+      );
+    });
+
+    afterEach(() => {
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    function start(env: Record<string, string>) {
+      return spawnSync(process.execPath, [script], {
+        encoding: "utf8",
+        env: { PATH: `${join(root, "bin")}:/usr/bin:/bin`, ...env },
+      });
+    }
+
+    // A kept module last used this many hours ago.
+    function keep(folder: string, name: string, hoursAgo: number): void {
+      mkdirSync(folder, { recursive: true });
+      const file = join(folder, name);
+      writeFileSync(file, "{}");
+      const usedAt = new Date(Date.now() - hoursAgo * 60 * 60 * 1_000);
+      utimesSync(file, usedAt, usedAt);
+    }
+
+    it("are in a folder of the checkout, which a start clears of those unused for 7 days", () => {
+      keep(kept, "used.json", 7 * 24 - 1);
+      keep(kept, "unused.json", 7 * 24 + 1);
+
+      const run = start({});
+
+      expect(run.stdout).toBe(`kept in: ${kept}\n`);
+      expect(readdirSync(kept)).toEqual(["used.json"]);
+    });
+
+    it.each([
+      ["another folder", "named"],
+      ["nothing, which turns keeping them off", ""],
+    ])(
+      "are kept in %s when one is exported, and the checkout's is left alone",
+      (_label, name) => {
+        const named = name === "" ? "" : join(root, name);
+        const env = { TRAYCER_REACT_COMPILER_CACHE_DIR: named };
+
+        expect(start(env).stdout).toBe(`kept in: ${named}\n`);
+        // Not even made.
+        expect(existsSync(kept)).toBe(false);
+
+        const old = [kept, ...(named === "" ? [] : [named])];
+        for (const folder of old) keep(folder, "unused.json", 30 * 24);
+        start(env);
+        // Nor cleared, and the named one is used as it is.
+        for (const folder of old) {
+          expect(readdirSync(folder)).toEqual(["unused.json"]);
+        }
+      },
+    );
+
+    it.each([
+      [
+        "a file is in its way",
+        () => {
+          const cache = join(kept, "..");
+          mkdirSync(join(cache, ".."), { recursive: true });
+          writeFileSync(cache, "");
+        },
+      ],
+      [
+        "something old in it cannot be removed",
+        () => {
+          const folder = join(kept, "a-folder");
+          mkdirSync(folder, { recursive: true });
+          const longAgo = new Date(0);
+          utimesSync(folder, longAgo, longAgo);
+        },
+      ],
+    ])(
+      "are not kept, with a warning, when %s, and the start goes on",
+      (_label, spoil) => {
+        spoil();
+
+        const run = start({});
+
+        expect(run.stderr).toContain(`compiling every module, ${kept} cannot`);
+        expect(run.stdout).toBe("kept in: \n");
+        expect(run.status).toBe(0);
+      },
+    );
+  },
+);

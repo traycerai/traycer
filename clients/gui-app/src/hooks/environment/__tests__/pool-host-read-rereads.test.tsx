@@ -151,6 +151,9 @@ function FocusReaders(): ReactNode {
 function handlersFor(status: () => EnvironmentStatusResponseV14) {
   return {
     "environment.status": status,
+    "environment.configuration.revision": () => ({
+      revision: String(status().receivedRevision),
+    }),
     "environment.list": () => ({
       environments: [
         {
@@ -254,11 +257,22 @@ describe("a Personal host on a build with a server pool", () => {
       queryKey: hostQueryKeys.methodScope(LOCAL_HOST_ID, "environment.status"),
     });
 
+    // The secrets list and its versions are read for the computer's report and
+    // again for the new revision; rotation follows the revision alone.
     await waitFor(() => {
       expect(screen.getByTestId("received-revision").textContent).toBe("2");
-      for (const [method, count] of Object.entries(accountBefore)) {
-        expect(harness.paramsOf(method), method).toHaveLength(count + 1);
-      }
+      expect(
+        harness.paramsOf("environment.configuration.revision"),
+      ).toHaveLength(1);
+      expect(harness.queryClient.isFetching()).toBe(0);
+      expect(secretReadCounts(harness)).toEqual({
+        "environment.secrets.list":
+          accountBefore["environment.secrets.list"] + 2,
+        "environment.secrets.versions":
+          accountBefore["environment.secrets.versions"] + 2,
+        "environment.secrets.rotation":
+          accountBefore["environment.secrets.rotation"] + 1,
+      });
       for (const [method, count] of Object.entries(localBefore)) {
         expect(
           hostIdsOf(harness, method).filter((id) => id === LOCAL_HOST_ID),

@@ -800,6 +800,7 @@ describe("browser.sessions@2.0 primary-profile cookie delta (ticket 06)", () => 
       ],
       removalId: null,
       removalsOnly: false,
+      justUsed: false,
     });
   });
 

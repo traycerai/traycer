@@ -10,6 +10,7 @@ import { useServedByCloud } from "@/lib/host/serving-decision";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { HostRestartSessions } from "@/components/host/host-restart-sessions";
+import { HostUpdateWaitingSessions } from "@/components/host/host-update-waiting-sessions";
 import {
   SandboxHeaderActions,
   SandboxHeaderCost,
@@ -90,7 +91,7 @@ import { useOverviewInventoryBinding } from "@/components/settings/panels/use-ov
 import { LocalPackageManagerUpgradeDot } from "@/components/settings/panels/host-settings-package-manager-upgrade-hint";
 import {
   useCanEditConfiguration,
-  useCanEditConfigurationNow,
+  useLiveFlag,
   useConfigurationEnvironmentId,
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
@@ -280,8 +281,6 @@ export function HostOverviewPanel(props: {
   const isMobile = useIsMobileViewport();
   const embedded = useHostsListNavigation() !== null && !isMobile;
   const servedByCloud = useServedByCloud();
-  const canEdit = useCanEditConfiguration();
-  const canEditNow = useCanEditConfigurationNow();
   const configSource = useConfigurationSource();
   const configEnvironmentId = useConfigurationEnvironmentId();
   const configName = useConfigurationName();
@@ -291,6 +290,12 @@ export function HostOverviewPanel(props: {
   const focusKey = useHostsPageStore((state) => state.focusKey);
   const selectProvider = useHostsPageStore((state) => state.selectProvider);
   const host = scope.host;
+  const sandbox = host?.sandbox ?? null;
+  const mayChangeConfiguration = useCanEditConfiguration();
+  // Whoever may use a sandbox may stop and destroy it, so restarting and
+  // renaming it ask no role either.
+  const canEdit = sandbox !== null || mayChangeConfiguration;
+  const canEditNow = useLiveFlag(canEdit);
   // Another host the account lists as offline is not asked for its held plan: the
   // read needs only an address, which an offline host keeps, so it would dial it.
   // This app failing to reach a host is not enough: one that holds a plan refuses
@@ -522,10 +527,9 @@ export function HostOverviewPanel(props: {
   // ONE verdict for every update control on this host: for a team's sandbox
   // it is the server's (the rule its stop and destroy use), so the switch,
   // Update now, Install and Apply now are enabled together or not at all.
-  const rawPolicyWritable = hostPolicyWritable(
+  const policyWritable = hostPolicyWritable(
     useHostPolicyWriteRoute(scope.hostId),
   );
-  const policyWritable = canEdit && rawPolicyWritable;
 
   // The status read's HEALTH, carried beside its value to every consumer
   // that DISPATCHES on it: the drain count (`liveBusySessionCount`), the
@@ -1613,12 +1617,17 @@ export function HostOverviewPanel(props: {
   // withheld rather than simply lose its controls.
   const legacyDebtRestart =
     !statusLive ||
+    !canEdit ||
     !policyWritable ||
     capabilityRestartDegrade !== null ||
     anyPending ||
     (legacyFacts?.activationDebt ?? null) === null
       ? null
       : () => openRestartConfirm();
+  const reportedSessions =
+    usable && !statusQuery.isError
+      ? (statusQuery.data?.sessions ?? null)
+      : null;
   const legacyStagedForce =
     !statusLive ||
     !policyWritable ||
@@ -1711,6 +1720,7 @@ export function HostOverviewPanel(props: {
   // offered only when no stage waits; see the card's `onForceRestart`.
   const parkForceRestart =
     statusLive &&
+    canEdit &&
     policyWritable &&
     capabilityRestartDegrade === null &&
     !anyPending &&
@@ -1809,6 +1819,7 @@ export function HostOverviewPanel(props: {
   ): ReactNode => (
     <HostOverviewHeaderActions
       hostName={displayName}
+      canEdit={canEdit}
       primaryAction={
         <>
           {primaryAction}
@@ -2118,18 +2129,14 @@ export function HostOverviewPanel(props: {
       shownFromRow={props.shownFromRow}
       hasPageContext={pageCtx !== null}
       duplicateNameCount={pageCtx?.duplicateNameCount ?? 1}
-      canEdit={canEdit}
+      canEdit={mayChangeConfiguration}
       environmentId={effectiveEnvironmentId}
       environmentName={effectiveEnvironmentName}
       isTeamEnvironment={isTeamEnvironment}
       isLocalSettingsHost={isLocalSettingsHost}
       retryInventory={retryInventory}
       sandbox={host.sandbox}
-      sessions={
-        usable && !statusQuery.isError
-          ? (statusQuery.data?.sessions ?? null)
-          : null
-      }
+      sessions={reportedSessions}
       inventoryBinding={inventoryBinding}
       about={
         registryItem === null
@@ -2187,7 +2194,7 @@ export function HostOverviewPanel(props: {
     <HostProvidersTab
       environmentId={effectiveEnvironmentId}
       hostId={host.hostId}
-      canEdit={canEdit}
+      canEdit={mayChangeConfiguration}
       providerId={providerId}
       segment={segment}
       focusKey={focusKey}
@@ -2199,7 +2206,7 @@ export function HostOverviewPanel(props: {
     <HostVariablesTab
       environmentId={effectiveEnvironmentId}
       hostId={host.hostId}
-      canEdit={canEdit}
+      canEdit={mayChangeConfiguration}
       focusKey={focusKey}
     />
   );
@@ -2564,7 +2571,15 @@ export function HostOverviewPanel(props: {
           );
         }}
         onDefer={() => setForceUpdateOffer(null)}
-      />
+      >
+        {forceUpdateOffer === null || scope.hostId === null ? null : (
+          <HostUpdateWaitingSessions
+            hostId={scope.hostId}
+            sessions={reportedSessions}
+            onNavigate={() => setForceUpdateOffer(null)}
+          />
+        )}
+      </HostBusyForceDeferDialog>
       {/* The BOUND dispatch's confirmation — the same busy/force/defer dialog
           the two above use, because the decision is the same shape a third
           time: live work stands between the person and the update, and they
@@ -2604,7 +2619,15 @@ export function HostOverviewPanel(props: {
           if (boundOffer !== null) dispatchBoundOffer(boundOffer, true);
         }}
         onDefer={() => setBoundOffer(null)}
-      />
+      >
+        {boundOffer === null || scope.hostId === null ? null : (
+          <HostUpdateWaitingSessions
+            hostId={scope.hostId}
+            sessions={reportedSessions}
+            onNavigate={() => setBoundOffer(null)}
+          />
+        )}
+      </HostBusyForceDeferDialog>
       <DoctorSheet
         open={doctorOpen}
         onOpenChange={setDoctorOpen}

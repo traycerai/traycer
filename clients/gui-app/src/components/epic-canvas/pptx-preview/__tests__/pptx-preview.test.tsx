@@ -44,10 +44,16 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
+  activateTile,
+  leaveEveryTile,
+} from "@/stores/tile-find/test-support/activate-tile";
+import {
   composerEditorAt,
   typeIntoEditor,
 } from "@/components/comments/__tests__/comment-submit-test-support";
 import { strToU8, zipSync } from "fflate";
+import { expectSearchControlsToWorkTheAppBar } from "@/components/epic-canvas/document-preview/__tests__/document-find-controls";
+import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import type { DocumentViewerProps } from "@/components/epic-canvas/document-preview/lazy-document-viewer";
 import type { OpenLink } from "@/lib/links/open-link";
 
@@ -252,7 +258,17 @@ async function renderDeck(
   overrides: Partial<DocumentViewerProps>,
 ): Promise<RenderResult> {
   stubFetchWith(buildPptx(deck));
-  const view = render(<PptxPreview {...baseProps(overrides)} />);
+  const view = render(
+    <TileFindScope
+      node={{ id: "deck", instanceId: "pptx-tile", type: "file" }}
+      viewTabId="view-1"
+      tileId="pane-1"
+      epicId="epic-1"
+      isActive
+    >
+      <PptxPreview {...baseProps(overrides)} />
+    </TileFindScope>,
+  );
   await screen.findByText(`/ ${deck.slides.length}`);
   return view;
 }
@@ -265,9 +281,13 @@ beforeEach(() => {
   vi.stubGlobal(
     "Highlight",
     class {
-      readonly ranges: readonly Range[];
-      constructor(...ranges: readonly Range[]) {
+      readonly ranges: Range[];
+      constructor(...ranges: Range[]) {
         this.ranges = ranges;
+      }
+
+      add(range: Range): void {
+        this.ranges.push(range);
       }
     },
   );
@@ -353,19 +373,22 @@ describe("<PptxPreview />", () => {
     );
   });
 
+  it("opens and closes the app's bar from Find and from its own search controls", async () => {
+    await renderDeck(DECK, {});
+
+    vi.useFakeTimers();
+    expectSearchControlsToWorkTheAppBar("Search slides");
+  });
+
   it("finds text across runs and counts matches across slides", async () => {
     await renderDeck(DECK, {});
     fireEvent.click(screen.getByRole("button", { name: "Search slides" }));
-    const input = screen.getByLabelText<HTMLInputElement>("Find in document");
-
-    vi.useFakeTimers();
-    fireEvent.change(input, { target: { value: "needle" } });
-    act(() => {
-      vi.advanceTimersByTime(250);
+    fireEvent.change(screen.getByRole("textbox", { name: "Find in tile" }), {
+      target: { value: "needle" },
     });
 
     // "ne" + "edle ..." on slide 2 spans two runs; slide 3 has it in one.
-    expect(screen.getByText("1 / 2")).toBeTruthy();
+    expect(screen.getByText("1 of 2")).toBeTruthy();
   });
 
   it("posts on linked text, restores keyboard focus on Escape, and opens a pinned thread", async () => {
@@ -480,6 +503,120 @@ describe("<PptxPreview />", () => {
     });
     expect(scroll).toHaveBeenCalled();
   });
+
+  // The slides are behind a shadow boundary, so a press on one reaches the
+  // window as a press on the viewer's host element.
+  it.each([
+    {
+      on: "a slide",
+      target: () => shadowRootOf().querySelectorAll("section.pptx-slide")[1],
+      asked: 1,
+    },
+    {
+      on: "the viewer's toolbar",
+      target: () => screen.getByText(`/ ${DECK.slides.length}`),
+      asked: 0,
+    },
+  ])(
+    "asks $asked times at a press on $on, with words in the comment box",
+    async ({ target, asked }) => {
+      stubFetchWith(buildPptx(DECK));
+      const previousThreads = useCommentThreadsStore.getState();
+      const session = openStoreForTest({
+        epicId: comments.scope.epicId,
+        userId: "viewer",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => {
+        cleanup();
+        session.dispose();
+        confirm.mockRestore();
+        useCommentThreadsStore.setState(previousThreads);
+      });
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <EpicSessionContext value={session}>
+            <FileCommentContext value={comments.scope}>
+              <PptxPreview {...baseProps({})} />
+            </FileCommentContext>
+          </EpicSessionContext>
+        </QueryClientProvider>,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Comments, 1 open" }),
+      );
+      const shape = shadowRootOf()
+        .querySelector("a[href]")
+        ?.closest<HTMLElement>(".pptx-el");
+      if (!shape) throw new Error("Expected linked shape");
+      fireEvent.keyDown(shape, { key: "Enter" });
+      typeIntoEditor(composerEditorAt(0), "Please review the report");
+
+      fireEvent.pointerDown(target());
+
+      expect(confirm).toHaveBeenCalledTimes(asked);
+      expect(composerEditorAt(0).getText()).toBe("Please review the report");
+    },
+  );
+
+  it.each(["tile", "tile-second"])(
+    "scrolls only the pane a pin was pressed in, of two that show the deck: %s",
+    async (pressed) => {
+      stubFetchWith(buildPptx(DECK));
+      const previousThreads = useCommentThreadsStore.getState();
+      const previousPanels = useLeftPanelStore.getState();
+      // A pin press brings the task's comments panel forward.
+      const session = openStoreForTest({
+        epicId: comments.scope.epicId,
+        userId: "viewer",
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      });
+      onTestFinished(() => {
+        cleanup();
+        session.dispose();
+        useCommentThreadsStore.setState(previousThreads);
+        useLeftPanelStore.setState(previousPanels);
+        leaveEveryTile();
+      });
+      const openDeckIn = async (tileId: string) => {
+        const view = within(
+          render(
+            <QueryClientProvider client={new QueryClient()}>
+              <EpicSessionContext value={session}>
+                <FileCommentContext value={{ ...comments.scope, tileId }}>
+                  <PptxPreview {...baseProps({})} />
+                </FileCommentContext>
+              </EpicSessionContext>
+            </QueryClientProvider>,
+          ).container,
+        );
+        fireEvent.click(
+          await view.findByRole("button", { name: "Comments, 1 open" }),
+        );
+        const pin = view
+          .getByTestId("pptx-preview-host")
+          .shadowRoot?.querySelector<HTMLElement>(".pptx-el > button");
+        const node = pin?.parentElement;
+        if (!pin || !node) throw new Error("Expected a comment pin");
+        const scroll = vi.fn();
+        node.scrollIntoView = scroll;
+        return { tileId, pin, scroll };
+      };
+      const panes = await Promise.all(["tile", "tile-second"].map(openDeckIn));
+      // The press makes its pane the active one, as it does in the app.
+      act(() => activateTile(pressed, comments.scope.artifactId));
+
+      for (const { tileId, pin } of panes)
+        if (tileId === pressed) fireEvent.click(pin);
+
+      expect(panes.map(({ scroll }) => scroll.mock.calls.length > 0)).toEqual(
+        panes.map(({ tileId }) => tileId === pressed),
+      );
+    },
+  );
 
   it("opens an external hyperlink through the markdown link policy", async () => {
     await renderDeck(DECK, {});

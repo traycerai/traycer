@@ -1,15 +1,28 @@
 import type { CanvasCommentView } from "./canvas-frame-registry";
 import type { CanvasLayoutStorePort } from "./canvas-layout-store";
+import type { CommentedNote, PlacedNote } from "./canvas-model";
+import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { CanvasNodeContext } from "./canvas-node-context";
 import {
+  use,
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
+  useId,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
 import { UnreachablePageStandIn } from "@/components/html-artifact/artifact-pages-frame";
+import type { ArtifactManifestEntry } from "@/lib/sandbox/artifact-serving";
+import { BoardImages } from "./canvas-board-images";
+import {
+  isConnectionAway,
+  useConnectionReturns,
+  useImageWaitingText,
+} from "./canvas-image-reads";
 import {
   SandboxFrame,
   type SandboxSource,
@@ -26,6 +39,7 @@ import type {
   CanvasElement,
   CanvasTextSelection,
 } from "@/lib/sandbox/canvas-bridge";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 
 /** Selection and editing compose through these seams outside the opaque frame. */
 export interface CanvasFrameEvents {
@@ -36,24 +50,39 @@ export interface CanvasFrameEvents {
   /** A wheel gesture the playing board could not scroll by, handed over as a
    * canvas pan. */
   readonly onPan?: (gesture: CanvasPanGesture) => void;
+  /** A search in the full view board stepped to a hit at this height on screen. */
+  readonly onHitShown?: (clientY: number) => void;
   readonly commentsEnabled?: boolean;
   readonly onCanvasView?: (view: CanvasCommentView | null) => void;
   /** Asked before comment mode ends. It settles an unsent comment the way
    * Escape does and drops what was picked while commenting; false keeps the
    * mode on, holding the comment the person chose to keep. */
   readonly onLeaveCommentMode?: () => boolean;
-  /** A comment-mode click on blank canvas: its screen spot for the composer,
-   * and the canvas-space point on the page the pin is stored at. */
+  /** Whether a board element picked in this view is still to be let go. */
+  readonly holdsElement?: () => boolean;
+  /** A comment-mode click outside the boards: its screen spot for the
+   * composer, the canvas-space point on the page the pin is stored at, and
+   * the drawn item under it, or null on blank canvas. */
   readonly onPaneComment?: (point: {
     readonly screen: { readonly x: number; readonly y: number };
     readonly canvas: { readonly x: number; readonly y: number };
     readonly page: string;
+    readonly on: CommentedNote | null;
   }) => void;
-  /** The canvas-space comment pins laid over the page, outside every board. */
+  /** The canvas-space comment pins laid over the page, outside every board.
+   * `notes` is the page's drawn items by id: a pin on one goes where it goes. */
   readonly renderCanvasPins?: (
     page: string,
     viewport: { readonly x: number; readonly y: number; readonly zoom: number },
+    notes: ReadonlyMap<string, PlacedNote>,
   ) => ReactNode;
+  /** Laid over a drawn item, to show that a comment goes, or is going, on it. */
+  readonly renderNoteOutline?: (item: {
+    readonly noteId: string;
+    readonly note: CanvasNote;
+    readonly size: { readonly width: number; readonly height: number };
+    readonly hovered: boolean;
+  }) => ReactNode;
   readonly onSource?: (path: string, source: SandboxSource | null) => void;
   readonly onDoubleClick?: (path: string, element: CanvasElement) => void;
   readonly onBridge: (path: string, bridge: SandboxBridgeHost | null) => void;
@@ -131,6 +160,15 @@ function sameBoardSourceIdentity(
   );
 }
 
+/** Scrolls a page that waits, and its lists, to where the page on screen is. */
+async function scrollAlike(
+  onScreen: SandboxBridgeHost | null,
+  waiting: SandboxBridgeHost,
+): Promise<void> {
+  const position = (await onScreen?.scrollPosition()) ?? null;
+  if (position !== null) await waiting.scrollTo(position);
+}
+
 function boardSourceEquivalent(
   previous: SandboxSource,
   next: SandboxSource,
@@ -161,6 +199,16 @@ function boardSourceEquivalent(
   const after = next.manifest.files[next.entryPath].sha256;
   if (before === after) return "unchanged";
   return sourceAdopted(before, after) ? "adopted" : null;
+}
+/** Only a board that waits for a picture follows its computer's state. */
+function FailedImagesText({ images }: { readonly images: BoardImages }) {
+  const waitingText = useImageWaitingText();
+  useEffect(() => images.setWaitingText(waitingText), [images, waitingText]);
+  const connectionReturns = useConnectionReturns();
+  useEffect(() => {
+    if (connectionReturns > 0) images.connectionReturned();
+  }, [images, connectionReturns]);
+  return null;
 }
 export function CanvasBoardFrame({
   path,
@@ -211,6 +259,7 @@ export function CanvasBoardFrame({
   // holds the pre-adoption bytes.
   const adoptedDocument = useRef(false);
   const [remountEpoch, setRemountEpoch] = useState(0);
+  const presentedEpoch = useRef(remountEpoch);
   // A board has no page port, so a page whose bytes did not arrive reaches it
   // as a crash. The frame is then blank and stays so until it is remounted.
   const [crashed, setCrashed] = useState(false);
@@ -263,11 +312,39 @@ export function CanvasBoardFrame({
     });
   }, [navigation]);
   useEffect(navigate, [navigate]);
+  const imagesRef = useRef<BoardImages | null>(null);
+  const [failedImages, setFailedImages] = useState<BoardImages | null>(null);
+  const onFileUnavailable = (
+    src: string,
+    entry: ArtifactManifestEntry | null,
+  ): void => {
+    if (source.kind !== "artifact") return;
+    if (imagesRef.current === null) {
+      imagesRef.current = new BoardImages(source.readSpan, (images) =>
+        bridgeRef.current?.showImages(images),
+      );
+      setFailedImages(imagesRef.current);
+    }
+    imagesRef.current.failed(src, entry);
+  };
   const reload = useCallback((): void => {
     adoptedDocument.current = false;
     setRemountEpoch((epoch) => epoch + 1);
   }, []);
   useEffect(() => events?.onReloadable?.(path, reload), [events, path, reload]);
+  const connectionAway = useMaybeEpicStore(isConnectionAway, false);
+  // Whether the connection was away since the board was last loaded again for
+  // that.
+  const hadBreak = useRef(false);
+  useEffect(() => {
+    bridgeRef.current?.setConnectionAway(connectionAway);
+    if (connectionAway) hadBreak.current = true;
+    else if (crashed && hadBreak.current) {
+      // Once for each break, or a broken page would load over and over.
+      hadBreak.current = false;
+      reload();
+    }
+  }, [connectionAway, crashed, reload]);
   const fittedPathRef = useRef<string | null>(null);
   const onSource = useCallback(
     (served: SandboxSource | null): void => {
@@ -279,16 +356,22 @@ export function CanvasBoardFrame({
   const onBridge = useCallback(
     (bridge: SandboxBridgeHost | null) => {
       bridgeRef.current = bridge;
+      // The failed pictures belong to the document that asked for them.
+      imagesRef.current?.dispose();
+      imagesRef.current = null;
+      setFailedImages(null);
       // A new bridge is a freshly served document: never adopted, and sitting
       // at the bare entry URL, so a held navigation must be applied again
       // unless the document was given it while it waited off screen.
       if (bridge !== null) {
+        presentedEpoch.current = remountEpoch;
         const waited = waitingNavigation.current;
         adoptedDocument.current = false;
         appliedNavigation.current =
           waited?.bridge === bridge ? waited.navigation : null;
         waitingNavigation.current = null;
         setCrashed(false);
+        bridge.setConnectionAway(connectionAway);
       }
       onError?.(null);
       const served = presentedSource.current;
@@ -302,16 +385,52 @@ export function CanvasBoardFrame({
       events?.onServedSource?.(path, sha256);
       events?.onBridge(path, bridge);
     },
-    [events, path, onError],
+    [events, path, onError, remountEpoch, connectionAway],
   );
+  const finder = use(TilePageFindContext)?.adapter;
+  const frameId = useId();
+  // A tall board's frame does not scroll, the canvas scrolls around it.
+  const onHitShown = useEffectEvent((shownAt: number) => {
+    const frame = frameRef.current;
+    if (frame === null) return;
+    const bounds = frame.getBoundingClientRect();
+    events?.onHitShown?.(
+      bounds.top + (shownAt * bounds.height) / frame.clientHeight,
+    );
+  });
+  // Hands the page of a board in full view to the tile's find bar, again at
+  // each change of its status. A ref and not state: a board that loads on the
+  // overview is not drawn again for a search it has no part in.
+  const updateSearchedPage = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (finder === undefined || !fullscreen) return;
+    let letGo: (() => void) | null = null;
+    const update = (): void => {
+      letGo?.();
+      const bridge = bridgeRef.current;
+      letGo =
+        bridge?.status === "ready"
+          ? finder.showPage(bridge, frameId, onHitShown)
+          : null;
+    };
+    update();
+    updateSearchedPage.current = update;
+    return () => {
+      updateSearchedPage.current = null;
+      letGo?.();
+    };
+  }, [finder, frameId, fullscreen]);
   const onStatus = useCallback(
     (status: SandboxStatus) => {
       if (status === "ready") {
         void bridgeRef.current?.setMode(mode);
         void bridgeRef.current?.setCovered(covered);
+        imagesRef.current?.showAll();
         navigate();
+        setCrashed(false);
       }
       if (status === "crashed") setCrashed(true);
+      updateSearchedPage.current?.();
       events?.onStatus(path, status);
     },
     [events, path, mode, covered, navigate],
@@ -384,9 +503,14 @@ export function CanvasBoardFrame({
         // the cleared entry too, and starts it over.
         return false;
       }
-      return (await Promise.all(answers)).every(Boolean);
+      if (!(await Promise.all(answers)).every(Boolean)) return false;
+      // An edited board stays where it was scrolled to. One started over, as
+      // when play stops, begins at its top.
+      if (remountEpoch === presentedEpoch.current)
+        await scrollAlike(bridgeRef.current, bridge);
+      return true;
     },
-    [mode, covered, navigation, events, path, source],
+    [mode, covered, navigation, events, path, source, remountEpoch],
   );
   const sourceEquivalent = useCallback(
     (
@@ -414,6 +538,9 @@ export function CanvasBoardFrame({
           onRetry={() => setRemountEpoch((epoch) => epoch + 1)}
         />
       ) : null}
+      {failedImages === null ? null : (
+        <FailedImagesText images={failedImages} />
+      )}
       <SandboxFrame
         source={source}
         kind="page"
@@ -454,6 +581,7 @@ export function CanvasBoardFrame({
         }}
         onCanvasPan={(gesture) => events?.onPan?.(gesture)}
         onRelativeLink={(href) => events?.onRelativeLink?.(path, href)}
+        onFileUnavailable={onFileUnavailable}
         ref={onFrame}
       />
     </>

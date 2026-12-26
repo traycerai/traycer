@@ -1,3 +1,5 @@
+import { stat } from "node:fs/promises";
+import { dirname } from "node:path";
 import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
 import { createCliLogger, errorFromUnknown } from "../logger";
@@ -17,6 +19,13 @@ import {
   type NetworkHeartbeatListener,
 } from "./fetch-resource";
 import type { MldsaSidecarCheck } from "./minisign";
+import {
+  describeDiskFull,
+  hostPackageRoomBytes,
+  isDiskFullError,
+  requireDiskRoom,
+} from "../store/disk-room";
+import { hostHomeDir } from "../store/paths";
 import { MLDSA_SIDECAR_SUFFIX } from "@traycer-clients/shared/release-verify/mldsa";
 import { resolveCliVersion } from "../cli-version";
 import {
@@ -360,6 +369,12 @@ export async function createRegistryClient(
         version: entry.version,
         sha256: asset.sha256,
         urlBasename: archiveBasenameFromUrl(asset.url),
+      }).catch(async (err: unknown) => {
+        throw await describeDiskFull(
+          err,
+          hostHomeDir(opts.environment),
+          hostPackageRoomBytes(asset.sizeBytes, 0),
+        );
       });
       const archivePath = slot.archivePath;
       logger.debug("Registry download started", {
@@ -383,6 +398,12 @@ export async function createRegistryClient(
       let transferred = false;
       let failure: unknown = null;
       try {
+        // Before the first byte, so that a retry on a disk that is still full
+        // downloads nothing.
+        await requireDiskRoom(
+          dirname(archivePath),
+          await roomToFinish(archivePath, asset.sizeBytes),
+        );
         const download = await transport.downloadToFile({
           url: asset.url,
           mirrorUrls: asset.mirrors?.map((mirror) => mirror.url),
@@ -467,8 +488,12 @@ export async function createRegistryClient(
           ...verified,
         };
       } catch (err) {
-        failure = err;
-        throw err;
+        failure = await describeDiskFull(
+          err,
+          dirname(archivePath),
+          await roomToFinish(archivePath, asset.sizeBytes),
+        );
+        throw failure;
       } finally {
         // On success the caller owns the verified archive until it has
         // extracted it, and releases the slot itself.
@@ -490,6 +515,18 @@ export async function createRegistryClient(
           logger.warn("Registry discarded an unverifiable download", {
             environment: opts.environment,
           });
+        } else if (!succeeded && isDiskFullError(failure)) {
+          // Kept, the partial file would itself take up the room that is
+          // missing.
+          await releaseDownloadSlot(opts.environment, archivePath).catch(
+            () => undefined,
+          );
+          logger.warn(
+            "Registry discarded a download the disk has no room for",
+            {
+              environment: opts.environment,
+            },
+          );
         } else if (!succeeded) {
           // Keep whatever landed on disk and drop only the ownership
           // claim, so the next invocation resumes it. Covers both a failed
@@ -510,6 +547,17 @@ export async function createRegistryClient(
       }
     },
   };
+}
+
+async function roomToFinish(
+  archivePath: string,
+  archiveBytes: number,
+): Promise<number> {
+  const downloadedBytes = await stat(archivePath).then(
+    (stats) => Math.min(stats.size, archiveBytes),
+    () => 0,
+  );
+  return hostPackageRoomBytes(archiveBytes, downloadedBytes);
 }
 
 // Production call-site helper: build a registry client wired to the

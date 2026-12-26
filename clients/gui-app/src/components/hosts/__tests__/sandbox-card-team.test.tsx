@@ -133,11 +133,9 @@ vi.mock(
 vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
   useSandboxCosts: () => ({ data: mocks.costs, isError: false }),
 }));
-vi.mock("@/hooks/home-focus/use-focus-model", async () => {
-  const { EMPTY_FOCUS_MODEL } =
-    await import("@/lib/home-focus/build-focus-model");
-  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
-});
+vi.mock("@/hooks/host/use-running-agents", () => ({
+  useRunningAgents: () => [],
+}));
 // The sandbox's own host answers this one; `useSandboxSettingsStatus` has its own tests.
 vi.mock("@/hooks/sandboxes/use-sandbox-settings-status", () => ({
   useSandboxSettingsStatus: () => ({ data: undefined }),
@@ -800,6 +798,27 @@ describe("a team pod's stale Retry and confirmations in the Overview header", ()
     await waitFor(() => {
       expect(mocks.binding?.auth.destroySandbox).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("shows no failed Destroy and no Retry while the sandbox is resuming, where Destroy is not offered", async () => {
+    mocks.binding?.auth.destroySandbox.mockResolvedValue(
+      refusal(502, "provider_failed"),
+    );
+    const ordinary = { environmentId: ENV };
+    const header = renderHeader(sandboxOf("awake", false, ordinary), null);
+    fireEvent.keyDown(
+      screen.getByRole("button", { name: "More actions for Host name" }),
+      { key: "ArrowDown" },
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Destroy" }));
+    await screen.findByTestId("confirm-destructive-dialog");
+    typeName(NAME);
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    await screen.findByRole("button", { name: "Retry" });
+
+    header.show(sandboxOf("resuming", false, ordinary));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("asks a pod's first Stop press in the Stop dialog", async () => {

@@ -20,7 +20,7 @@ import { MovedChips, SkillVersionComparison } from "./skill-version-comparison";
 
 type ViewedSkill = Pick<ActivitySkill, "skillId" | "name" | "owner">;
 
-/** The row View was pressed on, and what it shows of it. */
+/** The row that was pressed, and what it opens on. */
 export interface ViewedChange {
   readonly skill: ViewedSkill;
   /** What happened and who did it, said beside the skill's name. */
@@ -52,12 +52,14 @@ export function ActivityChangeDialog(props: {
         if (!open) props.onClose();
       }}
     >
-      {/* Sized as the review of a change, which shows the same comparison. */}
+      {/* One height, as the review of a change, which shows the same comparison.
+          Else the box moves under the pointer when the text arrives and with
+          each file chosen. */}
       <DialogContent
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
-        className="flex max-h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] min-h-[min(40dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
+        className="flex h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,52rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,52rem,var(--safe-area-width))]"
       >
         <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
           <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
@@ -161,24 +163,28 @@ function WasHere(props: {
     props.skill.skillId,
     props.version,
   );
+  const files = (
+    <SkillFilesTab
+      environmentId={props.environmentId}
+      skillId={props.skill.skillId}
+      version={version}
+    />
+  );
+  // Alone until it is read: where the skill applied comes with it, and would
+  // push down whatever stood below its place.
+  if (version.data === undefined) return files;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      {version.data === undefined ? null : (
-        <MovedChips
-          from={version.data.places}
-          to={[]}
-          owner={props.skill.owner}
-        />
-      )}
+      <MovedChips
+        from={version.data.places}
+        to={[]}
+        owner={props.skill.owner}
+      />
       <p className="shrink-0 text-ui-xs font-medium text-muted-foreground">
         {props.heading}
       </p>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border border-border/60">
-        <SkillFilesTab
-          environmentId={props.environmentId}
-          skillId={props.skill.skillId}
-          version={version}
-        />
+        {files}
       </div>
     </div>
   );

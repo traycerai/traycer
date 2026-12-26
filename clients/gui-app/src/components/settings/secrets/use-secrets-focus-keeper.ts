@@ -31,15 +31,9 @@ export function pendingFocusProps(pending: boolean): {
   return { tabIndex: -1, "data-pending-focus": pending ? "" : undefined };
 }
 
-/**
- * Where a control waits out its own pending write: the form it sits in, else
- * its row's marked place (a removed key's opener).
- */
-function pendingSpot(held: HeldFocus): HTMLElement | null {
-  const spot =
-    held.control.closest("[data-pending-focus]") ??
-    held.row?.querySelector("[data-pending-focus]") ??
-    null;
+/** Where a control waits out its own pending write: the form it sits in. */
+function pendingSpot(control: Element): HTMLElement | null {
+  const spot = control.closest("[data-pending-focus]");
   return takesFocus(spot) ? spot : null;
 }
 
@@ -54,11 +48,34 @@ interface HeldFocus {
   readonly control: Element;
   readonly panel: Element | null;
   readonly row: Element | null;
+  /** In `data-selection-controls`: the header's, or the bar over the selected. */
+  readonly selecting: boolean;
 }
 
-/** The open panel's focus, else the row's "⋯", else Add secret, else the page. */
+/**
+ * The header's first selection control, Select or Select all, else the first
+ * row that is not being removed; null for neither.
+ */
+function selectionFocus(
+  header: HTMLElement | null,
+  region: HTMLElement,
+): HTMLElement | null {
+  const first =
+    header?.querySelector("[data-selection-controls] button") ?? null;
+  if (takesFocus(first)) return first;
+  const controls = region.querySelectorAll(
+    "[data-secret-mode]:not([data-removing]) button:not([aria-disabled='true'])",
+  );
+  return [...controls].find(takesFocus) ?? null;
+}
+
+/**
+ * The open panel's focus, else the row's "⋯"; from the selection's controls,
+ * the header's or a row; else Add secret, else the page.
+ */
 function focusTarget(
   held: HeldFocus,
+  header: HTMLElement | null,
   add: HTMLElement | null,
   region: HTMLElement,
 ): HTMLElement {
@@ -68,10 +85,19 @@ function focusTarget(
   return (
     (held.panel?.isConnected ? panelFocus(held.panel) : null) ??
     (takesFocus(menu) ? menu : null) ??
+    (held.selecting ? selectionFocus(header, region) : null) ??
     (takesFocus(add) ? add : null) ??
     region
   );
 }
+
+/** What can take focus from a control: it goes, or it is disabled. */
+const FOCUS_CHANGES = {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: ["disabled", "data-pending-focus"],
+};
 
 /**
  * Focus has one rule on the Secrets page. When the control holding it goes
@@ -79,21 +105,27 @@ function focusTarget(
  * gives way to its rows, a button is replaced or disabled), it moves to the
  * panel it was in while that panel is still open, else to its row's "⋯"
  * while the row is still there, else to "Add secret", else to the page
- * itself. It watches the page and the header's "Add secret", from whatever
- * among them already has focus when it starts. Only focus the page lost is
- * moved: focus the person put elsewhere, another tile included, or dropped
- * on nothing while the control still took it, stays there.
+ * itself. From the header's selection controls or the bar over the selected
+ * secrets it moves to the header's first one, or to the first row left once
+ * nothing can be selected, before "Add secret". It watches the page and the
+ * header's own controls, from whatever among them already has focus when it
+ * starts. Only focus the page lost is moved: focus the person put elsewhere,
+ * another tile included, or dropped on nothing while the control still took
+ * it, stays there.
  *
- * A control disabled for its own pending write parks the focus on its form,
- * or its row's marked place, and gets it back once enabled again, unless the
- * person has moved it since.
+ * A control disabled for its own pending write parks the focus on its form
+ * and gets it back once enabled again, unless the person has moved it since.
  * `region` takes focus last, so it has `tabIndex={-1}` while this runs.
+ *
+ * Returns the move from the bar, for the confirmation over it: focus is in
+ * the confirmation, outside the page, when the bar goes.
  */
 export function useSecretsFocusKeeper(
   region: RefObject<HTMLElement | null>,
+  header: RefObject<HTMLElement | null>,
   addSecret: RefObject<HTMLElement | null>,
   enabled: boolean,
-): void {
+): () => void {
   useEffect(() => {
     const root = region.current;
     if (!enabled || root === null) return;
@@ -105,13 +137,18 @@ export function useSecretsFocusKeeper(
         control,
         panel: control.closest("[data-row-panel]"),
         row: row !== null && root.contains(row) ? row : null,
+        selecting: control.closest("[data-selection-controls]") !== null,
       };
+    };
+    const moveFrom = (from: HeldFocus): void => {
+      focusTarget(from, header.current, addSecret.current, root).focus({
+        preventScroll: true,
+      });
     };
     // Focus still parked goes back to its control once the control is
     // enabled. A write that ends without it (the control gone, or kept
-    // disabled with only Close or Cancel left) moves focus off a form or
-    // panel only script can focus, to that panel's own focus; a parked opener
-    // is a control and keeps it.
+    // disabled with only Close or Cancel left) moves focus off the form,
+    // which only script can focus, to its panel's own focus.
     const unpark = (): boolean => {
       if (parked === null) return false;
       const { from, at } = parked;
@@ -128,11 +165,7 @@ export function useSecretsFocusKeeper(
         return true;
       }
       parked = null;
-      if (at.tabIndex < 0) {
-        focusTarget(heldAt(at), addSecret.current, root).focus({
-          preventScroll: true,
-        });
-      }
+      moveFrom(heldAt(at));
       return true;
     };
     const restore = (): void => {
@@ -145,27 +178,26 @@ export function useSecretsFocusKeeper(
         if (!left) held = null;
         return;
       }
-      const spot = held.control.isConnected ? pendingSpot(held) : null;
+      const spot = held.control.isConnected ? pendingSpot(held.control) : null;
       if (spot !== null && held.control instanceof HTMLElement) {
         parked = { from: held.control, at: spot };
         spot.focus({ preventScroll: true });
         return;
       }
-      focusTarget(held, addSecret.current, root).focus({
-        preventScroll: true,
-      });
+      moveFrom(held);
     };
     const observer = new MutationObserver(restore);
     const hold = (control: Element | null): void => {
-      const add = addSecret.current;
-      if (control === null || (control !== add && !root.contains(control))) {
+      const controls = header.current;
+      const inHeader = controls?.contains(control) === true;
+      if (control === null || (!inHeader && !root.contains(control))) {
         held = null;
         return;
       }
       held = heldAt(control);
-      // The header holds "Add secret" outside the page.
-      if (control === add && add.parentElement !== null) {
-        observer.observe(add.parentElement, { childList: true });
+      // The page's header holds them outside the page.
+      if (inHeader && controls.parentElement !== null) {
+        observer.observe(controls.parentElement, FOCUS_CHANGES);
       }
     };
     const onFocusIn = (event: FocusEvent): void => {
@@ -190,12 +222,7 @@ export function useSecretsFocusKeeper(
         if (held === left && nowhere && takesFocus(left.control)) held = null;
       });
     };
-    observer.observe(root, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["disabled", "data-pending-focus"],
-    });
+    observer.observe(root, FOCUS_CHANGES);
     hold(document.activeElement);
     document.addEventListener("focusin", onFocusIn);
     document.addEventListener("focusout", onFocusOut);
@@ -204,5 +231,13 @@ export function useSecretsFocusKeeper(
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("focusout", onFocusOut);
     };
-  }, [region, addSecret, enabled]);
+  }, [region, header, addSecret, enabled]);
+  return () => {
+    const root = region.current;
+    if (root === null) return;
+    const add = addSecret.current;
+    (
+      selectionFocus(header.current, root) ?? (takesFocus(add) ? add : root)
+    ).focus({ preventScroll: true });
+  };
 }

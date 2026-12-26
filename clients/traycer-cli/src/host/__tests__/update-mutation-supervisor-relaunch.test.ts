@@ -1,5 +1,7 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { rmSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,9 +11,13 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
-import { withUpdateContender } from "@traycer-clients/shared/host-update";
+import {
+  withUpdateContender,
+  type UpdateContenderOutcome,
+} from "@traycer-clients/shared/host-update";
 import { writeSupervisorRecordsFixture } from "./fixtures/parked-attempt-and-supervisor";
 
 // HOME is redirected to a private temp dir BEFORE anything reads it: this
@@ -34,6 +40,28 @@ vi.mock("node:os", async (importOriginal) => {
     );
   }
   return { ...actual, homedir: () => osHome.current };
+});
+
+/** What the publishing command does with its grant's files. */
+const grantFiles = vi.hoisted(() => ({
+  onWithdrawal: null as (() => void) | null,
+  onAcknowledgementRead: null as (() => void) | null,
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      if (String(args[0]).endsWith(".ack")) {
+        grantFiles.onAcknowledgementRead?.();
+      }
+      return actual.open(...args);
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (String(args[1]).endsWith(".cleanup")) grantFiles.onWithdrawal?.();
+      return actual.rename(...args);
+    },
+  };
 });
 
 beforeAll(async () => {
@@ -61,15 +89,25 @@ afterAll(() => {
 // refuse its own relaunches.
 
 const homeRef = vi.hoisted(() => ({ current: "" }));
-vi.mock("../../store/paths", () => ({
+vi.mock("../../store/paths", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../store/paths")>()),
   hostHomeDir: () => homeRef.current,
 }));
 
 import { readProcessStartIdentity } from "../../store/process-identity";
 import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { SupervisorRunState } from "../lifecycle-files";
-import { startHostServiceWithAttempt } from "../update-mutation";
-import type { ServiceController, ServiceLabel } from "../../service";
+import {
+  installHostServiceWithAttempt,
+  startHostServiceWithAttempt,
+} from "../update-mutation";
+import type {
+  InstallServiceOptions,
+  ServiceController,
+  ServiceLabel,
+} from "../../service";
+import { atServiceSpawnEdge } from "../../service/spawn-edge";
+import { defaultRunHostStartDeps } from "../../commands/host-start";
 
 const roots: string[] = [];
 
@@ -83,6 +121,8 @@ async function freshHome(): Promise<string> {
 
 afterEach(async () => {
   homeRef.current = "";
+  grantFiles.onWithdrawal = null;
+  grantFiles.onAcknowledgementRead = null;
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );
@@ -273,3 +313,185 @@ describe("startHostServiceWithAttempt - the crash-relaunch race with `host ensur
     expect(calls.hostStartAdoptionLabel).toBe(1);
   });
 });
+
+describe.runIf(process.platform === "linux")(
+  "installHostServiceWithAttempt - a service whose supervisor may be running",
+  () => {
+    const installOptions: InstallServiceOptions = {
+      windowsBootRunLevel: null,
+      label,
+      cli: { command: "traycer", args: [] },
+      enableLinger: true,
+    };
+    const agentLabel = "ai.traycer.host.agent";
+
+    /** `systemctl enable --now` behind its spawn edge, then what it meets. */
+    function runInstall(
+      hostHomeDir: string,
+      afterSpawnEdge: () => Promise<void>,
+    ) {
+      return withUpdateContender(
+        {
+          hostHomeDir,
+          reason: contenderOptions.reason,
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: contenderOptions.admission,
+        },
+        (capability) =>
+          installHostServiceWithAttempt(
+            capability,
+            contenderOptions,
+            "terminal",
+            {
+              install: async () => {
+                await atServiceSpawnEdge();
+                await afterSpawnEdge();
+              },
+              hostStartAdoptionLabel: async () => agentLabel,
+            },
+            installOptions,
+          ),
+      );
+    }
+
+    async function offeredNonce(hostHomeDir: string): Promise<string> {
+      const proof = JSON.parse(
+        await readFile(join(hostHomeDir, ".host-start-adoption.json"), "utf8"),
+      ) as { readonly nonce: string };
+      return proof.nonce;
+    }
+
+    /** The service's supervisor, asking to start `run`'s host. */
+    function admitSupervisor(
+      nonce: string | null,
+      isRelaunch: boolean,
+      run: () => Promise<ChildProcess>,
+    ) {
+      return defaultRunHostStartDeps.admitHostStartSpawn(
+        {
+          environment: "production",
+          cwd: null,
+          serviceLabel: agentLabel,
+          adoptionNonce: nonce,
+        },
+        run,
+        () => undefined,
+        {
+          attemptId: "fixture-install",
+          isRelaunch,
+          consumed: null,
+          onGranted: () => undefined,
+          stopRequested: async () => null,
+        },
+      );
+    }
+
+    function spawnLastingHost(): ChildProcess {
+      const host = spawn(
+        process.execPath,
+        ["-e", "setInterval(() => {}, 1000)"],
+        { stdio: "ignore" },
+      );
+      onTestFinished(async () => {
+        if (host.exitCode !== null || host.signalCode !== null) return;
+        const exited = once(host, "exit");
+        host.kill("SIGKILL");
+        await exited;
+      });
+      return host;
+    }
+
+    it("installs without a grant while the supervisor is alive", async () => {
+      const hostHomeDir = await freshHome();
+      await writePairedRecords(
+        hostHomeDir,
+        process.pid,
+        "granted",
+        readProcessStartIdentity(process.pid),
+      );
+      const afterSpawnEdge = vi.fn(async () => {
+        await expect(offeredNonce(hostHomeDir)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      });
+
+      expect((await runInstall(hostHomeDir, afterSpawnEdge)).kind).toBe("ran");
+      expect(afterSpawnEdge).toHaveBeenCalledOnce();
+    });
+
+    it("publishes a grant without a live supervisor, and holds the lock until it is acknowledged", async () => {
+      const hostHomeDir = await freshHome();
+      homeRef.current = hostHomeDir;
+      const host = spawnLastingHost();
+      const supervisor: {
+        start: Promise<UpdateContenderOutcome<ChildProcess>> | null;
+      } = { start: null };
+
+      const outcome = await runInstall(hostHomeDir, async () => {
+        const nonce = await offeredNonce(hostHomeDir);
+        supervisor.start = admitSupervisor(nonce, false, async () => host);
+      });
+
+      expect(outcome.kind).toBe("ran");
+      expect(await supervisor.start).toEqual({ kind: "ran", result: host });
+      expect(host.killed).toBe(false);
+    });
+
+    it("withdraws its grant and ends when a supervisor turns out to run without it", async () => {
+      const hostHomeDir = await freshHome();
+      homeRef.current = hostHomeDir;
+
+      const outcome = await runInstall(hostHomeDir, async () => {
+        await offeredNonce(hostHomeDir);
+        await writePairedRecords(
+          hostHomeDir,
+          process.pid,
+          "unattended",
+          readProcessStartIdentity(process.pid),
+        );
+      });
+
+      expect(outcome.kind).toBe("ran");
+      await expect(offeredNonce(hostHomeDir)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    });
+
+    it("waits for the acknowledgement when the supervisor claimed the grant just before the withdrawal", async () => {
+      const hostHomeDir = await freshHome();
+      homeRef.current = hostHomeDir;
+      const host = spawnLastingHost();
+      const claimed = Promise.withResolvers<void>();
+      const waitedOn = Promise.withResolvers<void>();
+      const ended = Promise.withResolvers<void>();
+      grantFiles.onWithdrawal = () => {
+        grantFiles.onAcknowledgementRead = waitedOn.resolve;
+      };
+      const supervisor: {
+        start: Promise<UpdateContenderOutcome<ChildProcess>> | null;
+      } = { start: null };
+
+      const install = runInstall(hostHomeDir, async () => {
+        supervisor.start = admitSupervisor(null, true, async () => {
+          claimed.resolve();
+          // The command failed to take the grant back and asks for the
+          // acknowledgement again, or it has given up on it.
+          await Promise.race([waitedOn.promise, ended.promise]);
+          return host;
+        });
+        await claimed.promise;
+        await writePairedRecords(
+          hostHomeDir,
+          process.pid,
+          "unattended",
+          readProcessStartIdentity(process.pid),
+        );
+      }).finally(ended.resolve);
+
+      expect((await install).kind).toBe("ran");
+      expect(await supervisor.start).toEqual({ kind: "ran", result: host });
+      expect(host.killed).toBe(false);
+    });
+  },
+);

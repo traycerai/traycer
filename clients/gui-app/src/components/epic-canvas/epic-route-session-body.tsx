@@ -1,28 +1,29 @@
+import { FirstLanding } from "./first-landing";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import { EpicConversionLossDialog } from "@/components/epic-canvas/dialogs/epic-conversion-loss-dialog";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { TaskMoveLayer } from "@/components/task-move/task-move-moving";
 import { EpicPlainTerminalCreateOwner } from "@/components/epic-canvas/epic-plain-terminal-create-owner";
+import { BotPlaces } from "@/components/epic-canvas/bot-places";
+import { BotServiceNeeds } from "@/components/epic-canvas/bot-service-needs";
 import { EpicPlainTerminalTombstoneReconciler } from "@/components/epic-canvas/epic-plain-terminal-tombstone-reconciler";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { useInitialChatHandoff } from "@/components/epic-canvas/hooks/use-initial-chat-handoff";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { useRetryChatMigrationOnReturn } from "./use-chat-migration-retry";
+import { useHeldChatDeletions } from "@/hooks/chats/use-held-chat-deletions";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { NewConversationModalHost } from "@/components/epic-canvas/sidebar/new-conversation-modal";
 import { NewTerminalStagedHandoff } from "@/components/epic-canvas/sidebar/new-terminal-staged-handoff";
+import { OnActiveEpicSurface } from "@/components/epic-tabs/epic-surface-route";
+import { useEpicSurfaceAddress } from "@/components/epic-tabs/epic-surface-route-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 
 export interface EpicRouteSessionBodyProps {
   readonly epicId: string;
   readonly tabId: string;
-  readonly active: boolean;
-  readonly focusedAt: number | undefined;
-  readonly focusArtifactId: string | undefined;
-  readonly focusAgentPublicId: string | undefined;
-  readonly focusThreadId: string | undefined;
-  readonly focusPaneId: string | undefined;
-  readonly focusTileInstanceId: string | undefined;
 }
 
 export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
@@ -31,25 +32,25 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
   // tab to landing) is owned by the app-level `EpicAccessCoordinator`, which
   // observes every live session - not just the active route.
   return (
-    <>
-      <EpicShell
-        epicId={props.epicId}
-        tabId={props.tabId}
-        active={props.active}
-      />
+    <FirstLanding {...props}>
+      <EpicShell epicId={props.epicId} tabId={props.tabId} />
       <EpicPlainTerminalTombstoneReconciler epicId={props.epicId} />
       <EpicPlainTerminalCreateOwner epicId={props.epicId} />
-      <TaskMoveLayer epicId={props.epicId} active={props.active} />
+      <OnActiveEpicSurface>
+        <BotServiceNeeds epicId={props.epicId} />
+        <BotPlaces epicId={props.epicId} />
+        <TaskMoveLayer epicId={props.epicId} />
+      </OnActiveEpicSurface>
       <EpicSessionGate fallback={null}>
         <EpicRouteSessionEffects {...props} />
       </EpicSessionGate>
-    </>
+    </FirstLanding>
   );
 }
 
 function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
-  // The PARKED gate, beside the deliberate placement outside `props.active`
-  // below. The two are different questions and both
+  // The PARKED gate, beside the deliberate placement outside the active
+  // surface below. The two are different questions and both
   // answers are load-bearing:
   //
   //  - hidden-but-not-parked still polls, for the reason stated on
@@ -69,32 +70,34 @@ function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
   return (
     <>
       {parked ? (
-        props.active && <EpicRouteActiveEffects {...props} poolChats={null} />
+        <OnActiveEpicSurface>
+          <EpicRouteActiveEffects {...props} poolChats={null} />
+        </OnActiveEpicSurface>
       ) : (
         <EpicRecordSyncEffects {...props} />
       )}
-      {/* Outside the `active` gate: a staged sandbox's send started in this
+      {/* Outside the active gate: a staged sandbox's send started in this
           tab finishes though the tab goes to the background. The modal host
           shows the modal only while the tab is active. */}
-      <NewConversationModalHost
-        epicId={props.epicId}
-        tabId={props.tabId}
-        active={props.active}
-      />
+      <NewConversationModalHost epicId={props.epicId} tabId={props.tabId} />
       <NewTerminalStagedHandoff epicId={props.epicId} tabId={props.tabId} />
     </>
   );
 }
 
 function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
-  // Deliberately OUTSIDE the `props.active` gate: the record table backs the
+  // Deliberately OUTSIDE the active gate: the record table backs the
   // sidebar tree and every open tile of this session, which keep rendering
   // while another tab is in front. A background epic that stopped hearing about
   // its own chats would lose the rows again the moment it was swept.
   const poolChats = useEpicSyncChatRecords(props.epicId);
-  return props.active ? (
-    <EpicRouteActiveEffects {...props} poolChats={poolChats} />
-  ) : null;
+  useHeldChatDeletions(props.epicId);
+  useRetryChatMigrationOnReturn(props.epicId);
+  return (
+    <OnActiveEpicSurface>
+      <EpicRouteActiveEffects {...props} poolChats={poolChats} />
+    </OnActiveEpicSurface>
+  );
 }
 
 function EpicRouteActiveEffects(
@@ -102,20 +105,25 @@ function EpicRouteActiveEffects(
     readonly poolChats: readonly CloudChatSummary[] | null;
   },
 ) {
+  // A Send makes the surface active before its page has an address.
+  const address = useEpicSurfaceAddress();
+  const focusedAt = address?.focusedAt;
+  const focusArtifactId = address?.focusArtifactId;
+  const focusAgentPublicId = address?.focusAgentPublicId;
   useEpicRouteSynchronization({
     epicId: props.epicId,
     tabId: props.tabId,
-    focusedAt: props.focusedAt,
-    focusArtifactId: props.focusArtifactId,
-    focusAgentPublicId: props.focusAgentPublicId,
-    focusThreadId: props.focusThreadId,
-    focusPaneId: props.focusPaneId,
-    focusTileInstanceId: props.focusTileInstanceId,
+    focusedAt,
+    focusArtifactId,
+    focusAgentPublicId,
+    focusThreadId: address?.focusThreadId,
+    focusPaneId: address?.focusPaneId,
+    focusTileInstanceId: address?.focusTileInstanceId,
     poolChats: props.poolChats,
   });
   // Asks about an agent the route names by public id; a bare id wins.
   const agentPublicId =
-    props.focusArtifactId === undefined ? props.focusAgentPublicId : undefined;
+    focusArtifactId === undefined ? focusAgentPublicId : undefined;
   return (
     <>
       {agentPublicId === undefined ? null : (
@@ -123,10 +131,11 @@ function EpicRouteActiveEffects(
           epicId={props.epicId}
           tabId={props.tabId}
           publicId={agentPublicId}
-          focusedAt={props.focusedAt}
+          focusedAt={focusedAt}
         />
       )}
       <EpicMigrationModal tabId={props.tabId} />
+      <EpicConversionLossDialog epicId={props.epicId} />
     </>
   );
 }

@@ -14,12 +14,14 @@ function htmlViewerBootstrap(): void {
   let vertical: HTMLButtonElement | null = null;
   let horizontal: HTMLButtonElement | null = null;
 
+  let reportedTitle = "";
   const notifyZoom = (): void => {
+    reportedTitle = document.title;
     host.postMessage(
       {
         jsonrpc: "2.0",
         method: "traycer/notifications/html-view",
-        params: { scale },
+        params: { scale, title: reportedTitle },
       },
       "*",
     );
@@ -397,6 +399,14 @@ function htmlViewerBootstrap(): void {
       :where(body, body *)::-webkit-scrollbar-corner { background: transparent; }
     `;
       document.head.appendChild(style);
+      // A page can take another title while it is read.
+      new MutationObserver(() => {
+        if (document.title !== reportedTitle) notifyZoom();
+      }).observe(document.head, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
       overlay = document.createElement("div");
       overlay.setAttribute("data-traycer-html-scrollbars", "");
       const shadow = overlay.attachShadow({ mode: "closed" });

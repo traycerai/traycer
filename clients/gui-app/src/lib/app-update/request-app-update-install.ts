@@ -1,4 +1,4 @@
-import { unsyncableWork } from "@/lib/registries/epic-session-registry";
+import { readWindowUnsyncableWork } from "@/lib/windows/window-unsynced-edits";
 import type { UnsyncedEditsEntry } from "@/stores/epics/open-epic/session-registry";
 import {
   useDesktopDialogStore,
@@ -72,7 +72,7 @@ export function confirmAppUpdateInstall(bridge: DesktopAppUpdatesBridge): void {
 async function unsyncableWorkAcrossWindows(): Promise<UpdateUnsyncedConfirmation> {
   const lifecycle = readAppLifecycle();
   if (lifecycle === null) {
-    return { epics: unsyncableWork() };
+    return { epics: readWindowUnsyncableWork() };
   }
   try {
     const report = await lifecycle.unsyncableWorkAcrossWindows();
@@ -83,7 +83,7 @@ async function unsyncableWorkAcrossWindows(): Promise<UpdateUnsyncedConfirmation
       {},
       error,
     );
-    return { epics: unsyncableWork() };
+    return { epics: readWindowUnsyncableWork() };
   }
 }
 

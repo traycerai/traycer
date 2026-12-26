@@ -6,9 +6,8 @@ import type { EnvironmentInvitation } from "@traycer/protocol/host/environment/c
 import {
   ConfigurationSourceContext,
   canManageTeamProviderAccounts,
-  configurationRoleOf,
+  configurationSourceOf,
   mayChangeConfiguration,
-  personalReadOnlyOnTeamComputer,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { seeButNotChangeLine } from "@/components/settings/members/copy";
@@ -33,9 +32,14 @@ import {
   useWindowHostOwnership,
 } from "@/hooks/environment/use-window-host-is-team-computer";
 
-/** The team is gone from the person's memberships: they were removed from it. */
-function noLongerInLine(teamName: string): string {
-  return `You're no longer in ${teamName}.`;
+/**
+ * The team isn't in the person's memberships. One this window never read the
+ * name of, such as a link's, may be a team they were never in.
+ */
+function notInLine(teamName: string | null): string {
+  return teamName === null
+    ? "You're not in that environment."
+    : `You're no longer in ${teamName}.`;
 }
 
 /**
@@ -135,26 +139,13 @@ export function ConfigurationSourceBoundary(props: {
   const ownershipPending = ownership === "unknown" && registryPending;
   const { list, descriptor } = useConfigurationTarget(target);
   const listFailed = list.isError;
-  const source = useMemo<ConfigurationSource>(() => {
-    if (descriptor === undefined) return { kind: "host" };
-    const configuration = descriptor.ownerKind === "user" ? "personal" : "team";
-    return {
-      kind: "pool",
-      configuration,
-      environmentId: descriptor.environmentId,
-      roomId: descriptor.roomId,
-      providerHandle: descriptor.providerHandle,
-      // A failed re-read makes a team role unknown, whatever an earlier answer said.
-      effectiveRole:
-        listFailed && configuration === "team"
-          ? null
-          : configurationRoleOf(descriptor),
-      transportReadOnly: personalReadOnlyOnTeamComputer(
-        configuration,
-        onTeamComputer,
-      ),
-    };
-  }, [descriptor, listFailed, onTeamComputer]);
+  const source = useMemo<ConfigurationSource>(
+    () =>
+      descriptor === undefined
+        ? { kind: "host" }
+        : configurationSourceOf(descriptor, { listFailed, onTeamComputer }),
+    [descriptor, listFailed, onTeamComputer],
+  );
   useConfigurationRevision(descriptor?.environmentId ?? null, target.kind);
   const gone = useGoneConfiguration({
     target,
@@ -507,10 +498,8 @@ function useGoneConfiguration(input: {
 
   useEffect(() => {
     if (goneId === null) return;
-    // Said before the selection moves, and only with a name something read:
-    // nothing else can say which team it was.
-    if (label !== null)
-      toast(noLongerInLine(label), { id: leftToastId(goneId) });
+    // Said before the selection moves.
+    toast(notInLine(label), { id: leftToastId(goneId) });
     // The selection is a store every page and the picker's trigger read, so
     // it moves after the render that found the team gone, never during it. It
     // moves whether or not the team can be named: no page can read it. The

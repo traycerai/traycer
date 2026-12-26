@@ -3,7 +3,15 @@ import {
   UNARY_CAPABILITY_SHUTDOWN_REFUSAL,
 } from "@traycer/protocol/framework/index";
 import { startLocalUnaryPeer } from "../../../../shared/host-transport/__tests__/fixtures/local-unary-peer";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { HostTokenTable } from "../../../../shared/auth/host-token-store";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 import {
@@ -12,6 +20,7 @@ import {
   PLAIN_DISPATCH,
   toAgentCliError,
 } from "../host-rpc";
+import { loadHostContract } from "../host-contract";
 import { readManagedHostCredential } from "../managed-host-auth";
 import { nextCasePerson } from "./case-person-test-support";
 
@@ -171,6 +180,11 @@ const params = {
   senderAgentId: "agent-1",
   scope: "user" as const,
 };
+
+// The first call loads it, and fake time would run on while it does.
+beforeAll(async () => {
+  await loadHostContract();
+});
 
 beforeEach(() => {
   USER_ID = nextCasePerson().userId;

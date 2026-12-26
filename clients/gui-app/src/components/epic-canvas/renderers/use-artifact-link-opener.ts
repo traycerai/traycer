@@ -1,3 +1,5 @@
+import { useEpicStore } from "@/hooks/use-epic-store";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -12,6 +14,7 @@ import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import { EPIC_ARTIFACT_INDEX_FILENAME } from "@traycer/protocol/common/artifact-path";
 import {
+  artifactLinkAwaitingRecords,
   buildChatLinkPolicy,
   captureWorkspaceFileAuthority,
   firstEagerlyTrueIndex,
@@ -329,11 +332,14 @@ export function useArtifactLinkOpener(args: {
 function useLinkSourceFolder(artifactId: string): LinkSourceFolder {
   const indexed = useArtifactIndexSession() !== null;
   const pin = useArtifactPin(indexed ? artifactId : null, "row");
-  const projected = useArtifactFolderChain(indexed ? null : artifactId);
+  const hasProjectedRows = useEpicStore(projectionHasArtifactRecords);
+  const projected = useArtifactFolderChain(
+    hasProjectedRows && !indexed ? artifactId : null,
+  );
   const pinned = useSameChain(
     pin?.state === "live" ? indexArtifactLinkFolderChain(pin.row) : null,
   );
-  const pending = pin?.state === "pending";
+  const pending = pin?.state === "pending" || (!indexed && !hasProjectedRows);
   const chain = indexed ? pinned : projected;
   return useMemo(
     () => (pending ? { kind: "pending" } : { kind: "read", chain }),
@@ -443,6 +449,7 @@ function useTreeLinkRuntime(args: {
       isCurrent: (token) => token === clickTokenRef.current && isCurrentView(),
       isWorkspaceBindingCurrent,
       onAsyncFailure: () => toast("Couldn't open link"),
+      onArtifactLoading: () => toast("Loading artifacts…"),
     }),
     [supersedePending, isCurrentView, isWorkspaceBindingCurrent],
   );
@@ -548,6 +555,7 @@ function useArtifactTreeLinkOpener(args: {
     viewTabId: args.viewTabId,
   });
   const { epicId, canNavigate } = args;
+  const epicHandle = useOpenEpicHandle();
   // `isPending` guards the egress the way the anchors do: each call
   // fires a fresh bridge request, so a double click would open two OS tabs.
   const { isPending: urlOpenPending, openLink: openUrl } =
@@ -588,11 +596,25 @@ function useArtifactTreeLinkOpener(args: {
         void openUrl(link.url, "markdown", event);
         return;
       }
+      if (
+        artifactLinkAwaitingRecords(
+          epicHandle,
+          artifactEpicIdFromLinkPath(link.path),
+        )
+      ) {
+        supersedePending();
+        toast("Loading artifacts…");
+        return;
+      }
       if (!canNavigate()) {
         refuse(link, source);
         return;
       }
       if (openFile === null || chatDeps === null) {
+        if (source.folder.kind === "pending" && !isRootedLinkPath(link.path)) {
+          reportFolderLoading();
+          return;
+        }
         // This is still a newer click. Invalidate any earlier async resolve or
         // projection wait before returning, otherwise that earlier click can
         // open after this one has already reported that links are unavailable.
@@ -607,7 +629,7 @@ function useArtifactTreeLinkOpener(args: {
         // before plain file handling, so prefixing a rootless
         // `epics/<id>/artifacts/...` path with this artifact's folder chain
         // would target the wrong item.
-        if (!openFile(fileLink, lifecycle)) toast("Couldn't open link");
+        openRootedArtifactLink(openFile, fileLink, lifecycle);
         return;
       }
       const { folder } = source;
@@ -640,6 +662,7 @@ function useArtifactTreeLinkOpener(args: {
     [
       canNavigate,
       chatDeps,
+      epicHandle,
       epicId,
       isCurrentView,
       newLifecycle,
@@ -652,6 +675,14 @@ function useArtifactTreeLinkOpener(args: {
       urlOpenPending,
     ],
   );
+}
+
+function openRootedArtifactLink(
+  openFile: ChatLinkHandler,
+  link: MarkdownFileLink,
+  lifecycle: ChatLinkLifecycle,
+): void {
+  if (!openFile(link, lifecycle)) toast("Couldn't open link");
 }
 
 /** A path to an artifact, by its folder or its index, and not to a file in one. */
@@ -719,7 +750,12 @@ export function useArtifactTreeOnlyOpener(args: {
   const { openTile } = useEpicTileNavigation();
   return useCallback(
     (link: ArtifactPageLink): void => {
-      const { artifacts } = epicHandle.store.getState();
+      const state = epicHandle.store.getState();
+      if (!projectionHasArtifactRecords(state)) {
+        toast("Loading artifacts…");
+        return;
+      }
+      const { artifacts } = state;
       const artifact = artifactForPageLink(artifacts, epicId, link);
       if (artifact !== null) {
         const tile = makeOpenableNodeRef({

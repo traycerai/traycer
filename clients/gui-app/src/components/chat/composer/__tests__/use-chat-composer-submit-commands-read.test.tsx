@@ -168,6 +168,7 @@ async function submitted(
       onSideChat: null,
       targetHostId: null,
       queueEditTargetId: null,
+      supplyFiles: () => null,
       getDraftBlobBridgeSupported: () => false,
     }),
   );

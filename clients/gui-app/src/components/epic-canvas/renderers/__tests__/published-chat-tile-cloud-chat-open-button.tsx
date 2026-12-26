@@ -1,4 +1,4 @@
-import { use, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -8,7 +8,6 @@ import {
   cloudChatOpensLive,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
 import { useHostBinding } from "@/lib/host";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -24,7 +23,6 @@ export function CloudChatOpenButton(props: {
 }): ReactNode {
   const { chat, tabId } = props;
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
-  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   const directory = useHostBinding()?.directory ?? null;
   const { openTile } = useEpicTileNavigation();
   const name = chat.title ?? "";
@@ -41,14 +39,12 @@ export function CloudChatOpenButton(props: {
                 name,
                 directory,
                 readingHostId: sessionHostId,
-                servingWitnessPresent,
               }) ??
               makeCloudChatOpenTileRef({
                 chat,
                 name,
                 opensLive: cloudChatOpensLive(
                   readHostDirectoryEntry(chat.ownerHostId),
-                  servingWitnessPresent,
                 ),
                 sessionHostId,
               }),

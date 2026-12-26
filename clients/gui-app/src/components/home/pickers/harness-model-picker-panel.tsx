@@ -1,4 +1,5 @@
 import { PickerPopoverContent } from "@/components/home/pickers/picker-popover";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useCoarsePointerOpenAutoFocus } from "@/hooks/ui/use-coarse-pointer-open-autofocus";
 import { useComposerFocusSurfaceId } from "@/components/home/composer/composer-focus-surface-context";
 import {
@@ -117,6 +118,7 @@ export interface HarnessModelPickerPanelBodyProps {
   ) => void;
   readonly onRefreshCatalog: () => Promise<void>;
   readonly hostUnavailableLabel: string | null;
+  readonly refreshDisabledReason: string | undefined;
   readonly onOpenProviderSettings: (focusTab: string) => void;
   readonly onOpenHostUpdates: () => void;
   /** Closes the picker popover without opening Settings - used by the profile
@@ -245,9 +247,10 @@ export function HarnessModelPickerPanel(props: HarnessModelPickerPanelProps) {
       // composer currently owns focus (e.g. the terminal launcher, or a split
       // partner whose editor is not active), where Radix's default focus
       // restore stands. An embedded picker never asks, keeping focus on its own
-      // trigger instead of pulling an active chat composer to the front.
+      // trigger instead of pulling an active chat composer to the front. Nor
+      // does a touch device, where focusing the editor raises the keyboard.
       onCloseAutoFocus={(event) => {
-        if (!closeFocusesComposer) return;
+        if (!closeFocusesComposer || isCoarsePointer()) return;
         const focused =
           composerSurfaceId !== null
             ? focusRegisteredComposerSurface(composerSurfaceId)
@@ -334,6 +337,7 @@ export function HarnessModelPickerPanelBody(
     onProfileChange,
     onRefreshCatalog,
     hostUnavailableLabel,
+    refreshDisabledReason,
     onOpenProviderSettings,
     onOpenHostUpdates,
     onClosePicker,
@@ -429,7 +433,7 @@ export function HarnessModelPickerPanelBody(
           onEntryChange={onEntryChange}
           onRetryPack={onRetryPack}
           onRefresh={onRefreshCatalog}
-          refreshDisabledReason={hostUnavailableLabel ?? undefined}
+          refreshDisabledReason={refreshDisabledReason}
           onOpenProviderSettings={onOpenProviderSettings}
           hideAccountDots={hideAccountControls}
         />

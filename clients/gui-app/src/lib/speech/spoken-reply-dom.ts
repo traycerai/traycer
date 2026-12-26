@@ -1,5 +1,5 @@
 import { FIND_BLOCK_ATTR } from "@/lib/find-engine/find-blocks";
-import { SPOKEN_BLOCK_TAGS } from "./spoken-block-tags";
+import { PARAGRAPH_TAGS } from "@/markdown/paragraph-tags";
 
 /**
  * Marks the root of a reply's rendered text (a `TextSegment`), the only part
@@ -39,7 +39,7 @@ const READ_CONTROL_SELECTOR = [
   `[${SPOKEN_CONTROL_ATTR}]`,
 ].join(",");
 
-const BLOCK_SELECTOR = SPOKEN_BLOCK_TAGS.join(",");
+const BLOCK_SELECTOR = PARAGRAPH_TAGS.join(",");
 
 /**
  * A reply's paragraphs as the reader sees them, read from the reply's own

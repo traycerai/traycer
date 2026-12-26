@@ -8,7 +8,7 @@ import {
 } from "../remote/tunnel-stream";
 import type { StreamFrameEnvelope } from "../stream-session";
 import { OutboundChunkSource } from "../chunking";
-import { MuxFrameType, QosClass } from "../mux";
+import { MuxFrameType, QosClass, type EncodeMuxFrameInput } from "../mux";
 import { PriorityScheduler } from "../remote/scheduler";
 
 interface SentFrame {
@@ -117,6 +117,15 @@ const FINISHED_FRAME: StreamFrameEnvelope = {
   kind: "finished",
   hasBinaryPayload: false,
 };
+
+interface SchedulerTunnel {
+  readonly endpoint: TunnelStreamEndpoint;
+  readonly scheduler: PriorityScheduler;
+  readonly written: string[];
+  readonly faults: string[];
+  finishedCount(): number;
+  settle(): Promise<void>;
+}
 
 /** Delivers every frame `from` has queued to `to`, then clears `from`'s queue. */
 function relay(from: Harness, to: Harness): void {
@@ -842,22 +851,25 @@ describe("TunnelStreamEndpoint", () => {
   function realSchedulerTunnel(
     role: "opener" | "acceptor",
     initialBulkCredits: number,
-  ): {
-    readonly endpoint: TunnelStreamEndpoint;
-    readonly scheduler: PriorityScheduler;
-    readonly written: string[];
-    readonly faults: string[];
-    finishedCount(): number;
-    settle(): Promise<void>;
-  } {
+  ): SchedulerTunnel {
+    return schedulerTunnel(role, initialBulkCredits, () => undefined);
+  }
+
+  /** `tookFrame` runs inside the write of each frame, with the queue's own report that it is written. */
+  function schedulerTunnel(
+    role: "opener" | "acceptor",
+    initialBulkCredits: number,
+    tookFrame: (frame: EncodeMuxFrameInput, reportWritten: () => void) => void,
+  ): SchedulerTunnel {
     const STREAM_ID = 9;
     const written: string[] = [];
     const faults: string[] = [];
     let finished = 0;
     let seq = 0;
     const scheduler = new PriorityScheduler({
-      write: (frame) => {
+      write: (frame, _reportSent, reportWritten) => {
         written.push(`${frame.streamId}:${frame.qos}`);
+        tookFrame(frame, reportWritten);
         return Promise.resolve();
       },
       onWriteError: () => undefined,
@@ -1161,6 +1173,60 @@ describe("TunnelStreamEndpoint", () => {
       await flush();
       expect(order).toEqual([TUNNEL_STREAM, UNARY_STREAM, TUNNEL_STREAM]);
       scheduler.stop();
+    });
+  });
+
+  // The connection to this computer's own host: a frame is on the socket, and
+  // reported written, before the endpoint's own send returns.
+  describe("D6 a queue that writes each frame inside the send", () => {
+    /** Sends to `sent` the last byte of each frame, which is a piece's own. */
+    const writesInside =
+      (sent: Array<number | undefined>) =>
+      (frame: EncodeMuxFrameInput, reportWritten: () => void): void => {
+        sent.push(frame.binary?.at(-1));
+        reportWritten();
+      };
+
+    it("sends each piece once and in order across a full window, and its end lets the peer finish", async () => {
+      const sent: Array<number | undefined> = [];
+      const t = schedulerTunnel("opener", 100, writesInside(sent));
+      const pieces = Array.from(
+        { length: TUNNEL_STREAM_WINDOW_FRAMES + 3 },
+        (_, piece) => piece + 1,
+      );
+      t.endpoint.handleFrame({ kind: "accept", hasBinaryPayload: false }, null);
+      for (const piece of pieces) t.endpoint.write(new Uint8Array([piece]));
+      t.endpoint.end();
+      expect(sent).toEqual(pieces.slice(0, TUNNEL_STREAM_WINDOW_FRAMES));
+
+      t.endpoint.handleFrame(
+        {
+          kind: "credit",
+          hasBinaryPayload: false,
+          credits: TUNNEL_STREAM_CREDIT_GRANT_BATCH,
+        },
+        null,
+      );
+      await t.settle();
+      expect(sent.slice(0, -1)).toEqual(pieces);
+
+      t.endpoint.handleFrame({ kind: "end", hasBinaryPayload: false }, null);
+      t.endpoint.handleFrame(FINISHED_FRAME, null);
+      expect(t.faults).toEqual([]);
+      expect(t.finishedCount()).toBe(1);
+    });
+
+    it("licenses the peer again once its credit has left", async () => {
+      const t = schedulerTunnel("acceptor", 100, writesInside([]));
+      t.endpoint.accept();
+      for (let window = 0; window < 3; window += 1) {
+        for (let i = 0; i < TUNNEL_STREAM_WINDOW_FRAMES; i += 1) {
+          t.endpoint.handleFrame(DATA, new Uint8Array(1));
+        }
+        t.endpoint.ackConsumed(TUNNEL_STREAM_WINDOW_FRAMES);
+        await t.settle();
+      }
+      expect(t.faults).toEqual([]);
     });
   });
 });

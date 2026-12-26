@@ -230,19 +230,3 @@ export const PROVIDER_DESCRIPTIONS: Record<ProviderId, string> = {
   commandcode:
     "Command Code - a coding CLI via your Command Code account; install it yourself and sign in from a terminal.",
 };
-
-/**
- * Which page the provider rail and tabs are drawn for. Providers keeps every
- * tab the provider has. A Local computer's Connectors page is the same rail
- * narrowed to that one tab (`mcp`). The `supportedTabs` wire is unchanged; the
- * narrowing is here.
- */
-export type ProvidersPanelView = "providers" | "mcp-servers";
-
-/** `tabs` as `view` shows them. */
-export function tabsForView(
-  tabs: readonly ProviderTabKey[],
-  view: ProvidersPanelView,
-): readonly ProviderTabKey[] {
-  return view === "providers" ? tabs : tabs.filter((tab) => tab === "mcp");
-}

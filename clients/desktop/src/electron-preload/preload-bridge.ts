@@ -2,12 +2,13 @@ import { buildSandboxArtifactBridge } from "./sandbox-artifact-bridge";
 import { contextBridge } from "electron";
 import { RunnerHostSync } from "../ipc-contracts/ipc-channels";
 import { config } from "../config";
-import { readInitialRouteArg } from "../ipc-contracts/window-bootstrap";
 import {
   buildAuthBridge,
   buildAuthTokenStoreBridge,
   buildHostTokensBridge,
 } from "./auth-bridge";
+import { buildConnectorAppLinkBridge } from "./connector-app-link-bridge";
+import { buildConnectorLinkBridge } from "./connector-link-bridge";
 import { buildConnectorReturnBridge } from "./connector-return-bridge";
 import { buildDeviceFlowBridge } from "./device-flow-bridge";
 import { buildHostBridge } from "./host-bridge";
@@ -48,7 +49,12 @@ import {
   readLocalHostCapability,
 } from "./host-lifecycle-bridge";
 import { buildSoundtrackRecordingBridge } from "./soundtrack-recording-bridge";
-import { readSyncBoolean, readSyncString } from "./sync-bootstrap";
+import {
+  readSyncBoolean,
+  readSyncNullableString,
+  readSyncString,
+} from "./sync-bootstrap";
+import { buildWebhookLinkBridge } from "./webhook-link-bridge";
 
 /**
  * Preload script exposing an `IRunnerHost`-shaped bridge through
@@ -67,7 +73,7 @@ import { readSyncBoolean, readSyncString } from "./sync-bootstrap";
 
 const windowId = readSyncString(RunnerHostSync.windowId, "primary");
 const sentryRendererDsn = readSyncString(RunnerHostSync.sentryRendererDsn, "");
-const initialRoute = readInitialRouteArg(process.argv);
+const initialRoute = readSyncNullableString(RunnerHostSync.initialRoute);
 const nativeClipboardReadGate = createNativeClipboardReadGate(() => Date.now());
 const menuBridge = buildMenuBridge();
 
@@ -85,6 +91,9 @@ contextBridge.exposeInMainWorld("runnerHostTransport", {
   sentryRendererDsn,
   ...buildAuthBridge(),
   ...buildConnectorReturnBridge(),
+  ...buildConnectorAppLinkBridge(),
+  ...buildConnectorLinkBridge(),
+  ...buildWebhookLinkBridge(),
   tokenStore: buildAuthTokenStoreBridge(),
   hostTokens: buildHostTokensBridge(),
   deviceFlow: buildDeviceFlowBridge(),

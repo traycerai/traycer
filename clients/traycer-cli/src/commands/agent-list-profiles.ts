@@ -5,10 +5,10 @@ import {
 } from "@traycer/protocol/host/agent/profiles";
 import {
   callAgentHostRpc,
-  parseCanonicalHostResponse,
   parseUserInput,
   toAgentCliError,
 } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId, resolveSenderAgentId } from "../internal/agent-context";
 import type { CommandFn } from "../runner/runner";
 

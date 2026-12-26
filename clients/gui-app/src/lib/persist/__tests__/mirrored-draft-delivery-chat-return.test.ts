@@ -51,6 +51,11 @@ import {
   parkComposerProjection,
   target,
 } from "./mirrored-draft-delivery-test-support";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
+
+// The first window transforms the entire chat session. Let Vitest do
+// that once at collection. Each launch still resets and imports its own stores.
+await import("@/stores/chats/__tests__/chat-session-test-support");
 
 it.each([
   ["present", "bound"],
@@ -156,11 +161,9 @@ it.each([
     expect(reopened.view().deliveries).toMatchObject([
       { draftId, deleteTarget: target },
     ]);
-    expect(
-      JSON.parse(
-        await readFile(join(restarted.directory, "landing-sends.json"), "utf8"),
-      ),
-    ).toMatchObject({ body: { chatSends: [] } });
+    expect(JSON.parse(savedLandingSends(restarted.directory))).toMatchObject({
+      body: { chatSends: [] },
+    });
     const replacement = reader.composer.readComposerDraftSnapshot(address);
     if (evidence === "present") {
       expect(replacement.draftId).toBeNull();
@@ -211,15 +214,13 @@ it("returns a refused sandbox fallback to its chat composer and owes the origina
   expect(ledger.view().deliveries).toMatchObject([
     { draftId, deleteTarget: target },
   ]);
-  expect(
-    await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-  ).not.toContain(messageId);
+  expect(savedLandingSends(main.directory)).not.toContain(messageId);
 });
 
 it.each(["closed", "open", "occupied", "redirected"] as const)(
   "returns a sandbox opening whose task composer is %s",
   async (composer) => {
-    const { main, ledger } = await start();
+    const { main, ledger } = await harness.startMain();
     const sendsFs = new FaultyLandingSendsFs();
     const sends = await UndeliveredSendsTestMain.attach({
       service: main.service,
@@ -378,11 +379,14 @@ it.each(["closed", "open", "occupied", "redirected"] as const)(
           composer === "redirected"
             ? resumePendingSandboxMessageReturn(sandboxSendId)
             : undefined;
-        await vi.waitFor(async () => {
-          await ledger.disk.flush();
-          await main.flush();
-          expect(sends.read(mailboxKey)).toBe("null");
-        });
+        await vi.waitFor(
+          async () => {
+            await ledger.disk.flush();
+            await main.flush();
+            expect(sends.read(mailboxKey)).toBe("null");
+          },
+          { interval: 5 },
+        );
         if (resumed)
           expect(await resumed).toEqual({
             kind: "landing-draft",
@@ -446,26 +450,29 @@ it.each(["closed", "open", "occupied", "redirected"] as const)(
         ).toEqual([capture]);
         return;
       }
-      const recoveryId = pendingSandboxRecoveryDraftId(sandboxSendId);
-      expect(returnPendingSandboxSend(sandboxSendId)).toEqual({
-        kind: "landing-draft",
-        draftId: recoveryId,
+      // A closed box has no computer bound to it. The message goes back in all
+      // the same, with the computer that keeps it, so that Drafts can list it.
+      expect(returnPendingSandboxSend(sandboxSendId)).toMatchObject({
+        kind: "task",
+        epicId: address.epicId,
       });
-      await vi.waitFor(async () => {
-        await ledger.disk.flush();
-        await main.flush();
-        expect(window.firstSnapshot().landingDrafts).toMatchObject([
-          { id: recoveryId, closed: true, content: MESSAGE_CONTENT },
-        ]);
-        expect(ledger.view().deliveries).toMatchObject([
-          { draftId: draft.draftId, deleteTarget: target },
-        ]);
-        expect(sends.read(mailboxKey)).toBe("null");
-        expect(
-          modal.useNewConversationModalStore.getState().draftPatchesByEpicId[
-            address.epicId
-          ]?.content,
-        ).toBeUndefined();
+      await vi.waitFor(
+        async () => {
+          await ledger.disk.flush();
+          await main.flush();
+          expect(sends.read(mailboxKey)).toBe("null");
+        },
+        { interval: 5 },
+      );
+      expect(window.firstSnapshot().landingDrafts).toEqual([]);
+      expect(ledger.view().deliveries).toEqual([]);
+      expect(
+        modal.useNewConversationModalStore.getState().draftPatchesByEpicId[
+          address.epicId
+        ],
+      ).toMatchObject({
+        content: MESSAGE_CONTENT,
+        ownerHostId: target.hostId,
       });
     } finally {
       await sends.close();
@@ -474,7 +481,7 @@ it.each(["closed", "open", "occupied", "redirected"] as const)(
 );
 
 it("keeps a bound sandbox take and mailbox until the composer batch is durable", async () => {
-  const { main, ledger } = await start();
+  const { main, ledger } = await harness.startMain();
   const sends = await UndeliveredSendsTestMain.attach({
     service: main.service,
     folder: main.directory,
@@ -532,11 +539,10 @@ it("keeps a bound sandbox take and mailbox until the composer batch is durable",
   try {
     await vi.waitFor(() => expect(reachedSave).toHaveBeenCalled(), {
       timeout: 1_000,
+      interval: 5,
     });
     expect(ledger.view().deliveries).toEqual([]);
-    expect(
-      await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-    ).toContain(sandboxSendId);
+    expect(savedLandingSends(main.directory)).toContain(sandboxSendId);
     expect(
       await readFile(join(main.directory, "undelivered-sends.json"), "utf8"),
     ).toContain(sandboxSendId);
@@ -686,9 +692,7 @@ it.each([
     const stop = startHeldChatDraftTakes({ clientFor: () => null });
     cleanup.push(stop);
     if (order === "while the return write is held") {
-      const write = vi.spyOn(ledger.fs, "writeFile").mockImplementation(() => {
-        throw new Error("temporary Send ledger write fault");
-      });
+      ledger.fs.refusesSave = () => true;
       try {
         refuse();
         await occupySlot();
@@ -696,7 +700,7 @@ it.each([
           { actionId: clientActionId, returned: false },
         ]);
       } finally {
-        write.mockRestore();
+        ledger.fs.refusesSave = () => false;
       }
       ledger.clock.advance(1_000);
     } else {
@@ -716,18 +720,21 @@ it.each([
         expect(serialized).toContain("An image was not saved with it");
       }
     };
-    await vi.waitFor(async () => {
-      await ledger.disk.flush();
-      await main.flush();
-      expect(window.firstSnapshot().landingDrafts).toMatchObject([
-        { id: recoveryId, closed: true },
-      ]);
-      expectRecoveryNotice(window.firstSnapshot().landingDrafts);
-      expect(port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
-      expect(ledger.view().deliveries).toMatchObject([
-        { draftId, deleteTarget: target },
-      ]);
-    });
+    await vi.waitFor(
+      async () => {
+        await ledger.disk.flush();
+        await main.flush();
+        expect(window.firstSnapshot().landingDrafts).toMatchObject([
+          { id: recoveryId, closed: true },
+        ]);
+        expectRecoveryNotice(window.firstSnapshot().landingDrafts);
+        expect(port.readDesktopChatDraftTakes(target.accountId)).toEqual([]);
+        expect(ledger.view().deliveries).toMatchObject([
+          { draftId, deleteTarget: target },
+        ]);
+      },
+      { interval: 5 },
+    );
     expect(composer.readComposerDraftSnapshot(address).content).toEqual(
       editedContent,
     );

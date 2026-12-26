@@ -1,10 +1,28 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
+const {
+  accessSync,
+  constants,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+} = require("node:fs");
 const path = require("node:path");
 
 const workspaceRoot = path.resolve(__dirname, "..", "..");
 const DEFAULT_RENDERER_PORT = 5173;
+// The window stays blank until Vite has served the whole app, over 6,000
+// modules, and the React Compiler takes most of that time on one thread. A
+// checkout keeps its compiled modules, so only its first start compiles all.
+const COMPILED_MODULES_DIR = path.join(
+  workspaceRoot,
+  "node_modules",
+  ".cache",
+  "react-compiler",
+);
+const COMPILED_MODULE_KEPT_MS = 7 * 24 * 60 * 60 * 1_000;
 
 function readRendererPort(env) {
   const raw = env.PORT ?? String(DEFAULT_RENDERER_PORT);
@@ -57,9 +75,39 @@ function buildChildEnv(env) {
   return childEnv;
 }
 
+/**
+ * The folder to keep compiled modules in, without those no start has used
+ * lately (each use renews one). Empty, which turns keeping them off, when the
+ * folder cannot be used: that must not stop the app from starting.
+ */
+function prepareCompiledModulesDir(directory, now) {
+  try {
+    mkdirSync(directory, { recursive: true });
+    accessSync(directory, constants.W_OK);
+    for (const name of readdirSync(directory)) {
+      const entry = path.join(directory, name);
+      const usedAt = statSync(entry, { throwIfNoEntry: false })?.mtimeMs ?? now;
+      if (now - usedAt > COMPILED_MODULE_KEPT_MS) {
+        rmSync(entry, { force: true });
+      }
+    }
+    return directory;
+  } catch (error) {
+    console.warn(
+      `[dev-stack] compiling every module, ${directory} cannot be used: ${error.message}`,
+    );
+    return "";
+  }
+}
+
 function main() {
   const rendererPort = readRendererPort(process.env);
   const childEnv = buildChildEnv(process.env);
+  // An exported folder is used as it is, and an empty value turns this off.
+  childEnv.TRAYCER_REACT_COMPILER_CACHE_DIR ??= prepareCompiledModulesDir(
+    COMPILED_MODULES_DIR,
+    Date.now(),
+  );
 
   const child = spawn(
     "bun",
@@ -104,4 +152,5 @@ module.exports = {
   main,
   readRendererPort,
   buildChildEnv,
+  prepareCompiledModulesDir,
 };

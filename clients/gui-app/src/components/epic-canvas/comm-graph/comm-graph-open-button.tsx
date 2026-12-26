@@ -1,5 +1,6 @@
 /**
- * Opens the task's communication graph (the office) from the task's "…" menu.
+ * Opens the task's communication graph (the office), from the task's "…" menu
+ * or the button beside its title.
  *
  * DEDUPING BY CONSTRUCTION: `makeCommGraphTileRef` derives the tile's content id
  * from the epic, and `openTile` focuses an existing tab with that id rather than
@@ -7,24 +8,26 @@
  * the content id (the graph's persisted viewport) would otherwise be written by
  * two tabs at once, so panning one would move the other.
  */
-import { Building2 } from "lucide-react";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import {
+  TaskActionControl,
+  type TaskActionSurface,
+} from "@/components/epic-canvas/panels/task-action-control";
 import { useOpenCommunicationGraph } from "./use-open-communication-graph";
 
-export function CommGraphOpenMenuItem(props: {
+export function CommGraphOpenAction(props: {
+  readonly surface: TaskActionSurface;
   readonly epicId: string;
-  readonly disabled: boolean;
 }) {
   const openGraph = useOpenCommunicationGraph(props.epicId);
 
   return (
-    <DropdownMenuItem
-      disabled={props.disabled}
+    <TaskActionControl
+      id="workerOffice"
+      surface={props.surface}
+      menuTestId="epic-sidebar-more-open-comm-graph"
+      disabled={false}
+      count={0}
       onSelect={openGraph}
-      data-testid="epic-sidebar-more-open-comm-graph"
-    >
-      <Building2 className="size-4" />
-      Worker office
-    </DropdownMenuItem>
+    />
   );
 }

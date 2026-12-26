@@ -14,33 +14,12 @@ import { openAgentChat } from "../task-panel-open";
 /**
  * A press on an agent row opens the agent's chat beside its bot, in the
  * task's side pane, as a thread's or an artifact's row opens: the pane is made
- * when the task has none, a tab already open for the chat is focused rather
- * than doubled, and the tile carries the owner a team sandbox's chat is
- * served by. The canvas is the real store and the open the real one; only the
- * team sandbox lookup, which reads the host directory, is stood in.
+ * when the task has none and a tab already open for the chat is focused
+ * rather than doubled. The canvas is the real store and the open the real one.
  */
 
 const TASK_ID = "task-agents-open";
 const SESSION_HOST = "host-session";
-const SANDBOX_HOST = "host-sandbox";
-
-/** The computers that serve a team sandbox's chats. */
-const sandboxes = vi.hoisted(() => ({ hosts: new Set<string>() }));
-
-vi.mock("@/lib/chats/team-sandbox-owner-identity", () => ({
-  isTeamSandboxOwner: (hostId: string | null): boolean =>
-    hostId !== null && sandboxes.hosts.has(hostId),
-  teamSandboxOwnerIdentity: (
-    hostId: string | null,
-    ownerUserId: string | null,
-  ): string | undefined =>
-    hostId !== null &&
-    ownerUserId !== null &&
-    ownerUserId.startsWith("env_") &&
-    sandboxes.hosts.has(hostId)
-      ? ownerUserId
-      : undefined,
-}));
 
 function agentRow(overrides: Partial<TaskChatRow>): TaskChatRow {
   return {
@@ -125,7 +104,6 @@ function tilesOf(tabId: string, chatId: string): EpicCanvasTileRef[] {
 beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   registerNestedFocusNavigation((_epicId, _tabId, prepare) => prepare());
-  sandboxes.hosts.clear();
 });
 
 describe("openAgentChat", () => {
@@ -210,34 +188,6 @@ describe("openAgentChat", () => {
       name: "Untitled worker",
       hostId: SESSION_HOST,
     });
-  });
-
-  it("carries the owner a team sandbox's chat is served by, and none for any other computer", () => {
-    const tabId = openBotsOnly();
-    sandboxes.hosts.add(SANDBOX_HOST);
-
-    openAgentChat(
-      TASK_ID,
-      SESSION_HOST,
-      agentRow({
-        id: "sandbox-agent",
-        hostId: SANDBOX_HOST,
-        userId: "env_team",
-      }),
-      null,
-    );
-    openAgentChat(
-      TASK_ID,
-      SESSION_HOST,
-      agentRow({ id: "other-agent", userId: "env_team" }),
-      null,
-    );
-
-    expect(tilesOf(tabId, "sandbox-agent")[0]).toMatchObject({
-      hostId: SANDBOX_HOST,
-      ownerUserId: "env_team",
-    });
-    expect(tilesOf(tabId, "other-agent")[0]).not.toHaveProperty("ownerUserId");
   });
 
   it("commits the open through the registered nested-focus navigator, as the person's own", () => {

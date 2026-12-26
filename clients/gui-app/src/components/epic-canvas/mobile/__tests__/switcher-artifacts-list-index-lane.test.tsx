@@ -32,7 +32,31 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  createLaneSessionDriver,
+  laneArtifactRecord,
+  laneStateSnapshot,
+  laneStatusSnapshot,
+  LIVE_TASK,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+
+const taskSelection = vi.hoisted(() => ({ enabled: false }));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED() {
+      return taskSelection.enabled;
+    },
+  }),
+);
 
 const viewport = vi.hoisted(() => ({ height: 10_000, calls: 0 }));
 vi.mock("@tanstack/react-virtual", async (importOriginal) => {
@@ -296,6 +320,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  taskSelection.enabled = false;
   document.documentElement.style.removeProperty("font-size");
   removeViewport();
   handle?.dispose();
@@ -304,6 +329,80 @@ afterEach(() => {
 });
 
 describe("the phone artifact category on the index lane", () => {
+  it("keeps the warm whole-list rows when the task status is held", async () => {
+    taskSelection.enabled = true;
+    disposeIndexLaneRig();
+    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
+    handle?.dispose();
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const wholeList = openStoreForTest({
+      epicId: EPIC_ID,
+      userId: null,
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    const status = lanes.statusCallbacks();
+    const records = lanes.stateCallbacks();
+    status.onPairSupport?.(true);
+    status.onConnectionStatus("open", null, null, null);
+    records.onNegotiatedMajor?.(1);
+    records.onConnectionStatus("open", null, null, null);
+    status.onSnapshot(
+      {
+        ...laneStatusSnapshot({
+          authorityEpoch: "epoch-1",
+          permissionRole: "editor",
+          deletion: LIVE_TASK,
+          chatMigrationGeneration: null,
+        }),
+        artifactPair: "state1",
+      },
+      true,
+    );
+    records.onSnapshot(
+      laneStateSnapshot({
+        authorityEpoch: "epoch-1",
+        position: 0,
+        basis: "cold",
+        title: "Whole-list task",
+        artifactRecords: [
+          laneArtifactRecord({
+            kind: "spec",
+            id: "a-1",
+            title: "Spec one",
+            parentId: null,
+            revision: 0,
+          }),
+        ],
+        deletedArtifacts: [],
+        commentThreads: [],
+      }),
+    );
+    await wholeList.flush();
+    expect(wholeList.store.getState().artifactRecordMode?.pair).toBe("state1");
+    handle = wholeList;
+    handleHostIds.set(wholeList, servingHostId);
+    mountList();
+    const row = screen.getByTestId("switcher-artifact-node-a-1");
+    expect(screen.getByTestId("new-artifact-action")).toBeTruthy();
+
+    await act(async () => {
+      status.onConnectionStatus("reconnecting", null, null, "held");
+      await wholeList.flush();
+    });
+
+    expect(wholeList.store.getState().artifactRecordMode).toBeNull();
+    expect(screen.getByTestId("switcher-artifact-node-a-1")).toBe(row);
+    expect(screen.queryByText("Loading artifacts…")).toBeNull();
+    expect(screen.queryByTestId("new-artifact-action")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Actions for Spec one" }),
+    ).toBeNull();
+  });
+
   it("draws the lane's root rows when the projection holds no artifact", async () => {
     rig.lane.upsert([
       entryOf("a-1", { kind: "spec", title: "Spec one" }),

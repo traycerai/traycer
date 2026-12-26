@@ -70,6 +70,8 @@ import type {
   SandboxVersionPolicyFetchResult,
   UpdateHostVersionPolicyFetchResult,
   UpdateHostVersionPolicyInput,
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionIndicator,
@@ -255,6 +257,11 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult>;
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult>;
   endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
@@ -571,6 +578,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         request,
       ) as Promise<VoiceSessionMintFetchResult>,
 
+    answerVoiceCard: (bearerToken, voiceSessionId, request) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.answerVoiceCard,
+        bearerToken,
+        voiceSessionId,
+        request,
+      ) as Promise<VoiceAnswerFetchResult>,
+
     endVoiceSession: (bearerToken, voiceSessionId) =>
       invokeRunnerHost(
         RunnerHostInvoke.endVoiceSession,
@@ -652,7 +667,7 @@ export function buildAuthBridge(): AuthBridgeSurface {
         verb,
         gesture,
         timeoutMs,
-        ...(verb === "suspend" && force === true
+        ...((verb === "suspend" || verb === "stop") && force === true
           ? [false, answerOnceRecorded === true, true]
           : answerOnceRecorded === true
             ? [waitForCapacity === true, true]

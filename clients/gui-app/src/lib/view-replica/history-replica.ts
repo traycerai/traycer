@@ -56,6 +56,7 @@ export const historyReplicaService = new ViewReplicaService<ListTasksResponse>({
     });
     return parsed.success ? parsed.data : null;
   },
+  asJoined: (page) => page,
   asCached: (page, withdrawnScopes) => {
     const completeness = page.completeness;
     return {
@@ -126,6 +127,21 @@ export function useHistoryReplicaPage(
       : historyReplicaAddress(accountId, hostId, request),
   );
   return page ?? undefined;
+}
+
+/** The page {@link useHistoryReplicaPage} paints, read once from a callback. */
+export function readHistoryReplicaPage(
+  accountId: string,
+  hostId: string,
+  request: ListCloudTasksRequest,
+): ListTasksResponse | null {
+  const address = historyReplicaAddress(accountId, hostId, request);
+  if (address === null) return null;
+  const hit = viewReplicaStore.read(historyReplicaService, address);
+  if (hit === null) return null;
+  return historyReplicaService.paintableFrom(
+    historyReplicaService.admitFirstPaint(hit.page, address),
+  );
 }
 
 /**

@@ -19,6 +19,20 @@ import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
+import {
+  deviceFile,
+  docOfDeviceFiles,
+  fileComputer,
+  type DeviceFile,
+} from "@/lib/composer/__tests__/file-computer-fixtures";
+import { heldComposerContents } from "@/lib/composer/composer-content-image-roots";
+import { messageFiles } from "@/lib/composer/message-files";
+import {
+  installHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
 
 /**
  * Item A: EDIT-AND-RESEND UPLOADS THE IMAGES THE USER ADDED, AND SENDS THEM AS
@@ -73,9 +87,16 @@ vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => HOST_ID,
 }));
 
+const toasts = vi.hoisted(() => ({ error: vi.fn() }));
+
+vi.mock("@/lib/reportable-error-toast", () => ({
+  reportableErrorToast: toasts.error,
+}));
+
 const clientMocks = vi.hoisted(() => ({
   putBlobCalls: [] as string[],
   ackedHashes: new Set<string>(),
+  putBlobGate: null as (() => Promise<void>) | null,
 }));
 
 /**
@@ -100,11 +121,11 @@ function tabHostClientStub(): HostClient<HostRpcRegistry> {
       }
       const sha256 = (params as { readonly sha256: string }).sha256;
       clientMocks.putBlobCalls.push(sha256);
-      return Promise.resolve(
-        clientMocks.ackedHashes.has(sha256)
-          ? { ok: true as const }
-          : { ok: false as const, reason: "digest-mismatch" as const },
-      );
+      const reply = clientMocks.ackedHashes.has(sha256)
+        ? { ok: true as const }
+        : { ok: false as const, reason: "digest-mismatch" as const };
+      const gate = clientMocks.putBlobGate;
+      return gate === null ? Promise.resolve(reply) : gate().then(() => reply);
     }) as HostRequester<HostRpcRegistry>["requestWithOptions"],
   };
   return client as HostClient<HostRpcRegistry>;
@@ -253,14 +274,15 @@ function chatActionsStub(): ChatActions {
 }
 
 function inputFor(
-  activeInlineEdit: InlineEditState,
+  activeInlineEdit: InlineEditState | null,
   bridgeSupported: boolean,
 ): ChatMessageActionsInput {
   return {
     dispatchUi: vi.fn(),
     activeInlineEdit,
     canModifyMessages: true,
-    agentInstalling: false,
+    sendWaits: false,
+    sendWaitsRefusal: () => null,
     canAct: true,
     messageDelivery: null,
     setupCardShown: false,
@@ -290,6 +312,7 @@ function inputFor(
     revertOnEditRevertArtifacts: true,
     messageInput: true,
     queuedCount: 0,
+    supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => bridgeSupported,
   };
 }
@@ -342,12 +365,15 @@ beforeEach(() => {
     contextMetadata: { userId: USER_ID, username: USER_ID },
   });
   editUserMessage.mockClear();
+  toasts.error.mockClear();
   clientMocks.putBlobCalls.length = 0;
   clientMocks.ackedHashes.clear();
+  clientMocks.putBlobGate = null;
 });
 
 afterEach(() => {
   vi.clearAllMocks();
+  clientMocks.putBlobGate = null;
   useAuthStore.setState({ profile: null, contextMetadata: null });
   resetDraftBlobTransportForTests();
 });
@@ -449,4 +475,224 @@ describe("useChatMessageActions: edit-and-resend by-hash arm", () => {
     expect(atoms[0]?.hash).toBe(hash);
     expect(atoms[0]?.b64content).toBeNull();
   });
+});
+
+describe("useChatMessageActions: the files of an edit", () => {
+  afterEach(() => {
+    resetHostConnectionRegistryForTest();
+  });
+
+  it("uploads what the computer lacks before the edit goes out", async () => {
+    installHostDirectoryRows([sandboxHostEntry(HOST_ID, null)]);
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const sent = docOfDeviceFiles([file]);
+    const { result } = renderHook(() =>
+      useChatMessageActions({
+        ...inputFor(
+          inlineEdit({ initialContent: sent, currentContent: sent }),
+          false,
+        ),
+        supplyFiles: computer.supply,
+      }),
+    );
+
+    act(() => {
+      result.current.revertOnEdit.onDontRevert();
+    });
+    await waitFor(() => expect(editUserMessage).toHaveBeenCalledTimes(1));
+
+    expect(computer.put).toHaveBeenCalledTimes(1);
+    expect(computer.put.mock.invocationCallOrder[0]).toBeLessThan(
+      editUserMessage.mock.invocationCallOrder[0],
+    );
+    expect(messageFiles(dispatchedContent()).map(({ hash }) => hash)).toEqual([
+      file.hash,
+    ]);
+  });
+
+  it("keeps the edit open and says to remove a file a team's computer cannot be given", async () => {
+    installHostDirectoryRows([
+      sandboxHostEntry(HOST_ID, { id: "team-1", name: "Team" }),
+    ]);
+    const file = await deviceFile("a.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [],
+    });
+    const sent = docOfDeviceFiles([file]);
+    const input = {
+      ...inputFor(
+        inlineEdit({ initialContent: sent, currentContent: sent }),
+        false,
+      ),
+      supplyFiles: computer.supply,
+    };
+    const { result } = renderHook(() => useChatMessageActions(input));
+
+    act(() => {
+      result.current.revertOnEdit.onDontRevert();
+    });
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledTimes(1));
+
+    expect(toasts.error.mock.calls[0][0]).toBe("a.csv isn't available.");
+    expect(toasts.error.mock.calls[0][1]).toEqual({
+      description: "Nothing was sent. Remove what's missing, then save again.",
+    });
+    expect(editUserMessage).not.toHaveBeenCalled();
+    expect(input.dispatchUi).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "markInlineEditPending" }),
+    );
+  });
+
+  function imageAndFileDoc(
+    imageHash: string,
+    text: string,
+    files: ReadonlyArray<DeviceFile>,
+  ): JsonContent {
+    return {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "imageAttachment",
+              attrs: {
+                id: "img-0",
+                fileName: "shot-0.png",
+                mimeType: "image/png",
+                size: 9,
+                byHashEligible: true,
+                hash: imageHash,
+              },
+            },
+            { type: "text", text },
+          ],
+        },
+        ...(docOfDeviceFiles(files).content ?? []),
+      ],
+    };
+  }
+
+  it("supplies the files of the edited text as it stands once the image upload settles", async () => {
+    installHostDirectoryRows([sandboxHostEntry(HOST_ID, null)]);
+    const imageHash = await putAndEnd(startImageWrite(), pngBytes(6));
+    clientMocks.ackedHashes.add(imageHash);
+    const file = await deviceFile("added.csv");
+    const computer = fileComputer({
+      hostId: HOST_ID,
+      files: [file],
+      held: [file],
+    });
+    const putStarted = Promise.withResolvers<void>();
+    const releasePut = Promise.withResolvers<void>();
+    clientMocks.putBlobGate = () => {
+      putStarted.resolve();
+      return releasePut.promise;
+    };
+    const { result } = renderHook(() =>
+      useChatMessageActions({
+        ...inputFor(
+          inlineEdit({
+            initialContent: textDoc(),
+            currentContent: imageDoc([imageHash]),
+          }),
+          true,
+        ),
+        supplyFiles: computer.supply,
+      }),
+    );
+
+    try {
+      act(() => {
+        result.current.revertOnEdit.onDontRevert();
+      });
+      await putStarted.promise;
+
+      const actions = result.current.messageActionsFor(
+        originalMessage(textDoc()),
+      );
+      if (actions === null || actions.type !== "user" || !actions.editing) {
+        throw new Error("expected an open inline edit");
+      }
+      const { onSnapshot } = actions.editing;
+      act(() => {
+        onSnapshot(imageAndFileDoc(imageHash, "updated text", [file]), {
+          from: 0,
+          to: 0,
+        });
+      });
+    } finally {
+      releasePut.resolve();
+    }
+    await waitFor(() => expect(editUserMessage).toHaveBeenCalledTimes(1));
+
+    expect(computer.put).toHaveBeenCalledTimes(1);
+    const sent = dispatchedContent();
+    expect(JSON.stringify(sent)).toContain("updated text");
+    expect(messageFiles(sent).map(({ hash }) => hash)).toEqual([file.hash]);
+  });
+
+  it.each(["closed", "replaced"] as const)(
+    "supplies and sends nothing when the edit session was %s while its image uploaded",
+    async (outcome) => {
+      installHostDirectoryRows([sandboxHostEntry(HOST_ID, null)]);
+      const imageHash = await putAndEnd(startImageWrite(), pngBytes(7));
+      clientMocks.ackedHashes.add(imageHash);
+      const file = await deviceFile("a.csv");
+      const computer = fileComputer({
+        hostId: HOST_ID,
+        files: [file],
+        held: [file],
+      });
+      const supply = vi.fn(computer.supply);
+      const putStarted = Promise.withResolvers<void>();
+      const releasePut = Promise.withResolvers<void>();
+      clientMocks.putBlobGate = () => {
+        putStarted.resolve();
+        return releasePut.promise;
+      };
+      let edit: InlineEditState | null = inlineEdit({
+        initialContent: textDoc(),
+        currentContent: imageAndFileDoc(imageHash, "before", [file]),
+      });
+      const { result, rerender } = renderHook(() =>
+        useChatMessageActions({
+          ...inputFor(edit, true),
+          supplyFiles: supply,
+        }),
+      );
+
+      act(() => {
+        result.current.revertOnEdit.onDontRevert();
+      });
+      await putStarted.promise;
+
+      act(() => {
+        edit =
+          outcome === "closed"
+            ? null
+            : {
+                ...inlineEdit({
+                  initialContent: textDoc(),
+                  currentContent: docOfDeviceFiles([file]),
+                }),
+                sessionId: "edit-session-replaced",
+              };
+        rerender();
+      });
+      releasePut.resolve();
+      await waitFor(() => expect(heldComposerContents()).toEqual([]));
+
+      expect(supply).not.toHaveBeenCalled();
+      expect(computer.put).not.toHaveBeenCalled();
+      expect(editUserMessage).not.toHaveBeenCalled();
+    },
+  );
 });

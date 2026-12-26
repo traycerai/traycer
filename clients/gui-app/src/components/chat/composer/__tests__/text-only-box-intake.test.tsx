@@ -8,7 +8,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
+import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
+  answers,
   installChatTileStartupHandoffHooks,
   queryClient,
   TILE,
@@ -29,8 +31,7 @@ const SETTINGS: ChatRunSettings = {
 };
 
 async function mountBox(hold: (content: JsonContent) => void) {
-  const { OpeningChatComposerOwner } =
-    await import("../restored-chat-composer");
+  const { OpeningChatComposerOwner } = await import("../opening-chat-composer");
   const { ThemeProvider } = await import("@/providers/theme-provider");
   render(
     <QueryClientProvider client={queryClient}>
@@ -46,7 +47,12 @@ async function mountBox(hold: (content: JsonContent) => void) {
               workspaceControls: null,
               onSubmitMessage: null,
               topSpacing: "normal",
-              restoredDraft: {
+              sendDisabled: false,
+              sendDisabledHint: null,
+              sendDisabledNotice: "toast",
+              activeTurnStatus: "running",
+              stopDisabled: false,
+              openingDraft: {
                 mayEdit: () => true,
                 onConfirmation: undefined,
                 unsent: {
@@ -54,6 +60,8 @@ async function mountBox(hold: (content: JsonContent) => void) {
                   startSelection: null,
                   hold,
                   holdSelection: () => undefined,
+                  placeholder: null,
+                  sendOnly: false,
                 },
               },
             }}
@@ -166,6 +174,22 @@ describe("a text-only box's intake", () => {
       ["paragraph", "second line"],
       ["paragraph", "third line"],
     ]);
+  });
+
+  it("leaves its model picker, permissions control and attach button inert", async () => {
+    answers.showToolbar = true;
+    answers.harnesses = [harnessRow("claude", {})];
+    await mountBox(vi.fn());
+
+    const controls = [
+      await screen.findByRole("button", { name: "sonnet" }),
+      screen.getByRole("button", { name: "Supervised" }),
+      screen.getByRole("button", { name: "Attach" }),
+    ];
+
+    expect(
+      controls.map((control) => control.closest("[inert]") !== null),
+    ).toEqual([true, true, true]);
   });
 
   it("refuses a drag over it, and takes nothing from a drop", async () => {

@@ -154,6 +154,7 @@ describe("<EpicResourcesFallbackMount />", () => {
           streams.delete(scopeKey(scope));
         },
         setDemand: () => undefined,
+        refreshNames: () => undefined,
       };
     });
   });

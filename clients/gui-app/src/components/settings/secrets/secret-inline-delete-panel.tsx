@@ -7,6 +7,8 @@ import type { SecretUsedByLine } from "@/lib/sandboxes/secrets-page-copy";
 interface SecretInlineDeletePanelProps {
   readonly secretName: string;
   readonly impactLine: string;
+  /** What Remove doesn't reach on computers: `secretRemoveComputersLines`. */
+  readonly computersLines: readonly string[];
   /** The connectors that use the key, around a link to Connectors. */
   readonly usedBy: SecretUsedByLine | null;
   readonly onOpenConnectors: () => void;
@@ -51,6 +53,15 @@ export function SecretInlineDeletePanel(
         <p className="text-foreground" data-testid="secret-remove-impact">
           {props.impactLine}
         </p>
+        {props.computersLines.map((line) => (
+          <p
+            key={line}
+            className="max-w-[72ch] text-ui-xs wrap-anywhere text-muted-foreground"
+            data-testid="secret-remove-computers"
+          >
+            {line}
+          </p>
+        ))}
         {props.finished || props.usedBy === null ? null : (
           <p
             className="text-ui-xs text-muted-foreground"

@@ -54,14 +54,16 @@ export function useSandboxSetupBuildActions(environmentId: string) {
   });
   const useBuild = usePressCapturedMutation(capturePress, {
     mutationKey: sandboxSetupQueryKeys.action(environmentId, "use-build"),
+    // The id of the version it saved, which runs the chosen build's setup.
     mutationFn: async (input: UseSetupBuildInput, pressed) => {
-      if (!pressed.cloud.onOriginSignIn()) return;
+      if (!pressed.cloud.onOriginSignIn()) return null;
       const result = await pressed.auth.selectSandboxSetupBuild(
         environmentId,
         input.buildId,
         input.turnOnCount,
       );
       if (result.kind !== "ok") throw new Error("Could not use this setup.");
+      return result.value.versionId;
     },
     onSuccess: invalidate,
   });

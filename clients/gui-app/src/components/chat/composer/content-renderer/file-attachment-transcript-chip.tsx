@@ -69,7 +69,7 @@ function ChipContents(props: {
       />
       <span className={props.classNames.text}>{props.fileName}</span>
       {props.size === null ? null : (
-        <span className="shrink-0 text-muted-foreground">
+        <span data-find-skip="" className="shrink-0 text-muted-foreground">
           {formatByteSize(props.size)}
         </span>
       )}
@@ -123,7 +123,9 @@ export function MissingFileTranscriptChip(props: {
       >
         <FileWarning className={classNames.mutedIcon} aria-hidden />
         <span className={cn(classNames.text, "line-through")}>{fileName}</span>
-        <span className="shrink-0">File unavailable</span>
+        <span data-find-skip="" className="shrink-0">
+          File unavailable
+        </span>
         {clipboardTwin}
       </span>
     </TooltipWrapper>
@@ -209,6 +211,7 @@ function DownloadableFileChip(props: {
     >
       <button
         type="button"
+        data-find-include="true"
         aria-label={`Download ${attrs.fileName}`}
         className={cn(
           classNames.root,

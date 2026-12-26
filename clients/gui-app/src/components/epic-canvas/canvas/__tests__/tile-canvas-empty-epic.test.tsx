@@ -1,4 +1,5 @@
 import { StrictMode } from "react";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { appLogger, type AppLogFields } from "@/lib/logger";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { installOpenSelection } from "@/lib/perf/open-selection";
@@ -13,8 +14,20 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
 import type { SplitPaneComponentProps } from "@/components/epic-canvas/canvas/split-container";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  tagRecordedChatTile,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  clearOpeningSends,
+  recordOpeningSend,
+} from "@/stores/sandboxes/opening-send-store";
 import {
   selectHasActiveInitialChatHandoffForEpic,
   useInitialChatHandoffStore,
@@ -51,6 +64,7 @@ vi.mock(
       snapshotLoaded: canvasTestSnapshot.loaded,
       snapshotFetchError: null,
     }),
+    useSnapshotShown: () => canvasTestSnapshot.loaded,
   }),
 );
 
@@ -154,6 +168,69 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearOpeningSends();
+});
+
+describe("<TileCanvas /> on a saved layout", () => {
+  const copy = makePublishedChatTileRef({
+    taskId: EPIC_ID,
+    chatId: "their-bot",
+    ownerUserId: "teammate",
+    ownerHostId: "their-host",
+    name: "Their bot",
+    hostId: "host-test",
+  });
+
+  it("closes a published copy once the chat beside it learns its owner", () => {
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, copy);
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, {
+      id: "their-bot",
+      instanceId: "their-bot-tab",
+      type: "chat",
+      name: "Their bot",
+      hostId: "their-host",
+    });
+    render(<TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />);
+    const savedPane = () =>
+      useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.root;
+    expect(savedPane()).toMatchObject({
+      tabInstanceIds: [copy.instanceId, "their-bot-tab"],
+    });
+
+    act(() => {
+      tagRecordedChatTile({
+        address: {
+          epicId: EPIC_ID,
+          chatId: "their-bot",
+          hostId: "their-host",
+        },
+        instanceId: "their-bot-tab",
+        ownerUserId: "teammate",
+      });
+    });
+
+    expect(savedPane()).toMatchObject({ tabInstanceIds: ["their-bot-tab"] });
+  });
+
+  it("closes a published copy beside its chat and leaves the chat selected", () => {
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, copy);
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, {
+      id: "their-bot",
+      instanceId: "their-bot-tab",
+      type: "chat",
+      name: "Their bot",
+      hostId: "their-host",
+      ownerUserId: "teammate",
+    });
+
+    render(<TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />);
+
+    const root = useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.root;
+    expect(root).toMatchObject({
+      tabInstanceIds: ["their-bot-tab"],
+      activeTabId: "their-bot-tab",
+    });
+  });
 });
 
 describe("<TileCanvas /> with no layout", () => {
@@ -207,6 +284,43 @@ describe("<TileCanvas /> with no layout", () => {
       log.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it("draws the pane of a chat that is opening before the snapshot, with no handoff", () => {
+    canvasTestSnapshot.loaded = false;
+    useEpicCanvasStore.setState({
+      canvasByTabId: {
+        [TAB_ID]: {
+          root: pane("opening-pane", ["opening-tile"]),
+          activePaneId: "opening-pane",
+          tilesByInstanceId: {
+            "opening-tile": {
+              type: "chat-opening",
+              id: "opening-chat",
+              instanceId: "opening-tile",
+              name: "New chat",
+              hostId: UNKNOWN_HOST_PLACEHOLDER,
+            },
+          },
+          sizesByGroupId: {},
+        },
+      },
+    });
+    recordOpeningSend({
+      sendId: "send-opening",
+      epicId: EPIC_ID,
+      instanceId: "opening-tile",
+      content: MESSAGE_CONTENT,
+      settings: PICKED_SETTINGS,
+      createdAt: 1_000,
+      typed: null,
+      selection: null,
+    });
+
+    render(<TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />);
+
+    expect(screen.getByTestId("split-container")).not.toBeNull();
+    expect(screen.queryByTestId("canvas-skeleton")).toBeNull();
   });
 
   it("finishes a focused empty split before a later placement takes its own start", async () => {

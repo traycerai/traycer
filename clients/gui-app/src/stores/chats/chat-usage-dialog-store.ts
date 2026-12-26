@@ -8,6 +8,8 @@ export interface ChatUsageDialogTarget {
   readonly epicId?: string | null;
   /** Published-copy owner when opened from a teammate's read-only tab; `null` for live chats. */
   readonly ownerUserId?: string | null;
+  /** Workers counted in the figure that opened the dialog, which it leaves out. */
+  readonly workersLeftOut?: number;
 }
 
 interface ChatUsageDialogState {

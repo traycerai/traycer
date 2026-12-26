@@ -161,7 +161,7 @@ describe("a sandbox lifecycle verb whose press's sign-in ended while held", () =
   });
 });
 
-describe("a destroy-all-idle batch whose sign-in ends between two targets", () => {
+describe("a batch Destroy whose sign-in ends between two targets", () => {
   it("never sends the second target, and fails as that press", async () => {
     const count = SANDBOX_DESTROY_BATCH_CONCURRENCY + 1;
     const sandboxes = Array.from({ length: count }, (_, index) =>
@@ -194,6 +194,7 @@ describe("a destroy-all-idle batch whose sign-in ends between two targets", () =
           sandboxId: row.id,
           hostId: row.hostId,
           name: row.displayName,
+          guard: "idle",
         })),
         startedBy: "user-a",
       });
@@ -213,9 +214,7 @@ describe("a destroy-all-idle batch whose sign-in ends between two targets", () =
       expect.anything(),
       expect.anything(),
     );
-    expect(storedToastTitles()).toContain(
-      "Couldn't destroy the idle sandboxes.",
-    );
+    expect(storedToastTitles()).toContain("Couldn't destroy these sandboxes.");
   });
 });
 

@@ -11,7 +11,7 @@ export function ChatDraftMark(props: { readonly draftId: string }): ReactNode {
   if (draft === undefined)
     return <FilePlus className="size-3.5 shrink-0 text-muted-foreground" />;
   return draft.thread === null ? (
-    <BotMascot chatId={draft.chatId} appearance={null} />
+    <BotMascot chatId={draft.chatId} appearance={null} taskId={null} />
   ) : (
     <ThreadMark className="size-3.5" />
   );

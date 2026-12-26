@@ -17,9 +17,18 @@ import {
   loopbackTunnelOpenForSessionV10,
 } from "@traycer/protocol/host/loopback-tunnel";
 import {
+  EGRESS_DENIED_CODE,
+  EGRESS_NOT_ADMITTED_CODE,
+  EGRESS_NOT_READY_CODE,
+  EGRESS_UNREACHABLE_CODE,
+  pageEgressOpenForSessionRequestSchema,
+  pageEgressOpenForSessionV10,
+} from "@traycer/protocol/host/page-egress";
+import {
   hostTunnelClientFrameSchema,
   hostTunnelServerFrameSchema,
   LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
+  PAGE_EGRESS_OPEN_METHOD,
   streamMethodForbidsChunking,
   streamMethodIsTunnel,
 } from "@traycer/protocol/host/tunnel-stream";
@@ -282,5 +291,57 @@ describe("native capture and loopback contracts", () => {
     expect(loopbackNamed(hostStreamRpcRegistry)).toEqual([
       LOOPBACK_SESSION_TUNNEL_OPEN_METHOD,
     ]);
+  });
+
+  it("registers pageEgress.openForSession as a no-chunk tunnel with the host tunnel frames and a strict host-and-port open", () => {
+    const stream =
+      hostStreamRpcRegistry[PAGE_EGRESS_OPEN_METHOD][1].versions[0].contract;
+    expect(PAGE_EGRESS_OPEN_METHOD).toBe("pageEgress.openForSession");
+    expect(stream).toBe(pageEgressOpenForSessionV10);
+    expect(stream.schemaVersion).toEqual({ major: 1, minor: 0 });
+    expect(stream.serverFrameSchema).toBe(hostTunnelServerFrameSchema);
+    expect(stream.clientFrameSchema).toBe(hostTunnelClientFrameSchema);
+    expect(streamMethodIsTunnel(PAGE_EGRESS_OPEN_METHOD)).toBe(true);
+    expect(streamMethodForbidsChunking(PAGE_EGRESS_OPEN_METHOD)).toBe(true);
+    expect([
+      EGRESS_NOT_ADMITTED_CODE,
+      EGRESS_DENIED_CODE,
+      EGRESS_UNREACHABLE_CODE,
+      EGRESS_NOT_READY_CODE,
+    ]).toEqual([
+      "EGRESS_NOT_ADMITTED",
+      "EGRESS_DENIED",
+      "EGRESS_UNREACHABLE",
+      "EGRESS_NOT_READY",
+    ]);
+    for (const frame of tunnelServer)
+      expect(stream.serverFrameSchema.parse(frame)).toEqual(frame);
+    for (const frame of tunnelClient)
+      expect(stream.clientFrameSchema.parse(frame)).toEqual(frame);
+
+    for (const host of ["example.com", "203.0.113.7", "2001:db8::1"]) {
+      const request = { host, port: 443 };
+      expect(pageEgressOpenForSessionRequestSchema.parse(request)).toEqual(
+        request,
+      );
+    }
+    for (const request of [
+      { host: "", port: 443 },
+      { host: "h".repeat(256), port: 443 },
+      { host: "example.com", port: 0 },
+      { host: "example.com", port: 65_536 },
+      { port: 443 },
+      { host: "example.com" },
+      { host: "example.com", port: 443, extra: true },
+    ])
+      expect(
+        pageEgressOpenForSessionRequestSchema.safeParse(request).success,
+      ).toBe(false);
+    expect(
+      pageEgressOpenForSessionRequestSchema.safeParse({
+        host: "h".repeat(255),
+        port: 65_535,
+      }).success,
+    ).toBe(true);
   });
 });

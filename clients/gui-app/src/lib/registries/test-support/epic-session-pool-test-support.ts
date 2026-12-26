@@ -53,8 +53,12 @@ import {
   SOCKET_KEEPALIVE_PONG,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
+  ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR,
   ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR,
+  ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
   artifactSubscribeServerFrameSchemaV17,
+  artifactSubscribeServerFrameSchemaV110,
+  artifactSubscribeServerFrameSchemaV18,
   type ArtifactPlacing,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import * as Y from "yjs";
@@ -295,6 +299,27 @@ export interface PoolTaskTransportSpy {
    * that has no entry here is one that keeps no record at all.
    */
   readonly sessionRecords: Map<string, Y.Snapshot>;
+  /** Every `needSessionRecords` question the spy has seen, in order. */
+  readonly askedSessionRecords: {
+    readonly docGuid: string;
+    readonly sessions: readonly string[];
+  }[];
+  /**
+   * Set while a server cannot read its records: of the documents in `only`, or
+   * of every document asked about. It says so where the connection has the
+   * minor for it, with `askAgain`, and leaves the document out below it.
+   */
+  unreadRecords: {
+    readonly askAgain: boolean;
+    readonly only: ReadonlySet<string> | null;
+  } | null;
+  /**
+   * The saved version a server's text is exactly that of: it has no edit typed
+   * since. A question that names it is answered so. Null when there is none.
+   */
+  savedVersion: number | null;
+  /** The version each question named for its held edits. */
+  readonly heldSinceAsked: (number | undefined)[];
   /** Runs once a server was asked for its records, before it answers. */
   beforeRecordsAnswer: ((asked: CapturedPoolBodyLane) => void) | null;
   /** Hands the app a server's answer on what it took in; at once by default. */
@@ -361,6 +386,10 @@ export function installPoolTaskTransportSpy(
     sessions: [],
     workers: [],
     sessionRecords: new Map(),
+    askedSessionRecords: [],
+    unreadRecords: null,
+    savedVersion: null,
+    heldSinceAsked: [],
     beforeRecordsAnswer: null,
     deliverSessionRecords: queueMicrotask,
     retryMigration: () => absentLaneUnaries().retryMigration(),
@@ -485,7 +514,12 @@ export function installPoolTaskTransportSpy(
         }
         if (waiters.length === 0) bodyLaneWaiters.delete(key);
         const client: ArtifactLaneStreamClient = {
-          applyUpdate: (docGuid, update, placed) => {
+          applyUpdate: (docGuid, update, placed, expires) => {
+            if (
+              expires !== null &&
+              session.artifactMinor < ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR
+            )
+              return false;
             lane.updates.push({ docGuid, update, placed });
             const waiters = bodyUpdateWaiters.get(key) ?? [];
             for (const waiter of [...waiters]) {
@@ -496,30 +530,59 @@ export function installPoolTaskTransportSpy(
             if (waiters.length === 0) bodyUpdateWaiters.delete(key);
           },
           awareness: () => undefined,
-          needSessionRecords: (docGuid, requestId, sessions) => {
+          needSessionRecords: (docGuid, requestId, sessions, since) => {
+            const unread = spy.unreadRecords;
             if (
-              spy.sessionRecords.size === 0 ||
+              (spy.sessionRecords.size === 0 &&
+                unread === null &&
+                spy.savedVersion === null) ||
               session.artifactMinor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR
             )
               return false;
-            const frame = artifactSubscribeServerFrameSchemaV17.parse({
+            spy.askedSessionRecords.push({
+              docGuid,
+              sessions: [...sessions],
+            });
+            const heldSince =
+              session.artifactMinor < ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR
+                ? undefined
+                : since;
+            spy.heldSinceAsked.push(heldSince);
+            const hasNone =
+              heldSince !== undefined && heldSince === spy.savedVersion;
+            const names =
+              session.artifactMinor >= ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR;
+            const earlier = hasNone
+              ? artifactSubscribeServerFrameSchemaV18
+              : artifactSubscribeServerFrameSchemaV17;
+            const frame = (
+              names ? artifactSubscribeServerFrameSchemaV110 : earlier
+            ).parse({
               kind: "sessionRecords",
               hasBinaryPayload: false,
               authorityEpoch: lane.authorityEpoch,
               artifactId: lane.artifactId,
               docGuid,
               requestId,
-              records: sessions.map((session) => {
+              records: sessions.flatMap((session) => {
+                if (unread !== null && (unread.only?.has(session) ?? true)) {
+                  const { askAgain } = unread;
+                  return names
+                    ? [{ result: "unread", docGuid: session, askAgain }]
+                    : [];
+                }
                 const record = spy.sessionRecords.get(session);
                 return record === undefined
-                  ? { result: "none", docGuid: session }
-                  : {
-                      result: "record",
-                      docGuid: session,
-                      snapshotBase64: btoa(
-                        String.fromCharCode(...Y.encodeSnapshot(record)),
-                      ),
-                    };
+                  ? [{ result: hasNone ? "nothing" : "none", docGuid: session }]
+                  : [
+                      {
+                        result: "record",
+                        docGuid: session,
+                        snapshotBase64: btoa(
+                          String.fromCharCode(...Y.encodeSnapshot(record)),
+                        ),
+                      },
+                    ];
               }),
             });
             if (frame.kind !== "sessionRecords")

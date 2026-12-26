@@ -170,6 +170,7 @@ function createHarness(clock: HarnessClock, remoteDebuggingOn: boolean) {
     noteCrashedGuest: () => undefined,
     observeDesktopInput: (_entry, trigger) => observed.push(trigger),
     observeGuestScroll: () => observed.push("scroll"),
+    observeGuestTouch: () => undefined,
     takeGuestMouse: (_entry, mouse, pressSender) => {
       saidPressSender.push(pressSender);
       return taken.has(mouse) ? "taken" : "other";
@@ -529,12 +530,11 @@ describe("BrowserViewEntryFactory", () => {
     expect(observed).toEqual(["scroll", "press", "release"]);
   });
 
-  it("tells the tab's debug session that a scroll began, which a pinch's touch signal can leave out", () => {
+  it("tells the tab's debug session that a scroll began, which a pinch's touch signal can leave out, and apart from it that the scroll steps", () => {
     const { contents, debugSessions, entry } = createHarness({ now: 0 }, false);
-    const scrolled = vi.spyOn(
-      debugSessions.ensure(entry),
-      "notifyTouchScrollStarted",
-    );
+    const session = debugSessions.ensure(entry);
+    const scrolled = vi.spyOn(session, "notifyTouchScrollStarted");
+    const stepped = vi.spyOn(session, "notifyTouchScrollStepped");
 
     contents.emit(
       "input-event",
@@ -542,6 +542,7 @@ describe("BrowserViewEntryFactory", () => {
       guestInput("touchScrollStarted", FROM_DEBUGGER),
     );
     expect(scrolled).not.toHaveBeenCalled();
+    expect(stepped).toHaveBeenCalledTimes(1);
     contents.emit(
       "input-event",
       {},
@@ -549,6 +550,7 @@ describe("BrowserViewEntryFactory", () => {
     );
 
     expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(stepped).toHaveBeenCalledTimes(1);
   });
 
   it("does not observe a buttonless press as desktop input", () => {
@@ -610,6 +612,7 @@ describe("BrowserViewEntryFactory", () => {
       noteCrashedGuest: () => undefined,
       observeDesktopInput: () => undefined,
       observeGuestScroll: () => undefined,
+      observeGuestTouch: () => undefined,
       observeGuestMouse: () => false,
       takeGuestMouse: () => "other",
       takeMisroutedPress: () => undefined,

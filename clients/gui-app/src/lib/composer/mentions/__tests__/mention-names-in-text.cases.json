@@ -443,6 +443,11 @@
       "dropped": "@artifact!"
     },
     {
+      "input": "@dashboard-request:12-34 Only count reviews",
+      "kept": "@dashboard request Only count reviews",
+      "dropped": "@dashboard request Only count reviews"
+    },
+    {
       "input": "@browser-tab:12-34",
       "kept": "@tab",
       "dropped": "@tab"

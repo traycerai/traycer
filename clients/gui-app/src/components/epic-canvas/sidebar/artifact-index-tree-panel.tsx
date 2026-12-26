@@ -1,5 +1,11 @@
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useLayoutEffect, useRef, type CSSProperties } from "react";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+} from "react";
 import type {
   EpicIndexPinnedRow,
   EpicIndexPosition,
@@ -28,6 +34,8 @@ import {
   usePanelHeaderSearchOpen,
   usePanelHeaderSearchStore,
 } from "@/stores/epics/panel-header-search-store";
+import { cn } from "@/lib/utils";
+import { useArtifactRowHeight } from "./artifact-tree-surface";
 import { ArtifactPanelSearchShell } from "./epic-sidebar-artifact-search";
 import {
   ArtifactFolderRow,
@@ -36,6 +44,8 @@ import {
   PendingCreateRow,
 } from "./epic-sidebar-artifact-tree";
 import {
+  FirstArtifactPageContext,
+  useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
   type SidebarIndexTree,
 } from "./artifact-index-selection-context";
@@ -47,7 +57,6 @@ import {
 import { revealSidebarNode } from "./epic-sidebar-tree-shared";
 import { useScrollAreaWindow } from "@/components/epic-canvas/use-scroll-area-window";
 
-const ROW_REM = 1.75;
 const AREA_SELECTOR = '[data-testid="epic-artifact-tree-region"]';
 
 export function ArtifactIndexTreePanelBody(props: {
@@ -55,6 +64,15 @@ export function ArtifactIndexTreePanelBody(props: {
   readonly tabId: string;
 }) {
   const index = useSidebarArtifactIndexTree();
+  const cancelSelection = useArtifactIndexSelection()?.cancelSelection ?? null;
+  // A folded section unmounts this body but keeps its header, whose selection
+  // controls would go on acting on rows nobody can see.
+  useEffect(
+    () => () => {
+      cancelSelection?.();
+    },
+    [cancelSelection],
+  );
   if (index === null) return null;
   const { outstandingCreateCount } = index;
   return (
@@ -85,6 +103,7 @@ function IndexViewportRow(props: {
   readonly pinMount: (rowKey: string) => () => void;
 }) {
   const { index, row, offset, pinMount } = props;
+  const rowHeight = useArtifactRowHeight();
   const { ref, hold, onFocus, onBlur } = useArtifactIndexViewportRow({
     session: index.session,
     layout: index.tree.layout,
@@ -96,9 +115,9 @@ function IndexViewportRow(props: {
       ref={ref}
       onFocus={onFocus}
       onBlur={onBlur}
-      className="absolute inset-x-0 h-7"
+      className={cn("absolute inset-x-0", rowHeight.className)}
       data-row-key={row.key}
-      style={{ top: `${offset * ROW_REM}rem` }}
+      style={{ top: `${offset * rowHeight.rem}rem` }}
     >
       <OverlayAnchorHoldContext.Provider value={hold}>
         <IndexedRow index={index} tabId={props.tabId} row={row} />
@@ -113,9 +132,19 @@ function IndexTreeViewport(props: {
 }) {
   const { index, tabId } = props;
   const { session, sort, tree, expand } = index;
+  const rowHeight = useArtifactRowHeight();
   const list = useRef<HTMLDivElement>(null);
   const window = useScrollAreaWindow(list, tree.count, AREA_SELECTOR);
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
+  const report = use(FirstArtifactPageContext);
+  useLayoutEffect(() => {
+    if (report === null || window.start === window.end) return;
+    for (let i = window.start; i < window.end; i++) {
+      const row = tree.rowAt(i);
+      if (row === null || row.kind === "loading") return;
+    }
+    report(session);
+  }, [report, session, tree, window]);
   const { reveal, restart } = useArtifactIndexReveal(
     session,
     sort,
@@ -173,7 +202,7 @@ function IndexTreeViewport(props: {
       <div
         ref={list}
         className="relative"
-        style={{ height: `${tree.count * ROW_REM}rem` }}
+        style={{ height: `${tree.count * rowHeight.rem}rem` }}
       >
         {rows}
       </div>

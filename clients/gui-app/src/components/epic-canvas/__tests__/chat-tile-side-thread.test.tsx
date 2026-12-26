@@ -1,5 +1,6 @@
 import "./chat-tile-queue-edit-stubs";
-import { act } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { Editor } from "@tiptap/react";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -15,10 +16,12 @@ import {
   CHAT_ARTIFACT,
   EPIC_ID,
   PROJECT_PATH,
+  chatHarness,
   chatIsClassic,
   hostState,
   toastTitles,
   cleanUpQueueEditTileTest,
+  renderChatTile,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import {
@@ -27,9 +30,20 @@ import {
   mountComposer,
   mountSideChatTile,
   nameBotUnchecked,
+  negotiateCreateChat,
+  projectTileChatAs,
 } from "./chat-tile-side-chat-support";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
 
 const MENTION: JsonContent = {
   type: "mention",
@@ -61,6 +75,7 @@ const QUESTION_TEXT: JsonContent = { type: "text", text: " why is " };
 const TYPED = doc(COMMAND, QUESTION_TEXT, MENTION, IMAGE);
 
 beforeEach(() => {
+  assistant.task = false;
   resetQueueEditTileTest();
 });
 afterEach(() => {
@@ -246,18 +261,25 @@ it("keeps send callbacks across timestamp updates and starts /btw with the lates
   });
 });
 
-it("keeps the side-chat callback stable across rerenders and uses the current mutation", async () => {
+/** Draws the tile twice, with its chat as it was. */
+function dropAndRestoreConnection(): void {
+  const { onConnectionStatus } = chatHarness.callbacks();
+  act(() => onConnectionStatus("reconnecting", null, null, null));
+  act(() => onConnectionStatus("open", null, null, null));
+}
+
+it("keeps the side-chat callback stable across draws of the tile and uses the current mutation", async () => {
   const firstMutation = vi.fn(
     (_request: CreateChatMutationInput) =>
       new Promise<CreateChatResponseV12>(() => undefined),
   );
   createChatMutationTestState.mutateAsync = firstMutation;
 
-  const rerender = await mountSideChatTile("bot", 6, true);
+  await mountSideChatTile("bot", 6, true);
   const initialCallback = submitCapture.onSideChat;
   expect(initialCallback).not.toBeNull();
 
-  rerender();
+  dropAndRestoreConnection();
 
   expect(submitCapture.onSideChat).toBe(initialCallback);
 
@@ -267,9 +289,69 @@ it("keeps the side-chat callback stable across rerenders and uses the current mu
   );
   createChatMutationTestState.mutateAsync = currentMutation;
 
-  rerender();
+  dropAndRestoreConnection();
   mountComposer(TYPED).submit();
 
   expect(firstMutation).not.toHaveBeenCalled();
   expect(currentMutation).toHaveBeenCalledOnce();
+});
+
+/** A bot's idle tile, on a computer that makes threads, its editor drawn. */
+async function mountBotTile(): Promise<void> {
+  chatIsClassic(true);
+  hostState.turnRunning = false;
+  renderChatTile();
+  await screen.findByRole("button", { name: "Send" });
+  negotiateCreateChat(6);
+  projectTileChatAs("bot");
+  await waitFor(() => composerEditor());
+}
+
+function composerEditor(): Editor {
+  const element = screen.getByTestId("composer-editor");
+  if ("editor" in element) {
+    if (element.editor instanceof Editor) return element.editor;
+  }
+  throw new Error("expected the composer's editor");
+}
+
+describe("side conversations in the assistant task", () => {
+  it.each([
+    { task: "an ordinary task", assistantTask: false },
+    { task: "the assistant task", assistantTask: true },
+  ])(
+    "lists /btw in the slash menu outside the assistant task alone: $task",
+    async ({ assistantTask }) => {
+      assistant.task = assistantTask;
+      await mountBotTile();
+
+      act(() => {
+        composerEditor().chain().focus().insertContent("/").run();
+      });
+      await screen.findByText("Slash commands");
+
+      expect(screen.queryByText("/btw") !== null).toBe(!assistantTask);
+    },
+  );
+
+  it("sends a typed /btw as an ordinary message, starting no side conversation", async () => {
+    assistant.task = true;
+    await mountBotTile();
+    act(() => {
+      composerEditor().commands.insertContent("/btw hello");
+    });
+
+    const send = screen.getByRole("button", { name: "Send" });
+    await waitFor(() => expect(send).toHaveProperty("disabled", false));
+    fireEvent.click(send);
+
+    expect(chatHarness.sent.map((frame) => frame.kind)).toEqual(["send"]);
+    expect(chatHarness.sent[0]).toMatchObject({
+      content: doc(
+        { type: "slashCommand", attrs: { commandName: "btw", trigger: "/" } },
+        { type: "text", text: " hello" },
+      ),
+    });
+    expect(createChatCapture.calls).toHaveLength(0);
+  });
 });

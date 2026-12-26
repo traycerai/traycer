@@ -1,3 +1,4 @@
+import { registerRemoteMcpLogin } from "./remote-mcp-login";
 import { showOpenDialog } from "../app/open-dialog";
 import { BrowserDesktopControl } from "../browser-sessions/browser-desktop-control";
 import { createNativeCaptureDrawSignal } from "../browser-view/capture/native-capture-draw-signal";
@@ -159,9 +160,11 @@ import {
   type RemoteNetworkAnswer,
 } from "../browser-view/remote-network/remote-networks";
 import { followRemoteAccount } from "../browser-view/remote-network/remote-account-departure";
+import { fetchHostTrustAnchor } from "../browser-view/remote-network/remote-trust-anchor";
 import {
   acknowledgeRemotePartitionForget,
   flushPendingRemotePartitionWriteBack,
+  followListedMachines,
   isPersistedRemotePartition,
   isRemoteIsolatedPartition,
   isRemotePartition,
@@ -181,6 +184,7 @@ import {
   openRemoteTunnelSession,
   type BrowserSessionsTransportDeps,
 } from "../browser-sessions/browser-sessions-transport";
+import { mainSignInBearer } from "../browser-sessions/main-sign-in-bearer";
 import type {
   BrowserViewNativeTabCapability,
   LoginImportResult,
@@ -779,7 +783,7 @@ export function registerBrowserViewIpc(
       };
       return resolveRemote();
     },
-    seedStorageState: async (input, webContents) => {
+    seedStorageState: async (input, webContents, isWanted) => {
       if (input.seedStorageState === null || input.profile === "isolated") {
         return null;
       }
@@ -794,6 +798,7 @@ export function registerBrowserViewIpc(
           | "account-changed"
           | "owned-by-desktop"
           | "nothing-applied"
+          | "page-left"
           | BrowserObservedProfileOutcome,
       ): null => {
         log.info("[browser-view] refused a home's sign-in seed for a tab", {
@@ -875,9 +880,10 @@ export function registerBrowserViewIpc(
           durableJar: isPrimaryDurable,
         }),
         (site) =>
-          homePartition === null
+          !isWanted() ||
+          (homePartition === null
             ? isPrimaryDurable && isPrimaryJarWriteStale(primaryJar, site)
-            : isHomePartitionSeedStale(homePartition, input.hostId, site),
+            : isHomePartitionSeedStale(homePartition, input.hostId, site)),
       );
       // One verdict for the whole seed. The frame-level refusals are the ones
       // that mean "this write may not land at all" - above all `ledger-unacked`,
@@ -885,7 +891,9 @@ export function registerBrowserViewIpc(
       // acked pruning it when the create arrived. Seeding the localStorage of
       // a site whose cookies were just refused would restore by another door
       // exactly what the forget removed.
-      if (result.outcome !== "applied") return refuseSeed(result.outcome);
+      if (result.outcome !== "applied") {
+        return refuseSeed(isWanted() ? result.outcome : "page-left");
+      }
       // The localStorage half has no per-key merge: installing it runs
       // `clear()` and rewrites the whole origin, which is a DESTRUCTIVE write
       // however add-only the cookie half was. Two shapes therefore refuse it,
@@ -1188,24 +1196,24 @@ export function registerBrowserViewIpc(
     listRegisteredHosts: fetchRegisteredHostsUnpinned,
     now: () => Date.now(),
   });
+  const signInBearer = mainSignInBearer(jarPlanePrincipal);
   const transportDepsFor = (hostId: string): BrowserSessionsTransportDeps => ({
     authnBaseUrl: () => bridge.options.authnBaseUrl,
     endpoint: () => browserSessionsDirectory.endpoint(hostId),
     liveRow: () => browserSessionsDirectory.peek(hostId),
     confirmRow: (stillWaiting, ended) =>
       browserSessionsDirectory.confirmRows(stillWaiting, ended),
-    bearer: () => {
-      const principal = jarPlanePrincipal();
-      if (principal === null) return null;
-      return {
-        getBearerToken: () => principal.token,
-        identity: { userId: principal.userId },
-      };
-    },
+    bearer: signInBearer,
     cloudAuthorized: () => jarPlanePrincipal() !== null,
     appVersion: app.getVersion(),
     hostTokens: bridge.hostTokens,
   });
+  registerRemoteMcpLogin(
+    bridge,
+    browserSessionsDirectory,
+    transportDepsFor,
+    () => jarPlanePrincipal()?.userId ?? null,
+  );
   const openBrowserTransport: BrowserSessionsRegistryDeps["openTransport"] = (
     target,
     userId,
@@ -1239,7 +1247,8 @@ export function registerBrowserViewIpc(
         return await readPrimaryJarOf(userId, captureLedgeredPrimaryProfile);
       },
       // A HOST-issued whole-jar read - and the final capture at a window's
-      // close or quit - runs behind any whole-jar barrier, holding the
+      // close or quit - runs behind any whole-jar barrier, and for a moment
+      // behind the single-site writes asked for before it, holding the
       // serializer's read lease through the read so no barrier can open
       // under it: taken while the login import writes site by site, it
       // would carry some sites imported and some not, and the host would
@@ -1250,7 +1259,7 @@ export function registerBrowserViewIpc(
       // re-runs unfinished forgets through this same serializer, and a
       // lease held across it is a cycle with any barrier requested
       // meanwhile (see `captureLedgeredPrimaryProfile`). `waitMs` bounds
-      // the barrier wait alone; the reconciliation is boot work that is
+      // those two waits alone; the reconciliation is boot work that is
       // over long before a close or a host's ask, and a quit that lands
       // during it waits for it, which is the shell's own budget's to bound.
       // A switch of `primary`'s account still queued is waited for first, so
@@ -1467,8 +1476,18 @@ export function registerBrowserViewIpc(
       if (stillWanted) guestsClosedForWipe.push(...closed);
     },
     lookup: (host) => lookupHost(host, { all: true, verbatim: true }),
-    onPartitionDelta: ({ userId, hostId, delta }) =>
-      sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta),
+    fetchTrustAnchor: (hostId) => {
+      const principal = jarPlanePrincipal();
+      return principal === null
+        ? Promise.resolve(null)
+        : fetchHostTrustAnchor(
+            bridge.options.authnBaseUrl,
+            principal.token,
+            hostId,
+          );
+    },
+    onPartitionDelta: ({ userId, hostId, delta, justUsed }) =>
+      sessions.sendRemotePartitionCookiesDelta(userId, hostId, delta, justUsed),
   });
   remoteNetworks = createdRemoteNetworks;
   setRemotePartitionRemovalHook((partition) =>
@@ -1576,9 +1595,26 @@ export function registerBrowserViewIpc(
     });
   };
   bridge.authSession.on("change", followAccountForRemoteTabs);
+  let followedListing: ReadonlySet<string> | null = null;
+  const removeProfilesOfGoneMachines = (): void => {
+    const userId = jarPlanePrincipal()?.userId ?? null;
+    const listed = browserSessionsDirectory.listedHostIds();
+    if (userId === null || listed === null || listed === followedListing) {
+      return;
+    }
+    followedListing = listed;
+    void followListedMachines(userId, listed, Date.now()).catch(
+      (error: unknown) => {
+        log.warn("[remote-network] following the listed machines failed", {
+          error: describeLogError(error),
+        });
+      },
+    );
+  };
   const stopFollowingDirectoryForRemoteTabs =
     browserSessionsDirectory.subscribe(() => {
       createdRemoteNetworks.followDirectory();
+      removeProfilesOfGoneMachines();
     });
 
   bridge.handleInvoke(
@@ -1662,7 +1698,7 @@ export function registerBrowserViewIpc(
   bridge.handleInvoke(
     RunnerHostInvoke.browserViewGuestViewportResult,
     (event, payload) => {
-      manager.viewport.reportPresentation(
+      return manager.viewport.reportPresentation(
         readSenderWindowId(bridge, event),
         browserViewIpcPayload.guestViewportResult.parse(payload),
       );
@@ -2180,9 +2216,9 @@ export function registerBrowserViewIpc(
     // import into a rejected invoke that the user retries and Sentry
     // records. Zero hosts is an honest answer here - the next capture
     // carries the logins.
-    pushJarToHosts: async () => {
+    pushJarToHosts: async (importedSites) => {
       try {
-        return await sessions.capturePrimaryProfileOnEveryHost();
+        return await sessions.capturePrimaryProfileOnEveryHost(importedSites);
       } catch (error) {
         log.warn("[browser-view] pushing the imported logins failed", {
           error: describeLogError(error),
@@ -2446,7 +2482,7 @@ const FORGET_ALL_LOGINS_CONFIRMATION: MainConfirmation = {
   title: "Remove all website sessions?",
   message: "Remove every saved website session?",
   detail:
-    "Open Traycer browser tabs reload signed out, and agent sessions using them may be interrupted. This cannot be undone.",
+    "Open Traycer browser tabs reload signed out, and agent sessions using them may be interrupted.",
   confirmLabel: "Remove all",
 };
 

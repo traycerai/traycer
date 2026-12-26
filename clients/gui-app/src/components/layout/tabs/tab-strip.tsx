@@ -4,11 +4,12 @@ import { HiddenTabsMenu } from "./hidden-tabs-menu";
 import { useHiddenHeaderTabs } from "./use-hidden-header-tabs";
 import {
   stripItemPinPropsEqual,
+  stripRowsDropLine,
   stripRowsOf,
   taskPinReadOf,
   type StripItemPinProps,
 } from "./tab-strip-rows";
-import { rowDropSide, stripDropLine } from "./strip-drop-line";
+import { rowDropSide } from "./strip-drop-line";
 import {
   memo,
   Fragment,
@@ -31,8 +32,7 @@ import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { TabItem } from "@/components/layout/tabs/tab-strip-item";
 import { SplitTabItem } from "@/components/layout/tabs/split-tab-item";
 import { TabStripNewButton } from "@/components/layout/tabs/tab-strip-new-button";
-import { HomeStripSlot } from "@/components/layout/tabs/tab-strip-home-item";
-import { useHomeTabDrawn } from "@/components/layout/tabs/use-home-tab-drawn";
+import { TracyStripSlot } from "@/components/layout/tabs/tab-strip-tracy-item";
 import {
   useTabStripController,
   type TaskPinDispatch,
@@ -54,14 +54,8 @@ import { useJoinGlowStore } from "./join-glow";
 export function TabStrip() {
   const hasHydrated = useWindowsBridgeHydrated();
   const persistedStripCount = useTabsStore((s) => s.stripOrder.length);
-  const homeTabEnabled = useHomeTabDrawn();
   if (!hasHydrated) {
-    return (
-      <TabStripSkeleton
-        count={persistedStripCount}
-        reserveHome={homeTabEnabled}
-      />
-    );
+    return <TabStripSkeleton count={persistedStripCount} />;
   }
   return <TabStripBody />;
 }
@@ -75,6 +69,7 @@ function TabStripBody() {
     activeItemId,
     dropIndicatorIndex,
     dragSourceItemId,
+    tracyItemIds,
   } = controller;
   const allTabs = controller.tabs;
   const navigate = useNavigate();
@@ -98,19 +93,13 @@ function TabStripBody() {
     [navigate, revealTab],
   );
   const rows = useMemo(
-    () => stripRowsOf(headerItemIds, layoutItems),
-    [headerItemIds, layoutItems],
+    () => stripRowsOf(headerItemIds, layoutItems, tracyItemIds),
+    [headerItemIds, layoutItems, tracyItemIds],
   );
-  const dropLine = useMemo(() => {
-    const sourceIndex = rows.findIndex(
-      (row) => row.itemId === dragSourceItemId,
-    );
-    return stripDropLine(
-      rows.length,
-      dropIndicatorIndex,
-      sourceIndex < 0 ? null : sourceIndex,
-    );
-  }, [rows, dropIndicatorIndex, dragSourceItemId]);
+  const dropLine = useMemo(
+    () => stripRowsDropLine(rows, dropIndicatorIndex, dragSourceItemId),
+    [rows, dropIndicatorIndex, dragSourceItemId],
+  );
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const travellerRef = useRef<HTMLSpanElement | null>(null);
   const setScrollExtras = useCallback(
@@ -191,14 +180,9 @@ function TabStripBody() {
         data-join-glow={joinGlowing ? "" : undefined}
         className="group/strip relative flex min-w-0 flex-1 items-end"
       >
-        {/* Outside the scrollable list and before it: Home is fixed, so it
-            must not scroll away with the task tabs, and no drop lands on it. */}
-        {controller.homeTabDrawn ? (
-          <HomeStripSlot
-            isActive={controller.homeIsActive}
-            onActivate={controller.onHomeTab}
-          />
-        ) : null}
+        {controller.tracy === null ? null : (
+          <TracyStripSlot entry={controller.tracy} />
+        )}
         <div className="relative flex min-w-0 max-w-full flex-[0_1_auto] items-end">
           {hasOverflow ? (
             <HiddenTabsMenu
@@ -209,9 +193,7 @@ function TabStripBody() {
             />
           ) : null}
           {/* The task tabs are non-editable chrome and dim while a layout
-              session is live (4.2). The marker is on the scroller rather
-              than on the strip root, which is an ancestor of the Home
-              item's region.
+              session is live (4.2).
 
               The `-members` spelling dims each tab rather than the
               scroller's own box, because one of those tabs is the
@@ -236,20 +218,24 @@ function TabStripBody() {
             className="no-scrollbar relative -mb-0.75 flex min-w-0 max-w-full flex-[0_1_auto] touch-pan-x items-end overflow-x-auto overscroll-x-contain pb-0.75 [-webkit-app-region:no-drag]"
           >
             <StripSelectionTraveller ref={travellerRef} />
-            {rows.map((row) => {
-              const { itemId, stripIndex: index } = row;
+            {rows.map((row, index) => {
+              const { itemId } = row;
+              const next = rows.at(index + 1);
               return (
                 <Fragment key={itemId}>
                   {renderGhost(`item:${itemId}`)}
                   <HeaderStripItemRenderer
                     itemId={itemId}
-                    stripIndex={index}
+                    stripIndex={row.stripIndex}
                     offsetX={controller.offsets.get(itemId) ?? 0}
                     memberOffset={row.memberOffset}
                     isActive={itemId === activeItemId}
-                    isNextActive={headerItemIds[index + 1] === activeItemId}
-                    nextIsSplit={layoutItems[index + 1]?.kind === "split"}
-                    isLastItem={index === headerItemIds.length - 1}
+                    isNextActive={next?.itemId === activeItemId}
+                    nextIsSplit={
+                      next !== undefined &&
+                      layoutItems.at(next.stripIndex)?.kind === "split"
+                    }
+                    isLastItem={next === undefined}
                     showDropIndicatorBefore={
                       rowDropSide(dropLine, index) === "before"
                     }

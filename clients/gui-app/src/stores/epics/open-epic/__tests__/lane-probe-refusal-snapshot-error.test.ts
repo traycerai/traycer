@@ -63,7 +63,55 @@ function openTask(
 }
 
 describe("required Epic lane refusal", () => {
-  it.each(["live-failure", "snapshot-failure"] as const)(
+  it("drops a conversion failure when the converted task's epoch arrives", async () => {
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: null,
+    });
+    const handle = openStoreForTest({
+      epicId: "epic-converted-later",
+      userId: "owner",
+      factories: lanes.factories,
+      writeCommand: null,
+    });
+    onTestFinished(() => handle.dispose());
+    const snapshotAt = (authorityEpoch: string) =>
+      laneStatusSnapshot({
+        authorityEpoch,
+        permissionRole: "owner",
+        deletion: { state: "unknown" },
+        chatMigrationGeneration: null,
+      });
+    const status = lanes.statusCallbacks();
+    status.onConnectionStatus("open", null, null, null);
+    status.onSnapshot(snapshotAt("unconverted"), true);
+    status.onTransition(
+      {
+        kind: "migrationFailed",
+        authorityEpoch: "unconverted",
+        hasBinaryPayload: false,
+        reason: "TOO_LARGE",
+      },
+      true,
+    );
+    await handle.flush();
+    expect(handle.store.getState().migration).toMatchObject({
+      status: "error",
+      failureCode: "TOO_LARGE",
+    });
+
+    status.onSnapshot(snapshotAt("converted"), true);
+    await handle.flush();
+
+    expect(handle.store.getState().migration.status).toBe("idle");
+  });
+
+  it.each([
+    "live-failure",
+    "snapshot-failure",
+    "live-progress",
+    "snapshot-progress",
+  ] as const)(
     "keeps ERASURE on the Prepare screen and resumes with upload after %s",
     async (delivery) => {
       const retryMigration = vi.fn(() => Promise.resolve());
@@ -79,6 +127,16 @@ describe("required Epic lane refusal", () => {
       });
       onTestFinished(() => handle.dispose());
       const authorityEpoch = "migration-hold";
+      const held = {
+        phase: "prepare",
+        chunksDone: 0,
+        chunksTotal: 1,
+        waitingFor: "removal",
+      } as const;
+      const initial =
+        delivery === "snapshot-progress"
+          ? held
+          : ({ phase: "upload", chunksDone: 1, chunksTotal: 3 } as const);
       const status = lanes.statusCallbacks();
       status.onConnectionStatus("open", null, null, null);
       status.onSnapshot(
@@ -92,13 +150,20 @@ describe("required Epic lane refusal", () => {
           migration:
             delivery === "snapshot-failure"
               ? { state: "failed", reason: "ERASURE" }
-              : {
-                  state: "running",
-                  progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-                },
+              : { state: "running", progress: initial },
         },
         true,
       );
+      if (delivery === "live-progress")
+        status.onTransition(
+          {
+            kind: "migrationProgress",
+            authorityEpoch,
+            hasBinaryPayload: false,
+            ...held,
+          },
+          true,
+        );
       if (delivery === "live-failure")
         status.onTransition(
           {
@@ -113,6 +178,7 @@ describe("required Epic lane refusal", () => {
       expect(handle.store.getState().migration).toMatchObject({
         status: "running",
         phase: "prepare",
+        waitingFor: "removal",
       });
       expect(handle.store.getState().migration.failureCode).toBeUndefined();
       handle.store.getState().retryMigration();
@@ -136,6 +202,7 @@ describe("required Epic lane refusal", () => {
         chunksDone: 1,
         chunksTotal: 2,
       });
+      expect(handle.store.getState().migration.waitingFor).toBeUndefined();
       expect(retryMigration).not.toHaveBeenCalled();
     },
   );

@@ -427,6 +427,9 @@ vi.mock("@/hooks/host/use-composer-placement", () => {
       submitTarget: target,
       hostLabelFor: () => "Local",
       followsEffective: true,
+      nothingCanTake: false,
+      ownerPending: false,
+      thisComputerAllowed: true,
     }),
   };
 });
@@ -661,6 +664,7 @@ function Med4Harness(props: { readonly focused: boolean }) {
               parentId={null}
               hostId={null}
               dismissPickerRef={dismissPickerRef}
+              inTile={false}
               onSubmitted={() => undefined}
             />
           </NewConversationTransientContext.Provider>
@@ -724,6 +728,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -766,6 +771,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -802,6 +808,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -834,6 +841,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -859,6 +867,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -875,6 +884,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -892,6 +902,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -914,6 +925,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -934,6 +946,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },
@@ -956,6 +969,7 @@ describe("NewConversationModalBody direct submit gate", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
     );
@@ -1019,7 +1033,9 @@ describe("NewConversationModalBody submit generation guard", () => {
       testState.installEditor?.();
       testState.bodySubmit?.();
     });
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1),
+    );
 
     function edit(content: JsonContent): void {
       act(() => {
@@ -1104,7 +1120,9 @@ describe("NewConversationModalBody submit generation guard", () => {
       testState.bodySubmit?.();
     });
     expect(testState.createChat).not.toHaveBeenCalled();
-    expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() =>
+      expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1),
+    );
 
     // Session-warm by the time the user clicks again, so this second submit
     // would take the SYNCHRONOUS path - the one the per-arm guard never
@@ -1206,6 +1224,7 @@ describe("NewConversationModalBody mirror line", () => {
         parentId={null}
         hostId={null}
         dismissPickerRef={createRef<(() => boolean) | null>()}
+        inTile={false}
         onSubmitted={() => undefined}
       />,
       { wrapper: QueryWrapper },

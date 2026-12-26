@@ -500,7 +500,7 @@ describe("<LayoutClusterContextMenu />", () => {
     fireEvent.contextMenu(screen.getByTestId("second"));
 
     expect(
-      screen.queryByTestId("layout-quick-verb-access-chip"),
+      screen.queryByTestId("layout-quick-verb-access-full"),
     ).not.toBeNull();
     expect(screen.queryByTestId("layout-quick-verb-minimap-hide")).toBeNull();
   });
@@ -510,7 +510,7 @@ describe("<LayoutClusterContextMenu />", () => {
 
     fireEvent.contextMenu(screen.getByTestId("cluster"));
 
-    expect(screen.queryByTestId("layout-quick-verb-access-chip")).toBeNull();
+    expect(screen.queryByTestId("layout-quick-verb-access-full")).toBeNull();
     expect(screen.queryByTestId("layout-quick-verb-minimap-hide")).toBeNull();
   });
 
@@ -820,7 +820,7 @@ describe("<LayoutClusterContextMenu /> over regions the app named itself", () =>
     fireEvent.contextMenu(screen.getByTestId("live-access-glyph"));
 
     expect(
-      screen.queryByTestId("layout-quick-verb-access-chip"),
+      screen.queryByTestId("layout-quick-verb-access-full"),
     ).not.toBeNull();
     expect(screen.queryByTestId("layout-quick-verb-minimap-hide")).toBeNull();
   });

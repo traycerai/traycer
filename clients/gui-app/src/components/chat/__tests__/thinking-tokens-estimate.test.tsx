@@ -142,7 +142,6 @@ describe("<ReasoningSegment /> thinking-token estimate", () => {
   function segment(isStreaming: boolean): ReactNode {
     return (
       <ReasoningSegment
-        findUnitId={null}
         markdown="Considering the options"
         isStreaming={isStreaming}
         durationMs={isStreaming ? null : 12000}

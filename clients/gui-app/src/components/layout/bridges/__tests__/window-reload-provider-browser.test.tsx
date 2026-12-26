@@ -9,8 +9,13 @@ import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runne
 import {
   buildDirtyHandle,
   createReloadMenu,
+  holdTypedOpening,
 } from "./window-reload-test-support";
 import { WindowReloadProvider } from "../window-reload-provider";
+import {
+  clearOpeningSends,
+  dropOpeningSend,
+} from "@/stores/sandboxes/opening-send-store";
 
 function renderProvider(runnerHost: IRunnerHost): void {
   render(
@@ -37,6 +42,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  clearOpeningSends();
   __getOpenEpicRegistryForTests().disposeAll();
   setMobileApp(false);
   if (originalNavigationDescriptor === undefined) {
@@ -93,6 +99,27 @@ describe("WindowReloadProvider browser unload protection", () => {
       window.dispatchEvent(cleanUnload);
     });
     expect(cleanUnload.defaultPrevented).toBe(false);
+  });
+
+  it("guards unload only while text typed in an opening is held", () => {
+    renderProvider(createFakeRunnerHost({}));
+
+    let chatId = "";
+    act(() => {
+      chatId = holdTypedOpening();
+    });
+    const held = beforeUnloadEvent();
+    act(() => {
+      window.dispatchEvent(held);
+    });
+    expect(held.defaultPrevented).toBe(true);
+
+    act(() => dropOpeningSend(chatId));
+    const gone = beforeUnloadEvent();
+    act(() => {
+      window.dispatchEvent(gone);
+    });
+    expect(gone.defaultPrevented).toBe(false);
   });
 
   it("does not register the browser prompt in Electron", () => {

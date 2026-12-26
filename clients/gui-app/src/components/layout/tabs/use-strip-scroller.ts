@@ -11,6 +11,7 @@ import {
   revealMemberAlongAxis,
   type StripAxis,
 } from "@/components/epic-canvas/dnd/strip-axis";
+import { watchAfterLayout } from "@/lib/dom/after-layout";
 import { runHeaderStripCommitHandoff } from "./header-strip-commit-handoff";
 import { readTranslate } from "./header-strip-geometry";
 import {
@@ -65,30 +66,42 @@ export function useStripScroller(input: {
     const scroller = scrollerRef.current;
     if (scroller !== null) revealSelectedMember(scroller, axis);
   }, [axis]);
-  // On the activation CHANGE, and in a layout effect so the reveal lands in
-  // the same paint as the newly active tab. Deliberately NOT on every render:
-  // the strip is a scroller the user also drives by hand, and a per-commit
-  // reveal would haul their position back on every unrelated re-render. The
-  // item count rides along because opening or closing a tab moves the active
-  // one without changing which tab it is.
+  // On the activation CHANGE, and in the same paint as the newly active tab.
+  // Deliberately NOT on every render: the strip is a scroller the user also
+  // drives by hand, and a per-commit reveal would haul their position back on
+  // every unrelated re-render. The item count rides along because opening or
+  // closing a tab moves the active one without changing which tab it is.
+  //
+  // A plain switch in a vertical strip is revealed once the page is laid out:
+  // the same commit builds the arriving tile, and asking the strip's sizes
+  // there would lay that page out half built. Every other reveal runs here:
+  // focus recovery after a close reads the revealed strip, and so does a
+  // horizontal strip's selection travel.
+  const drawnCount = useRef<number | null>(null);
+  const pending = useRef<PendingReveal | null>(null);
   useLayoutEffect(() => {
-    revealActiveMember();
-  }, [activeItemId, itemCount, revealActiveMember]);
-  // The other way a whole tab becomes a clipped one, with no activation to key
-  // on: the strip shrinks under it - a window resize, a panel opening beside
-  // it, a collapse. Writing the scroll offset changes no box, so this cannot
-  // re-enter.
-  useEffect(() => {
+    const switched = drawnCount.current === itemCount;
+    drawnCount.current = itemCount;
+    // A second switch before the frame: the first one's row is revealed first,
+    // so the strip ends where revealing each in turn leaves it.
+    pending.current?.now();
+    pending.current = null;
     const scroller = scrollerRef.current;
     if (scroller === null) return;
-    const observer = new ResizeObserver(() => {
+    if (axis.id === "x" || !switched) {
       revealActiveMember();
-    });
-    observer.observe(scroller);
-    return () => {
-      observer.disconnect();
-    };
-  }, [revealActiveMember]);
+      return;
+    }
+    pending.current = revealAfterLayout(scroller, axis);
+  }, [activeItemId, itemCount, axis, revealActiveMember]);
+  useEffect(
+    () => () => {
+      pending.current?.cancel();
+    },
+    [],
+  );
+  // An empty strip can mount its scroller later without changing the axis.
+  const resizeObserver = useRef<ResizeObserver | null>(null);
   // Trailing slot: the strip's empty space after the last item accepts drops
   // at index `itemCount` (both reorder and tear-off).
   const trailingSlotData = useMemo<HeaderTabSlotDropData>(
@@ -110,10 +123,14 @@ export function useStripScroller(input: {
   return useCallback(
     (node: HTMLDivElement | null): void => {
       trailingSlotRef(node);
+      resizeObserver.current?.disconnect();
       scrollerRef.current = node;
+      resizeObserver.current =
+        node === null ? null : new ResizeObserver(revealActiveMember);
+      if (node !== null) resizeObserver.current?.observe(node);
       if (extraRef !== null) extraRef(node);
     },
-    [trailingSlotRef, extraRef],
+    [trailingSlotRef, extraRef, revealActiveMember],
   );
 }
 
@@ -122,7 +139,7 @@ export function useStripScroller(input: {
  * second reading of `activeItemId` that could disagree with the tab that drew
  * itself active. Exactly one node inside the scroller carries it: a split
  * group's halves are selected only while the group itself holds the
- * selection, and Home is drawn outside the scroller. A member is a child of
+ * selection. A member is a child of
  * the scroller, or of a section the strip draws a run of members in
  * (`data-strip-section`), so a tall section never stands in for the row
  * selected in it. `null` mid-drag: the
@@ -164,7 +181,54 @@ export function revealSelectedMember(
   axis: StripAxis,
 ): void {
   const member = selectedStripMember(scroller);
-  if (member === null) return;
+  if (member !== null) revealMember(scroller, member, axis);
+}
+
+/** A reveal waiting for the page to be laid out. */
+interface PendingReveal {
+  /** Runs it at once, if it has not run. */
+  readonly now: () => void;
+  readonly cancel: () => void;
+}
+
+/**
+ * Reveals the member selected now once the page is laid out, before it is
+ * painted. Which member that is takes no layout to tell.
+ */
+function revealAfterLayout(
+  scroller: HTMLElement,
+  axis: StripAxis,
+): PendingReveal | null {
+  const member = selectedStripMember(scroller);
+  if (member === null) return null;
+  let done = false;
+  const now = (): void => {
+    if (done) return;
+    done = true;
+    watch.stop();
+    // A header drag can take ownership of the scroll offset while we wait.
+    if (useEpicDndStore.getState().activeHeaderTab !== null) return;
+    if (member.isConnected) revealMember(scroller, member, axis);
+  };
+  const watch = watchAfterLayout([scroller], () => {
+    // Writing the scroll offset changes no box, so it can be written here.
+    now();
+    return null;
+  });
+  return {
+    now,
+    cancel: () => {
+      done = true;
+      watch.stop();
+    },
+  };
+}
+
+function revealMember(
+  scroller: HTMLElement,
+  member: HTMLElement,
+  axis: StripAxis,
+): void {
   // When vertical sections manage independent scrollports (stacked panel mode),
   // reveal inside the active member's own section scroll host rather than the
   // non-scrolling outer stack container.

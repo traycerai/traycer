@@ -1305,3 +1305,91 @@ describe("chat-session-store - held transcript ordinals", () => {
     }
   });
 });
+
+describe("chat-session-store - a run of held transcript ordinals", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("asks for neighbouring rows in one range", () => {
+    const harness = createHarness();
+    try {
+      primeWindowAtTail(harness, 40, 20, userMessage("tail", 20));
+
+      harness.handle.store.getState().holdTranscriptOrdinals([5, 6, 7]);
+
+      expect(harness.rangeRequests).toHaveLength(1);
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 5,
+        toOrdinal: 7,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("asks for the rows an answer stopped short of", () => {
+    const harness = createHarness();
+    try {
+      primeWindowAtTail(harness, 40, 20, userMessage("tail", 20));
+      harness.handle.store.getState().holdTranscriptOrdinals([5, 6, 7]);
+
+      deliverRangeResponse(
+        harness,
+        { ...harness.rangeRequests[0], toOrdinal: 5 },
+        40,
+      );
+
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 6,
+        toOrdinal: 7,
+      });
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("asks for nothing more once released, however much is still missing", () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    try {
+      primeWindowAtTail(harness, 40, 20, userMessage("tail", 20));
+      const release = harness.handle.store
+        .getState()
+        .holdTranscriptOrdinals([5, 6, 7]);
+
+      release();
+      deliverRangeResponse(
+        harness,
+        { ...harness.rangeRequests[0], toOrdinal: 5 },
+        40,
+      );
+      vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 1);
+
+      expect(harness.handle.store.getState().heldReadOrdinals).toEqual([]);
+      expect(harness.rangeRequests).toHaveLength(1);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+    "asks for the single row of a %s next to held rows",
+    (request) => {
+      const harness = createHarness();
+      try {
+        harness.handle.store.getState().holdTranscriptOrdinals([5, 6, 7]);
+        harness.handle.store.getState()[request](8);
+        primeWindowAtTail(harness, 40, 20, userMessage("tail", 20));
+
+        expect(harness.rangeRequests[0]).toMatchObject({
+          fromOrdinal: 8,
+          toOrdinal: 8,
+        });
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
+});

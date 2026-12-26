@@ -1,7 +1,9 @@
 import {
   artifactSeedCoverageSchema,
+  artifactSessionRecordSchemaV18,
   type ArtifactPlacing,
   type ArtifactSeedCoverage,
+  type ArtifactSessionRecordV18,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
  * The main-thread <-> runtime-worker message contract.
@@ -228,8 +230,14 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 37 binds a task-authorized state line to the status subscription
  * cycle that selected it.
+ *
+ * Version 38 adds `taskStateSelectionSupported` to the bootstrap, the page's
+ * answer for the worker's lane selection.
+ *
+ * Version 39 adds `apply-unlisted-chat-rows`. An older worker throws on the
+ * unknown command, which is fatal for the runtime.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 37;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 39;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -354,6 +362,16 @@ export interface RuntimeWorkerBootstrap {
    * of log lines that are otherwise indistinguishable.
    */
   readonly windowLabel: string;
+  /**
+   * Whether the page offers the task state stream that carries no artifact
+   * rows. The reader is the worker's lane selection, which asks the status
+   * stream for its selection proof only when this is true.
+   *
+   * Handed over rather than computed in the worker: the answer needs the list
+   * of every host method, and importing that list would more than double the
+   * code each task's worker loads before it can answer.
+   */
+  readonly taskStateSelectionSupported: boolean;
 }
 
 export interface RuntimeWorkerLogEntry {
@@ -675,6 +693,26 @@ export type ConfirmedChatMutation =
       readonly chatId: string;
     };
 
+/** One held chat row, by its full identity. */
+export interface ChatRowIdentity {
+  readonly ownerUserId: string;
+  readonly originHostId: string;
+  readonly chatId: string;
+}
+
+/**
+ * A change to the rows held beside the task's chat list. A list answer that
+ * leaves such a row out does not end it.
+ */
+export interface UnlistedChatRows {
+  /** Rows reads by id brought. */
+  readonly read: readonly CompatibleChatRecordSummary[];
+  /** Rows held now that the next list answer leaves out. */
+  readonly kept: readonly ChatRowIdentity[];
+  /** Rows that go. That is no word on whether their chats still exist. */
+  readonly ended: readonly ChatRowIdentity[];
+}
+
 export interface ArtifactPublishedSeqDemand {
   readonly docGuid: string;
   readonly minPublishedSeq: number;
@@ -788,6 +826,7 @@ export interface RuntimeCommandMap {
   };
   "apply-chat-record-deltas": { readonly deltas: readonly ChatRecordDelta[] };
   "apply-confirmed-chat-mutation": { readonly mutation: ConfirmedChatMutation };
+  "apply-unlisted-chat-rows": { readonly change: UnlistedChatRows };
   "mark-chat-records-authoritative": Record<string, never>;
   "mark-chat-records-not-authoritative": Record<string, never>;
   /**
@@ -877,6 +916,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "apply-chat-record-touches": true,
   "apply-chat-record-deltas": true,
   "apply-confirmed-chat-mutation": true,
+  "apply-unlisted-chat-rows": true,
   "mark-chat-records-authoritative": true,
   "mark-chat-records-not-authoritative": true,
   "begin-pending-chat-creation": true,
@@ -1367,9 +1407,22 @@ export interface RuntimeWorkerCallMap {
       readonly docGuid: string;
       readonly generation: number;
       readonly update: Uint8Array | null;
+      /**
+       * `update` as the edits it was joined from, in their order. The body's
+       * queue sends them apart where one write would be too large.
+       */
+      readonly parts?: readonly Uint8Array[];
       readonly seedSnapshot: Uint8Array;
       /** What `update` places of earlier documents, when that can be said. */
       readonly placed?: ArtifactPlacing;
+      /**
+       * What the parts up to and including `part` place of earlier documents:
+       * stated with a write that ends there while later parts still wait.
+       */
+      readonly placedThrough?: readonly {
+        readonly part: number;
+        readonly placed: ArtifactPlacing;
+      }[];
     } & (
       | { readonly admission?: undefined; readonly attemptId?: undefined }
       | {
@@ -1412,15 +1465,26 @@ export interface RuntimeWorkerCallMap {
   /**
    * What the server holds of the documents held edits were made in, as said of
    * the document `docGuid` it serves now. Only what it states: an empty answer
-   * proves nothing.
+   * proves nothing. `heldSince` is a saved version from before all held edits.
    */
   readonly "body/session-records": {
     readonly request: {
       readonly artifactId: string;
       readonly docGuid: string;
       readonly sessions: readonly string[];
+      readonly heldSince?: number;
     };
-    readonly response: { readonly records: readonly ArtifactSeedCoverage[] };
+    readonly response: {
+      readonly records: readonly ArtifactArrivalRecord[];
+      /** Only the live opening on which the server said nothing arrived. */
+      readonly opening?: BodyRecordsOpening;
+      /** Set when at least one asked document came back `unread` with `askAgain: true`. */
+      readonly askAgain?: true;
+      /** Set when the answer contained an entry this app could not read. */
+      readonly unreadableEntry?: true;
+      /** Set when a `@1.10` server answered without naming an asked document. */
+      readonly missingAsked?: true;
+    };
   };
   readonly "body/read-carry": {
     readonly request: {
@@ -1483,6 +1547,17 @@ export interface RuntimeWorkerCallMap {
  */
 export type ArtifactBodySeedMode = "full" | "delta-against-offer";
 
+/** The life of an answer on the worker lane that received it. */
+export interface BodyRecordsOpening {
+  readonly stamp: string;
+  readonly docGuid: string;
+  readonly expires: number;
+}
+/** What a server says of held edits of one document: what it has, or nothing. */
+export type ArtifactArrivalRecord =
+  | ArtifactSeedCoverage
+  | Extract<ArtifactSessionRecordV18, { readonly result: "nothing" }>;
+
 /** Same cut of the retired document, before and after its uncovered local edits. */
 export interface ArtifactBodyReplaySource {
   /** The individual authored frame, when this source represents a single edit. */
@@ -1496,6 +1571,11 @@ export interface ArtifactBodyReplaySource {
    * longer knows whether it had placed it in a later document already.
    */
   readonly restored?: true | undefined;
+  /**
+   * A saved version of the artifact whose text the window showed before the
+   * edit was typed, so one that cannot hold it. Absent when it knew none.
+   */
+  readonly knownSeq?: number | undefined;
 }
 
 export interface ArtifactBodyTakeoverSeed {
@@ -2518,11 +2598,37 @@ export const CALL_RESPONSE_PARSERS: {
   },
   "body/session-records": (value) => {
     if (!isRecord(value) || !Array.isArray(value.records)) return null;
-    const records = value.records.flatMap((entry: unknown) => {
-      const record = artifactSeedCoverageSchema.safeParse(entry);
-      return record.success ? [record.data] : [];
-    });
-    return { records };
+    const records = value.records.flatMap(
+      (entry: unknown): ArtifactArrivalRecord[] => {
+        const record = artifactSeedCoverageSchema.safeParse(entry);
+        if (record.success) return [record.data];
+        const stated = artifactSessionRecordSchemaV18.safeParse(entry);
+        return stated.success && stated.data.result === "nothing"
+          ? [stated.data]
+          : [];
+      },
+    );
+    return {
+      records,
+      ...(isRecord(value.opening) &&
+      typeof value.opening.stamp === "string" &&
+      typeof value.opening.docGuid === "string" &&
+      typeof value.opening.expires === "number" &&
+      Number.isFinite(value.opening.expires)
+        ? {
+            opening: {
+              stamp: value.opening.stamp,
+              docGuid: value.opening.docGuid,
+              expires: value.opening.expires,
+            },
+          }
+        : {}),
+      ...(value.askAgain === true ? { askAgain: true as const } : {}),
+      ...(value.unreadableEntry === true
+        ? { unreadableEntry: true as const }
+        : {}),
+      ...(value.missingAsked === true ? { missingAsked: true as const } : {}),
+    };
   },
   "body/pause-sending": (value) => (isRecord(value) ? {} : null),
   "body/read-carry": (value) => {

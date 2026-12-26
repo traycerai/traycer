@@ -144,6 +144,7 @@ function attachPrimaryObserver(
   deltas: BrowserPrimaryProfileDelta[],
 ): BrowserCookieChangeObserver {
   const observer = new BrowserCookieChangeObserver({
+    isJustUsed: () => false,
     cookies: source,
     emit: (delta, sessionRemovals) => {
       deltas.push(delta);
@@ -1253,6 +1254,7 @@ function makeRemoteObserver(
   deltas: BrowserPrimaryProfileDelta[],
 ): BrowserCookieChangeObserver {
   const observer = new BrowserCookieChangeObserver({
+    isJustUsed: () => false,
     cookies: source,
     emit: (delta) => deltas.push(delta),
     now: () => Date.now(),
@@ -1499,5 +1501,55 @@ describe("BrowserCookieChangeObserver remote partition policy (RT-5B)", () => {
       { domain: "example.com", cause: "explicit" },
     );
     observer.dispose();
+  });
+});
+
+describe("BrowserCookieChangeObserver a just-used site", () => {
+  /** The `justUsed` of each delta after `change`, on a site just used. */
+  async function marksOfAUsedSite(
+    change: (source: FakeCookieChangeSource, cookie: Cookie) => void,
+  ): Promise<boolean[]> {
+    const source = new FakeCookieChangeSource();
+    const cookie = makeCookie({ name: "sid", domain: "example.com" });
+    source.seed(cookie);
+    const marks: boolean[] = [];
+    const observer = new BrowserCookieChangeObserver({
+      isJustUsed: (site) => site === "example.com",
+      cookies: source,
+      emit: (_delta, _sessionRemovals, justUsed) => {
+        marks.push(justUsed);
+      },
+      now: () => Date.now(),
+      removalGraceClock: () => 0,
+      coalesceWindowMs: BROWSER_COOKIE_DELTA_WINDOW_MS,
+      singleHome: false,
+      onLocalCookieWrite: () => undefined,
+      onSiteRemoval: () => undefined,
+    });
+    observer.attach();
+    change(source, cookie);
+    await vi.advanceTimersByTimeAsync(BROWSER_COOKIE_DELTA_WINDOW_MS);
+    observer.dispose();
+    return marks;
+  }
+
+  it("marks a window in which the page set a cookie", async () => {
+    await expect(
+      marksOfAUsedSite((source, cookie) => source.set(cookie)),
+    ).resolves.toEqual([true]);
+  });
+
+  it("marks a window in which the person signed out", async () => {
+    await expect(
+      marksOfAUsedSite((source, cookie) => source.remove(cookie)),
+    ).resolves.toEqual([true]);
+  });
+
+  it("does not mark a window with nothing but an overwrite removal", async () => {
+    await expect(
+      marksOfAUsedSite((source, cookie) =>
+        source.removeWithCause(cookie, "overwrite"),
+      ),
+    ).resolves.toEqual([false]);
   });
 });

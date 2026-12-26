@@ -19,6 +19,8 @@ const inputGroupVariants = cva(
       variant: {
         default: "",
         search: "rounded-lg border-input/40 bg-input/25",
+        // `Input`'s own `cell`, for a cell with a button in it.
+        cell: "rounded-none border-0 has-disabled:bg-transparent has-[[data-slot=input-group-control]:focus-visible]:ring-0 has-[[data-slot=input-group-control]:focus-visible]:inset-ring-2 has-[[data-slot=input-group-control]:focus-visible]:inset-ring-ring has-[[data-slot][aria-invalid=true]]:ring-0 has-[[data-slot][aria-invalid=true]]:inset-ring-1 has-[[data-slot][aria-invalid=true]]:inset-ring-destructive dark:bg-transparent dark:has-disabled:bg-transparent",
         // A filter box inside a panel HEADER: no border of its own, because
         // the header already has one, and a fill that comes up on focus. Both
         // git-diff views wrote this out character for character.

@@ -11,10 +11,16 @@ import {
   filterSandboxesList,
   requestSandboxesPageConfiguration,
   resetSandboxesPage,
+  sandboxSettingsRowAnchor,
   selectSandboxesListPage,
   selectSandboxesTab,
+  selectSandboxes,
   useSandboxesPageStore,
 } from "@/stores/sandboxes/sandboxes-page-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
@@ -39,18 +45,21 @@ vi.mock("@/hooks/environment/use-addressed-environment", () => ({
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-configurations",
-  async (importActual) => ({
-    ...(await importActual<
+  async (importOriginal) => ({
+    ...(await importOriginal<
       typeof import("@/hooks/sandboxes/use-sandbox-configurations")
     >()),
     useSandboxConfigurations: () => ({
       configurations: reads.configurations,
       teamEnvironmentIds: new Set(
         reads.configurations.flatMap((configuration) =>
-          configuration.kind === "team" ? [configuration.environmentId] : [],
+          configuration.kind === "team" && configuration.environmentId !== null
+            ? [configuration.environmentId]
+            : [],
         ),
       ),
       complete: reads.complete,
+      personalEnvironmentId: null,
     }),
   }),
 );
@@ -74,8 +83,9 @@ afterEach(() => {
   reads.complete = false;
   reads.personal = { environmentId: "env-me", resolved: true };
   resetSandboxesPage();
+  clearSandboxPageRequest();
+  useSettingsSearchStore.setState({ pendingReveal: null });
   useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
-  useSettingsSearchStore.getState().clearReveal();
 });
 
 describe("useApplyRequestedSandboxesConfiguration", () => {
@@ -231,6 +241,7 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
     selectSandboxesTab("team:team-a", "setup");
     filterSandboxesList("team:team-a", filter);
     selectSandboxesListPage("team:team-a", 2);
+    selectSandboxes("team:team-a", () => new Set(["sbx_1"]));
     renderHook(() => useApplyRequestedSandboxesConfiguration());
 
     act(() => {
@@ -242,7 +253,37 @@ describe("useApplyRequestedSandboxesConfiguration", () => {
       tab: "list",
       filter,
       page: 2,
+      openRow: null,
+      selectedIds: new Set(["sbx_1"]),
     });
     expect(views.get("personal")?.tab).toBe("setup");
+  });
+
+  it("opens a single sandbox's list tab, requests its row reveal, and makes no page request", () => {
+    reads.configurations = [TEAM];
+    reads.complete = true;
+    selectSandboxesTab("team:team-a", "setup");
+    renderHook(() => useApplyRequestedSandboxesConfiguration());
+
+    act(() => {
+      requestSandboxesPageConfiguration({
+        kind: "sandbox",
+        summary: { id: "sbx-1", environmentId: "env-a", createdBy: null },
+      });
+    });
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: "env-a",
+    });
+    expect(useSandboxesPageStore.getState().views.get("team:team-a")?.tab).toBe(
+      "list",
+    );
+    expect(useSettingsSearchStore.getState().pendingReveal).toMatchObject({
+      section: "sandboxes",
+      anchor: sandboxSettingsRowAnchor("sbx-1"),
+    });
+    expect(useSandboxPageRequestStore.getState().request).toBeNull();
+    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
   });
 });

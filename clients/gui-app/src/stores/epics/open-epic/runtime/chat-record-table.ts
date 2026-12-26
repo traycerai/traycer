@@ -2,7 +2,10 @@ import {
   sessionKeyOf,
   sessionKeyPartsOf,
 } from "@traycer-clients/shared/replica-runtime";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ConfirmedChatMutation,
+  UnlistedChatRows,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The host's store-backed chat records: this plane's answers to
  * `record-table.ts`, plus the pending-creation registry that is chats-only.
@@ -71,6 +74,8 @@ import {
  */
 export interface ChatRecordTableSources {
   readonly getCurrentUserId: () => string | null;
+  /** The host whose lists this table is given. */
+  readonly servingHostId: () => string | null;
   readonly onBeforePublish: () => void;
   readonly now: () => number;
 }
@@ -133,6 +138,8 @@ export interface ChatRecordTable {
   applyConfirmedMutation(
     mutation: ConfirmedChatMutation,
   ): ChatRecordPublication | null;
+  /** See {@link UnlistedChatRows}. */
+  applyUnlistedRows(change: UnlistedChatRows): ChatRecordPublication | null;
   beginPendingCreation(
     pending: PendingChatCreation,
   ): ChatRecordPublication | null;
@@ -151,8 +158,8 @@ export interface ChatRecordTable {
   holdsPendingCreations(): boolean;
   clearPendingCreation(chatId: string): ChatRecordPublication | null;
   /**
-   * Holds the chats a session this one replaced in place was showing, until
-   * this table's first list answer - see `provisional-record-rows.ts`. Each
+   * Holds the chats a session this one replaced in place was showing, each
+   * until this table hears of it - see `provisional-record-rows.ts`. Each
    * keeps the host it was shown on there and is shown with an unknown home, so
    * every write on it stays closed. Not held: a pending creation the replaced
    * session was showing (those come only through the ordered creation carry),
@@ -168,7 +175,7 @@ export interface ChatRecordTable {
     RecordStandIns,
     "pendingChatIds" | "provisionalChatSourceHosts"
   >;
-  /** Drops every provisional row: the list read failed. */
+  /** The list read failed: drops every provisional row no list has left. */
   retireProvisionalRows(): ChatRecordPublication | null;
   /**
    * Retires the stand-in for a chat a PUBLISHED cloud row now serves, on the
@@ -235,6 +242,18 @@ function statesWatermark(
   record: CompatibleChatRecordSummary,
 ): record is StatedChatRecord {
   return record.ownerEpoch !== null;
+}
+
+/** Whether `record` is an older revision of the very copy `held` is. */
+function isOlderThanHeld(
+  record: StatedChatRecord,
+  held: HeldChatRecordRow | null,
+): boolean {
+  return (
+    held !== null &&
+    watermarkRank(record.ownerEpoch) === watermarkRank(held.ownerEpoch) &&
+    record.revision < held.revision
+  );
 }
 
 function holdChatRecord(
@@ -748,7 +767,7 @@ function landedChatRow(
 export function createChatRecordTable(
   sources: ChatRecordTableSources,
 ): ChatRecordTable {
-  const { getCurrentUserId, onBeforePublish, now } = sources;
+  const { getCurrentUserId, servingHostId, onBeforePublish, now } = sources;
   /** Confirmed deletions by {@link chatRefKey}. */
   const confirmedDeletions = new Set<string>();
   /**
@@ -926,6 +945,33 @@ export function createChatRecordTable(
   };
 
   /**
+   * Drops the provisional row of a chat that ended. One owner's chat keeps its
+   * id when it moves, so it may have ended on another host than it was shown
+   * from; another owner's same-id chat is another chat.
+   */
+  const dropEndedProvisional = (ended: {
+    readonly chatId: string;
+    readonly ownerUserId: string;
+    readonly originHostId: string;
+  }): boolean => {
+    if (provisional.peek(ended.chatId)?.row.userId === ended.ownerUserId)
+      return provisional.drop(ended.chatId);
+    return dropProvisionalOnHost(ended.chatId, ended.originHostId);
+  };
+
+  /**
+   * Whether this table's own list, which does not name the chat, still says
+   * that it is gone. Only the host a chat lives on can say so for the viewer's
+   * own chat. No list could ever confirm a chat with no known host, and another
+   * person's may be one the viewer no longer has access to.
+   */
+  const listSettlesProvisional = ({
+    row,
+    source,
+  }: ProvisionalEntry<ChatProjection, string | null>): boolean =>
+    source === null || source === servingHostId() || !row.ownedByViewer;
+
+  /**
    * Retires the stand-in that an ARRIVING RECORD has just made redundant.
    *
    * Keyed on the record's full identity, not on its id: `chatId` is not
@@ -942,7 +988,17 @@ export function createChatRecordTable(
    * same chat.
    */
   const expirePendingCreationForRecord = (record: HeldChatRecordRow): void => {
-    dropProvisionalOnHost(record.chatId, record.originHostId);
+    // A row the viewer is shown takes the id over from whatever host it comes.
+    if (
+      isChatVisibleToUser(
+        record.origin,
+        record.ownerUserId,
+        getCurrentUserId(),
+        answeredForViewer,
+      )
+    )
+      provisional.drop(record.chatId);
+    else dropProvisionalOnHost(record.chatId, record.originHostId);
     pendingCreations.delete(chatRefKey(record));
     if (record.origin !== "own") return;
     dropPendingCreationsOnHost(record.chatId, record.originHostId);
@@ -1379,6 +1435,33 @@ export function createChatRecordTable(
     return true;
   }
 
+  /** One row an answer about that chat alone brought. */
+  function landPointRead(
+    record: CompatibleChatRecordSummary,
+  ): ChatRecordPublication | null {
+    // An answer from a host that states no watermark is recorded nothing.
+    if (!statesWatermark(record)) return null;
+    const key = chatRefKey(record);
+    if (confirmedDeletions.has(key)) return null;
+    stampIfUnanswered();
+    const held = table.retainedRow(key);
+    if (isOlderThanHeld(record, held)) {
+      expirePendingCreationForRecord(record);
+      return published(table.republish());
+    }
+    const read = preserveEqualRevisionCreatorPointRead(
+      holdChatRecord(record),
+      held,
+      answeredForViewer === getCurrentUserId(),
+    );
+    return published(
+      table.applyPointRead({
+        ...read,
+        parentKind: pointReadParentKind(read, held),
+      }),
+    );
+  }
+
   return {
     retainedRowSize: () => table.retainedRowSize(),
     current: () => table.current(),
@@ -1398,8 +1481,7 @@ export function createChatRecordTable(
       answeredForViewer = nextViewer;
       publishedForViewer = nextViewer;
       viewerSnapshotRequired = nextViewer === null;
-      // The answer the provisional rows stood in for.
-      provisional.retire();
+      provisional.answer(listSettlesProvisional);
       const stated = records.filter(statesWatermark);
       reconcileExternalSnapshot(stated, issuedAtSeq, firstViewerSnapshot);
       const snapshotRows = new Map<string, HeldChatRecordRow>();
@@ -1447,34 +1529,7 @@ export function createChatRecordTable(
 
     applyConfirmedMutation: (mutation) => {
       observeViewer();
-      if (mutation.kind === "upsert") {
-        const record = mutation.record;
-        // An answer from a host that states no watermark is recorded nothing.
-        if (!statesWatermark(record)) return null;
-        const key = chatRefKey(record);
-        if (confirmedDeletions.has(key)) return null;
-        stampIfUnanswered();
-        const held = table.retainedRow(key);
-        if (
-          held !== null &&
-          watermarkRank(record.ownerEpoch) === watermarkRank(held.ownerEpoch) &&
-          record.revision < held.revision
-        ) {
-          expirePendingCreationForRecord(record);
-          return published(table.republish());
-        }
-        const read = preserveEqualRevisionCreatorPointRead(
-          holdChatRecord(record),
-          held,
-          answeredForViewer === getCurrentUserId(),
-        );
-        return published(
-          table.applyPointRead({
-            ...read,
-            parentKind: pointReadParentKind(read, held),
-          }),
-        );
-      }
+      if (mutation.kind === "upsert") return landPointRead(mutation.record);
       if (mutation.kind === "remote-archive") {
         const record = mutation.record;
         if (!statesWatermark(record)) return null;
@@ -1536,14 +1591,39 @@ export function createChatRecordTable(
       // row's owner, and a stand-in for an environment-owned chat is filed
       // under the viewer who created it (see `expirePendingCreationForRecord`).
       dropPendingCreationsOnHost(mutation.chatId, mutation.originHostId);
-      // A same-id chat on another host is another chat; a later carry is
-      // checked against this deletion by its source host.
-      dropProvisionalOnHost(mutation.chatId, mutation.originHostId);
+      dropEndedProvisional(mutation);
       if (table.retainedRow(key) !== null) {
         pendingExternalConfirmation.delete(key);
         return published(table.removeRow(key));
       }
       return published(table.republish());
+    },
+
+    applyUnlistedRows: ({ read, kept, ended }) => {
+      observeViewer();
+      return published(
+        table.applyTogether(() => {
+          for (const row of ended) {
+            const key = chatRefKey(row);
+            pendingExternalConfirmation.delete(key);
+            table.removeRow(key);
+          }
+          for (const record of read) {
+            const key = chatRefKey(record);
+            // The full answer a snapshot would have been, unless it is older
+            // than the row held.
+            if (
+              statesWatermark(record) &&
+              !isOlderThanHeld(record, table.retainedRow(key))
+            ) {
+              pendingExternalConfirmation.delete(key);
+            }
+            landPointRead(record);
+            table.holdUnlisted(key);
+          }
+          for (const row of kept) table.holdUnlisted(chatRefKey(row));
+        }),
+      );
     },
 
     applyTogether: (writes) => published(table.applyTogether(writes)),
@@ -1561,14 +1641,15 @@ export function createChatRecordTable(
             },
             // A retraction outranks a creation this client is still holding
             // open: an optimistic row is the weakest claim there is, and a
-            // provisional row is weaker still. By `(chatId, host)`, as a
-            // confirmed deletion drops them.
+            // provisional row is weaker still. Creations go by
+            // `(chatId, host)`, as a confirmed deletion drops them. A move
+            // ends only the copy on the host it left.
             () => {
               pendingExternalConfirmation.delete(key);
-              const droppedProvisional = dropProvisionalOnHost(
-                delta.chatId,
-                delta.originHostId,
-              );
+              const droppedProvisional =
+                delta.reason === "moved"
+                  ? dropProvisionalOnHost(delta.chatId, delta.originHostId)
+                  : dropEndedProvisional(delta);
               return (
                 dropPendingCreationsOnHost(delta.chatId, delta.originHostId) ||
                 droppedProvisional

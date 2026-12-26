@@ -9,6 +9,7 @@ import {
 import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import { toast } from "sonner";
 import {
+  SandboxReadyLineRoom,
   SandboxSetupLine,
   type SandboxSetupLineActions,
   type SandboxSetupLineFacts,
@@ -25,7 +26,10 @@ import type {
   StagedSandbox,
   StagedSandboxFailure,
 } from "@/stores/composer/staged-sandbox-store";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import {
+  clearSandboxPageRequest,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 
 vi.mock("@/hooks/sandboxes/use-configuration-billing-url", () => ({
   useConfigurationBillingUrl: () => "https://example.test/billing",
@@ -36,7 +40,7 @@ vi.mock("@/lib/links/open-link", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useSandboxDetailsStore.setState({ sandboxId: null });
+  clearSandboxPageRequest();
 });
 
 const clipboardDescriptor = Object.getOwnPropertyDescriptor(
@@ -46,6 +50,7 @@ const clipboardDescriptor = Object.getOwnPropertyDescriptor(
 
 afterEach(() => {
   cleanup();
+  clearSandboxPageRequest();
   if (clipboardDescriptor === undefined) {
     Reflect.deleteProperty(navigator, "clipboard");
   } else {
@@ -73,7 +78,6 @@ const ACTIONS: SandboxSetupLineActions = {
 
 function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
   return {
-    costLine: "",
     regionLabel: "US East",
     shapeLabel: "2 vCPU · 4 GB",
     smallerShapeAffordable,
@@ -254,6 +258,14 @@ describe("withdrawing a message from every refusal or failure", () => {
       );
       expect(onCancel).toHaveBeenCalledTimes(1);
       expect(onOpenTerminal).not.toHaveBeenCalled();
+      if (!resuming && failure.kind !== "settings") {
+        fireEvent.click(within(line).getByRole("button", { name: "Details" }));
+        expect(useSandboxPageRequestStore.getState().request).toEqual({
+          sandboxId: "sbx_made_1",
+          created: null,
+          returnTo: null,
+        });
+      }
     },
   );
 });
@@ -511,6 +523,27 @@ describe("SandboxSetupLine's agent refusals", () => {
 
 describe("SandboxSetupLine's failed start", () => {
   const RAW_CODE = "create:kube-create-service-account";
+
+  it("keeps a slow opening chat compact until a failure needs attention", () => {
+    const stage = { ...created(), startedAt: Date.now() - 200_000 };
+    const view = (failure: StagedSandboxFailure | null) => (
+      <SandboxReadyLineRoom>
+        <SandboxSetupLine
+          stage={{ ...stage, failure }}
+          name="api-refactor"
+          facts={facts(false)}
+          actions={ACTIONS}
+        />
+      </SandboxReadyLineRoom>
+    );
+    const { rerender } = renderWithQueryClient(view(null));
+    expect(screen.queryByTestId("sandbox-setup-line-detail")).toBeNull();
+    const toggle = screen.getByTestId("sandbox-setup-line-toggle");
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    rerender(view({ kind: "failed", code: RAW_CODE, step: "creating" }));
+    expect(screen.getByTestId("sandbox-setup-line-detail")).toBeTruthy();
+  });
 
   function mountFailed(): void {
     renderWithQueryClient(
@@ -981,7 +1014,7 @@ describe("SandboxSetupLine when the settings did not apply", () => {
     const detail = mountSettings(false, ACTIONS);
 
     expect(
-      screen.getByText(
+      within(screen.getByTestId("sandbox-setup-line-toggle")).getByText(
         "api-refactor is awake, but Personal's settings didn't apply",
       ),
     ).toBeTruthy();
@@ -1074,7 +1107,11 @@ describe("SandboxSetupLine when the settings did not apply", () => {
     expect(onStop).toHaveBeenCalledOnce();
     expect(onChooseAnotherHost).toHaveBeenCalledOnce();
     expect(onCancel).toHaveBeenCalledOnce();
-    expect(useSandboxDetailsStore.getState().sandboxId).toBe("sbx_made_1");
+    expect(useSandboxPageRequestStore.getState().request).toEqual({
+      sandboxId: "sbx_made_1",
+      created: null,
+      returnTo: null,
+    });
   });
 
   it("keeps Stop reachable once whether the person collapses the failure or leaves it expanded", () => {

@@ -1,7 +1,8 @@
 /**
  * A region of the mockup a chapter can light up. `browser` is the pane that
- * only exists from chapter 2's second beat on; every other id is present for
- * the whole run.
+ * only exists from the drop in "Open" on, and `browsers` is the Browsers
+ * panel's body, drawn while the rail shows that panel; every other id is
+ * present for the whole run.
  */
 export type DioramaRegionId =
   | "tabs"
@@ -21,13 +22,18 @@ export type DioramaRegionId =
 export type DioramaStage = "single" | "tiled" | "browsing";
 
 /** Which sidebar panel the icon rail is showing. */
-export type DioramaPanelId = "chats" | "terminals" | "git" | "pulls" | "files";
+export type DioramaPanelId =
+  | "chats"
+  | "terminals"
+  | "browsers"
+  | "git"
+  | "sharing";
 
 /**
  * A chapter is a short timeline, not a single pose: the spotlight moves when
- * the demonstration does. "Open" drags onto the canvas and then clicks in the
- * sidebar; "Panels" walks the whole rail. Everything a beat changes is state
- * the component renders, so the CSS choreography stays declarative and the
+ * the demonstration does. "Open" drags onto the canvas, then picks the
+ * Browsers panel and clicks a row in it; "Panels" walks the whole rail.
+ * Everything a beat changes is state the component renders, so the CSS choreography stays declarative and the
  * beat boundaries stay readable as numbers.
  */
 export type DioramaBeat = {
@@ -75,23 +81,23 @@ const PANEL_SPOTLIGHT: Pick<DioramaBeat, "lit" | "ring" | "stage"> = {
 export const DIORAMA_CHAPTERS: readonly DioramaChapter[] = [
   {
     id: "tabs",
-    label: "Tabs",
-    title: "Tasks live in tabs.",
-    line: "Every task keeps its own agents, browsers and artifacts.",
+    label: "Tasks",
+    title: "Switch between tasks.",
+    line: "Each keeps its own bots, browsers and artifacts.",
     durationMs: 4500,
     beats: [
       { atMs: 0, lit: ["tabs"], ring: "tabs", panel: "chats", stage: "single" },
     ],
-    place: "top",
-    x: "30%",
-    y: "0%",
+    place: "left",
+    x: "0%",
+    y: "31%",
   },
   {
     id: "open",
     label: "Open",
     title: "Drag or click to open.",
     line: "Tile anything from the sidebar, or click it to open in place.",
-    durationMs: 6000,
+    durationMs: 6500,
     beats: [
       // The drag: the canvas is where the artifact is going.
       {
@@ -110,47 +116,56 @@ export const DIORAMA_CHAPTERS: readonly DioramaChapter[] = [
         panel: "chats",
         stage: "tiled",
       },
-      // The ring moves 600ms before the cursor arrives, so the eye is already
-      // on the row the click is going to land on.
+      // The ring moves to the rail before the cursor arrives, so the eye is
+      // already on the icon the click is going to land on.
       {
         atMs: 3200,
-        lit: ["browsers", "canvas", "browser"],
-        ring: "browsers",
+        lit: ["rail", "canvas", "browser"],
+        ring: "rail",
         panel: "chats",
         stage: "tiled",
       },
-      // The click: the right tile gains a second tab and switches to it.
+      // The first click: the rail shows Browsers, and the ring follows to the
+      // row the second click is for.
       {
-        atMs: 3900,
-        lit: ["browsers", "canvas", "browser"],
+        atMs: 3800,
+        lit: ["rail", "browsers", "canvas", "browser"],
         ring: "browsers",
-        panel: "chats",
+        panel: "browsers",
+        stage: "tiled",
+      },
+      // The second click: the right tile gains a second tab and switches to it.
+      {
+        atMs: 4700,
+        lit: ["rail", "browsers", "canvas", "browser"],
+        ring: "browsers",
+        panel: "browsers",
         stage: "browsing",
       },
     ],
-    place: "left",
-    x: "0%",
-    y: "68%",
+    place: "right",
+    x: "100%",
+    y: "82%",
   },
   {
     id: "panels",
     label: "Panels",
     title: "Switch panels.",
-    line: "Bots, terminals, git, pull requests and files, all for this task.",
+    line: "Bots, terminals, browsers, git and sharing, all for this task.",
     durationMs: 5500,
     beats: [
       { atMs: 0, ...PANEL_SPOTLIGHT, panel: "chats" },
       { atMs: 800, ...PANEL_SPOTLIGHT, panel: "terminals" },
-      { atMs: 1600, ...PANEL_SPOTLIGHT, panel: "git" },
-      { atMs: 2400, ...PANEL_SPOTLIGHT, panel: "pulls" },
-      { atMs: 3200, ...PANEL_SPOTLIGHT, panel: "files" },
+      { atMs: 1600, ...PANEL_SPOTLIGHT, panel: "browsers" },
+      { atMs: 2400, ...PANEL_SPOTLIGHT, panel: "git" },
+      { atMs: 3200, ...PANEL_SPOTLIGHT, panel: "sharing" },
       // Back where it started, so "Browse" opens on the sidebar it has always
       // opened on rather than snapping back between chapters.
       { atMs: 4400, ...PANEL_SPOTLIGHT, panel: "chats" },
     ],
-    place: "left",
-    x: "0%",
-    y: "12%",
+    place: "top",
+    x: "89%",
+    y: "0%",
   },
   {
     id: "browse",
@@ -167,9 +182,9 @@ export const DIORAMA_CHAPTERS: readonly DioramaChapter[] = [
         stage: "browsing",
       },
     ],
-    place: "right",
-    x: "100%",
-    y: "45%",
+    place: "top",
+    x: "63%",
+    y: "0%",
   },
 ];
 

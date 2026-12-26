@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { draftTabIntent } from "@/lib/tab-navigation/intents";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { tabSourceRefs } from "@/stores/tabs/source-refs";
+import { setMobileApp } from "@/lib/mobile-app";
 
 const activateTabIntent = vi.hoisted(() => vi.fn());
 
@@ -25,10 +26,13 @@ function textContent(text: string): JsonContent {
 
 describe("openLandingDraft", () => {
   beforeEach(() => {
+    setMobileApp(true);
     activateTabIntent.mockReset();
     window.localStorage.clear();
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   });
+
+  afterEach(() => setMobileApp(false));
 
   it("reopens the retained draft then activates the draft tab intent", () => {
     const id = useLandingDraftStore.getState().createDraft(null);
@@ -80,5 +84,40 @@ describe("openLandingDraft", () => {
     });
     expect(useLandingDraftStore.getState().activeDraftId).toBe(first);
     expect(tabSourceRefs().map((ref) => ref.id)).toEqual([first]);
+  });
+
+  it("opens a closed desktop draft without closing the other typed draft", () => {
+    setMobileApp(false);
+    const first = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(first, textContent("first idea"), null);
+    const second = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(second, textContent("second idea"), null);
+    useLandingDraftStore.getState().closeDraft(first);
+
+    openLandingDraft(vi.fn() as UseNavigateResult<string>, first);
+
+    expect(useLandingDraftStore.getState().drafts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: first,
+          closed: false,
+          content: textContent("first idea"),
+        }),
+        expect.objectContaining({
+          id: second,
+          closed: false,
+          content: textContent("second idea"),
+        }),
+      ]),
+    );
+    expect(
+      tabSourceRefs()
+        .map((ref) => ref.id)
+        .sort(),
+    ).toEqual([first, second].sort());
   });
 });

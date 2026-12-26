@@ -41,7 +41,7 @@ import { MESSAGE_REVIEW } from "@/components/settings/environment/message-review
 import { MEMBERS } from "@/components/settings/environment/members-page.definitions";
 import { ENVIRONMENTS } from "@/components/settings/environments/environments.definitions";
 import { WORKTREES } from "@/components/settings/panels/worktrees-settings.definitions";
-import { LAYOUT_LAUNCH_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
+import { LAYOUT_REGION_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
 import {
   assembleSettingsSearchEntries,
   type AnySettingsSectionCollection,
@@ -91,10 +91,9 @@ export const SETTINGS_SEARCH_COLLECTIONS: ReadonlyArray<AnySettingsSectionCollec
 /**
  * Every settings surface a query can land on: each collection's page entry and
  * its entry-owning rows and groups, with every contributor's words folded in -
- * then one result per layout region, which land on no element of their own
- * (see `LAYOUT_LAUNCH_ENTRIES`).
+ * then one result per layout region (see `LAYOUT_REGION_ENTRIES`).
  */
 export const SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> = [
   ...assembleSettingsSearchEntries(SETTINGS_SEARCH_COLLECTIONS),
-  ...LAYOUT_LAUNCH_ENTRIES,
+  ...LAYOUT_REGION_ENTRIES,
 ];

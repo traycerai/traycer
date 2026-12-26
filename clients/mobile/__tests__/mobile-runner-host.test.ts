@@ -24,6 +24,11 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import {
+  ENVIRONMENT_PROVIDERS_RESULT,
+  ENVIRONMENT_SECRETS_ANSWERS,
+  environmentProvidersFetch,
+} from "@traycer-clients/shared/test-fixtures/environment-providers-answers";
+import {
   AUTH_ERROR_STORE_UNAVAILABLE,
   AuthService,
 } from "@/lib/auth/auth-service";
@@ -41,6 +46,7 @@ import {
 } from "./connector-return-fixtures";
 import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { MobileSandboxArtifacts } from "../src/sandbox-artifacts-plugin";
 import {
@@ -104,6 +110,7 @@ vi.mock("@/lib/windows/browser-unload-protection", () => ({
 
 const nativeMocks = vi.hoisted(() => ({
   browserOpen: vi.fn(),
+  canOpenUrl: vi.fn(),
   httpRequests: new Array<HttpOptions>(),
   httpAnswers: new Array<{ readonly status: number; readonly data: unknown }>(),
   storageKeys: vi.fn(),
@@ -335,6 +342,7 @@ function fireNetworkCallbackOnly(status: {
 vi.mock("@capacitor/app-launcher", () => ({
   AppLauncher: {
     openUrl: nativeMocks.browserOpen,
+    canOpenUrl: nativeMocks.canOpenUrl,
   },
 }));
 
@@ -366,7 +374,10 @@ const runnerOptions: MobileRunnerHostOptions = {
   linkCodeScanner: null,
   deviceDescriber: null,
   linkLoginDeepLinks: null,
+  webhookLinks: null,
   connectorReturns: null,
+  connectorAppLinks: null,
+  connectorLinks: null,
   // The native save leg has its own suite (`file-save.test.ts`); `null` is
   // the dev-web answer, and keeps the plugin pair out of these tests.
   fileSave: null,
@@ -558,7 +569,10 @@ function runnerAround(
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
@@ -640,7 +654,10 @@ function runnerWithAuthSheet(
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
@@ -721,7 +738,10 @@ function runnerWithVoiceAudio(voiceAudio: MobileVoiceAudio): MobileRunnerHost {
     linkCodeScanner: null,
     deviceDescriber: null,
     linkLoginDeepLinks: null,
+    webhookLinks: null,
     connectorReturns: null,
+    connectorAppLinks: null,
+    connectorLinks: null,
     fileSave: null,
     canCopyImages: true,
     systemBack: null,
@@ -1012,6 +1032,22 @@ describe("MobileRunnerHost", () => {
       },
     ]);
   });
+
+  it.each(ENVIRONMENT_SECRETS_ANSWERS)(
+    "counts an environment's providers from $server",
+    async ({ secrets }) => {
+      const fetchMock = vi.fn<typeof fetch>(environmentProvidersFetch(secrets));
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(
+        runner(null).getEnvironmentProviders("fake-bearer", "env-1"),
+      ).resolves.toEqual(ENVIRONMENT_PROVIDERS_RESULT);
+      expect(fetchMock.mock.calls.map(([input]) => input)).toEqual([
+        "http://localhost:32350/api/v3/environments/env-1/secrets?omit=holders,removed",
+        "http://localhost:32350/api/v3/environments/env-1/secrets/harness-connections",
+      ]);
+    },
+  );
 
   it("sends force only for a manual suspend through the phone transport", async () => {
     const host = runner(null);
@@ -2584,6 +2620,11 @@ describe("MobileRunnerHost", () => {
       publicKey: remoteS,
       pqPublicKey,
     });
+    const teamComputer: HostListItem = {
+      ...registryRow("team-computer", "connectable", null),
+      kind: "machine",
+      owner: { kind: "team", id: "team-1", name: "Team" },
+    };
     const listing = (row: HostListItem): Promise<HostListFetchResult> =>
       Promise.resolve({ kind: "ok", response: { hosts: [row] } });
     const unreachable = (): Promise<HostListFetchResult> =>
@@ -2593,6 +2634,38 @@ describe("MobileRunnerHost", () => {
         .snapshot()
         .hosts.map((entry) => entry.hostId)
         .sort();
+
+    it.each(["installed app", "dev page"])(
+      "keeps a team computer out of selection when the personal computer goes offline in the %s",
+      async (entry) => {
+        const host =
+          entry === "dev page"
+            ? devFleet([() => listing(teamComputer)])
+            : (
+                await signedInOverRegistry([
+                  registryRow(devEntry.hostId, "connectable", null),
+                  teamComputer,
+                ])
+              ).host;
+        if (entry === "dev page") await host.refreshHostFleet();
+
+        const authority = mountTestSelectionAuthority({
+          hosts: host.selectionFleet.snapshot().hosts,
+          readyComputers: [devEntry.hostId, teamComputer.hostId],
+          authenticatedSessions: true,
+        });
+        expect(authority.snapshot().servingPeer).toEqual({
+          kind: "computer",
+          hostId: devEntry.hostId,
+        });
+
+        authority.goCold(devEntry.hostId);
+        authority.finishReturnDamping();
+
+        expect(authority.hasLiveTransport(teamComputer.hostId)).toBe(true);
+        expect(authority.snapshot().servingPeer).toEqual({ kind: "pool" });
+      },
+    );
 
     it("does not serve a retained keyless remote once its K is held", async () => {
       const host = devFleet([() => listing(remote(null)), unreachable]);
@@ -4107,6 +4180,25 @@ describe("MobileRunnerHost", () => {
     expect(receive).toHaveBeenCalledTimes(1);
     expect(nextReceive).toHaveBeenCalledWith(connectorReturnDelivery(0x36));
     nextSubscription.dispose();
+  });
+
+  it("asks the phone about Telegram only when its scheme is asked for", async () => {
+    nativeMocks.canOpenUrl.mockReset();
+    const host = runner(null);
+
+    expect(await host.getRegisteredUrlSchemes(["traycer", "slack"])).toEqual(
+      [],
+    );
+    expect(nativeMocks.canOpenUrl).not.toHaveBeenCalled();
+
+    nativeMocks.canOpenUrl.mockResolvedValueOnce({ value: true });
+    expect(await host.getRegisteredUrlSchemes(["slack", "tg"])).toEqual(["tg"]);
+    expect(nativeMocks.canOpenUrl).toHaveBeenCalledWith({
+      url: "tg://resolve",
+    });
+
+    nativeMocks.canOpenUrl.mockResolvedValueOnce({ value: false });
+    expect(await host.getRegisteredUrlSchemes(["tg"])).toEqual([]);
   });
 
   describe("onAuthCallback", () => {

@@ -1,5 +1,6 @@
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useHostOverviewStatusQuery } from "@/components/settings/panels/host-overview-rpc";
 import { liveBusySessionCount } from "@/components/settings/panels/my-hosts-model";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -20,6 +21,11 @@ interface SandboxSessionObservation {
   readonly failed: boolean;
   /** A host answer exists in this query's lifecycle, even without sessions. */
   readonly hasReported: boolean;
+  /** Its answer is in, and no newer one is awaited. */
+  readonly answered: boolean;
+  /** When the host last answered; 0 before it has. */
+  readonly answeredAt: number;
+  readonly entryHash: string;
 }
 
 interface ObservedResume {
@@ -39,10 +45,19 @@ interface ResumeObservationFence {
   readonly resume: ObservedResume | null;
 }
 
-/** Only a Resume this client saw start waits for its first host answer. */
-export function useSandboxRowSessionReport(summary: SandboxSummary): {
+/**
+ * Only a Resume this client saw start waits for its first host answer. The row
+ * asks an awake host while `reading`; once it stops, a read nobody else waits
+ * for is withdrawn, and the last answer stays.
+ */
+export function useSandboxRowSessionReport(
+  summary: SandboxSummary,
+  reading: boolean,
+): {
   readonly report: SandboxSessionReport;
   readonly failed: boolean;
+  readonly answered: boolean;
+  readonly answeredAt: number;
   readonly resumePending: boolean;
 } {
   const operation = useSandboxOperation(summary.id);
@@ -58,9 +73,17 @@ export function useSandboxRowSessionReport(summary: SandboxSummary): {
   const awake = sandboxRowAwake(summary);
   const observation = useSessionObservation(
     summary.hostId,
-    awake,
+    awake && reading,
     resume?.identity,
   );
+  const { entryHash } = observation;
+  const cache = useQueryClient().getQueryCache();
+  useEffect(() => {
+    if (reading) return;
+    const query = cache.get(entryHash);
+    if (query === undefined || query.isActive()) return;
+    void query.cancel({ revert: true, silent: true });
+  }, [cache, entryHash, reading]);
   if (resume !== null && !resume.hasReported && observation.hasReported) {
     resume = { ...resume, hasReported: true };
     fence = { ...fence, resume };
@@ -69,6 +92,8 @@ export function useSandboxRowSessionReport(summary: SandboxSummary): {
   return {
     report: observation.report,
     failed: observation.failed,
+    answered: observation.answered,
+    answeredAt: observation.answeredAt,
     resumePending:
       resume !== null &&
       awake &&
@@ -220,6 +245,15 @@ export function useSandboxSessionReport(
   return useSessionObservation(hostId, enabled, undefined);
 }
 
+function answerIsIn(enabled: boolean, status: UseQueryResult): boolean {
+  return (
+    enabled &&
+    status.isSuccess &&
+    !status.isPlaceholderData &&
+    status.fetchStatus === "idle"
+  );
+}
+
 function useSessionObservation(
   hostId: string,
   enabled: boolean,
@@ -244,6 +278,12 @@ function useSessionObservation(
     isStale: status.isStale,
     hasLiveSource: enabled && client !== null,
   });
+  const read = {
+    hasReported,
+    answered: answerIsIn(enabled, status),
+    answeredAt: status.dataUpdatedAt,
+    entryHash: status.entryHash,
+  };
   if (data !== null && sessions !== null && kinds !== null && live !== null) {
     return {
       report: {
@@ -255,7 +295,7 @@ function useSessionObservation(
         sessions,
       },
       failed: false,
-      hasReported,
+      ...read,
     };
   }
   // A read that never answered has no time; its count is not "as of" one.
@@ -263,8 +303,8 @@ function useSessionObservation(
     return {
       report: { kind: "stale", count, at: status.dataUpdatedAt },
       failed: status.isError,
-      hasReported,
+      ...read,
     };
   }
-  return { report: { kind: "unknown" }, failed: status.isError, hasReported };
+  return { report: { kind: "unknown" }, failed: status.isError, ...read };
 }

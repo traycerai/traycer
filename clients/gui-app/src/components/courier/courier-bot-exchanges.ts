@@ -139,6 +139,17 @@ export function exchangeLineFailure(exchange: CourierExchange): string | null {
   return messages === 1 ? "not delivered" : `${String(failed)} not delivered`;
 }
 
+/** How many chats a line names before it counts the rest. */
+const NAMED_PEERS = 3;
+
+/** The chats a line names: up to three, or two and a count of the others. */
+export function namedExchangePeers(
+  exchange: CourierExchange,
+): ReadonlyArray<string> {
+  const { peers } = exchange;
+  return peers.length > NAMED_PEERS ? peers.slice(0, NAMED_PEERS - 1) : peers;
+}
+
 /** How many of `segments` are lines before the first that is not. */
 export function leadingExchangeCount(segments: ReadonlyArray<object>): number {
   const first = segments.findIndex(

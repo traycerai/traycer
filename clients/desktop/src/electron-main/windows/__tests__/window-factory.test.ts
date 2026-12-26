@@ -240,34 +240,29 @@ describe("loadMainWindow", () => {
     // Shipped (non-dev) builds load through the privileged `app://` scheme so
     // the renderer gets a real web origin (service workers, strict CSP). The
     // protocol handler serves files from disk, so app routes must travel via
-    // preload bootstrap args rather than the app:// URL path.
+    // the preload, which asks main, rather than the app:// URL path.
     expect(target.loadedUrls).toEqual(["app://renderer/"]);
   });
 
-  it("passes the initial route through the preload bootstrap arguments", () => {
+  // Electron starts a page process ahead of the first window. A window whose
+  // page has start arguments of its own cannot use it and waits for another.
+  it("gives its page no start arguments", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/epics/epic-a",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
 
-    expect(electronState.browserWindowOptions).toEqual([
-      expect.objectContaining({
-        webPreferences: expect.objectContaining({
-          additionalArguments: ["--traycer-initial-route=%2Fepics%2Fepic-a"],
-          webviewTag: true,
-        }),
-      }),
-    ]);
+    const [options] = electronState.browserWindowOptions;
+    expect(options).toHaveProperty("webPreferences.webviewTag", true);
+    expect(options).not.toHaveProperty("webPreferences.additionalArguments");
   });
 
   it("installs webview attach guards on the trusted main window", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -287,7 +282,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -311,7 +305,6 @@ describe("loadMainWindow", () => {
       devWindowTitle: null,
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -323,29 +316,10 @@ describe("loadMainWindow", () => {
     expect(electronState.browserWindows[0].setTitleCalls).toEqual([]);
   });
 
-  it("omits preload bootstrap route arguments when no initial route is provided", () => {
-    createMainWindowForTest({
-      preloadPath: "/preload.js",
-      windowId: "window-a",
-      initialRoute: null,
-      zoomFactor: 1,
-      placement: createFirstLaunchWindowPlacement(),
-    });
-
-    expect(electronState.browserWindowOptions).toEqual([
-      expect.objectContaining({
-        webPreferences: expect.objectContaining({
-          additionalArguments: [],
-        }),
-      }),
-    ]);
-  });
-
   it("applies the zoom factor without scaling native window bounds", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: null,
       zoomFactor: 1.5,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -369,7 +343,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -389,7 +362,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1.5,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -412,7 +384,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1.5,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -436,7 +407,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -477,7 +447,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -498,7 +467,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -516,7 +484,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -528,7 +495,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -570,7 +536,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });
@@ -593,7 +558,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "window-a",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: {
         x: 120,
@@ -634,7 +598,6 @@ describe("loadMainWindow", () => {
     createMainWindowForTest({
       preloadPath: "/preload.js",
       windowId: "badge-window",
-      initialRoute: "/",
       zoomFactor: 1,
       placement: createFirstLaunchWindowPlacement(),
     });

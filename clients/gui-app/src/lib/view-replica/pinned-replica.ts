@@ -51,6 +51,7 @@ export const pinnedReplicaService =
       });
       return parsed.success ? parsed.data : null;
     },
+    asJoined: (page) => page,
     asCached: (page) => page,
   });
 

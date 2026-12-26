@@ -18,6 +18,18 @@ interface SettingsPanelShellProps {
   /** Optional control rendered at the top-right of the header (e.g. refresh). */
   headerAction?: ReactNode;
   /**
+   * Several controls beside the title, each placed on the header's own line, so
+   * a narrow page can wrap one of them under the title and keep the rest there.
+   */
+  headerControls?: ReactNode;
+  /**
+   * The page's own tab row, between the header and the body card. A page that
+   * has one is the container `settings-page`, as wide as its card, and a narrow
+   * one (under 37.75rem) lets go of `fillHeight`: its header, tabs and card take
+   * their own height, and the settings pane scrolls the lot, as on a phone.
+   */
+  tabs?: ReactNode;
+  /**
    * Stretch the panel to the settings scroll container's height so its body can
    * own an internal scroll instead of growing the outer settings overlay scroll.
    * The body's root element must stretch (e.g. `h-full`). Screen-size aware: the
@@ -47,34 +59,31 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
     titleInfo,
     description,
     headerAction,
+    headerControls,
+    tabs,
     fillHeight,
     growWithContent,
-    wide,
     bodyClassName,
     children,
   } = props;
   const compact = useSettingsDensity() === "compact";
-  return (
-    <section
-      data-settings-panel-shell
-      className={cn(
-        "mx-auto w-full",
-        wide === true && !compact ? WIDE_PANEL_MAX_WIDTH : "max-w-5xl",
-        // Phone gutters are tighter than the desktop panel's; the compact
-        // (modal) density has its own, narrower pair.
-        compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
-        fillHeight && "flex h-full flex-col",
-        growWithContent && "min-h-fit",
-      )}
-    >
+  const hasTabs = tabs !== undefined;
+  const content = (
+    <>
       <header
         className={cn(
           // Wraps so a long title + trailing action don't overflow a phone.
           "flex flex-wrap items-start justify-between gap-4",
           compact ? "mb-4" : "mb-8",
+          hasTabs && (compact ? "mb-2" : "mb-6"),
         )}
       >
-        <div className="min-w-0 space-y-2">
+        <div
+          className={cn(
+            "min-w-0 space-y-2",
+            headerControls !== undefined && "mr-auto",
+          )}
+        >
           <div className="flex items-center gap-2">
             <h1
               className={cn(
@@ -100,7 +109,13 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
         {headerAction === undefined ? null : (
           <div className="shrink-0">{headerAction}</div>
         )}
+        {headerControls}
       </header>
+      {hasTabs ? (
+        <div className={cn("shrink-0 pt-2", compact ? "mb-4" : "mb-5")}>
+          {tabs}
+        </div>
+      ) : null}
       <div
         data-settings-panel-body
         className={cn(
@@ -113,6 +128,59 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
       >
         {children}
       </div>
+    </>
+  );
+  return (
+    <section
+      data-settings-panel-shell
+      className={shellClassName(props, compact)}
+    >
+      {hasTabs ? (
+        <TabbedPage fillHeight={fillHeight === true} compact={compact}>
+          {content}
+        </TabbedPage>
+      ) : (
+        content
+      )}
     </section>
+  );
+}
+
+function shellClassName(
+  props: SettingsPanelShellProps,
+  compact: boolean,
+): string {
+  return cn(
+    "mx-auto w-full",
+    props.wide === true && !compact ? WIDE_PANEL_MAX_WIDTH : "max-w-5xl",
+    // Phone gutters are tighter than the desktop panel's; the compact
+    // (modal) density has its own, narrower pair.
+    compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
+    props.fillHeight && "flex h-full flex-col",
+    props.growWithContent && "min-h-fit",
+    props.tabs !== undefined && "@container/settings-page",
+  );
+}
+
+/** What a page with tabs draws in its container, as tall as `tabs` says. */
+function TabbedPage(props: {
+  readonly fillHeight: boolean;
+  readonly compact: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        props.fillHeight &&
+          "flex h-full flex-col @max-[37.75rem]/settings-page:h-auto",
+        // Taller than the shell it is in, it runs over the shell's padding.
+        props.fillHeight &&
+          (props.compact
+            ? "@max-[37.75rem]/settings-page:pb-5"
+            : "@max-[37.75rem]/settings-page:pb-10"),
+      )}
+    >
+      {props.children}
+    </div>
   );
 }

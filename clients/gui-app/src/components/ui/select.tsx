@@ -4,11 +4,12 @@ import * as React from "react";
 import { Select as SelectPrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
+import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { PopoverTrigger } from "@/components/ui/popover";
 import { ChevronDownIcon, CheckIcon, ChevronUpIcon } from "lucide-react";
 import {
-  usePaneAwareContentGuard,
-  usePaneFocused,
+  usePaneCloseAutoFocusGuard,
+  usePaneFocusedWhileOpen,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { usePortalConcealed } from "@/components/ui/portal-concealment-context";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
@@ -35,31 +36,26 @@ function Select({
   defaultOpen = false,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Root>) {
-  const paneFocused = usePaneFocused();
   const controlled = open !== undefined;
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen);
-  const [wasPaneFocused, setWasPaneFocused] = React.useState(paneFocused);
+  const presented = usePaneFocusedWhileOpen(open ?? uncontrolledOpen);
+  const [wasPresented, setWasPresented] = React.useState(presented);
 
   // Adjust during render rather than in an effect (the pattern `useMountedSurfaceKeys`
   // uses): settling the remembered state on blur makes backgrounding a real close, so
   // the menu does not spring back open when the pane is refocused. An effect here would
   // be a cascading render, and Radix does not call `onOpenChange` for a controlled
   // close, so nothing else would clear it.
-  if (wasPaneFocused !== paneFocused) {
-    setWasPaneFocused(paneFocused);
-    if (!paneFocused && uncontrolledOpen) setUncontrolledOpen(false);
+  if (wasPresented !== presented) {
+    setWasPresented(presented);
+    if (!presented && uncontrolledOpen) setUncontrolledOpen(false);
   }
-
-  const requestedOpen = open ?? uncontrolledOpen;
 
   return (
     <SelectPrimitive.Root
       data-slot="select"
       {...props}
-      // Explicit ternary, not `paneFocused && requestedOpen`:
-      // `react/jsx-no-leaked-render` autofixes that `&&` to `... : null`, which
-      // would hand Radix a null `open` and silently make the root uncontrolled.
-      open={paneFocused ? requestedOpen : false}
+      open={presented}
       onOpenChange={(next) => {
         if (!controlled) setUncontrolledOpen(next);
         props.onOpenChange?.(next);
@@ -87,6 +83,12 @@ function SelectValue({
   return <SelectPrimitive.Value data-slot="select-value" {...props} />;
 }
 
+const SELECT_TRIGGERS = {
+  listbox: SelectPrimitive.Trigger,
+  dialog: PopoverTrigger,
+  menu: DropdownMenuTrigger,
+};
+
 function SelectTrigger({
   className,
   size = "default",
@@ -97,10 +99,13 @@ function SelectTrigger({
   // `xs` is the toolbar-chip step: three call sites were writing `text-ui-xs`
   // back on a `sm` trigger to get it.
   size?: "xs" | "sm" | "default";
-  /** Use the same closed control when a searchable picker opens a popover. */
-  popup?: "listbox" | "dialog";
+  /**
+   * Use the same closed control when a searchable picker opens a popover
+   * (`dialog`), or a list where any number can be ticked opens a `menu`.
+   */
+  popup?: keyof typeof SELECT_TRIGGERS;
 }) {
-  const Trigger = popup === "dialog" ? PopoverTrigger : SelectPrimitive.Trigger;
+  const Trigger = SELECT_TRIGGERS[popup];
   return (
     <Trigger
       data-slot="select-trigger"
@@ -131,11 +136,11 @@ function SelectContent({
   onKeyDown,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
-  // Deliberately NOT `if (!paneFocused) return null` like the sibling wrappers:
+  // Deliberately NOT in a `PaneFocusedContent` like the sibling wrappers' content:
   // the closed content is what feeds the trigger's label (see `Select` above).
   // The root forces itself closed in a background pane, which is what actually
   // drops the focus trap / `hideOthers` / scroll lock.
-  const { handleCloseAutoFocus } = usePaneAwareContentGuard(onCloseAutoFocus);
+  const handleCloseAutoFocus = usePaneCloseAutoFocusGuard(onCloseAutoFocus);
   // Concealment DOES unmount, unlike the pane decision above: an unfocused
   // pane stays visible, so the closed content must keep feeding the trigger's
   // label — but a concealed region is display:none in its entirety, nothing
@@ -230,10 +235,13 @@ function SelectLabel({
 function SelectItem({
   className,
   children,
+  align,
   retainEnabledAppearance = false,
   roomForCheck = true,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Item> & {
+  /** `start` keeps the check beside the first line of an option that has two. */
+  align?: "center" | "start";
   /** Not dimmed while disabled, for an item that says why it is off and dims its own name. */
   retainEnabledAppearance?: boolean;
   /** False for an item that is never the chosen one, so that another can stand right beside it. */
@@ -244,13 +252,19 @@ function SelectItem({
       data-slot="select-item"
       className={cn(
         "relative flex w-full cursor-default items-center gap-1.5 rounded-md py-1 pl-1.5 text-ui-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-disabled:pointer-events-none data-disabled:opacity-50 pointer-coarse:min-h-11 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&>span:last-child]:flex [&>span:last-child]:items-center [&>span:last-child]:gap-2",
+        align === "start" && "items-start",
         roomForCheck ? "pr-8" : "pr-1.5",
         retainEnabledAppearance && "data-disabled:opacity-100",
         className,
       )}
       {...props}
     >
-      <span className="pointer-events-none absolute right-2 flex size-4 items-center justify-center">
+      <span
+        className={cn(
+          "pointer-events-none absolute right-2 flex size-4 items-center justify-center",
+          align === "start" && "h-lh",
+        )}
+      >
         <SelectPrimitive.ItemIndicator>
           <CheckIcon className="pointer-events-none" />
         </SelectPrimitive.ItemIndicator>

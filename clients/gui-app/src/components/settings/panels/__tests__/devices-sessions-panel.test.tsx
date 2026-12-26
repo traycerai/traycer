@@ -11,7 +11,16 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { toast } from "sonner";
 import type { StepUpCredential } from "@/lib/auth/step-up-flow";
 import { StepUpRequiredError } from "@/lib/auth/step-up-flow";
 import type { StepUpPromptRequest } from "@/lib/auth/step-up-prompt";
@@ -50,13 +59,18 @@ const revokeMutateAsync = vi.hoisted(() =>
     (_input: {
       readonly familyId: string;
       readonly useStepUpCredential: boolean;
-    }): Promise<{ readonly familyId: string; readonly revoked: true }> =>
-      Promise.reject(new StepUpRequiredError()),
+    }): Promise<{
+      readonly familyId: string;
+      readonly revoked: true;
+      readonly stoppedSandbox: boolean;
+    }> => Promise.reject(new StepUpRequiredError()),
   ),
 );
 
 const revokeAllMutateAsync = vi.hoisted(() =>
-  vi.fn((): Promise<unknown> => Promise.resolve({ ok: true })),
+  vi.fn((): Promise<unknown> =>
+    Promise.resolve({ ok: true, sandboxesStillRunning: [] }),
+  ),
 );
 
 const sessionsState = vi.hoisted<{
@@ -275,7 +289,10 @@ describe("<DevicesSessionsPanel />", () => {
     revokeMutateAsync.mockReset();
     revokeMutateAsync.mockRejectedValue(new StepUpRequiredError());
     revokeAllMutateAsync.mockReset();
-    revokeAllMutateAsync.mockResolvedValue({ ok: true });
+    revokeAllMutateAsync.mockResolvedValue({
+      ok: true,
+      sandboxesStillRunning: [],
+    });
     signOutMock.mockReset();
     signOutMock.mockResolvedValue(true);
     useSignOutConfirmStore.getState().setOpen(false);
@@ -332,7 +349,7 @@ describe("<DevicesSessionsPanel />", () => {
     ).toBeDefined();
     expect(
       screen.getByText(
-        "Browser, desktop, CLI, extension, and host access for this account.",
+        "Browser, desktop, CLI, extension, host, and sandbox access for this account.",
       ),
     ).toBeDefined();
   });
@@ -479,6 +496,11 @@ describe("<DevicesSessionsPanel />", () => {
         clientKind: "host",
         displayLabel: "Build host",
       }),
+      makeSession({
+        familyId: "family-sandbox",
+        clientKind: "sandbox",
+        displayLabel: "Build box",
+      }),
     ];
     render(<DevicesSessionsPanel />);
 
@@ -487,6 +509,7 @@ describe("<DevicesSessionsPanel />", () => {
       ["Extension window", "Extension"],
       ["Phone", "Mobile app"],
       ["Build host", "Host"],
+      ["Build box", "Sandbox"],
     ] as const) {
       const line = screen.getByText(
         `${label} / macOS / App 1.2.3 / San Francisco`,
@@ -496,7 +519,7 @@ describe("<DevicesSessionsPanel />", () => {
       expect(badge.getAttribute("data-slot")).toBe("badge");
       expect(badge.getAttribute("data-variant")).toBe("outline");
     }
-    expect(screen.getAllByText(/^Created /)).toHaveLength(3);
+    expect(screen.getAllByText(/^Created /)).toHaveLength(4);
   });
 
   it("says session details are unavailable when name, platform, and location are empty", () => {
@@ -589,6 +612,7 @@ describe("<DevicesSessionsPanel />", () => {
           Promise.resolve({
             familyId,
             revoked: true,
+            stoppedSandbox: false,
           }),
         );
       }
@@ -667,6 +691,112 @@ describe("<DevicesSessionsPanel />", () => {
     expect(screen.getByLabelText("Email code")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
     expect(openExternalLink).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      dialog: "the code dialog",
+      email: "ada@example.com",
+      control: "Sign out everywhere",
+      sandbox: true,
+      says: true,
+    },
+    {
+      dialog: "the sign-in-again dialog",
+      email: "",
+      control: "Sign out everywhere",
+      sandbox: true,
+      says: true,
+    },
+    {
+      dialog: "the code dialog of one session's sign-out",
+      email: "ada@example.com",
+      control: "Sign out",
+      sandbox: true,
+      says: false,
+    },
+    {
+      dialog: "the code dialog with no sandbox listed",
+      email: "ada@example.com",
+      control: "Sign out everywhere",
+      sandbox: false,
+      says: false,
+    },
+  ])(
+    "$dialog says whether sandboxes stop too: $says",
+    async ({ email, control, sandbox, says }) => {
+      dialogState.useRealDialog = true;
+      requestStepUpChallenge.mockResolvedValue({
+        kind: "ok",
+        response: { ok: true, expires_in: 600 },
+      });
+      useAuthStore.setState({
+        profile: { userId: "user-1", userName: "Ada", email },
+      });
+      sessionsState.sessions = [
+        makeSession({ familyId: "family-other" }),
+        ...(sandbox
+          ? [
+              {
+                ...makeSession({
+                  familyId: "family-sandbox",
+                  clientKind: "sandbox",
+                  revoked: false,
+                }),
+                hostId: "host-sbx-1",
+              },
+            ]
+          : []),
+      ];
+      render(<DevicesSessionsPanel />);
+
+      fireEvent.click(screen.getAllByRole("button", { name: control })[0]);
+
+      const dialog = await screen.findByRole("dialog");
+      expect(
+        within(dialog).queryByText(
+          "This also stops your sandboxes and ends the work running on them.",
+        ) !== null,
+      ).toBe(says);
+    },
+  );
+
+  it("warns of sandboxes still running only once signed out", async () => {
+    const warning = vi.spyOn(toast, "warning");
+    onTestFinished(() => warning.mockRestore());
+    const signingOut = createDeferred<boolean>();
+    const signOutStarted = createDeferred<void>();
+    signOutMock.mockImplementation(() => {
+      signOutStarted.resolve();
+      return signingOut.promise;
+    });
+    revokeAllMutateAsync.mockResolvedValue({
+      ok: true,
+      sandboxesStillRunning: ["build box"],
+    });
+    const promptReady = createDeferred<void>();
+    dialogState.onPrompt = () => promptReady.resolve();
+    renderWithSignOutDialog();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign out everywhere" }),
+    );
+    await act(async () => {
+      await promptReady.promise;
+    });
+    act(() => {
+      dialogState.onVerified?.({ expiresAtMs: Date.now() + 10_000 });
+    });
+    await act(async () => {
+      await signOutStarted.promise;
+    });
+
+    expect(warning).not.toHaveBeenCalled();
+    await act(async () => {
+      signingOut.resolve(true);
+      await signingOut.promise;
+    });
+    await waitFor(() => expect(warning).toHaveBeenCalledTimes(1));
   });
 
   describe("with no saved address", () => {

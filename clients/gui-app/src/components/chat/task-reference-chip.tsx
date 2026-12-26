@@ -194,7 +194,7 @@ function TaskReferenceButton(props: {
   const openTask = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       // Cmd/Ctrl-click and the middle button open the task in a background
-      // tab, as a task row in History or Home does.
+      // tab, as a task row in History does.
       if (event.metaKey || event.ctrlKey || event.button === 1) {
         openEpicInBackground(taskId, title, "message_task_chip");
         return;
@@ -212,6 +212,8 @@ function TaskReferenceButton(props: {
       onClick={openTask}
       onAuxClick={onMiddleClick(openTask)}
       className={REFERENCE_CHIP_BUTTON}
+      // Its name is a word of the reply it stands in.
+      data-find-include="true"
       data-task-reference={taskId}
       // Excluded from quote selection, as the agent chip is: a drag across it
       // must not append its title as quoted text.

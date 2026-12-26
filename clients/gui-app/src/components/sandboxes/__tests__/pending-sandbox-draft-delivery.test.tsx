@@ -76,6 +76,8 @@ import {
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { createMessageSessionHarness } from "./message-session-harness";
+import { supplyWithNoComputer } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { savedLandingSends } from "../../../../../desktop/src/electron-main/desktop-state/__tests__/saved-landing-sends";
 
 it("keeps the modal take through sandbox creation and owes deletion after the fallback is returned", async () => {
   const ledger = await LandingSendsTestMain.start(null);
@@ -172,6 +174,7 @@ it("keeps the modal take through sandbox creation and owes deletion after the fa
       draftTarget,
       scope,
       profileUserId: userId,
+      supplyFiles: supplyWithNoComputer,
       getDraftBlobBridgeSupported: () => true,
       isQueueEditOpen: () => false,
     }),
@@ -196,9 +199,9 @@ it("keeps the modal take through sandbox creation and owes deletion after the fa
   expect(ledger.view().deliveries).toMatchObject([
     { draftId, deleteTarget: { hostId: TASK_PIN_HOST, accountId: userId } },
   ]);
-  expect(
-    await readFile(join(ledger.directory, "landing-sends.json"), "utf8"),
-  ).not.toContain(first.clientActionId);
+  expect(savedLandingSends(ledger.directory)).not.toContain(
+    first.clientActionId,
+  );
 });
 
 it("rolls a modal's staged-sandbox send back when main refuses its draft after the send is published", async () => {

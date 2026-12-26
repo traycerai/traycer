@@ -5,9 +5,9 @@ import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { cn } from "@/lib/utils";
 import { HEADER_STRIP_SCROLL_TEST_ID } from "../header-strip-geometry";
 import type { TabStripController } from "../tab-strip-controller";
-import { stripRowsOf } from "../tab-strip-rows";
+import { stripRowsDropLine, stripRowsOf } from "../tab-strip-rows";
 import { useStripScroller } from "../use-strip-scroller";
-import { rowDropSide, stripDropLine } from "../strip-drop-line";
+import { rowDropSide } from "../strip-drop-line";
 import { SideStripItem } from "./side-strip-item";
 import { SideStripSections } from "./side-strip-sections";
 import { moveFocusByArrow, useSideStripHandlers } from "./side-strip-handlers";
@@ -42,10 +42,11 @@ export function SideStripRowList(props: {
     activeItemId,
     dropIndicatorIndex,
     dragSourceItemId,
+    tracyItemIds,
   } = controller;
   const rows = useMemo(
-    () => stripRowsOf(headerItemIds, layoutItems),
-    [headerItemIds, layoutItems],
+    () => stripRowsOf(headerItemIds, layoutItems, tracyItemIds),
+    [headerItemIds, layoutItems, tracyItemIds],
   );
   const handlers = useSideStripHandlers(controller);
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
@@ -55,16 +56,10 @@ export function SideStripRowList(props: {
     itemCount: headerItemIds.length,
     extraRef: setScroller,
   });
-  const dropLine = useMemo(() => {
-    const sourceIndex = rows.findIndex(
-      (row) => row.itemId === dragSourceItemId,
-    );
-    return stripDropLine(
-      rows.length,
-      dropIndicatorIndex,
-      sourceIndex < 0 ? null : sourceIndex,
-    );
-  }, [rows, dropIndicatorIndex, dragSourceItemId]);
+  const dropLine = useMemo(
+    () => stripRowsDropLine(rows, dropIndicatorIndex, dragSourceItemId),
+    [rows, dropIndicatorIndex, dragSourceItemId],
+  );
   const sectioned = useSectionedStrip();
   // Only the expanded list has section headers to stick, fold and scroll to.
   const sectionedList = sectioned && variant === "expanded";
@@ -102,7 +97,7 @@ export function SideStripRowList(props: {
           stuck={scroll.stuck}
         />
       ) : (
-        rows.map((row) => (
+        rows.map((row, index) => (
           <SideStripItem
             key={row.itemId}
             itemId={row.itemId}
@@ -110,7 +105,7 @@ export function SideStripRowList(props: {
             offset={controller.offsets.get(row.itemId) ?? 0}
             memberOffset={row.memberOffset}
             isActive={row.itemId === activeItemId}
-            dropIndicator={rowDropSide(dropLine, row.stripIndex)}
+            dropIndicator={rowDropSide(dropLine, index)}
             variant={variant}
             lane={null}
             members={null}

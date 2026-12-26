@@ -3,7 +3,10 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import { use, useRef, useState, type ReactNode } from "react";
-import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionPresentationContext,
+  getEpicSessionHandleHostId,
+} from "@/lib/registries/epic-session-registry";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
@@ -22,6 +25,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { ArtifactShareAction } from "@/components/epic-canvas/artifact-share/artifact-share-action";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { ArtifactVersionHistoryErrorBoundary } from "@/components/epic-canvas/renderers/artifact-version-history-error-boundary";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -330,6 +334,7 @@ function mergeObservationPages(
   return merged;
 }
 
+/** A Markdown artifact's corner: sharing it, and its version history. */
 export function ArtifactVersionHistoryEntryPoint(props: {
   readonly artifactId: string;
 }): ReactNode {
@@ -352,32 +357,41 @@ function ArtifactVersionHistoryEntryPointContent(props: {
   const client = useTabHostClient();
   const [open, setOpen] = useState(false);
 
-  if (availability === "hidden" || openEpicHandle === null) return null;
+  if (openEpicHandle === null) return null;
 
-  if (!open || availability === "disabled") {
+  if (!open || availability !== "available") {
     return (
       <div
         inert={readOnly}
         className="pointer-events-none absolute top-2 right-2 z-10 flex items-center"
       >
-        <span className="pointer-events-auto flex shrink-0 items-center rounded-md border border-border/60 bg-canvas px-0.5 shadow-sm">
-          <TooltipWrapper
-            label="Version history"
-            side="bottom"
-            sideOffset={undefined}
-            align={undefined}
+        <span className="pointer-events-auto flex shrink-0 items-center rounded-md border border-border/60 bg-canvas px-0.5 shadow-sm empty:hidden">
+          <ArtifactShareAction
+            epicId={openEpicHandle.epicId}
+            artifactId={props.artifactId}
+            appearance="icon"
           >
-            <Button
-              variant="muted"
-              size="icon-sm"
-              aria-label="Version history"
-              data-testid="artifact-version-history-entry"
-              disabled={availability === "disabled"}
-              onClick={() => setOpen(true)}
+            {(shareButton) => shareButton}
+          </ArtifactShareAction>
+          {availability === "hidden" ? null : (
+            <TooltipWrapper
+              label="Version history"
+              side="bottom"
+              sideOffset={undefined}
+              align={undefined}
             >
-              <HistoryIcon className="size-3.5" />
-            </Button>
-          </TooltipWrapper>
+              <Button
+                variant="muted"
+                size="icon-sm"
+                aria-label="Version history"
+                data-testid="artifact-version-history-entry"
+                disabled={availability === "disabled"}
+                onClick={() => setOpen(true)}
+              >
+                <HistoryIcon className="size-3.5" />
+              </Button>
+            </TooltipWrapper>
+          )}
         </span>
       </div>
     );
@@ -615,6 +629,7 @@ function ArtifactVersionHistoryPanel(props: {
       props.openEpicHandle.store.getState(),
       chatId,
       props.hostId,
+      getEpicSessionHandleHostId(props.openEpicHandle),
     );
     if (ref === null) return;
     // A `single` gesture is what the resolver reads as a PREVIEW open, which
@@ -1253,8 +1268,7 @@ function VersionDiffBody(props: {
   if (props.unchanged) {
     return (
       <p className="p-4 text-muted-foreground">
-        The body matches the compared version — this capture recorded a metadata
-        change (title, status, or kind).
+        The body matches the compared version.
       </p>
     );
   }

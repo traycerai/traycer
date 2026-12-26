@@ -28,6 +28,7 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A person's send into a bot's chat, end to end: the real session store fed
@@ -302,7 +303,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
       const sent: { result: SentMessage | null } = { result: null };
       act(() => {
         const action = handle.store.getState().sendMessage({
-          content: plainContent(text),
+          content: sendable(plainContent(text)),
           sender: { type: "user", userId: OWNER_ID },
           settings: SETTINGS,
           attachments: [],
@@ -327,7 +328,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
         const action = handle.store.getState().sendSeededUserMessage({
           messageId: ids.messageId,
           clientActionId: ids.clientActionId,
-          content: plainContent(text),
+          content: sendable(plainContent(text)),
           sender: { type: "user", userId: OWNER_ID },
           settings: SETTINGS,
           worktreeIntent: null,

@@ -6,6 +6,7 @@ import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -187,7 +188,7 @@ export function useHostsRunningConfigurationRead(
             "environment.host.list",
             { environmentId },
             viewerId,
-            [],
+            hostListKeyIdentity("left-out"),
           ).queryKey,
         }).queryHash;
   // A click can precede React's notification of a cache write. Keep the

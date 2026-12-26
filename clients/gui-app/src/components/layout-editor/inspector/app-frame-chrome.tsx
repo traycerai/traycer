@@ -1,5 +1,8 @@
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
-import { isVoiceInputRowAvailable } from "@/lib/settings/settings-availability";
+import {
+  isTracyTabRowAvailable,
+  isVoiceInputRowAvailable,
+} from "@/lib/settings/settings-availability";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ReactNode } from "react";
 import {
@@ -8,7 +11,6 @@ import {
   Bell,
   ChevronsUpDown,
   History,
-  House,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -20,6 +22,7 @@ import {
   depictDockRows,
   regionDepiction,
 } from "@/components/layout-editor/region-depiction";
+import { TracyIcon } from "@/components/bots/tracy-icon";
 import { PanelTaskHeaderBody } from "@/components/epic-canvas/sidebar/panel-task-header-body";
 import {
   BAR_REGION_IDS,
@@ -38,8 +41,10 @@ import {
   SideTabMeter,
   type SideTabLiveAgents,
 } from "@/components/layout/tabs/side-strip/agent-meter";
-import { NO_LIVE_AGENTS } from "@/components/layout/tabs/side-strip/side-tab-live-agents";
 import { MonogramChip } from "@/components/layout/tabs/monogram-chip";
+import { NO_LIVE_AGENTS } from "@/components/layout/tabs/side-strip/side-tab-live-agents";
+import { STRIP_AGENT_GROUP_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { SampleLiveAgentItems } from "@/components/sample-workspace/sample-strip-live-agents";
 import { tabAutoTint } from "@/components/layout/tabs/tab-identity";
 import {
   SIDE_STRIP_ACCOUNT_ROW_CLASS,
@@ -124,7 +129,7 @@ const APP_FRAME_TABS: ReadonlyArray<AppFrameTask> = [
 ];
 
 /**
- * The top bar's row, minus the row itself: the home tab, the tab strip, the
+ * The top bar's row, minus the row itself: the tab strip, the
  * readings placed in it and the header's own glyphs.
  *
  * The tab strip has no side, so a reading placed there draws just before
@@ -147,7 +152,7 @@ export function AppFrameTopBar({ values, arrangement }: AppFrame): ReactNode {
 }
 
 /**
- * The fake tabs as the top bar draws them, alongside Home: the top bar's
+ * The fake tabs as the top bar draws them, after Tracy: the top bar's
  * original markup, untouched. The side strip draws the same tasks through
  * `AppFrameSideStrip`, as rows or rail tiles.
  */
@@ -155,7 +160,7 @@ function AppFrameTabEntries({ values, arrangement }: AppFrame): ReactNode {
   return (
     <>
       <AppFrameRegion
-        regionId="homeTab"
+        regionId="tracyTab"
         values={values}
         arrangement={arrangement}
       />
@@ -192,10 +197,10 @@ function AppFrameTaskChip(props: { readonly task: AppFrameTask }): ReactNode {
 /**
  * The vertical strip as the shell draws it on the ground: the
  * top row (history arrows, the collapse toggle), the Notifications and All tasks
- * rows, Home, the primary New Task row, "Tasks" and its count, the task rows,
+ * rows, Tracy, the primary New Task row, "Tasks" and its count, the task rows,
  * and the foot with the header-hosted readings over the account row.
  * Collapsed, the 60px rail as one centred column: the expand, Notifications, All
- * tasks and New Task tiles, a divider, Home and a 40x44 tile per task (its
+ * tasks and New Task tiles, a divider, Tracy and a 40x44 tile per task (its
  * monogram chip over its meter), then the avatar.
  *
  * The active task always joins its task's sheet, as the live strip's does,
@@ -215,7 +220,8 @@ export function AppFrameSideStrip({
   readonly collapsed: boolean;
 }): ReactNode {
   const CollapseIcon = COLLAPSE_ICON[edge][collapsed ? "expand" : "collapse"];
-  const home = values.homeTab.shown === "shown";
+  const tracyOn = isTracyTabRowAvailable(useSettingsAvailabilityContext());
+  const tracy = tracyOn && values.tracyTab.shown === "shown";
   const join: SheetJoin = {
     edge,
     pane: arrangement.sidebarSide === edge ? "panel" : "canvas",
@@ -238,10 +244,10 @@ export function AppFrameSideStrip({
             className={cn(
               SIDE_STRIP_RAIL_DIVIDER_CLASS,
               "shrink-0",
-              !home && "mb-0",
+              !tracy && "mb-0",
             )}
           />
-          {home ? <AppFrameHomeTile /> : null}
+          {tracy ? <AppFrameFixedTile icon={TracyIcon} /> : null}
         </div>
       ) : (
         <div className={cn("flex flex-col gap-1 pt-2", SIDE_STRIP_INSET_CLASS)}>
@@ -253,7 +259,7 @@ export function AppFrameSideStrip({
           </div>
           <AppFrameNavRow icon={Bell} label="Notifications" />
           <AppFrameNavRow icon={History} label="All tasks" />
-          {home ? <AppFrameNavRow icon={House} label="Home" /> : null}
+          {tracy ? <AppFrameNavRow icon={TracyIcon} label="Tracy" /> : null}
           <span
             className={cn(
               "flex items-center bg-primary font-medium text-primary-foreground",
@@ -333,7 +339,7 @@ const COLLAPSE_ICON: Readonly<
   right: { collapse: PanelRightClose, expand: PanelRightOpen },
 };
 
-/** An expanded nav row (Notifications, All tasks, Home): the row's own box and type. */
+/** An expanded nav row (Notifications, All tasks, Tracy): the row's own box and type. */
 function AppFrameNavRow(props: {
   readonly icon: LucideIcon;
   readonly label: string;
@@ -375,8 +381,9 @@ function AppFrameNavTile(props: {
   );
 }
 
-/** Home on the rail: a 40x44 tile with its icon where a task's chip sits. */
-function AppFrameHomeTile(): ReactNode {
+/** Tracy on the rail: a 40x44 tile with its icon where a task's chip sits. */
+function AppFrameFixedTile(props: { readonly icon: LucideIcon }): ReactNode {
+  const Icon = props.icon;
   return (
     <span
       className={cn(
@@ -385,7 +392,7 @@ function AppFrameHomeTile(): ReactNode {
       )}
     >
       <MonogramChip
-        tile={{ kind: "icon", icon: <House aria-hidden className="size-4" /> }}
+        tile={{ kind: "icon", icon: <Icon aria-hidden className="size-4" /> }}
         tint={null}
         tinted={false}
         unread={false}
@@ -401,7 +408,7 @@ function AppFrameHomeTile(): ReactNode {
  */
 function AppFrameTaskRow(props: {
   readonly task: AppFrameTask;
-  readonly joined: SheetJoin;
+  readonly joined: SheetJoin | null;
 }): ReactNode {
   const { task } = props;
   return (
@@ -421,6 +428,33 @@ function AppFrameTaskRow(props: {
       ) : null}
     </span>
   );
+}
+
+/**
+ * The sample task's row and the one after it, as the side tab list draws
+ * them: Side tab view's two pictures. `bots` nests the sample task's live
+ * agents under its row, in the list's own group.
+ */
+export function AppFrameStripTaskRows(props: {
+  readonly bots: boolean;
+}): ReactNode {
+  const start = APP_FRAME_TABS.indexOf(APP_FRAME_ACTIVE_TASK);
+  return APP_FRAME_TABS.slice(start, start + 2).map((task) => (
+    <div key={task.id} className="flex flex-col">
+      <AppFrameTaskRow
+        // Its bots and threads listed, the task's row leaves working to them.
+        task={
+          props.bots && task.active ? { ...task, agents: NO_LIVE_AGENTS } : task
+        }
+        joined={null}
+      />
+      {props.bots && task.active ? (
+        <ul className={STRIP_AGENT_GROUP_CLASS}>
+          <SampleLiveAgentItems />
+        </ul>
+      ) : null}
+    </div>
+  ));
 }
 
 /** A rail tile: the task's monogram chip over its meter, 40x44. */
@@ -778,6 +812,8 @@ export function AppFrameRegion<
     regionId === "mic" &&
     (!isVoiceInputRowAvailable(availability) || !voiceEnabled)
   )
+    return null;
+  if (regionId === "tracyTab" && !isTracyTabRowAvailable(availability))
     return null;
   if (regionValuesHidden(regionValues)) return null;
   return regionDepiction(regionId, values, arrangement);

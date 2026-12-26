@@ -13,9 +13,11 @@ import type { HostOs } from "@traycer/protocol/host/environment/host-os";
 import {
   useCanEditConfiguration,
   useConfigurationEnvironmentId,
+  ConfigurationSourceContext,
   useConfigurationSource,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
+import type { HostScopeSandbox } from "@/components/settings/host-scope/host-scope-model";
 import { buildShortHostIds } from "@/components/settings/environments/environments-page-model";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
@@ -44,6 +46,7 @@ import {
   HostsBatchUpdateStatusSummary,
 } from "@/components/settings/hosts/hosts-batch-update-dialog";
 import { HostsListPane } from "@/components/settings/hosts/hosts-list";
+import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
 import { HostKeyAlerts } from "@/components/settings/hosts/host-key-alerts";
 import { HostsPageLayout } from "@/components/settings/hosts/hosts-page-layout";
 import {
@@ -96,6 +99,8 @@ import {
 } from "@/lib/settings-environment-pages";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { RETURN_TO_SANDBOXES } from "@/stores/sandboxes/sandbox-page-request-store";
+import { noteSandboxRowPageOpened } from "@/stores/sandboxes/sandboxes-page-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import {
   readNotedDetailHostId,
@@ -1202,7 +1207,7 @@ function HostsPageHeaderActions(props: {
           type="button"
           variant="outline"
           size="sm"
-          disabled={!props.canEdit || props.batchPending}
+          disabled={props.batchPending}
           data-testid="hosts-update-batch-button"
           onClick={props.onOpenBatchUpdate}
         >
@@ -1241,6 +1246,31 @@ function shouldHideHostsDetail(input: {
     input.scope.vanishedSelection === null &&
     (input.selectedHostId === null ||
       input.selectedHostId !== input.detailHostId)
+  );
+}
+
+/**
+ * `transportReadOnly` keeps Personal's settings off a team's computer. What is
+ * changed on the person's own sandbox goes to that sandbox, or out on their
+ * own sign-in, so its details stay open while the window is on such a computer.
+ */
+function OwnSandboxConfigurationSource(props: {
+  readonly sandbox: HostScopeSandbox | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  const source = useConfigurationSource();
+  const own = props.sandbox?.ownerKind === "user";
+  const value = useMemo<ConfigurationSource>(
+    () =>
+      own && source.kind === "pool" && source.transportReadOnly === true
+        ? { ...source, transportReadOnly: false }
+        : source,
+    [own, source],
+  );
+  return (
+    <ConfigurationSourceContext.Provider value={value}>
+      {props.children}
+    </ConfigurationSourceContext.Provider>
   );
 }
 
@@ -1314,16 +1344,20 @@ function HostsPageDetailContent(props: {
                 data-testid="hosts-detail-pane"
                 className="flex min-h-0 min-w-0 flex-1 flex-col"
               >
-                <HostSettingsDetailPane
-                  key={
-                    props.detailScope.hostId === null
-                      ? undefined
-                      : props.detailScope.hostId
-                  }
-                  scope={props.detailScope}
-                  tab={props.tab}
-                  onSelectTab={props.onSelectTab}
-                />
+                <OwnSandboxConfigurationSource
+                  sandbox={props.detailScope.host?.sandbox ?? null}
+                >
+                  <HostSettingsDetailPane
+                    key={
+                      props.detailScope.hostId === null
+                        ? undefined
+                        : props.detailScope.hostId
+                    }
+                    scope={props.detailScope}
+                    tab={props.tab}
+                    onSelectTab={props.onSelectTab}
+                  />
+                </OwnSandboxConfigurationSource>
               </div>
             </HostOverviewPageContext.Provider>
           </HostSaveFeedbackProvider>
@@ -1331,6 +1365,22 @@ function HostsPageDetailContent(props: {
       </SaveAndNextQueueProvider>
     </HostsListNavigationContext.Provider>
   );
+}
+
+/**
+ * Opened from a row on Settings ▸ Sandboxes, the page starts at its top, where
+ * the way back is: the pane outlives the list, and on a phone keeps how far the
+ * list was scrolled.
+ */
+function useOpenedFromSandboxRow(): void {
+  useLayoutEffect(() => {
+    const { returnTo, reveal } = useHostsPageStore.getState();
+    // The way back outlasts one visit; the host asked for does not.
+    if (returnTo !== RETURN_TO_SANDBOXES || reveal === null) return;
+    noteSandboxRowPageOpened();
+    const pane = document.querySelector(PANEL_PANE_SELECTOR);
+    if (pane !== null) pane.scrollTop = 0;
+  }, []);
 }
 
 /**
@@ -1343,6 +1393,7 @@ function HostsPageDetailContent(props: {
 export function HostsPage(): ReactNode {
   const scope = useHostScope();
   const { tab, selectTab, scopePending } = useHostsPageTabSelection(scope);
+  useOpenedFromSandboxRow();
 
   return (
     <HostOverviewOpening>
@@ -1509,7 +1560,7 @@ function HostsPageBody(props: {
   ]);
   const [batchOwner, setBatchOwner] = useState<string | null>(null);
   const batchUpdateOpen = batchOwner !== null;
-  const canConfirmBatch = inventory.canEdit && batchOwner === batchScope;
+  const canConfirmBatch = batchOwner === batchScope;
   const batchLife = useRef(0);
   useLayoutEffect(() => {
     if (!batchUpdateOpen) return;
@@ -1621,7 +1672,6 @@ function HostsPageBody(props: {
       query={query}
       differs={differs}
       listSegment={listSegment}
-      canEdit={inventory.canEdit}
       reveal={reveal}
       onQueryChange={(next) => {
         bumpNavigationGeneration();

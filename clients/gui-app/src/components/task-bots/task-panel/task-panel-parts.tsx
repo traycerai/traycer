@@ -1,10 +1,11 @@
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { use, type ReactNode } from "react";
 import { NeedsYouDot } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
+import { useEpicShown } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import { needsYouAsk } from "./task-thread-state";
@@ -18,7 +19,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
  */
 export function PanelListHeading(props: {
   readonly label: string;
-  readonly count: number;
+  readonly count: number | null;
   readonly add: ReactNode;
 }): ReactNode {
   if (use(ListNamedByPanelHeaderContext)) return null;
@@ -26,8 +27,8 @@ export function PanelListHeading(props: {
     <PanelGroupHeading
       label={props.label}
       count={props.count}
-      add={props.add}
-      end={null}
+      add={null}
+      end={props.add}
     />
   );
 }
@@ -44,8 +45,8 @@ export function PanelGroupHeading(props: {
   readonly add: ReactNode;
   readonly end: ReactNode;
 }): ReactNode {
-  const loaded = useEpicSnapshotLoaded();
-  const count = props.count === 0 && !loaded ? null : props.count;
+  const shown = useEpicShown();
+  const count = props.count === 0 && !shown ? null : props.count;
   return (
     <div className="flex min-h-7 items-center gap-1.5 px-2 pt-2.5 pb-1 text-ui-xs tracking-wider text-muted-foreground uppercase">
       {props.lead ?? null}
@@ -75,6 +76,7 @@ export function PanelGroupHeading(props: {
  * one.
  */
 export function PanelIconButton(props: {
+  readonly disabled?: boolean;
   readonly label: string;
   /** Called with the button, for an action that returns focus to it later. */
   readonly onClick: (button: HTMLButtonElement) => void;
@@ -91,6 +93,7 @@ export function PanelIconButton(props: {
       <Button
         type="button"
         variant="ghost"
+        disabled={props.disabled}
         size={phone ? "icon-sm-touch" : "icon-xs"}
         aria-label={props.label}
         onClick={(event) => {
@@ -224,8 +227,8 @@ export function PanelEmpty(props: {
   readonly text: string | null;
   readonly action: ReactNode;
 }): ReactNode {
-  const loaded = useEpicSnapshotLoaded();
-  if (!loaded) return <PanelLoadingRows />;
+  const shown = useEpicShown();
+  if (!shown) return <PanelLoadingRows />;
   if (props.text === null) return null;
   return (
     <div className="flex flex-col items-start gap-2 px-2 py-3">
@@ -235,9 +238,33 @@ export function PanelEmpty(props: {
   );
 }
 
+// The shell owns the deadline and Retry. An attempt still running behind
+// a failed session keeps the loading rows until it too has an answer.
+export function OpeningList(props: {
+  readonly list: "bots" | "artifacts";
+  readonly children: ReactNode;
+}): ReactNode {
+  const session = use(EpicSessionPresentationContext);
+  if (session?.kind !== "failed" || session.successorPending)
+    return props.children;
+  return <PanelListFailure list={props.list} />;
+}
+
+export function PanelListFailure(props: {
+  readonly list: "bots" | "artifacts";
+}) {
+  return (
+    <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
+      {props.list === "bots"
+        ? "Couldn’t load all bots."
+        : "Couldn’t load artifacts."}
+    </p>
+  );
+}
+
 const LOADING_ROWS = ["first", "second", "third"] as const;
 
-function PanelLoadingRows(): ReactNode {
+export function PanelLoadingRows(): ReactNode {
   return (
     <div aria-busy="true" className="flex flex-col gap-1 px-2 py-1.5">
       <span className="sr-only">Loading</span>

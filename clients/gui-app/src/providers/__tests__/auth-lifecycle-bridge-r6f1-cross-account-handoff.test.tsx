@@ -52,6 +52,7 @@ import {
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { useWorktreeIntentStagingStore } from "@/stores/worktree/worktree-intent-staging-store";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * R7F1 needs a capture that is STILL RUNNING when the account changes, and the
@@ -216,7 +217,7 @@ function sendAndRejectUnrecordedPrompt(args: {
 }): void {
   const { harness, epicId, chatId, ownerId, text } = args;
   const action = harness.handle.store.getState().sendMessage({
-    content: plainContent(text),
+    content: sendable(plainContent(text)),
     sender: { type: "user", userId: ownerId },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(plainContent(text)),
@@ -272,7 +273,7 @@ function sendAndRejectHashOnlyPrompt(args: {
   const { harness, epicId, chatId, ownerId, text } = args;
   const content = hashOnlyContent(text);
   const action = harness.handle.store.getState().sendMessage({
-    content,
+    content: sendable(content),
     sender: { type: "user", userId: ownerId },
     settings: SETTINGS,
     attachments: buildAttachmentsFromJSONContent(content),

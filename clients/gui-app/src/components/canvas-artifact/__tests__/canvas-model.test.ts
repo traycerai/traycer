@@ -5,6 +5,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
   boardFrame,
+  canvasDrawnItems,
   canvasPageItems,
   canvasToolForKey,
   createCursorThrottle,
@@ -99,6 +100,18 @@ describe("canvasPageItems", () => {
     const items = canvasPageItems(snapshot, "page-missing", null);
     expect(items.boards).toEqual([]);
     expect(items.notes).toEqual([]);
+  });
+
+  it("draws a board and a note whose page was removed on the first page", () => {
+    // What a merge leaves when one person removes a page while another moves
+    // a board onto it.
+    const merged = snapshotFromFixture({
+      ...twoPageFile,
+      pages: twoPageFile.pages.slice(0, 1),
+    });
+    const items = canvasPageItems(merged, "page-1", null);
+    expect(items.boards.map(([path]) => path)).toContain(OTHER_PAGE);
+    expect(items.notes.map(([id]) => id)).toContain("note-explicit");
   });
 
   it("keeps boards in layout order", () => {
@@ -507,6 +520,53 @@ describe("boardFrame", () => {
         slotBudget: 1,
       }),
     ).toEqual(new Set([NEAR]));
+  });
+});
+
+describe("canvasDrawnItems", () => {
+  const frame = { x: 0, y: 0, w: 100, h: 100 };
+  const boards = {
+    "boards/first.html": frame,
+    "boards/gone.html": frame,
+    "boards/second.html": { ...frame, page: "page-2" },
+    "boards/lost.html": { ...frame, page: "page-removed" },
+  };
+  const files = new Set([
+    "boards/first.html",
+    "boards/second.html",
+    "boards/lost.html",
+  ]);
+
+  it("draws every page's boards, one on a removed page first, but none without a file", () => {
+    const drawn = canvasDrawnItems(
+      snapshotFromFixture({
+        pages: [
+          { id: "page-1", name: "Flow" },
+          { id: "page-2", name: "Details" },
+        ],
+        boards,
+        notes: {},
+        order: Object.keys(boards),
+      }),
+      files,
+    );
+    expect(drawn).toEqual({
+      pages: ["page-1", "page-2"],
+      boards: ["boards/first.html", "boards/lost.html", "boards/second.html"],
+    });
+  });
+
+  it("draws the boards of a layout with no pages", () => {
+    const drawn = canvasDrawnItems(
+      snapshotFromFixture({
+        pages: [],
+        boards: { "boards/first.html": frame },
+        notes: {},
+        order: ["boards/first.html"],
+      }),
+      null,
+    );
+    expect(drawn).toEqual({ pages: [""], boards: ["boards/first.html"] });
   });
 });
 

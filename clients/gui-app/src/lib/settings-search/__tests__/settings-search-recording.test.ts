@@ -16,6 +16,7 @@ const SOUNDTRACK_DESKTOP: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: true,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: true,
+  tracyOn: false,
 };
 
 const RECORDING_ANCHOR = "sounds-soundtrack-recording";

@@ -395,16 +395,23 @@ function ProposalFooter(
   const { environmentId, versionId, turnOnCount, view, evidence } = props;
   const { source, expectedState, changed, part } = props;
   const { userId } = useSandboxSetupIdentity();
-  const { openSetup } = useSandboxSetupEnvironment(environmentId);
   const action = useSandboxSetupVersionAction(
     environmentId,
     versionId,
     turnOnCount,
   );
-  const { ask, asked } = useAskSetupBot(source, {
+  const { ask, asked, askOffReason, needsDraft } = useAskSetupBot(
+    source,
+    props.failing,
+    {
+      environmentId,
+      os: view.os,
+    },
+  );
+  const { openSetup } = useSandboxSetupEnvironment(
     environmentId,
-    os: view.os,
-  });
+    evidence !== null && (changed || needsDraft),
+  );
   const onSave = useSaveFacts(props, changed);
   const [form, setForm] = useState<{
     readonly kind: SandboxSetupMessageKind;
@@ -455,6 +462,7 @@ function ProposalFooter(
           sourceChat: props.sourceChat,
           ask,
           asked,
+          askOffReason,
           openSetup: onDecided === undefined ? openSetup : null,
           savedByViewer: props.savedByViewer,
         });
@@ -611,10 +619,14 @@ function askOf(
 /** Asks the bot once: a second press while it works would only repeat it. */
 function useAskSetupBot(
   source: SandboxSetupProposalCardProps["source"],
+  failing: readonly SandboxSetupCheck[],
   target: SandboxSetupTarget,
 ): {
   readonly ask: ((prompt: string) => void) | undefined;
   readonly asked: boolean;
+  readonly needsDraft: boolean;
+  /** Why the bot can't be asked right now, or `null`. */
+  readonly askOffReason: string | null;
 } {
   const [asked, setAsked] = useState(false);
   const ask = askOf(source, target);
@@ -628,6 +640,12 @@ function useAskSetupBot(
             else void answer.then((given) => setAsked(given === "taken"));
           },
     asked,
+    needsDraft:
+      failing.length > 0 &&
+      source.kind === "transcript" &&
+      source.askFor !== undefined &&
+      ask === undefined,
+    askOffReason: ask?.offReason ?? null,
   };
 }
 
@@ -757,6 +775,7 @@ function proposalActions(input: {
   readonly ask: ((prompt: string) => void) | undefined;
   /** The bot has been asked, and one message is enough. */
   readonly asked: boolean;
+  readonly askOffReason: string | null;
   readonly openSetup: (() => void) | null;
   readonly savedByViewer: boolean;
 }): SandboxSetupFooterActions {
@@ -769,6 +788,7 @@ function proposalActions(input: {
     onPress: () => input.decide(intent),
     working: input.pendingAction === intent,
     disabled: pending,
+    offReason: null,
     opens: null,
   });
   const formFor = (
@@ -779,6 +799,7 @@ function proposalActions(input: {
     onPress: () => input.openForm(kind),
     working: false,
     disabled: pending,
+    offReason: null,
     opens: kind,
   });
   const askFor = (
@@ -792,6 +813,7 @@ function proposalActions(input: {
           onPress: () => ask(prompt),
           working: false,
           disabled: pending || input.asked,
+          offReason: pending || input.asked ? null : input.askOffReason,
           opens: null,
         };
   const go = (
@@ -802,6 +824,7 @@ function proposalActions(input: {
     onPress,
     working: false,
     disabled: false,
+    offReason: null,
     opens: null,
   });
   const openChat =

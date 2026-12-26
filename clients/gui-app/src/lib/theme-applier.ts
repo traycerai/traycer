@@ -13,7 +13,7 @@ import {
   type ThemePreset,
 } from "@/lib/theme-presets";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
-import { getBuiltinThemeColors } from "@/lib/themes/builtin-palettes";
+import { resolveThemeColors } from "@/lib/themes/builtin-palettes";
 import {
   themeTokenNames,
   type ThemeDefinition,
@@ -103,7 +103,7 @@ function applyFromState(): void {
   applyVariant(mode, preset);
   const root = window.document.documentElement;
   for (const token of themeTokenNames) root.style.removeProperty(`--${token}`);
-  const colors = { ...getBuiltinThemeColors(preset, mode), ...custom?.colors };
+  const colors = resolveThemeColors(preset, mode, custom?.colors);
   for (const [token, color] of Object.entries(colors)) {
     root.style.setProperty(`--${token}`, color);
   }

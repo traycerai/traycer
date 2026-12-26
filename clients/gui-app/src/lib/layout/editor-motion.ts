@@ -123,10 +123,10 @@ export function runLayoutEditorMotion(input: LayoutEditorMotionInput): void {
       // Nothing is gliding here, so `apply` would otherwise run in the very
       // task the door called it from - ahead of the commit for the work the
       // door has already scheduled, which on the way in is the sample tab's
-      // activation. `beginSession` fires `useLayoutRegion`'s subscription
-      // synchronously, so against an uncommitted activation it reads the
-      // OUTGOING surface's `visible` and registers that tab's instances for a
-      // commit; a deep-link target then rings a node in the tab being hidden.
+      // activation. Regions register in the draw that `beginSession` causes.
+      // With the activation uncommitted, that draw can still find the OUTGOING
+      // surface shown and register that tab's instances for a commit; a
+      // deep-link target then rings a node in the tab being hidden.
       // Landing that commit first is what the transition path gets
       // for free by running a frame later.
       flushSync(noop);

@@ -15,6 +15,8 @@ import {
   processReleasedHosts,
   type HostInstance,
 } from "@traycer-clients/shared/host-transport/released-sign-on";
+import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
+import { isUsableHostToken } from "@traycer-clients/shared/auth/host-token-store";
 import {
   clearHostDoorState,
   clearHostDoorStateOfKind,
@@ -150,6 +152,22 @@ export function noteHostTokenRefusal(
 ): void {
   if (hostAdmittedNow(hostId)) return;
   noteHostDoorState({ hostId, kind, detail: null });
+}
+
+/**
+ * A pass newly stored for a computer answers the states a failed mint raised.
+ * An admission clears them too, but a sleeping computer admits nothing, and
+ * its own state has to show.
+ */
+export function clearDoorStatesOnNewHostToken(
+  tokens: Pick<HostTokenSource, "current" | "subscribe">,
+): () => void {
+  return tokens.subscribe(({ userId, hostId }) => {
+    const held = tokens.current(userId, hostId);
+    if (held === null || !isUsableHostToken(held, Date.now())) return;
+    clearHostDoorStateOfKind(hostId, "token-unavailable");
+    clearHostDoorStateOfKind(hostId, "token-expired");
+  });
 }
 
 export function noteHostTokenRenewal(hostId: string, delayed: boolean): void {

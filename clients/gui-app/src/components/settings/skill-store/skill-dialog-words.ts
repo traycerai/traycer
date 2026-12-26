@@ -6,6 +6,7 @@ import {
   type SkillDerivation,
   type SkillMode,
   type SkillOwner,
+  type SkillPullRequest,
   type SkillSetting,
   type SkillSource,
   type SkillWithCopy,
@@ -13,6 +14,7 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   authorNameInLine,
+  authorNames,
   DECIDE_FIRST,
   frozenDescription,
   sourceUpdateName,
@@ -405,8 +407,13 @@ export function waitingLine(who: string, removes: boolean): string {
 }
 
 /** A pull request still open on a followed skill. */
-export function pullRequestLine(who: string, number: number): string {
-  return `${who} proposed a change in pull request #${String(number)}.`;
+export function pullRequestLine({
+  by,
+  alsoBy,
+  number,
+}: SkillPullRequest): string {
+  const what = alsoBy.length === 0 ? "a change" : "changes";
+  return `${authorNames([by, ...alsoBy])} proposed ${what} in pull request #${String(number)}.`;
 }
 
 /** A review's title line: what is asked, and by whom. */

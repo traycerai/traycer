@@ -7,10 +7,13 @@ import { hostRpcRegistry } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   chatFindUpgradeV10ToV11,
+  chatFindUpgradeV11ToV12,
   chatFindV10,
   chatFindV11,
+  chatFindV12,
 } from "@traycer/protocol/host/chat-find/contracts";
 import {
+  CHAT_FIND_MAX_IDS,
   CHAT_FIND_MAX_PAGE_SIZE,
   CHAT_FIND_MAX_QUERY_CHARS,
   chatFindRequestSchema,
@@ -29,17 +32,18 @@ const baseRequest = {
 };
 
 describe("chat.find is optional, not floor", () => {
-  it("is served at 1.0 and 1.1 with an unsupported degrade", () => {
+  it("is served at 1.0, 1.1 and 1.2 with an unsupported degrade", () => {
     expect(hostRpcRegistry[METHOD].degrade).toEqual({ kind: "unsupported" });
     expect(hostRpcRegistry[METHOD][1].versions[0]?.contract).toBe(chatFindV10);
     expect(hostRpcRegistry[METHOD][1].versions[1]?.contract).toBe(chatFindV11);
+    expect(hostRpcRegistry[METHOD][1].versions[2]?.contract).toBe(chatFindV12);
 
     const split = splitConnectionManifest(
       hostRpcRegistry,
       RELEASED_FLOOR_METHOD_NAMES,
       SERVES_EVERY_INSTALLED_MAJOR,
     );
-    expect(split.optionalManifest[METHOD]).toEqual({ major: 1, minor: 1 });
+    expect(split.optionalManifest[METHOD]).toEqual({ major: 1, minor: 2 });
     expect(split.manifest[METHOD]).toBeUndefined();
   });
 });
@@ -51,6 +55,14 @@ describe("chat.find 1.0 to 1.1", () => {
       ...request,
       corpus: "transcript",
     });
+  });
+});
+
+describe("chat.find 1.1 to 1.2", () => {
+  it("leaves a 1.1 request as it is, naming no ids", () => {
+    expect(chatFindUpgradeV11ToV12.upgradeRequest(baseRequest)).toEqual(
+      baseRequest,
+    );
   });
 });
 
@@ -73,6 +85,10 @@ describe("chatFindRequestSchema bounds", () => {
     ],
     ["limit 0", { limit: 0 }],
     ["a limit over the cap", { limit: CHAT_FIND_MAX_PAGE_SIZE + 1 }],
+    [
+      "more ids than the cap",
+      { ids: Array.from({ length: CHAT_FIND_MAX_IDS + 1 }, () => "chat-2") },
+    ],
   ])("rejects %s", (_name, patch) => {
     expect(
       chatFindRequestSchema.safeParse({ ...baseRequest, ...patch }).success,

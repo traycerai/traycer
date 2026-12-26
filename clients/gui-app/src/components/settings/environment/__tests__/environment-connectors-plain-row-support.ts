@@ -1,3 +1,4 @@
+import { withRouter } from "@/__tests__/connector-router";
 import {
   ALL_METHODS,
   handlers,
@@ -8,22 +9,19 @@ import {
   newWorld,
 } from "./environment-connectors-github-test-support";
 import { Fragment, createElement } from "react";
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import { expect } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
+import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
-import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import type {
+  ConnectorApproval,
+  EnvironmentConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import {
   CONNECTOR_SERVICES_PATH,
   EMPTY_ACTION_SNAPSHOT,
@@ -42,12 +40,30 @@ import {
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { declaredServer, negotiateMethods } from "./mcp-skills-test-support";
+import type {
+  BotConnectorSettingsClient,
+  BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type {
+  BotConnectorSettingsRequest,
+  BotConnectorSettingsResult,
+} from "@traycer-clients/shared/host-client/bot-connector-settings";
+import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import {
+  TEAM_TEST_VIEWER,
   controlTeamSignIn,
   mountSignedInTeamPage,
   poolSource,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
+import {
+  connectorNamed,
+  standingOf,
+  offeredBy,
+  rowButton,
+  waitForOffer,
+  choose,
+} from "./connector-list-test-support";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 
 export const REVISION_POLL_MS = 5_000;
@@ -149,67 +165,14 @@ export function slackServiceRow(
   };
 }
 
-/** All rendered list items whose display title matches `label` exactly. */
-export function itemsNamed(label: string): HTMLElement[] {
-  return screen
-    .getAllByRole("listitem")
-    .filter(
-      (item) => within(item).queryByText(label, { exact: true }) !== null,
-    );
-}
-
-/** The single rendered list item named `label`, throwing otherwise. */
-export function requireSingleItem(label: string): HTMLElement {
-  const matches = itemsNamed(label);
-  expect(matches).toHaveLength(1);
-  const item = matches.at(0);
-  if (item === undefined) throw new Error(`Missing list item for ${label}.`);
-  return item;
-}
-
-/** What a row lets a person press, leaving out the buttons that only expand something. */
-export function rowActions(row: HTMLElement): string[] {
-  return within(row)
-    .queryAllByRole("button")
-    .filter((button) => !button.hasAttribute("aria-expanded"))
-    .map((button) => button.getAttribute("aria-label") ?? button.textContent);
-}
-
-/** The group heading a rendered row is listed under, or "" before headings draw. */
-export function headingOver(row: HTMLElement): string {
-  let node = row.previousElementSibling;
-  while (node !== null && node.getAttribute("role") !== "presentation")
-    node = node.previousElementSibling;
-  return node?.textContent ?? "";
-}
-
 /** Asserts that a rendered row shows active return wait controls for `name`. */
 export function expectWaitingRow(row: HTMLElement, name: string): void {
-  expect(within(row).getByText(`Waiting for ${name}`)).toBeTruthy();
+  expect(standingOf(row)).toBe(`Waiting for ${name}`);
+  // "Having trouble?" only opens a menu, so `offeredBy` leaves it out.
+  expect(offeredBy(row)).toEqual(["Cancel"]);
   expect(
-    within(row).getByRole("button", { name: "Enter return code" }),
+    within(row).getByRole("button", { name: "Having trouble?" }),
   ).toBeTruthy();
-  expect(within(row).getByRole("button", { name: "Cancel" })).toBeTruthy();
-}
-
-/** Asserts that `row` is a plain catalogue row without switch, Remove, or Disconnect. */
-export function expectPlainRow(row: HTMLElement, label: string): void {
-  expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy();
-  expect(within(row).queryByRole("button", { name: "Disconnect" })).toBeNull();
-  expect(within(row).queryByRole("switch")).toBeNull();
-  expect(
-    within(row).queryByRole("button", { name: `Remove ${label}` }),
-  ).toBeNull();
-  expect(within(row).queryByText("Connected", { exact: true })).toBeNull();
-}
-
-/** Asserts that `row` is a plain catalogue row with enabled Connect. */
-export function expectPlainConnectRow(row: HTMLElement, label: string): void {
-  expectPlainRow(row, label);
-  expect(within(row).getByRole("button", { name: "Connect" })).toHaveProperty(
-    "disabled",
-    false,
-  );
 }
 
 export function mountEnvPage(options: {
@@ -255,6 +218,9 @@ export function defaultSlackDisconnectedService(): EnvironmentConnectorSummary {
 }
 
 export const REFUSED_LINE = "This connector changed. Try again.";
+/** What a row of the list says for a Connect refused as changed. */
+export const LIST_CHANGED_LINE =
+  "The connector changed while you were connecting";
 export const SERVICES_READ = `GET ${CONNECTOR_SERVICES_PATH}`;
 export const CUSTOM_NAME = "my-tools";
 const CUSTOM_SERVER_ID = "33333333-3333-4333-8333-333333333333";
@@ -353,7 +319,7 @@ export function openSettings(harness: TeamPageHarness) {
       open ? createElement(EnvironmentMcpServersPage) : null,
       createElement(EnvironmentBPerson),
     );
-  const view = render(tree(true), { wrapper: harness.Wrapper });
+  const view = render(tree(true), { wrapper: withRouter(harness) });
   return {
     close: () => view.rerender(tree(false)),
     reopen: () => view.rerender(tree(true)),
@@ -394,15 +360,37 @@ export async function settled(harness: TeamPageHarness): Promise<void> {
   });
 }
 
-export async function press(row: string, button: string): Promise<void> {
-  const control = await waitFor(() => {
-    const found = within(requireSingleItem(row)).getByRole("button", {
-      name: button,
-    });
-    expect(found).toHaveProperty("disabled", false);
-    return found;
+/**
+ * The page is drawn and has read everything. Not `findBy`: it gives up after
+ * 1 s of real time, which a cold first draw of this page can pass on a slow
+ * machine. The case's own limit still ends the wait.
+ */
+export function searchDrawn(harness: TeamPageHarness): Promise<void> {
+  return new Promise((resolve) => {
+    const look = (): void => {
+      const box = document.body.querySelector(
+        '[aria-label="Search connectors"]',
+      );
+      if (box === null || harness.queryClient.isFetching() !== 0) return;
+      observer.disconnect();
+      unsubscribe();
+      resolve();
+    };
+    const observer = new MutationObserver(look);
+    const unsubscribe = harness.queryClient.getQueryCache().subscribe(look);
+    observer.observe(document.body, { childList: true, subtree: true });
+    look();
   });
-  fireEvent.click(control);
+}
+
+/** Does `action` on the connector named `name` once it is offered and free. */
+export async function press(name: string, action: string): Promise<void> {
+  await waitForOffer(() => {
+    const row = connectorNamed(name);
+    expect(offeredBy(row)).toContain(action);
+    expect(rowButton(row, action)?.hasAttribute("disabled")).not.toBe(true);
+  });
+  choose(connectorNamed(name), action);
 }
 
 /** Answers every request to `route` with `answer` until the returned restore. */
@@ -438,6 +426,30 @@ export function disconnectRoute(provider: string): string {
   return `POST /api/v3/environments/env-a/connector-services/${provider}/disconnect`;
 }
 
+/** Settings over a services read alone, as `role` sees it. */
+export function mountServiceRows(
+  role: "editor" | "viewer",
+  services: () => readonly EnvironmentConnectorSummary[],
+): TeamPageHarness {
+  return mountServiceRowsOf(poolSource(role), services);
+}
+
+export function mountServiceRowsOf(
+  source: ConfigurationSource,
+  services: () => readonly EnvironmentConnectorSummary[],
+): TeamPageHarness {
+  negotiateMethods(ALL_METHODS);
+  const harness = mountSignedInTeamPage(
+    source,
+    handlers({ servers: () => [], hostServers: [] }),
+  );
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+    status: 200,
+    text: JSON.stringify({ connectors: services() }),
+  }));
+  return harness;
+}
+
 /** A service's row holding one install, until its disconnect lands. */
 export function mountHeldServiceRow(options: {
   readonly provider: "discord" | "sentry" | "teams";
@@ -449,15 +461,10 @@ export function mountHeldServiceRow(options: {
   readonly connect: () => void;
   readonly leave: () => void;
 } {
-  negotiateMethods(ALL_METHODS);
   const { provider, teamsAddUrl } = options;
   let status = options.status;
   let held = true;
-  const harness = mountSignedInTeamPage(
-    poolSource(options.role),
-    handlers({ servers: () => [], hostServers: [] }),
-  );
-  const heldRow = () => ({
+  const heldRow = (): EnvironmentConnectorSummary => ({
     catalogueId: provider,
     tools: null,
     events: {
@@ -478,27 +485,22 @@ export function mountHeldServiceRow(options: {
     actionSnapshot: HELD_INSTALL_SNAPSHOT,
     ...(teamsAddUrl === null ? {} : { teamsAddUrl }),
   });
-  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
-    status: 200,
-    text: JSON.stringify({
-      connectors: [
-        held
-          ? heldRow()
-          : {
-              catalogueId: provider,
-              tools: null,
-              events: { status: "disconnected", installs: [] },
-              actionSnapshot: EMPTY_ACTION_SNAPSHOT,
-            },
-      ],
-    }),
-  }));
+  const harness = mountServiceRows(options.role, () => [
+    held
+      ? heldRow()
+      : {
+          catalogueId: provider,
+          tools: null,
+          events: { status: "disconnected", installs: [] },
+          actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+        },
+  ]);
   harness.cloudResponses.set(disconnectRoute(provider), () => {
     held = false;
     return { status: 200, text: JSON.stringify({ status: "disconnected" }) };
   });
   const view = render(createElement(EnvironmentMcpServersPage), {
-    wrapper: harness.Wrapper,
+    wrapper: withRouter(harness),
   });
   return {
     harness,
@@ -508,3 +510,144 @@ export function mountHeldServiceRow(options: {
     },
   };
 }
+
+/** Answers one bot for each named provider's install. */
+export class OneBotUsageClient implements BotConnectorSettingsClient {
+  private readonly providers: readonly (
+    | "slack"
+    | "gitlab"
+    | "sentry"
+    | "pagerduty"
+  )[];
+
+  constructor(
+    ...providers: readonly ("slack" | "gitlab" | "sentry" | "pagerduty")[]
+  ) {
+    this.providers = providers;
+  }
+
+  private readonly signInValue: BotConnectorSignIn = {
+    identity: TEAM_TEST_VIEWER,
+    session: 1,
+    credential: 1,
+  };
+
+  signIn(): BotConnectorSignIn {
+    return this.signInValue;
+  }
+
+  subscribe(): () => void {
+    return () => undefined;
+  }
+
+  protected botsOf(provider: "slack" | "gitlab" | "sentry" | "pagerduty") {
+    return [
+      {
+        taskId: `${provider}-task`,
+        botOwnerKey: `${provider}-owner`,
+        botChatId: `${provider}-chat`,
+        title: `${provider} bot`,
+      },
+    ];
+  }
+
+  send(
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> {
+    if (request.op !== "usage.list")
+      return Promise.resolve({ kind: "not_found" });
+    const usage: ConnectorUsageResponse = {
+      environmentId: "env-a",
+      installs: this.providers.map((provider) => ({
+        provider,
+        installKey: SLACK_INSTALL_KEY,
+        ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
+        complete: true,
+        total: this.botsOf(provider).length,
+        bots: this.botsOf(provider),
+      })),
+    };
+    return Promise.resolve({ kind: "ok", answer: { op: "usage.list", usage } });
+  }
+}
+
+/** Answers that no bot uses each named provider's install. */
+export class NoBotUsageClient extends OneBotUsageClient {
+  protected override botsOf() {
+    return [];
+  }
+}
+
+/**
+ * Sentry's events at Acme, on the install `OneBotUsageClient` counts bots for.
+ * `approval` is what only people who may change connectors are sent.
+ */
+export function sentryServiceRow(state: {
+  readonly status: "connected" | "awaiting_approval" | "disconnected";
+  readonly statusReason: string | null;
+  readonly approval: ConnectorApproval | null;
+  /** Its tools server's sign-in, or null where the row has no tools. */
+  readonly tools: "disconnected" | null;
+}): EnvironmentConnectorSummary {
+  const { status, statusReason, approval } = state;
+  return {
+    catalogueId: "sentry",
+    tools:
+      state.tools === null ? null : { status: state.tools, serverId: null },
+    events: {
+      status,
+      installs: [
+        {
+          id: SLACK_INSTALL_KEY,
+          environmentId: "env-a",
+          provider: "sentry",
+          vendorAccountId: "org-acme",
+          vendorAccountLabel: "Acme",
+          botAddress: null,
+          status,
+          statusReason,
+          ...(approval === null ? {} : { approval }),
+        },
+      ],
+    },
+    actionSnapshot: SENTRY_ACTION_SNAPSHOT,
+  };
+}
+
+/** PagerDuty's events at acme, on the install `OneBotUsageClient` counts bots for. */
+export function pagerDutyServiceRow(state: {
+  readonly status: "connected" | "disconnected";
+  readonly statusReason: string | null;
+  readonly tools: EnvironmentConnectorSummary["tools"];
+}): EnvironmentConnectorSummary {
+  const { status, statusReason, tools } = state;
+  return {
+    catalogueId: "pagerduty",
+    tools,
+    events: {
+      status,
+      installs: [
+        {
+          id: SLACK_INSTALL_KEY,
+          environmentId: "env-a",
+          provider: "pagerduty",
+          vendorAccountId: "account-acme",
+          vendorAccountLabel: "acme",
+          botAddress: null,
+          status,
+          statusReason,
+        },
+      ],
+    },
+    actionSnapshot: SENTRY_ACTION_SNAPSHOT,
+  };
+}
+
+export const SENTRY_ACTION_SNAPSHOT = {
+  tools: null,
+  install: {
+    installKey: SLACK_INSTALL_KEY,
+    ownershipGeneration: SLACK_OWNERSHIP_GENERATION,
+    credentialRevision: 1,
+  },
+} as const;

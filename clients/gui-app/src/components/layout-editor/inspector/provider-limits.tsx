@@ -198,14 +198,17 @@ function providerLimitsAvailability(
     kind: "layout-region",
     regionId: "usageLimits",
     row,
-    label: "Open Layout",
+    label: "Open Usage and resources",
   });
   if (!usageShown) {
-    return disabledBy("Usage limits are hidden in Layout.", jump(null));
+    return disabledBy(
+      "Usage limits are hidden in Usage and resources.",
+      jump(null),
+    );
   }
   if (providerHidden) {
     return disabledBy(
-      "Hidden in Layout > Usage limits > Profiles.",
+      "Hidden in Usage and resources > Usage limits > Profiles.",
       jump(providerId),
     );
   }

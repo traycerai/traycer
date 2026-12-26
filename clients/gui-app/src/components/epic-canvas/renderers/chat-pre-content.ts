@@ -11,6 +11,7 @@ import type {
   HostReachabilityStatus,
 } from "@/hooks/agent/use-host-reachability";
 import {
+  CHAT_MOVE_FAILED,
   fatalRemedyIsHostUpdate,
   taskVerdictCopy,
 } from "@/lib/chats/fatal-close-copy";
@@ -865,6 +866,15 @@ function describeFatalCopy(
       reportTitle: verdict.title,
       offersHostUpdate: false,
       offersTryAgain: verdict.offersTryAgain,
+    };
+  }
+  if (details.code === CHAT_MOVE_FAILED) {
+    return {
+      paneTitle: `This ${chatNoun(chatKind)} couldn’t move to ${tileHostName(hostLabel)}.`,
+      detail: reason,
+      reportTitle: "This agent could not be moved",
+      offersHostUpdate: false,
+      offersTryAgain: true,
     };
   }
   return {

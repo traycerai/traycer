@@ -74,6 +74,8 @@ function threadDestination(
   if (
     chat?.chatKind !== "thread" ||
     !target ||
+    (target.chatKind === "bot" ? target.id : target.threadOf) !==
+      chat.threadOf ||
     isSetAside(target) ||
     target.archivedAt !== null ||
     id === (chat.originThreadId ?? chat.threadOf) ||

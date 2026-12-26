@@ -1,4 +1,8 @@
-import type { LayoutArrangement } from "@/lib/layout/layout-arrangement";
+import {
+  TASK_TITLE_ACTION_IDS,
+  type LayoutArrangement,
+  type TaskTitleActionId,
+} from "@/lib/layout/layout-arrangement";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 
@@ -34,4 +38,18 @@ export function writeArrangementField<K extends keyof LayoutArrangement>(
   value: LayoutArrangement[K],
 ): void {
   writeArrangement({ ...useLayoutStore.getState().arrangement, [key]: value });
+}
+
+/** One of the task menu's actions shown as a button beside the task's title, or not. */
+export function setTaskTitleAction(
+  id: TaskTitleActionId,
+  shown: boolean,
+): void {
+  const chosen = useLayoutStore.getState().arrangement.taskTitleActions;
+  writeArrangementField(
+    "taskTitleActions",
+    TASK_TITLE_ACTION_IDS.filter((entry) =>
+      entry === id ? shown : chosen.includes(entry),
+    ),
+  );
 }

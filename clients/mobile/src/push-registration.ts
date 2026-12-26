@@ -1080,7 +1080,8 @@ export class MobilePushRegistration {
     };
   }
 
-  private emitClick(payload: unknown): void {
+  /** Hands the GUI a press, held until it subscribes: a tap or a chat link. */
+  emitClick(payload: unknown): void {
     if (this.clickHandler !== null) {
       this.clickHandler(payload);
       return;
@@ -2008,9 +2009,13 @@ function readString(value: unknown): string | null {
  * approval, an interview, a drafted feedback block or an agent's request, with
  * the host it came from - opens that target, as the same row does from the
  * notification center. Otherwise it is chat when both ids exist, epic when
- * only the epic does. Anything less returns `{}`, which the bridge parses as
- * `unknown` and answers by opening the notification center - the honest
- * fallback, never a dropped tap.
+ * only the epic does. A row about a sandbox setup opens that setup when it has
+ * no chat, or one the person can no longer open, one about a connector opens
+ * the Connectors page it names, and one about an approved connection opens
+ * Connectors on that service. A row that names a message of its chat, a bot's
+ * told answer, opens the chat there. Anything less returns `{}`,
+ * which the bridge parses as `unknown` and answers by opening the notification
+ * center - the honest fallback, never a dropped tap.
  */
 export function activationPayloadFromPushData(data: unknown): unknown {
   const record = isRecord(data) ? data : {};
@@ -2021,14 +2026,11 @@ export function activationPayloadFromPushData(data: unknown): unknown {
   const target =
     epicId !== null && originHostId !== null
       ? exactPushTarget(record, epicId, chatId)
-      : null;
+      : connectorsPagePushTarget(record);
   const route =
     target ??
-    (epicId !== null && chatId !== null
-      ? { kind: "chat", epicId, chatId }
-      : epicId !== null
-        ? { kind: "epic", epicId }
-        : null);
+    connectorsPushTarget(record) ??
+    coarsePushRoute(record, epicId, chatId);
   if (entryId === null || route === null) return {};
   return {
     kind: "notificationActivation",
@@ -2037,6 +2039,60 @@ export function activationPayloadFromPushData(data: unknown): unknown {
     feed: { source: "cloud", id: entryId },
     originHostId,
   };
+}
+
+/** Where a push that names no exact target goes, `null` when nowhere. */
+function coarsePushRoute(
+  record: Record<string, unknown>,
+  epicId: string | null,
+  chatId: string | null,
+): Record<string, unknown> | null {
+  const setup = setupPushTarget(record);
+  if (epicId !== null && chatId !== null) {
+    const messageId = readString(record.messageId);
+    return {
+      kind: "chat",
+      epicId,
+      chatId,
+      ...(messageId === null ? {} : { messageId }),
+      ...(setup === null ? {} : { ifGone: setup }),
+    };
+  }
+  if (setup !== null) return setup;
+  return epicId === null ? null : { kind: "epic", epicId };
+}
+
+/** The service a push says can be connected now, in its environment. */
+function connectorsPushTarget(
+  record: Record<string, unknown>,
+): Record<string, string> | null {
+  const environmentId = readString(record.connectorEnvironmentId);
+  const catalogueId = readString(record.connectorCatalogueId);
+  return environmentId === null || catalogueId === null
+    ? null
+    : { kind: "connectors", environmentId, catalogueId };
+}
+
+/** The sandbox setup a push is about, by its environment and system. */
+function setupPushTarget(
+  record: Record<string, unknown>,
+): Record<string, string> | null {
+  const environmentId = readString(record.setupEnvironmentId);
+  const os = readString(record.setupOs);
+  return environmentId === null || os === null
+    ? null
+    : { kind: "sandboxSetup", environmentId, os };
+}
+
+/** The Connectors page a push is about, by its configuration and service. */
+function connectorsPagePushTarget(
+  record: Record<string, unknown>,
+): Record<string, string> | null {
+  const configurationId = readString(record.connectorsConfigurationId);
+  const service = readString(record.connectorService);
+  return configurationId === null || service === null
+    ? null
+    : { kind: "connectorsPage", configurationId, service };
 }
 
 /** The route a push's exact-target fields name, or `null` when it names none. */

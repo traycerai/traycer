@@ -591,6 +591,7 @@ describe("AuthService cloud calls", () => {
       ).resolves.toEqual({
         kind: "ok",
         list: {
+          environmentRevision: null,
           profileSyncEnabled: false,
           providers: [],
           removedProfiles: [],

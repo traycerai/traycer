@@ -123,6 +123,7 @@ function caller(): Caller {
       onCanvasZoom: () => log.push("zoom"),
       onCanvasPan: () => log.push("pan"),
       onRelativeLink: (href) => log.push(`link:${href}`),
+      onFileUnavailable: (src) => log.push(`missing:${src.split("/").at(-1)}`),
     },
   };
 }
@@ -237,6 +238,7 @@ const CANVAS_ELEMENT = {
 
 /** One of everything a proven page can report to the frame's caller. */
 function reportEverything(page: ServedPage): void {
+  page.miss("plan.png");
   page.notify("ui/notifications/size-changed", { width: 30, height: 40 });
   page.notify("traycer/canvas/page-error", { message: "boom", stack: null });
   page.notify("traycer/canvas/text-selection", { selection: null });
@@ -341,9 +343,139 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     next.ready();
     await flush();
     expect(onScreen(TITLE)).toBe(next.iframe);
+    next.painted();
     expect(iframes(TITLE)).toEqual([next.iframe]);
     expect(first.iframe.isConnected).toBe(false);
   });
+
+  it("covers the new page with the old one, inert and unnamed, until the new one has painted", async () => {
+    const { owner, first, reload } = await mountBoard(primed);
+    const oldBridge = owner.bridges.at(-1);
+    await reload(2);
+    const next = pageIn(waitingFrame(TITLE));
+    await next.serve();
+
+    // The old one last in the order of the DOM would cover nothing.
+    expect(iframes(TITLE)).toEqual([first.iframe, next.iframe]);
+    expect(first.iframe.hasAttribute("inert")).toBe(true);
+    expect(first.iframe.hasAttribute("title")).toBe(false);
+    expect(first.iframe.classList.contains("invisible")).toBe(false);
+    expect(first.iframe.classList.contains("absolute")).toBe(true);
+    expect(next.iframe.hasAttribute("inert")).toBe(false);
+    expect(onScreen(TITLE)).toBe(next.iframe);
+    expect(owner.refs.at(-1)).toBe(next.iframe);
+    expect(owner.bridges.at(-1)).not.toBeNull();
+    expect(owner.bridges.at(-1)).not.toBe(oldBridge);
+
+    next.painted();
+
+    expect(iframes(TITLE)).toEqual([next.iframe]);
+    expect(onScreen(TITLE)).toBe(next.iframe);
+  });
+
+  it.each(["the old page", "an app field"] as const)(
+    "with the keyboard in %s, only a page that is leaving gives it up",
+    async (had) => {
+      const { first, reload } = await mountBoard(primed);
+      const input = appInput();
+      blurAsABrowserDoes(first.iframe);
+      act(() => (had === "the old page" ? first.iframe : input).focus());
+      await reload(2);
+      const next = pageIn(waitingFrame(TITLE));
+      await next.serve();
+
+      expect(iframes(TITLE)).toEqual([first.iframe, next.iframe]);
+      expect(document.activeElement).toBe(
+        had === "the old page" ? document.body : input,
+      );
+    },
+  );
+
+  it("uncovers a page that never reports a paint after a second, and not before", async () => {
+    const { first, reload } = await mountBoard(primed);
+    await reload(2);
+    const next = pageIn(waitingFrame(TITLE));
+    await next.serve();
+
+    await advance(999);
+    expect(iframes(TITLE)).toEqual([first.iframe, next.iframe]);
+
+    await advance(1);
+    expect(iframes(TITLE)).toEqual([next.iframe]);
+  });
+
+  it("uncovers at once a page that painted while it waited", async () => {
+    const { reload } = await mountBoard(primed);
+    await reload(2);
+    const next = pageIn(waitingFrame(TITLE));
+    // Proven, and painted before the answer that lets it take the screen.
+    next.open();
+    next.painted();
+    await flush();
+
+    expect(onScreen(TITLE)).toBe(next.iframe);
+    expect(iframes(TITLE)).toEqual([next.iframe]);
+  });
+
+  it("lets nothing from the leaving page reach the caller, not even a paint", async () => {
+    const { owner, first, reload } = await mountBoard(primed);
+    await reload(2);
+    const next = pageIn(waitingFrame(TITLE));
+    await next.serve();
+    const gestures: EventTarget[] = [];
+    container(TITLE).addEventListener(SANDBOX_SCROLL_GESTURE_EVENT, (event) => {
+      if (event.target !== null) gestures.push(event.target);
+    });
+    const before = owner.log.length;
+
+    reportEverything(first);
+    first.painted();
+    // A load it was not asked for, which the page on screen reports.
+    first.load();
+    await flush();
+
+    expect(iframes(TITLE)).toEqual([first.iframe, next.iframe]);
+    expect(owner.log.slice(before)).toEqual([]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(gestures).toEqual([]);
+
+    next.painted();
+    await flush();
+
+    expect(first.iframe.isConnected).toBe(false);
+    expect(owner.log.slice(before)).toEqual([]);
+  });
+
+  it.each(["the paint", "the limit"] as const)(
+    "holds a further edit's page back until %s, under one old page at most",
+    async (uncovered) => {
+      const { first, reload } = await mountBoard(primed);
+      await reload(2);
+      const second = pageIn(waitingFrame(TITLE));
+      await second.serve();
+
+      await reload(3);
+      const newest = iframes(TITLE)[2];
+      const third = pageIn(newest);
+      await third.serve();
+      await advance(999);
+
+      expect(iframes(TITLE)).toEqual([first.iframe, second.iframe, newest]);
+      expect(onScreen(TITLE)).toBe(second.iframe);
+
+      if (uncovered === "the paint") second.painted();
+      else await advance(1);
+      await flush();
+
+      expect(onScreen(TITLE)).toBe(newest);
+      expect(iframes(TITLE)).toEqual([second.iframe, newest]);
+
+      if (uncovered === "the paint") third.painted();
+      else await advance(1_000);
+
+      expect(iframes(TITLE)).toEqual([newest]);
+    },
+  );
 
   it.each<{
     readonly name: string;
@@ -408,6 +540,7 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     await flush();
 
     expect(onScreen(TITLE)).toBe(next.iframe);
+    expect(iframes(TITLE)).toEqual([next.iframe]);
     expect(owner.log.slice(before)).toEqual([
       "source:null",
       "ref:null",
@@ -417,6 +550,38 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
       "bridge",
       "status:crashed",
     ]);
+  });
+
+  it("uncovers at once a page that crashes while it is still covered", async () => {
+    const { owner, reload } = await mountBoard(primed);
+    await reload(2);
+    const next = pageIn(waitingFrame(TITLE));
+    await next.serve();
+    expect(iframes(TITLE)).toHaveLength(2);
+
+    // A load the page was not asked for.
+    next.load();
+    await flush();
+
+    expect(owner.log).toContain("status:crashed");
+    expect(iframes(TITLE)).toEqual([next.iframe]);
+  });
+
+  it("drops the old page and reloads in place when a covered page crashes with a further edit waiting", async () => {
+    const { first, reload } = await mountBoard(primed);
+    await reload(2);
+    const second = pageIn(waitingFrame(TITLE));
+    await second.serve();
+    await reload(3);
+    const third = iframes(TITLE)[2];
+
+    // A load the page was not asked for.
+    second.load();
+    await flush();
+
+    for (const gone of [first.iframe, second.iframe, third])
+      expect(gone.isConnected).toBe(false);
+    expect(iframes(TITLE)).toEqual([onScreen(TITLE)]);
   });
 
   it("lets nothing from the waiting page reach the caller", async () => {
@@ -453,6 +618,7 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     reportEverything(first);
     await flush();
     expect(owner.log.slice(before)).toEqual([
+      "missing:plan.png",
       { size: { width: 30, height: 40 } },
       { pageError: "boom" },
       "text-selection",
@@ -487,6 +653,7 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     next.notify("ui/notifications/size-changed", { width: 1, height: 2 });
     next.notify("ui/notifications/size-changed", { width: 30, height: 40 });
     next.notify("traycer/canvas/page-error", { message: "boom", stack: null });
+    for (const path of ["plan.png", "icon.png", "plan.png"]) next.miss(path);
     const before = owner.log.length;
 
     await act(async () => {
@@ -507,6 +674,8 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
       "status:ready",
       { size: { width: 30, height: 40 } },
       { pageError: "boom" },
+      "missing:plan.png",
+      "missing:icon.png",
     ]);
     expect(owner.refs.at(-1)).toBe(next.iframe);
     expect(owner.bridges.at(-1)).not.toBeNull();
@@ -537,11 +706,52 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
 
     await replacements[0].serve();
     expect(onScreen("One")).toBe(replacements[0].iframe);
+    replacements[0].painted();
 
     revisions[4] = 3;
     await show(revisions);
     expect(onScreen("Five")).toBe(fifth);
     waitingFrame("Five");
+  });
+
+  it("counts a page that is leaving among the four", async () => {
+    const titles = ["One", "Two", "Three", "Four", "Five"];
+    const { pages, show } = await mountServedBoards(titles);
+    await show([2, 1, 1, 1, 1]);
+    const replacement = pageIn(waitingFrame("One"));
+    await replacement.serve();
+    expect(iframes("One")).toEqual([pages[0].iframe, replacement.iframe]);
+
+    await show([2, 2, 2, 2, 1]);
+    for (const title of titles.slice(1, 4)) waitingFrame(title);
+    await show([2, 2, 2, 2, 2]);
+
+    expect(pages[4].iframe.isConnected).toBe(false);
+    const fifth = onScreen("Five");
+    expect(iframes("Five")).toEqual([fifth]);
+
+    await pageIn(fifth).serve();
+    replacement.painted();
+    await show([2, 2, 2, 2, 3]);
+
+    expect(onScreen("Five")).toBe(fifth);
+    waitingFrame("Five");
+  });
+
+  it("leaves no timer and gives back its place when unmounted while a page is leaving", async () => {
+    const { reload } = await mountBoard(primed);
+    await reload(2);
+    await pageIn(waitingFrame(TITLE)).serve();
+    expect(iframes(TITLE)).toHaveLength(2);
+
+    // Unmounts without moving the clock, which would run what is due.
+    cleanup();
+
+    expect(vi.getTimerCount()).toBe(0);
+    const titles = ["One", "Two", "Three", "Four"];
+    const { show } = await mountServedBoards(titles);
+    await show([2, 2, 2, 2]);
+    for (const title of titles) waitingFrame(title);
   });
 
   it("gives back the place of a frame whose page on screen crashed during an overlap", async () => {

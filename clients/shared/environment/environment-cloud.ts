@@ -63,6 +63,15 @@ export const NEEDS_CONNECTION_MESSAGE: Readonly<
   secrets: "Connect to manage secrets.",
 };
 
+/**
+ * A secrets request the app gave up on, or whose answer was lost. It may have
+ * reached the server, so a change is neither confirmed nor refused.
+ */
+export const SECRETS_NO_ANSWER_MESSAGE = {
+  change: "Couldn't confirm this change. Try again.",
+  check: "Couldn't check. Try again.",
+} as const;
+
 export const SIGN_IN_AGAIN_MESSAGE: Readonly<
   Record<EnvironmentPurpose, string>
 > = {
@@ -201,6 +210,7 @@ async function sendEnvironmentRequest(
     method,
     path,
     body,
+    null,
   );
   return sent.answer;
 }
@@ -216,10 +226,22 @@ export function sendEnvironmentRequestWithBearer(
   method: EnvironmentHttpMethod,
   path: string,
   body: unknown,
+  signal: AbortSignal | null,
 ): Promise<{ readonly answer: EnvironmentAnswer; readonly bearer: string }> {
-  return sendWithHeaders(cloud, purpose, method, path, body, {}, null);
+  return sendWithHeaders(cloud, purpose, method, path, body, {}, signal);
 }
 
+function noAnswerMessage(
+  purpose: EnvironmentPurpose,
+  method: EnvironmentHttpMethod,
+): string {
+  if (purpose === "settings") return NEEDS_CONNECTION_MESSAGE.settings;
+  return method === "GET"
+    ? SECRETS_NO_ANSWER_MESSAGE.check
+    : SECRETS_NO_ANSWER_MESSAGE.change;
+}
+
+/** Ends with `signal`'s own reason once it aborts: its caller gave up, nothing failed. */
 async function sendWithHeaders(
   cloud: EnvironmentCloud,
   purpose: EnvironmentPurpose,
@@ -229,12 +251,7 @@ async function sendWithHeaders(
   extraHeaders: Readonly<Record<string, string>>,
   signal: AbortSignal | null,
 ): Promise<{ readonly answer: EnvironmentAnswer; readonly bearer: string }> {
-  if (signal !== null && signal.aborted) {
-    throw new EnvironmentTransportError(
-      NEEDS_CONNECTION_MESSAGE[purpose],
-      signal.reason,
-    );
-  }
+  signal?.throwIfAborted();
   const bearer = cloud.onOriginSignIn() ? cloud.bearer.getBearerToken() : null;
   if (bearer === null || bearer.length === 0) {
     throw new EnvironmentCloudError(
@@ -271,8 +288,9 @@ async function sendWithHeaders(
       bearer,
     };
   } catch (error) {
+    signal?.throwIfAborted();
     throw new EnvironmentTransportError(
-      NEEDS_CONNECTION_MESSAGE[purpose],
+      noAnswerMessage(purpose, method),
       error,
     );
   } finally {
@@ -404,12 +422,22 @@ export function parseSettings<T>(
 const SAFE_CODE = /^[A-Za-z0-9_.-]+$/u;
 const MAX_CODE_LENGTH = 64;
 
-/** A code is compared against literals and never shown or logged. */
-export function errorBodyCode(body: unknown): string | null {
-  if (typeof body !== "object" || body === null) return null;
-  if (!("code" in body)) return null;
-  const code: unknown = body.code;
+/** Compared against literals, and never shown or logged. */
+function safeCode(code: unknown): string | null {
   if (typeof code !== "string" || code.length === 0) return null;
   if (code.length > MAX_CODE_LENGTH) return null;
   return SAFE_CODE.test(code) ? code : null;
+}
+
+export function errorBodyCode(body: unknown): string | null {
+  return typeof body === "object" && body !== null && "code" in body
+    ? safeCode(body.code)
+    : null;
+}
+
+/** Why, where a refusal says more than its code. */
+export function errorBodyReason(body: unknown): string | null {
+  return typeof body === "object" && body !== null && "reason" in body
+    ? safeCode(body.reason)
+    : null;
 }

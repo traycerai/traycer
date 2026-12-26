@@ -269,6 +269,27 @@ export function heldWhileAuthnUnreachable(
     : null;
 }
 
+/**
+ * Whether a usable token is held now that was not when a mint was asked:
+ * another ask got it while this one was failing, so the failure raises no
+ * state. A later admission is no substitute: a computer that is asleep gives
+ * none.
+ */
+export function heldSinceAsked(
+  tokens: Pick<HostTokenAccess, "current">,
+  userId: string,
+  hostId: string,
+  heldWhenAsked: HostToken | null,
+  nowMs: number,
+): boolean {
+  const held = tokens.current(userId, hostId);
+  return (
+    held !== null &&
+    held.token !== heldWhenAsked?.token &&
+    isUsableHostToken(held, nowMs)
+  );
+}
+
 /** Where a failed mint's state goes. */
 export type HostTokenStateSink = (
   hostId: string,
@@ -782,6 +803,7 @@ function revalidatorWithBounds(
     bounds: ReplacementBounds,
     owner: HostInstance,
     report: HostTokenStateSink,
+    heldWhenAsked: HostToken | null,
   ): Promise<HostTokenRecoveryOutcome> => {
     const held = deps.tokens.current(userId, deps.hostId);
     const presented = mints.signInKey();
@@ -802,7 +824,15 @@ function revalidatorWithBounds(
     // The era ended: only the same person, signed in again, gets one more ask.
     if (outcome.kind === "superseded")
       return !eraRetried && deps.currentUserId() === userId
-        ? mintFresh(userId, signInRetried, true, bounds, owner, report)
+        ? mintFresh(
+            userId,
+            signInRetried,
+            true,
+            bounds,
+            owner,
+            report,
+            heldWhenAsked,
+          )
         : "rejected";
     if (outcome.kind === "sign-in-rejected") {
       const recovery = deps.signInRecovery;
@@ -842,6 +872,7 @@ function revalidatorWithBounds(
               bounds,
               owner,
               report,
+              heldWhenAsked,
             )
           : spent();
       // The refresh refused, or the recovery judged the sign-in rejected: the
@@ -856,7 +887,16 @@ function revalidatorWithBounds(
       outcome,
       held !== null && !isUsableHostToken(held, deps.now()),
     );
-    if (state !== null) report(deps.hostId, state);
+    const overtaken =
+      outcome.kind === "unavailable" &&
+      heldSinceAsked(
+        deps.tokens,
+        userId,
+        deps.hostId,
+        heldWhenAsked,
+        deps.now(),
+      );
+    if (state !== null && !overtaken) report(deps.hostId, state);
     return outcome.kind === "unavailable" ? "network-error" : "rejected";
   };
 
@@ -868,7 +908,15 @@ function revalidatorWithBounds(
     const bounds = boundsOf(owner);
     const report = mintReport(deps.onState, deps.hosts, owner, caller);
     const mint = (): Promise<HostTokenRecoveryOutcome> =>
-      mintFresh(userId, false, false, bounds, owner, report);
+      mintFresh(
+        userId,
+        false,
+        false,
+        bounds,
+        owner,
+        report,
+        deps.tokens.current(userId, deps.hostId),
+      );
     if (refusal === null) return mint();
     const reason = readDoorReason(refusal.doorReason);
     if (reason === "token_expired") {

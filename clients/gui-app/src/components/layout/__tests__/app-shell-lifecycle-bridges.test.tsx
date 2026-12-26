@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -191,6 +197,15 @@ vi.mock("@/components/epics/history-surface", () => ({
   HistorySurface: () => <div data-testid="history-surface-body" />,
 }));
 
+import {
+  holdScreenLandscape,
+  IPHONE_17,
+  raiseNativeKeyboard,
+  restoreKeyboardEnvironment,
+} from "../../../../__tests__/short-keyboard-viewport-harness";
+import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout";
+import { ComposerCallRow } from "@/components/layout/voice/composer-call";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { AppShell } from "@/components/layout/app-shell";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
@@ -208,6 +223,7 @@ import { setNativeKeyboardState } from "@/lib/native-keyboard";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+import { useFillScreen } from "@/stores/layout/screen-filling-tile-store";
 import { useTabsStore } from "@/stores/tabs/store";
 
 // The status-bar toggle is a dynamic handler, and dynamic dispatch never
@@ -347,6 +363,124 @@ describe("<AppShell /> across a form change", () => {
     expect(screen.queryByTestId("phone-tab-commands-stub")).toBeNull();
   }
 
+  /** A tile that needs the whole screen, as a board in full view does. */
+  function TileFillingTheScreen(): null {
+    useFillScreen(true);
+    return null;
+  }
+
+  it("takes the app's header away while a tile fills the screen, and brings it back", async () => {
+    setRootWidth(root, 400);
+    queryClient = renderAppShell();
+    await screen.findByTestId("app-header");
+
+    const tile = render(<TileFillingTheScreen />);
+    expect(screen.queryByTestId("app-header")).toBeNull();
+
+    tile.unmount();
+    expect(screen.getByTestId("app-header")).not.toBeNull();
+  });
+
+  describe("with a call running", () => {
+    const end = vi.fn<() => void>();
+
+    function startCall(): void {
+      act(() => {
+        useVoiceSessionStore.setState({
+          driver: { start: vi.fn(), end, setMuted: vi.fn() },
+        });
+        useVoiceSessionStore
+          .getState()
+          .sessionConnecting(
+            { epicId: "epic-1", chatId: "chat-1", hostId: "host-1" },
+            "CI bot",
+          );
+        useVoiceSessionStore.setState({ phase: "live" });
+      });
+    }
+
+    /** A sideways phone typing into a field that is not a call's message box. */
+    async function typeElsewhere(): Promise<void> {
+      setRootWidth(root, 750);
+      queryClient = renderAppShell();
+      await screen.findByTestId("app-header");
+      holdScreenLandscape();
+      raiseNativeKeyboard(IPHONE_17);
+      render(
+        <div {...KEYBOARD_FOCUS_OWNER_PROPS}>
+          <textarea aria-label="Elsewhere" />
+        </div>,
+      );
+      act(() => screen.getByLabelText("Elsewhere").focus());
+      expect(screen.getByTestId("app-header").hidden).toBe(true);
+    }
+
+    /** The one control on screen, whose End is pressed. */
+    function endFromTheOnlyControl(): HTMLElement {
+      const [control, ...others] = screen.getAllByTestId("header-call-control");
+      expect(others).toHaveLength(0);
+      fireEvent.click(screen.getByTestId("header-call-end"));
+      expect(end).toHaveBeenCalledOnce();
+      return control;
+    }
+
+    afterEach(() => {
+      restoreKeyboardEnvironment();
+      useVoiceSessionStore.setState(
+        useVoiceSessionStore.getInitialState(),
+        true,
+      );
+      end.mockReset();
+    });
+
+    it("keeps the call in a row while a tile has the header's place, and gives the header one control back", async () => {
+      setRootWidth(root, 400);
+      queryClient = renderAppShell();
+      await screen.findByTestId("app-header");
+      startCall();
+
+      const tile = render(<TileFillingTheScreen />);
+
+      expect(screen.queryByTestId("app-header")).toBeNull();
+      endFromTheOnlyControl();
+
+      tile.unmount();
+      expect(screen.getByTestId("app-header")).not.toBeNull();
+      expect(screen.getAllByTestId("header-call-control")).toHaveLength(1);
+    });
+
+    it("keeps the call outside a sideways phone's header while the keyboard hides it", async () => {
+      startCall();
+      await typeElsewhere();
+
+      const control = endFromTheOnlyControl();
+
+      expect(screen.getByTestId("app-header").contains(control)).toBe(false);
+    });
+
+    it("spares the keyboard's screen the row while a message box shows End", async () => {
+      startCall();
+      await typeElsewhere();
+      expect(screen.getByTestId("header-call-control")).not.toBeNull();
+
+      render(<ComposerCallRow compact send={null} />);
+
+      expect(screen.getByTestId("composer-call-end")).not.toBeNull();
+
+      expect(screen.queryByTestId("header-call-control")).toBeNull();
+    });
+
+    it("draws no row without a call, under a full tile or the keyboard", async () => {
+      await typeElsewhere();
+      expect(screen.queryByTestId("header-call-control")).toBeNull();
+
+      render(<TileFillingTheScreen />);
+
+      expect(screen.queryByTestId("app-header")).toBeNull();
+      expect(screen.queryByTestId("header-call-control")).toBeNull();
+    });
+  });
+
   // A pending confirmation outlives the menu it was opened from.
   it("holds the hidden sidebar in the swipe drawer and keeps a pending sign-out confirmation across a rotation in the installed app", async () => {
     await rotateToStrip();
@@ -380,7 +514,7 @@ describe("<AppShell />", () => {
   beforeEach(() => {
     windowHost.runnerHost = {};
     setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
-    // Home hidden and the resource monitor shown are SHIPPED_DEFAULT_VALUES,
+    // The resource monitor is shown by default,
     // and usageHost "status-bar" (the footer) is DEFAULT_ARRANGEMENT. The tabs
     // go across the top here, the header these cases are written about; the
     // shipped left strip has its own cases below (`selectTabStripPlacement`).
@@ -944,105 +1078,6 @@ describe("<AppShell />", () => {
       });
 
       expect(screen.getByTestId("app-status-bar")).not.toBeNull();
-    });
-  });
-
-  // `TopLevelTabHost` mounts the whole time - `AppShell` renders it directly,
-  // not through the routed `children` this suite otherwise stubs out - so the
-  // Home surface's mount/visibility contract can be exercised through a real
-  // signed-in shell render exactly like every other assertion in this file.
-  describe("Home tab surface", () => {
-    function homeSurface(): HTMLElement {
-      return screen.getByTestId("top-level-surface-home-home");
-    }
-
-    it("mounts the Home surface when the flag is on and Home holds the selection", async () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-
-      queryClient = renderAppShell();
-      await screen.findByTestId("app-shell-child");
-
-      expect(homeSurface()).not.toBeNull();
-    });
-
-    it("shows the Home surface as visible when Home is the active tab", async () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      // `activeItemId: null` is the tabs store's own default (no tabs open
-      // yet), which is exactly what "Home is active" means while the flag is
-      // on - see `layoutHomeIsActive` in `stores/tabs/store.ts`. Set it
-      // explicitly so the test does not depend on that default staying
-      // unchanged.
-      useTabsStore.setState((state) => ({ ...state, activeItemId: null }));
-
-      queryClient = renderAppShell();
-      await screen.findByTestId("app-shell-child");
-
-      const surface = await screen.findByTestId("home-focus-view");
-      expect(surface).not.toBeNull();
-      expect(homeSurface().dataset.visible).toBe("true");
-      expect(homeSurface().getAttribute("aria-hidden")).toBe("false");
-    });
-
-    it("keeps the Home surface mounted but hidden once it has been opened and a real other tab takes over", async () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-      // A real, non-Home strip tab - seeded the way `top-level-tab-host.test.tsx`
-      // seeds a History tab (its own surface stubbed above, since this
-      // provider-light shell has no router for the real one to run under).
-      // Home holds the selection first, because the surface latches its mount
-      // on that first activation: this is a window that HAS opened Home.
-      useTabsStore.setState((state) => ({
-        ...state,
-        items: [
-          {
-            kind: "tab",
-            id: "tab:history:history",
-            ref: { kind: "history", id: "history" },
-          },
-        ],
-        activeItemId: null,
-        stripOrder: [{ kind: "history", id: "history" }],
-        systemTabs: {
-          history: {
-            id: "history",
-            kind: "history",
-            name: "History",
-            lastPath: null,
-          },
-          settings: null,
-        },
-      }));
-
-      queryClient = renderAppShell();
-      await screen.findByTestId("app-shell-child");
-      expect(homeSurface()).not.toBeNull();
-
-      act(() => {
-        useTabsStore.setState((state) => ({
-          ...state,
-          activeItemId: "tab:history:history",
-        }));
-      });
-
-      // The other tab is the one actually visible...
-      const historySurface = await screen.findByTestId(
-        "top-level-surface-history-history",
-      );
-      expect(historySurface.dataset.visible).toBe("true");
-
-      // ...but Home stays in the DOM rather than unmounting - the whole point
-      // of hosting it outside the MRU cap - it is just hidden.
-      expect(homeSurface()).not.toBeNull();
-      expect(homeSurface().dataset.visible).toBe("false");
-      expect(homeSurface().getAttribute("aria-hidden")).toBe("true");
-    });
-
-    it("does not mount the Home surface when the flag is off", async () => {
-      useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
-
-      queryClient = renderAppShell();
-      await screen.findByTestId("app-shell-child");
-
-      expect(screen.queryByTestId("top-level-surface-home-home")).toBeNull();
     });
   });
 });

@@ -14,6 +14,7 @@ import type {
   ListCommentThreadsRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { insertTid } from "@traycer/html-source";
+import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type {
@@ -27,11 +28,18 @@ import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { CommentSidebarPanel } from "@/components/comments";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
+import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
+import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import {
+  SplitContainer,
+  type SplitPaneComponentProps,
+} from "@/components/epic-canvas/canvas/split-container";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { answerTextEdit } from "@/components/canvas-artifact/__tests__/canvas-host-edit-test-support";
@@ -50,6 +58,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -82,6 +91,44 @@ const BOARD_B_PATH = "boards/b.html";
 const BOARD_B_TITLE = "B";
 const BOARD_B_SHA = "b".repeat(64);
 
+// `?pictures` gives board A pictures of every kind from one file, a solid
+// green 40 x 20 PNG that the spec takes away and brings back.
+const WITH_PICTURES = new URLSearchParams(location.search).has("pictures");
+const PICTURE_PATH = "assets/plan.png";
+const PICTURE_SHA = "e".repeat(64);
+const PICTURE_BYTES = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAIAAABwJOjsAAAAI0lEQVR42mNgWBAwMGjU4lGLRy0etXjU4lGLRy0etXjkWAwAyxzuHx5OL9AAAAAASUVORK5CYII=",
+  ),
+  (char) => char.charCodeAt(0),
+);
+const PICTURE_STYLES = Object.entries({
+  pictures: ".linked{background-image:url(plan.png);letter-spacing:3px}",
+  plain: ".plain{color:red}",
+  imported: ".imported{background-image:url(plan.png)}",
+  scripted: ".scripted{background-image:url(plan.png)}",
+}).map(([name, text], index) => ({
+  path: `assets/${name}.css`,
+  sha256: String(index + 1).repeat(64),
+  bytes: new TextEncoder().encode(text),
+}));
+const PICTURE_HEAD = `<link rel="stylesheet" href="../assets/pictures.css"><link rel="stylesheet" href="../assets/plain.css"><style id="plain-styles">.unused{color:red}</style><style id="scripted-styles">@import url(../assets/scripted.css);</style><style>@import url(../assets/imported.css);.unused{background:url(../assets/plan.png) center/cover no-repeat}</style><style>.media{display:none}@media (min-width:1px){.media{display:inline-block;background-image:url(../assets/plan.png)}}.border{box-sizing:border-box;border:5px solid transparent;border-image:url(../assets/plan.png) 5 fill stretch}.mask{background:rgb(0,160,80);mask-image:url(../assets/plan.png)}.variable{--picture:url(../assets/plan.png);background-image:var(--picture)}.list{margin:0;padding:0;overflow:hidden;font-size:20px;line-height:20px;list-style:inside url(../assets/plan.png)}.bg,.before::before,.after::after{display:inline-block;width:20px;height:20px}.before::before,.after::after{content:"";background-image:url(../assets/plan.png)}.sheet{background-image:url(../assets/plan.png)}.several{background-image:linear-gradient(transparent,transparent),url(../assets/plan.png)}.tokens{--picture:url(../assets/plan.png);background:var(--picture) center/cover no-repeat;background-color:rgb(1,2,3)}.spaced{--gap:4px;margin:var(--gap);margin-left:9px;background-image:url(../assets/plan.png)}.shorthand{--at:center;background:url(../assets/plan.png) var(--at)}:root{--plan:url(../assets/plan.png)}.root{background-image:var(--plan)}</style>`;
+const PICTURE_BODY = `<div id="pictures" style="position:absolute;top:40px;left:16px;width:200px;font-size:16px;line-height:24px"><div><img id="large" data-tid="large" src="../assets/plan.png" width="200" height="60" alt=""></div><div style="width:200px"><img id="cover" src="../assets/plan.png" alt="" style="display:block;width:100%;height:40px;object-fit:cover"></div><div id="line">Icon <img id="icon" src="../assets/plan.png?icon" width="24" height="24" alt=""> in a line</div><div id="backgrounds"><i class="bg" id="inline" style="background-image:url(../assets/plan.png)"></i> <i class="bg sheet" id="sheet"></i> <i class="bg linked" id="linked"></i> <i class="bg several" id="several"></i> <i class="before" id="before"></i> <i class="after" id="after"></i> <i class="bg media" id="media"></i> <i class="bg border" id="border"></i> <i class="bg mask" id="mask"></i> <i class="bg variable" id="variable"></i> <i class="bg tokens" id="tokens"></i> <i class="bg spaced" id="spaced"></i> <i class="bg shorthand" id="shorthand"></i> <i class="bg root" id="root"></i> <ul class="bg list" id="list"><li></li></ul> <i class="bg imported" id="imported"></i> <i class="bg scripted" id="scripted"></i></div><div><img id="set" srcset="../assets/plan.png 1x" width="200" height="60" alt=""></div><div><img id="free" src="../assets/plan.png" alt="Company logo"> <img id="named" src="../assets/plan.png" width="24" height="24" alt="Logo"></div></div>`;
+// Elements that are not in the board's file, and a rule that is in no HTML.
+const PICTURE_SCRIPT = `(function(){var made=document.createElement('i');made.id='made';made.className='bg sheet';document.getElementById('backgrounds').append(' ',made);var picture=new Image(120,40);picture.id='madeimage';picture.alt='';picture.style.display='block';picture.src='../assets/plan.png';document.getElementById('pictures').lastElementChild.before(picture);document.styleSheets[document.styleSheets.length-1].insertRule('.off{background-image:none!important}',0);document.getElementById('scripted-styles').sheet.insertRule('.scripted{letter-spacing:5px}',1);})();`;
+type PictureState = "away" | "missing" | "broken" | "held" | "there";
+/** Pictures that no board shows by itself, each a file of its own. */
+const MANY_PICTURES = Object.fromEntries(
+  Array.from({ length: 40 }, (_, index) => [
+    `assets/many-${index}.png`,
+    `f${String(index).padStart(63, "0")}`,
+  ]),
+);
+const PICTURE_SHAS = new Set([PICTURE_SHA, ...Object.values(MANY_PICTURES)]);
+let heldPictures: { readonly sha256: string; readonly release: () => void }[] =
+  [];
+let pictureState: PictureState = "away";
+
 function boardHtml(
   name: string,
   link: { readonly href: string; readonly label: string } | null,
@@ -101,7 +148,8 @@ function boardHtml(
     : "";
   const mockControls = withControls ? MOCK_CONTROLS : "";
   const mockScript = withControls ? MOCK_SCRIPT : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:20px sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100vh}.popup{display:none}.popup.open{display:block}</style></head><body>${controls}${mockControls}<div><div data-tid="name">${name}</div><div data-tid="token"></div>${anchor}</div><script>document.querySelector('[data-tid="token"]').textContent = String(Math.random());${mockScript}</script></body></html>`;
+  const isPictured = WITH_PICTURES && withControls;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:20px sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100vh}.popup{display:none}.popup.open{display:block}</style>${isPictured ? PICTURE_HEAD : ""}</head><body>${isPictured ? PICTURE_BODY : ""}${controls}${mockControls}<div><div data-tid="name">${name}</div><div data-tid="token"></div>${anchor}</div><script>document.querySelector('[data-tid="token"]').textContent = String(Math.random());${mockScript}${isPictured ? PICTURE_SCRIPT : ""}</script></body></html>`;
 }
 // What a mock does with Escape, each started by a click and never on at load,
 // so a board left alone still gives Escape to the app. The buttons sit along
@@ -142,8 +190,25 @@ interface ServedFile {
 interface PlayProbe {
   readonly ready: boolean;
   readonly serve: (url: string) => Promise<ServedFile>;
+  /** With `?inPane`, puts an empty pane beside the canvas's; returns its id. */
+  readonly splitCanvasPane: () => string | null;
+  readonly closeCanvasPane: (paneId: string) => void;
   /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
   readonly addPointThread: () => void;
+  /**
+   * Adds a thread on a drawn item, saved at board A's top left corner, which
+   * is where its pin would be if it did not go by the item.
+   */
+  readonly addItemThread: (noteId: string, threadId: string) => void;
+  /** What the open new-comment box is anchored to, or null with none open. */
+  readonly draftAnchor: () => unknown;
+  /** Puts an item on the canvas, as an agent's write of one does. */
+  readonly addNote: (noteId: string, note: CanvasNote) => void;
+  /** A comment, on a drawn item or board A's element, with no answer yet. */
+  readonly addSavingComment: (
+    threadId: string,
+    on: { readonly noteId: string } | { readonly elementId: string },
+  ) => void;
   /** Adds a second thread on board A's `name` element, the one `THREAD_A` is on. */
   readonly addSecondThreadOnBoardA: () => void;
   /** Makes board B's thread older than board A's, against their page order. */
@@ -167,6 +232,15 @@ interface PlayProbe {
   readonly changeStylesheet: () => void;
   /** Publishes the stamped board A file into the artifact head, as the host does later. */
   readonly publishStampedBoardA: () => boolean;
+  /** Whether board A's picture can be had (`?pictures` only). */
+  readonly setPicture: (state: PictureState) => void;
+  /** How many pictures wait to be read while the state is "held". */
+  readonly heldPictures: () => number;
+  /** Board A's file as it was served first, and as the last edit saved it. */
+  readonly boardASources: () => {
+    readonly first: string;
+    readonly now: string;
+  };
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
@@ -190,6 +264,7 @@ const bytesBySha = new Map<string, Uint8Array>([
   [BOARD_A_SHA, boardABytes],
   [BOARD_B_SHA, boardBBytes],
   [BOARD_A_REWRITTEN_SHA, boardARewrittenBytes],
+  ...PICTURE_STYLES.map(({ sha256, bytes }) => [sha256, bytes] as const),
 ]);
 let stampCount = 0;
 let createdCount = 0;
@@ -216,6 +291,35 @@ const files: Record<string, ArtifactObjectRef> = {
     mediaType: "text/html",
     status: "local-only",
   },
+  ...(WITH_PICTURES
+    ? {
+        ...Object.fromEntries(
+          Object.entries({
+            [PICTURE_PATH]: PICTURE_SHA,
+            ...MANY_PICTURES,
+          }).map(([path, sha256]) => [
+            path,
+            {
+              sha256,
+              byteLength: PICTURE_BYTES.length,
+              mediaType: "image/png",
+              status: "local-only" as const,
+            },
+          ]),
+        ),
+        ...Object.fromEntries(
+          PICTURE_STYLES.map(({ path, sha256, bytes }) => [
+            path,
+            {
+              sha256,
+              byteLength: bytes.length,
+              mediaType: "text/css",
+              status: "local-only" as const,
+            },
+          ]),
+        ),
+      }
+    : {}),
 };
 const artifact: ArtifactProjection = {
   id: ARTIFACT_ID,
@@ -232,10 +336,11 @@ const artifact: ArtifactProjection = {
   head: { files, capturedAt: 0 },
 };
 
+const query = new URLSearchParams(window.location.search);
 // `?rowTitle` puts a title over the row of boards where an agent puts one, 150
 // canvas pixels above them, and sizes text as the app does: the tools bar it
 // has to open clear of is sized in rem.
-const rowTitle = new URLSearchParams(window.location.search).has("rowTitle");
+const rowTitle = query.has("rowTitle");
 if (rowTitle)
   document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
 
@@ -647,9 +752,109 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     },
   });
 
+// `?inPane` draws the canvas in the only pane of the task's split view, read
+// from the real canvas store, so a spec can split that pane and close the new
+// one.
+if (query.has("inPane")) {
+  const store = useEpicCanvasStore.getState();
+  store.seedEpic(EPIC_ID, { tabId: VIEW_TAB_ID, name: "Play" }, []);
+  store.ensureEmptyPaneInTab(VIEW_TAB_ID);
+}
+const canvasPaneId =
+  useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]?.root?.id ?? null;
+
 probeWindow.__playProbe = {
   ready: true,
+  splitCanvasPane: () =>
+    canvasPaneId === null
+      ? null
+      : useEpicCanvasStore
+          .getState()
+          .splitPaneEmptyInTab(VIEW_TAB_ID, canvasPaneId, "horizontal"),
+  closeCanvasPane: (paneId) =>
+    useEpicCanvasStore.getState().closeCanvasPane(VIEW_TAB_ID, paneId),
+  setPicture: (state) => {
+    pictureState = state;
+    if (state === "held") return;
+    const held = heldPictures;
+    heldPictures = [];
+    for (const { release } of held) release();
+  },
+  heldPictures: () => new Set(heldPictures.map(({ sha256 }) => sha256)).size,
+  boardASources: () => {
+    const head = epicHandle.store.getState().artifacts.byId[ARTIFACT_ID]?.head;
+    const saved = bytesBySha.get(head?.files[BOARD_A_PATH]?.sha256 ?? "");
+    return { first: BOARD_A_HTML, now: new TextDecoder().decode(saved) };
+  },
   serve: (url) => artifactBridge.serve(url),
+  addItemThread: (noteId, threadId) =>
+    epicHandle.store.setState((state) => {
+      const threads = state.commentThreads.byArtifactId[ARTIFACT_ID] ?? [];
+      const thread: CommentThreadWire = {
+        ...THREAD_POINT,
+        threadId,
+        createdAt: 100 + threads.length,
+        data: { ...THREAD_POINT.data, x: 0, y: 0, noteId },
+      };
+      return {
+        commentThreads: {
+          byArtifactId: { [ARTIFACT_ID]: [...threads, thread] },
+        },
+      };
+    }),
+  draftAnchor: () =>
+    useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor ?? null,
+  addNote: (noteId, note) => canvasStore.addNote(noteId, note),
+  addSavingComment: (threadId, on) => {
+    const anchor =
+      "noteId" in on
+        ? {
+            kind: "canvas-point" as const,
+            page: "page",
+            x: 0,
+            y: 0,
+            label: on.noteId,
+            noteId: on.noteId,
+          }
+        : {
+            kind: "element" as const,
+            artboard: BOARD_A_PATH,
+            elementId: on.elementId,
+            label: on.elementId,
+          };
+    const { kind, ...where } = anchor;
+    const content = { type: "doc", content: [] };
+    usePendingCommentStore.getState().add({
+      request: {
+        epicId: EPIC_ID,
+        artifactId: ARTIFACT_ID,
+        artifactType: "canvas",
+        content,
+        quotedText: "",
+        anchor,
+        ids: { threadId, commentId: `${threadId}-c1` },
+      },
+      thread: {
+        threadId,
+        resolved: false,
+        createdAt: 200,
+        comments: [],
+        data: { createdByUserId: "user-1", anchorKind: kind, ...where },
+      },
+      draft: {
+        tileId: "probe",
+        draftId: threadId,
+        artifactId: ARTIFACT_ID,
+        artifactType: "canvas",
+        anchor,
+        quotedText: "",
+        rect: { x: 0, y: 0, width: 0, height: 0 },
+        selection: null,
+        retargeted: false,
+      },
+      status: { state: "saving" },
+    });
+  },
   addPointThread: () =>
     epicHandle.store.setState((state) => ({
       commentThreads: {
@@ -824,6 +1029,30 @@ probeWindow.__playProbe = {
   },
 };
 
+async function readPicture(sha256: string, offset: number, length: number) {
+  if (pictureState === "held")
+    await new Promise<void>((release) => {
+      heldPictures.push({ sha256, release });
+    });
+  if (pictureState === "away")
+    throw new HostTransportFailureError({
+      code: "RPC_ERROR",
+      message: "the computer could not be reached",
+      requestId: "picture",
+      method: "epic.readArtifactObject",
+      fatalDetails: null,
+    });
+  if (pictureState === "missing") return { unavailable: "missing" as const };
+  return {
+    bytes: (pictureState === "broken"
+      ? new Uint8Array(PICTURE_BYTES.length)
+      : PICTURE_BYTES
+    ).slice(offset, offset + length),
+    totalBytes: PICTURE_BYTES.length,
+    mediaType: "image/png",
+  };
+}
+
 /** Holds the canvas back until the host client has its request context. */
 function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();
@@ -871,32 +1100,70 @@ function RailCommentsSidebar(): ReactNode {
   );
 }
 
-export function CanvasPlayFixture(): ReactNode {
+function CanvasTile({
+  draftOwner,
+}: {
+  readonly draftOwner: string;
+}): ReactNode {
   // The surface shows the store's artifact, so a rewritten file reaches it.
   const shown = useStore(
     epicHandle.store,
     (state) => state.artifacts.byId[ARTIFACT_ID] ?? artifact,
   );
   return (
+    <CanvasSelectionProvider
+      draftOwner={draftOwner}
+      epicId={EPIC_ID}
+      artifactId={ARTIFACT_ID}
+      artifactTitle={artifact.title}
+      artifactType="canvas"
+      hostId={HOST_ID}
+      viewTabId={VIEW_TAB_ID}
+    >
+      <CanvasArtifactSurface
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifact={shown}
+      />
+    </CanvasSelectionProvider>
+  );
+}
+
+function CanvasOrEmptyPane(props: SplitPaneComponentProps): ReactNode {
+  return props.pane.id === canvasPaneId ? (
+    <CanvasTile draftOwner="play-tile" />
+  ) : null;
+}
+
+/** The canvas tile, in the task's split view when `?inPane` seeded one. */
+function CanvasStage(): ReactNode {
+  const canvas = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID],
+  );
+  if (canvas === undefined) return <CanvasTile draftOwner="play-tile" />;
+  return (
+    <SplitContainer
+      root={canvas.root}
+      sizesByGroupId={canvas.sizesByGroupId}
+      PaneComponent={CanvasOrEmptyPane}
+      onResizeGroup={() => undefined}
+    />
+  );
+}
+
+export function CanvasPlayFixture(): ReactNode {
+  return (
     <div style={{ width: "100vw", height: "100vh", display: "flex" }}>
       <RailCommentsSidebar />
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <CanvasSelectionProvider
-          draftOwner="play-tile"
-          epicId={EPIC_ID}
-          artifactId={ARTIFACT_ID}
-          artifactTitle={artifact.title}
-          artifactType="canvas"
-          hostId={HOST_ID}
-          viewTabId={VIEW_TAB_ID}
-        >
-          <CanvasArtifactSurface
-            epicId={EPIC_ID}
-            artifactId={ARTIFACT_ID}
-            artifact={shown}
-          />
-        </CanvasSelectionProvider>
+      <div data-fixture-pane style={{ flex: 1, minWidth: 0 }}>
+        <CanvasStage />
       </div>
+      {/* `?twoPanes` shows the canvas twice, side by side, as a split task does. */}
+      {query.has("twoPanes") ? (
+        <div data-fixture-pane style={{ flex: 1, minWidth: 0 }}>
+          <CanvasTile draftOwner="play-tile-second" />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -927,6 +1194,8 @@ createRoot(container).render(
                       resolveOutsideReference: () => null,
                       readSpan: async (hash, offset, length, signal) => {
                         signal.throwIfAborted();
+                        if (PICTURE_SHAS.has(hash))
+                          return readPicture(hash, offset, length);
                         const gate = heldReadPromise;
                         if (
                           holdBoardReloadRead &&

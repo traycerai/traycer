@@ -15,10 +15,11 @@
  * A delivery that reports the host root recomputes EVERY registered rect: a
  * host-root move (a real `TopLevelTabHost` resize, e.g. a sidebar toggle)
  * moves every live record, not just the slot that happened to report in that
- * batch. Otherwise it reads only the slots the batch reports and the ones a
- * show asked about (`requestTileSurfaceGeometryPass`); a slot whose box did
- * not change is not read. A move that changes no size anywhere is reported by
- * the layout that makes it (`remeasureTileSurfaceGeometry`).
+ * batch. Otherwise it reads only the slots the batch reports and the ones it
+ * was asked for (`requestTileSurfaceGeometryPass`): by a show, and by a
+ * remeasure that met a slot without area. A slot whose box did not change is
+ * not read. A move that changes no size anywhere is reported by the layout
+ * that makes it (`remeasureTileSurfaceGeometry`).
  * `getBoundingClientRect()` is read fresh for both the host and the slot at
  * apply time rather than trusted from the RO entry -
  * `ResizeObserverEntry.contentRect` only carries size, never position.
@@ -51,6 +52,11 @@ export interface TileSurfaceRect {
   readonly top: number;
   readonly width: number;
   readonly height: number;
+}
+
+/** Whether a record can draw in `rect`: a slot without a box reports 0x0. */
+export function isUsableTileSurfaceRect(rect: TileSurfaceRect): boolean {
+  return rect.width > 0 && rect.height > 0;
 }
 
 type TileSurfaceRectListener = (rect: TileSurfaceRect) => void;
@@ -110,22 +116,35 @@ function applyRect(registration: SlotRegistration): void {
   );
 }
 
+interface MeasuredSlot {
+  readonly registration: SlotRegistration;
+  readonly rect: TileSurfaceRect;
+}
+
 /**
- * Reads the host and every given slot BEFORE delivering any rect. A listener
- * writes its record's box, so a read after that write would lay the document
- * out again - once per slot - where reading first costs at most the one layout
- * the first read needs, and none inside a ResizeObserver callback, which runs
- * on a document already laid out.
+ * Reads the host and every given slot, all of them BEFORE the caller delivers
+ * any rect. A listener writes its record's box, so a read after that write
+ * would lay the document out again - once per slot - where reading first costs
+ * at most the one layout the first read needs, and none inside a
+ * ResizeObserver callback, which runs on a document already laid out.
  */
-function applyRegisteredRects(registrations: Iterable<SlotRegistration>): void {
-  if (hostRegistration === null) return;
+function measureSlots(
+  registrations: Iterable<SlotRegistration>,
+): ReadonlyArray<MeasuredSlot> {
+  if (hostRegistration === null) return [];
   const hostRect = hostRegistration.element.getBoundingClientRect();
-  const measured = Array.from(registrations, (registration) => ({
+  return Array.from(registrations, (registration) => ({
     registration,
-    slotRect: registration.slotElement.getBoundingClientRect(),
+    rect: relativeRect(
+      registration.slotElement.getBoundingClientRect(),
+      hostRect,
+    ),
   }));
-  for (const { registration, slotRect } of measured) {
-    registration.onRect(relativeRect(slotRect, hostRect));
+}
+
+function applyRegisteredRects(registrations: Iterable<SlotRegistration>): void {
+  for (const { registration, rect } of measureSlots(registrations)) {
+    registration.onRect(rect);
   }
 }
 
@@ -139,9 +158,28 @@ function applyRegisteredRects(registrations: Iterable<SlotRegistration>): void {
  * chrome around it (tab strip, sidebar) has already moved. The layout that
  * performs such a move calls this after commit, from a layout effect, so the
  * rects it reads are the post-move ones.
+ *
+ * A slot without area is not delivered here but read again in this frame's own
+ * delivery. The caller runs in the middle of a commit, and there 0x0 has two
+ * meanings: a pane that was collapsed, whose record must be cleared, and a
+ * task that this commit hides, whose record must keep its box. The record tells
+ * them apart by whether it is shown, and a slot says that in a layout effect of
+ * its own, which can come after this one: tasks run theirs in the order of the
+ * tab strip. Delivered too early, 0x0 lays the whole transcript of the chat
+ * being left out at no width, and again at its own on return.
+ *
+ * It is asked for and not skipped, because the observer may have nothing to
+ * report: a slot it last saw at 0x0 that gets an area and loses it again before
+ * it next looks has not changed. The area was delivered at once, so the record
+ * would stay over the neighbouring panes.
  */
 export function remeasureTileSurfaceGeometry(): void {
-  applyRegisteredRects(slotRegistrations.values());
+  for (const { registration, rect } of measureSlots(
+    slotRegistrations.values(),
+  )) {
+    if (isUsableTileSurfaceRect(rect)) registration.onRect(rect);
+    else requestTileSurfaceGeometryPass(registration.key);
+  }
 }
 
 /**

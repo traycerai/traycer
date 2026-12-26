@@ -230,6 +230,8 @@ share their sidebar's surface pin through `useActiveEpicSurfaceHostPin`.
 host can serve. If the lease is `dead`, the surface follows its usable default
 or `effective` until the pin recovers. An expected restart holds the pin.
 Deregistration clears it once membership confirms the host has left.
+The landing composer and the New bot dialog do not follow anything then: they
+stay on the pinned host (`composerHonorsPin`).
 Read `honoredSelection`, never `selection`, when resolving a client — the raw
 pin still names the dead host. There is no dead-state banner: the chip renders
 the RESOLVED host, and the dead host's own picker row says `offline`.
@@ -238,29 +240,41 @@ Composers have a **target host** (tab host, fork dialog's fixed host, the
 new-conversation modal's host). `null` means "this surface owns its
 placement", and the two surfaces that own one resolve it differently:
 
-- the **landing composer** resolves its WINDOW-keyed pin ?? `effective`
-  (`useComposerPlacement`), except for a draft opened FOR one machine
+- the **landing composer** resolves its WINDOW-keyed pin ?? `newBotHost` for a
+  new task (`useComposerPlacement`; at a press `readNewTaskHost`): no last
+  used, the serving computer whoever owns it, otherwise only the person's own
+  hosts. A draft notes the host the rule gave it (`ruleHostId`), so its
+  folders and the desktop's main process follow the same answer. Where drafts
+  are MIRRORED does not follow the rule (`useComposerSurfacePick`). The
+  exception is a draft opened FOR one machine
   (`LandingDraftTab.namedHostId`, today Settings' "Set up with an agent"),
   whose named host is its override: picker fixed, Send refused while it is
   dead, its own staging surface (`landingDraftSurfaceKey`), the landing
   terminal panel beside it on the same host and surface, and never adopted
   by the mirror, so it stays on the device that named it until it is sent;
-- the **in-Epic new-conversation modal** resolves its per-**EPIC** pin ?? the
-  Epic session's host ?? `effective` (`useEpicConversationPlacement`). The
-  per-Epic pin is that Epic's _last created chat's host_: the picker writes
-  it, and every create in the modal re-records it — the same memory shape as
-  the model picker's last-used settings. So a new agent in an Epic opens on
-  the host the last one was created on, or before any on the host the Epic is
-  served from — never on wherever the window's landing chip last pointed,
-  which is not a fact about the Epic. Every in-Epic trigger (the sidebar `+`,
-  a row's "new child", the palette's new-agent items) passes `hostId: null`
-  for that reason; only a trigger with a machine genuinely in mind (a terminal
-  quote, whose terminal exists on one host) names one, and naming freezes the
-  picker (§55).
+- a task's **New bot dialog** and **New bot tab** resolve the draft's own host
+  ?? the task's `new-bot` pin ?? the one order for a new bot, `newBotHost`
+  (`lib/composer/new-bot-host.ts`): the host the person last started a bot of
+  this task on, then a computer that can serve, then an awake sandbox, then
+  none, which suggests "New sandbox". The dialog reads it through
+  `useEpicConversationPlacement`, the tab through `useNewBotTabHost`, and a
+  press through `readNewBotHost`; nothing else may order hosts for a new bot.
+  The draft's own host is a person's pick, or the rule's answer HELD once the
+  draft has something in it (`placedHost` / `hostChosenBy`). The pin is only a
+  host chosen while no draft had taken it: a draft takes it over, and an
+  accepted create clears it. In the dialog both stay while their host is down
+  (`composerHonorsPin`, as on the landing composer): a sandbox that sleeps is
+  staged (`useStageRestingHost`), so Send wakes it, and Send waits for a
+  computer. Where the last bot went is read from the task's
+  chats, never written as a pin. Every in-Epic trigger (the sidebar `+`, a
+  row's "new child", the palette's new-agent items) passes `hostId: null`;
+  only a trigger with a machine genuinely in mind (a terminal quote, whose
+  terminal exists on one host) names one, and naming freezes the picker (§55).
 
 Only a placement that `effective` answered FOLLOWS a derivation move
-(`ComposerPlacement.followsEffective`); one resting on a pin or on the Epic's
-host is not re-pointed by one and does not narrate one.
+(`ComposerPlacement.followsEffective`); one resting on a pin, on the draft's
+own host or on another tier of `newBotHost` is not re-pointed by one and does
+not narrate one.
 
 **The composer is PLACEMENT.** Its resolved host (the pin rule above, keyed per
 WINDOW) decides where a created epic/chat lives for life, so its picker writes
@@ -269,9 +283,8 @@ CALLER NAMED (the row-scoped modal's `overrideHostId`) must not be dead, and —
 named, pinned or following — the client the create is about to be sent on must
 still address the resolved host, else the composer refuses inline and creates
 nothing, never a silent fallback onto whatever the window is bound to. A PIN
-does not reach that first refusal: it re-resolves to `effective` instead, and
-the chip has been showing that host since it moved. An override does, because
-naming the machine IS the request. There is deliberately no separate
+whose host is dead is refused the same way (`namedHostDead`): the composer
+stays on it and never moves to another host by itself. There is deliberately no separate
 reachability gate on the following path: usability of the effective host is the
 selection authority's call (selection model §1), and re-deriving it here would
 be a second decider.
@@ -310,6 +323,10 @@ Persisted "last used" and pending state is per-host too:
 drops the write), and every `WorktreeStagingKey` carries the host its slot
 stages for. A new read/write of any of these must pass the composer's target
 host — never the flat pre-bucket shape.
+
+A New bot box moved to a host with no last-used settings of its own keeps what
+it showed (`useKeptRunSettings`), ahead of the `legacy*` tier and the task's
+latest bot, and writes nothing to that host until a pick or a Send.
 
 Anything keyed by a bare **local path** belongs in this set: the same string
 names a different directory on two machines, so an unbucketed map silently
@@ -486,6 +503,12 @@ dispatch - is a Playwright spec in `browser-tests/` against a fixture page in
 `src/__tests__/browser/`; read `browser-tests/README.md` first. Run one file
 with `bun run test:browser browser-tests/<file>.spec.ts`; CI runs them all in
 `browser-regressions.yml`. Everything else stays in Vitest.
+
+The dev app mounts everything twice (React's strict mode); a release and the
+fixture pages do not. Mounted twice, a chat that opens at a saved place far from
+its end lands near its top.
+Before you report a wrong place, take `<StrictMode>` off in
+`desktop/src/renderer-shell/renderer-app.tsx`, uncommitted, and try again.
 
 ## Status colors
 

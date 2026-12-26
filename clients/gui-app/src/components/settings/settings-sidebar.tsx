@@ -5,7 +5,7 @@ import {
 } from "@/stores/onboarding/onboarding-store";
 import { SidebarArtwork } from "@/components/layout/sidebar-artwork";
 import { Fragment, useEffect, type ReactNode } from "react";
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { AnimatePresence } from "motion/react";
 import { cn } from "@/lib/utils";
@@ -45,7 +45,11 @@ import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 
 export type SettingsSidebarMode =
-  | { readonly kind: "route" }
+  | {
+      readonly kind: "route";
+      /** The section beside the rail, or `null` where the list is all there is. */
+      readonly activeSection: SettingsSectionId | null;
+    }
   | {
       readonly kind: "modal";
       readonly activeSection: SettingsSectionId;
@@ -152,18 +156,6 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
   );
 }
 
-/**
- * Whether `pathname` is this section's route, matching on whole path segments
- * rather than by prefix, so no section id can ever light up another's row.
- */
-function isSectionPathname(
-  pathname: string,
-  sectionId: SettingsSectionId,
-): boolean {
-  const base = `/settings/${sectionId}`;
-  return pathname === base || pathname.startsWith(`${base}/`);
-}
-
 function SettingsSidebarGroupRule(): ReactNode {
   return <div aria-hidden className="-mx-4 my-3 border-t border-border/60" />;
 }
@@ -247,8 +239,8 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
       {section.id === "skills" ? <SkillsSidebarCount /> : null}
     </>
   );
+  const active = mode.activeSection === section.id;
   if (mode.kind === "modal") {
-    const active = mode.activeSection === section.id;
     return (
       <button
         type="button"
@@ -281,6 +273,7 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
   return (
     <SettingsSidebarRouteItem
       section={section}
+      active={active}
       label={label}
       badge={badge}
       baseClass={baseClass}
@@ -291,15 +284,14 @@ function SettingsSidebarItem(props: SettingsSidebarItemProps) {
 
 function SettingsSidebarRouteItem(props: {
   readonly section: SettingsSection;
+  readonly active: boolean;
   readonly label: ReactNode;
   readonly badge: ReactNode;
   readonly baseClass: string;
   readonly variant: SettingsSidebarVariant;
 }) {
-  const { section, label, badge, baseClass, variant } = props;
+  const { section, active, label, badge, baseClass, variant } = props;
   const Icon = section.icon;
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const active = isSectionPathname(pathname, section.id);
   return (
     <Link
       to={`/settings/${section.id}`}

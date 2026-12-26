@@ -8,17 +8,20 @@ import { assertString } from "./ipc-parsers";
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 
 export function registerOwnershipIpc(bridge: RunnerIpcBridge): void {
-  bridge.handleInvoke(RunnerHostInvoke.ownershipSnapshot, (event) => {
-    const windowId = bridge.resolveSenderWindowId(event);
-    return windowId !== null && bridge.perWindowState.isLandingBound(windowId)
-      ? bridge.ownership.snapshot()
-      : [];
-  });
-
-  const canChange = (windowId: string, admission: unknown): boolean => {
+  const admitted = (windowId: string, admission: unknown): boolean => {
     const id = typeof admission === "number" ? admission : undefined;
     return bridge.perWindowState.landingMoveLifetime(windowId, id)();
   };
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.ownershipSnapshot,
+    (event, admission: unknown) => {
+      const windowId = bridge.resolveSenderWindowId(event);
+      return windowId !== null && admitted(windowId, admission)
+        ? bridge.ownership.snapshot()
+        : null;
+    },
+  );
 
   bridge.handleInvoke(
     RunnerHostInvoke.ownershipClaim,
@@ -30,7 +33,7 @@ export function registerOwnershipIpc(bridge: RunnerIpcBridge): void {
         log.warn("[runner-ipc] ownership.claim from unknown window", {});
         return { ok: false, currentOwner: "" };
       }
-      if (!canChange(windowId, admission))
+      if (!admitted(windowId, admission))
         return { ok: false, unadmitted: true };
       const result = bridge.ownership.claim(tabId, epicId, windowId);
       if ("currentOwner" in result) {
@@ -50,7 +53,7 @@ export function registerOwnershipIpc(bridge: RunnerIpcBridge): void {
         return { released: false };
       }
       // A refusal is answered, so the window sends it again once admitted.
-      if (!canChange(windowId, admission)) return { released: false };
+      if (!admitted(windowId, admission)) return { released: false };
       bridge.ownership.release(tabId, windowId);
       return { released: true };
     },

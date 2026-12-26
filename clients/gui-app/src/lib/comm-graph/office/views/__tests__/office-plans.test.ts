@@ -370,8 +370,8 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
             ? bounds.chairs
             : 0,
         );
-        // A door with a counter and a counter with a queue. Neither
-        // is a room anybody sits down in.
+        // A door, and a counter with a queue. Neither is a room anybody sits
+        // down in.
         expect(seatsOf("archive")).toBe(0);
         expect(seatsOf("help-desk")).toBe(0);
       }
@@ -435,9 +435,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
         layout.floors
           .flatMap((floor) => floor.civic)
           .map((room) => [room.civicRoomId, 1]),
-      ),
-      archivedByHost: new Map(
-        layout.floors.map((floor) => [floor.hostId, 3] as const),
       ),
     };
     /** Wider than any plate a view hangs: the reading with room to spare. */
@@ -635,7 +632,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view", (viewId) => {
           hostNameById: new Map(),
           civicTally: {
             occupiedByRoom: new Map<string, number>(),
-            archivedByHost: new Map<string | null, number>(),
           },
           projector,
           lod,
@@ -1762,19 +1758,20 @@ describe.each(["floor", "towers", "building"] as const)(
         previous: null,
       });
 
-      const wards = layout.floors
-        .map((floor) => floor.civic.find((room) => room.kind === "infirmary"))
-        .filter((room): room is OfficeCivicRoom => room !== undefined);
+      const wards = layout.floors.flatMap((floor) =>
+        floor.civic
+          .filter((room) => room.kind === "infirmary")
+          .map((room) => ({ hostId: floor.hostId, room })),
+      );
       // Two hosts, two wards, and each ward's seats attributed to its own
       // storey's host - which is the premise the isolation rests on.
       expect(wards.length).toBeGreaterThan(1);
-      const mine = wards[0];
-      const theirs = wards[1];
-      expect(mine.hostId).not.toBe(theirs.hostId);
-      expect(mine.hostScope).toBe("host");
+      const mine = wards[0].room;
+      const theirs = wards[1].room;
+      expect(wards[0].hostId).not.toBe(wards[1].hostId);
       expect(theirs.seatIds.length).toBeGreaterThan(0);
 
-      const mineHost = mine.hostId;
+      const mineHost = wards[0].hostId;
       // EVERY ONE OF THIS HOST'S DESK AGENTS CRASHES, rather than one more than
       // the ward holds: how many of them there are is a fact about the fixture
       // and each view packs it differently, so taking a slice left one view with

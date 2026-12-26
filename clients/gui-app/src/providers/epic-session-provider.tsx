@@ -20,7 +20,10 @@ import {
 // provider can mount, the tab it mounts for is already a member.
 import "@/lib/epics/epic-parking-open-tabs";
 import { useImportedUnseenStore } from "@/stores/session-import/imported-unseen-store";
-import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  ArtifactIndexDisplaySessionContext,
+  ArtifactIndexSessionContext,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 interface EpicSessionProviderProps {
   readonly epicId: string;
@@ -95,6 +98,7 @@ export function EpicSessionProvider(
   }, [controller, epicId]);
   const {
     artifactIndexSession,
+    artifactIndexDisplaySession,
     desktopOwnershipClaimed,
     handle,
     presentation,
@@ -115,7 +119,11 @@ export function EpicSessionProvider(
       <EpicSessionPresentationContext.Provider value={sessionPresentation}>
         <EpicSessionHostClientContext.Provider value={sessionHostClient}>
           <ArtifactIndexSessionContext.Provider value={artifactIndexSession}>
-            {children}
+            <ArtifactIndexDisplaySessionContext.Provider
+              value={artifactIndexDisplaySession}
+            >
+              {children}
+            </ArtifactIndexDisplaySessionContext.Provider>
           </ArtifactIndexSessionContext.Provider>
         </EpicSessionHostClientContext.Provider>
       </EpicSessionPresentationContext.Provider>

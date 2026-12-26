@@ -1,4 +1,5 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import {
   act,
@@ -222,6 +223,7 @@ const mocks = vi.hoisted(() => ({
   touchLoginMutate: vi.fn(),
   touchLoginReset: vi.fn(),
   setEnvOverrideMutate: vi.fn(),
+  setEnvOverrideUntilComputerHasIt: vi.fn(),
   setEnvOverrideVariables:
     vi.fn<(variables: SetEnvOverrideVariables) => void>(),
   setApiKeyMutate: vi.fn(),
@@ -276,7 +278,8 @@ const environmentSaveFixture = vi.hoisted(() => ({
   retry: vi.fn(),
   failPut: false,
   itemsError: false,
-  refetch: vi.fn(),
+  /** The kind of each items read, in the order sent. */
+  itemReads: [] as (string | null)[],
   rows: [] as { key: string; revision: number }[],
 }));
 
@@ -315,39 +318,44 @@ vi.mock(
     };
   },
 );
-vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/environment/use-environment-cloud")
-    >();
-  return {
-    ...actual,
-    useEnvironmentCloudQuery: (
-      options: Parameters<typeof actual.useEnvironmentCloudQuery>[0],
-    ) => {
-      const result = actual.useEnvironmentCloudQuery({
-        ...options,
-        enabled: environmentSaveFixture.enabled ? false : options.enabled,
-      });
-      return environmentSaveFixture.enabled
-        ? {
-            ...result,
-            data: environmentSaveFixture.itemsError
-              ? undefined
-              : environmentSaveFixture.rows.map((row) => ({
-                  kind: "env_override",
-                  key: row.key,
-                  os: null,
-                  revision: row.revision,
-                })),
-            isError: environmentSaveFixture.itemsError,
-            isLoading: false,
-            refetch: environmentSaveFixture.refetch,
-          }
-        : result;
-    },
-  };
-});
+/** authn's answer to the banner's read of the environment's variables. */
+function environmentItemsAnswer(url: URL): Promise<EnvironmentTransportAnswer> {
+  const kind = url.searchParams.get("kind");
+  environmentSaveFixture.itemReads.push(kind);
+  if (environmentSaveFixture.itemsError)
+    return Promise.resolve({ status: 500, text: "{}" });
+  const items = environmentSaveFixture.rows.map((row) => ({
+    kind: "env_override",
+    key: row.key,
+    os: null,
+    value: { value: "saved-token" },
+    revision: row.revision,
+    updatedAt: 1,
+    writtenBy: { source: "user", hostId: null, hostName: null },
+  }));
+  return Promise.resolve({
+    status: 200,
+    text: JSON.stringify({
+      items: items.filter((item) => item.kind === kind),
+    }),
+  });
+}
+
+/** A signed-in viewer whose tab's computer is in an environment. */
+function signInForEnvironmentSave(): void {
+  environmentSaveFixture.enabled = true;
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-fixture", username: "user-fixture" },
+  });
+}
+
+/** Presses Save once the page has what a save needs. */
+async function pressSaveOnceReady(): Promise<void> {
+  const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+  await waitFor(() => expect(save.disabled).toBe(false));
+  fireEvent.click(save);
+}
 
 beforeEach(() => {
   environmentSaveFixture.enabled = false;
@@ -357,7 +365,7 @@ beforeEach(() => {
   environmentSaveFixture.placement = "environment";
   environmentSaveFixture.failPut = false;
   environmentSaveFixture.itemsError = false;
-  environmentSaveFixture.refetch.mockReset();
+  environmentSaveFixture.itemReads = [];
   environmentSaveFixture.rows = [
     { key: "claude-code:ANTHROPIC_API_KEY", revision: 7 },
   ];
@@ -368,6 +376,11 @@ beforeEach(() => {
     bearer: { kind: "cloud", getBearerToken: () => "fixture-bearer" },
     onOriginSignIn: () => true,
     transport: (request) => {
+      const url = new URL(request.url);
+      if (request.method === "GET")
+        return url.pathname.endsWith("/items")
+          ? environmentItemsAnswer(url)
+          : Promise.resolve({ status: 404, text: "{}" });
       environmentSaveFixture.put(request.body);
       if (environmentSaveFixture.failPut)
         return Promise.reject(new Error("fixture refusal"));
@@ -383,7 +396,7 @@ beforeEach(() => {
 
 afterEach(() => {
   environmentSaveFixture.enabled = false;
-  useAuthStore.setState({ status: "signed-out" });
+  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   mocks.tabClient = { id: "tab-client" };
   mocks.realAwaitClient = null;
   mocks.useRealAwaitLogin = false;
@@ -524,8 +537,10 @@ vi.mock("@/hooks/providers/use-providers-set-env-override-mutation", () => ({
   useProvidersSetEnvOverride: (
     readValue: () => string | null,
     clearValueInput: () => void,
+    untilComputerHasIt: boolean,
   ) => ({
     mutate: (variables: SetEnvOverrideVariables) => {
+      mocks.setEnvOverrideUntilComputerHasIt(untilComputerHasIt);
       mocks.setEnvOverrideVariables(variables);
       mocks.setEnvOverrideMutate({ ...variables, value: readValue() });
       clearValueInput();
@@ -627,7 +642,9 @@ afterEach(() => {
 });
 
 function render(ui: ReactElement) {
-  const client = new QueryClient();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   renderedClients.push(client);
   function QueryWrapper({ children }: { children: ReactNode }) {
     return (
@@ -976,8 +993,7 @@ function droidState(): ProviderCliState {
 }
 
 async function saveClaudeToken(): Promise<void> {
-  environmentSaveFixture.enabled = true;
-  useAuthStore.setState({ status: "signed-in" });
+  signInForEnvironmentSave();
   render(
     <ProviderReauthBanner
       epicId={null}
@@ -996,7 +1012,7 @@ async function saveClaudeToken(): Promise<void> {
       target: { value: "  example-token  " },
     },
   );
-  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await pressSaveOnceReady();
   await waitFor(() =>
     expect(environmentSaveFixture.put).toHaveBeenCalledTimes(1),
   );
@@ -2785,8 +2801,7 @@ describe("<ProviderReauthBanner />", () => {
   });
 
   it("saves a token to the tab host environment and probes after the write", async () => {
-    environmentSaveFixture.enabled = true;
-    useAuthStore.setState({ status: "signed-in" });
+    signInForEnvironmentSave();
     mocks.setEnvOverrideMutate.mockClear();
     mocks.refreshProviders.mockClear();
     render(
@@ -2805,7 +2820,11 @@ describe("<ProviderReauthBanner />", () => {
       screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
       { target: { value: "  example-token  " } },
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    // The banner reads the variables and no other kind.
+    await waitFor(() =>
+      expect(environmentSaveFixture.itemReads).toEqual(["env_override"]),
+    );
+    await pressSaveOnceReady();
     await waitFor(() =>
       expect(environmentSaveFixture.put).toHaveBeenCalledTimes(1),
     );
@@ -2866,8 +2885,7 @@ describe("<ProviderReauthBanner />", () => {
   );
 
   it("keeps the draft and shows feedback when the environment write conflicts", async () => {
-    environmentSaveFixture.enabled = true;
-    useAuthStore.setState({ status: "signed-in" });
+    signInForEnvironmentSave();
     environmentSaveFixture.outcome = "conflict";
     mocks.refreshProviders.mockClear();
     render(
@@ -2886,7 +2904,7 @@ describe("<ProviderReauthBanner />", () => {
       "Paste your ANTHROPIC_API_KEY",
     );
     fireEvent.change(input, { target: { value: "  example-token  " } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await pressSaveOnceReady();
     await waitFor(() =>
       expect(environmentSaveFixture.put).toHaveBeenCalledTimes(1),
     );
@@ -2905,9 +2923,8 @@ describe("<ProviderReauthBanner />", () => {
   });
 
   it("holds the token until placement resolves to the environment", async () => {
-    environmentSaveFixture.enabled = true;
+    signInForEnvironmentSave();
     environmentSaveFixture.placement = "pending";
-    useAuthStore.setState({ status: "signed-in" });
     mocks.setEnvOverrideMutate.mockClear();
     const banner = (
       <ProviderReauthBanner
@@ -2935,7 +2952,7 @@ describe("<ProviderReauthBanner />", () => {
     expect(environmentSaveFixture.put).not.toHaveBeenCalled();
     environmentSaveFixture.placement = "environment";
     view.rerender(cloneElement(banner));
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await pressSaveOnceReady();
     await waitFor(() =>
       expect(environmentSaveFixture.put).toHaveBeenCalledExactlyOnceWith({
         key: "claude-code:ANTHROPIC_API_KEY",
@@ -2978,7 +2995,7 @@ describe("<ProviderReauthBanner />", () => {
   });
 
   it("refuses and refetches when the environment items read failed", async () => {
-    environmentSaveFixture.enabled = true;
+    signInForEnvironmentSave();
     environmentSaveFixture.itemsError = true;
     mocks.setEnvOverrideMutate.mockClear();
     render(
@@ -2997,11 +3014,16 @@ describe("<ProviderReauthBanner />", () => {
       screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
       { target: { value: "example-token" } },
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(environmentSaveFixture.itemReads).toHaveLength(1),
+    );
+    await pressSaveOnceReady();
     expect(
       await screen.findByText("Couldn't save these settings."),
     ).toBeDefined();
-    expect(environmentSaveFixture.refetch).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(environmentSaveFixture.itemReads).toHaveLength(2),
+    );
     expect(mocks.setEnvOverrideMutate).not.toHaveBeenCalled();
     expect(environmentSaveFixture.put).not.toHaveBeenCalled();
   });
@@ -3076,9 +3098,8 @@ describe("<ProviderReauthBanner />", () => {
   it.each(["success", "error"] as const)(
     "does not retain a token after a cloud put %s or unmount",
     async (outcome) => {
-      environmentSaveFixture.enabled = true;
+      signInForEnvironmentSave();
       environmentSaveFixture.failPut = outcome === "error";
-      useAuthStore.setState({ status: "signed-in" });
       const view = render(
         <ProviderReauthBanner
           epicId={null}
@@ -3098,7 +3119,7 @@ describe("<ProviderReauthBanner />", () => {
         screen.getByPlaceholderText("Paste your ANTHROPIC_API_KEY"),
         { target: { value: token } },
       );
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await pressSaveOnceReady();
       await waitFor(() =>
         expect(
           queryClient
@@ -3161,6 +3182,10 @@ describe("<ProviderReauthBanner />", () => {
         "sk-ant-123",
       ),
     ).toBe(true);
+    // The token is tested on the computer, so the save waits for it.
+    expect(mocks.setEnvOverrideUntilComputerHasIt).toHaveBeenLastCalledWith(
+      true,
+    );
     expect(mocks.setEnvOverrideVariables).toHaveBeenCalledWith({
       providerId: "claude-code",
       key: "ANTHROPIC_API_KEY",

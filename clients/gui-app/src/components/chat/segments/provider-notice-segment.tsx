@@ -154,6 +154,7 @@ function StandardProviderNoticeSegment(props: ProviderNoticeSegmentProps) {
           <Button
             size="inline-xs-wrap"
             variant="muted"
+            data-find-include="true"
             onClick={toggleExpanded}
             aria-expanded={expanded}
           >
@@ -166,6 +167,7 @@ function StandardProviderNoticeSegment(props: ProviderNoticeSegmentProps) {
       </div>
       {hasDetails && expanded ? (
         <div
+          data-find-skip=""
           className={cn(
             "mx-auto w-full",
             "rounded-md border border-border/60 bg-muted/30 p-3",

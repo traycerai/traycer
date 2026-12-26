@@ -19,6 +19,7 @@ import {
 } from "../landing-send-store";
 import { nodeUndeliveredSendsFs } from "../undelivered-sends-store";
 import { FakeClock } from "./desktop-state-test-support";
+import { savedLandingSends } from "./saved-landing-sends";
 
 const COMPOSER_KEY = "traycer-gui-app:composer-drafts-by-task";
 const NEW_CONVERSATION_KEY = "traycer-gui-app:new-conversation-drafts";
@@ -1042,9 +1043,7 @@ describe("per-account draft keys (desktop main process)", () => {
         expect(afterBoot[newerRawKey]).toBeUndefined();
         const saved: {
           body: { restoreReceipts: { claim: { id: string } }[] };
-        } = JSON.parse(
-          await readFile(join(directory, "landing-sends.json"), "utf8"),
-        );
+        } = JSON.parse(savedLandingSends(directory));
         expect(saved.body.restoreReceipts.map(({ claim }) => claim.id)).toEqual(
           ["msg-rcpt-lost", "msg-rcpt-matching", "msg-rcpt-newer"],
         );

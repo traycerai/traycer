@@ -2,20 +2,29 @@ import { pendingTasks } from "@/stores/home/pending-task";
 import { useMemo } from "react";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
-import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapshot";
+import { firstHostForNewBot } from "@/lib/bots-in-tasks/new-bot-host";
+import {
+  pickComposerHost,
+  readComposerHostIdSnapshot,
+  readComposerPlacementSnapshot,
+} from "@/lib/composer/composer-host-snapshot";
+import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
 import { isMobileApp } from "@/lib/mobile-app";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
   draftTabIntent,
   newMarkedDraftTabIntent,
 } from "@/lib/tab-navigation/intents";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   landingDraftIntroShown,
   sameLandingDraftIntro,
   type LandingDraftIntro,
 } from "@/stores/home/landing-draft-intro";
 import {
+  emptyLandingDraftWorkspaceSnapshot,
   isLandingDraftEmpty,
   isOpenLandingDraft,
   landingDraftLeftToMirror,
@@ -91,6 +100,50 @@ export function openIntroDraft(
   );
   navigateToTabIntent(navigate, newMarkedDraftTabIntent(), options);
   claimOpenedDraft(before);
+}
+
+/**
+ * Open a new task of its own with `text` in its box for the person to finish
+ * and send, on one of `hostIds`, best first and never none: the composer's
+ * host when it is among them, else one the composer then has picked.
+ */
+export function openIntroDraftWithText(
+  navigate: UseNavigateResult<string>,
+  text: string,
+  hostIds: readonly string[],
+): void {
+  const { hostId: current, byRule } = readComposerPlacementSnapshot(null);
+  const stays = current !== null && hostIds.includes(current);
+  const hostId =
+    firstHostForNewBot([stays ? current : null, ...hostIds]) ?? hostIds[0];
+  // A computer the composer chose by itself can still change to one outside.
+  if (hostId !== current || byRule) pickComposerHost(hostId);
+  const draftId = allocateLandingDraftId();
+  const drafts = useLandingDraftStore.getState();
+  try {
+    drafts.installLandingDraft({
+      id: draftId,
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+      selection: null,
+      lastTouchedAt: Date.now(),
+      settings: useComposerRunSettingsStore
+        .getState()
+        .getGlobalRunSettings(hostId),
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: false,
+      returnedSandbox: null,
+      namedHostId: null,
+      intro: newTaskMarker(draftId),
+      durability: "in-memory",
+    });
+  } catch {
+    // Storage refused the row; it stays readable until the window closes.
+  }
+  drafts.restoreDraftWorkspaceForHost(draftId, hostId);
+  openLandingDraft(navigate, draftId);
 }
 
 /** Who owns a computer, or `unknown` while that has not been read. */
@@ -214,8 +267,8 @@ export function introDraftMarkedAs(
 /**
  * The open new task a press of New task opens again, `null` for none. Where
  * drafts have tabs, only an untouched one (`untouched`): a press is for a
- * clean composer, so with something in the open one it opens a fresh draft,
- * and the one with text keeps its text in Drafts. The installed mobile app
+ * clean composer, so with something in the open one it opens a fresh draft
+ * beside it, and the one with text keeps its tab. The installed mobile app
  * has one composer and keeps its open new task whatever it holds.
  */
 function openNewTaskDraftId(): string | null {
@@ -257,13 +310,19 @@ function markUntouchedDraft(draftId: string): void {
     .getState()
     .drafts.find((candidate) => candidate.id === draftId);
   if (draft === undefined || !untouched(draft)) return;
-  useLandingDraftStore.getState().setDraftIntro(draftId, {
+  useLandingDraftStore
+    .getState()
+    .setDraftIntro(draftId, newTaskMarker(draftId));
+}
+
+function newTaskMarker(draftId: string): LandingDraftIntro {
+  return {
     kind: "task",
     badgeColor: null,
     openedAt: Date.now(),
     accountId: signedInUserId(),
-    hostId: readComposerHostIdSnapshot(),
-  });
+    hostId: readComposerHostIdSnapshot(draftId),
+  };
 }
 
 /**

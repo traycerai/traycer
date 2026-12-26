@@ -97,11 +97,19 @@ import { CanvasCommentAction } from "@/components/canvas-artifact/canvas-comment
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 import { HtmlArtifactFrame } from "../html-artifact-frame";
 import { HtmlArtifactVersionPicker } from "../html-artifact-version-picker";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+
+const route = vi.hoisted(() => vi.fn());
+// Where a call's Return goes; here only whether it was let through.
+vi.mock("@/lib/notifications", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/notifications")>()),
+  routeNotificationForHost: route,
+}));
 
 /**
  * Expanding an html artifact raises the instance the tile rendered. These
@@ -1105,6 +1113,37 @@ describe("a first comment whose stamp moves the artifact past the page on show",
   });
 });
 
+describe("a running call over an expanded artifact's typed draft", () => {
+  afterEach(() => {
+    route.mockReset();
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+  });
+
+  it("lowers the artifact on Return, asking nothing and keeping the words", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    startDraft();
+    const dialog = expand();
+    openDraft();
+    typeIntoEditor(composerEditorAt(0), "unsent words");
+    act(() => {
+      useVoiceSessionStore
+        .getState()
+        .sessionConnecting(
+          { epicId: "epic-1", chatId: "chat-1", hostId: "host-1" },
+          "CI bot",
+        );
+    });
+
+    await user.click(within(dialog).getByTestId("header-call-return"));
+
+    expect(route).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Site" })).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(composerEditorAt(0).getText()).toBe("unsent words");
+  });
+});
+
 describe("a card whose draft a blocker has parked", () => {
   const FIRST_TILE = "00000000-0000-4000-8000-0000000000a1";
   const SECOND_TILE = "00000000-0000-4000-8000-0000000000b2";
@@ -1583,6 +1622,7 @@ describe("a card whose draft a blocker has parked", () => {
           screen: { x: 300, y: 200 },
           canvas: { x: 40, y: -12 },
           page: "flow",
+          on: null,
         }),
       );
     }
@@ -1728,6 +1768,7 @@ describe("a card whose draft a blocker has parked", () => {
           screen: { x: 10, y: 20 },
           canvas: { x: 5, y: 6 },
           page: "other",
+          on: null,
         });
       });
 

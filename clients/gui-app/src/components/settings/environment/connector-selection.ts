@@ -5,11 +5,14 @@ import {
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
   connectorServiceConnection,
+  sharedJiraNeedsSignIn,
   type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorSummary,
   type GithubConnectorAccount,
   type GithubConnectorSummary,
+  type GithubConnectTrip,
 } from "@traycer/protocol/environment/connector-installs";
+import { githubHeadView } from "@traycer/protocol/environment/github-account-view";
 import {
   canContinueToEvents,
   type ConnectorReturnResult,
@@ -26,6 +29,14 @@ import {
   listConfigurationMcpServers,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  GithubAccountToConnect,
+  GithubDirectConnect,
+} from "@/stores/settings/github-accounts-store";
+import {
+  connectorApprovalEnded,
+  connectorApprovalWait,
+} from "./connector-approval";
 
 type DirectProvider = DirectStartProvider | "sentry";
 
@@ -70,12 +81,42 @@ export function connectorShownAccount(
   );
 }
 
+/**
+ * The service ended the connection's sign-in. What is set up works on, and
+ * only a Reconnect lets anything change.
+ */
+export function connectorAccessEnded(
+  service: EnvironmentConnectorSummary | undefined,
+): boolean {
+  return service?.events?.installs[0]?.access === "ended";
+}
+
 export function isManagedElsewhere(
   events: EnvironmentConnectorSummary["events"],
 ): boolean {
   if (events === null) return false;
   const kind = "kind" in events ? events.kind : undefined;
   return kind === "managed_elsewhere";
+}
+
+/** The bots in Jira under their own names; undefined where none can be. */
+export function jiraBotsOf(service: EnvironmentConnectorSummary | undefined) {
+  return service !== undefined && "jiraBots" in service
+    ? service.jiraBots
+    : undefined;
+}
+
+export function hasBotsInJira(
+  service: EnvironmentConnectorSummary | undefined,
+): boolean {
+  return (jiraBotsOf(service)?.count ?? 0) > 0;
+}
+
+/** Bots in Jira under their own names need no shared connection, only one that is there mended. */
+export function wantsSharedConnection(
+  service: EnvironmentConnectorSummary,
+): boolean {
+  return !hasBotsInJira(service) || sharedJiraNeedsSignIn(service);
 }
 
 function hasDirectEvents(service: EnvironmentConnectorSummary): boolean {
@@ -85,13 +126,27 @@ function hasDirectEvents(service: EnvironmentConnectorSummary): boolean {
 function directProvider(
   service: EnvironmentConnectorSummary,
 ): DirectProvider | null {
-  if (!hasDirectEvents(service) || service.events?.status === "connected")
+  if (
+    !hasDirectEvents(service) ||
+    (service.events?.status === "connected" && !connectorAccessEnded(service))
+  )
     return null;
   const provider = connectorCatalogueProvider(service.catalogueId);
   return provider !== null &&
     (provider === "sentry" || isDirectStartProvider(provider))
     ? provider
     : null;
+}
+
+/**
+ * Whether the service's own sign-in comes before its tools': an admin's approval
+ * waits to be taken up, or the bots wait for a new sign-in.
+ */
+function asksServiceFirst(service: EnvironmentConnectorSummary): boolean {
+  return (
+    connectorApprovalWait(service)?.phase === "approved" ||
+    connectorAccessEnded(service)
+  );
 }
 
 export function unifiedConnectStep(
@@ -108,6 +163,7 @@ export function unifiedConnectStep(
   }
   if (
     connectorServiceConnection(service) === "connected" &&
+    !connectorAccessEnded(service) &&
     (ownedCatalogueId(service.catalogueId) !== null || service.tools !== null)
   ) {
     return { kind: "done" };
@@ -116,7 +172,8 @@ export function unifiedConnectStep(
     return { kind: "start", provider: "slack" };
   }
   const provider = directProvider(service);
-
+  if (provider !== null && asksServiceFirst(service))
+    return { kind: "start", provider };
   if (service.tools !== null && service.tools.status === "disconnected") {
     return { kind: "tools" };
   }
@@ -124,11 +181,21 @@ export function unifiedConnectStep(
   return { kind: "unavailable" };
 }
 
-export function reconnectConnectStep(
+function reconnectConnectStep(
   service: EnvironmentConnectorSummary,
 ): UnifiedConnectStep {
-  if (service.catalogueId === "slack" && hasDirectEvents(service)) {
-    return { kind: "start", provider: "slack" };
+  const { catalogueId } = service;
+  // PagerDuty connected for reading is connected again for notes.
+  if (
+    (catalogueId === "slack" ||
+      catalogueId === "pagerduty" ||
+      catalogueId === "discord") &&
+    hasDirectEvents(service)
+  ) {
+    return { kind: "start", provider: catalogueId };
+  }
+  if (connectorApprovalEnded(service)) {
+    return { kind: "start", provider: "sentry" };
   }
   return unifiedConnectStep(service);
 }
@@ -151,7 +218,7 @@ function catalogueServerName(id: string, names: readonly string[]): string {
   }
 }
 
-export function sameInstallSnapshot(
+function sameInstallSnapshot(
   left: ConnectorServiceActionSnapshot["install"] | undefined,
   right: ConnectorServiceActionSnapshot["install"] | undefined,
 ): boolean {
@@ -211,7 +278,9 @@ export function continuingToEvents(
   row: EnvironmentConnectorSummary,
   selection: ConnectorReturnSelection,
 ): ConnectorReturnSelection {
-  return canContinueToEvents(selection) && directProvider(row) !== null
+  return canContinueToEvents(selection) &&
+    directProvider(row) !== null &&
+    wantsSharedConnection(row)
     ? { ...selection, continueTo: "events" }
     : selection;
 }
@@ -279,6 +348,57 @@ export async function createToolsRow(input: {
   return fresh;
 }
 
+/** The account in the row that a connection made without a browser is for. */
+function githubAccountFor(
+  accounts: readonly GithubConnectorAccount[],
+  { installationId, accountLogin }: GithubAccountToConnect,
+): GithubConnectorAccount | undefined {
+  return accounts.find(
+    (account) =>
+      account.installationId === installationId ||
+      (accountLogin !== null && account.accountLogin === accountLogin),
+  );
+}
+
+/** The same account once the row shows it connected. */
+export function githubConnectedFor(
+  accounts: readonly GithubConnectorAccount[],
+  connect: GithubAccountToConnect,
+): GithubConnectorAccount | null {
+  const account = githubAccountFor(accounts, connect);
+  return account?.status === "connected" ? account : null;
+}
+
+/** Which connections without a browser are for a listed account, and the rest. */
+export function githubConnectLines(
+  accounts: readonly GithubConnectorAccount[],
+  connects: readonly GithubDirectConnect[],
+): {
+  readonly listed: ReadonlyMap<string, GithubDirectConnect>;
+  readonly added: readonly GithubDirectConnect[];
+} {
+  const listed = new Map<string, GithubDirectConnect>();
+  const added: GithubDirectConnect[] = [];
+  for (const connect of connects) {
+    const account = githubAccountFor(accounts, connect);
+    if (account === undefined) added.push(connect);
+    else listed.set(account.linkId, connect);
+  }
+  return { listed, added };
+}
+
+/** GitHub's install page, for an account it names if there is one. */
+export function githubInstallTrip(
+  accountLogin: string | null,
+  linkId: string | null,
+): GithubConnectTrip {
+  return {
+    trip: "install",
+    ...(accountLogin !== null && { accountLogin }),
+    ...(linkId !== null && { linkId }),
+  };
+}
+
 export type GithubChoice = { kind: "connected" } & NonNullable<
   Extract<ConnectorReturnResult, { kind: "connected" }>["githubLink"]
 >;
@@ -297,29 +417,38 @@ export function githubChoiceMatches(
   );
 }
 
-/** `account` is the one on whose own line somebody pressed, null for any. */
+/**
+ * What Connect starts for GitHub: a trip to the browser, or null when the
+ * person's GitHub user is known and the account list can open right away.
+ */
+export function githubConnectTrip({
+  github,
+}: GithubConnectorSummary): GithubConnectTrip | null {
+  const status = github.signIn?.status;
+  if (status === "linked" || status === "known") return null;
+  const linkId = githubHeadView(github).signsInFor;
+  return linkId === null ? { trip: "connect" } : { trip: "connect", linkId };
+}
+
 export function githubSelection(
   row: GithubConnectorSummary,
   fresh: EnvironmentConnectorSummary | undefined,
-  purpose: "install" | "person-link",
-  account: Pick<GithubConnectorAccount, "linkId"> | null,
+  trip: GithubConnectTrip,
 ): ConnectorReturnSelection {
   if (!fresh || !("github" in fresh))
     throw new SetupRefusal("connector_return_unavailable", null);
   if (
     !sameOffer(row, fresh) ||
-    fresh.github.selectionVersion !== row.github.selectionVersion ||
-    (purpose === "person-link" && fresh.github.personLinked)
+    fresh.github.selectionVersion !== row.github.selectionVersion
   )
     throw new SetupRefusal("revision_conflict", null);
   return {
     catalogueId: "github",
-    part: purpose === "install" ? "events" : "person",
+    part: "events",
     selectionVersion: fresh.github.selectionVersion,
     serverId: null,
     offer: { tools: null, events: fresh.events.status },
     actionSnapshot: fresh.actionSnapshot,
-    ...(account !== null &&
-      fresh.github.connectsAccount && { githubLinkId: account.linkId }),
+    github: trip,
   };
 }

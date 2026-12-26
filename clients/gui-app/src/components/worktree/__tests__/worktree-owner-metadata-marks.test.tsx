@@ -36,7 +36,11 @@ vi.mock("@/components/worktree/worktree-owner-settings-header", () => ({
 vi.mock("@/lib/animation/use-motion-enabled", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/animation/use-motion-enabled")>();
-  return { ...actual, useMotionEnabled: () => false };
+  return {
+    ...actual,
+    useMotionEnabled: () => false,
+    useMotionPreference: () => false,
+  };
 });
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => ({}),

@@ -27,17 +27,21 @@ import {
   SLACK_OWNERSHIP_GENERATION,
   catalogueEntryById,
   connectedOAuthAuthnServer,
-  headingOver,
   mountEnvPage,
   press,
-  requireSingleItem,
-  rowActions,
   serverDeclaration,
   settled,
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
+import {
+  connectorNamed,
+  isTile,
+  listedConnectors,
+  offeredBy,
+  waitForOffer,
+} from "./connector-list-test-support";
+import { disconnectEntry } from "./environment-connectors-plain-row-fixtures";
 
-const PARTLY_ACTIONS = ["Reconnect", "Disconnect"];
 const TOOLS_STAMP = {
   serverId: SELECTED_TOOLS_SERVER_ID,
   updatedAt: "2026-12-12T08:30:00.000Z",
@@ -150,8 +154,14 @@ function listedServer(
 }
 
 interface MountedService {
+  /** What its row offers while it is partly connected. */
+  readonly offered: readonly string[];
+  /** The item of its "⋯" that disconnects it. */
+  readonly disconnect: string;
   readonly harness: TeamPageHarness;
   readonly name: string;
+  /** What its question is called. */
+  readonly asks: string;
   readonly wire: ConnectorReturnWire;
   readonly runtime: ConnectorRuntimeFixture;
 }
@@ -189,14 +199,36 @@ async function mountService(state: ServiceState): Promise<MountedService> {
   });
   const returns = await mountConnectorReturns(harness, {});
   render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
-  return { harness, name: entry.name, ...returns };
+  // A sign-in never finished, beside bots not yet approved, is part of the
+  // service's own row, which has no server to list tools of.
+  const folded = state.server === "signed_out" && state.events === WAITING;
+  const disconnect = disconnectEntry(entry.name);
+  // With a server of its own, the row's "⋯" also holds its tools.
+  const offered =
+    state.server === "absent" || folded
+      ? ["Reconnect", disconnect]
+      : ["Reconnect", "Tools", disconnect];
+  return {
+    harness,
+    name: entry.name,
+    asks:
+      state.catalogueId === "linear"
+        ? "Disconnect Linear for Acme?"
+        : `Disconnect ${entry.name}?`,
+    offered,
+    disconnect,
+    ...returns,
+  };
 }
 
-async function partlyRow(name: string): Promise<HTMLElement> {
-  await waitFor(() =>
-    expect(rowActions(requireSingleItem(name))).toEqual(PARTLY_ACTIONS),
+async function partlyRow({
+  name,
+  offered,
+}: MountedService): Promise<HTMLElement> {
+  await waitForOffer(() =>
+    expect(offeredBy(connectorNamed(name))).toEqual(offered),
   );
-  return requireSingleItem(name);
+  return connectorNamed(name);
 }
 
 function cloudWrites(harness: TeamPageHarness, start: number): string[] {
@@ -208,13 +240,11 @@ function cloudWrites(harness: TeamPageHarness, start: number): string[] {
 
 /** Opens the Disconnect question, sees that nothing was sent, and closes it. */
 async function expectDisconnectAsks(mounted: MountedService): Promise<void> {
-  const { harness, name } = mounted;
+  const { harness, name, asks, disconnect } = mounted;
   await settled(harness);
   const start = harness.cloudRequests.length;
-  await press(name, "Disconnect");
-  const question = within(
-    await screen.findByRole("dialog", { name: `Disconnect ${name}?` }),
-  );
+  await press(name, disconnect);
+  const question = within(await screen.findByRole("dialog", { name: asks }));
   await settled(harness);
   expect(cloudWrites(harness, start)).toEqual([]);
   fireEvent.click(question.getByRole("button", { name: "Cancel" }));
@@ -331,8 +361,8 @@ describe("a partly connected service", () => {
     "asks before Disconnect, and Reconnect signs in what $catalogueId lacks when $cause",
     async (state) => {
       const mounted = await mountService(state);
-      const row = await partlyRow(mounted.name);
-      expect(headingOver(row)).toMatch(/^Connected/u);
+      const row = await partlyRow(mounted);
+      expect(isTile(row)).toBe(false);
 
       await expectDisconnectAsks(mounted);
       const sent = await reconnect(mounted);
@@ -350,17 +380,17 @@ describe("a partly connected service", () => {
       events: NEVER_APPROVED,
     });
     const { harness, name } = mounted;
-    const row = await partlyRow(name);
-    expect(headingOver(row)).toMatch(/^Connected/u);
+    const row = await partlyRow(mounted);
+    expect(isTile(row)).toBe(false);
     const sent = await reconnect(mounted);
     expect(sent.writes).toEqual(signIn("gitlab"));
     expect(sent.part).toMatchObject({ part: "events" });
     await press(name, "Cancel");
-    await partlyRow(name);
+    await partlyRow(mounted);
     await settled(harness);
     const start = harness.cloudRequests.length;
 
-    await press(name, "Disconnect");
+    await press(name, mounted.disconnect);
     await screen.findByRole("dialog", { name: `Disconnect ${name}?` });
     expect(cloudWrites(harness, start)).toEqual([]);
     confirmDisconnect();
@@ -392,16 +422,16 @@ describe("a partly connected service", () => {
           statusReason: reason,
         },
       });
-      const row = await partlyRow(mounted.name);
+      const row = await partlyRow(mounted);
       await settled(mounted.harness);
       expect({
-        heading: headingOver(row),
+        rows: listedConnectors().rows,
         text: row.textContent,
-        buttons: rowActions(row),
+        buttons: offeredBy(row),
       }).toEqual({
-        heading: "Connected 1",
-        text: "SentryReconnectDisconnect",
-        buttons: PARTLY_ACTIONS,
+        rows: ["Sentry"],
+        text: "SentrySetup not finishedReconnect",
+        buttons: mounted.offered,
       });
 
       await expectDisconnectAsks(mounted);
@@ -428,11 +458,11 @@ describe("a partly connected service", () => {
         },
       });
 
-      await waitFor(() =>
-        expect(rowActions(requireSingleItem(name))).toEqual(["Connect"]),
+      await waitForOffer(() =>
+        expect(offeredBy(connectorNamed(name))).toEqual(["Connect"]),
       );
       await settled(harness);
-      expect(headingOver(requireSingleItem(name))).toMatch(/^Available/u);
+      expect(isTile(connectorNamed(name))).toBe(true);
     },
   );
 });

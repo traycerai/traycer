@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { credentialAccountHash } from "@traycer/protocol/config/credentials-wal";
@@ -14,15 +14,16 @@ import {
   nodeDesktopStateFs,
 } from "../desktop-state-service";
 import {
-  LANDING_SENDS_FILE_NAME,
   LandingSendStore,
   type LandingDraftCopies,
 } from "../landing-send-store";
 import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
+  type WriteAtEnd,
 } from "../undelivered-sends-store";
 import { FakeClock } from "./desktop-state-test-support";
+import { savedLandingSends } from "./saved-landing-sends";
 
 /**
  * A restore main admits under a claim is saved in the landing sends file
@@ -65,6 +66,18 @@ class WriteDeniedFs implements UndeliveredSendsFs {
         code: "EACCES",
       });
     nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
+  }
+
+  writeAt(path: string, at: number, data: string, end: WriteAtEnd): void {
+    if (this.denied)
+      throw Object.assign(new Error("EACCES: permission denied"), {
+        code: "EACCES",
+      });
+    nodeUndeliveredSendsFs.writeAt(path, at, data, end);
   }
 
   rename(from: string, to: string): void {
@@ -173,15 +186,13 @@ function chatSendOf(
 
 async function savedRestoreClaimIds(): Promise<string[]> {
   const saved: { body: { restoreReceipts: { claim: { id: string } }[] } } =
-    JSON.parse(
-      await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
-    );
+    JSON.parse(savedLandingSends(directory));
   return saved.body.restoreReceipts.map(({ claim }) => claim.id);
 }
 
 async function savedChatSendIds(): Promise<string[]> {
   const saved: { body: { chatSends: { messageId: string }[] } } = JSON.parse(
-    await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
+    savedLandingSends(directory),
   );
   return saved.body.chatSends.map(({ messageId }) => messageId).sort();
 }

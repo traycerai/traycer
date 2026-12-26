@@ -36,7 +36,12 @@ import { plainHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory
 import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
-import { type OverviewHostFixture } from "@/components/settings/panels/__tests__/host-overview-test-support";
+import {
+  hostInstallRecord as installRecord,
+  hostStagedRecord as stagedRecord,
+  managedHostInstallation as managedInstallation,
+  type OverviewHostFixture,
+} from "@/components/settings/panels/__tests__/host-overview-test-support";
 import {
   useHostOverviewUpdates,
   type HostOverviewUpdatesState,
@@ -79,15 +84,6 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: sandboxListState.current }),
 }));
 
-// `HostRestartSessions` (mounted inside `RestartHostConfirmDialog` and
-// `HostBusyForceDeferDialog`, both reachable from this suite's restart
-// confirms) calls `useFocusModel()` -> `useConnectableHostIds()` ->
-// `useHostDirectoryList()`, which reads `binding.directory` unconditionally
-// at render time and subscribes via `directory.onChange` in an effect. A
-// binding mock with no `directory` throws ("Invalid value used as weak map
-// key" / "directory.onChange is not a function") the moment the confirm
-// dialog opens, so every fixture below needs one even though this suite
-// never reads its answer.
 interface HostBindingMock {
   readonly hostClient: unknown;
   readonly directory: {
@@ -385,11 +381,9 @@ export function rowFor(
   return row;
 }
 
-export {
-  hostInstallRecord as installRecord,
-  hostStagedRecord as stagedRecord,
-  managedHostInstallation as managedInstallation,
-} from "@/components/settings/panels/__tests__/host-overview-test-support";
+// Not `export … from`: Vitest runs that line before this file's `vi.mock`
+// calls, and every module it loads would keep the real `sonner`.
+export { installRecord, stagedRecord, managedInstallation };
 
 export function managedInstallationWithCli(
   install: HostInstallRecord,

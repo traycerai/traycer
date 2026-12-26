@@ -14,6 +14,7 @@
  * predecessor's frames arriving at a live successor; a throw here would be an
  * unhandled error inside a `message` listener with no route back to anyone.
  */
+import type { ArtifactWriteSession } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type { EpicStateDeclarationSession } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -79,7 +80,7 @@ export interface WorkerStreamClientHandle {
 
 interface ProxiedSession {
   readonly session: IStreamSession;
-  readonly deliverFrame: ServerFrameHandler;
+  deliverFrame(frame: StreamProxyFrame): void;
   deliverStatus(transition: StreamProxyStatus): void;
   setVersion(version: SchemaVersion | null): void;
   noteStateDeclaration(): void;
@@ -119,25 +120,39 @@ export function createWorkerStreamClient(
 
     let stateDeclarations = 0;
     let stateRedeclareHandler: (() => void) | null = null;
-    const session: EpicStateDeclarationSession = {
+    let artifactCycle = -1;
+    function postFrame(
+      envelope: StreamProxyFrame["envelope"],
+      binaryPayload: Uint8Array | null,
+      expires: number | null,
+    ): void {
+      if (closed) return;
+      const prepared =
+        binaryPayload === null ? null : takeBytesForTransfer(binaryPayload);
+      emit(
+        {
+          kind: "stream/send",
+          frame: {
+            streamId,
+            envelope,
+            binaryPayload: prepared === null ? null : prepared.bytes,
+            ...(expires === null
+              ? {}
+              : { placing: { cycle: artifactCycle, expires } }),
+          },
+        },
+        prepared === null ? NO_TRANSFER : prepared.transfer,
+      );
+    }
+    const session: EpicStateDeclarationSession & ArtifactWriteSession = {
       onStateRedeclare(handler): void {
         stateRedeclareHandler = handler;
       },
-      sendClientFrame(envelope, binaryPayload): void {
-        if (closed) return;
-        const prepared =
-          binaryPayload === null ? null : takeBytesForTransfer(binaryPayload);
-        emit(
-          {
-            kind: "stream/send",
-            frame: {
-              streamId,
-              envelope,
-              binaryPayload: prepared === null ? null : prepared.bytes,
-            },
-          },
-          prepared === null ? NO_TRANSFER : prepared.transfer,
-        );
+      sendClientFrame(envelope, binaryPayload) {
+        postFrame(envelope, binaryPayload, null);
+      },
+      sendPlacedFrame(envelope, bytes, expires) {
+        postFrame(envelope, bytes, expires);
       },
       onServerFrame(handler): void {
         // Replaces, matching the native `onmessage` contract the interface
@@ -175,7 +190,8 @@ export function createWorkerStreamClient(
 
     sessions.set(streamId, {
       session,
-      deliverFrame: (envelope, binaryPayload) => {
+      deliverFrame: ({ envelope, binaryPayload, artifactCycle: cycle }) => {
+        if (envelope.kind === "sessionRecords") artifactCycle = cycle ?? -1;
         frameHandler?.(envelope, binaryPayload);
       },
       deliverStatus: (transition) => {
@@ -284,7 +300,7 @@ export function createWorkerStreamClient(
         onReject(`stream/frame rejected: ${parsed.reason}`);
         return;
       }
-      const { streamId, envelope, binaryPayload } = parsed.frame;
+      const { streamId } = parsed.frame;
       const entry = sessions.get(streamId);
       if (entry === undefined) return;
       if (frame.selectionCycle !== undefined) {
@@ -292,7 +308,11 @@ export function createWorkerStreamClient(
         if (frame.selectionCycle !== null)
           currentStatus = { streamId, cycle: frame.selectionCycle };
       }
-      entry.deliverFrame(envelope, binaryPayload);
+      entry.deliverFrame(
+        frame.artifactCycle === undefined
+          ? parsed.frame
+          : { ...parsed.frame, artifactCycle: frame.artifactCycle },
+      );
     },
     deliverStatus(transition): void {
       const { streamId, selectionCycle } = transition;

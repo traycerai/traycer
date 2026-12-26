@@ -39,10 +39,9 @@ import {
   DEFAULT_HISTORY_SEARCH,
   historySearchParamsSchema,
 } from "@/lib/history-search";
-import { historyScopeParamsSchema } from "@/lib/history-scope";
-import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -184,10 +183,7 @@ function buildRouter(initialPath: string) {
   const history = createRoute({
     getParentRoute: () => root,
     path: "/epics",
-    validateSearch: (raw) => ({
-      ...historySearchParamsSchema.parse(raw),
-      ...historyScopeParamsSchema.parse(raw),
-    }),
+    validateSearch: (raw) => historySearchParamsSchema.parse(raw),
     component: () => <div data-testid="history-page" />,
   });
   const task = createRoute({
@@ -213,7 +209,6 @@ beforeEach(() => {
   useSettingsSectionStore.setState({ section: null });
   resetRulesEditForTests();
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -225,7 +220,6 @@ afterEach(() => {
   useSettingsSectionStore.setState({ section: null });
   resetRulesEditForTests();
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -261,7 +255,7 @@ describe("Settings modal promotion", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("promotes History with its search and scope in the History tab route", async () => {
+  it("promotes History with its search and filters in the History tab route", async () => {
     const task = seedTask();
     const router = buildRouter(task.path);
     render(<RouterProvider router={router} />);
@@ -272,9 +266,12 @@ describe("Settings modal promotion", () => {
         ...DEFAULT_HISTORY_SEARCH,
         query: "compiler",
         repos: ["repo-a"],
+        labelNames: ["Ops"],
+        ownershipScopes: ["mine"],
+        chatHosts: ["host-a"],
+        taskKinds: ["factory"],
       },
     });
-    armHistoryModalScope("tasks");
     fireEvent.click(
       screen.getByRole("button", { name: "Open History as a tab" }),
     );
@@ -289,7 +286,10 @@ describe("Settings modal promotion", () => {
     expect(router.state.location.search).toMatchObject({
       historyQuery: "compiler",
       historyRepos: ["repo-a"],
-      historyScope: "tasks",
+      historyLabels: ["Ops"],
+      historyOwnership: ["mine"],
+      historyChatHosts: ["host-a"],
+      historyKinds: ["factory"],
     });
     expect(router.state.location.search).not.toHaveProperty("historyOverlay");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -353,6 +353,34 @@ describe("Settings modal promotion", () => {
     });
   });
 
+  it.each([
+    { section: "permissions", handsOver: false },
+    { section: "appearance", handsOver: true },
+  ] as const)(
+    "hands Appearance's open section over only from Appearance ($section), and takes it back when the tab is refused",
+    async ({ section, handsOver }) => {
+      __resetTabNavigationHydrationForTesting();
+      const router = buildRouter(seedTask().path);
+      render(<RouterProvider router={router} />);
+      fireEvent.click(await screen.findByTestId("open-settings"));
+      await screen.findByRole("dialog");
+      act(() => useSettingsSectionStore.getState().setSection(section));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open Settings as a tab" }),
+      );
+      await waitFor(() =>
+        expect(router.state.location.search).not.toHaveProperty(
+          "settingsOverlay",
+        ),
+      );
+      expect(useAppearancePageStore.getState().handoffPending).toBe(handsOver);
+
+      fireEvent.click(screen.getByTestId("supersede-navigation"));
+      await screen.findByRole("dialog");
+      expect(useAppearancePageStore.getState().handoffPending).toBe(false);
+    },
+  );
+
   it("drops an in-flight History modal promotion when the account switches before the tab opens", async () => {
     bindAccountPreferences({ accountId: "account-a", legacyEmail: null });
     try {
@@ -368,8 +396,6 @@ describe("Settings modal promotion", () => {
           repos: ["repo-a"],
         },
       });
-      armHistoryModalScope("tasks");
-
       fireEvent.click(
         screen.getByRole("button", { name: "Open History as a tab" }),
       );
@@ -448,7 +474,7 @@ describe("Settings modal promotion", () => {
       expect(readRulesEditForTests().edit.drafts).toEqual([]);
     } finally {
       useSettingsSearchStore.getState().endRevealHandoff();
-      useSettingsSearchStore.getState().clearReveal();
+      useSettingsSearchStore.setState({ pendingReveal: null });
       bindAccountPreferences(null);
     }
   });
@@ -493,7 +519,7 @@ describe("Settings modal promotion", () => {
       expect(readRulesEditForTests().edit.drafts).toEqual([]);
     } finally {
       useSettingsSearchStore.getState().endRevealHandoff();
-      useSettingsSearchStore.getState().clearReveal();
+      useSettingsSearchStore.setState({ pendingReveal: null });
       bindAccountPreferences(null);
     }
   });

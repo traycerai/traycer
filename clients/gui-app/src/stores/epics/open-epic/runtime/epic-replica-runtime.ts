@@ -1,4 +1,3 @@
-import type { ArtifactSeedCoverage } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { BodyOwnerCoverage } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { STATE_STREAM_VERSION_UNAVAILABLE } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type {
@@ -10,13 +9,19 @@ import type {
   BodyPlacedRefused,
   ArtifactBodyTakeoverSeed,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
-import type { RuntimeWorkerCallRequest } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  RuntimeWorkerCallRequest,
+  RuntimeWorkerCallResponse,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   grantedRole,
   type GrantedPermissionRole,
 } from "@traycer/protocol/common/permission-role";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ConfirmedChatMutation,
+  UnlistedChatRows,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * Coordinates the task's status, record and requested artifact-body lanes.
  * Publish their coupled transitions in one delivery batch so a renderer
@@ -83,6 +88,7 @@ import {
   EMPTY_ROOMS_PROJECTION,
   INITIAL_CONTROL_PROJECTION,
 } from "./epic-runtime-projection";
+import { reloadKeepsTask } from "@/stores/epics/open-epic/task-reload";
 import type { EpicRuntimeDelivery } from "./projection-delivery";
 import type {
   Admission,
@@ -284,6 +290,7 @@ export interface EpicReplicaRuntime {
   markChatRecordListNotAuthoritative(): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyUnlistedChatRows(change: UnlistedChatRows): void;
   republishRecordsForCurrentUser(): void;
   /**
    * Re-run the projection because the VIEWER changed, not because the doc did.
@@ -435,7 +442,7 @@ export interface EpicReplicaRuntime {
   ): Promise<ArtifactBodyTakeoverSeed | null>;
   readArtifactBodySessionRecords(
     input: RuntimeWorkerCallRequest<"body/session-records">,
-  ): Promise<readonly ArtifactSeedCoverage[]>;
+  ): Promise<RuntimeWorkerCallResponse<"body/session-records">>;
   readArtifactBodyCarryManifest(
     input: RuntimeWorkerCallRequest<"body/read-carry">,
   ): ArtifactBodyCarryManifest;
@@ -720,6 +727,7 @@ export function createEpicReplicaRuntime(
     session: control.facts,
     sink: recordsSink,
     getCurrentUserId,
+    servingHostId: () => writeCommandSender.currentHostId(),
     divergentRoomIds: () => tier.divergentRoomIds(),
     isDisposed,
     commandIdFactory,
@@ -2106,6 +2114,10 @@ export function createEpicReplicaRuntime(
     }
   }
 
+  function keepsRecordsShown(cause: ReplicaResetCause): boolean {
+    return reloadKeepsTask(cause, records.sink.read(), control.sink.read());
+  }
+
   /**
    * Empty every plane, carrying the cause.
    *
@@ -2128,6 +2140,7 @@ export function createEpicReplicaRuntime(
    * split.
    */
   function resetAllPlanes(cause: ReplicaResetCause): void {
+    const keepShown = keepsRecordsShown(cause);
     records.overlay.invalidateDeleteAssociations();
     resetLaneRole(
       cause.origin === "authority" && cause.reason === "security-epoch-changed",
@@ -2142,7 +2155,7 @@ export function createEpicReplicaRuntime(
     } else {
       control.beginAuthorityReplacementCycle();
     }
-    records.replaceReplica();
+    records.replaceReplica(keepShown);
     laneArm.reset(cause);
     if (
       installedArm === "lanes" &&
@@ -2195,7 +2208,7 @@ export function createEpicReplicaRuntime(
     recordsAuthority = null;
     legacyRecordsAuthority = null;
     delivery.batch(() => {
-      records.replaceReplica();
+      records.replaceReplica(keepsRecordsShown(cause));
       laneArm.reset(cause);
       records.publishFreshCycle();
     });
@@ -2499,7 +2512,12 @@ export function createEpicReplicaRuntime(
       }
       return;
     }
+    const cause: ReplicaResetCause = {
+      origin: "client",
+      intent: "fresh-snapshot-requested",
+    };
     delivery.batch(() => {
+      const keepShown = keepsRecordsShown(cause);
       // The verdicts of the connections being replaced say nothing about the
       // new ones.
       poolOpenStatus = "pending";
@@ -2511,14 +2529,14 @@ export function createEpicReplicaRuntime(
       // offer taken before the discard would name state this client has just
       // thrown away.
       laneArm.closeTransport();
-      records.replaceReplica();
-      laneArm.reset({ origin: "client", intent: "fresh-snapshot-requested" });
+      records.replaceReplica(keepShown);
+      laneArm.reset(cause);
       // The rooms plane's reset, carrying its PROVENANCE: nothing is wrong
       // upstream, the client asked. Naming an authority reason here (
       // `"resume-too-old"` is the tempting one) would put a fabricated
       // authority-side event into logs, telemetry and the replay harness, where
       // nothing downstream could tell it from a real one.
-      rooms.reset({ origin: "client", intent: "fresh-snapshot-requested" });
+      rooms.reset(cause);
       records.publishFreshCycle();
       replicaGenerationCounter += 1;
     });
@@ -2632,6 +2650,9 @@ export function createEpicReplicaRuntime(
     },
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);
+    },
+    applyUnlistedChatRows: (change) => {
+      records.applyUnlistedChatRows(change);
     },
     applyChatRecordDeltas: (deltas) => {
       records.applyChatRecordDeltas(deltas);
@@ -2840,22 +2861,34 @@ export function createEpicReplicaRuntime(
       artifactId,
       docGuid,
       sessions,
+      heldSince,
     }) => {
       const readReceipts = () =>
         disposed || transportDetached || installedArm !== "lanes"
           ? null
           : rooms.seedReceipts(artifactId, docGuid);
       const asked = readReceipts();
-      if (asked === null) return [];
+      if (asked === null) return { records: [] };
       const answer = await laneArm.bodies.readSessionRecords(
         artifactId,
         docGuid,
         sessions,
+        heldSince,
       );
       // An answer says what one opening of the document holds. Another opening
       // reads again.
-      if (readReceipts() !== asked) return [];
-      return [...asked, ...answer];
+      if (readReceipts() !== asked) return { records: [] };
+      return {
+        records: [...asked, ...answer.records],
+        ...(answer.opening === undefined ? {} : { opening: answer.opening }),
+        ...(answer.askAgain === true ? { askAgain: true as const } : {}),
+        ...(answer.unreadableEntry === true
+          ? { unreadableEntry: true as const }
+          : {}),
+        ...(answer.missingAsked === true
+          ? { missingAsked: true as const }
+          : {}),
+      };
     },
     readArtifactBodyCarryManifest: (input) => {
       const manifest = tier.readCarryManifest(input);

@@ -257,7 +257,12 @@ class TestRegistry implements IpcWindowRegistry {
   private readonly listeners = new Set<() => void>();
 
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
-    this.recordsById.set(windowId, { windowId, webContentsId, window });
+    this.recordsById.set(windowId, {
+      windowId,
+      webContentsId,
+      window,
+      initialRoute: null,
+    });
     this.mru = windowId;
   }
   remove(windowId: string): void {

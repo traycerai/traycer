@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { holdAmbientAudioSession } from "@/lib/audio-session";
+import { isChromiumBrowser } from "@/lib/chromium-browser";
 import { isMobileApp } from "@/lib/mobile-app";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import classicUrl from "./chimes/classic.wav";
@@ -224,14 +225,14 @@ export function onNextAudioGesture(run: () => void): () => void {
 /**
  * WebKit browsers allow `play()` without a gesture only on an element that has
  * already played inside one, so a chime that arrives later would stay silent
- * there. Chromium (desktop, Chrome, Android) unlocks the whole page with the
- * first gesture, and the installed app's web view needs none at all. iOS
- * browsers other than Safari are WebKit too and carry no `Chrome/` token.
+ * there. Chromium unlocks the whole page with the first gesture, and the
+ * installed app's web view needs none at all.
  */
 function unlocksAudioPerElement(): boolean {
   if (isMobileApp()) return false;
-  const ua = window.navigator.userAgent;
-  return /AppleWebKit\//.test(ua) && !/(Chrome|Chromium|Edg)\//.test(ua);
+  return (
+    /AppleWebKit\//.test(window.navigator.userAgent) && !isChromiumBrowser()
+  );
 }
 
 /**

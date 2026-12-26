@@ -1,3 +1,4 @@
+import { CalmChatWait, ChatRecovery } from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { useContext, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
@@ -14,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
+import { useHostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
@@ -74,6 +76,11 @@ export interface ChatTilePreContentSession {
    * status, and this body then reads that status as nothing retrying.
    */
   readonly onRetry: () => void;
+  /**
+   * What Try again does while this host does not answer, for a retry that
+   * moves the chat here again. `null` for one that only opens the chat.
+   */
+  readonly changeHost: (() => void) | null;
 }
 
 /**
@@ -165,6 +172,7 @@ export function ChatTilePreContent(props: {
       view={view}
       hostId={tabHostId}
       onTryAgain={onTryAgain}
+      changeHost={session?.changeHost ?? null}
       originalComputerRetry={
         view.kind === "taking-too-long"
           ? (frame.originalComputerRetry ?? null)
@@ -175,6 +183,7 @@ export function ChatTilePreContent(props: {
   );
   return (
     <PreContentLayer overTranscript={overTranscript}>
+      <CalmChatWait active={calmWait(input, view)} />
       <ChatTilePreContentBody
         testId={props.testId}
         view={view}
@@ -183,6 +192,17 @@ export function ChatTilePreContent(props: {
         actions={actions}
       />
     </PreContentLayer>
+  );
+}
+
+function calmWait(
+  input: ChatPreContentInput,
+  view: ChatPreContentView,
+): boolean {
+  return (
+    input.reachabilityStatus !== "unreachable" &&
+    (view.kind === "loading" || view.kind === "waiting-for-host") &&
+    !view.offersTryAgain
   );
 }
 
@@ -457,6 +477,7 @@ function ChatTilePreContentActions(props: {
   readonly view: ChatPreContentView;
   readonly hostId: string;
   readonly onTryAgain: (() => void) | null;
+  readonly changeHost: (() => void) | null;
   readonly originalComputerRetry: ChatOriginalComputerRetry | null;
   readonly report: () => ReportIssueDraftContext;
 }): ReactNode {
@@ -478,16 +499,11 @@ function ChatTilePreContentActions(props: {
           testId="chat-tile-host-update"
         />
       ) : null}
-      {props.onTryAgain === null ? null : (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={props.onTryAgain}
-        >
-          Try again
-        </Button>
-      )}
+      <TryAgain
+        hostId={props.hostId}
+        onTryAgain={props.onTryAgain}
+        changeHost={props.changeHost}
+      />
       {props.originalComputerRetry === null ? null : (
         <ChatOriginalComputerRetryButton
           key={props.originalComputerRetry.hostId}
@@ -504,6 +520,43 @@ function ChatTilePreContentActions(props: {
         />
       ) : null}
     </div>
+  );
+}
+
+function TryAgain(props: {
+  readonly hostId: string;
+  readonly onTryAgain: (() => void) | null;
+  readonly changeHost: (() => void) | null;
+}): ReactNode {
+  const { hostId, onTryAgain, changeHost } = props;
+  if (onTryAgain === null) return null;
+  return changeHost === null ? (
+    <TryAgainButton onClick={onTryAgain} />
+  ) : (
+    <MoveAgainButton
+      hostId={hostId}
+      onMove={onTryAgain}
+      onChangeHost={changeHost}
+    />
+  );
+}
+
+function MoveAgainButton(props: {
+  readonly hostId: string;
+  readonly onMove: () => void;
+  readonly onChangeHost: () => void;
+}): ReactNode {
+  const answers = useHostAnswersNow(props.hostId);
+  return (
+    <TryAgainButton onClick={answers ? props.onMove : props.onChangeHost} />
+  );
+}
+
+function TryAgainButton(props: { readonly onClick: () => void }): ReactNode {
+  return (
+    <Button type="button" variant="outline" size="sm" onClick={props.onClick}>
+      Try again
+    </Button>
   );
 }
 
@@ -524,6 +577,7 @@ export function ChatOriginalComputerRetryButton(props: {
       onClick={retry}
       disabled={pending}
     >
+      <ChatRecovery />
       {pending ? (
         <AgentSpinningDots
           className={undefined}

@@ -290,6 +290,25 @@ describe("judgeWarningCause", () => {
     ).toEqual({ kind: "unrecognized" });
   });
 
+  it("reports a provider the host never judges on as unsupported, ahead of its own blocker", () => {
+    for (const overrides of [
+      { canJudge: false },
+      { canJudge: false, enabled: false },
+    ]) {
+      expect(
+        judgeWarningCause({ ...allGone, harnesses: [harness(overrides)] }),
+      ).toEqual({ kind: "unsupported-harness" });
+    }
+  });
+
+  it("says nothing about a provider whose row says it can judge, or leaves the field out", () => {
+    for (const overrides of [{}, { canJudge: true }]) {
+      expect(
+        judgeWarningCause({ ...healthy, harnesses: [harness(overrides)] }),
+      ).toBeNull();
+    }
+  });
+
   it("reports each provider blocker ahead of a gone model or account", () => {
     const rows: ReadonlyArray<[Partial<GuiHarnessOption>, string]> = [
       [{ enabled: false }, "Turned off"],

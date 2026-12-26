@@ -3,11 +3,8 @@ import {
   type ListAgentsResponse,
 } from "@traycer/protocol/host/agent/shared";
 import { formatAgentListPage } from "@traycer/protocol/agent/agent-list-format";
-import {
-  callAgentHostRpc,
-  parseCanonicalHostResponse,
-  toAgentCliError,
-} from "../internal/host-rpc";
+import { callAgentHostRpc, toAgentCliError } from "../internal/host-rpc";
+import { parseCanonicalHostResponse } from "../internal/canonical-host-response";
 import { resolveEpicId, resolveSenderAgentId } from "../internal/agent-context";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { CommandFn } from "../runner/runner";

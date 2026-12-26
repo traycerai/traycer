@@ -268,7 +268,7 @@ describe("<RateLimitIconButton />", () => {
       0,
     );
     for (const track of tracks) {
-      expect(track.className).toContain("bg-muted-foreground/35");
+      expect(track.className).toContain("bg-usage-track");
     }
   });
 
@@ -300,7 +300,7 @@ describe("<RateLimitIconButton />", () => {
     expect(fills[0].style.width).toBe("0%");
     expect(fills[1].style.width).toBe("0%");
     for (const track of tracks) {
-      expect(track.className).toContain("bg-muted-foreground/35");
+      expect(track.className).toContain("bg-usage-track");
     }
   });
 
@@ -527,7 +527,7 @@ describe("<RateLimitIconButton />", () => {
         within(button).queryAllByTestId("rate-limit-bar-fill"),
       ).toHaveLength(0);
       for (const track of tracks) {
-        expect(track.className).toContain("bg-muted-foreground/35");
+        expect(track.className).toContain("bg-usage-track");
       }
     });
 

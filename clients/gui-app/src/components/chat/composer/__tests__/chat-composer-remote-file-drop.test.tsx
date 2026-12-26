@@ -48,7 +48,7 @@ import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
+import type { OpeningChatDraft } from "@/lib/composer/opening-chat-draft";
 import {
   readFileAttachmentUploadStatus,
   type FileAttachmentUploadClient,
@@ -61,6 +61,11 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { UNUSED_REQUESTER } from "@/lib/composer/__tests__/file-attachment-fixtures";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
   containsFileAttachments,
   containsPendingFileAttachment,
@@ -91,8 +96,8 @@ const answers = vi.hoisted(() => ({
   /** The mounted editor's handle, held by the forwarding wrapper below. */
   editorHandle: null as ComposerPromptEditorHandle | null,
   /** The pending restore's confirmation endpoint, installed by ChatComposer. */
-  confirmRestoredDraft: null as (() => void) | null,
-  restoredDraft: undefined as RestoredChatDraft | undefined,
+  confirmOpeningDraft: null as (() => void) | null,
+  openingDraft: undefined as OpeningChatDraft | undefined,
   attachFiles: null as ((files: ReadonlyArray<File>) => void) | null,
 }));
 
@@ -165,6 +170,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxHostListed: () => false,
   useSandboxRow: () => undefined,
 }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -486,11 +492,12 @@ beforeEach(() => {
   answers.harnesses = [harnessRow("traycer", {})];
   answers.providers = [providerRow("traycer", null)];
   answers.tabHostId = "host-local";
+  installHostDirectoryRows([sandboxHostEntry("host-local", null)]);
   answers.localHostId = null;
   answers.document = null;
   answers.editorHandle = null;
-  answers.confirmRestoredDraft = null;
-  answers.restoredDraft = undefined;
+  answers.confirmOpeningDraft = null;
+  answers.openingDraft = undefined;
   answers.attachFiles = null;
   imageIngestToggle.useReal = false;
   resetLandingImageBudgetReservationsForTesting();
@@ -514,6 +521,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetHostDirectoryRows();
   signIn?.dispose();
   signIn = null;
   useAuthStore.getState().setSignedOut();
@@ -525,13 +533,13 @@ function composerElement(
   restingSandbox: RestingChatSandbox | null,
   options: {
     readonly taskId?: string;
-    readonly restoredDraft?: RestoredChatDraft;
+    readonly openingDraft?: OpeningChatDraft;
   },
 ) {
   const taskId = options.taskId ?? "chat-remote-drop";
-  const draft = Object.hasOwn(options, "restoredDraft")
-    ? options.restoredDraft
-    : answers.restoredDraft;
+  const draft = Object.hasOwn(options, "openingDraft")
+    ? options.openingDraft
+    : answers.openingDraft;
   return (
     <ChatComposer
       taskId={taskId}
@@ -555,6 +563,7 @@ function composerElement(
       steerProtocolSupported
       autoPermissionModeProtocolSupported={null}
       ultracodeProtocolSupported={false}
+      supplyFiles={() => null}
       getDraftBlobBridgeSupported={() => false}
       getActiveTurnForSteer={() => null}
       editingQueueItemId={null}
@@ -567,7 +576,7 @@ function composerElement(
       topSpacing="normal"
       topSlot={null}
       restingSandbox={restingSandbox}
-      restoredDraft={draft}
+      openingDraft={draft}
     />
   );
 }
@@ -591,12 +600,20 @@ async function mountPendingComposer(): Promise<{
   readonly close: () => void;
   readonly addOrdinarySibling: () => void;
 }> {
-  answers.restoredDraft = {
+  answers.openingDraft = {
+    unsent: {
+      start: null,
+      startSelection: null,
+      hold: () => {},
+      holdSelection: () => {},
+      placeholder: null,
+      sendOnly: false,
+    },
     mayEdit: () => true,
     onConfirmation: (confirm) => {
-      answers.confirmRestoredDraft = confirm;
+      answers.confirmOpeningDraft = confirm;
       return () => {
-        answers.confirmRestoredDraft = null;
+        answers.confirmOpeningDraft = null;
       };
     },
   };
@@ -610,9 +627,9 @@ async function mountPendingComposer(): Promise<{
   return {
     editor,
     confirmAndResume: () => {
-      act(() => answers.confirmRestoredDraft?.());
+      act(() => answers.confirmOpeningDraft?.());
       // The owner consumes the one-shot binding once the live chat is exact.
-      answers.restoredDraft = undefined;
+      answers.openingDraft = undefined;
       view.rerender(
         <QueryClientProvider client={queryClient}>
           {composerElement(null, {})}
@@ -627,7 +644,7 @@ async function mountPendingComposer(): Promise<{
             {composerElement(null, {})}
             {composerElement(null, {
               taskId: "sentinel-chat",
-              restoredDraft: undefined,
+              openingDraft: undefined,
             })}
           </>
         </QueryClientProvider>,
@@ -749,7 +766,7 @@ async function expectUploaded(): Promise<void> {
 
 describe("a file dropped or pasted into a regular chat's composer", () => {
   it.each(["drop", "paste", "picker"] as const)(
-    "keeps a restored %s file visible without uploading before confirmation",
+    "keeps a new task’s %s file visible without uploading before confirmation",
     async (gesture) => {
       answers.localHostId = "host-elsewhere";
       const { editor, confirmAndResume, addOrdinarySibling } =
@@ -773,13 +790,13 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
       else answers.attachFiles?.([pdfFile("report.pdf")]);
 
       // Hashing and inserting the pending chip are local. No attachment bytes
-      // leave the window until this exact restored chat is confirmed.
+      // leave the window until this task is adopted.
       await waitFor(() =>
         expect(
           screen.getByLabelText("Attached file report.pdf"),
         ).not.toBeNull(),
       );
-      expect(answers.confirmRestoredDraft).toEqual(expect.any(Function));
+      expect(answers.confirmOpeningDraft).toEqual(expect.any(Function));
 
       try {
         addOrdinarySibling();
@@ -872,7 +889,7 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
     }
   });
 
-  it("drops pending file bytes without uploading when the restored tab closes", async () => {
+  it("drops pending file bytes without uploading when task creation is abandoned", async () => {
     answers.localHostId = "host-elsewhere";
     const { editor, close } = await mountPendingComposer();
     dropReport(editor);
@@ -922,7 +939,7 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
     expect(typeof confirmedImage.attrs?.hash).toBe("string");
   });
 
-  it("keeps a binary image paste in memory until the restored chat is confirmed", async () => {
+  it("keeps a binary image paste in memory until the task is adopted", async () => {
     imageIngestToggle.useReal = true;
     const { editor, confirmAndResume } = await mountPendingComposer();
     const imageBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -1171,13 +1188,24 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
     await expectUploaded();
   });
 
-  it("is uploaded when the chat's tab is on this machine but its sandbox, where its turn runs, is not", async () => {
+  it("is attached without an upload while the sandbox its turn runs on rests, though the chat's tab is on this machine", async () => {
     answers.localHostId = "host-local";
     const editor = await mountComposer(RESTING);
 
     dropReport(editor);
 
-    await expectUploaded();
+    await waitFor(() =>
+      expect(
+        nodesOfType(answers.document, "fileAttachment").map((node) => ({
+          fileName: node.attrs?.fileName,
+          uploadState: node.attrs?.uploadState,
+        })),
+      ).toEqual([{ fileName: "report.pdf", uploadState: null }]),
+    );
+    await settled();
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+    expect(typedPathSpans(answers.document)).toEqual([]);
+    expect(toasts.error).not.toHaveBeenCalled();
   });
 
   it("is uploaded when it is pasted rather than dropped, on another machine", async () => {

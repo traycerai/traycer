@@ -14,6 +14,8 @@ import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useProvidersSetEnvOverride } from "@/hooks/providers/use-providers-set-env-override-mutation";
 import { useProvidersDeleteEnvOverride } from "@/hooks/providers/use-providers-delete-env-override-mutation";
+import { keptVariableRow } from "@/hooks/providers/kept-provider-changes";
+import { isSaveKept, keptProviderSaves } from "@/lib/environment/kept-saves";
 import { usePersonalRowNotes } from "@/components/settings/personal/personal-page-context";
 import { queryKeys } from "@/lib/query-keys";
 import { useHostBinding } from "@/lib/host";
@@ -62,8 +64,12 @@ export function ProviderEnvOverridesSection(props: {
   const hostClient = useHostBinding()?.hostClient ?? null;
   // Join the mutation's invalidation fetch. Completion also covers reads whose
   // values are unchanged by structural sharing or supersede the submitted value.
-  const rereadOverrides = (hostId: string | null): Promise<void> =>
-    hostId === null
+  const rereadOverrides = (
+    hostId: string | null,
+    savedKey: string,
+  ): Promise<void> =>
+    hostId === null ||
+    isSaveKept(keptProviderSaves, hostId, keptVariableRow(providerId, savedKey))
       ? Promise.resolve()
       : queryClient.refetchQueries(
           { queryKey: queryKeys.hostMethodScope(hostId, "providers.list") },
@@ -77,6 +83,7 @@ export function ProviderEnvOverridesSection(props: {
   const setOverride = useProvidersSetEnvOverride(
     submittedValue.read,
     submittedValue.clear,
+    false,
   );
   const deleteOverride = useProvidersDeleteEnvOverride();
   // A rename's delete follows its set on the same press.
@@ -136,7 +143,7 @@ export function ProviderEnvOverridesSection(props: {
     setSaving(true);
     try {
       await commitOverride.mutateAsync({ oldKey, newKey });
-      await rereadOverrides(hostId);
+      await rereadOverrides(hostId, newKey);
     } finally {
       setSaving(false);
     }
@@ -146,7 +153,7 @@ export function ProviderEnvOverridesSection(props: {
     setSaving(true);
     try {
       await deleteOverride.mutateAsync({ providerId, key });
-      await rereadOverrides(hostId);
+      await rereadOverrides(hostId, key);
     } finally {
       setSaving(false);
     }

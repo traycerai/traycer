@@ -1,3 +1,7 @@
+import type {
+  RemoteMcpLoginRequest,
+  RemoteMcpLoginResult,
+} from "@traycer/protocol/host/mcp-remote-login";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer } from "electron";
 import {
@@ -85,7 +89,17 @@ function createForegroundNotificationDisplayChannel(): ForegroundNotificationDis
   };
 }
 
+function reportNotificationClickListening(listening: boolean): void {
+  void invokeRunnerHost(
+    RunnerHostInvoke.notificationClickListening,
+    listening,
+  ).catch(() => {
+    console.warn("[preload] notification click listening report failed");
+  });
+}
+
 export interface SupportBridgeSurface {
+  remoteMcpLogin(request: RemoteMcpLoginRequest): Promise<RemoteMcpLoginResult>;
   openExternalLink(url: string): Promise<void>;
   getRegisteredUrlSchemes(
     schemes: readonly string[],
@@ -152,6 +166,11 @@ export function buildSupportBridge(
   const foregroundNotificationDisplays =
     createForegroundNotificationDisplayChannel();
   return {
+    remoteMcpLogin: (request) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.remoteMcpLogin,
+        request,
+      ) as Promise<RemoteMcpLoginResult>,
     openExternalLink: (url) =>
       invokeRunnerHost(RunnerHostInvoke.openExternalLink, url),
 
@@ -204,8 +223,19 @@ export function buildSupportBridge(
           feedOccurrences,
           senderMark,
         ) as Promise<DesktopNotificationShowOutcome>,
-      onClick: (handler) =>
-        subscribe<unknown>(RunnerHostEvent.notificationClick, handler),
+      onClick: (handler) => {
+        const subscription = subscribe<unknown>(
+          RunnerHostEvent.notificationClick,
+          handler,
+        );
+        reportNotificationClickListening(true);
+        return {
+          dispose: () => {
+            subscription.dispose();
+            reportNotificationClickListening(false);
+          },
+        };
+      },
       onForegroundDisplay: (handler) =>
         foregroundNotificationDisplays.subscribe(handler),
     },

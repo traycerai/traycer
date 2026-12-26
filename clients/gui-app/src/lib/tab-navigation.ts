@@ -22,7 +22,6 @@ import {
   existingEpicTabIntent,
   existingEpicTabIntentWithNestedFocus,
   historyTabIntent,
-  homeTabIntent,
   newMarkedDraftTabIntent,
   openEpicTabIntent,
   settingsTabIntent,
@@ -49,8 +48,6 @@ import {
 } from "@/stores/home/landing-draft-store";
 import { tabRouteOptions } from "@/stores/tabs/registry";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
-import { HOME_TAB_REF, isHomePath } from "@/stores/tabs/kinds/home";
-import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import {
   tabCommandCoordinator,
   type CoordinatedTabActivation,
@@ -90,10 +87,9 @@ import {
   isStaleHistory,
   type HistoryStamp,
 } from "@/lib/history-search-admission";
-import { parseHistoryScope } from "@/lib/history-scope";
-import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-setup";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
+import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 
 export {
@@ -102,7 +98,6 @@ export {
   existingEpicTabIntent,
   existingEpicTabIntentWithNestedFocus,
   historyTabIntent,
-  homeTabIntent,
   newDraftTabIntent,
   openEpicFromListIntent,
   openExactEpicTabIntent,
@@ -333,24 +328,7 @@ function intentRef(intent: TabNavigationIntent): TabRef {
       return { kind: "settings", id: "settings" };
     case "sample-workspace":
       return { kind: "sample-workspace", id: "sample-workspace" };
-    case "home":
-      return HOME_TAB_REF;
   }
-}
-
-/**
- * Home's ref when Home is the active surface, `null` otherwise.
- *
- * Home holds `activeItemId === null`, which the item lookups below read as "no
- * active item" and answer with `null` - the same answer they give an empty
- * strip. Every seam that resolves the CURRENT surface (route backing, focus,
- * re-activation) therefore has to consult this first, or a repair issued while
- * Home is up would aim at `/` instead of at `/home`.
- */
-function homeRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
-  return layout.activeItemId === null && isHomeTabEnabled()
-    ? HOME_TAB_REF
-    : null;
 }
 
 function refsEqual(left: TabRef | null, right: TabRef): boolean {
@@ -369,8 +347,6 @@ function currentLayout(): PersistedTabStripLayout {
 }
 
 function backingRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
-  const home = homeRefOfLayout(layout);
-  if (home !== null) return home;
   const active = layout.items.find((item) => item.id === layout.activeItemId);
   if (active === undefined) return null;
   if (active.kind === "tab") return active.ref;
@@ -386,8 +362,6 @@ function backingRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
  * not a no-op.
  */
 function focusedRefOfLayout(layout: PersistedTabStripLayout): TabRef | null {
-  const home = homeRefOfLayout(layout);
-  if (home !== null) return home;
   const active = layout.items.find((item) => item.id === layout.activeItemId);
   if (active === undefined) return null;
   if (active.kind === "tab") return active.ref;
@@ -399,7 +373,6 @@ function activeItemContainsRef(
   layout: PersistedTabStripLayout,
   ref: TabRef,
 ): boolean {
-  if (ref.kind === "home") return homeRefOfLayout(layout) !== null;
   const active = layout.items.find((item) => item.id === layout.activeItemId);
   if (active === undefined) return false;
   if (active.kind === "tab") return refsEqual(active.ref, ref);
@@ -482,13 +455,6 @@ function routedTabTarget(pathname: string): RoutedTabTarget | null {
   if (isHistoryPath(pathname)) {
     return { ref: { kind: "history", id: "history" }, epicId: null };
   }
-  // Gated on the flag, so with Home off `/home` is an unroutable path that
-  // corrects back to whatever the strip is showing - the same treatment any
-  // other unknown route gets. The route guard redirects it first; this is the
-  // backstop for a location that reaches the resolver another way.
-  if (isHomePath(pathname) && isHomeTabEnabled()) {
-    return { ref: HOME_TAB_REF, epicId: null };
-  }
   return null;
 }
 
@@ -525,7 +491,6 @@ function intentForRef(
   }
   if (ref.kind === "history") return historyTabIntent();
   if (ref.kind === "sample-workspace") return { kind: "sample-workspace" };
-  if (ref.kind === "home") return homeTabIntent();
   return settingsTabIntent(settingsSectionFromPath(pathname));
 }
 
@@ -580,10 +545,8 @@ function refIsMaterialized(ref: TabRef): boolean {
   if (ref.kind === "draft") {
     return isOpenLandingDraftId(ref.id);
   }
-  // Home has no source record to materialize: the flag is the whole condition.
   if (ref.kind === "sample-workspace")
     return findStripItemForRef(currentLayout(), ref) !== null;
-  if (ref.kind === "home") return isHomeTabEnabled();
   return useTabsStore.getState().systemTabs[ref.kind] !== null;
 }
 
@@ -700,10 +663,10 @@ const SYSTEM_MODAL_FLAG = {
 } as const satisfies Record<SystemModalKind, SystemOverlayParamKey>;
 
 function onlySystemOverlayChanged(
-  previous: TabNavigationLocation,
+  previous: TabNavigationLocation | null,
   next: TabNavigationLocation,
 ): boolean {
-  if (previous.pathname !== next.pathname) return false;
+  if (previous?.pathname !== next.pathname) return false;
   const before = parseSystemTabOverlayView(previous.search);
   const after = parseSystemTabOverlayView(next.search);
   if (
@@ -742,7 +705,7 @@ function withSystemModal(
 
 /**
  * Sets what the modal replacing the Settings or History page at `location`
- * shows (Settings' section; History's search and scope), and returns which
+ * shows (Settings' section; History's search), and returns which
  * modal that is. Done before any navigation, so what the page itself keeps as
  * it unmounts (History's typed but unwritten query) lands after it.
  */
@@ -791,17 +754,20 @@ function openSystemModal(
 }
 
 /**
- * A `/epics` link's search and scope, carried into the History modal: the page
- * reads them from its URL, the modal from its store. A link with none keeps
- * the search the modal remembers.
+ * A `/epics` link's search, carried into the History modal: the page reads it
+ * from its URL, the modal from its store. A link with none, or with only the
+ * retired `historyScope`, keeps the search the modal remembers.
  */
 function seedHistoryModalFrom(
   search: Readonly<Record<string, unknown>> | undefined,
 ): void {
   const params = search ?? {};
-  if (Object.keys(params).some((key) => key.startsWith("history")))
+  if (
+    Object.keys(params).some(
+      (key) => key.startsWith("history") && key !== "historyScope",
+    )
+  )
     useHistorySearchStore.getState().update(parseHistorySearch(params));
-  armHistoryModalScope(parseHistoryScope(params));
 }
 
 /** The search a navigation with `search` lands on, from `prev`. */
@@ -864,6 +830,8 @@ export class TabNavigationController {
   private navigator: NavigateFn | null = null;
   private queuedActivation: QueuedActivation | null = null;
   private queuedExternal: QueuedExternal | null = null;
+  /** Set around a rewrite of the current entry's state, which is no visit. */
+  private rewritingEntry = false;
   private resolutionFailure: TabNavigationResolutionFailure | null = null;
   private readonly pending = new Map<string, PendingNavigation>();
   private readonly latestRouteByRef = new Map<string, RepairRoute>();
@@ -998,6 +966,7 @@ export class TabNavigationController {
     this.clearResolutionFailureFor(location);
     const key = locationKey(location.state);
     this.lastObservedKey = key;
+    if (this.rewritingEntry) return;
 
     if (!this.hydrationReady) {
       this.establishExternalAuthority();
@@ -1024,9 +993,7 @@ export class TabNavigationController {
     // Opening or closing a system modal over the page changes only its flag:
     // the page, its tab and the focused pane stay what they were, so the
     // commit is not a visit to resolve.
-    if (previous !== null && onlySystemOverlayChanged(previous, location)) {
-      return;
-    }
+    if (onlySystemOverlayChanged(previous, location)) return;
 
     // Bookkeeping commits carry no activation envelope, so they must be told
     // apart BEFORE the external split - and a bookkeeping replace of an entry
@@ -1358,7 +1325,6 @@ export class TabNavigationController {
     ) {
       return systemActivationTarget(intent);
     }
-    if (intent.kind === "home") return { kind: "home" };
     return { kind: "ref", ref: intentRef(intent) };
   }
 
@@ -1943,7 +1909,10 @@ export class TabNavigationController {
       return;
     }
     const ref = routed.ref;
-    if (!historyStep) applyRetiredSectionHint(location);
+    if (!historyStep) {
+      applyRetiredSectionHint(location);
+      this.takeLayoutHint(location, navigate);
+    }
     if (preserveStartupFocus && activeEmptyFocusKeepsBackingRef(ref)) {
       const intent = intentForRef(ref, location.pathname, location.search);
       if (intent !== null)
@@ -1953,6 +1922,48 @@ export class TabNavigationController {
       return;
     }
     this.resolveExternalRoutedRef(location, routed, navigate);
+  }
+
+  /**
+   * {@link applyRetiredSectionHint} for the retired Layout page, whose hint is
+   * taken out of the entry as it is applied.
+   */
+  private takeLayoutHint(
+    location: TabNavigationLocation,
+    navigate: NavigateFn,
+  ): void {
+    const { pathname, state } = location;
+    if (pathname !== "/settings/appearance") return;
+    if (!isRecord(state) || HISTORY_ENVELOPE_KEY in state) return;
+    if (state.retiredLayout !== true) return;
+    openRetiredLayout();
+    // A Settings tab that still remembers the retired page would follow it
+    // again once another tab has the route.
+    useTabsStore.getState().rememberSystemTabPath("settings", pathname);
+    this.dropLayoutHint(state, navigate);
+  }
+
+  /**
+   * Rewrites the current entry without its Layout hint: a browser keeps an
+   * entry's state across a reload, which would follow the link again. The visit
+   * is still the one being resolved, with whatever focus a launch asked it to
+   * leave alone, so the rewrite is recorded but resolves nothing of its own.
+   */
+  private dropLayoutHint(
+    { retiredLayout: _taken, ...state }: Readonly<Record<string, unknown>>,
+    navigate: NavigateFn,
+  ): void {
+    this.rewritingEntry = true;
+    try {
+      void navigate({
+        to: "/settings/appearance",
+        state,
+        replace: true,
+        ignoreBlocker: true,
+      });
+    } finally {
+      this.rewritingEntry = false;
+    }
   }
 
   /** The per-kind arm of {@link resolveExternalLocation}. */
@@ -1978,29 +1989,7 @@ export class TabNavigationController {
           this.activateExternalTarget({ kind: "ref", ref });
         else this.issueLandingCorrection(location, navigate);
         return;
-      case "home":
-        this.resolveExternalHome(location, navigate);
     }
-  }
-
-  /**
-   * `/home` arrived from outside this controller (a deep link, a restored
-   * location, a back step). Activating is a no-op when Home already holds the
-   * selection, and `activateExternalTarget` swallows the coordinator's
-   * re-entrancy refusal the same way every other arm here does.
-   */
-  private resolveExternalHome(
-    location: TabNavigationLocation,
-    navigate: NavigateFn,
-  ): void {
-    const activation = this.activateExternalTarget({ kind: "home" });
-    if (activation === null) {
-      this.issueLandingCorrection(location, navigate);
-      return;
-    }
-    this.rememberRoute(HOME_TAB_REF, homeTabIntent(), location.search, {
-      state: location.state,
-    });
   }
 
   /**
@@ -2213,10 +2202,7 @@ export class TabNavigationController {
       this.showSystemModal(navigate, "settings");
       return true;
     }
-    // A plain History open starts on all scopes, as `openHistory` does; a
-    // link carries its own scope through `prepareSystemPageModal`.
     noteSystemModalRequest();
-    armHistoryModalScope("all");
     this.showSystemModal(navigate, "history");
     return true;
   }
@@ -2310,57 +2296,16 @@ export class TabNavigationController {
    * The landing, reached because the user STEPPED here rather than because the
    * app arrived here.
    *
-   * Home on this shell is the landing DRAFT surface, so "show me Home" is an
-   * activation like any other, not the absence of one - a populated strip
-   * always has exactly one active item (`repairLayout` restores that invariant
-   * after every commit), and a step that activated nothing left the previous
-   * tab on screen while the route moved underneath it.
-   *
    * IDEMPOTENT, which is what makes it safe to run on every step. The existing
    * landing draft is named explicitly, so repeated steps back to `/` re-activate
-   * the one Home instead of stacking a new draft per press; only a session that
+   * that draft instead of stacking a new draft per press; only a session that
    * has never had one mints, through the same activation `/draft/new` runs.
    */
   private resolveSteppedLanding(
     location: TabNavigationLocation,
     navigate: NavigateFn,
   ): void {
-    // With the Home tab on, `/` IS Home, so a step back onto the landing selects
-    // Home rather than minting a draft - otherwise every back press to `/` would
-    // leave a new Start Page behind.
-    //
-    // The URL then has to follow, which the draft arm never needed: `/` and the
-    // landing draft surface are the same place, while `/` and `/home` are not.
-    // Leaving the two disagreeing would render Home under a `/` URL, and
-    // `isProjectionCoherent` - which requires `/home` whenever Home holds the
-    // selection - would refuse to schedule ANY desktop layout write until the
-    // next navigation that lands on something else. That is not an exotic
-    // state: the phone shell boots its WebView at `/` and keeps it as the first
-    // history entry, so the system back gesture from Home lands here every
-    // time. A `replace` correction, the same shape `resolveDraftEntry` issues,
-    // swaps that entry for `/home` and leaves the next back doing exactly what
-    // it did before (exiting).
-    if (isHomeTabEnabled()) {
-      if (this.activateExternalTarget({ kind: "home" }) === null) return;
-      const intent = homeTabIntent();
-      this.rememberRoute(HOME_TAB_REF, intent, location.search, {
-        state: location.state,
-      });
-      this.issueCorrection(navigate, {
-        navigation: {
-          destination: destinationForRef(HOME_TAB_REF),
-          intent,
-          ref: HOME_TAB_REF,
-          options: { ...tabRouteOptions(intent), replace: true },
-        },
-        kind: "external-replace",
-        attempt: 0,
-        correctionKey: locationIdentity(location),
-        historyOriginStamp: undefined,
-      });
-      return;
-    }
-    this.activateExternalTarget({
+    const activation = this.activateExternalTarget({
       kind: "draft",
       draftId: resumableLandingDraftId(),
       // Same as `/draft/new`: a minted draft reads its settings from the
@@ -2368,6 +2313,8 @@ export class TabNavigationController {
       settings: null,
       create: true,
     });
+    // Desktop can only persist a populated strip at its backing tab's URL.
+    if (activation !== null) this.issueLandingCorrection(location, navigate);
   }
 
   private resolveDraftEntry(
@@ -2448,7 +2395,7 @@ export class TabNavigationController {
    *
    * `backingNavigation()` already degrades to `/` when the layout has no
    * backing ref or no intent for it, so a genuinely empty state still lands
-   * on Home.
+   * on the start page.
    */
   private issueLandingCorrection(
     location: TabNavigationLocation,

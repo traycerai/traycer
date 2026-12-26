@@ -1,7 +1,10 @@
 import { weakMapMemoize } from "reselect";
 import { useShallow } from "zustand/react/shallow";
 import { shallow } from "zustand/shallow";
-import { validatedFeedPayload } from "@/lib/notifications/feed-payload";
+import {
+  isSkippableReply,
+  validatedFeedPayload,
+} from "@/lib/notifications/feed-payload";
 import {
   useSyncExternalStore,
   useCallback,
@@ -112,6 +115,7 @@ import {
   sandboxSetupBuildAnchor,
   sandboxSetupReviewAnchor,
 } from "@/stores/sandboxes/sandboxes-page-store";
+import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import {
   EVERY_SEVERITY_COUNTED,
   type CountedNotificationSeverities,
@@ -121,17 +125,18 @@ import {
   formatKnownHostNotificationPresentation,
   type HostNotificationsSummaryV110,
   type HostNotificationAgentRequestPayload,
+  type HostNotificationBotServicePayload,
   type HostNotificationChatSender,
   type HostOperationCommonPayload,
   type HostNotificationChatStoppedPayload,
-  type HostNotificationCloudEntryV214,
+  type HostNotificationCloudEntryV216,
   type HostNotificationKnownPayload,
   type HostNotificationOutcome,
   type HostNotificationPresentation,
   type HostNotificationSeverity,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
-  type HostNotificationsCloudFeedRowV114,
+  type HostNotificationsCloudFeedRowV116,
   type HostNotificationsCloudFeedEntryRequest,
   type HostNotificationsEntityRef,
   HOST_NOTIFICATIONS_HOME_ORDER,
@@ -164,6 +169,9 @@ export interface MergedNotificationRow {
   readonly requestKind?:
     | HostNotificationAgentRequestPayload["requestKind"]
     | null;
+  /** What keeps a bot from answering in a chat service, from a `bot.service`
+   * row's typed payload. Absent or `null` on every other row. */
+  readonly botService?: HostNotificationBotServicePayload | null;
   /** A team's review queue and how many messages wait in it, from an
    * `a2a.review.pending` row's typed payload, so the row can name the team.
    * Absent or `null` on every other row. */
@@ -173,10 +181,17 @@ export interface MergedNotificationRow {
    * (an older host, a chat whose kind was never stated) and on every row that
    * is not about a chat. */
   readonly chatSender?: HostNotificationChatSender | null;
+  /** Whether the row is a reply its sender marked as one the person can skip.
+   * Absent on an app-local row, which is never a reply. */
+  readonly skippable?: boolean;
   /** The chat name a prompt row was filed under, from the row itself (its
    * cloud presentation, else its payload), so a row from another host never
    * takes a name from this host's store. Absent or `null` when it names none. */
   readonly filedChatTitle?: string | null;
+  /** The task and chat a host or cloud row is about, from the row itself
+   * rather than its payload, so a payload this build cannot read still names
+   * them. Absent on every other row, whose payload names them. */
+  readonly entity?: HostNotificationsEntityRef | null;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
   readonly severity: HostNotificationSeverity;
@@ -659,6 +674,19 @@ const blockingCount = weakMapMemoize(
     }).length,
 );
 
+/**
+ * The kind the filter reads a row as. A prompt the person has answered asks
+ * nothing more of them, so it filters as Done and Needs action lists only
+ * what still waits.
+ */
+function filteredSeverityOf(
+  row: MergedNotificationRow,
+): HostNotificationSeverity {
+  return row.severity === "needs_action" && row.resolvedAt !== null
+    ? "done"
+    : row.severity;
+}
+
 interface AttentionOrderEntry {
   readonly row: MergedNotificationRow;
   readonly tier: NotificationAttentionTier;
@@ -683,7 +711,10 @@ const attentionIds = weakMapMemoize(
   ) => {
     const attentionRows: AttentionOrderEntry[] = [];
     for (const row of rows) {
-      if (!severities.has(row.severity) || !categories.has(row.category)) {
+      if (
+        !severities.has(filteredSeverityOf(row)) ||
+        !categories.has(row.category)
+      ) {
         continue;
       }
       const classification = classifyNotificationLifecycle(row);
@@ -788,7 +819,7 @@ const recentIds = weakMapMemoize(
       .filter(
         (row) =>
           classifyNotificationLifecycle(row).section === "recent" &&
-          severities.has(row.severity) &&
+          severities.has(filteredSeverityOf(row)) &&
           categories.has(row.category) &&
           (!unreadOnly || row.readAt === null),
       )
@@ -868,7 +899,7 @@ function otherOriginsContribution(
 
 function rowFromCloudFeedId(input: {
   readonly feedMode: "local" | "cloud" | "upgrade-required";
-  readonly cloudRow: HostNotificationsCloudFeedRowV114 | undefined;
+  readonly cloudRow: HostNotificationsCloudFeedRowV116 | undefined;
 }): MergedNotificationRow | null {
   if (
     input.feedMode !== "cloud" ||
@@ -2924,7 +2955,7 @@ export function rowFromHostEntry(
  * preview; strip only the preview so agent names and status prefixes stay verbatim.
  */
 function formatHostNotificationRowPresentation(
-  entry: HostNotificationCloudEntryV214,
+  entry: HostNotificationCloudEntryV216,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -2965,11 +2996,9 @@ function formatHostNotificationRowPresentation(
   );
 }
 
-/** The v1 host store is scoped to the connected host. Preserve that source
- * identity in interactive row projections so approval/interview routing never
- * guesses across hosts. The legacy public formatter remains host-less for
- * native display callers that pass origin separately in their envelope. */
-const rowFromHostEntryForOrigin = weakMapMemoize(
+/** The notification center and in-app toasts open the row directly. Keep
+ * its origin so a click can open a browser tab or prompt on its own host. */
+export const rowFromHostEntryForOrigin = weakMapMemoize(
   function rowFromHostEntryForOrigin(
     entry: HostNotificationFeedEntry,
     originHostId: string | null,
@@ -2996,8 +3025,11 @@ const rowFromHostEntryForOrigin = weakMapMemoize(
           : navigationPayloadFromKnown(known, entry.readAt, entry.epicId),
       agentSurface: agentSurfaceOfKnown(known),
       requestKind: requestKindOfKnown(known),
+      botService: botServiceOfKnown(known),
       chatSender,
+      skippable: isSkippableReply(known),
       filedChatTitle: promptChatTitleOfKnown(known),
+      entity: notificationEntityFromHostEntry(entry),
       hostKind: entry.kind,
       appLocalKind: null,
       severity: entry.severity,
@@ -3044,7 +3076,7 @@ export const rowFromAppLocalEntry = weakMapMemoize(
 );
 
 export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
-  row: HostNotificationsCloudFeedRowV114,
+  row: HostNotificationsCloudFeedRowV116,
 ): MergedNotificationRow {
   const { known, sender, chatSender, common } = validatedFeedPayload(row.entry);
   const fallback = formatHostNotificationRowPresentation(
@@ -3055,7 +3087,7 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
   );
   const epicTitle = nonEmptyCloudPresentationTitle(row.presentation.epicTitle);
   const title =
-    taskMoveRowTitle(row.entry.kind, epicTitle, fallback.title) ??
+    ownRowTitle(row.entry.kind, epicTitle, fallback.title) ??
     epicTitle ??
     nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
     fallback.title;
@@ -3074,11 +3106,14 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
         : navigationPayloadFromKnown(known, row.entry.readAt, row.entry.epicId),
     agentSurface: agentSurfaceOfKnown(known),
     requestKind: requestKindOfKnown(known),
+    botService: botServiceOfKnown(known),
     reviewQueue: reviewQueueOfKnown(known),
     chatSender,
+    skippable: isSkippableReply(known),
     filedChatTitle:
       nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
       promptChatTitleOfKnown(known),
+    entity: notificationEntityFromHostEntry(row.entry),
     hostKind: row.entry.kind,
     appLocalKind: null,
     severity: row.entry.severity,
@@ -3092,15 +3127,18 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
 });
 
 /**
- * A move request asks about its task by name: "Take over “Checkout
- * latency”?". A move's end keeps the task's name as its title, as every row
- * about a task does, and says how it ended in the body. `null` for others.
+ * The title of a row that isn't called after its task. A bot's answer has the
+ * title the bot gave it, and a move request asks about its task by name: "Take
+ * over “Checkout latency”?". A move's end keeps the task's name as its title,
+ * as every row about a task does, and says how it ended in the body. `null`
+ * for others.
  */
-function taskMoveRowTitle(
+function ownRowTitle(
   kind: HostNotificationFeedEntry["kind"],
   epicTitle: string | null,
   title: string,
 ): string | null {
+  if (kind === "bot.told") return title;
   if (kind !== "task.move.requested") return null;
   return epicTitle === null ? title : `Take over “${epicTitle}”?`;
 }
@@ -3237,6 +3275,12 @@ function requestKindOfKnown(
   return known?.kind === "agent_request" ? known.requestKind : null;
 }
 
+function botServiceOfKnown(
+  known: HostNotificationKnownPayload | null,
+): HostNotificationBotServicePayload | null {
+  return known?.kind === "bot_service" ? known : null;
+}
+
 /** A team's waiting count, as a row names it. */
 export interface ReviewQueueDetail {
   readonly environmentId: string;
@@ -3259,7 +3303,8 @@ function promptChatTitleOfKnown(
     known === null ||
     (known.kind !== "approval" &&
       known.kind !== "interview" &&
-      known.kind !== "agent_request")
+      known.kind !== "agent_request" &&
+      known.kind !== "bot_service")
   ) {
     return null;
   }
@@ -3284,7 +3329,8 @@ function agentSurfaceOfKnown(
 /**
  * Payload kinds whose row is complete on itself: a rotation, the team rows
  * and the environment rows name secrets, hosts and people, never a chat to
- * open. A bot's rows name a conversation nothing in the app opens.
+ * open. A bot's rows name a conversation nothing in the app opens. An approved
+ * connection names an environment and a service.
  */
 const ROW_COMPLETE_PAYLOAD_KINDS = [
   "secret_rotated",
@@ -3352,6 +3398,9 @@ function navigationPayloadFromKnown(
   if (isCloudNoticePayload(known)) {
     return navigationPayloadForCloudNotice(known);
   }
+  if (isOwnChatPayload(known)) {
+    return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
+  }
   switch (known.kind) {
     case "chat":
       return navigationPayloadForChatStopped(known, readAt);
@@ -3363,10 +3412,14 @@ function navigationPayloadFromKnown(
         requestId: known.requestId,
         requestBlockId: known.blockId,
       };
-    case "agent_stalled":
-    case "workspace_operation_failed":
-    case "managed_command_delivery_parked":
-      return { kind: "chat", epicId: known.epicId, chatId: known.chatId };
+    case "bot_told":
+      return {
+        kind: "chat",
+        epicId: known.epicId,
+        chatId: known.chatId,
+        messageId: known.messageId,
+        told: known.blockId === undefined ? {} : { blockId: known.blockId },
+      };
     case "epic":
       // Old terminal-agent-stopped rows use the persisted `epic` payload
       // shape. The agent they name is a chat with the same id now, so the
@@ -3414,6 +3467,29 @@ function navigationPayloadFromKnown(
   }
 }
 
+/** Rows whose click opens the chat they name, and nothing in it. */
+const OWN_CHAT_PAYLOAD_KINDS = [
+  "agent_stalled",
+  "workspace_operation_failed",
+  "managed_command_delivery_parked",
+  "bot_service",
+] as const satisfies readonly HostNotificationKnownPayload["kind"][];
+
+type OwnChatPayload = Extract<
+  HostNotificationKnownPayload,
+  { readonly kind: (typeof OWN_CHAT_PAYLOAD_KINDS)[number] }
+>;
+
+const OWN_CHAT_PAYLOAD_KIND_SET: ReadonlySet<
+  HostNotificationKnownPayload["kind"]
+> = new Set(OWN_CHAT_PAYLOAD_KINDS);
+
+function isOwnChatPayload(
+  known: HostNotificationKnownPayload,
+): known is OwnChatPayload {
+  return OWN_CHAT_PAYLOAD_KIND_SET.has(known.kind);
+}
+
 type TaskMoveRowPayload = Extract<
   HostNotificationKnownPayload,
   { readonly kind: "task_move_requested" | "task_move_ended" }
@@ -3449,6 +3525,8 @@ const CLOUD_NOTICE_PAYLOAD_KINDS = [
   "a2a_review_pending",
   "setup_image_failed",
   "setup_proposal_sent",
+  "connector_request_ended",
+  "connector_approved",
 ] as const satisfies readonly HostNotificationKnownPayload["kind"][];
 
 type CloudNoticePayload = Extract<
@@ -3478,8 +3556,13 @@ function isCloudNoticePayload(
  * reader's admin rights.
  *
  * A failed setup image opens the chat the setup was proposed in, as a review
- * decision opens its sender, or the setup itself when the row names no chat.
+ * decision opens its sender, or the setup itself when the row names no chat
+ * or the reader can no longer open the one it names.
  * A setup sent to the reader opens its review.
+ *
+ * An ended request to an organization's owner opens the Connectors page of
+ * the configuration it was made in. An approved connection opens Connectors
+ * on that service.
  */
 function navigationPayloadForCloudNotice(
   known: CloudNoticePayload,
@@ -3495,19 +3578,36 @@ function navigationPayloadForCloudNotice(
       };
     case "a2a_review_pending":
       return { kind: "a2aReviewQueue", environmentId: known.environmentId };
-    case "setup_image_failed":
+    case "setup_image_failed": {
+      const setup = {
+        kind: "sandboxSetup" as const,
+        environmentId: known.environmentId,
+        anchor: sandboxSetupBuildAnchor(known.os),
+      };
       return known.origin === null
-        ? {
-            kind: "sandboxSetup",
-            environmentId: known.environmentId,
-            anchor: sandboxSetupBuildAnchor(known.os),
-          }
-        : { kind: "chat", ...known.origin };
+        ? setup
+        : { kind: "chat", ...known.origin, ifGone: setup };
+    }
     case "setup_proposal_sent":
       return {
         kind: "sandboxSetup",
         environmentId: known.environmentId,
         anchor: sandboxSetupReviewAnchor(known.versionId),
+      };
+    case "connector_request_ended":
+      return {
+        kind: "connectorsPage",
+        configurationId:
+          known.teamName === null
+            ? PERSONAL_CONFIGURATION_ID
+            : known.environmentId,
+        service: known.service,
+      };
+    case "connector_approved":
+      return {
+        kind: "connectors",
+        environmentId: known.environmentId,
+        catalogueId: known.catalogueId,
       };
   }
 }

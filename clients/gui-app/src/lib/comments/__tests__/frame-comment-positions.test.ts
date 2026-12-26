@@ -81,6 +81,7 @@ describe("deriveFrameCommentPositions", () => {
     const { positions } = deriveFrameCommentPositions(
       [frameThread("whole", { anchorKind: "artifact" })],
       boards,
+      new Set(),
     );
     expect(positions.get("whole")).toBe(0);
   });
@@ -95,6 +96,7 @@ describe("deriveFrameCommentPositions", () => {
         }),
       ],
       boards,
+      new Set(),
     );
     expect(positions.get("title")).toBe(BOARD.indexOf("<h1"));
   });
@@ -114,6 +116,7 @@ describe("deriveFrameCommentPositions", () => {
         }),
       ],
       boards,
+      new Set(),
     );
     expect(positions.get("late-board")).toBeGreaterThan(
       positions.get("early-board") ?? Number.POSITIVE_INFINITY,
@@ -135,6 +138,7 @@ describe("deriveFrameCommentPositions", () => {
         }),
       ],
       boards,
+      new Set(),
     );
     expect(positions.size).toBe(0);
   });
@@ -230,12 +234,12 @@ describe("deriveFrameCommentPositions over one shared parse of each board", () =
       "whole",
     ]);
 
-    expect([...deriveFrameCommentPositions(threads, boards).positions]).toEqual(
-      expected,
-    );
+    expect([
+      ...deriveFrameCommentPositions(threads, boards, new Set()).positions,
+    ]).toEqual(expected);
     // Again, over trees that have now been read and looked through.
-    expect([...deriveFrameCommentPositions(threads, boards).positions]).toEqual(
-      expected,
-    );
+    expect([
+      ...deriveFrameCommentPositions(threads, boards, new Set()).positions,
+    ]).toEqual(expected);
   });
 });

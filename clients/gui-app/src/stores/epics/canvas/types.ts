@@ -13,6 +13,7 @@ import type { DesktopJsonValue } from "@/lib/windows/types";
 import type { GitStage } from "@traycer/protocol/host";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
+import type { ChatModelLook } from "./tile-schema/chat-model-look";
 import type { ChatTileMark } from "./tile-schema/chat-tile-mark";
 import type {
   EdgeDropPosition,
@@ -26,6 +27,7 @@ import {
   TILE_KIND_DASHBOARD,
   TILE_KIND_DELETED_ARTIFACTS,
   TILE_KIND_AGENT_CONVERSATION,
+  TILE_KIND_CHAT_OPENING,
   TILE_KIND_GIT_DIFF,
   TILE_KIND_MANAGED_COMMAND_OUTPUT,
   TILE_KIND_PR_DETAIL,
@@ -123,6 +125,8 @@ export interface EpicArtifactRef {
   readonly htmlVersion?: HtmlArtifactVersionSelection;
   /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */
   readonly fileVersion?: FileArtifactVersion;
+  /** The chat's model as its message box last drew it. Only that box reads it. */
+  readonly modelLabel?: ChatModelLook;
   /** The mark a chat's tab last wore. Only its icon reads it. */
   readonly chatMark?: ChatTileMark | undefined;
   readonly id: string;
@@ -665,6 +669,8 @@ export interface DashboardTileRef {
   readonly name: string;
   readonly hostId: string;
   readonly epicId: string;
+  /** The dashboard's own tab on show; `null` is its first. */
+  readonly dashboardTabId: string | null;
 }
 
 /**
@@ -722,6 +728,19 @@ export interface AgentConversationTileRef {
   readonly epicId: string;
   readonly fromChatId: string;
   readonly toChatId: string;
+}
+
+/**
+ * A task's first chat while its first message waits for a computer. `id` is
+ * the chat's own id, and `hostId` the inert placeholder: a chat's tile keeps
+ * its host for life, and this one has none yet.
+ */
+export interface ChatOpeningTileRef {
+  readonly id: string;
+  readonly instanceId: string;
+  readonly type: typeof TILE_KIND_CHAT_OPENING;
+  readonly name: string;
+  readonly hostId: string;
 }
 
 /**
@@ -835,6 +854,7 @@ export type EpicCanvasTileRef =
   | DeletedArtifactsTileRef
   | PublishedChatTileRef
   | AgentConversationTileRef
+  | ChatOpeningTileRef
   | PrDetailTileRef
   | PrDiffTileRef
   | SimulatorTileRef
@@ -865,6 +885,12 @@ export function isAgentConversationTileRef(
   value: EpicCanvasTileRef,
 ): value is AgentConversationTileRef {
   return value.type === TILE_KIND_AGENT_CONVERSATION;
+}
+
+export function isChatOpeningTileRef(
+  value: EpicCanvasTileRef,
+): value is ChatOpeningTileRef {
+  return value.type === TILE_KIND_CHAT_OPENING;
 }
 
 export function isBlankTileRef(

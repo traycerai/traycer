@@ -8,7 +8,6 @@ import { afterEach, beforeEach, expect, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
-  fireEvent,
   render,
   screen,
   waitFor,
@@ -21,7 +20,8 @@ import type { HostSandboxState } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxLifecycleVerbFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { SandboxDetailsDrawerHost } from "@/components/hosts/sandbox-details-drawer";
+import { SandboxActivityGroup } from "@/components/hosts/sandbox-activity";
+import { DrawnSandboxRow } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import { SandboxRowActions } from "@/components/settings/panels/sandbox-row-actions";
 import {
   createFakeSandboxBinding,
@@ -40,7 +40,10 @@ import type {
 } from "@traycer/protocol/host/status/contracts";
 import type { SandboxRowVerb } from "@/hooks/sandboxes/use-sandbox-operation";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { closeSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
+import { clearSandboxPageRequest } from "@/stores/sandboxes/sandbox-page-request-store";
+import { resetSandboxesPage } from "@/stores/sandboxes/sandboxes-page-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { createSandboxRowFactsStore } from "@/stores/sandboxes/sandbox-row-facts-store";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { resetHostDirectoryRows } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
@@ -68,16 +71,21 @@ const mocks = vi.hoisted(() => ({
   environmentRole: "admin" as "admin" | "editor" | "viewer" | null,
   environmentListLoading: false,
   environmentListFailed: false,
+  /** What the list passes for a viewer who can add the credits a row uses. */
+  offersAddCredits: false,
+  openLink: vi.fn(),
   report: { kind: "unknown" } as SandboxSessionReport,
   /** `host.status` as a named host answers it; `null` keeps the real client. */
   hostStatus: null as ((hostId: string) => Promise<NamedHostStatus>) | null,
 }));
 export { mocks };
 /**
- * Whether the rows draw their controls, as a row on another page does not, and
- * what they publish for the list around them.
+ * Whether the rows are mounted, as none is while Settings is closed, whether
+ * they are drawn, as one on another page is not, and what they publish for the
+ * list around them.
  */
 export const useRowDrawingStore = create(() => ({
+  mounted: true,
   drawn: true,
   facts: createSandboxRowFactsStore(),
 }));
@@ -86,9 +94,10 @@ export let billingBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
 vi.mock("@/lib/host/fleet-refresh", () => ({ requestFleetRefresh: vi.fn() }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => null,
+  useHostDirectoryEntryForHostId: () => null,
 }));
 vi.mock("@/lib/auth-error-toast", () => ({ toastFromAuthError: vi.fn() }));
-vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
+vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => mocks.openLink }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => ({ openTile: vi.fn() }),
@@ -160,9 +169,16 @@ vi.mock(
     };
   },
 );
-vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", () => ({
-  useSandboxCosts: () => ({ data: undefined }),
-}));
+vi.mock("@/hooks/sandboxes/use-sandbox-costs-query", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/sandboxes/use-sandbox-costs-query")
+    >();
+  return {
+    ...actual,
+    useSandboxCosts: () => ({ data: undefined }),
+  };
+});
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
 }));
@@ -220,14 +236,21 @@ beforeEach(() => {
   mocks.binding = createFakeSandboxBinding();
   mocks.entry = null;
   useRowDrawingStore.setState({
+    mounted: true,
     drawn: true,
     facts: createSandboxRowFactsStore(),
   });
   useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
+  resetSandboxesPage();
   mocks.configuration = { kind: "personal" };
   mocks.environmentRole = "admin";
   mocks.environmentListLoading = false;
   mocks.environmentListFailed = false;
+  setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
+  mocks.offersAddCredits = false;
+  // Each test's query client numbers its records from the start again.
+  resetSandboxesPage();
+  mocks.openLink.mockReset();
   mocks.report = { kind: "unknown" };
   mocks.hostStatus = null;
   useAuthStore.setState({
@@ -240,7 +263,8 @@ afterEach(() => {
   cleanup();
   resetHostDirectoryRows();
   environmentListClientHosts.length = 0;
-  closeSandboxDetails();
+  clearSandboxPageRequest();
+  setSystemTabModalApi(null);
   useAuthStore.setState({
     status: "signed-out",
     contextMetadata: null,
@@ -259,7 +283,7 @@ interface VerbCase {
 export const SUSPEND_CASE: VerbCase = {
   verb: "suspend",
   label: "Suspend",
-  pending: "Suspending · pending",
+  pending: "Suspending…",
   reference: "SBX-0601",
   initial: "awake",
   reached: "suspended",
@@ -268,7 +292,7 @@ export const CASES: readonly VerbCase[] = [
   {
     verb: "start",
     label: "Start",
-    pending: "Starting · pending",
+    pending: "Starting…",
     reference: "SBX-0508",
     initial: "stopped",
     reached: "awake",
@@ -276,7 +300,7 @@ export const CASES: readonly VerbCase[] = [
   {
     verb: "resume",
     label: "Resume",
-    pending: "Resuming · pending",
+    pending: "Resuming…",
     reference: "SBX-0507",
     initial: "suspended",
     reached: "awake",
@@ -285,7 +309,7 @@ export const CASES: readonly VerbCase[] = [
   {
     verb: "stop",
     label: "Stop",
-    pending: "Stopping · pending",
+    pending: "Stopping…",
     reference: "SBX-0701",
     initial: "awake",
     reached: "stopped",
@@ -293,7 +317,7 @@ export const CASES: readonly VerbCase[] = [
   {
     verb: "destroy",
     label: "Destroy",
-    pending: "Destroying · pending",
+    pending: "Destroying…",
     reference: "SBX-0801",
     initial: "awake",
     reached: "destroyed",
@@ -305,7 +329,7 @@ export const STOP_CASE: VerbCase = stopCase;
 export const FROZEN_DESTROY_CASE: VerbCase = {
   verb: "destroy",
   label: "Destroy",
-  pending: "Destroying · pending",
+  pending: "Destroying…",
   reference: "SBX-0801",
   initial: "suspended",
   reached: "destroyed",
@@ -318,24 +342,27 @@ function Rows(): ReactNode {
   const now = useSampledNow();
   const facts = useRowDrawingStore((state) => state.facts);
   const drawn = useRowDrawingStore((state) => state.drawn);
-  return list.data?.sandboxes.map((summary) => (
-    <section key={summary.id} aria-label={summary.displayName}>
-      <SandboxRowActions
-        pod={null}
-        summary={summary}
-        configuration={LISTED_UNDER}
-        credits={mocks.configuration}
-        unreachable={false}
-        frozenOffersAddCredits={false}
-        now={now}
-        settingsFailed={false}
-        listFailed={list.isError}
-        facts={facts}
-      >
-        {(controls) => (drawn ? controls : null)}
-      </SandboxRowActions>
-    </section>
-  ));
+  const mounted = useRowDrawingStore((state) => state.mounted);
+  if (!mounted) return null;
+  return list.data?.sandboxes.map((summary) => {
+    const row = {
+      pod: null,
+      summary,
+      configuration: LISTED_UNDER,
+      credits: mocks.configuration,
+      unreachable: false,
+      frozenOffersAddCredits: mocks.offersAddCredits,
+      now,
+      settingsFailed: false,
+    };
+    return (
+      <section key={summary.id} aria-label={summary.displayName}>
+        <SandboxRowActions {...row} listFailed={list.isError} facts={facts}>
+          {(use) => (drawn ? <DrawnSandboxRow {...row} use={use} /> : null)}
+        </SandboxRowActions>
+      </section>
+    );
+  });
 }
 
 function billingEnvironmentAnswer(): SandboxBillingEnvironmentAnswer {
@@ -367,6 +394,18 @@ export async function renderWithRunnerHost(
       </HostRuntimeContext.Provider>
     </RunnerHostProvider>,
   );
+}
+
+/** The last operation's failure, as the sandbox's own page tells it. */
+export async function failureOnPage(
+  summary: SandboxSummary,
+  client: QueryClient,
+): Promise<HTMLElement> {
+  await renderWithRunnerHost(
+    <SandboxActivityGroup summary={summary} />,
+    client,
+  );
+  return screen.getByTestId("sandbox-activity-operation-failure");
 }
 
 export function setup(
@@ -451,7 +490,6 @@ export function setup(
       }}
     >
       <Rows />
-      <SandboxDetailsDrawerHost />
     </SandboxBillingRuntime>,
   );
   return { answer, binding, client, main, other };
@@ -506,20 +544,47 @@ export async function waitForEnvironmentList(
   );
 }
 
+/** The row's one control, its "⋯". */
+export function menuButton(row: HTMLElement): HTMLElement {
+  return within(row).getByRole("button", { name: /^Actions for / });
+}
+
+/** Opens one row's menu, where another view may draw the same sandbox. */
+export async function openMenuIn(row: HTMLElement): Promise<HTMLElement> {
+  await userEvent.click(menuButton(row));
+  return screen.findByRole("menu");
+}
+
+export async function chooseInRow(
+  row: HTMLElement,
+  item: string,
+): Promise<void> {
+  const menu = await openMenuIn(row);
+  await userEvent.click(within(menu).getByRole("menuitem", { name: item }));
+}
+
+/** The row's two status lines, the second `null` where there is none. */
+export function statusLines(
+  row: HTMLElement,
+): readonly [string | null, string | null] {
+  return [
+    within(row).getByTestId("sandboxes-row-state").textContent,
+    within(row).queryByTestId("sandboxes-row-next")?.textContent ?? null,
+  ];
+}
+
 export async function press(testCase: VerbCase): Promise<HTMLElement> {
   const row = await screen.findByRole("region", { name: "build-box" });
-  if (testCase.verb === "stop" || testCase.verb === "destroy") {
-    await userEvent.click(
-      within(row).getByRole("button", { name: "More actions for build-box" }),
-    );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: testCase.label }),
-    );
-  } else {
-    await userEvent.click(
-      within(row).getByRole("button", { name: testCase.label }),
-    );
-  }
+  await pressIn(row, testCase);
+  return row;
+}
+
+/** Presses the case's action from the "⋯" in `row`, through its confirmation. */
+export async function pressIn(
+  row: HTMLElement,
+  testCase: VerbCase,
+): Promise<void> {
+  await chooseInRow(row, testCase.label);
   if (
     testCase.verb === "suspend" ||
     testCase.verb === "stop" ||
@@ -539,23 +604,4 @@ export async function press(testCase: VerbCase): Promise<HTMLElement> {
     );
     expect(screen.queryByRole("dialog")).toBeNull();
   }
-  return row;
-}
-
-/** Presses Copy diagnostics in the open Details and answers what it copied. */
-export async function copiedDiagnostics(): Promise<string> {
-  const writeText = vi.fn((_text: string) => Promise.resolve());
-  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText },
-  });
-  try {
-    fireEvent.click(screen.getByTestId("sandbox-details-export"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
-  } finally {
-    if (original === undefined) Reflect.deleteProperty(navigator, "clipboard");
-    else Object.defineProperty(navigator, "clipboard", original);
-  }
-  return writeText.mock.calls[0]?.[0] ?? "";
 }

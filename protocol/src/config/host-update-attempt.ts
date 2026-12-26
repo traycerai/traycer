@@ -146,6 +146,12 @@ export const HOST_UPDATE_REFUSES_RPC_CODE = "host-refuses-rpc";
 export const HOST_STORE_FORMAT_FLOOR_CODE = "E_HOST_STORE_FORMAT_FLOOR";
 
 /**
+ * CLI refusal when the disk has no room for the selected host. The host tries
+ * such an update again, and the GUI keeps its closed banner closed meanwhile.
+ */
+export const HOST_DISK_FULL_CODE = "E_HOST_DISK_FULL";
+
+/**
  * Durable provenance for a terminal conclusion written by crash recovery.
  *
  * A normal executor reaches `complete` through its verifying segment. Recovery

@@ -281,6 +281,7 @@ describe("autoJudgeTarget", () => {
     runHarnessId: null,
     runModelSlug: "",
     runJudgeDefaultModel: null,
+    runHarnessCanJudge: true,
   };
 
   it("is 'none' whatever blocked says, when effective is null", () => {
@@ -348,6 +349,32 @@ describe("autoJudgeTarget", () => {
         effective: { harnessId: "claude", model: "opus", source: "selection" },
       }),
     ).toEqual({ kind: "judge", harnessId: "claude", modelSlug: "opus" });
+  });
+
+  it("is 'none' under fallback on a run harness the host never judges on", () => {
+    expect(
+      autoJudgeTarget({
+        ...BASE_INPUT,
+        effective: { source: "fallback" },
+        runHarnessId: "claude",
+        runModelSlug: "sonnet-in-composer",
+        runJudgeDefaultModel: "claude-judge-default",
+        runHarnessCanJudge: false,
+      }),
+    ).toEqual({ kind: "none" });
+  });
+
+  it("names a stored or default judge whatever the run harness can judge", () => {
+    for (const source of ["selection", "default"] as const) {
+      expect(
+        autoJudgeTarget({
+          ...BASE_INPUT,
+          effective: { harnessId: "codex", model: "gpt-mini", source },
+          runHarnessId: "claude",
+          runHarnessCanJudge: false,
+        }),
+      ).toEqual({ kind: "judge", harnessId: "codex", modelSlug: "gpt-mini" });
+    }
   });
 
   it("under fallback, names the run harness's judgeDefaultModel when it has one", () => {
@@ -737,6 +764,7 @@ describe("autoJudgeBillingForRun - Max Mode", () => {
       runHarnessId: "cursor",
       runModelSlug: "example",
       runJudgeDefaultModel: null,
+      runHarnessCanJudge: true,
     });
     expect(
       autoJudgeBillingForRun({

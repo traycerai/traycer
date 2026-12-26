@@ -11,6 +11,7 @@ import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { INERT_ARTIFACT_RECORDS } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
+import { createStore } from "zustand";
 
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
@@ -19,6 +20,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
@@ -45,9 +47,9 @@ import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import {
-  openSandboxDetails,
-  useSandboxDetailsStore,
-} from "@/stores/sandboxes/sandbox-details-store";
+  requestSandboxPage,
+  useSandboxPageRequestStore,
+} from "@/stores/sandboxes/sandbox-page-request-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import {
@@ -96,6 +98,7 @@ function fakeOpenEpicHandle(id: string): OpenEpicStoreHandle & {
           writeCommands: [],
           hostTransportStatus: "open",
           snapshotMeta: null,
+          chatRecordListAnswerSequence: createStore<number>(() => 0),
         }) as never,
       subscribe: () => () => undefined,
     } as never,
@@ -205,6 +208,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     useAddHostDialogStore.getState().closeDialog();
     useProvidersFocusStore.getState().clearFocusHarnessId();
     useProvidersFocusStore.getState().clearFocusTab();
+    useConnectorLinkStore.getState().clear();
     useOnePlanMoveStore.getState().close();
     useMoveProgressDialogStore.getState().closeDialog();
     useMoveSheetStore.getState().closeSheet();
@@ -584,23 +588,34 @@ describe("<EpicSessionLifecycleBridge />", () => {
     expect(useLandingPanelStore.getState().terminalRequest).toBeNull();
   });
 
-  it("closes the Details drawer and resets the Sandboxes page on user-switch", () => {
-    openSandboxDetails("sbx-alice");
-    requestSandboxesPageConfiguration({ kind: "team", teamId: "team-alice" });
+  it.each([
+    {
+      leaving: "user-switch",
+      leave: () => resetAuth("signed-in", "bob@example.com", "user-bob"),
+    },
+    { leaving: "sign-out", leave: signOut },
+  ])(
+    "drops a sandbox's page request and resets the Sandboxes page on $leaving",
+    ({ leave }) => {
+      requestSandboxPage("sbx-alice", null);
+      requestSandboxesPageConfiguration({ kind: "team", teamId: "team-alice" });
 
-    render(
-      <EpicSessionLifecycleBridge>
-        <div />
-      </EpicSessionLifecycleBridge>,
-    );
+      render(
+        <EpicSessionLifecycleBridge>
+          <div />
+        </EpicSessionLifecycleBridge>,
+      );
 
-    act(() => {
-      resetAuth("signed-in", "bob@example.com", "user-bob");
-    });
+      act(() => {
+        leave();
+      });
 
-    expect(useSandboxDetailsStore.getState().sandboxId).toBeNull();
-    expect(useSandboxesPageStore.getState().requestedConfiguration).toBeNull();
-  });
+      expect(useSandboxPageRequestStore.getState().request).toBeNull();
+      expect(
+        useSandboxesPageStore.getState().requestedConfiguration,
+      ).toBeNull();
+    },
+  );
 
   it("drops the landed-create markers on user-switch, so a chat tile waits for its record again", () => {
     markInitialChatLanded("host-1", "epic-landed", "chat-landed");
@@ -824,6 +839,28 @@ describe("<EpicSessionLifecycleBridge />", () => {
     });
 
     expect(useAddHostDialogStore.getState().open).toBe(false);
+  });
+
+  it.each([
+    { change: "sign-out", act: signOut },
+    {
+      change: "user-switch",
+      act: () => resetAuth("signed-in", "bob@example.com", "user-bob"),
+    },
+  ])("drops a connector link that arrived, on $change", (given) => {
+    useConnectorLinkStore
+      .getState()
+      .arrive({ catalogueId: "gitlab", environmentId: "env-alice" });
+    render(
+      <EpicSessionLifecycleBridge>
+        <div />
+      </EpicSessionLifecycleBridge>,
+    );
+    expect(useConnectorLinkStore.getState().link).not.toBeNull();
+
+    act(given.act);
+
+    expect(useConnectorLinkStore.getState().link).toBeNull();
   });
 
   it("drops a pending Providers deep-link intent on user-switch", () => {

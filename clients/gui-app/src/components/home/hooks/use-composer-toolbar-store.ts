@@ -22,8 +22,12 @@ import {
   type ReasoningLevel,
   type ServiceTier,
 } from "@/components/home/data/landing-options";
-import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
-import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
+import {
+  useListActivity,
+  useSurfaceActivity,
+} from "@/components/home/composer/surface-activity-hooks";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   createComposerToolbarStore,
@@ -198,7 +202,10 @@ export function useComposerToolbarStore(
     defaultsSignedOutAccount,
   } = catalog;
   const activityEnabled = useSurfaceActivity();
-  const paneVisible = usePaneVisible();
+  const lists = useListActivity(activityEnabled);
+  // Asked below for a staged pick alone, so any other composer is not drawn
+  // for it.
+  const paneVisible = stagedSurfaceKey !== null && use(PaneVisibilityContext);
   const defaultPermission = useSettingsStore((s) => s.defaultPermission);
   const defaultSelection = useSettingsStore((s) => s.defaultSelection);
   const defaultReasoning = useSettingsStore((s) => s.defaultReasoning);
@@ -318,10 +325,7 @@ export function useComposerToolbarStore(
   // side-effect-free for every other render.
   const seeded = settingsSeed !== null;
   const { data: list, dataUpdatedAt: providerUpdatedAt } =
-    useProvidersListForClient(hostClient, {
-      enabled: activityEnabled,
-      subscribed: activityEnabled,
-    });
+    useProvidersListForClient(hostClient, lists);
   const selectionOnList = useSelectionOnList(store, list);
   useLayoutEffect(() => {
     const state = store.getState();
@@ -345,10 +349,7 @@ export function useComposerToolbarStore(
       stagedSurfaceKey !== null && s.bySurface[stagedSurfaceKey] !== undefined,
   );
   const sandboxRunTarget = sandboxRunTargetOf(staged, sendsToRestingSandbox);
-  const harnessesQuery = useGuiHarnessesQueryForClient(hostClient, {
-    enabled: activityEnabled,
-    subscribed: activityEnabled,
-  });
+  const harnessesQuery = useGuiHarnessesQueryForClient(hostClient, lists);
   const { models: modelsData, failed: modelsFailed } = useToolbarModelsData({
     hostClient,
     harnessId,
@@ -396,7 +397,6 @@ export function useComposerToolbarStore(
       stageKeepsShownPick:
         paneVisible &&
         sandboxRunTarget === "staged" &&
-        stagedSurfaceKey !== null &&
         !returnedSandboxRestoredOn(stagedSurfaceKey),
     });
   }, [
@@ -550,7 +550,8 @@ function usePickedAgentInstall(input: {
   >;
   readonly active: boolean;
 }): { readonly downloading: boolean; readonly held: boolean } {
-  const { store, hostId, list, active } = input;
+  const { store, hostId, list } = input;
+  const presence = useSurfacePresence(input.active);
   const { entryHash, refetch } = input.harnessesQuery;
   const queryClient = use(QueryClientContext);
   const pickedHarnessId = useStore(store, (s) => s.values.selection.harnessId);
@@ -594,13 +595,15 @@ function usePickedAgentInstall(input: {
   // wait for the next read that something else starts.
   const pickEnded = seen.ended.has(pickedHarnessId);
   useEffect(() => {
-    if (!pickEnded || !active || queryClient === undefined) return;
-    return readNow({
-      queryClient,
-      queryHash: entryHash,
-      refetch: () => void refetch(),
-    });
-  }, [seen, pickEnded, active, queryClient, entryHash, refetch]);
+    if (!pickEnded || queryClient === undefined) return;
+    return presence.during(() =>
+      readNow({
+        queryClient,
+        queryHash: entryHash,
+        refetch: () => void refetch(),
+      }),
+    );
+  }, [seen, pickEnded, presence, queryClient, entryHash, refetch]);
   const downloading = blocking.get(pickedHarnessId)?.kind === "downloading";
   return { downloading, held: downloading || pickEnded };
 }
@@ -661,16 +664,15 @@ function useToolbarModelsData(input: {
 } {
   const { hostClient, harnessId, profileId, activityEnabled, cloudTraycer } =
     input;
-  const hostActive = activityEnabled && !cloudTraycer;
+  const hostLists = useListActivity(activityEnabled && !cloudTraycer);
+  const cloudLists = useListActivity(activityEnabled && cloudTraycer);
   const modelsQuery = useGuiHarnessModelsQueryForClient(
     hostClient,
     harnessId,
     null,
-    { profileId, enabled: hostActive, subscribed: hostActive },
+    { profileId, ...hostLists },
   );
-  const cloudModelsQuery = useSandboxTraycerModels(
-    activityEnabled && cloudTraycer,
-  );
+  const cloudModelsQuery = useSandboxTraycerModels(cloudLists.enabled);
   const selectedQuery = cloudTraycer ? cloudModelsQuery : modelsQuery;
   return {
     models: cloudTraycer ? cloudModelsQuery.data : modelsQuery.data?.models,
@@ -715,10 +717,10 @@ function useShownToolbarModels(input: {
     activityEnabled,
     seedIsAuthoritative,
   } = input;
-  const providersQuery = useProvidersListForClient(hostClient, {
-    enabled: activityEnabled,
-    subscribed: activityEnabled,
-  });
+  const providersQuery = useProvidersListForClient(
+    hostClient,
+    useListActivity(activityEnabled),
+  );
   const providersListCarriesHidden = providersListReportsHiddenModelProviders(
     useHostMethodSchemaVersion(hostId, "providers.list"),
   );
@@ -764,7 +766,7 @@ function useShownToolbarModels(input: {
   };
 }
 
-function sandboxRunTargetOf(
+export function sandboxRunTargetOf(
   staged: boolean,
   sendsToRestingSandbox: boolean,
 ): ComposerToolbarStoreState["sandboxRunTarget"] {

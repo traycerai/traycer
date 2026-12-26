@@ -13,14 +13,6 @@ const electronState = vi.hoisted(() => ({
 }));
 
 vi.mock("electron", () => ({
-  shell: {
-    openExternal: (url: string): Promise<void> => {
-      electronState.openExternalCalls.push(url);
-      return electronState.openExternalResult
-        ? Promise.resolve()
-        : Promise.reject(new Error("no handler"));
-    },
-  },
   dialog: {
     showMessageBox: (): Promise<{ readonly response: number }> => {
       electronState.messageBoxCalls += 1;
@@ -28,6 +20,15 @@ vi.mock("electron", () => ({
     },
   },
   session: {},
+}));
+
+vi.mock("../open-external", () => ({
+  openWithSystemHandler: (url: string): Promise<void> => {
+    electronState.openExternalCalls.push(url);
+    return electronState.openExternalResult
+      ? Promise.resolve()
+      : Promise.reject(new Error("no handler"));
+  },
 }));
 
 vi.mock("../logger", () => ({
@@ -58,13 +59,10 @@ describe("launchExternalFromGuest", () => {
     "data:text/html,x",
     "about:settings",
     "chrome://settings",
-  ])(
-    "self-guards a dangerous scheme (%s) - never openExternal",
-    async (url) => {
-      expect(await launchExternalFromGuest(url)).toBe(false);
-      expect(electronState.openExternalCalls).toEqual([]);
-    },
-  );
+  ])("self-guards a dangerous scheme (%s) - never opens it", async (url) => {
+    expect(await launchExternalFromGuest(url)).toBe(false);
+    expect(electronState.openExternalCalls).toEqual([]);
+  });
 });
 
 describe("confirmAndLaunchExternalScheme (arbitrary app deep link)", () => {

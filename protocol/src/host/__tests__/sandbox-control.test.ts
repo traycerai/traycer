@@ -5,10 +5,14 @@ import {
   SANDBOX_NOT_CREATABLE_REASON_PLAN_MEMORY,
   SANDBOX_REFUSAL_CODE_TEAM_PODS_FULL,
   SANDBOX_RESUME_SLOT_UNAVAILABLE,
+  SANDBOX_RESUME_UNANSWERED,
   SANDBOX_START_SLOT_UNAVAILABLE,
+  SANDBOX_START_UNANSWERED,
   sandboxAutomationResponseSchema,
   sandboxCatalogueSchema,
+  sandboxCostSchema,
   sandboxCreateAcceptedSchema,
+  sandboxFilesStillSavingMessage,
   sandboxListResponseSchema,
   sandboxNoRoomMessage,
   sandboxPodSchema,
@@ -16,6 +20,7 @@ import {
   sandboxCancelWakeResponseSchema,
   sandboxRefusalBodySchema,
   sandboxSummarySchema,
+  sandboxWakeUnansweredMessage,
   type SandboxCancelWakeRequest,
   type SandboxCancelWakeResponse,
   sandboxSupportReference,
@@ -835,6 +840,159 @@ describe("sandboxNoRoomMessage", () => {
     [undefined, null],
   ])("formats %s", (failureCode, expected) => {
     expect(sandboxNoRoomMessage(failureCode)).toBe(expected);
+  });
+});
+
+describe("sandboxFilesStillSavingMessage and sandboxWakeUnansweredMessage", () => {
+  const FILES_STILL_SAVING =
+    "This sandbox's files are still being saved, so it can't start yet. Try again in a few minutes.";
+  const WAKE_UNANSWERED =
+    "This sandbox hasn't started yet. It may still start by itself, and its files are unchanged. If it doesn't, try again in a few minutes.";
+
+  it.each([
+    [SANDBOX_START_SLOT_UNAVAILABLE, true, FILES_STILL_SAVING],
+    [SANDBOX_RESUME_SLOT_UNAVAILABLE, true, FILES_STILL_SAVING],
+    [SANDBOX_START_SLOT_UNAVAILABLE, false, null],
+    [SANDBOX_RESUME_SLOT_UNAVAILABLE, false, null],
+    [SANDBOX_START_UNANSWERED, true, null],
+    ["start:provider-timeout", true, null],
+    [null, true, null],
+    [undefined, true, null],
+  ] as const)(
+    "formats files-still-saving for %s (flag: %s)",
+    (failureCode, filesStillSaving, expected) => {
+      expect(
+        sandboxFilesStillSavingMessage(failureCode, filesStillSaving),
+      ).toBe(expected);
+    },
+  );
+
+  it.each([
+    [SANDBOX_START_UNANSWERED, WAKE_UNANSWERED],
+    [SANDBOX_RESUME_UNANSWERED, WAKE_UNANSWERED],
+    [SANDBOX_START_SLOT_UNAVAILABLE, null],
+    ["suspend-unanswered", null],
+    [null, null],
+    [undefined, null],
+  ] as const)("formats unanswered wake for %s", (failureCode, expected) => {
+    expect(sandboxWakeUnansweredMessage(failureCode)).toBe(expected);
+  });
+});
+
+describe("filesStillSaving on operations, cost history and refusal bodies", () => {
+  const OPERATION = {
+    at: 1_791_000_020_000,
+    fromState: "stopped",
+    state: "stopped",
+    cause: "wake",
+    outcomeCause: "failure",
+    outcomeDetail: SANDBOX_START_SLOT_UNAVAILABLE,
+    actor: null,
+    gesture: null,
+  };
+  const COST = {
+    sandboxId: "sbx_1",
+    currentRateMillicreditsPerHour: 2,
+    state: "stopped",
+    frozen: false,
+    charged: {
+      computeMillicredits: 300,
+      storageMillicredits: 4,
+      sinceCreatedAt: 1_791_000_000_000,
+    },
+    pendingMillicredits: 0,
+    segments: [],
+  };
+
+  it("preserves filesStillSaving: true and leaves older operations without it undefined", () => {
+    const savingRow = sandboxSummarySchema.parse({
+      ...SANDBOX_VIEW,
+      state: "stopped",
+      operation: { ...OPERATION, filesStillSaving: true },
+    });
+    const plainRow = sandboxSummarySchema.parse({
+      ...SANDBOX_VIEW,
+      state: "stopped",
+      operation: OPERATION,
+    });
+    expect(savingRow.operation?.filesStillSaving).toBe(true);
+    expect(plainRow.operation?.filesStillSaving).toBeUndefined();
+
+    const cost = sandboxCostSchema.parse({
+      ...COST,
+      history: [
+        {
+          ...OPERATION,
+          filesStillSaving: true,
+          untilAt: null,
+          millicredits: 2,
+        },
+        { ...OPERATION, untilAt: 1_791_000_030_000, millicredits: 4 },
+      ],
+    });
+    expect(cost.history).toHaveLength(2);
+    expect(cost.history[0]?.filesStillSaving).toBe(true);
+    expect(cost.history[1]?.filesStillSaving).toBeUndefined();
+  });
+
+  it.each([false, "yes", 1, null])(
+    "drops invalid filesStillSaving %j without failing the summary operation or cost history",
+    (badFlag) => {
+      const row = sandboxSummarySchema.parse({
+        ...SANDBOX_VIEW,
+        state: "stopped",
+        operation: { ...OPERATION, filesStillSaving: badFlag },
+      });
+      expect(row.operation?.outcomeDetail).toBe(SANDBOX_START_SLOT_UNAVAILABLE);
+      expect(row.operation?.filesStillSaving).toBeUndefined();
+
+      const cost = sandboxCostSchema.parse({
+        ...COST,
+        history: [
+          {
+            ...OPERATION,
+            filesStillSaving: badFlag,
+            untilAt: null,
+            millicredits: 2,
+          },
+        ],
+      });
+      expect(cost.history).toHaveLength(1);
+      expect(cost.history[0]?.outcomeDetail).toBe(
+        SANDBOX_START_SLOT_UNAVAILABLE,
+      );
+      expect(cost.history[0]?.filesStillSaving).toBeUndefined();
+    },
+  );
+
+  it("reads sandbox.operation.filesStillSaving on a refusal, accepts an absent sandbox, and drops a malformed sandbox while keeping the refusal codes", () => {
+    const withSaving = sandboxRefusalBodySchema.parse({
+      code: "provider_failed",
+      failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+      sandbox: { operation: { ...OPERATION, filesStillSaving: true } },
+    });
+    expect(withSaving.sandbox?.operation?.filesStillSaving).toBe(true);
+
+    const withoutSandbox = sandboxRefusalBodySchema.parse({
+      code: "provider_failed",
+      failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+    });
+    expect(withoutSandbox.sandbox).toBeUndefined();
+
+    for (const malformed of [
+      "not-an-object",
+      { operation: "not-an-operation" },
+      { operation: { ...OPERATION, state: "unknown-state" } },
+    ]) {
+      const parsed = sandboxRefusalBodySchema.parse({
+        code: "provider_failed",
+        failureCode: SANDBOX_START_SLOT_UNAVAILABLE,
+        sandbox: malformed,
+      });
+      expect(parsed.code).toBe("provider_failed");
+      expect(parsed.failureCode).toBe(SANDBOX_START_SLOT_UNAVAILABLE);
+      expect(parsed.sandbox).toBeUndefined();
+    }
   });
 });
 

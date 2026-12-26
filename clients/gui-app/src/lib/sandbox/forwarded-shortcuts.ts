@@ -62,12 +62,17 @@ function codeForKey(key: string): string | null {
 }
 
 /**
- * Close tab is forwarded on top of the shared rows. A browser tile keeps ⌘W
- * because it has a tab of its own to close; a sandboxed page has none, so a
- * ⌘W it keeps reaches nothing. Forwarding it closes the tile holding the
- * page, as ⌘W does with focus anywhere else in the canvas.
+ * Close tab and the find keys are forwarded on top of the shared rows. A
+ * browser tile keeps ⌘W because it has a tab of its own to close; a sandboxed
+ * page has none, so a ⌘W it keeps reaches nothing. Forwarding it closes the
+ * tile holding the page, as ⌘W does with focus anywhere else in the canvas.
+ * ⌘F and ⌘G work the find bar of that tile in the same way.
  */
-const PAGE_FORWARDED_ACTIONS: readonly ActionId[] = ["tab.close"];
+const PAGE_FORWARDED_ACTIONS: readonly ActionId[] = [
+  "tab.close",
+  "tile.find.open",
+  "tile.find.next",
+];
 
 /**
  * The chords a page forwards: the APP-FORWARDED rows a focused browser tile

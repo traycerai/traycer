@@ -3,7 +3,7 @@
  *
  * Its own module because two surfaces have to agree on the answer: the strip,
  * where the tightest window is what a segment collapses to and what the
- * automatic selection contributes, and Settings ▸ Layout's limit list, whose
+ * automatic selection contributes, and the Layout tab's limit list in Settings, whose
  * `Tightest limit (automatic)` entry shows that window's figure. A second
  * comparator would let the list name one limit while the strip drew another,
  * which is the one thing that entry promises cannot happen.

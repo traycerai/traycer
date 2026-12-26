@@ -73,9 +73,39 @@ test("Duo actions follow the engaged pane and return to the header when the keyb
     expect(bounds.height).toBe(44);
     floor = bounds.y + bounds.height;
   }
+  // Half the screen, beside another app: the column stays, and the header's
+  // own Switch tab joins the minimap on the rail.
+  await page.setViewportSize({ width: 476, height: 669 });
+  await expect(buttons).toHaveCount(4);
+  await expect(buttons.nth(2)).toHaveAttribute(
+    "data-testid",
+    "content-minimap-button",
+  );
+  const trigger = rail.getByTestId("mobile-epic-switcher-trigger");
+  await expect(buttons.nth(3)).toHaveAttribute(
+    "data-testid",
+    "mobile-epic-switcher-trigger",
+  );
+  const narrow = await box(trigger);
+  expect(narrow.x).toBeGreaterThanOrEqual(392);
+  expect(narrow.width).toBe(44);
+  expect(narrow.height).toBe(44);
+  // Upright, the clock is in a bar at the top and the column is gone.
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty(
+      "--safe-area-inset-right",
+      "0px",
+    );
+  });
   await page.setViewportSize({ width: 669, height: 952 });
-  await expect(page.locator(ROW).locator(MINIMAP)).toBeVisible();
+  await expect(page.locator(MINIMAP)).toBeVisible();
   await expect(rail).toHaveCount(0);
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty(
+      "--safe-area-inset-right",
+      "84px",
+    );
+  });
   await page.setViewportSize({ width: 952, height: 669 });
   await expect(rail.getByTestId("mobile-tile-switch-button")).toBeVisible();
   await page.locator(ROW).getByTestId("mobile-tile-split").click();

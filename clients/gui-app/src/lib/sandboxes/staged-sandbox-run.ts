@@ -1,3 +1,4 @@
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
   applyAccountWrite,
@@ -12,6 +13,7 @@ import {
   sandboxSettingsReadiness,
 } from "@/lib/sandboxes/sandbox-readiness";
 import {
+  matchQuery,
   MutationObserver as QueryMutationObserver,
   type QueryClient,
 } from "@tanstack/react-query";
@@ -33,7 +35,6 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   type SandboxCreateRequest,
-  type SandboxListResponse,
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
@@ -50,6 +51,12 @@ import {
   readTerminalRequest,
   releaseTerminalRequestLive,
 } from "@/lib/sandboxes/pending-stage-storage";
+import {
+  dropSandboxCreateTiming,
+  finishSandboxCreateTiming,
+  markSandboxCreate,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import { couldntStartLine } from "@/lib/sandboxes/sandbox-strings";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
@@ -58,13 +65,17 @@ import {
   sandboxListReadBoundary,
   sandboxListReadSequence,
   sandboxListReadSentAt,
+  sandboxRowQueryOptions,
+  selectNewestSandboxRowAnswer,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
 import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import type { HostDirectoryService } from "@/lib/host";
+import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import {
@@ -81,11 +92,16 @@ import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/enviro
 import {
   landingDraftIdOfOwnSurfaceKey,
   isTaskTerminalSurface,
+  newBotTaskOfStage,
   stagedSandboxPinSurfaceKey,
   isWindowComposerSurfaceKey,
   surfaceHostKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import {
+  isNewConversationDraftBegun,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
@@ -109,6 +125,7 @@ import {
   terminalRequestRetireAnchor,
   trackStagedCreate,
   type TerminalPress,
+  stagedSandboxLineage,
   stagedSandboxMoveInFlight,
   readStagedSandbox,
   useStagedSandboxStore,
@@ -140,8 +157,21 @@ const POLL_INTERVAL_MS = 2_000;
 const AWAKE_POLL_INTERVAL_MS = 250;
 const AWAKE_POLL_WINDOW_MS = 10_000;
 const AWAKE_POLL_ROUNDS = 16;
-/** An optional quote must not hold up the create if its shared read stalls. */
-const CATALOGUE_PREFLIGHT_BUDGET_MS = 2_000;
+/**
+ * Settings can take most of a minute to apply. While they are all that is
+ * missing, a visible window looks again after half a second, for as long as
+ * they usually take; past that it is back at the ordinary pace.
+ */
+const SETTINGS_POLL_INTERVAL_MS = 500;
+const SETTINGS_POLL_WINDOW_MS = 45_000;
+
+/** While a held send waits for its agent, use the same short pauses as setup. */
+export function pendingProbePauseMs(elapsedMs: number): number | null {
+  if (elapsedMs < 0 || elapsedMs >= SETTINGS_POLL_WINDOW_MS) return null;
+  return elapsedMs < AWAKE_POLL_WINDOW_MS
+    ? AWAKE_POLL_INTERVAL_MS
+    : SETTINGS_POLL_INTERVAL_MS;
+}
 
 export interface StagedSandboxRunDeps {
   readonly readSettings: (
@@ -157,7 +187,10 @@ export interface StagedSandboxRunDeps {
     | "runSandboxVerb"
   > &
     Partial<
-      Pick<AuthService, "getStagedCreateCleanupOwner" | "supportsCapacityWait">
+      Pick<
+        AuthService,
+        "getSandbox" | "getStagedCreateCleanupOwner" | "supportsCapacityWait"
+      >
     >;
   readonly directory: HostDirectoryService;
   /** Tells the shell this account's host fleet changed (`requestFleetRefresh`). */
@@ -193,9 +226,13 @@ export interface StagedSandboxRunDeps {
  * old run sees it is no longer current and stops).
  */
 const running = new Map<string, string>();
+const activeBudgets = new Map<
+  string,
+  { readonly clientRequestId: string; readonly budget: RunBudget }
+>();
 
 /**
- * The no-room sentence for an attempt's own refused wake, while its sandbox
+ * The sentence for an attempt's own refused wake, while its sandbox
  * still rests with that refusal's code. A code the row kept from an earlier
  * attempt does not speak for this one.
  */
@@ -212,7 +249,10 @@ export function wakeRefusalMessage(
   ) {
     return null;
   }
-  return sandboxWakeRefusalMessage(attemptFailureCode);
+  return sandboxWakeRefusalMessage(
+    attemptFailureCode,
+    row.operation?.filesStillSaving === true,
+  );
 }
 
 export function stagedWakeRefusalMessage(
@@ -259,6 +299,13 @@ const pendingHolds = new Map<string, object>();
 function clearPendingHold(surfaceKey: string, runToken: object): void {
   if (pendingHolds.get(surfaceKey) === runToken)
     pendingHolds.delete(surfaceKey);
+}
+
+/** The held message a surface's run sends for, if it is one. */
+function pendingSendIdOfSurfaceKey(surfaceKey: string): string | null {
+  return surfaceKey.startsWith(PENDING_SEND_SURFACE_PREFIX)
+    ? surfaceKey.slice(PENDING_SEND_SURFACE_PREFIX.length)
+    : null;
 }
 
 /** Whether a run in this window is driving or entering the surface's stage. */
@@ -326,6 +373,7 @@ export async function runStagedSandbox(
   if (landingDraftIdOfOwnSurfaceKey(surfaceKey) !== null)
     ownStageDeps.set(surfaceKey, { deps, ...session });
   let enteredRun = false;
+  const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);
   try {
     if (
       terminal !== null &&
@@ -341,6 +389,7 @@ export async function runStagedSandbox(
     clearPendingHold(surfaceKey, runToken);
     enteredRun = true;
     running.set(surfaceKey, clientRequestId);
+    markSandboxCreate(pendingId, "run");
     await drivePreparedRun(
       { surfaceKey, clientRequestId, session, terminal, ...request },
       stage,
@@ -350,8 +399,10 @@ export async function runStagedSandbox(
   } finally {
     clearPendingHold(surfaceKey, runToken);
     if (enteredRun) {
-      if (running.get(surfaceKey) === clientRequestId)
+      if (running.get(surfaceKey) === clientRequestId) {
         running.delete(surfaceKey);
+        dropSandboxCreateTiming(pendingId);
+      }
       void releaseTerminalRequestLive(surfaceKey, clientRequestId);
     }
     releaseOrphanedOwnStage(surfaceKey);
@@ -641,48 +692,67 @@ async function drivePreparedRun(
     fail(surfaceKey, { kind: "unavailable", freshCreateKey: false });
     return;
   }
-  const started = await startStagedRun(
-    {
-      ...run,
-      environmentId: prepared.environmentId,
-    },
-    stage,
-    fresh,
-    deps,
-  );
-  if (started === null) return;
-  let budgetFrom = prepared.startedAt;
-  // A recovery restarts the budget, and a reload during it must find the restart.
-  const { failure } = stage;
-  if (
-    stage.target.kind === "new" &&
-    ((run.resume && preparingDraft(stage) && failure?.kind === "settings") ||
-      (failure?.kind === "failed" && failure.code === "wake"))
-  ) {
-    budgetFrom = deps.now();
-    useStagedSandboxStore.getState().report(surfaceKey, {
-      createAttempt: { budgetMs: prepared.budgetMs, startedAt: budgetFrom },
-    });
-  }
-  await settle(
-    {
-      surfaceKey,
-      clientRequestId,
-      started,
+  const budgetEntry = { clientRequestId, budget: prepared.budget };
+  activeBudgets.set(surfaceKey, budgetEntry);
+  try {
+    const started = await startStagedRun(
+      {
+        ...run,
+        environmentId: prepared.environmentId,
+      },
+      stage,
+      fresh,
       deps,
-      lifetime: run.session.lifetime,
-    },
-    stage.target.kind === "existing" ? deps.now() : budgetFrom,
-    prepared.budgetMs,
-  );
+    );
+    if (started === null) return;
+    let budgetFrom = prepared.startedAt;
+    // A recovery restarts the budget, and a reload during it must find the restart.
+    const { failure } = stage;
+    if (
+      stage.target.kind === "new" &&
+      ((run.resume && preparingDraft(stage) && failure?.kind === "settings") ||
+        (failure?.kind === "failed" && failure.code === "wake"))
+    ) {
+      budgetFrom = deps.now();
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        createAttempt: { budgetMs: prepared.budget.ms, startedAt: budgetFrom },
+      });
+    }
+    await settle(
+      {
+        surfaceKey,
+        clientRequestId,
+        started,
+        deps,
+        lifetime: run.session.lifetime,
+      },
+      stage.target.kind === "existing" ? deps.now() : budgetFrom,
+      prepared.budget,
+    );
+  } finally {
+    if (activeBudgets.get(surfaceKey) === budgetEntry)
+      activeBudgets.delete(surfaceKey);
+  }
 }
 
 interface PreparedCreate {
   readonly environmentId: string | null;
   readonly budgetMs: number;
+  /**
+   * The catalogue's own create bound, read beside the create; `null` where
+   * nothing is read or the read fails.
+   */
+  readonly catalogueBudgetMs: Promise<number | null> | null;
 }
 
-interface PreparedRun extends PreparedCreate {
+/** How long the run waits; a late catalogue answer may only raise it. */
+interface RunBudget {
+  ms: number;
+}
+
+interface PreparedRun {
+  readonly environmentId: string | null;
+  readonly budget: RunBudget;
   readonly startedAt: number;
 }
 
@@ -695,13 +765,13 @@ async function prepareRun(
   if (stage.target.kind === "existing") {
     return {
       environmentId: null,
-      budgetMs: STAGED_CREATE_BUDGET_MS,
+      budget: { ms: STAGED_CREATE_BUDGET_MS },
       startedAt: deps.now(),
     };
   }
   const attempt = fresh ? null : (stage.createAttempt ?? null);
   const fallbackBudgetMs = STAGED_CREATE_FALLBACK_MS[stage.target.shape.os];
-  const prepared =
+  const prepared: PreparedCreate | null =
     sandboxAlreadyMade(stage, fresh, run.resume) === null
       ? await prepareCreate(
           stage.target,
@@ -712,6 +782,7 @@ async function prepareRun(
       : {
           environmentId: null,
           budgetMs: attempt?.budgetMs ?? fallbackBudgetMs,
+          catalogueBudgetMs: null,
         };
   if (
     prepared === null ||
@@ -719,13 +790,68 @@ async function prepareRun(
     !sandboxSessionCurrent(run.session, deps.auth)
   )
     return null;
+  markSandboxCreate(pendingSendIdOfSurfaceKey(run.surfaceKey), "environment");
   const startedAt = run.resume
     ? (attempt?.startedAt ?? stage.startedAt ?? deps.now())
     : deps.now();
+  const budget = openRunBudget(run, prepared, startedAt, deps);
+  return { environmentId: prepared.environmentId, budget, startedAt };
+}
+
+/**
+ * Stores the wait the run starts with, before its create leaves, and lets the
+ * catalogue's answer raise it whenever that lands.
+ */
+function openRunBudget(
+  run: Omit<StagedRun, "environmentId">,
+  prepared: PreparedCreate,
+  startedAt: number,
+  deps: StagedSandboxRunDeps,
+): RunBudget {
+  const latest = readStagedSandbox(run.surfaceKey);
+  const storedMs =
+    latest?.clientRequestId === run.clientRequestId
+      ? (latest.createAttempt?.budgetMs ?? 0)
+      : 0;
+  const budget: RunBudget = { ms: Math.max(prepared.budgetMs, storedMs) };
   useStagedSandboxStore.getState().report(run.surfaceKey, {
-    createAttempt: { budgetMs: prepared.budgetMs, startedAt },
+    createAttempt: { budgetMs: budget.ms, startedAt },
   });
-  return { ...prepared, startedAt };
+  void prepared.catalogueBudgetMs?.then((budgetMs) => {
+    markSandboxCreate(pendingSendIdOfSurfaceKey(run.surfaceKey), "catalogue");
+    if (budgetMs !== null) raiseRunBudget(run, budget, budgetMs, deps);
+  });
+  return budget;
+}
+
+/** Raises the wait of the run and attempt that asked, including a same-key retry. */
+function raiseRunBudget(
+  run: Omit<StagedRun, "environmentId">,
+  budget: RunBudget,
+  budgetMs: number,
+  deps: StagedSandboxRunDeps,
+): void {
+  const { surfaceKey, clientRequestId } = run;
+  // A cancelled stage keeps its run, which a send after Cancel takes up again,
+  // so the phase is not asked: only that the run and its key are still these.
+  if (
+    running.get(surfaceKey) !== clientRequestId ||
+    readStagedSandbox(surfaceKey)?.clientRequestId !== clientRequestId ||
+    !sandboxSessionCurrent(run.session, deps.auth)
+  )
+    return;
+  const active = activeBudgets.get(surfaceKey);
+  const liveBudget =
+    active?.clientRequestId === clientRequestId ? active.budget : budget;
+  const attempt = readStagedSandbox(surfaceKey)?.createAttempt ?? null;
+  if (attempt === null) return;
+  if (budgetMs <= liveBudget.ms && budgetMs <= attempt.budgetMs) return;
+  if (budgetMs > liveBudget.ms) liveBudget.ms = budgetMs;
+  if (budgetMs > attempt.budgetMs) {
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      createAttempt: { budgetMs, startedAt: attempt.startedAt },
+    });
+  }
 }
 
 async function prepareCreate(
@@ -737,34 +863,26 @@ async function prepareCreate(
   const environmentId = await environmentIdFor(target, deps);
   if (environmentId === undefined) return null;
   if (retainedBudgetMs !== null)
-    return { environmentId, budgetMs: retainedBudgetMs };
-  let timer: number | null = null;
-  const catalogue = await Promise.race([
-    deps.queryClient.fetchQuery(
+    return {
+      environmentId,
+      budgetMs: retainedBudgetMs,
+      catalogueBudgetMs: null,
+    };
+  const catalogueBudgetMs = deps.queryClient
+    .fetchQuery(
       sandboxCatalogueQueryOptions(
         deps.auth,
         deps.userId,
         true,
         sandboxReadinessContext(environmentId, target.shape),
       ),
-    ),
-    new Promise<null>((resolve) => {
-      timer = window.setTimeout(
-        () => resolve(null),
-        CATALOGUE_PREFLIGHT_BUDGET_MS,
-      );
-    }),
-  ])
-    .catch(() => null)
-    .finally(() => {
-      if (timer !== null) window.clearTimeout(timer);
-    });
-  const entry =
-    catalogue === null ? null : stageProviderForShape(catalogue, target.shape);
-  return {
-    environmentId,
-    budgetMs: Math.max(fallbackBudgetMs, entry?.createBudgetMs ?? 0),
-  };
+    )
+    .then(
+      (catalogue) =>
+        stageProviderForShape(catalogue, target.shape)?.createBudgetMs ?? null,
+      () => null,
+    );
+  return { environmentId, budgetMs: fallbackBudgetMs, catalogueBudgetMs };
 }
 
 /**
@@ -919,11 +1037,20 @@ async function wakeCurrentStage(
     );
     return false;
   }
-  // A list read still on its way predates the wake: the wait must not join
-  // it, or its old row reads as a rest.
-  await deps.queryClient.cancelQueries({
-    queryKey: sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
-  });
+  // A read still on its way predates the wake: the wait must not join it, or
+  // its old row reads as a rest.
+  const sandboxId = existingSandboxId ?? stage.createdSandboxId;
+  await Promise.all([
+    sandboxId === null
+      ? undefined
+      : deps.queryClient.cancelQueries({
+          queryKey: sandboxQueryKeys.row(deps.auth, deps.userId, sandboxId),
+          exact: true,
+        }),
+    deps.queryClient.cancelQueries({
+      queryKey: sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
+    }),
+  ]);
   return true;
 }
 
@@ -1107,7 +1234,14 @@ async function startStagedRun(
   deps: StagedSandboxRunDeps,
 ): Promise<StartedSandbox | null> {
   const made = sandboxAlreadyMade(stage, fresh, run.resume);
-  if (made === null) return startTarget(run, stage.target, deps);
+  if (made === null) {
+    // Replay the original task, including no task, whenever we keep a key.
+    const original =
+      !fresh && stage.createTaskId !== undefined
+        ? { ...run, taskId: stage.createTaskId }
+        : run;
+    return startTarget(original, stage.target, deps);
+  }
   if (
     stage.target.kind === "new" &&
     !recordPendingSandboxStageCreated(run.surfaceKey, made.sandboxId)
@@ -1175,7 +1309,11 @@ async function startTarget(
     clientRequestId,
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
+  const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);
+  markSandboxCreate(pendingId, "boundary");
   const { result, missingRowAfter } = await createSandbox(run, request, deps);
+  markSandboxCreate(pendingId, "answered");
+  finishSandboxCreateTiming(pendingId);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
     if (result.kind === "ok") keepCancelledCreate(run, result.accepted);
     return null;
@@ -1228,6 +1366,51 @@ async function environmentIdFor(
     : undefined;
 }
 
+// The composer and the held send have independent lifetimes. Keep the
+// dispatched answer across the handoff, even if it beats the pending driver.
+// A reload has only the persisted key and replays the original request.
+const draftCreates = new Map<
+  string,
+  {
+    readonly session: SandboxSession;
+    readonly request: SandboxCreateRequest;
+    readonly answer: Promise<SandboxCreateFetchResult>;
+  }
+>();
+
+function rememberDraftCreate(
+  run: StagedRun,
+  request: SandboxCreateRequest,
+  answer: Promise<SandboxCreateFetchResult>,
+): void {
+  const { clientRequestId, session, surfaceKey } = run;
+  const entry = { session, request, answer };
+  draftCreates.set(clientRequestId, entry);
+  let owner = surfaceKey;
+  const unsubscribe = useStagedSandboxStore.subscribe(({ bySurface }) => {
+    if (bySurface[owner] === undefined) {
+      const next = Object.keys(bySurface).find(
+        (key) =>
+          (key === surfaceKey || key.startsWith(PENDING_SEND_SURFACE_PREFIX)) &&
+          bySurface[key]?.clientRequestId === clientRequestId,
+      );
+      if (next !== undefined) owner = next;
+    }
+    const live = bySurface[owner];
+    if (
+      live?.clientRequestId === clientRequestId &&
+      live.createdSandboxId === null &&
+      live.failure === null &&
+      live.phase === "creating" &&
+      draftCreates.get(clientRequestId) === entry
+    )
+      return;
+    unsubscribe();
+    if (draftCreates.get(clientRequestId) === entry)
+      draftCreates.delete(clientRequestId);
+  });
+}
+
 /**
  * The create, as the app's create mutation runs it (`useSandboxCreate`):
  * keyed, and refreshing the directory and the lists once it settles, a
@@ -1259,15 +1442,31 @@ function createSandbox(
           };
         }
         let result: SandboxCreateFetchResult;
-        if (
-          !isComposerPickSurface(run.surfaceKey) ||
-          readStagedSandbox(run.surfaceKey)?.keptCreateRequestId ===
-            run.clientRequestId
-        ) {
-          result = await auth.createSandbox(request);
-        } else {
-          result = await retainCreateForCleanup(run, request, deps);
-        }
+        const pendingId = pendingSendIdOfSurfaceKey(run.surfaceKey);
+        markSandboxCreate(pendingId, "issued");
+        const draft =
+          pendingId === null
+            ? undefined
+            : draftCreates.get(run.clientRequestId);
+        if (draft !== undefined) {
+          if (
+            !sandboxSessionCurrent(draft.session, auth) ||
+            !jsonValuesEqual(draft.request, request)
+          )
+            return { kind: "network-error", detail: "draft start changed" };
+          result = await draft.answer;
+        } else if (isComposerPickSurface(run.surfaceKey)) {
+          const stage = readStagedSandbox(run.surfaceKey);
+          // A returned key may already be in use. Its answer can be shared
+          // with Send, but cancellation cannot claim it for cleanup.
+          const answer =
+            stage?.keptCreateRequestId === run.clientRequestId
+              ? auth.createSandbox(request)
+              : retainCreateForCleanup(run, request, deps);
+          if (stage !== null && preparingDraft(stage))
+            rememberDraftCreate(run, request, answer);
+          result = await answer;
+        } else result = await auth.createSandbox(request);
         if (result.kind === "ok") missingRowAfter = sandboxListReadBoundary();
         return result;
       },
@@ -1302,12 +1501,14 @@ function createSandbox(
     .finally(unsubscribe);
 }
 
-/** Only a reply already observed at retirement can authorize a Stop. */
+/** Only a never-used draft can authorize a Stop before the answer arrives. */
 function retainCreateForCleanup(
   { surfaceKey, clientRequestId, session }: StagedRun,
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
 ): Promise<SandboxCreateFetchResult> {
+  const stage = readStagedSandbox(surfaceKey);
+  const early = stage !== null && preparingDraft(stage);
   const cleanupOwner =
     deps.auth.getStagedCreateCleanupOwner?.(session.userId) ?? null;
   const currentForCleanup = (signingOut: boolean): boolean =>
@@ -1335,6 +1536,10 @@ function retainCreateForCleanup(
         const row = cached?.sandboxes.find((item) => item.id === sandboxId);
         if ((row?.state ?? state) !== "awake") return;
       }
+      if (early && !signingOut) {
+        const budget = stage.createAttempt?.budgetMs ?? STAGED_CREATE_BUDGET_MS;
+        return () => stopUnusedDraft(created, deps, orphaned, budget);
+      }
       return () => stopOrphan(sandboxId, deps, orphaned, signingOut);
     },
   );
@@ -1347,6 +1552,40 @@ function retainCreateForCleanup(
     }
     return answer;
   });
+}
+
+/** Stop is admitted only while awake. Never follow a subsequent wake. */
+async function stopUnusedDraft(
+  {
+    sandboxId,
+    hostId,
+  }: { readonly sandboxId: string; readonly hostId: string },
+  deps: StagedSandboxRunDeps,
+  unused: () => boolean,
+  budgetMs: number,
+): Promise<void> {
+  const until = deps.now() + budgetMs;
+  while (unused() && deps.now() < until) {
+    const answer = await deps.queryClient
+      .fetchQuery({
+        ...sandboxRowQueryOptions(deps.auth, deps.userId, sandboxId, true),
+        staleTime: 0,
+      })
+      .catch(() => null);
+    const row = answer?.row;
+    if (row !== undefined && row !== null) {
+      if (
+        row.hostId !== hostId ||
+        row.id !== sandboxId ||
+        row.wakeOperationId !== undefined
+      )
+        return;
+      if (row.state === "awake")
+        return stopOrphan(sandboxId, deps, unused, false);
+      if (row.state !== "creating") return;
+    }
+    await deps.sleep(POLL_INTERVAL_MS);
+  }
 }
 
 function isComposerPickSurface(surfaceKey: string): boolean {
@@ -1460,10 +1699,10 @@ const awakePauses = new WeakMap<QueryClient, Promise<void>>();
  * Runs in the short pause share it: they look again together, and the list
  * query joins reads made together into one request.
  */
-function awakePause(deps: StagedSandboxRunDeps): Promise<void> {
+function awakePause(deps: StagedSandboxRunDeps, ms: number): Promise<void> {
   const running = awakePauses.get(deps.queryClient);
   if (running !== undefined) return running;
-  const pause = deps.sleep(AWAKE_POLL_INTERVAL_MS).finally(() => {
+  const pause = deps.sleep(ms).finally(() => {
     awakePauses.delete(deps.queryClient);
   });
   awakePauses.set(deps.queryClient, pause);
@@ -1471,40 +1710,100 @@ function awakePause(deps: StagedSandboxRunDeps): Promise<void> {
 }
 
 /** `applying` starts at the first list read that shows the sandbox awake. */
-function wokeRecently(surfaceKey: string, now: number): boolean {
+function wokeWithin(
+  surfaceKey: string,
+  now: number,
+  windowMs: number,
+): boolean {
   const stage = readStagedSandbox(surfaceKey);
   if (stage?.step !== "applying" || stage.stepAt === null) return false;
   const age = now - stage.stepAt;
-  return age >= 0 && age < AWAKE_POLL_WINDOW_MS;
+  return age >= 0 && age < windowMs;
 }
+
+type PollReason = "host" | "waiting" | "settings";
 
 /** The pause after each of one wait's rounds: short at first once awake. */
 function roundPause(
   surfaceKey: string,
   deps: StagedSandboxRunDeps,
-): () => Promise<void> {
+): (round: PollReason) => Promise<void> {
   let awakeRounds = 0;
-  return () => {
+  return (round) => {
+    const now = deps.now();
     if (
-      awakeRounds >= AWAKE_POLL_ROUNDS ||
-      !wokeRecently(surfaceKey, deps.now())
+      awakeRounds < AWAKE_POLL_ROUNDS &&
+      wokeWithin(surfaceKey, now, AWAKE_POLL_WINDOW_MS)
+    ) {
+      awakeRounds += 1;
+      return awakePause(deps, AWAKE_POLL_INTERVAL_MS);
+    }
+    if (
+      round === "settings" &&
+      isDocumentVisible() &&
+      wokeWithin(surfaceKey, now, SETTINGS_POLL_WINDOW_MS)
     )
-      return deps.sleep(POLL_INTERVAL_MS);
-    awakeRounds += 1;
-    return awakePause(deps);
+      return awakePause(deps, SETTINGS_POLL_INTERVAL_MS);
+    return deps.sleep(POLL_INTERVAL_MS);
   };
 }
 
-/** Refreshes the directory at the ordinary pace, however often it is asked. */
-function pacedDirectoryRefresh(deps: StagedSandboxRunDeps): () => void {
-  let refreshedAt: number | null = null;
-  return () => {
-    const now = deps.now();
-    if (refreshedAt !== null && Math.abs(now - refreshedAt) < POLL_INTERVAL_MS)
-      return;
-    refreshedAt = now;
-    void deps.directory.refresh();
-  };
+/**
+ * A refresh driven by the row can finish before the round starts waiting.
+ * Once we reached settings, that check owns its bounded registration retries.
+ */
+function watchForReturn({ started, deps }: SandboxSettlement) {
+  const { hostId } = started;
+  const epoch = setup.readHostRegistrationEpoch(hostId);
+  const offline = setup.setupFor(hostId)?.proof === null;
+  return (reason: PollReason) =>
+    reason === "host" &&
+    ((offline && !!setup.setupFor(hostId)?.proof) ||
+      (setup.readHostRegistrationEpoch(hostId) !== epoch &&
+        dialableHostEndpoint(deps.directory.findById(hostId)) !== null));
+}
+
+/**
+ * A directory refresh or a mounted reader can see progress between polls.
+ * Use it only to bring forward the next round. The run still needs its own
+ * current row and settings receipt on the same registration.
+ */
+async function waitForProgress(
+  { started, deps }: SandboxSettlement,
+  poll: Promise<void>,
+): Promise<void> {
+  const { hostId, sandboxId } = started;
+  const progress = Promise.withResolvers<void>();
+  const unregister = setup.subscribeHostRegistration(hostId, () => {
+    if (dialableHostEndpoint(deps.directory.findById(hostId)) !== null)
+      progress.resolve();
+  });
+  const stopSetup = setup.useSetupAfter.subscribe((current, previous) => {
+    const before = previous.get(hostId);
+    const after = current.get(hostId);
+    if (
+      (before?.proof === null && after?.proof) ||
+      (after?.report?.id === sandboxId && after.stamp !== before?.stamp)
+    )
+      progress.resolve();
+  });
+  const queryKey = hostQueryKeys.methodScope(hostId, "environment.status");
+  const stopSettings = deps.queryClient.getQueryCache().subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.action.type === "success" &&
+      event.query.getObserversCount() > 0 &&
+      matchQuery({ queryKey }, event.query)
+    )
+      progress.resolve();
+  });
+  try {
+    await Promise.race([poll, progress.promise]);
+  } finally {
+    unregister();
+    stopSetup();
+    stopSettings();
+  }
 }
 
 /**
@@ -1514,7 +1813,7 @@ function pacedDirectoryRefresh(deps: StagedSandboxRunDeps): () => void {
 async function settle(
   input: SandboxSettlement,
   budgetFrom: number,
-  budgetMs: number,
+  budget: RunBudget,
 ): Promise<void> {
   const { surfaceKey, clientRequestId, started, deps } = input;
   const savedWake = readStagedSandbox(surfaceKey)?.wakeOperationId;
@@ -1523,19 +1822,22 @@ async function settle(
     : null;
   // A reloaded wake may have already outlasted the original Create deadline.
   const resumingWake = typeof savedWake === "string" && renew !== null;
-  let deadline = (resumingWake ? deps.now() : budgetFrom) + budgetMs;
-  const refreshDirectory = pacedDirectoryRefresh(deps);
+  // Read on each turn: a late catalogue answer can raise the budget.
+  let from = resumingWake ? deps.now() : budgetFrom;
   const pause = roundPause(surfaceKey, deps);
-  while (deps.now() < deadline) {
+  setup.observeHostDirectory(deps.directory);
+  while (deps.now() < from + budget.ms) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
+    const returned = watchForReturn(input);
     const row = await readRow(deps, started, surfaceKey);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if (renew?.(row)) {
-      deadline = deps.now() + budgetMs;
+      from = deps.now();
     }
-    const settled = await settleRow(input, row, savedWake, refreshDirectory);
+    const settled = await settleRow(input, row, savedWake);
     if (settled === "finished") return;
-    await pause();
+    if (returned(settled)) continue;
+    await waitForProgress(input, pause(settled));
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
@@ -1584,8 +1886,7 @@ async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
   savedWake: string | null | undefined,
-  refreshDirectory: () => void,
-): Promise<"waiting" | "finished"> {
+): Promise<PollReason | "finished"> {
   const { surfaceKey, started, deps } = input;
   if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
     return "finished";
@@ -1615,16 +1916,16 @@ async function settleRow(
     return awake ? "waiting" : "finished";
   }
   const verdict = row === undefined ? null : settleVerdict(row);
-  if (verdict === null) return "waiting";
+  if (verdict === null) return "host";
   if (verdict.kind === "failure") {
     fail(surfaceKey, verdict.failure);
     return "finished";
   }
   report(surfaceKey, "applying", deps.now());
-  refreshDirectory();
+  refreshDirectoryPaced(deps.directory, deps.now());
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
-    return "waiting";
+    return "host";
   }
   return settleSettings(input, initialEntry);
 }
@@ -1642,13 +1943,15 @@ async function readRegisteredSettings(
   return { registration, settings };
 }
 
-/** A connected host must prove configuration delivery before its message is handed off. */
+/**
+ * A connected host must prove configuration delivery before its message is
+ * handed off. `settings`: the host answered, and they are still applying.
+ */
 async function settleSettings(
   input: SandboxSettlement,
   initialEntry: HostDirectoryEntry | null,
-): Promise<"waiting" | "finished"> {
+): Promise<"waiting" | "settings" | "finished"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
-  setup.observeHostDirectory(deps.directory);
   let entry = initialEntry;
   for (
     let attempt = 0;
@@ -1693,13 +1996,29 @@ async function settleSettings(
         fail(surfaceKey, problem);
         return "finished";
       }
-      if (!ready) return "waiting";
+      if (!ready) return "settings";
     }
-    report(surfaceKey, "delivering", deps.now());
-    handOff(surfaceKey, started.hostId, deps, input.lifetime);
-    return "finished";
+    return handOffReadySandbox(input);
   }
   return "waiting";
+}
+
+function handOffReadySandbox(
+  input: SandboxSettlement,
+): "settings" | "finished" {
+  const { surfaceKey, started, deps } = input;
+  // Send will take the stage. On refusal recheck registration and settings
+  // on the next round before pinning this host to the unsent draft.
+  const stage = readStagedSandbox(surfaceKey);
+  if (
+    stage !== null &&
+    preparingDraft(stage) &&
+    stagedSandboxLineage(stage).draftSendChecks > 0
+  )
+    return "settings";
+  report(surfaceKey, "delivering", deps.now());
+  handOff(surfaceKey, started.hostId, deps, input.lifetime);
+  return "finished";
 }
 
 /**
@@ -1712,20 +2031,28 @@ async function readRow(
   surfaceKey: string,
 ): Promise<SandboxSummary | null | undefined> {
   const before = readStagedSandbox(surfaceKey);
-  const response = await deps.queryClient
+  const { sandboxId } = started;
+  const answer = await deps.queryClient
     .fetchQuery({
-      ...sandboxListQueryOptions(deps.auth, deps.userId, true),
+      ...sandboxRowQueryOptions(deps.auth, deps.userId, sandboxId, true),
       staleTime: 0,
     })
     .catch(() => undefined);
-  if (response === undefined || response === null) return undefined;
-  const { sandboxId } = started;
-  const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
-  if (!listIsCurrent(response, started, row)) {
-    reportAwakeBeforeAdmission(surfaceKey, before, row, deps.now());
+  if (answer === undefined || answer === null) return undefined;
+  const selected = selectNewestSandboxRowAnswer(
+    sandboxId,
+    answer,
+    deps.queryClient.getQueryData(
+      sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
+    ),
+    sandboxListReadSentAt,
+  );
+  if (selected === null) return undefined;
+  const { row, sentAt, sequence } = selected;
+  if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
+    driveBeforeAdmission(surfaceKey, before, row, deps);
     return undefined;
   }
-  const sentAt = sandboxListReadSentAt(response);
   let host: "awake" | "ended" | "resting" | "waking" = "waking";
   if (
     row === null ||
@@ -1754,21 +2081,30 @@ async function readRow(
     : row;
 }
 
-/** Awake but not yet admitted: the line shows the woken sandbox while the run drives it; nothing hands off. */
-function reportAwakeBeforeAdmission(
+/**
+ * Awake but not yet admitted: the line shows the woken sandbox while the run
+ * drives it; nothing hands off.
+ */
+function driveBeforeAdmission(
   surfaceKey: string,
   before: StagedSandbox | null,
   row: SandboxSummary | null,
-  now: number,
+  deps: StagedSandboxRunDeps,
 ): void {
   const requestId = before?.clientRequestId;
   if (!before || !requestId || !stillCurrent(surfaceKey, requestId)) return;
-  if (row?.hostId === before.createdHostId && setup.needsSetup(row))
-    report(surfaceKey, "applying", now);
+  if (row?.hostId !== before.createdHostId || !setup.needsSetup(row)) return;
+  report(surfaceKey, "applying", deps.now());
+  // While the directory's last listing has this host offline, no report from
+  // it is admitted, and only a newer listing lifts that. Nothing else asks
+  // for one before the directory's own slow poll.
+  if (setup.setupFor(row.hostId)?.proof === null)
+    refreshDirectoryPaced(deps.directory, deps.now());
 }
 
-function listIsCurrent(
-  response: SandboxListResponse,
+function rowAnswerIsCurrent(
+  sourceKind: "row" | "list",
+  sequence: number | null,
   started: StartedSandbox,
   row: SandboxSummary | null,
 ): boolean {
@@ -1776,8 +2112,8 @@ function listIsCurrent(
     if (row.hostId !== started.hostId) return false;
     return !setup.needsSetup(row) || setup.admitted(row);
   }
+  if (sourceKind !== "list") return false;
   if (started.missingRowAfter === null) return true;
-  const sequence = sandboxListReadSequence(response);
   return sequence !== null && sequence > started.missingRowAfter;
 }
 
@@ -1830,6 +2166,17 @@ export function settleVerdict(
   }
 }
 
+/** Whether the person picked another host for what the draft now holds. */
+function draftPickedOther(epicId: string, hostId: string): boolean {
+  const draft =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  return (
+    draft?.placedHost?.chosenBy === "person" &&
+    draft.placedHost.hostId !== hostId &&
+    isNewConversationDraftBegun(draft, signedInUserId())
+  );
+}
+
 /**
  * The surface is pinned to the new host and the stage moves to `handoff`;
  * its pending driver delivers there, or its composer resubmits there. A
@@ -1838,7 +2185,8 @@ export function settleVerdict(
  * panel if one was: one only an explicit terminal ask started, or one whose
  * sending draft is gone (its modal's tab or its start page closed meanwhile)
  * with no other send claiming it since. A setup draft's own stage pins the
- * window instead, which places that draft (`stagedSandboxPinSurfaceKey`).
+ * window instead, which places that draft (`stagedSandboxPinSurfaceKey`). A
+ * New bot draft whose host the person picked meanwhile stays there, unsent.
  */
 function handOff(
   surfaceKey: string,
@@ -1849,7 +2197,6 @@ function handOff(
   const pending = readStagedSandbox(surfaceKey);
   if (pending !== null && preparingDraft(pending)) {
     // A background create must not replace the computer of a newer draft.
-    // Retain its request key so this draft can explicitly resume it.
     const draftId = landingDraftIdOfOwnSurfaceKey(surfaceKey);
     const active = useLandingDraftStore.getState().activeDraftId;
     if (
@@ -1866,13 +2213,20 @@ function handOff(
   );
   markStagedSandboxInUse(surfaceKey, hostId);
   retireTerminalRequest(surfaceKey, readStagedSandbox(surfaceKey));
+  const epicId = newBotTaskOfStage(surfaceKey);
+  const pickedSince = epicId !== null && draftPickedOther(epicId, hostId);
   applyAccountWrite(lifetime, () => {
+    if (pickedSince) return;
+    // The draft reads the pin only while it has no host of its own.
+    if (epicId !== null)
+      useNewConversationModalStore.getState().setPlacedHost(epicId, null);
     useSurfaceHostSelectionStore.getState().setSelection(pinKey, hostId);
   });
   const stage = readStagedSandbox(surfaceKey);
   if (
     stage !== null &&
-    ((!stage.sendTaken && !preparingDraft(stage)) ||
+    (pickedSince ||
+      (!stage.sendTaken && !preparingDraft(stage)) ||
       !handoffOwnerLive(surfaceKey, stage.ownerId))
   ) {
     if (stage.openTerminal) {

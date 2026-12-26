@@ -1,13 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 import {
   isFoundTaskContext,
-  type GetTaskContextsResponse,
   type TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { readCachedLocatedAgentLabel } from "@/hooks/agent/use-agent-reference-query";
-import { hostQueryEntryKey } from "@/hooks/host/use-host-query";
-import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { readCachedHostAnswer } from "@/hooks/host/read-cached-host-answer";
 import {
   findCachedTaskContext,
   findCachedTaskIdsByPrefix,
@@ -16,7 +14,6 @@ import {
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { liveEpicTitleFromHandle } from "@/lib/epic-selectors";
 import type { HostRpcRegistry } from "@/lib/host";
-import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { TASK_REFERENCE_LOOKUP_TAG } from "@/lib/query-keys/host-query-keys";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -25,7 +22,6 @@ import {
   useTaskLossRegister,
   type TaskLossEntry,
 } from "@/stores/epics/task-loss-register-store";
-import { readEffectiveHostIdSnapshot } from "@/stores/host/selection-authority-store";
 
 /** A complete id: the only form a task or an agent is ever looked up by. */
 const COMPLETE_ID =
@@ -184,21 +180,12 @@ function readCachedTaskReference(
   );
   if (settledLoss) return { kind: "not-a-task" };
   const liveTitle = liveEpicTitleFromHandle(getOpenEpicRegistry().peek(taskId));
-  const ownLookupKey = hostQueryEntryKey<
-    HostRpcRegistry,
-    "epic.getTaskContexts"
-  >({
-    hostId: readHostReadiness(hostClient).hostId,
-    effectiveHostId: readEffectiveHostIdSnapshot(),
+  const ownLookupAnswer = readCachedHostAnswer(queryClient, {
+    client: hostClient,
     method: "epic.getTaskContexts",
     params: { taskIds: [taskId] },
     cacheKeyIdentity: taskReferenceLookupCacheIdentity(userId),
-    serving: readAppServingDecision(),
-  });
-  const ownLookupAnswer =
-    queryClient.getQueryData<GetTaskContextsResponse>(ownLookupKey)?.tasks[
-      taskId
-    ];
+  })?.tasks[taskId];
   if (verdictOf(ownLookupAnswer) !== null) {
     return resolveTaskReference({
       settledLoss,

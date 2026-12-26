@@ -4,6 +4,7 @@ import { TabStrip } from "@/components/layout/tabs/tab-strip";
 import { AppUpdateHeaderButton } from "@/components/layout/header/app-update-button";
 import { HistoryButton } from "@/components/layout/header/history-button";
 import { HistoryNavButtons } from "@/components/layout/header/history-nav-buttons";
+import { useDesktopCallPlace } from "@/components/layout/header/use-desktop-call-place";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { DesktopMenuBar } from "@/components/layout/header/desktop-menu-bar";
 import { APP_HEADER_HEIGHT_CLASS } from "@/components/layout/header/app-header-height";
@@ -19,6 +20,7 @@ import {
   WINDOW_LEADING_INSET_CLASS,
   WINDOW_TRAILING_INSET_CLASS,
 } from "@/components/layout/header/title-bar-drag";
+import { HeaderCallControl } from "@/components/layout/voice/header-call-control";
 import { cn } from "@/lib/utils";
 import { useTitleBarDraggingSuppressed } from "@/stores/layout/title-bar-drag-store";
 
@@ -37,10 +39,21 @@ export function AppHeader(props: AppHeaderProps): ReactNode {
   // A zoomed desktop window still needs its menu row and native control insets;
   // the same predicate forces the effective tab strip placement to the top.
   const mobileHeaderActive = useMobileHeaderActive();
+  const callPlace = useDesktopCallPlace();
   if (props.variant === "app" && mobileHeaderActive) {
     return <MobileAppHeader />;
   }
-  return <DesktopAppHeader variant={props.variant} />;
+  return (
+    <>
+      <DesktopAppHeader
+        variant={props.variant}
+        callInHeader={props.variant === "app" && callPlace === "header"}
+      />
+      {props.variant === "app" && callPlace === "row" ? (
+        <HeaderCallControl place="row" />
+      ) : null}
+    </>
+  );
 }
 
 /**
@@ -48,8 +61,10 @@ export function AppHeader(props: AppHeaderProps): ReactNode {
  * native title bar: tabs and controls stay interactive, while the empty spacer
  * before the right-side controls remains available for window dragging.
  */
-function DesktopAppHeader(props: AppHeaderProps): ReactNode {
-  const { variant } = props;
+function DesktopAppHeader(
+  props: AppHeaderProps & { readonly callInHeader: boolean },
+): ReactNode {
+  const { variant, callInHeader } = props;
   const showTabStrip = variant === "app";
   // Host-loading renders above the router and above the
   // notifications provider: nav links would crash, and the bell would
@@ -105,7 +120,7 @@ function DesktopAppHeader(props: AppHeaderProps): ReactNode {
           style={spacerDragStyle}
         />
       ) : null}
-      <div className={tabStripBoxClass(showTabStrip, draggable)}>
+      <div className={tabStripBoxClass(showTabStrip, draggable, callInHeader)}>
         {showTabStrip ? <TabStrip /> : null}
       </div>
       <div
@@ -118,12 +133,13 @@ function DesktopAppHeader(props: AppHeaderProps): ReactNode {
         )}
         style={spacerDragStyle}
       />
-      {/* Shrinkable for the readings in it alone: the controls after them
-          never give way. */}
+      {/* Shrinkable for the call's name and the readings in it alone: the
+          controls after them never give way. */}
       <div
         className="relative z-10 flex min-w-0 items-center gap-2"
         style={framelessDesktop ? NO_DRAG_STYLE : undefined}
       >
+        {callInHeader ? <HeaderCallControl place="header" /> : null}
         {!navDisabled ? <AppUpdateHeaderButton layout="icon" /> : null}
         {!navDisabled ? <HeaderBarCluster /> : null}
         <div className="flex shrink-0 items-center gap-2">
@@ -141,17 +157,23 @@ function DesktopAppHeader(props: AppHeaderProps): ReactNode {
 
 /**
  * The tab strip's box. From md the tabs keep a floor of the header, so readings
- * moved up here shrink before they do. Below md there is no floor: Windows and
- * Linux keep this header in a zoomed window that narrow, where the menu, the
- * arrows and the header's own controls already fill the row, and a floor would
- * push those controls under the native window buttons. There the box clips the
- * strip's overflow and + instead of drawing them under the controls beside it,
- * where a click on them would reach those controls.
+ * moved up here shrink before they do; a lower one beside a call. Below md
+ * there is no floor: Windows and Linux keep this header in a zoomed window that
+ * narrow, where the menu, the arrows and the header's own controls already fill
+ * the row, and a floor would push those controls under the native window
+ * buttons. There the box clips the strip's overflow and + instead of drawing
+ * them under the controls beside it, where a click on them would reach those
+ * controls.
  */
-function tabStripBoxClass(showTabStrip: boolean, draggable: boolean): string {
+function tabStripBoxClass(
+  showTabStrip: boolean,
+  draggable: boolean,
+  besideCall: boolean,
+): string {
   return cn(
     "relative z-10 flex min-w-0 flex-1 items-center",
     showTabStrip && "max-md:overflow-x-clip md:min-w-[30%]",
+    showTabStrip && besideCall && "md:min-w-[24%]",
     draggable && "[-webkit-app-region:drag]",
   );
 }

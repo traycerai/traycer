@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import {
-  GITHUB_CONNECT_CAPABILITY,
+  CONNECTOR_RETRY_LINK_CAPABILITY,
   TEAMS_SIGN_IN_FIRST_CAPABILITY,
 } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -45,6 +45,7 @@ import {
   type EnvironmentCloud,
   type EnvironmentErrorKind,
 } from "./environment-cloud";
+import { GITHUB_CAPABILITIES } from "./configuration-github-accounts";
 
 const CONNECT_FAILED = "Couldn't connect. Try again.";
 
@@ -73,6 +74,12 @@ export interface ConnectorReturnAdmission {
   readonly provider: ConnectorReturnProvider;
   /** The server can collect this service's tools and events approvals in one trip. */
   readonly continuesToEvents: boolean;
+  /** The start may name the bot that goes on the service once it ends. */
+  readonly startsForBot: boolean;
+  /** The service connects one Discord server beside another, for a named bot. */
+  readonly discordBots: boolean;
+  /** A Teams trip can connect bots' own apps. */
+  readonly teamsOwnApps: boolean;
 }
 
 function checked<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -89,9 +96,12 @@ function basePath(environmentId: string): string {
 }
 
 /** What this app says it can do when it prepares and starts a Connect. */
-const CAPABILITIES: Partial<Record<ConnectorReturnProvider, string>> = {
-  github: GITHUB_CONNECT_CAPABILITY,
-  teams: TEAMS_SIGN_IN_FIRST_CAPABILITY,
+const CAPABILITIES: readonly string[] = [CONNECTOR_RETRY_LINK_CAPABILITY];
+const PROVIDER_CAPABILITIES: Partial<
+  Record<ConnectorReturnProvider, readonly string[]>
+> = {
+  github: [...GITHUB_CAPABILITIES, ...CAPABILITIES],
+  teams: [TEAMS_SIGN_IN_FIRST_CAPABILITY, ...CAPABILITIES],
 };
 
 // One call even on a 401 or lost response. Never carry a transport exception,
@@ -104,12 +114,17 @@ async function request<T>(
   /** Set on prepare and start. */
   admitted: ConnectorReturnProvider | null,
 ): Promise<T> {
-  const capability = admitted === null ? undefined : CAPABILITIES[admitted];
   let answer: EnvironmentAnswer;
   try {
-    answer = capability
-      ? await postSettingsWithCapabilities(cloud, path, body, [capability])
-      : await sendSettings(cloud, body === null ? "GET" : "POST", path, body);
+    answer =
+      admitted === null
+        ? await sendSettings(cloud, body === null ? "GET" : "POST", path, body)
+        : await postSettingsWithCapabilities(
+            cloud,
+            path,
+            body,
+            PROVIDER_CAPABILITIES[admitted] ?? CAPABILITIES,
+          );
   } catch {
     throw new EnvironmentCloudError("no_response", CONNECT_FAILED);
   }
@@ -180,6 +195,9 @@ export async function requireConnectorReturnCapability(
       capabilities.continuesToEvents === true &&
       eventsProvider !== null &&
       capabilities.providers.includes(eventsProvider),
+    startsForBot: capabilities.startsForBot === true,
+    discordBots: capabilities.discordBots === true,
+    teamsOwnApps: provider === "teams" && capabilities.teamsOwnApps === true,
   };
 }
 
@@ -244,13 +262,17 @@ async function readEnvelope(
         operation === "preview" ||
         !matchesConnectorReturnAuthorization(provider, result))) ||
     (result.kind === "choose-site" && provider !== "jira") ||
-    ((result.kind === "choose-github" || result.kind === "linked") &&
+    ((result.kind === "github-accounts" ||
+      result.kind === "github-switch" ||
+      result.kind === "linked") &&
       provider !== "github") ||
     (result.kind === "connected" &&
       ((provider === "github") !== (result.githubLink !== null) ||
         (provider === "mcp" && result.actionSnapshot.tools === null) ||
         (provider !== "mcp" &&
           provider !== "github" &&
+          // Bots' own Teams apps connect without the shared app's install.
+          provider !== "teams" &&
           result.actionSnapshot.install === null)))
   )
     throw new EnvironmentCloudError("unavailable", CLOUD_UNAVAILABLE_MESSAGE);
@@ -259,8 +281,13 @@ async function readEnvelope(
     (provider !== "github" ||
       (operation !== "redeem" && operation !== "choose"))
   ) {
-    const { kind, code, reason } = result;
-    return { ...envelope, result: { kind, code, reason } };
+    // Without the GitHub logins, which only those two answers may name.
+    const { kind, code, reason, workspaceLabel, approvalUrl, accounts } =
+      result;
+    return {
+      ...envelope,
+      result: { kind, code, reason, workspaceLabel, approvalUrl, accounts },
+    };
   }
   return envelope;
 }

@@ -52,3 +52,54 @@ export const CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR = 68;
  * `messageDelivery` and on `messageDeliveryChanged.delivery`.
  */
 export const CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR = 69;
+
+/**
+ * A secret request may be answered by saying the person's app saved it in the
+ * host's environment (`requestSecretSaved`), and the snapshot says whether
+ * programs on the host get that environment's secrets
+ * (`environmentSecretsUsable`).
+ */
+export const CHAT_SUBSCRIBE_SECRET_SAVED_MINOR = 70;
+
+/**
+ * A `send` may say its words were spoken on a call (`spoken`), and a queued
+ * prompt carries the mark until its turn starts.
+ */
+export const CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR = 71;
+
+/**
+ * Focused view's own index. A client may open with `focused: { ruleVersion }`;
+ * a host that holds a complete Focused index at that rule version answers with
+ * `snapshot.focusedIndex`, and then every position on that subscription is a
+ * position in the Focused index, entries carry `focusedClass`, and settled
+ * turns arrive reduced to what Focused draws. Without `focusedIndex` the
+ * stream is 1.71's. Below this minor the host strips all of it.
+ */
+export const CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR = 72;
+
+/** A snapshot can seat the new tail of an otherwise unchanged index. */
+export const CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR = 73;
+
+/**
+ * Conversations outside Traycer in a bot's own chat. A message from one names
+ * its place, and its thread where the service has a short name for it, says
+ * what happened there (`note`), carries what a trigger brought (`event`),
+ * whether the work on it is over (`ended`), what is known of the person who
+ * wrote it (`writer`) and what was written there before it (`before`). A tool
+ * call carries the post it made (`connectorPost`), its quiet line (`connectorLine`) and the
+ * message it answers (`answersEvent`), which the bot's own text and a question
+ * carry too. A permission request carries the change it is for (`change`,
+ * `listening`), and a proposal card whether it adds the bot itself (`channel`,
+ * with the Discord `server` it asks for) or adds it to one place (`place`), what
+ * else it connects the service for (`purpose`), who gets the events (`to`), why
+ * it is asked for (`heldBecause`) and which trigger it takes the place of
+ * (`replaces`, `replaced`). An approval carries a quiet line too, and
+ * `connector_line.stamped` writes one after its request settled. Below it the
+ * host deletes the three keys on blocks and drops that event; an older reader
+ * drops the others itself.
+ *
+ * A tool call may also be the card of a webhook the bot asked for or showed
+ * (`webhook`). The host writes it on a block of its own, so a line below is
+ * sent no such block.
+ */
+export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 74;

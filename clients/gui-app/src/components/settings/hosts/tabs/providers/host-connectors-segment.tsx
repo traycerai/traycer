@@ -45,6 +45,7 @@ import {
   type AntigravityAccountTabContext,
 } from "@/components/settings/panels/antigravity-account-selection";
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { cn } from "@/lib/utils";
 import {
   HostOverrideWriteNotice,
@@ -582,12 +583,12 @@ export function HostConnectorsSegment(props: {
                 tabIndex={-1}
                 data-host-override-row={overrideRow !== null ? "" : undefined}
                 className={cn(
-                  "flex flex-col gap-1.5 rounded-lg border border-border/60 px-3 py-2.5",
+                  "@container flex flex-col gap-1.5 rounded-lg border border-border/60 px-3 py-2.5",
                   overrideRow !== null && "pl-4",
                 )}
               >
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <div className="flex min-w-[min(10rem,100%)] flex-1 items-center gap-2">
                     <span className="truncate text-ui-sm font-medium text-foreground">
                       {server.name}
                     </span>
@@ -597,7 +598,7 @@ export function HostConnectorsSegment(props: {
                       </span>
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <div className="flex max-w-full min-w-0 items-center gap-2 @xl:max-w-1/2">
                     <ConnectorToggleSource
                       serverName={server.name}
                       hostDisplayName={hostDisplayName}
@@ -670,10 +671,10 @@ export function HostConnectorsSegment(props: {
                 }}
                 tabIndex={-1}
                 data-host-override-row=""
-                className="flex flex-col gap-1.5 rounded-lg border border-border/60 py-2.5 pr-3 pl-4"
+                className="@container flex flex-col gap-1.5 rounded-lg border border-border/60 py-2.5 pr-3 pl-4"
               >
                 <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-1 flex-col">
+                  <div className="flex min-w-[min(10rem,100%)] flex-1 flex-col">
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="truncate text-ui-sm font-medium text-foreground">
                         {name}
@@ -683,12 +684,13 @@ export function HostConnectorsSegment(props: {
                       </span>
                     </div>
                     {detail.length > 0 ? (
-                      <span className="truncate font-mono text-ui-xs text-muted-foreground">
-                        {detail}
-                      </span>
+                      <TruncatedTextWithTooltip
+                        text={detail}
+                        className="truncate font-mono text-ui-xs text-muted-foreground"
+                      />
                     ) : null}
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <div className="flex max-w-full min-w-0 items-center gap-2 @xl:max-w-1/2">
                     <HostValueSource
                       kind="host-only"
                       environmentName={environmentName}

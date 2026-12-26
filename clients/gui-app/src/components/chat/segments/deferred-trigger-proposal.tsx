@@ -12,7 +12,10 @@ import {
   TriggerProposalContext,
   useCanEditProposals,
 } from "./trigger-proposal-context";
-import { eventTitle, SCOPE_UNAVAILABLE } from "./trigger-proposal-policy";
+import {
+  proposedEventLabel,
+  SCOPE_UNAVAILABLE,
+} from "./trigger-proposal-policy";
 
 interface Props {
   readonly blockId: string;
@@ -87,15 +90,17 @@ function statusLine(
 }
 
 function Card({
+  blockId,
   proposal,
   renderRequest,
   editor,
 }: Props & { readonly editor: Editor | null }) {
   return (
     <TriggerProposalCard
+      blockId={blockId}
       proposal={proposal}
       renderRequest={renderRequest}
-      eventLabel={eventTitle(proposal.eventKind)}
+      eventLabel={proposedEventLabel(proposal, undefined)}
       disconnected={false}
       status={statusLine(proposal, editor)}
       actions={

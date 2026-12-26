@@ -261,6 +261,40 @@ describe("composeHistoryPage", () => {
     });
   });
 
+  it.each([
+    { localRows: "none", reduced: false },
+    { localRows: "truncated", reduced: true },
+  ] as const)(
+    "passes on '$localRows' under an unprovable filter from a host holding no rows",
+    ({ localRows, reduced }) => {
+      const composed = compose(
+        pageOf([plain("a", 5)], { hasMore: false, nextCursor: undefined }),
+        {
+          kind: "contributed",
+          read: { ...completeLocalHistoryRead([], [], ["gone"]), localRows },
+        },
+        "unprovable-filter",
+      );
+
+      expect(composed.completeness?.localRows).toBe(localRows);
+      expect(historyCoverageIsReduced(composed.completeness ?? null)).toBe(
+        reduced,
+      );
+    },
+  );
+
+  it("warns under an unprovable filter when the host holds only a preserved row", () => {
+    const composed = compose(
+      pageOf([plain("a", 5)], { hasMore: false, nextCursor: undefined }),
+      readOf({ preservedRows: [preservedRow("orphan", 1, 1)] }),
+      "unprovable-filter",
+    );
+
+    expect(composed.completeness?.localRows).toBe(
+      "suppressed-unprovable-filter",
+    );
+  });
+
   it("states no local rows on a cursor page and keeps the pool's paging", () => {
     const composed = compose(
       pageOf([plain("a", 5)], { hasMore: true, nextCursor: "next" }),

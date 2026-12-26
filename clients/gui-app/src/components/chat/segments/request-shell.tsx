@@ -12,6 +12,11 @@ import {
 import { useLiveActivityPromote } from "@/components/chat/segments/live-activity-promote-context";
 import { useMessageTime } from "@/lib/relative-time";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
+import {
+  type CardFind,
+  useCardFind,
+  useOpenedByFind,
+} from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
 
 /**
@@ -27,39 +32,64 @@ export type RequestKindLabel =
   | "Question"
   | "Secret"
   | "Trigger"
-  | "Connector";
+  | "Resume trigger"
+  | "Connector"
+  | "Telegram"
+  | "Dashboard";
 
 interface ProposalRequest {
-  readonly kind: "Trigger" | "Connector";
+  readonly kind:
+    | "Trigger"
+    | "Resume trigger"
+    | "Connector"
+    | "Telegram"
+    | "Dashboard";
   readonly readOnly: boolean;
   readonly subject: string;
   readonly verdict: string | null;
   /** A longer verdict belongs below the summary so it can wrap. */
   readonly verdictNotice?: ReactNode;
+  /** On the closed row, to where the verdict took effect. */
+  readonly link?: ReactNode;
   readonly body: ReactNode;
   readonly footer: ReactNode;
 }
 
+const PROPOSAL_LABEL: Record<ProposalRequest["kind"], string> = {
+  Trigger: "Proposed trigger",
+  "Resume trigger": "Proposed trigger",
+  Connector: "Proposed connector",
+  Telegram: "Telegram request",
+  Dashboard: "Dashboard request",
+};
+
 export type RenderProposalRequest = (request: ProposalRequest) => ReactNode;
 
 export function ProposalRequestShell({
+  blockId,
   request,
   askedAt,
 }: {
+  readonly blockId: string;
   readonly request: ProposalRequest;
   readonly askedAt: number | null;
 }) {
+  const find = useCardFind(blockId);
   const { kind, readOnly, verdict, subject, body, footer, verdictNotice } =
     request;
   const muted =
     verdict === "Dismissed" ||
     verdict === "Removed" ||
+    verdict === "Replaced" ||
     verdict === "Disconnected" ||
-    verdict === "Paused";
+    verdict === "Paused" ||
+    verdict === "Discarded" ||
+    verdict === "Closed";
   return (
     <RequestShell
+      find={find}
       readOnly={readOnly}
-      label={kind === "Trigger" ? "Proposed trigger" : "Proposed connector"}
+      label={PROPOSAL_LABEL[kind]}
       kind={kind}
       askedAt={askedAt}
       aside={null}
@@ -73,7 +103,7 @@ export function ProposalRequestShell({
               subject,
               mono: false,
               at: null,
-              answerLink: null,
+              answerLink: request.link ?? null,
               notice: verdictNotice ?? null,
               facts: null,
             }
@@ -89,12 +119,12 @@ export interface RequestSettledHead {
   readonly icon: LucideIcon;
   readonly tone: OutcomeTone;
   readonly verdict: string;
-  /** What it was about, cut to the row. */
+  /** What it was about, cut to the row unless it is a trigger. */
   readonly subject: ReactNode;
   /** Whether the subject is a command or a name, set in mono. */
   readonly mono: boolean;
   readonly at: number | null;
-  /** The jump to the person's answer further down, in place of the time. */
+  /** A link in place of the time: to the person's answer, or out of the app. */
   readonly answerLink: ReactNode;
   /** Visible even when the details are collapsed. */
   readonly notice: ReactNode;
@@ -110,7 +140,10 @@ export interface RequestSettledHead {
  * {@link RequestAsk}, {@link RequestCommand} and {@link RequestWhy}.
  */
 export function RequestShell(props: {
-  /** A proposal whose decision the viewer cannot read is informational. */
+  /**
+   * Drawn without "Needs you": a proposal whose decision the viewer cannot
+   * read, or a request that was answered and stays open.
+   */
   readonly readOnly?: boolean;
   /** The section's accessible name. */
   readonly label: string;
@@ -122,6 +155,11 @@ export function RequestShell(props: {
   readonly children: ReactNode;
   readonly footer: ReactNode;
   readonly settled: RequestSettledHead | null;
+  /**
+   * How find reaches the units its body marks, `null` for a card whose body
+   * marks none. The row and the footer around the body are never searched.
+   */
+  readonly find: CardFind | null;
 }): ReactNode {
   if (props.settled !== null) {
     return <SettledShell {...props} settled={props.settled} />;
@@ -129,7 +167,7 @@ export function RequestShell(props: {
   return (
     <section
       aria-label={props.label}
-      data-find-skip=""
+      data-find-skip={props.find === null ? "" : undefined}
       data-request-card=""
       // A request is the agent speaking: it is a bot bubble, in both views,
       // as wide as the column. The bottom scroll margin clears the "Jump to
@@ -140,7 +178,10 @@ export function RequestShell(props: {
         COURIER_BOT_BUBBLE,
       )}
     >
-      <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground [&>time]:ml-auto [&>time]:max-w-full [&>time]:text-right [&>time]:whitespace-normal">
+      <div
+        data-find-skip=""
+        className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground [&>time]:ml-auto [&>time]:max-w-full [&>time]:text-right [&>time]:whitespace-normal"
+      >
         {props.readOnly ? null : (
           <span className="inline-flex shrink-0 items-center gap-2 font-medium text-warning-foreground">
             <span
@@ -171,7 +212,10 @@ function RequestBody(props: {
     <>
       <div className="flex min-w-0 flex-col gap-2">{props.children}</div>
       {props.footer === null ? null : (
-        <div className="flex min-w-0 flex-wrap items-center gap-2 pt-1">
+        <div
+          data-find-skip=""
+          className="flex min-w-0 flex-wrap items-center gap-2 pt-1"
+        >
           {props.footer}
         </div>
       )}
@@ -193,26 +237,31 @@ function SettledShell(props: {
   readonly children: ReactNode;
   readonly footer: ReactNode;
   readonly settled: RequestSettledHead;
+  readonly find: CardFind | null;
 }): ReactNode {
-  const { settled } = props;
-  const [open, setOpen] = useState(false);
+  const { find, settled } = props;
+  const [open, setOpen] = useOpenedByFind(find, useState(false));
   const bodyId = useId();
   const Icon = settled.icon;
+  const trigger = props.kind === "Trigger" || props.kind === "Resume trigger";
   return (
     <section
       aria-label={props.label}
-      data-find-skip=""
+      data-find-skip={find === null ? "" : undefined}
       data-request-card=""
       data-settled=""
       data-open={open}
       className={cn(
-        "group/settled flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-3 has-[[data-settled-toggle]:focus-visible]:ring-ring/40 motion-reduce:transition-none",
+        "group/settled @container flex w-full min-w-0 scroll-mb-12 flex-col text-ui-sm transition-colors duration-150 has-[[data-settled-toggle]:focus-visible]:ring-3 has-[[data-settled-toggle]:focus-visible]:ring-ring/40 motion-reduce:transition-none",
         COURIER_BOT_BUBBLE,
         "py-2",
         !open && "border-input/60 pointer-fine:hover:border-input",
       )}
     >
-      <div className="relative flex min-h-6 min-w-0 items-center gap-2">
+      <div
+        data-find-skip=""
+        className="relative flex min-h-6 min-w-0 items-center gap-2"
+      >
         <button
           type="button"
           data-settled-toggle=""
@@ -233,9 +282,10 @@ function SettledShell(props: {
           />
           <span
             className={cn(
-              "shrink-0 font-medium whitespace-nowrap transition-colors",
+              // A verdict that names who answered gives way to a long name.
+              "max-w-2/3 shrink-0 truncate font-medium transition-colors",
               // The trigger notice spells out the verdict below the toggle.
-              props.kind === "Trigger" && settled.notice !== null && "sr-only",
+              trigger && settled.notice !== null && "sr-only",
               open
                 ? "text-foreground"
                 : "text-foreground/80 group-hover/settled:text-foreground group-focus-within/settled:text-foreground",
@@ -250,7 +300,9 @@ function SettledShell(props: {
           ) : (
             <span
               className={cn(
-                "min-w-0 flex-1 truncate text-muted-foreground",
+                "min-w-0 flex-1 text-muted-foreground",
+                // What a trigger listens to ends with its filter: never cut.
+                trigger ? "wrap-anywhere" : "truncate",
                 settled.mono && "font-mono text-code-sm",
               )}
             >
@@ -398,7 +450,7 @@ const SUBJECT_FIT: Record<
 > = {
   cut: {
     join: "",
-    row: "h-7",
+    row: "min-h-7",
     mark: "self-center",
     text: "contents",
     verdict: "shrink-0 whitespace-nowrap",
@@ -406,7 +458,7 @@ const SUBJECT_FIT: Record<
   },
   "wrap-narrow": {
     join: " ",
-    row: "h-7 @max-md:h-auto",
+    row: "min-h-7 @max-md:min-h-0",
     mark: "self-center @max-md:mt-0.75 @max-md:self-start",
     text: "contents @max-md:block @max-md:min-w-0 @max-md:flex-1 @max-md:wrap-anywhere",
     verdict: "shrink-0 whitespace-nowrap @max-md:whitespace-normal",
@@ -455,13 +507,18 @@ export function OutcomeLine(props: {
    * true later opens the line; turning false leaves it as the reader has it.
    */
   readonly initiallyOpen: boolean;
+  /** How find opens the line, `null` for one whose details it does not read. */
+  readonly find: CardFind | null;
   /**
-   * The row's find unit, for a line find indexes (its verdict and subject);
+   * The row's find unit, for a line whose subject find indexes;
    * `null` keeps the whole line out of find.
    */
   readonly findUnitId: string | null;
 }): ReactNode {
-  const [open, setOpen] = useLineOpen(props.initiallyOpen);
+  const [open, setOpen] = useOpenedByFind(
+    props.find,
+    useLineOpen(props.initiallyOpen),
+  );
   // In an activity group's bounded live window the line does not open where
   // it stands: the click opens the group with this line opened in it.
   const promote = useLiveActivityPromote();
@@ -590,6 +647,8 @@ function OutcomeText(props: {
           fit.verdict,
           VERDICT_CLASS[props.verdictKind],
         )}
+        // How it came out, which find leaves out as every card's verdict is.
+        data-find-skip=""
       >
         {props.verdict}
       </span>

@@ -1,7 +1,12 @@
 import { Check, X } from "lucide-react";
 import type { ApprovalDecision } from "@traycer/protocol/persistence/epic/schemas";
+import { askedPost } from "@traycer/protocol/host/agent/gui/approval-text";
 import type { ToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
-import { toolHeaderLine } from "@traycer/protocol/host/agent/gui/tool-input-summary";
+import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
+import {
+  approvalReasonFindUnitId,
+  decidedApprovalCall,
+} from "./request-card-text";
 import { OutcomeLine, RequestCommand, RequestWhy } from "./request-shell";
 import { ToolInputPanel } from "./tool-input-panel";
 
@@ -18,18 +23,18 @@ export function DecidedApprovalLine(props: {
   readonly decision: ApprovalDecision;
   /** See `OutcomeLine`'s `initiallyOpen`. */
   readonly initiallyOpen: boolean;
-  /** The row's find unit: find indexes its verdict and the call. */
+  /** The row's find unit: find indexes the call. */
   readonly findUnitId: string;
 }) {
   const { decision } = props;
-  const label = props.toolName ?? props.description ?? "Approval";
-  const summary =
-    toolHeaderLine(props.toolName, props.inputSummary, props.inputDetail) ??
-    label;
-  const { inputDetail } = props;
+  const summary = decidedApprovalCall(props);
+  const post = askedPost(props.toolName, props.description);
+  const reasonFindUnitId = approvalReasonFindUnitId(props.findUnitId);
+  const find = useCardFind(reasonFindUnitId);
   return (
     <OutcomeLine
       initiallyOpen={props.initiallyOpen}
+      find={find}
       detailsMount="with-line"
       findUnitId={props.findUnitId}
       icon={decision.approved ? Check : X}
@@ -38,13 +43,23 @@ export function DecidedApprovalLine(props: {
       verdictKind="words"
       subject={summary}
       subjectFit="cut"
-      mono
+      mono={post === null}
       at={null}
       details={
         <>
-          <ApprovalInput inputDetail={inputDetail} summary={summary} />
+          <ApprovalInput
+            inputDetail={
+              post === null || post.sends === null
+                ? props.inputDetail
+                : { kind: "command", command: post.sends }
+            }
+            summary={summary}
+          />
           {decision.reason === null ? null : (
-            <p className="m-0 whitespace-pre-wrap break-words text-foreground/85">
+            <p
+              data-chat-find-unit={reasonFindUnitId}
+              className="m-0 whitespace-pre-wrap break-words text-foreground/85"
+            >
               {decision.reason}
             </p>
           )}

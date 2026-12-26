@@ -382,6 +382,9 @@ export default defineConfig(async (): Promise<UserConfig> => {
         host,
         port,
         strictPort: true,
+        // Tailwind adds every file it scans to the watcher, and half of
+        // gui-app's are tests, which the app never loads.
+        watch: { ignored: ["**/__tests__/**"] },
         // Pre-transform the app from its entry at server start instead of on
         // the first browser request: the entry pulls in effectively all of
         // gui-app through the react-compiler babel pass, which otherwise

@@ -14,6 +14,7 @@ import { UNCONFIRMED_SEND_DISPLAY_DEADLINE_MS } from "@/stores/chats/queue-edit-
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { appLogger } from "@/lib/logger";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 /**
  * A send the host has not answered for the display deadline stops CLAIMING it
@@ -167,7 +168,7 @@ interface DispatchedSend {
 
 function dispatchSend(harness: Harness): DispatchedSend {
   harness.handle.store.getState().sendMessage({
-    content: CONTENT,
+    content: sendable(CONTENT),
     sender: { type: "user", userId: OWNER_ID },
     settings: SETTINGS,
     attachments: [],

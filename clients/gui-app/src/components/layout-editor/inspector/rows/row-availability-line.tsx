@@ -10,11 +10,10 @@ import { Button } from "@/components/ui/button";
 import {
   navigateToLayoutRegion,
   navigateToLayoutRegionRow,
-  navigateToSettingsSection,
+  navigateToSettingsAnchor,
 } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
-import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 
 /**
  * What a row says about its own availability (P1): a disabled row's reason or
@@ -87,10 +86,7 @@ function RowJumpLink(props: {
 
 function followRowJump(jump: RowJump, page: boolean): void {
   if (jump.kind === "settings") {
-    // Armed before navigating, as a search result's reveal is: the watcher
-    // beside the panel outlet polls for the anchor until its deadline.
-    useSettingsSearchStore.getState().requestReveal(jump.section, jump.anchor);
-    navigateToSettingsSection(jump.section);
+    navigateToSettingsAnchor(jump.section, jump.anchor);
     return;
   }
   // Each host lands on the region's own row its own way: the page as a

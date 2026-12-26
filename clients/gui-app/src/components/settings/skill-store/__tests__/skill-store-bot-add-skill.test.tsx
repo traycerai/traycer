@@ -155,15 +155,18 @@ describe("Add skill from a bot's table", () => {
 
     // A press on another bot's Skills, answered only now.
     act(() => {
-      openBotSkills({
-        kind: "bot",
-        taskId: "task-review",
-        chatId: "chat-review",
-        name: "Review bot",
-        appearance: null,
-        taskName: "Review",
-        environment: ACME_PLACE,
-      });
+      openBotSkills(
+        {
+          kind: "bot",
+          taskId: "task-review",
+          chatId: "chat-review",
+          name: "Review bot",
+          appearance: null,
+          taskName: "Review",
+          environment: ACME_PLACE,
+        },
+        null,
+      );
     });
     await screen.findByText("Review bot");
     await user.click(within(dialog).getByRole("button", { name: "Add" }));

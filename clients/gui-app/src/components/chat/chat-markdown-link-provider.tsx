@@ -1,3 +1,4 @@
+import { artifactEpicIdFromLinkPath } from "@/markdown/links/artifact-link-path";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
@@ -7,12 +8,15 @@ import { useIndexedArtifactLinkView } from "@/hooks/epic/use-indexed-artifact-li
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useOpenEpicId } from "@/lib/epic-selectors";
+import { projectedArtifactFileForLinkPath } from "@/lib/artifacts/projected-artifact-file";
 import {
   MarkdownLinkContext,
   type MarkdownLinkPolicy,
+  type MarkdownTaskArtifactFiles,
 } from "@/markdown/links/markdown-link-context";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
+  artifactLinkAwaitingRecords,
   buildChatLinkPolicy,
   peekChatLinkTile,
   type ChatLinkPolicyDeps,
@@ -134,9 +138,27 @@ export function ChatMarkdownLinkProvider({
     [policyDeps],
   );
 
+  const taskArtifactFiles = useMemo<MarkdownTaskArtifactFiles | null>(
+    () =>
+      tabHostClient === null
+        ? null
+        : {
+            taskId: openEpicId,
+            find: (path) =>
+              projectedArtifactFileForLinkPath({
+                artifacts: epicHandle.store.getState().artifacts,
+                epicId: openEpicId,
+                linkPath: path,
+                client: tabHostClient,
+              }),
+          },
+    [epicHandle, openEpicId, tabHostClient],
+  );
+
   const linkPolicy = useMemo<MarkdownLinkPolicy>(
     () => ({
       supersedePendingFileLink,
+      taskArtifactFiles,
       // The lifecycle accessors are built HERE, inside the click handler, so
       // reading the refs' `.current` happens at click / wait-settle time (an
       // event context) — never during render. That keeps `buildChatLinkPolicy`
@@ -150,8 +172,21 @@ export function ChatMarkdownLinkProvider({
             toast("Can't reach the computer this file is on");
           else toast("This file is unavailable");
         };
+        const reportLoading = (): void => {
+          toast("Loading artifacts…");
+        };
         if (runChatLink === null) {
-          reportFailure();
+          if (
+            artifactLinkAwaitingRecords(
+              epicHandle,
+              artifactEpicIdFromLinkPath(link.path),
+            )
+          ) {
+            supersedePendingFileLink();
+            reportLoading();
+          } else {
+            reportFailure();
+          }
           return true;
         }
         return runChatLink(link, {
@@ -166,16 +201,19 @@ export function ChatMarkdownLinkProvider({
             token === clickTokenRef.current && isCurrentView(),
           isWorkspaceBindingCurrent,
           onAsyncFailure: reportFailure,
+          onArtifactLoading: reportLoading,
           onFileMissing: () => toast("This file isn't there anymore"),
         });
       },
     }),
     [
       computerOutOfReach,
+      epicHandle,
       isCurrentView,
       isWorkspaceBindingCurrent,
       runChatLink,
       supersedePendingFileLink,
+      taskArtifactFiles,
     ],
   );
 

@@ -45,6 +45,7 @@ import {
   holdSeenWrites,
   lineOf,
 } from "./skill-activity-bell-test-support";
+import { openRow, readRow, rowsOf } from "./skill-activity-test-support";
 
 let hasFocus: MockInstance<typeof document.hasFocus> | null = null;
 
@@ -506,10 +507,14 @@ describe("the bell's Changed without approval line", () => {
           name: "Integration head updated migrations",
         }),
       ).toBeNull();
-      const [, row] = within(activityList()).getAllByRole("row");
-      expect(within(row).getByRole("cell", { name: "Edited" })).toBeTruthy();
-      expect(within(row).getByText("Integration head")).toBeTruthy();
-      expect(within(row).getByText("2m")).toBeTruthy();
+      expect(rowsOf(activityList()).map(readRow)).toEqual([
+        {
+          name: "migrations",
+          happened: "Edited",
+          who: "Integration head",
+          when: "2m",
+        },
+      ]);
     });
     expect(
       shell.callsTo("seen").some((call) => {
@@ -844,14 +849,15 @@ describe("the bell's Changed without approval line", () => {
       }),
     );
     await screen.findByRole("tab", { name: /^Activity/, selected: true });
-    await screen.findByRole("button", { name: "migrations" });
+    await screen.findByRole("button", { name: /^migrations/ });
     await screen.findByRole("button", {
       name: "Integration head created checks",
     });
     expect(activityList().textContent).toContain("migrations");
     expect(activityList().textContent).not.toContain("checks");
 
-    await user.click(screen.getByRole("button", { name: "migrations" }));
+    const box = await openRow(user, rowsOf(activityList())[0]);
+    await user.click(within(box).getByRole("button", { name: "Open skill" }));
     expect(await screen.findByRole("tab", { name: "History" })).toBeTruthy();
 
     revealChecks = true;

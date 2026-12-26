@@ -1,4 +1,4 @@
-import { LAYOUT } from "@/components/settings/panels/layout-settings.definitions";
+import { APPEARANCE } from "@/components/settings/panels/appearance-settings.definitions";
 import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
 import type {
   EdgeSide,
@@ -36,7 +36,7 @@ export const SURFACE_PLACEMENT: Readonly<
     write: (edge) => {
       writeArrangementField("tabStripPlacement", edge);
     },
-    row: LAYOUT.definitions.tabStripPlacement,
+    row: APPEARANCE.definitions.tabStripPlacement,
   },
   sidebar: {
     edges: ["left", "right"],
@@ -44,7 +44,7 @@ export const SURFACE_PLACEMENT: Readonly<
     write: (edge) => {
       if (edge !== "top") writeArrangementField("sidebarSide", edge);
     },
-    row: LAYOUT.definitions.sidebarSide,
+    row: APPEARANCE.definitions.sidebarSide,
   },
 };
 

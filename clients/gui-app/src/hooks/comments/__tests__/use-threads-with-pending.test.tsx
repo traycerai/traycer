@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import { createDeferred } from "@/components/comments/__tests__/comment-submit-test-support";
 import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending";
 import {
   ARTIFACT_ID,
@@ -14,6 +15,11 @@ import {
   usePendingCommentStore,
   type PendingCommentStatus,
 } from "@/stores/comments/pending-comment-store";
+import { sendPendingResolve } from "@/lib/comments/pending-thread-changes";
+import {
+  readPendingThreadChanges,
+  usePendingThreadChangeStore,
+} from "@/stores/comments/pending-thread-change-store";
 
 beforeEach(() => {
   openCommentSession();
@@ -21,6 +27,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  usePendingThreadChangeStore.getState().clear();
   closeCommentSession();
 });
 
@@ -57,6 +64,33 @@ describe("useThreadsWithPending", () => {
 
     expect(renderThreads(threads).result.current).toBe(threads);
     expect(renderThreads(null).result.current).toBeNull();
+  });
+
+  it("shows a pending change and removes it once saved and listed", async () => {
+    const view = renderThreads([listed]);
+    const answer = createDeferred<void>();
+
+    act(() => {
+      sendPendingResolve(
+        {
+          epicId: EPIC_ID,
+          artifactType: "canvas",
+          artifactId: ARTIFACT_ID,
+          threadId: listed.threadId,
+          resolved: true,
+        },
+        () => answer.promise,
+      );
+    });
+    expect(view.result.current).toEqual([{ ...listed, resolved: true }]);
+
+    await act(async () => {
+      answer.resolve();
+      await answer.promise;
+    });
+    view.rerender({ threads: [{ ...listed, resolved: true }] });
+
+    expect(readPendingThreadChanges(EPIC_ID)).toEqual([]);
   });
 
   it.each<{ readonly status: PendingCommentStatus; readonly kept: boolean }>([

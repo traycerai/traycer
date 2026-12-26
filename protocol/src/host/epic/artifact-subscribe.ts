@@ -932,14 +932,18 @@ export type ArtifactSessionRecordV18 = z.infer<
   typeof artifactSessionRecordSchemaV18
 >;
 
+const artifactSubscribeSessionRecordsFrameSchemaV18 = lazySchema(() =>
+  artifactSubscribeSessionRecordsFrameSchemaV17.extend({
+    /** As in `@1.7`. `nothing` only where the question named `heldSince`. */
+    records: z
+      .array(artifactSessionRecordSchemaV18.nullable().catch(null))
+      .max(MAX_ARTIFACT_SESSION_RECORDS),
+  }),
+);
+
 export const artifactSubscribeServerFrameSchemaV18 = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    artifactSubscribeSessionRecordsFrameSchemaV17.extend({
-      /** As in `@1.7`. `nothing` only where the question named `heldSince`. */
-      records: z
-        .array(artifactSessionRecordSchemaV18.nullable().catch(null))
-        .max(MAX_ARTIFACT_SESSION_RECORDS),
-    }),
+    artifactSubscribeSessionRecordsFrameSchemaV18,
     ...artifactSubscribeServerFrameSchemaV17.options.filter(
       (
         option,
@@ -1089,5 +1093,80 @@ export const artifactSubscribeV19 = defineStreamRpcContract({
   },
   openRequestSchema: artifactSubscribeOpenRequestSchemaV19,
   serverFrameSchema: artifactSubscribeServerFrameSchemaV19,
+  clientFrameSchema: artifactSubscribeClientFrameSchemaV18,
+});
+
+// ─── `artifact.subscribe@1.10` - records that could not be read ────────────
+//
+// Below `@1.10` a document whose records the server could not read is missing
+// from the answer, like one the server never looked for. `@1.10` names it.
+//
+// @1.0-@1.9 stay installed and FROZEN: a peer below `@1.10` gets the answer
+// without the entry.
+
+/**
+ * The minor from which a `sessionRecords` answer names the documents whose
+ * records the server could not read. A producer sends the entry only on a
+ * subscription that negotiated at least this minor.
+ */
+export const ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR = 10;
+
+export const artifactSessionRecordSchemaV110 = lazySchema(() =>
+  z.discriminatedUnion("result", [
+    ...artifactSessionRecordSchemaV18.options,
+    /**
+     * The records of `docGuid` could not be read, so it is not known what the
+     * served document took in of it. `none` says they were read and name
+     * nothing.
+     */
+    z.object({
+      result: z.literal("unread"),
+      docGuid: artifactSeedCoverageSchema.shape.docGuid,
+      /** Whether the same question may be answered differently shortly. */
+      askAgain: z.boolean(),
+    }),
+  ]),
+);
+export type ArtifactSessionRecordV110 = z.infer<
+  typeof artifactSessionRecordSchemaV110
+>;
+
+const artifactSubscribeSessionRecordsFrameSchemaV110 = lazySchema(() =>
+  artifactSubscribeSessionRecordsFrameSchemaV18.extend({
+    /**
+     * A server that sends `unread` names every document of the question once.
+     * An entry this reader cannot read is `null`, as in `@1.7`.
+     */
+    records: z
+      .array(artifactSessionRecordSchemaV110.nullable().catch(null))
+      .max(MAX_ARTIFACT_SESSION_RECORDS),
+  }),
+);
+
+export const artifactSubscribeServerFrameSchemaV110 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    artifactSubscribeSessionRecordsFrameSchemaV110,
+    ...artifactSubscribeServerFrameSchemaV19.options.filter(
+      (
+        option,
+      ): option is Exclude<
+        typeof option,
+        typeof artifactSubscribeSessionRecordsFrameSchemaV18
+      > => option !== artifactSubscribeSessionRecordsFrameSchemaV18,
+    ),
+  ]),
+);
+export type ArtifactSubscribeServerFrameV110 = z.infer<
+  typeof artifactSubscribeServerFrameSchemaV110
+>;
+
+export const artifactSubscribeV110 = defineStreamRpcContract({
+  method: "artifact.subscribe",
+  schemaVersion: {
+    major: 1,
+    minor: ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
+  },
+  openRequestSchema: artifactSubscribeOpenRequestSchemaV19,
+  serverFrameSchema: artifactSubscribeServerFrameSchemaV110,
   clientFrameSchema: artifactSubscribeClientFrameSchemaV18,
 });

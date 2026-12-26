@@ -134,6 +134,29 @@ describe("useCanvasBoardMounts", () => {
     expect(result.current.liveBoards).toEqual(new Set([A, B, C]));
   });
 
+  it("hands back the same set until a board comes or goes", () => {
+    let desired = new Set([A, B]);
+    const { result, rerender } = renderHook(
+      ({ desired }: { desired: ReadonlySet<string> }) =>
+        useCanvasBoardMounts(desired, true),
+      { initialProps: { desired } },
+    );
+    const live = result.current.liveBoards;
+
+    act(() => {
+      result.current.onBoardStatus(A, "ready");
+    });
+    expect(result.current.liveBoards).toBe(live);
+
+    desired = new Set([B, A]);
+    rerender({ desired });
+    expect(result.current.liveBoards).toBe(live);
+
+    desired = new Set([B]);
+    rerender({ desired });
+    expect(result.current.liveBoards).toEqual(new Set([B]));
+  });
+
   it("mounts nothing for an empty desired set", () => {
     const { result } = renderHook(() => useCanvasBoardMounts(EMPTY, true));
 

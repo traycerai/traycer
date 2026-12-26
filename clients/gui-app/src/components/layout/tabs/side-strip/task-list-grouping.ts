@@ -1,7 +1,4 @@
-import type {
-  TaskAppearance,
-  TaskKind,
-} from "@traycer/protocol/host/epic/task-kind";
+import type { TaskAppearance } from "@traycer/protocol/host/epic/task-kind";
 import type {
   AccessType,
   ListTaskLight,
@@ -9,6 +6,10 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import { epicDisplayTitle, displayTitle } from "@/lib/display-title";
+import {
+  listedTaskKindOf,
+  type ListedTaskKind,
+} from "@/lib/epics/listed-task-kind";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 import { TASK_LIST_BADGE_COLORS } from "@traycer-clients/shared/landing-draft-intro";
 
@@ -113,7 +114,7 @@ export interface TaskListGroupInput {
    * None until a read names the kind. The row then draws as a task, and no
    * change of kind is offered on it.
    */
-  readonly kind: TaskKind | null;
+  readonly kind: ListedTaskKind | null;
   /** None when the row names no colour the app draws. Not drawn by the list itself. */
   readonly badgeColor: TaskListBadgeColor | null;
   readonly ownerEnvironmentId: string | undefined;
@@ -866,7 +867,7 @@ export interface TaskListPlacementTarget {
 export function groupInputInEnvironment(input: {
   readonly id: string;
   readonly title: string;
-  readonly kind: TaskKind | null;
+  readonly kind: ListedTaskKind | null;
   readonly environment: TaskListPlacementTarget;
   readonly viewerId: string | null;
   readonly draft: boolean;
@@ -944,12 +945,15 @@ function groupInputFromEpic(
   epic: NonNullable<NonNullable<ListTaskLight["epic"]>["light"]>,
 ): TaskListGroupInput | null {
   if (hiddenStatus(epic.status)) return null;
+  const kind = listedTaskKindOf(task.kind, epic);
+  if (kind === undefined) return null;
   return {
     id: epic.id,
     taskType: "epic",
     title: epicDisplayTitle(epic),
     recentAt: task.recentAt ?? epic.updatedAt,
     ...rowFields(task),
+    kind,
     accessType: task.epic?.permission?.accessType,
     permissionRole: task.epic?.permission?.role,
     permissionUserId: task.epic?.permission?.userId,
@@ -969,6 +973,7 @@ function groupInputFromPhase(
     title: displayTitle(phase.title, "phase"),
     recentAt: task.recentAt ?? phase.updatedAt,
     ...rowFields(task),
+    kind: null,
     accessType: task.phase?.permission?.accessType,
     permissionRole: task.phase?.permission?.role,
     permissionUserId: task.phase?.permission?.userId,
@@ -977,12 +982,8 @@ function groupInputFromPhase(
   };
 }
 
-/**
- * The row as the app reads it. A row from a host or server that predates the
- * kind names none; a colour the app has no tile for draws as none.
- */
+/** The row as the app reads it; a colour the app has no tile for draws as none. */
 function rowFields(task: ListTaskLight): {
-  readonly kind: TaskKind | null;
   readonly badgeColor: TaskListBadgeColor | null;
   readonly ownerEnvironmentId: string | undefined;
   readonly homeLocal: boolean;
@@ -990,7 +991,6 @@ function rowFields(task: ListTaskLight): {
   readonly draft: boolean;
 } {
   return {
-    kind: task.kind ?? null,
     badgeColor: taskBadgeColor(task.appearance),
     ownerEnvironmentId: task.ownerEnvironmentId,
     homeLocal: task.home === "local",

@@ -1296,16 +1296,15 @@ const restyleExemptions = [
     // its glyph stays legible over the wrapped text underneath; and
     // `@max-[30rem]:px-0` folds a row's stop control to an icon when its
     // CONTAINER narrows, which no size can be conditional on.
-    files: ["src/components/layout/shell/mobile-nav-drawer.tsx"],
+    files: [
+      "src/components/layout/shell/mobile-nav-drawer.tsx",
+      "src/components/layout/shell/sidebar-task-history.tsx",
+    ],
     contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
   },
   {
     files: ["src/components/chat/segments/next-steps-action-group.tsx"],
     contracts: [{ pattern: "^Button$", allow: ["color", "spacing"] }],
-  },
-  {
-    files: ["src/components/home-focus/home-focus-rows.tsx"],
-    contracts: [{ pattern: "^Button$", allow: ["spacing"] }],
   },
   {
     // The last row of a settings list whose `<li>`s are `px-5 py-2.5`, with
@@ -2727,6 +2726,9 @@ export default tseslint.config(
       // The notification feed holds an on-screen row that just left so its
       // exit can play. Same committed-ref derivation as the chat tree.
       "src/hooks/notifications/use-notification-feed-presence.ts",
+      // An answered issue the reader has on the screen stays open when it
+      // would fold. Same committed-ref derivation as the chat tree.
+      "src/components/courier/use-folded-outside-rows.ts",
     ],
     rules: {
       "react-hooks/refs": "off",
@@ -3138,6 +3140,8 @@ export default tseslint.config(
     //     card's literals and the `--background` / `--primary` / … it sets
     //     inline are the thing being previewed; a token there would preview
     //     the current theme instead of the one under the cursor.
+    //     `ThemeScope` does the same for a whole subtree: it writes a theme's
+    //     registered tokens as custom properties and nothing else.
     //   - the onboarding diorama is artwork on `StandaloneShell`'s fixed dark
     //     backdrop (see the full-bleed note in AGENTS.md), with its own node
     //     palette that is deliberately not the app's tokens.
@@ -3151,6 +3155,7 @@ export default tseslint.config(
     files: [
       "src/components/settings/themes/theme-editor-panel.tsx",
       "src/components/settings/themes/theme-inspector.tsx",
+      "src/components/settings/themes/theme-scope.tsx",
       "src/components/onboarding/onboarding-diorama.tsx",
       "src/components/epic-canvas/renderers/managed-command-output-tile.tsx",
       "src/components/settings/panels/link-phone-qr-tile.tsx",
@@ -3208,7 +3213,6 @@ export default tseslint.config(
       "src/components/epic-canvas/sidebar/epic-sidebar-chat-tree.tsx",
       "src/components/epic-canvas/sidebar/epic-sidebar-cloud-chat-row.tsx",
       "src/components/epic-canvas/sidebar/epic-sidebar-file-tree.tsx",
-      "src/components/home-focus/home-focus-rows.tsx",
       "src/components/home/pickers/harness-model-picker-footers.tsx",
       "src/components/home/terminal-panel/landing-terminal-panel.tsx",
       "src/components/layout/header/app-header.tsx",
@@ -3216,7 +3220,7 @@ export default tseslint.config(
       "src/components/notifications/notification-indicator-icon.tsx",
       "src/components/notifications/notifications-popover.tsx",
       "src/components/resources/resource-monitor-popover.tsx",
-      "src/components/settings/panels/appearance-settings-panel.tsx",
+      "src/components/settings/appearance/tools-sections.tsx",
       "src/components/simulator-tile/simulator-surface.tsx",
       "src/components/ui/hover-card.tsx",
       "src/components/ui/shimmer.tsx",
@@ -3311,6 +3315,30 @@ export default tseslint.config(
     },
   },
   {
+    // The phone's History is all touch targets, and each is a REAL 44px at
+    // every root font size: at the default 15px, `min-h-11` measures 41.25px.
+    files: ["src/components/epics/mobile/*.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "*-[44px]", "*-[44px]!"] },
+      ],
+    },
+  },
+  {
+    // History's whole-list rows are 44px under a finger at every root font
+    // size, and the list's height is counted in the same 44px: with
+    // `min-h-11` (41.25px at the default 15px root) the two would differ and
+    // a list that fits would still scroll.
+    files: ["src/components/epics/history-browse-list.tsx"],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        { allow: [...sanctionedArbitraryValues, "min-h-[44px]"] },
+      ],
+    },
+  },
+  {
     // The bots view's jump-back arrow is a REAL 44px circle under a finger:
     // at the default 15px root a rem-based `size-11` measures 41.25px.
     files: ["src/components/chat/scroll-to-end-pill.tsx"],
@@ -3318,6 +3346,34 @@ export default tseslint.config(
       "shadcn/no-arbitrary-values": [
         "error",
         { allow: [...sanctionedArbitraryValues, "size-[44px]"] },
+      ],
+    },
+  },
+  {
+    // The small controls in the phone's panels each take a tap within a REAL
+    // 44px at every root font size, and the computer list's heading keeps
+    // clear of one or two of them.
+    files: [
+      "src/components/epic-canvas/git-diff/diff-tab-toolbar.tsx",
+      "src/components/home/host-workspace-selector/recent-workspaces-section.tsx",
+      "src/components/layout/header/rate-limit-popover.tsx",
+      "src/components/resources/resource-monitor-popover.tsx",
+      "src/components/settings/host-scope/host-choice-list.tsx",
+      "src/components/settings/host-scope/host-refresh-buttons.tsx",
+      "src/components/settings/panels/shell/shell-program-combobox.tsx",
+      "src/components/ui/label.tsx",
+    ],
+    rules: {
+      "shadcn/no-arbitrary-values": [
+        "error",
+        {
+          allow: [
+            ...sanctionedArbitraryValues,
+            "*-[44px]",
+            "pe-[48px]",
+            "pe-[92px]",
+          ],
+        },
       ],
     },
   },

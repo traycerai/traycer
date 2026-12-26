@@ -35,12 +35,14 @@ export interface TabStripContextMenuProps {
   readonly onCloseOthers: (groupId: string, tabId: string) => void;
   readonly onCloseRight: (groupId: string, tabId: string) => void;
   readonly onCloseAll: (groupId: string) => void;
-  readonly onSplit: (
-    groupId: string,
-    tabId: string,
-    axis: SplitDirection,
-    leading: boolean,
-  ) => void;
+  readonly onSplit:
+    | ((
+        groupId: string,
+        tabId: string,
+        axis: SplitDirection,
+        leading: boolean,
+      ) => void)
+    | null;
   readonly onRevealInSidebar: (tab: EpicCanvasTileRef) => void;
   /**
    * The task panel row a chat tab's reveal lands on; `null` for every other
@@ -162,31 +164,35 @@ export function TabStripContextMenu(props: TabStripContextMenuProps) {
           </ContextMenuItem>
         </>
       ) : null}
-      <ContextMenuSeparator />
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "vertical", true)}
-      >
-        <ChevronUp className="size-4" />
-        Split Up
-      </ContextMenuItem>
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "vertical", false)}
-      >
-        <ChevronDown className="size-4" />
-        Split Down
-      </ContextMenuItem>
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
-      >
-        <ChevronLeft className="size-4" />
-        Split Left
-      </ContextMenuItem>
-      <ContextMenuItem
-        onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
-      >
-        <ChevronRight className="size-4" />
-        Split Right
-      </ContextMenuItem>
+      {onSplit === null ? null : (
+        <>
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            onSelect={() => onSplit(groupId, tabId, "vertical", true)}
+          >
+            <ChevronUp className="size-4" />
+            Split Up
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => onSplit(groupId, tabId, "vertical", false)}
+          >
+            <ChevronDown className="size-4" />
+            Split Down
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => onSplit(groupId, tabId, "horizontal", true)}
+          >
+            <ChevronLeft className="size-4" />
+            Split Left
+          </ContextMenuItem>
+          <ContextMenuItem
+            onSelect={() => onSplit(groupId, tabId, "horizontal", false)}
+          >
+            <ChevronRight className="size-4" />
+            Split Right
+          </ContextMenuItem>
+        </>
+      )}
       <ContextMenuSeparator />
       {onCopyFilePath === null ? null : (
         <ContextMenuItem onSelect={onCopyFilePath}>

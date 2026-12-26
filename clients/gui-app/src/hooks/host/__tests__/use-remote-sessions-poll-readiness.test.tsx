@@ -20,8 +20,7 @@ vi.mock(
       >();
     return {
       ...actual,
-      hasReadyRemoteSession: (hostId: string) =>
-        readySessionHosts.value.has(hostId),
+      readyRemoteSessionHostIds: () => readySessionHosts.value,
       subscribeRemoteSessionReadiness: (listener: () => void) => {
         readinessListeners.value.add(listener);
         return () => {
@@ -78,5 +77,27 @@ describe("useRemoteSessionsPollReadiness", () => {
       useRemoteSessionsPollReadiness(["host-a"]),
     );
     expect(result.current("host-elsewhere")).toBe(false);
+  });
+
+  it("keeps its lookup when only an unlisted host changes, and answers for a new list with no session change", () => {
+    readySessionHosts.value = new Set(["host-a"]);
+    const { result, rerender } = renderHook(
+      ({ hostIds }: { readonly hostIds: readonly string[] }) =>
+        useRemoteSessionsPollReadiness(hostIds),
+      { initialProps: { hostIds: ["host-a"] } },
+    );
+    const initial = result.current;
+    expect(initial("host-a")).toBe(true);
+
+    readySessionHosts.value = new Set(["host-a", "host-elsewhere"]);
+    act(() => {
+      fireReadinessChanged();
+    });
+    expect(result.current).toBe(initial);
+
+    rerender({ hostIds: ["host-b", "host-elsewhere"] });
+    expect(result.current("host-elsewhere")).toBe(true);
+    expect(result.current("host-a")).toBe(false);
+    expect(result.current("host-b")).toBe(false);
   });
 });

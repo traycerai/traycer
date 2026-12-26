@@ -287,7 +287,7 @@ describe("registerHostLoginItemWithStartGrant", () => {
 
     // The existing constant, not a new one: `HOST_START_ADOPTION_ACK_WAIT_MS`
     // (`@traycer-clients/shared/host-start-adoption/spawn-edge-bounds.ts`) is
-    // 50s in production. `start-retry-refused-live-supervisor.test.ts` and
+    // 76s in production. `start-retry-refused-live-supervisor.test.ts` and
     // `start-retry-after-parked-exit.test.ts` establish the precedent this
     // test follows rather than `vi.useFakeTimers()`: both tried fake timers
     // first and document a real deadlock (the lease's own `setTimeout`-based

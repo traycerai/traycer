@@ -13,6 +13,7 @@ import type {
   PutFileBlob,
   FileAttachmentUploadTarget,
 } from "@/lib/composer/file-attachment-upload";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import type { AuthService } from "@/lib/auth/auth-service";
 import {
   BUILD_LOG_FILE_NAME,
@@ -86,6 +87,7 @@ export async function setupFixFileBytes(
 export interface SandboxSetupFixLog {
   readonly source: SandboxSetupFixFile;
   readonly attrs: ComposerFileAttachmentAttrs;
+  readonly bytes: ImageBytes;
 }
 
 export async function readSetupFixLog(
@@ -109,6 +111,7 @@ export async function readSetupFixLog(
       size: bytes.length,
       uploadState: null,
     },
+    bytes,
   };
 }
 

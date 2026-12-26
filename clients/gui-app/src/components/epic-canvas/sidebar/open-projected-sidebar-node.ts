@@ -39,6 +39,8 @@ export interface ProjectedSidebarNodeOpenArgs {
   readonly onBeforeOpen: ((node: EpicNodeRef) => void) | null;
   readonly onOpened: () => void;
   readonly onUnavailable: () => void;
+  /** When specified, a wait that expires is reported separately from removal. */
+  readonly onTimeout?: () => void;
   /** Notified when the wait settles so callers can drop their cancel handle. */
   readonly onCleanup: ((cleanup: () => void) => void) | null;
 }
@@ -51,10 +53,8 @@ export interface ProjectedSidebarNodeOpenArgs {
  *
  * Caller-cancel vs timeout are distinct give-ups: the returned cancel is
  * SILENT (tears the wait down, notifies `onCleanup`, but never fires
- * `onUnavailable`) because "I no longer care / a newer action superseded this"
- * is not "the node is unavailable". Only the 30s timeout — the genuine
- * give-up that warrants a fallback — fires `onUnavailable`, and so does a
- * pin answered `deleted`, which no later answer turns live.
+ * an outcome callback). A deletion answers `onUnavailable`. A timeout
+ * calls `onTimeout` when provided, or falls back to `onUnavailable`.
  */
 export function openProjectedSidebarNodeInTabWhenAvailable(
   args: ProjectedSidebarNodeOpenArgs,
@@ -89,7 +89,7 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
     indexSession = next;
     releasePin = next?.acquirePin(args.nodeId, "row") ?? null;
   };
-  const teardown = (notifyUnavailable: boolean) => {
+  const teardown = (onNotOpened: (() => void) | null) => {
     if (cancelled) return;
     cancelled = true;
     unsubscribe?.();
@@ -98,13 +98,13 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
       window.clearTimeout(timeoutId);
       timeoutId = null;
     }
-    if (notifyUnavailable && !opened) args.onUnavailable();
+    if (!opened) onNotOpened?.();
     if (args.onCleanup !== null) {
       args.onCleanup(cancel);
     }
   };
   // Returned to the caller: a silent cancel (no `onUnavailable`).
-  const cancel = () => teardown(false);
+  const cancel = () => teardown(null);
   const resolve = () =>
     resolveProjectedSidebarNode(
       (registry.peek(epicId) ?? args.epicHandle).store.getState(),
@@ -127,7 +127,7 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
     if (resolved.kind === "wait") return;
     if (resolved.kind === "open") open(resolved.node);
     // Opened, or gone: `onUnavailable` fires only for a node not opened.
-    teardown(true);
+    teardown(args.onUnavailable);
   };
   bindSession(controller.readArtifactIndexSession(epicId));
   // Settled at once: nothing was waited on, so the caller is told nothing
@@ -164,7 +164,7 @@ export function openProjectedSidebarNodeInTabWhenAvailable(
   };
   // The genuine give-up: fire `onUnavailable` so the caller can fall back.
   timeoutId = window.setTimeout(
-    () => teardown(true),
+    () => teardown(args.onTimeout ?? args.onUnavailable),
     PROJECTED_NODE_OPEN_WAIT_MS,
   );
   return cancel;

@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { underItsHeading } from "./support/table-headings.ts";
 
 // A few hundred skills in a 600px pane: only the rows near the screen are
 // drawn. The `skill-table-long` fixture mounts the real `SkillListTab` over
@@ -74,6 +75,25 @@ test("keeps the heading of the rows on screen at the top, far down the list", as
   await expect
     .poll(async () => (await boxOf(heading)).y - (await boxOf(pane)).y)
     .toBeCloseTo(0, -1);
+});
+
+test("never leaves the row Shift+Tab goes up to under its group's heading", async ({
+  page,
+}) => {
+  const { table, pane } = await openTable(page, "?group=who");
+  await pane.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await table.getByRole("button", { name: /^skill-299/ }).focus();
+
+  for (let press = 1; press <= 30; press += 1) {
+    await page.keyboard.press("Shift+Tab");
+    await nextFrames(page, 2);
+    expect(
+      await underItsHeading(page),
+      `press ${String(press)}`,
+    ).toBeLessThanOrEqual(1);
+  }
 });
 
 test("keeps the heading in view when its long group is folded from the middle", async ({

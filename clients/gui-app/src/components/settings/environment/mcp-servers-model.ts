@@ -2,6 +2,8 @@ import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import type { EnvironmentMcpServer } from "@/hooks/environment/team/use-mcp-servers";
+import { teamConnectorsUrl } from "@/components/settings/members/dashboard-urls";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import {
   ORDERED_PROVIDERS,
   providerIdToGuiHarnessId,
@@ -12,14 +14,29 @@ import {
 } from "./configuration-source";
 import { usePickedTeamLabel } from "./team-pick-label";
 
-/** The configuration's name in a sentence: "Personal" or the team's. */
-export function useConfigurationName(): string {
+/** "Personal" or the team's name. Null for a team whose name isn't known. */
+export function useKnownConfigurationName(): string | null {
   const source = useConfigurationSource();
   const personal = useConfigurationIsPersonal();
-  const team =
-    usePickedTeamLabel(source.kind === "pool" ? source.environmentId : "") ??
-    "this team";
+  const team = usePickedTeamLabel(
+    source.kind === "pool" ? source.environmentId : "",
+  );
   return personal ? "Personal" : team;
+}
+
+/** The team's Connectors page on the dashboard, where it has one. */
+export function useTeamConnectorsUrl(): string | null {
+  const host = useRunnerHostOrNull();
+  const personal = useConfigurationIsPersonal();
+  const team = useKnownConfigurationName();
+  return host === null || personal || team === null
+    ? null
+    : teamConnectorsUrl(host.signInUrl, team);
+}
+
+/** The configuration's name in a sentence. */
+export function useConfigurationName(): string {
+  return useKnownConfigurationName() ?? "this team";
 }
 
 /**

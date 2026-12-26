@@ -10,7 +10,6 @@ import {
   HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type {
-  RequestOfMethod,
   RequiredHostMethodVersion,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -52,6 +51,7 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { markSentToSandbox } from "@/stores/host/in-use-sandboxes";
 import { cloudEpicTasksQueryKeyMatchesScope } from "@/lib/cloud-epic-tasks-query/cache";
 import {
   hasOrganizationFilters,
@@ -79,6 +79,7 @@ import {
   type EpicCreateTerminalPreChatStep,
 } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 import {
   currentDraftBlobOwnerId,
   invalidateDraftBlobConfirmations,
@@ -109,7 +110,7 @@ interface CreateEpicMutationContext {
   readonly teamSlug: string | null;
 }
 
-type CreateEpicVariables = RequestOfMethod<HostRpcRegistry, "epic.create"> & {
+type CreateEpicVariables = SendableEpicCreate & {
   readonly deadline?: LandingSendDeadline;
   readonly deadlineOwnsOutcome?: true;
   readonly openingIntent?: true;
@@ -252,7 +253,7 @@ async function reuploadRefusedImages(input: {
  * epic and its folded chat live on the created-on host for life - so the
  * caller must name the machine rather than inherit whichever one the window
  * happens to be bound to. The landing composer resolves it from its surface
- * pin (`pin ?? effective`), re-validated at submit.
+ * pin (`pin ?? newBotHost`), re-validated at submit.
  *
  * The folded chat seed carries its own `hostId`, and a mismatch between it and
  * the client this hook would send on is refused here, in the same shape (and
@@ -422,8 +423,10 @@ export function useEpicCreateForClient(
           mode: "chat",
           workspace_count: variables.workspaces.length,
         });
+        const hostId = client?.getActiveHostId() ?? null;
+        markSentToSandbox(hostId);
         return {
-          hostId: client?.getActiveHostId() ?? null,
+          hostId,
           userId: client?.getRequestContextUserId() ?? null,
           teamSlug: teamSlugFor(variables.owner ?? null),
         };

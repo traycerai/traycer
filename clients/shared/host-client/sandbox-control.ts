@@ -9,7 +9,9 @@ import {
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
   SANDBOX_IMAGE_VERIFICATION_FAILURE_CODE,
+  sandboxFilesStillSavingMessage,
   sandboxNoRoomMessage,
+  sandboxWakeUnansweredMessage,
   SANDBOX_REFUSAL_CODE_TRANSITION_CONFLICT,
   SANDBOX_REFUSAL_CODE_VERB_NOT_AVAILABLE,
   sandboxAutomationOpenResponseSchema,
@@ -35,6 +37,7 @@ import {
   type SandboxCreateRequest,
   type SandboxLifecycleVerb,
   type SandboxListResponse,
+  type SandboxOperation,
   type SandboxPatchRequest,
   type SandboxSummary,
   type SandboxVerbGesture,
@@ -123,6 +126,8 @@ export type SandboxControlFailure =
       /** The code's own detail (`shape_not_offered`'s bound, the gate's verdict). */
       readonly reason: string | null;
       readonly failureCode?: string | null;
+      /** As `SandboxOperation.filesStillSaving`. */
+      readonly filesStillSaving?: true;
       readonly shortfallMc: number | null;
       readonly creditSource?: SandboxCreditSource | null;
       readonly newRateMcPerHour: number | null;
@@ -380,6 +385,12 @@ function neverCompleted(
   };
 }
 
+function filesStillSavingOf(
+  operation: SandboxOperation | null | undefined,
+): Pick<SandboxOperation, "filesStillSaving"> {
+  return operation?.filesStillSaving === true ? { filesStillSaving: true } : {};
+}
+
 /** Classifies a non-2xx answer. */
 function failureOf(status: number, body: unknown): SandboxControlFailure {
   if (status === 401) {
@@ -406,6 +417,7 @@ function failureOf(status: number, body: unknown): SandboxControlFailure {
       ...(refusal.data.failureCode === undefined
         ? {}
         : { failureCode: refusal.data.failureCode }),
+      ...filesStillSavingOf(refusal.data.sandbox?.operation),
       shortfallMc: refusal.data.shortfallMc ?? null,
       creditSource: refusal.data.creditSource ?? null,
       newRateMcPerHour: refusal.data.newRateMcPerHour ?? null,
@@ -1161,7 +1173,9 @@ export async function runSandboxVerbViaHttpWithSignal(
     {
       method: "POST",
       body: JSON.stringify({
-        ...(verb === "suspend" && force === true ? { force: true } : {}),
+        ...((verb === "suspend" || verb === "stop") && force === true
+          ? { force: true }
+          : {}),
         ...(gesture === null ? {} : { gesture }),
         ...(waitForCapacity === true && (verb === "start" || verb === "resume")
           ? { waitForCapacity: true }
@@ -1384,6 +1398,8 @@ export type SandboxWakeOutcome =
       readonly kind: "failed";
       readonly detail: string;
       readonly failureCode?: string;
+      /** As `SandboxOperation.filesStillSaving`. */
+      readonly filesStillSaving?: true;
     }
   | {
       readonly kind: "stopped";
@@ -1555,12 +1571,15 @@ export function sandboxImageVerificationStoppedMessage(
     : null;
 }
 
-/** What a refused wake says: no room, or an image that failed verification. */
+/** What a wake that didn't happen says: no room, no answer yet, or an image that failed verification. */
 export function sandboxWakeRefusalMessage(
   failureCode: string | null | undefined,
+  filesStillSaving: boolean,
 ): string | null {
   return (
+    sandboxFilesStillSavingMessage(failureCode, filesStillSaving) ??
     sandboxNoRoomMessage(failureCode) ??
+    sandboxWakeUnansweredMessage(failureCode) ??
     sandboxImageVerificationMessage(failureCode)
   );
 }
@@ -1761,7 +1780,11 @@ function wakeAtRest(facts: SandboxDialFacts): SandboxWakeOutcome {
       : facts.failureCode;
   return failureCode === null
     ? WAKE_ENDED_AT_REST
-    : { ...WAKE_ENDED_AT_REST, failureCode };
+    : {
+        ...WAKE_ENDED_AT_REST,
+        failureCode,
+        ...filesStillSavingOf(operation),
+      };
 }
 
 async function readWakeFacts(
@@ -1889,7 +1912,12 @@ function outcomeOfWakeFailure(
     detail: `the control plane refused the wake (${failure.code})`,
     ...(failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED &&
     typeof failure.failureCode === "string"
-      ? { failureCode: failure.failureCode }
+      ? {
+          failureCode: failure.failureCode,
+          ...(failure.filesStillSaving === true
+            ? { filesStillSaving: true }
+            : {}),
+        }
       : {}),
   };
 }

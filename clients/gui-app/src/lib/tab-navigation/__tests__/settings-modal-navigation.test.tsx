@@ -6,6 +6,7 @@
  * through the real router, the real tab navigation controller and its route
  * bridge; the resize-driven hook is covered in `settings-page-becomes-modal`.
  */
+import { useRef } from "react";
 import {
   act,
   cleanup,
@@ -61,15 +62,18 @@ import {
 /** The Sandboxes page's own tab state, and the watcher that spends its reveal. */
 function SandboxesPageProbe() {
   const { tab, selectTab } = useSandboxesTab("personal");
-  useSettingsAnchorReveal("sandboxes");
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  useSettingsAnchorReveal("sandboxes", paneRef);
   return (
-    <button
-      type="button"
-      data-testid="sandboxes-tab"
-      onClick={() => selectTab("list")}
-    >
-      {tab}
-    </button>
+    <div ref={paneRef}>
+      <button
+        type="button"
+        data-testid="sandboxes-tab"
+        onClick={() => selectTab("list")}
+      >
+        {tab}
+      </button>
+    </div>
   );
 }
 

@@ -15,8 +15,8 @@ export function PhoneSidebarDrawer(): ReactNode {
   const setOpen = useMobileNavStore((state) => state.setOpen);
   // A turn upright, or the button docking it, unmounts an open drawer.
   useEffect(() => () => setOpen(false), [setOpen]);
-  // Picking what is already on screen changes no surface, and History can open
-  // over the one there is, so the tap itself closes the drawer. A row's own
+  // Picking what is already on screen changes no surface, so the tap itself
+  // closes the drawer. A row's own
   // controls stop their clicks, and a menu's reach here through React alone.
   const closeOnPick = (event: MouseEvent<HTMLDivElement>): void => {
     const { target, currentTarget } = event;

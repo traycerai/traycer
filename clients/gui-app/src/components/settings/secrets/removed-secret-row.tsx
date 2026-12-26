@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
+import type { ListedSecretRemoval } from "@traycer-clients/shared/environment/configuration-secrets";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { EnvironmentSecretRemovalV12 } from "@traycer/protocol/host/environment-schemas";
 import { SettingsDetailsButton } from "@/components/settings/details/settings-details-button";
 import { useSecretRemovalRetry } from "@/components/settings/details/use-secret-removal-retry";
 import { useDetailsEnvironmentId } from "@/components/settings/details/use-details-environment-id";
@@ -21,7 +21,7 @@ export function RemovedSecretRow(props: {
   readonly removed: {
     readonly id: string;
     readonly name: string;
-    readonly removal: EnvironmentSecretRemovalV12;
+    readonly removal: ListedSecretRemoval;
   };
   readonly client: HostClient<HostRpcRegistry>;
   readonly hostName: (hostId: string) => string;

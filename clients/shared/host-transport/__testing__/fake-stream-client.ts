@@ -152,6 +152,24 @@ export class FakeStreamSession implements IStreamSession {
     );
   }
 
+  /** A refusal the transport retries by itself: it reports the cause and dials again. */
+  emitRetriedRefusal(code: string): void {
+    this.status = "reconnecting";
+    this.held = false;
+    this.statusHandler?.(
+      "reconnecting",
+      null,
+      {
+        code,
+        reason: `${code}: test host refusal`,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: true,
+      },
+      null,
+    );
+  }
+
   emitClosed(reason: StreamCloseReason): void {
     this.status = "closed";
     this.statusHandler?.("closed", reason, null, null);

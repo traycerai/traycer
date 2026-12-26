@@ -1,5 +1,5 @@
 import "./start-thread-stubs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
 import {
   BOT_ID,
@@ -12,6 +12,18 @@ import {
 } from "./start-thread-harness";
 
 installStartThreadLifecycle();
+
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  readAssistantTaskId: () => (assistant.task ? TASK_ID : null),
+}));
+
+afterEach(() => {
+  assistant.task = false;
+});
 
 describe("sideConversationOf", () => {
   it("a settled bot of the viewer's starts a thread of itself", async () => {
@@ -42,16 +54,40 @@ describe("sideConversationOf", () => {
     });
   });
 
-  it("an agent is forked", async () => {
-    const app = await boot();
-    app.putRows([
-      (hostId) => chatRow("agent-1", { chatKind: "agent" }, hostId),
-    ]);
+  it.each(["bot", "thread", "agent"] as const)(
+    "refuses a %s in the assistant task, by /btw and by Fork, and not in an ordinary task",
+    async (chatKind) => {
+      const app = await boot();
+      const { forkDestinationOf } =
+        await import("@/lib/bots-in-tasks/start-thread");
+      app.putRows([
+        (hostId) => chatRow(BOT_ID, {}, hostId),
+        (hostId) =>
+          chatRow(
+            THREAD_ID,
+            { chatKind: "thread", threadOf: BOT_ID, parentChatId: BOT_ID },
+            hostId,
+          ),
+        (hostId) => chatRow("agent-1", { chatKind: "agent" }, hostId),
+      ]);
+      const chatId = { bot: BOT_ID, thread: THREAD_ID, agent: "agent-1" }[
+        chatKind
+      ];
+      const destinations = () => [
+        app.sideConversationOf(chatId, app.taskHostId),
+        forkDestinationOf(TASK_ID, chatId, app.taskHostId),
+      ];
+      const refused = {
+        kind: "refused",
+        message: "Tracy has one chat and can't have threads.",
+      };
 
-    expect(app.sideConversationOf("agent-1", app.taskHostId)).toEqual({
-      kind: "fork",
-    });
-  });
+      expect(destinations()).not.toContainEqual(refused);
+      assistant.task = true;
+
+      expect(destinations()).toEqual([refused, refused]);
+    },
+  );
 
   it("a chat not in the task is forked", async () => {
     const app = await boot();

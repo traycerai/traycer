@@ -1,12 +1,11 @@
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { EpicCreateIntentStep } from "@traycer/protocol/host/epic/unary-schemas";
-import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { NewChatLaunch } from "@/lib/epics/new-chat-prestart";
 import type { EpicExistenceVerdict } from "@/lib/epics/epic-existence-poll";
-import type { HostRpcRegistry } from "@/lib/host";
 import { sameDraftHostContent } from "./landing-draft-content";
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import type { SendableEpicCreate } from "@/lib/composer/message-files";
 import { v4 as uuidv4 } from "uuid";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -24,8 +23,6 @@ export interface PendingTaskView {
   readonly imageError?: string;
   readonly deliveryError?: string;
 }
-
-type CreateRequest = RequestOfMethod<HostRpcRegistry, "epic.create">;
 
 /** The ids a Send's task is created and shown under. */
 export interface TaskLaunchIds {
@@ -373,7 +370,7 @@ export class PendingTask {
   private billing: AccountContext | null = null;
   private issued:
     | (SentTask & {
-        readonly request: CreateRequest;
+        readonly request: SendableEpicCreate;
         readonly check: () => Promise<EpicExistenceVerdict>;
       })
     | null = null;
@@ -582,10 +579,10 @@ export class PendingTask {
   // still owns its own request lifetime, admission checks and deadline.
   request(
     attempt: DraftSubmissionAttempt,
-    request: CreateRequest,
+    request: SendableEpicCreate,
     launch: NewChatLaunch,
     check: () => Promise<EpicExistenceVerdict>,
-  ): CreateRequest {
+  ): SendableEpicCreate {
     const view = this.view.getState();
     const reservation = this.reservation;
     if (this.attempt !== attempt || view === null || reservation === null)
@@ -631,6 +628,12 @@ export class PendingTask {
         ? `Image ${String(index + 1)} couldn’t upload.`
         : "Some images couldn’t upload.";
     this.view.setState({ imageError });
+  }
+
+  /** The Send stopped before its create, for the files attached to it. */
+  filesStopped(attempt: DraftSubmissionAttempt, message: string): void {
+    if (this.attempt !== attempt) return;
+    this.view.setState({ deliveryError: message });
   }
 
   /**

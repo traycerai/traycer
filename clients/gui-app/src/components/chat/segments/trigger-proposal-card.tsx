@@ -1,15 +1,22 @@
 import type { ReactNode } from "react";
 import type { RenderProposalRequest } from "./request-shell";
 import { Zap } from "lucide-react";
-import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import type {
   DeferredTriggerProposalStamp,
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ConnectorMark } from "@/components/settings/environment/connector-mark";
 import { Button } from "@/components/ui/button";
-import { triggerParameterLabel } from "@/hooks/bot-triggers/bot-trigger-model";
+import { cn } from "@/lib/utils";
+import {
+  isEventFound,
+  proposalFindUnitId,
+  triggerProposalText,
+} from "./proposal-card-text";
 import { REQUEST_END_TARGET } from "./request-look";
+import { resumesTrigger } from "./trigger-proposal-policy";
+import { TriggerRow } from "./trigger-row";
+import { proposedRowWords, type ProposedRowWords } from "./trigger-row-words";
 
 function renderTriggerStatus(status: string | null, name: string) {
   if (status === null) return null;
@@ -25,76 +32,207 @@ function renderTriggerStatus(status: string | null, name: string) {
   );
 }
 
-function proposalDetails(
+function proposalState(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
   actions: ReactNode,
 ) {
   return "state" in proposal
     ? {
         dismissed: proposal.state === "dismissed",
-        scope: proposal.scopeKey,
         readOnly: proposal.state === "waiting" || actions === null,
       }
-    : {
-        dismissed: proposal.dismissed,
-        scope: proposal.scopeLabel,
-        readOnly: actions === null,
-      };
+    : { dismissed: proposal.dismissed, readOnly: actions === null };
 }
 
-export function TriggerProposalCard(props: {
+function NotConnected(): ReactNode {
+  return (
+    <span data-find-skip="" className="text-ui-xs text-muted-foreground">
+      Not connected
+    </span>
+  );
+}
+
+/**
+ * What the bot proposes: a new trigger's event and filters as chips, one to
+ * turn on again as its row in the bot's trigger list reads.
+ */
+function TriggerDetails(props: {
+  readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
+  readonly eventLabel: string;
+  readonly disconnected: boolean;
+  readonly retry: ReactNode;
+}): ReactNode {
+  const { proposal, eventLabel, disconnected } = props;
+  const { filters, name, scope } = triggerProposalText(proposal);
+  const resumes = resumesTrigger(proposal);
+  const eventSkipped = isEventFound(proposal) ? undefined : "";
+  return (
+    <>
+      <div className="flex min-w-0 items-center gap-2.5">
+        <ConnectorMark name={name} catalogueId={proposal.catalogueId} />
+        <div className="min-w-0 flex-1 wrap-anywhere">
+          <div className="font-medium">{name}</div>
+          <div className="text-ui-xs text-muted-foreground">
+            {scope}
+            {resumes ? (
+              <span data-find-skip={eventSkipped}> · {eventLabel}</span>
+            ) : null}
+          </div>
+          {resumes
+            ? filters.map((filter) => (
+                <div key={filter} className="text-ui-xs text-muted-foreground">
+                  {filter}
+                </div>
+              ))
+            : null}
+        </div>
+        {disconnected ? <NotConnected /> : null}
+        {props.retry === null ? null : (
+          <div data-find-skip="" className="shrink-0">
+            {props.retry}
+          </div>
+        )}
+      </div>
+      {resumes ? null : (
+        <div className="flex flex-wrap gap-2 text-ui-xs wrap-anywhere">
+          <span
+            data-find-skip={eventSkipped}
+            className="rounded bg-foreground/6 px-2 py-1"
+          >
+            {eventLabel}
+          </span>
+          {filters.map((filter) => (
+            <span
+              key={filter}
+              className="min-w-0 rounded bg-foreground/6 px-2 py-1"
+            >
+              {filter}
+            </span>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+function ProposedTrigger(props: {
+  readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
+  readonly eventLabel: string;
+  readonly disconnected: boolean;
+  readonly retry: ReactNode;
+  /** `null` for a service whose triggers read as an event with its filters. */
+  readonly words: ProposedRowWords | null;
+  readonly findUnitId: string;
+  readonly focused: boolean;
+}): ReactNode {
+  const { proposal, eventLabel, disconnected, retry, words, findUnitId } =
+    props;
+  if (words === null)
+    return (
+      <div
+        data-chat-find-unit={findUnitId}
+        className={cn(
+          "flex min-w-0 flex-col",
+          props.focused ? "gap-2" : "gap-3.5",
+        )}
+      >
+        <TriggerDetails
+          proposal={proposal}
+          eventLabel={eventLabel}
+          disconnected={disconnected}
+          retry={retry}
+        />
+      </div>
+    );
+  const { name } = triggerProposalText(proposal);
+  return (
+    <TriggerRow
+      catalogueId={proposal.catalogueId}
+      heading={resumesTrigger(proposal) ? `Resume ${name}` : name}
+      name={name}
+      words={words}
+      replaces={words.replaces}
+      findUnitId={findUnitId}
+      paused={false}
+      end={
+        disconnected || retry !== null ? (
+          <>
+            {disconnected ? <NotConnected /> : null}
+            {retry}
+          </>
+        ) : null
+      }
+    />
+  );
+}
+
+/** The frame of a trigger's card in the Detailed view. */
+export function TriggerFrame(props: {
+  readonly label: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div
+      role="group"
+      aria-label={props.label}
+      data-testid="trigger-proposal"
+      data-mobile-shell-touch-scope=""
+      className="flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
+    >
+      {props.children}
+    </div>
+  );
+}
+
+export interface TriggerProposalCardProps {
+  readonly blockId: string;
   readonly verdict?: string | null;
   readonly renderRequest?: RenderProposalRequest | undefined;
   readonly proposal: TriggerProposalStamp | DeferredTriggerProposalStamp;
   readonly eventLabel: string;
   readonly disconnected: boolean;
   readonly status: string | null;
+  /**
+   * Reads again what could not be read. It stands beside the service, where
+   * no answer comes once the read is in: a second press on it finds none.
+   */
+  readonly retry?: ReactNode;
   readonly actions: ReactNode;
-}) {
+  /** The names and the number a read has for a service that reads as one row. */
+  readonly words?: ProposedRowWords | null;
+}
+
+export function TriggerProposalCard(props: TriggerProposalCardProps) {
   const { proposal, eventLabel, disconnected, status, actions } = props;
-  const { dismissed, scope, readOnly } = proposalDetails(proposal, actions);
+  const { dismissed, readOnly } = proposalState(proposal, actions);
   if (dismissed && props.renderRequest === undefined) return null;
-  const name =
-    connectorCatalogueName(proposal.catalogueId) ?? proposal.catalogueId;
+  const { filters, name, scope } = triggerProposalText(proposal);
+  const resumes = resumesTrigger(proposal);
+  const words = props.words ?? proposedRowWords(proposal);
   const details = (
-    <>
-      <div className="flex min-w-0 items-center gap-2.5">
-        <ConnectorMark name={name} catalogueId={proposal.catalogueId} />
-        <div className="min-w-0 flex-1 wrap-anywhere">
-          <div className="font-medium">{name}</div>
-          <div className="text-ui-xs text-muted-foreground">{scope}</div>
-        </div>
-        {disconnected ? (
-          <span className="text-ui-xs text-muted-foreground">
-            Not connected
-          </span>
-        ) : null}
-      </div>
-      <div className="flex flex-wrap gap-2 text-ui-xs wrap-anywhere">
-        <span className="rounded bg-foreground/6 px-2 py-1">{eventLabel}</span>
-        {Object.entries(proposal.filters).map(([key, value]) => (
-          <span key={key} className="min-w-0 rounded bg-foreground/6 px-2 py-1">
-            {triggerParameterLabel(key)} ·{" "}
-            {Array.isArray(value) ? value.join(", ") : String(value)}
-          </span>
-        ))}
-      </div>
-    </>
+    <ProposedTrigger
+      proposal={proposal}
+      eventLabel={eventLabel}
+      disconnected={disconnected}
+      retry={props.retry ?? null}
+      words={words}
+      findUnitId={proposalFindUnitId(props.blockId)}
+      focused={props.renderRequest !== undefined}
+    />
   );
   const statusLine = renderTriggerStatus(status, name);
   if (props.renderRequest !== undefined) {
     const verdict = dismissed ? "Dismissed" : (props.verdict ?? null);
     return props.renderRequest({
-      kind: "Trigger",
+      kind: resumes ? "Resume trigger" : "Trigger",
       readOnly,
-      subject: [name, scope, eventLabel].join(" · "),
+      subject: words
+        ? `${name} · ${words.line}`
+        : [name, scope, eventLabel, ...filters].join(" · "),
       verdict,
       verdictNotice: verdict === "Disconnected" ? statusLine : null,
       body: (
-        <div
-          data-testid="trigger-proposal"
-          className="flex min-w-0 flex-col gap-2"
-        >
+        <div data-testid="trigger-proposal" className="min-w-0">
           {details}
         </div>
       ),
@@ -110,25 +248,25 @@ export function TriggerProposalCard(props: {
     });
   }
   return (
-    <div
-      role="group"
-      aria-label="Proposed trigger"
-      data-testid="trigger-proposal"
-      data-find-skip=""
-      data-mobile-shell-touch-scope=""
-      className="flex w-full min-w-0 flex-col gap-3.5 rounded-lg border border-input bg-foreground/3 p-4 text-ui-sm"
-    >
-      <div className="flex items-center gap-1.5 text-ui-xs font-semibold tracking-wide text-muted-foreground uppercase">
-        <Zap aria-hidden className="size-3.5" /> Add trigger
+    <TriggerFrame label="Proposed trigger">
+      <div
+        data-find-skip=""
+        className="flex items-center gap-1.5 text-ui-xs font-semibold tracking-wide text-muted-foreground uppercase"
+      >
+        <Zap aria-hidden className="size-3.5" />{" "}
+        {resumes ? "Resume trigger" : "Add trigger"}
       </div>
       {details}
       {status !== null || actions !== null ? (
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <div
+          data-find-skip=""
+          className="flex min-w-0 flex-wrap items-center justify-end gap-2"
+        >
           {statusLine}
           {actions}
         </div>
       ) : null}
-    </div>
+    </TriggerFrame>
   );
 }
 
@@ -146,7 +284,7 @@ export function DeclineProposal(props: {
       disabled={!props.canPress}
       onClick={props.decline}
     >
-      {props.focused ? "Dismiss" : "Not now"}
+      Not now
     </Button>
   );
 }

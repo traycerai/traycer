@@ -47,6 +47,12 @@ does, and is the first thing to try when a spec is red on CI and green locally.
   `centreOf`, `nextFrames` (the wait for "laid out and painted") and
   `chromeLaunchOptions` (extra Chrome flags that keep `CHROME_BIN`).
 
+- `support/electron-app.ts` opens a fixture page in the desktop package's own
+  Electron instead, for claims about the engine the app ships: Electron's zoom
+  (`pierre-tree-zoom.spec.ts`), or a fault of that Chromium version Chrome
+  doesn't show (`chat-panel-drag.spec.ts`). `ELECTRON_OVERRIDE_DIST_PATH` names
+  the folder of an Electron that is already unpacked, so nothing is downloaded.
+
 ## Time
 
 Every shard reports its tests' times as JSON (`browser-results-<shard>` on the

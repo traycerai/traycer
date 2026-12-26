@@ -222,7 +222,11 @@ describe("taskSearchResults", () => {
     const chats = [
       bot("bot", { title: "Build helper" }),
       thread("thread", "bot", { title: "Code review" }),
-      chat("agent", { parentId: "thread", title: "Test runner" }),
+      chat("agent", {
+        chatKind: "agent",
+        parentId: "thread",
+        title: "Test runner",
+      }),
       thread("fresh", "bot", { title: "" }),
     ];
     const search = setup(chats, [], null);
@@ -246,6 +250,36 @@ describe("taskSearchResults", () => {
     expect(
       search("new thread", titlesOnly(false)).inBots.map(({ key }) => key),
     ).toEqual(["fresh"]);
+  });
+
+  it("finds a nested chat whose kind nobody stated, which has no row to open it from", () => {
+    const search = setup(
+      [
+        bot("bot", { title: "Build helper" }),
+        chat("nested", { parentId: "bot", title: "Harbor notes" }),
+        bot("old-bot", { title: "Old helper", archivedAt: 10 }),
+        chat("orphaned", { parentId: "old-bot", title: "Meadow plan" }),
+        chat("put-away", {
+          parentId: "bot",
+          title: "Cellar list",
+          archivedAt: 5,
+        }),
+      ],
+      [],
+      null,
+    );
+    const keys = (query: string, showArchived: boolean) => {
+      const found = search(query, titlesOnly(showArchived));
+      return {
+        inBots: found.inBots.map(({ key }) => key),
+        other: found.other.map(({ key }) => key),
+      };
+    };
+
+    expect(keys("harbor", false)).toEqual({ inBots: ["nested"], other: [] });
+    expect(keys("meadow", false)).toEqual({ inBots: [], other: ["orphaned"] });
+    expect(keys("cellar", false)).toEqual({ inBots: [], other: [] });
+    expect(keys("cellar", true)).toEqual({ inBots: [], other: ["put-away"] });
   });
 
   it("keeps title rank when a row also has a message hit, then follows with message-only rows in host order", () => {
@@ -332,6 +366,7 @@ describe("taskSearchResults", () => {
       chatId: "pending",
       title: "Old unsettled",
       titleKind: "chat",
+      unstatedNested: false,
     });
     const result = taskSearchResults(index, { query: "Old", ownWords: [] });
     expect(result.other.map(({ key }) => key)).toEqual(["settled"]);
@@ -518,7 +553,7 @@ describe("taskSearchResults", () => {
     const search = setup(
       [
         bot("bot", { title: "Builder" }),
-        chat("agent", { parentId: "bot", title: "Runner" }),
+        chat("agent", { chatKind: "agent", parentId: "bot", title: "Runner" }),
         chat("artifact-chat", {
           parentId: "artifact-1",
           parentKind: "artifact",
@@ -526,7 +561,11 @@ describe("taskSearchResults", () => {
         }),
         bot("old-bot", { title: "Old helper", archivedAt: 10 }),
         thread("old-thread", "old-bot", { title: "Old review", archivedAt: 5 }),
-        chat("old-agent", { parentId: "old-thread", title: "Old runner" }),
+        chat("old-agent", {
+          chatKind: "agent",
+          parentId: "old-thread",
+          title: "Old runner",
+        }),
       ],
       [],
       null,
@@ -553,7 +592,11 @@ describe("taskSearchResults", () => {
       [
         bot("bot", { title: "Runner bot" }),
         thread("thread", "bot", { title: "Runner thread" }),
-        chat("agent", { parentId: "thread", title: "Runner worker" }),
+        chat("agent", {
+          chatKind: "agent",
+          parentId: "thread",
+          title: "Runner worker",
+        }),
       ],
       [],
       null,

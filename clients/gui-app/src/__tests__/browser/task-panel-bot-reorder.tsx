@@ -203,7 +203,6 @@ const OWN_BOTS: ReadonlyArray<TaskBotSummary> = [
         failedHostIds: [],
       },
     ],
-    archivedThreadIds: [],
     failedHostIds: [],
     archivedThreads: [],
   },
@@ -211,7 +210,6 @@ const OWN_BOTS: ReadonlyArray<TaskBotSummary> = [
     chat: taskChat(BOT_B, BOT_B_NAME, NOW - 40_000, null),
     state: restState(),
     threads: [],
-    archivedThreadIds: [],
     failedHostIds: [],
     archivedThreads: [],
   },
@@ -219,7 +217,6 @@ const OWN_BOTS: ReadonlyArray<TaskBotSummary> = [
     chat: taskChat(BOT_C, BOT_C_NAME, NOW - 30_000, null),
     state: restState(),
     threads: [],
-    archivedThreadIds: [],
     failedHostIds: [],
     archivedThreads: [],
   },
@@ -405,6 +402,7 @@ const organizationValue: OrganizationContextValue = {
   supported: true,
   hostSupport: true,
   userId: OWNER_ID,
+  createsTeamLabels: true,
   readView: () => currentView,
   subscribeView: (listener) => {
     listeners.add(listener);

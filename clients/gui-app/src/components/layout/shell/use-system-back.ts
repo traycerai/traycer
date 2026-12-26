@@ -7,7 +7,7 @@ import {
   type HistoryNavRouter,
 } from "@/lib/commands/actions";
 import { getHistoryController } from "@/lib/persistent-history";
-import { dismissTouchSelectionForBack } from "@/lib/browser-view/tiles/touch-selection-back";
+import { answerClaimedSystemBack } from "@/lib/system-back-claims";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
@@ -21,8 +21,9 @@ import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
  *    is asked to dismiss - through the same Escape its own primitive already
  *    answers, so nothing has to be enumerated and a surface that refuses Escape
  *    (a required dialog) keeps refusing. A browser tile's link sheet is one.
- * 3. A browser tile's text selection is dismissed, on the page too, as the
- *    phone's own browser does (`touch-selection-back.ts`).
+ * 3. What the screen shows takes its own step (`system-back-claims.ts`): a
+ *    browser tile's text selection is dismissed, on the page too, as the
+ *    phone's own browser does, or an unsent comment asks before it goes.
  * 4. A composer pulled open collapses.
  * 5. Otherwise the app's history steps back through the SAME `goBack` the
  *    edge swipe and the desktop arrows call. One implementation of "go back".
@@ -49,7 +50,7 @@ export function useSystemBack(): void {
         dismissCoveringLayer();
         return;
       }
-      if (dismissTouchSelectionForBack()) return;
+      if (answerClaimedSystemBack()) return;
       const composerSheetToggle = document.querySelector<HTMLButtonElement>(
         "[data-composer-expanded] > button[aria-expanded='true']",
       );

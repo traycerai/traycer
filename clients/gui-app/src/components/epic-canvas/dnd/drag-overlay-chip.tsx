@@ -55,6 +55,7 @@ import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ChatDraftMark } from "@/components/task-bots/chat-draft-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import type { HeaderTabDragData } from "@/components/layout/tabs/header-tab-dnd";
@@ -64,6 +65,7 @@ import {
   isCommGraphTileRef,
   isDeletedArtifactsTileRef,
   isAgentConversationTileRef,
+  isChatOpeningTileRef,
   isPublishedChatTileRef,
   isDiffTileRef,
   isGitDiffTileRef,
@@ -331,6 +333,14 @@ function EpicCanvasNodeDragOverlay(props: {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
         <ChatDraftMark draftId={props.node.id} />
+        <span className="min-w-0 truncate font-medium">{props.node.name}</span>
+      </m.div>
+    );
+  }
+  if (isChatOpeningTileRef(props.node)) {
+    return (
+      <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
+        <BotMascot chatId={props.node.id} appearance={null} taskId={null} />
         <span className="min-w-0 truncate font-medium">{props.node.name}</span>
       </m.div>
     );

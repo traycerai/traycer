@@ -56,11 +56,9 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import {
   ChatLowerDock as RestoredChatLowerDock,
-  RestoredChatComposerOwner,
-  RestoredChatComposerSnapshot,
-} from "@/components/chat/composer/restored-chat-composer";
+  OpeningChatComposerOwner,
+} from "@/components/chat/composer/opening-chat-composer";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
-import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
@@ -161,7 +159,7 @@ import { createPageQueryClient } from "./page-query-client";
  *   stands where it does in the conversation);
  * - `chat`: `bot` (a bot's chat, with the working line in both views) or
  *   `agent` (not a bot's chat: no working line, skin off, Workers chip);
- * - `preset`: `compact` (default) or `default` (only as a query parameter);
+ * - `preset`: `compact` (default) or `detailed` (only as a query parameter);
  * - `goal`: an active Codex goal whose objective is far longer than the line,
  *   a Goal pill in the Compact preset;
  * - `question`: a pending question, which the working line gives way to;
@@ -198,12 +196,9 @@ const RESTORED_TILE: StartupChatTile = {
   viewTabId: "view-tab",
   tileInstanceId: "lower-dock-restored-tile",
 };
-const RESTORED_BINDING: BoundRestoredChatDraft = {
+const RESTORED_BINDING = {
   tile: RESTORED_TILE,
   hostId: HOST_ID,
-  canRetain: () => true,
-  mayConfirm: () => true,
-  mayEdit: () => true,
 };
 const ATTACHMENT_SCOPE: ChatAttachmentScopeValue = {
   epicId: EPIC_ID,
@@ -211,6 +206,7 @@ const ATTACHMENT_SCOPE: ChatAttachmentScopeValue = {
   hostId: HOST_ID,
   servingHostId: HOST_ID,
   computerOutOfReach: false,
+  imageWaitsFor: null,
   hostVersion: null,
   client: null,
 };
@@ -793,6 +789,7 @@ function surfaceProps(state: DockState): ChatLowerInteractionSurfacesProps {
     },
     composer: {
       sessionSettingsSeed: SETTINGS,
+      supplyFiles: () => null,
       fallbackSettingsSeed: SETTINGS,
       nodeId: CHAT_ID,
       isActive: true,
@@ -1160,19 +1157,16 @@ export function LowerDockRowFixture(): ReactElement {
         <CourierSkinContext value={skin}>
           <CourierWorkingContext value={botWorks(state)}>
             <CourierBotDoingContext value={state.doing}>
-              <RestoredChatComposerOwner
-                binding={RESTORED_BINDING}
-                showPending
-                liveRouteMatches
-                livePresented
-                maySettle
+              <OpeningChatComposerOwner
+                tile={RESTORED_BINDING.tile}
+                hostId={RESTORED_BINDING.hostId}
+                preLive={null}
+                topJoin={null}
+                routeMatches
+                presented
                 liveReadOnly={false}
                 composing={false}
               >
-                <RestoredChatComposerSnapshot
-                  tile={RESTORED_TILE}
-                  verdict="writable"
-                />
                 <ComposerStartupTileContext value={RESTORED_TILE}>
                   <RestoredChatLowerDock
                     tile={RESTORED_TILE}
@@ -1181,7 +1175,7 @@ export function LowerDockRowFixture(): ReactElement {
                     <div className="pointer-events-none">{surfaces}</div>
                   </RestoredChatLowerDock>
                 </ComposerStartupTileContext>
-              </RestoredChatComposerOwner>
+              </OpeningChatComposerOwner>
             </CourierBotDoingContext>
           </CourierWorkingContext>
         </CourierSkinContext>
@@ -1248,7 +1242,7 @@ const EPIC_TAB_ID = useEpicCanvasStore
 const preset = new URLSearchParams(window.location.search).get("preset");
 useLayoutStore
   .getState()
-  .applyPreset(preset === "default" ? "default" : "compact");
+  .applyPreset(preset === "detailed" ? "detailed" : "compact");
 const theme = new URLSearchParams(window.location.search).get("theme");
 if (theme === "light" || theme === "dark") {
   useSettingsStore.getState().setTheme(theme);

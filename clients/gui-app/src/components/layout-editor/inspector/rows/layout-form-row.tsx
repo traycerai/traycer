@@ -1,8 +1,9 @@
 import { useId, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
-import { RevertButton } from "@/components/layout-editor/inspector/inspector-row";
+import { RevertButton } from "@/components/ui/revert-button";
 import { useLayoutFormHost } from "@/components/layout-editor/inspector/layout-form-host";
 import { RowAvailabilityLine } from "@/components/layout-editor/inspector/rows/row-availability-line";
+import { RowFieldset } from "@/components/layout-editor/inspector/rows/row-fieldset";
 import { useSortableRowPadding } from "@/components/layout-editor/inspector/sortable-row-padding";
 import {
   rowAvailabilityText,
@@ -13,9 +14,9 @@ import { cn } from "@/lib/utils";
 /**
  * A form row that is not a member of a list: an area's own settings (Placement,
  * Side) and the rows a list row's disclosure opens (Location, Style, Limits).
- * The same columns a list row draws - grip slot, icon slot, label with its
- * revert and description, then the control and the chevron slot -
- * so every row of an area lines up, in both hosts.
+ * The same columns a list row draws - icon slot, label with its revert and
+ * description, then the control - so every row of an area lines up, in both
+ * hosts. A list row's grip and chevron hang in the row's padding.
  *
  * One line: the label on the left, the control on the right, vertically
  * centred. `stacked` is for a control that is a list of its own (a checklist,
@@ -64,7 +65,8 @@ export function LayoutFormRow(props: {
         "flex items-center gap-2 border-b border-border/40 last:border-b-0",
         stacked
           ? "flex-wrap gap-y-2"
-          : page && "max-md:flex-wrap max-md:gap-y-3",
+          : page &&
+              "max-md:flex-wrap max-md:gap-y-3 @max-xs/section:flex-wrap @max-xs/section:gap-y-3",
         gutter.row,
       )}
     >
@@ -73,12 +75,13 @@ export function LayoutFormRow(props: {
           // Top-aligned, so the icon sits on the label's line rather than in
           // the middle of the label and its description.
           "flex min-w-0 flex-1 items-start gap-2",
-          stacked ? "basis-full" : page && "max-md:basis-full",
+          stacked
+            ? "basis-full"
+            : page && "max-md:basis-full @max-xs/section:basis-full",
           // One level in, under the row that controls it.
           depth === 1 && "pl-5",
         )}
       >
-        <span aria-hidden className="size-3.5 shrink-0" />
         <span aria-hidden className="flex h-lh shrink-0 items-center">
           {props.icon === null ? (
             <span className="size-3.5" />
@@ -97,19 +100,21 @@ export function LayoutFormRow(props: {
           page={page}
         />
       </div>
-      <RowControlGroup
+      <RowFieldset
         disabled={disabled}
-        labelId={described ? labelId : null}
-        lineId={described ? lineId : null}
+        aria-labelledby={described ? labelId : undefined}
+        aria-describedby={described ? lineId : undefined}
         className={
           stacked
-            ? cn("basis-full", depth === 1 ? "pl-16" : "pl-11")
-            : cn("flex shrink-0 items-center", page && "max-md:ml-auto")
+            ? cn("basis-full", depth === 1 ? "pl-10.5" : "pl-5.5")
+            : cn(
+                "flex shrink-0 items-center",
+                page && "max-md:ml-auto @max-xs/section:ml-auto",
+              )
         }
       >
         {control}
-      </RowControlGroup>
-      {stacked ? null : <span aria-hidden className="size-3.5 shrink-0" />}
+      </RowFieldset>
     </div>
   );
 }
@@ -131,21 +136,25 @@ function RowLabelColumn(props: {
   const { onRevert, description, availability, page } = props;
   return (
     <div className="min-w-0 flex-1">
-      <div className="flex items-center gap-1">
+      <div>
         <span
           id={props.labelId}
+          tabIndex={-1}
+          data-revert-name
           className={cn(
-            "min-w-0 in-[fieldset:disabled]:text-muted-foreground",
+            "font-medium in-[fieldset:disabled]:text-muted-foreground",
             availability.kind === "disabled" && "text-muted-foreground",
+            onRevert !== null && "pr-7",
           )}
         >
           {props.label}
         </span>
-        {/* The revert follows the name it puts back; its negative margin
-          keeps a 24px button from making this line taller than the text
-          and nudging the description down when a value changes. */}
+        {/* The name keeps the arrow's room on its last line, and the arrow
+          takes no width of its own: so it follows the last word, and no line
+          starts with it. As tall as a line, so a value changing makes none
+          taller and nudges no description down. */}
         {onRevert === null ? null : (
-          <span className="-my-1 flex shrink-0">
+          <span className="-ml-6 inline-flex h-lh items-center align-top">
             <RevertButton onRevert={onRevert} label={props.revertLabel} />
           </span>
         )}
@@ -166,29 +175,5 @@ function RowLabelColumn(props: {
         layoutClassName={null}
       />
     </div>
-  );
-}
-
-/**
- * The control's group: disabled with the row, named by its label and
- * described by its reason while it has one. The four utilities undo the UA's
- * own fieldset box, which Tailwind's preflight does not reset.
- */
-function RowControlGroup(props: {
-  readonly disabled: boolean;
-  readonly labelId: string | null;
-  readonly lineId: string | null;
-  readonly className: string;
-  readonly children: ReactNode;
-}): ReactNode {
-  return (
-    <fieldset
-      disabled={props.disabled}
-      aria-labelledby={props.labelId ?? undefined}
-      aria-describedby={props.lineId ?? undefined}
-      className={cn("m-0 min-w-0 border-0 p-0", props.className)}
-    >
-      {props.children}
-    </fieldset>
   );
 }

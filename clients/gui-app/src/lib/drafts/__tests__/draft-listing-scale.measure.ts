@@ -355,7 +355,7 @@ describe("a lookup after a write to the stored drafts", () => {
         "composer-0",
         1 + write,
         Number.POSITIVE_INFINITY,
-        HOST_ID,
+        { ownerHostId: HOST_ID },
       );
       const startedAt = performance.now();
       composerDraftIsDirty("held-by-no-row");

@@ -17,6 +17,7 @@ import {
   screen,
 } from "@testing-library/react";
 import * as Y from "yjs";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   QuitInterceptBridge,
   __parseQuitSnapshotForTests,
@@ -44,6 +45,15 @@ import {
   EMPTY_RECORD_STAND_INS,
 } from "@/stores/epics/open-epic/types";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import {
+  clearOpeningSends,
+  dropOpeningSend,
+  holdOpeningText,
+  recordOpeningSend,
+  showOpeningNewBot,
+} from "@/stores/sandboxes/opening-send-store";
+import { pendingSandboxSendChatId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 
 interface RunnerHostOnWindow {
   runnerHost?: unknown;
@@ -1542,5 +1552,224 @@ describe("QuitInterceptBridge", () => {
       decision: "userConfirmedDiscard",
     });
     expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+  });
+});
+
+describe("quitting while a new task's first message waits for its computer", () => {
+  const EPIC_ID = "eO";
+  const FIRST = "fix the login bug";
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clearRegistry();
+    clearRunnerHost();
+    clearOpeningSends();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    clearRegistry();
+    clearRunnerHost();
+    clearOpeningSends();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    vi.restoreAllMocks();
+  });
+
+  function paragraph(text: string): JsonContent {
+    return {
+      type: "doc",
+      content: [
+        text === ""
+          ? { type: "paragraph" }
+          : { type: "paragraph", content: [{ type: "text", text }] },
+      ],
+    };
+  }
+
+  /** The opening of a task's held send, in a tab named `tabName`. */
+  function opening(sendId: string, epicId: string, tabName: string): string {
+    useEpicCanvasStore
+      .getState()
+      .seedEpic(epicId, { tabId: `tab-${epicId}`, name: tabName }, []);
+    recordOpeningSend({
+      sendId,
+      epicId,
+      instanceId: `tile-${sendId}`,
+      content: paragraph(FIRST),
+      settings: PICKED_SETTINGS,
+      createdAt: 1_000,
+      typed: null,
+      selection: null,
+    });
+    return pendingSandboxSendChatId(sendId);
+  }
+
+  function type(chatId: string, text: string): void {
+    act(() => holdOpeningText(chatId, paragraph(text)));
+  }
+
+  function row(title: string) {
+    return {
+      epicId: EPIC_ID,
+      title,
+      queueSize: 0,
+      isDirty: true,
+      unsyncable: true,
+    };
+  }
+
+  /** What main is told when it asks the window for its edits now. */
+  async function fresh(fake: AppLifecycleFake): Promise<FreshReply> {
+    const replied = Promise.withResolvers<FreshReply>();
+    fake.respondFreshUnsyncedSnapshot.mockImplementation((reply) => {
+      replied.resolve(reply);
+      return Promise.resolve();
+    });
+    act(() => {
+      fake.emitFreshQuery({ requestId: "req-opening" });
+    });
+    return replied.promise;
+  }
+
+  it("pushes the task's row to main as text is typed", () => {
+    const fake = installAppLifecycleFake();
+    const chatId = opening("send-o", EPIC_ID, "Sandbox task");
+    render(<QuitInterceptBridge />);
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+
+    type(chatId, "and then the tests");
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+
+    expect(fake.setUnsyncedEditsSnapshot.mock.lastCall?.[0]).toEqual([
+      row("Sandbox task"),
+    ]);
+  });
+
+  it("answers a fresh-snapshot request with the row", async () => {
+    const fake = installAppLifecycleFake();
+    type(opening("send-o", EPIC_ID, "Sandbox task"), "and then the tests");
+    render(<QuitInterceptBridge />);
+
+    expect((await fresh(fake)).snapshot).toEqual([row("Sandbox task")]);
+  });
+
+  it("names an untitled task by the start of its first message", async () => {
+    const fake = installAppLifecycleFake();
+    type(opening("send-o", EPIC_ID, ""), "and then the tests");
+    render(<QuitInterceptBridge />);
+
+    expect((await fresh(fake)).snapshot).toEqual([row(FIRST)]);
+  });
+
+  it.each(["is delivered", "goes to its New bot box"] as const)(
+    "holds the quit until the opening %s",
+    (end) => {
+      const fake = installAppLifecycleFake();
+      const chatId = opening("send-o", EPIC_ID, "Sandbox task");
+      type(chatId, "and then the tests");
+      render(<QuitInterceptBridge />);
+
+      act(() => {
+        fake.emitQuitRequest([row("Sandbox task")]);
+      });
+
+      expect(fake.respondToQuitRequest).not.toHaveBeenCalled();
+      expect(
+        screen.getByTestId("quit-intercept-epic-list").textContent,
+      ).toContain("Sandbox task");
+
+      act(() => {
+        if (end === "is delivered") dropOpeningSend(chatId);
+        else
+          showOpeningNewBot(chatId, {
+            epicId: EPIC_ID,
+            tabId: `tab-${EPIC_ID}`,
+            placement: null,
+            parentId: null,
+            hostId: null,
+          });
+      });
+
+      expect(fake.respondToQuitRequest).toHaveBeenCalledExactlyOnceWith(
+        "proceed",
+      );
+      expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+    },
+  );
+
+  it("counts the typed text in the task's own row, which can then not sync", async () => {
+    const fake = installAppLifecycleFake();
+    const handle = buildHandle(EPIC_ID, "Alpha");
+    __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => handle);
+    handle.setDirty(true, 2);
+    type(opening("send-o", EPIC_ID, "Sandbox task"), "and then the tests");
+    render(<QuitInterceptBridge />);
+
+    expect((await fresh(fake)).snapshot).toEqual([
+      { ...row("Alpha"), queueSize: 2 },
+    ]);
+  });
+
+  it("asks nothing for an opening with nothing typed or an empty paragraph", async () => {
+    const fake = installAppLifecycleFake();
+    opening("send-o", EPIC_ID, "Sandbox task");
+    type(opening("send-p", "eP", "Other task"), "");
+    render(<QuitInterceptBridge />);
+
+    const { snapshot } = await fresh(fake);
+    act(() => {
+      fake.emitQuitRequest(snapshot);
+    });
+
+    expect(fake.respondToQuitRequest).toHaveBeenCalledExactlyOnceWith(
+      "proceed",
+    );
+    expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+  });
+
+  it("discards on one click of a legacy request, and drains no session for the opening's task", () => {
+    const fake = installAppLifecycleFake();
+    type(opening("send-o", EPIC_ID, "Sandbox task"), "and then the tests");
+    const drain = vi.spyOn(
+      __getOpenEpicRegistryForTests(),
+      "drainUnsyncedEdits",
+    );
+    render(<QuitInterceptBridge />);
+    act(() => {
+      fake.emitQuitRequest([row("Sandbox task")]);
+    });
+
+    fireEvent.click(screen.getByTestId("quit-intercept-discard"));
+
+    expect(fake.respondToQuitRequest).toHaveBeenCalledExactlyOnceWith(
+      "userConfirmedDiscard",
+    );
+    expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+    expect(drain).not.toHaveBeenCalled();
+  });
+
+  it("closes the window on Close anyway while the text is still held", () => {
+    const fake = installAppLifecycleFake();
+    type(opening("send-o", EPIC_ID, "Sandbox task"), "and then the tests");
+    render(<QuitInterceptBridge />);
+    act(() => {
+      fake.emitQuitRequest({
+        requestId: "close-opening",
+        kind: "close-window",
+        snapshot: [row("Sandbox task")],
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Close anyway" }));
+
+    expect(fake.respondToQuitRequest).toHaveBeenCalledExactlyOnceWith({
+      requestId: "close-opening",
+      decision: "userConfirmedDiscard",
+    });
   });
 });

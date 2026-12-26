@@ -1,5 +1,4 @@
 import type {
-  NativeAuthResult,
   NativeListResultV1016,
   NativeMutationResultV15,
   ProviderMcpServer,
@@ -26,11 +25,6 @@ export type ProvidersNativeMutateWireResponse = ResponseOfMethod<
   HostRpcRegistry,
   "providers.nativeMutate"
 >;
-export type ProvidersMcpAuthWireResponse = ResponseOfMethod<
-  HostRpcRegistry,
-  "providers.mcpAuth"
->;
-
 /** Cached list shapes for tab consumers. */
 export type McpListData = {
   readonly servers: readonly ProviderMcpServer[];
@@ -64,9 +58,6 @@ export type SkillsListMutateData = {
 
 /** Inspect does not rewrite the listed set; create/import/remove do. */
 export type SkillsMutateData = SkillsInspectData | SkillsListMutateData;
-
-/** External auth result shape (unwraps `providers.mcpAuth`'s result). */
-export type McpAuthData = { readonly result: NativeAuthResult };
 
 export class ProviderNativeRpcError extends HostRpcError {
   readonly nativeCode: ProviderNativeMutateErrorCode;
@@ -270,20 +261,6 @@ export function mapNativeMutateToSkillsMutate(args: {
     });
   }
   return { kind: "skills", skills: result.skills };
-}
-
-export function mapMcpAuthResponse(args: {
-  readonly response: ProvidersMcpAuthWireResponse;
-}): McpAuthData {
-  const result = args.response.result;
-  if (result.kind === "error") {
-    throw new ProviderNativeRpcError({
-      code: result.code,
-      detail: result.detail,
-      method: "providers.mcpAuth",
-    });
-  }
-  return { result };
 }
 
 /**

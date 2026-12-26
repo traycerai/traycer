@@ -11,6 +11,15 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 declare global {
   interface Window {
     __taskColumnProbe?: {
+      readonly startDiscovery: () => void;
+      readonly offline: () => void;
+      readonly drawerOpen: (open: boolean) => void;
+      readonly openSession: () => void;
+      readonly failSnapshot: () => void;
+      readonly answerSnapshot: (populated: boolean) => void;
+      readonly answerBots: (
+        answer: "rows" | "empty" | "failed" | "archived-pending",
+      ) => void;
       readonly setCollapsed: (collapsed: boolean) => void;
       readonly setSidebarWidthPx: (widthPx: number) => void;
       readonly toggleSidebar: () => boolean;
@@ -19,6 +28,7 @@ declare global {
       readonly showOverflowWithTrailingStack: () => void;
       readonly setActivePanel: (panelId: string) => void;
       readonly setWarningStatus: (warning: boolean) => void;
+      readonly setSaving: (saving: boolean) => void;
       readonly setPendingChange: (present: boolean) => void;
       readonly setWorktrees: (count: number) => Promise<void>;
       readonly setRejectedChange: (present: boolean) => void;
@@ -26,6 +36,9 @@ declare global {
       readonly setMusicControls: (enabled: boolean) => void;
       readonly setMusicWaitingForLock: (waiting: boolean) => void;
       readonly setTeamSlug: (slug: string | null) => void;
+      readonly setTaskTitleActions: (
+        ids: ReadonlyArray<"dashboard" | "workerOffice" | "cleanUpWorktrees">,
+      ) => void;
       readonly openedTiles: () => ReadonlyArray<string>;
     };
   }
@@ -86,6 +99,15 @@ async function chooseMenuItemWithKeyboard(
   await page.keyboard.press("Enter");
 }
 
+/** A menu or dialog grows as it opens, so its box is read only after that. */
+async function animationsEnded(page: Page): Promise<void> {
+  await page.waitForFunction(() =>
+    document
+      .getAnimations()
+      .every((animation) => animation.playState !== "running"),
+  );
+}
+
 async function expectDialogSettled(page: Page): Promise<void> {
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.getByRole("dialog")).toBeVisible();
@@ -98,11 +120,7 @@ async function expectDialogSettled(page: Page): Promise<void> {
       ),
     );
   await expect.poll(focusIsInsideDialog).toBe(true);
-  await page.waitForFunction(() =>
-    document
-      .getAnimations()
-      .every((animation) => animation.playState !== "running"),
-  );
+  await animationsEnded(page);
   await nextFrames(page, 2);
   await expect.poll(focusIsInsideDialog).toBe(true);
 }
@@ -775,6 +793,42 @@ test.describe("column header menu and status dot", () => {
       .toBe(true);
   });
 
+  for (const collapsed of [false, true]) {
+    test(`keeps the open menu's rows in place while a change saves and syncs (collapsed: ${collapsed})`, async ({
+      page,
+    }) => {
+      await openColumn(page);
+      await setCollapsed(page, collapsed);
+      await page.evaluate(() => {
+        window.__taskColumnProbe?.setSaving(true);
+      });
+      await page.getByTestId("task-panel-more").click();
+      const status = page.getByTestId("epic-connection-status");
+      await expect(status).toHaveText("Saving changes");
+      await animationsEnded(page);
+
+      // Every frame from the save to the settled claim, which comes later.
+      const seen = await page.evaluate(async () => {
+        const line = document.querySelector(
+          '[data-testid="epic-connection-status"]',
+        );
+        const row = document.querySelector(
+          '[data-testid="epic-usage-menu-item"]',
+        );
+        if (line === null || row === null) throw new Error("no menu rows");
+        const tops = new Set([row.getBoundingClientRect().top]);
+        window.__taskColumnProbe?.setSaving(false);
+        while (!line.textContent.startsWith("All changes synced")) {
+          await new Promise(requestAnimationFrame);
+          tops.add(row.getBoundingClientRect().top);
+        }
+        return { tops: [...tops], text: line.textContent };
+      });
+      expect(seen.text).toBe("All changes synced");
+      expect(seen.tops).toHaveLength(1);
+    });
+  }
+
   test("opens Pending changes from the menu by keyboard and restores focus on close", async ({
     page,
   }) => {
@@ -956,6 +1010,145 @@ test.describe("column header menu and status dot", () => {
   });
 });
 
+test.describe("the buttons beside the task's title", () => {
+  /** The column of a task whose computer offers Dashboard, at the app's own type size. */
+  async function openTitledColumn(
+    page: Page,
+    side: "left" | "right",
+  ): Promise<void> {
+    await page.goto(
+      `${fixture("task-column")}?dashboard=1&side=${side}&title=${encodeURIComponent("Unify the Appearance and Layout settings pages")}`,
+    );
+    await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = "15px";
+    });
+    await nextFrames(page, 4);
+  }
+
+  const visibleButtons = (page: Page): Promise<ReadonlyArray<string | null>> =>
+    page
+      .getByTestId(/^task-title-action-/)
+      .evaluateAll((buttons) =>
+        buttons
+          .filter((button) => button.checkVisibility())
+          .map((button) => button.getAttribute("aria-label")),
+      );
+
+  const DASHBOARD = "Dashboard";
+  const OFFICE = "Worker office";
+  const CLEAN_UP = "Clean up worktrees";
+
+  test("go one by one from the menu's side as the column narrows, and leave the title about eight letters", async ({
+    page,
+  }) => {
+    await openTitledColumn(page, "left");
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.setTaskTitleActions([
+        "dashboard",
+        "workerOffice",
+        "cleanUpWorktrees",
+      ]);
+    });
+    const title = page
+      .getByTestId("epic-sidebar-task-header")
+      .getByText("Unify the Appearance");
+
+    for (const [width, slug, shown] of [
+      [400, null, [DASHBOARD, OFFICE, CLEAN_UP]],
+      [320, null, [DASHBOARD, OFFICE, CLEAN_UP]],
+      [274, null, [DASHBOARD, OFFICE, CLEAN_UP]],
+      [260, null, [DASHBOARD, OFFICE]],
+      [230, null, [DASHBOARD]],
+      // As narrow as the column goes.
+      [200, null, []],
+      // A team's badge takes the title's room, so fewer fit.
+      [400, "acme-engineering", [DASHBOARD, OFFICE, CLEAN_UP]],
+      [345, "acme-engineering", [DASHBOARD, OFFICE]],
+      [317, "acme-engineering", [DASHBOARD]],
+      [274, "acme-engineering", []],
+    ] as const) {
+      await page.evaluate(
+        ([widthPx, teamSlug]) => {
+          window.__taskColumnProbe?.setTeamSlug(teamSlug);
+          window.__taskColumnProbe?.setSidebarWidthPx(widthPx);
+        },
+        [width, slug] as const,
+      );
+      await expect(page.getByTestId("team-task-chip")).toHaveCount(
+        slug === null ? 0 : 1,
+      );
+      await expect
+        .poll(() => visibleButtons(page), `${width}px, ${slug ?? "no team"}`)
+        .toEqual(shown);
+      if (shown.length > 0) {
+        const box = await title.boundingBox();
+        expect(box?.width).toBeGreaterThanOrEqual(60);
+      }
+      await expect(page.getByTestId("task-panel-more")).toBeVisible();
+    }
+  });
+
+  for (const side of ["left", "right"] as const) {
+    test(`the menu opens under the row of a ${side} column, so a button pinned in it shows at once`, async ({
+      page,
+    }) => {
+      await openTitledColumn(page, side);
+      const more = page.getByTestId("task-panel-more");
+      await more.focus();
+      await page.keyboard.press("Enter");
+      const menu = page.getByRole("menu");
+      await expect(menu).toBeVisible();
+      await animationsEnded(page);
+
+      const [menuBox, moreBox, headerBox] = await Promise.all([
+        menu.boundingBox(),
+        more.boundingBox(),
+        page.getByTestId("epic-sidebar-task-header").boundingBox(),
+      ]);
+      if (menuBox === null || moreBox === null || headerBox === null) {
+        throw new Error("no layout");
+      }
+      expect(menuBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+      expect(
+        Math.abs(menuBox.x + menuBox.width - (moreBox.x + moreBox.width)),
+      ).toBeLessThan(1);
+
+      // Dashboard is the first row; its pin is one ArrowRight away.
+      await expect(page.getByTestId("task-dashboard-menu-item")).toBeFocused();
+      await page.keyboard.press("ArrowRight");
+      await expect(page.getByTestId("task-title-pin-dashboard")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(menu).toBeVisible();
+      const button = page.getByTestId("task-title-action-dashboard");
+      await expect(button).toBeVisible();
+      const buttonBox = await button.boundingBox();
+      if (buttonBox === null) throw new Error("no button box");
+      expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(menuBox.y);
+      expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(moreBox.x);
+    });
+  }
+
+  test("a dialog opened from a button gives it the focus back", async ({
+    page,
+  }) => {
+    await openTitledColumn(page, "left");
+    await page.evaluate(async () => {
+      window.__taskColumnProbe?.setTaskTitleActions(["cleanUpWorktrees"]);
+      await window.__taskColumnProbe?.setWorktrees(3);
+    });
+    const button = page.getByTestId("task-title-action-cleanUpWorktrees");
+    await expect(button).not.toHaveAttribute("aria-disabled", "true");
+
+    await button.click();
+    await expectDialogSettled(page);
+    const dialog = page.getByTestId("sweep-worktrees-dialog");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(button).toBeFocused();
+  });
+});
+
 test.describe("right-edge column drag-to-collapse", () => {
   async function openRightColumn(page: Page): Promise<void> {
     await page.goto(`${fixture("task-column")}?side=right`);
@@ -1046,4 +1239,704 @@ test.describe("right-edge column drag-to-collapse", () => {
       .poll(async () => Math.round((await column.boundingBox())?.width ?? 0))
       .toBe(floorPx);
   });
+});
+
+test("one waiting picture until the task and bot list answer separately", async ({
+  page,
+}) => {
+  await page.goto(fixture("task-column") + "?hold");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const artifacts = page.getByTestId("epic-left-panel-section-artifacts");
+  await expect(bots).toBeVisible();
+  const pictures = await page.evaluateHandle(() => {
+    const frames: {
+      rows: number;
+      skeletons: number[];
+      zero: boolean;
+      empty: boolean;
+    }[] = [];
+    const sample = () => {
+      const panel = document.querySelector(
+        '[data-left-panel-section-id="bots"]',
+      );
+      frames.push({
+        rows:
+          panel?.querySelectorAll('[data-testid="task-panel-bot-row"]')
+            .length ?? -1,
+        skeletons: Array.from(
+          panel?.querySelectorAll('[data-slot="skeleton"]') ?? [],
+          (element) => element.getBoundingClientRect().top,
+        ),
+        zero: [...(panel?.querySelectorAll("button") ?? [])].some((button) =>
+          /Bots\s*0/i.test(button.textContent),
+        ),
+        empty:
+          document.querySelector(
+            '[data-testid="epic-artifact-sidebar-empty"]',
+          ) !== null,
+      });
+      if (frames.at(-1)?.rows === 0) requestAnimationFrame(sample);
+    };
+    sample();
+    return frames;
+  });
+  await shot(page, "before-session");
+  await page.evaluate(() => window.__taskColumnProbe?.openSession());
+  await nextFrames(page, 3);
+  await shot(page, "before-snapshot");
+  await page.evaluate(() => window.__taskColumnProbe?.answerSnapshot(true));
+  await nextFrames(page, 3);
+  await expect(artifacts.getByText("Release plan")).toBeVisible();
+  await nextFrames(page, 3);
+  await shot(page, "before-bots");
+  const pending = await pictures.jsonValue();
+  expect.soft(pending.length).toBeGreaterThan(5);
+  expect.soft(pending.filter((frame) => frame.zero || frame.empty)).toEqual([]);
+  expect.soft(pending[0]?.skeletons).toHaveLength(9);
+  expect
+    .soft(
+      pending.filter(
+        (frame) =>
+          JSON.stringify(frame.skeletons) !==
+          JSON.stringify(pending[0]?.skeletons),
+      ),
+    )
+    .toEqual([]);
+  await page.evaluate(() => window.__taskColumnProbe?.answerBots("rows"));
+  await expect(bots.getByText("Release helper")).toBeVisible();
+  await nextFrames(page, 2);
+  await shot(page, "answered");
+  await pictures.dispose();
+  await expect(bots.getByRole("button", { name: /^Bots/ })).toContainText("1");
+});
+
+test("an empty answer permits zero, a failed answer does not", async ({
+  page,
+}) => {
+  await page.goto(fixture("task-column") + "?hold");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(() => window.__taskColumnProbe?.openSession());
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const heading = bots.getByRole("button", { name: /^Bots/ });
+  const empty = page.getByTestId("epic-artifact-sidebar-empty");
+  await expect(page.getByTestId("artifacts-panel-skeleton")).toBeVisible();
+  await expect(empty).toHaveCount(0);
+  await page.evaluate(() => window.__taskColumnProbe?.answerSnapshot(false));
+  await nextFrames(page, 3);
+  await expect(empty).toBeVisible();
+  expect.soft(await heading.textContent()).not.toContain("0");
+  await page.evaluate(() => window.__taskColumnProbe?.answerBots("failed"));
+  await nextFrames(page, 2);
+  expect.soft(await heading.textContent()).not.toContain("0");
+  await page.evaluate(() => window.__taskColumnProbe?.answerBots("empty"));
+  await expect(heading).toContainText("0");
+});
+
+test("a bot answer can appear while the artifact tree still waits", async ({
+  page,
+}) => {
+  await page.goto(fixture("task-column") + "?hold");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(() => window.__taskColumnProbe?.openSession());
+  await page.evaluate(() => window.__taskColumnProbe?.answerBots("rows"));
+  await expect(page.getByText("Release helper", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("artifacts-panel-skeleton")).toBeVisible();
+  await expect(page.getByTestId("epic-artifact-sidebar-empty")).toHaveCount(0);
+  await page.evaluate(() => window.__taskColumnProbe?.answerSnapshot(true));
+  await expect(page.getByText("Release plan", { exact: true })).toBeVisible();
+  await expect(page.getByText("Release helper", { exact: true })).toBeVisible();
+});
+
+test("an artifact load error replaces the waiting tree and never says empty", async ({
+  page,
+}) => {
+  await page.goto(fixture("task-column") + "?hold");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(() => window.__taskColumnProbe?.openSession());
+  await expect(page.getByTestId("artifacts-panel-skeleton")).toBeVisible();
+  await page.evaluate(() => window.__taskColumnProbe?.failSnapshot());
+  const panel = page.getByTestId("epic-left-panel-section-artifacts");
+  await expect(panel.getByTestId("snapshot-error-banner")).toBeVisible();
+  await expect(panel.getByTestId("epic-artifact-sidebar-empty")).toHaveCount(0);
+  await page.evaluate(() => window.__taskColumnProbe?.answerSnapshot(true));
+  await expect(panel.getByText("Release plan")).toBeVisible();
+});
+
+// Compare the same five controls before the task has a session, during
+// recovery and after an empty result. Include a column at the width limit.
+for (const width of [1280, 390]) {
+  test(
+    "the waiting column holds the final header controls at " +
+      String(width) +
+      "px",
+    async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(fixture("task-column") + "?hold");
+      await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+      const bots = page.getByTestId("epic-left-panel-section-bots");
+      const artifacts = page.getByTestId("epic-left-panel-section-artifacts");
+      await expect(bots).toBeVisible();
+      const actions = [
+        bots.locator('[aria-label="Add a bot"]'),
+        bots.getByTestId("task-panel-bots-filter"),
+        artifacts.locator('[aria-label="Add artifact"]'),
+        artifacts.getByTestId("epic-sidebar-more-artifacts"),
+        artifacts.locator('[aria-label^="Filter artifacts"]'),
+      ];
+      const positions = async () =>
+        Promise.all(actions.map((action) => action.boundingBox()));
+      const start = await positions();
+      await shot(page, "waiting-" + String(width));
+      expect(start.filter(Boolean)).toHaveLength(actions.length);
+      const originalTiles = await page.evaluate(() =>
+        window.__taskColumnProbe?.openedTiles(),
+      );
+      await expect(
+        bots.getByTestId("task-panel-bots-search-bar"),
+      ).toBeVisible();
+      for (const [index, action] of actions.entries()) {
+        const box = start[index];
+        if (!box) throw new Error("missing action");
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+        if (index === 1 || index === 4) {
+          await action.click();
+          await expect(page.getByRole("menu").first()).toBeVisible();
+          await page.keyboard.press("Escape");
+          continue;
+        }
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await expect(page.getByRole("menu")).toHaveCount(0);
+      }
+      expect(
+        await page.evaluate(() => window.__taskColumnProbe?.openedTiles()),
+      ).toEqual(originalTiles);
+      await page.mouse.move(0, 0);
+      await page.evaluate(() => window.__taskColumnProbe?.openSession());
+      await nextFrames(page, 3);
+      expect(await positions()).toEqual(start);
+      await expect(
+        bots.getByRole("button", { name: "Add a bot" }),
+      ).toBeEnabled();
+      await expect(
+        bots.getByTestId("task-panel-bots-search-bar"),
+      ).toBeVisible();
+      await page.evaluate(() => {
+        window.__taskColumnProbe?.failSnapshot();
+        window.__taskColumnProbe?.answerBots("failed");
+      });
+      await expect(
+        artifacts.getByTestId("snapshot-error-banner"),
+      ).toBeVisible();
+      await expect(bots.getByText("Couldn’t load all bots.")).toBeVisible();
+      await expect(
+        bots.getByRole("button", { name: /^Bots/ }),
+      ).not.toContainText("0");
+      await expect(
+        artifacts.getByTestId("epic-artifact-sidebar-empty"),
+      ).toHaveCount(0);
+      await shot(page, "failed-" + String(width));
+      expect(await positions()).toEqual(start);
+      await page.evaluate(() => {
+        window.__taskColumnProbe?.answerSnapshot(false);
+        window.__taskColumnProbe?.answerBots("empty");
+      });
+      await expect(
+        artifacts.getByTestId("epic-artifact-sidebar-empty"),
+      ).toBeVisible();
+      await expect(bots.getByRole("button", { name: /^Bots/ })).toContainText(
+        "0",
+      );
+      await nextFrames(page, 3);
+      await shot(page, "empty-" + String(width));
+      expect(await positions()).toEqual(start);
+      await bots.getByTestId("task-panel-bots-filter").click();
+      await expect(page.getByRole("menu")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await artifacts.getByTestId("epic-sidebar-more-artifacts").click();
+      await expect(page.getByRole("menu")).toBeVisible();
+    },
+  );
+}
+async function openDrawer(page: Page, panel: string) {
+  await page.goto(fixture("task-column") + "?hold&drawer");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(
+    (id) => window.__taskColumnProbe?.setActivePanel(id),
+    panel,
+  );
+  await expect(page.getByTestId("mobile-task-panel-drawer")).toBeVisible();
+  await page.getByTestId("mobile-task-panel-drawer").evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((a) => a.finished));
+  });
+  await nextFrames(page, 4);
+}
+
+test.describe("phone drawer while the first lists load", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  for (const panel of ["bots", "artifacts"])
+    test(
+      "keeps the " + panel + " header in place until an answer",
+      async ({ page }) => {
+        await openDrawer(page, panel);
+        const filter = page
+          .locator('[aria-label^="Filter ' + panel + '"]')
+          .first();
+        const plus = page
+          .locator(
+            panel === "bots"
+              ? '[aria-label="Add a bot"]'
+              : '[aria-label="Add artifact"]',
+          )
+          .first();
+        const positions = async () =>
+          Promise.all(
+            [plus, filter].map(async (el) =>
+              (await el.count()) ? el.boundingBox() : null,
+            ),
+          );
+        const drawer = page.getByTestId("mobile-task-panel-drawer");
+        await expect
+          .soft(drawer.getByRole("tablist"))
+          .toBeVisible({ timeout: 1200 });
+        if (panel === "bots")
+          await expect
+            .soft(drawer.getByTestId("task-panel-bots-search-bar"))
+            .toBeVisible({ timeout: 1200 });
+        const start = await positions();
+        await shot(page, panel + "-drawer-start");
+        await expect(plus).toBeDisabled();
+        await filter.tap();
+        await expect(page.getByRole("menu").first()).toBeVisible();
+        await page.keyboard.press("Escape");
+        await page.mouse.move(0, 0);
+
+        expect.soft(start.filter(Boolean)).toHaveLength(2);
+        const skeletons = async () =>
+          drawer
+            .locator("[data-slot=skeleton]")
+            .evaluateAll((nodes) =>
+              nodes.map((node) => node.getBoundingClientRect().top),
+            );
+        const loading = await skeletons();
+        await page.evaluate(() => window.__taskColumnProbe?.openSession());
+        await nextFrames(page, 6);
+        if (panel === "bots") await expect(plus).toBeEnabled();
+        await shot(page, panel + "-drawer-session");
+        expect.soft(await skeletons()).toEqual(loading);
+        expect.soft(await positions()).toEqual(start);
+        if (panel === "bots") {
+          await page.evaluate(() =>
+            window.__taskColumnProbe?.answerSnapshot(false),
+          );
+          await nextFrames(page, 4);
+          await shot(page, "bots-drawer-before-answer");
+          expect
+            .soft(await page.getByTestId("task-panel-view-bots").textContent())
+            .not.toMatch(/Bots\s*0/);
+        }
+        await page.evaluate(() => {
+          window.__taskColumnProbe?.failSnapshot();
+          window.__taskColumnProbe?.answerBots("failed");
+        });
+        await nextFrames(page, 5);
+        await shot(page, panel + "-drawer-failed");
+        await expect
+          .soft(
+            page.getByText(
+              panel === "bots"
+                ? "Couldn’t load all bots."
+                : "Failed to load task",
+            ),
+          )
+          .toBeVisible({ timeout: 1500 });
+        await page.evaluate(() => {
+          window.__taskColumnProbe?.answerSnapshot(false);
+          window.__taskColumnProbe?.answerBots("empty");
+        });
+        await nextFrames(page, 6);
+        await shot(page, panel + "-drawer-empty");
+        expect.soft(await positions()).toEqual(start);
+        if (panel === "bots")
+          await expect(page.getByTestId("task-panel-view-bots")).toHaveText(
+            /Bots\s*0/,
+          );
+        else
+          await expect(
+            page.getByTestId("epic-artifact-sidebar-empty"),
+          ).toBeVisible();
+      },
+    );
+
+  for (const panel of ["bots", "artifacts"])
+    test(
+      "goes from placeholders to " + panel + " rows in one frame",
+      async ({ page }) => {
+        await openDrawer(page, panel);
+        const drawer = page.getByTestId("mobile-task-panel-drawer");
+        const frames = await drawer.evaluateHandle((root, selected) => {
+          const states: string[] = [];
+          let done = false;
+          function read() {
+            const labels = root.textContent;
+            const bad = /Bots\s*0|No artifacts yet/.test(labels);
+            const rendered = labels.includes(
+              selected === "bots" ? "Release helper" : "Release plan",
+            );
+            const placeholders = Array.from(
+              root.querySelectorAll("[data-slot=skeleton]"),
+              (el) => el.getBoundingClientRect().top,
+            );
+            let state = placeholders.join(",");
+            if (rendered) state = "ready" + state;
+            if (
+              bad ||
+              !root.isConnected ||
+              !root.querySelector("[role=tablist]")
+            )
+              state = "gap";
+            if (states.at(-1) !== state) states.push(state);
+            if (!done) requestAnimationFrame(read);
+          }
+          read();
+          return () => {
+            done = true;
+            return states;
+          };
+        }, panel);
+        await page.evaluate(() => window.__taskColumnProbe?.openSession());
+        await nextFrames(page, 4);
+        await page.evaluate(() =>
+          window.__taskColumnProbe?.answerSnapshot(true),
+        );
+        await nextFrames(page, 4);
+        await page.evaluate(() => window.__taskColumnProbe?.answerBots("rows"));
+        await expect(
+          drawer.getByText(
+            panel === "bots" ? "Release helper" : "Release plan",
+          ),
+        ).toBeVisible();
+        await nextFrames(page, 4);
+        await shot(page, panel + "-drawer-ready");
+        const states = await frames.evaluate((stop) => stop());
+        await frames.dispose();
+        expect(states).toEqual([expect.stringMatching(/^\d/), "ready"]);
+      },
+    );
+
+  test("keeps text entered while the session opens", async ({ page }) => {
+    await openDrawer(page, "bots");
+    const search = page
+      .getByTestId("task-panel-bots-search-bar")
+      .locator("input");
+    await search.fill("Release");
+    await page.evaluate(() => window.__taskColumnProbe?.openSession());
+    await nextFrames(page, 4);
+    await expect(search).toHaveValue("Release");
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.answerSnapshot(true);
+      window.__taskColumnProbe?.answerBots("rows");
+    });
+    await expect(page.getByText("Release helper")).toBeVisible({
+      timeout: 3000,
+    });
+    await expect(search).toHaveValue("Release");
+  });
+});
+
+for (const drawer of [true, false]) {
+  for (const moved of [true, false])
+    test(
+      "typing across session arrival " +
+        (drawer ? "in the drawer" : "in the column") +
+        (moved ? " after leaving search" : " in search"),
+      async ({ page }) => {
+        if (drawer) {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await openDrawer(page, "bots");
+        } else await page.goto(fixture("task-column") + "?hold");
+        const search = page
+          .getByTestId("task-panel-bots-search-bar")
+          .locator("input");
+        await search.fill("ReZse");
+        await search.evaluate((input: HTMLInputElement) =>
+          input.setSelectionRange(2, 3),
+        );
+        if (moved) await search.blur();
+        await page.evaluate(() => window.__taskColumnProbe?.openSession());
+        await nextFrames(page, 2);
+        await page.keyboard.type("lea");
+        await expect(search).toHaveValue(moved ? "ReZse" : "Release", {
+          timeout: 1000,
+        });
+      },
+    );
+}
+
+for (const phone of [false, true]) {
+  const width = phone ? 390 : 960;
+  test.describe("session recovery at " + width, () => {
+    test.use({
+      viewport: { width, height: phone ? 844 : 800 },
+      hasTouch: phone,
+    });
+    for (const reason of [
+      "deadline",
+      "offline",
+      "retry connects",
+      "retry fails",
+    ]) {
+      test(reason, async ({ page }) => {
+        await page.clock.install();
+        await page.goto(
+          fixture("task-column") + "?hold&recovery" + (phone ? "&drawer" : ""),
+        );
+        await page.waitForFunction(
+          () => window.__taskColumnProbe !== undefined,
+        );
+        await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
+        const card = page.getByTestId("epic-repoint-failure");
+        const panel = page.getByTestId(
+          phone ? "mobile-task-panel-drawer" : "epic-sidebar-column",
+        );
+        const retry = card.getByText("Retry", { exact: true });
+        const select = async (id: string) => {
+          if (phone)
+            await page.evaluate(
+              (name) => window.__taskColumnProbe?.setActivePanel(name),
+              id,
+            );
+          await nextFrames(page, 4);
+        };
+        // This fixture mounts a standalone drawer beside the shell to exercise
+        // its list bodies even when the real task surface is absent. The full
+        // failure card cancels any queued opening, so open it explicitly.
+        const openDrawer = async () => {
+          if (phone)
+            await page.evaluate(() =>
+              window.__taskColumnProbe?.drawerOpen(true),
+            );
+        };
+        await openDrawer();
+        await select("bots");
+        const rows = panel.locator("[data-slot=skeleton]");
+        await expect(rows.first()).toBeVisible();
+        await expect(card).toHaveCount(0, { timeout: 1200 });
+        if (reason === "offline")
+          await page.evaluate(() => window.__taskColumnProbe?.offline());
+        else await page.clock.fastForward(15000);
+        async function checkFailure(name: string) {
+          await expect(retry).toHaveCount(1);
+          await openDrawer();
+          await select("bots");
+          await shot(page, width + "-" + name + "-bots");
+          await expect
+            .soft(panel.getByText("Couldn’t load all bots.", { exact: true }))
+            .toBeVisible({ timeout: 500 });
+          await expect.soft(panel).not.toContainText(/Bots\s*0/);
+          await select("artifacts");
+          if (phone) await shot(page, width + "-" + name + "-artifacts");
+          await expect
+            .soft(panel.getByText("Couldn’t load artifacts.", { exact: true }))
+            .toBeVisible({ timeout: 500 });
+          await expect.soft(rows).toHaveCount(0, { timeout: 500 });
+          await expect(panel.getByText("Retry", { exact: true })).toHaveCount(
+            0,
+          );
+        }
+        await checkFailure(reason);
+        if (!reason.startsWith("retry")) return;
+        if (phone)
+          await page.evaluate(() =>
+            window.__taskColumnProbe?.drawerOpen(false),
+          );
+        await retry.click();
+        await expect(card).toHaveCount(0, { timeout: 1200 });
+        await openDrawer();
+        await expect(rows.first()).toBeVisible();
+        if (reason === "retry fails") {
+          await page.clock.fastForward(15000);
+          await checkFailure("second");
+          return;
+        }
+        await page.evaluate(() => {
+          window.__taskColumnProbe?.openSession();
+          window.__taskColumnProbe?.answerBots("rows");
+          window.__taskColumnProbe?.answerSnapshot(true);
+        });
+        await select("artifacts");
+        await expect(
+          panel.getByText("Release plan", { exact: true }),
+        ).toBeVisible();
+        await select("bots");
+        await expect(
+          panel.getByText("Release helper", { exact: true }),
+        ).toBeVisible();
+        await expect(card).toHaveCount(0, { timeout: 1200 });
+      });
+    }
+  });
+}
+
+for (const answer of ["empty", "rows"] as const) {
+  test(
+    "snapshot failure after the bot list answered " + answer,
+    async ({ page }) => {
+      await page.goto(fixture("task-column") + "?hold");
+      await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+      await page.evaluate((kind) => {
+        window.__taskColumnProbe?.openSession();
+        window.__taskColumnProbe?.answerBots(kind);
+      }, answer);
+      const bots = page.getByTestId("epic-left-panel-section-bots");
+      const heading = bots.getByRole("button", { name: /^Bots/ });
+      const row = bots.getByText("Release helper", { exact: true });
+      await expect(page.getByTestId("artifacts-panel-skeleton")).toBeVisible();
+      await page.evaluate(() => window.__taskColumnProbe?.failSnapshot());
+      const failure = bots.getByText("Couldn’t load all bots.", {
+        exact: true,
+      });
+      await expect(failure).toBeVisible();
+      await expect(bots.locator("[data-slot=skeleton]")).toHaveCount(0);
+      await expect(heading).not.toHaveText(/\d/);
+      if (answer === "rows") await expect(row).toBeVisible();
+      await page.evaluate(() =>
+        window.__taskColumnProbe?.answerSnapshot(false),
+      );
+      await expect(failure).toHaveCount(0);
+      await expect(heading).toContainText(answer === "rows" ? "1" : "0");
+      if (answer === "rows") await expect(row).toBeVisible();
+    },
+  );
+}
+
+test("search finds a known archived bot before the bot list answers", async ({
+  page,
+}) => {
+  await page.goto(fixture("task-column") + "?hold");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(() => {
+    window.__taskColumnProbe?.openSession();
+    window.__taskColumnProbe?.answerBots("archived-pending");
+    window.__taskColumnProbe?.answerSnapshot(false);
+  });
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  await page.getByTestId("task-panel-bots-filter").first().click();
+  await page.getByRole("menuitemcheckbox", { name: "Show archived" }).click();
+  await page.keyboard.press("Escape");
+  await expect(bots.getByText("Release helper", { exact: true })).toBeVisible();
+  const search = bots
+    .getByTestId("task-panel-bots-search-bar")
+    .locator("input");
+  await search.fill("Release helper");
+  const result = bots.getByTestId("task-panel-bots-search-result");
+  await expect(result).toContainText("Release helper");
+  await expect(bots.getByRole("button", { name: /^Bots/ })).not.toHaveText(
+    /\d/,
+  );
+  await search.fill("No such title");
+  await expect(result).toHaveCount(0);
+  await expect(bots.getByText("Loading bots…")).toBeVisible();
+  const empty = bots.getByTestId("task-panel-bots-search-empty");
+  await expect(empty).toHaveCount(0);
+  await page.evaluate(() => window.__taskColumnProbe?.answerBots("empty"));
+  await expect(empty).toBeVisible();
+});
+
+test("a message from a hidden archived bot is searchable before inventory answers", async ({
+  page,
+}) => {
+  await page.goto(fixture("task-column") + "?hold");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await page.evaluate(() => {
+    window.__taskColumnProbe?.openSession();
+    window.__taskColumnProbe?.answerBots("archived-pending");
+    window.__taskColumnProbe?.answerSnapshot(false);
+  });
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  await expect(bots.getByText("Release helper")).toHaveCount(0);
+  await bots.getByTestId("task-panel-bots-search-input").fill("shipped");
+  await expect(
+    bots.getByTestId("task-panel-bots-search-message"),
+  ).toContainText("The release shipped");
+  await expect(
+    bots.getByText("Other bots and threads in this task"),
+  ).toBeVisible();
+  await expect(bots.getByText("Loading bots…")).toBeVisible();
+  await expect(bots.getByRole("button", { name: /^Bots/ })).not.toHaveText(
+    /\d/,
+  );
+  await expect(bots.getByTestId("task-panel-bots-search-empty")).toHaveCount(0);
+});
+
+test.describe("selected phone row", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  for (const scenario of [
+    "offline",
+    "failed",
+    "queued then failed",
+    "queued then connected",
+  ]) {
+    test(scenario, async ({ page }) => {
+      await page.clock.install();
+      await page.goto(
+        fixture("task-column") + "?hold&recovery&strip&title=Coastal+landmarks",
+      );
+      await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+      await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
+      const tab = page.getByRole("tab", {
+        name: /Coastal landmarks/,
+        selected: true,
+      });
+      const toggle = page.getByTestId("task-row-panel-toggle");
+      const retry = page
+        .getByTestId("epic-repoint-failure")
+        .getByText("Retry", { exact: true });
+      const drawer = page.getByTestId("mobile-task-panel-drawer");
+      await expect(tab).toBeVisible();
+      await expect(toggle).toBeVisible();
+      if (scenario.startsWith("queued")) await toggle.tap();
+      if (scenario !== "queued then connected") {
+        if (scenario === "offline")
+          await page.evaluate(() => window.__taskColumnProbe?.offline());
+        else await page.clock.fastForward(15_000);
+        await expect(retry).toBeVisible();
+        await nextFrames(page, 5);
+        if (scenario === "failed" || scenario === "offline") {
+          if (scenario === "offline") await shot(page, "offline-row");
+          await expect.soft(toggle).toHaveCount(0, { timeout: 500 });
+          await tab.tap();
+          await expect(tab).toBeVisible();
+          await expect(tab).toHaveAccessibleDescription(
+            /Couldn.t load this task/,
+            { timeout: 500 },
+          );
+        }
+        await expect(drawer).toHaveCount(0);
+        await expect(retry).toBeVisible();
+        if (scenario === "offline") return;
+        await retry.tap();
+        await expect(retry).toHaveCount(0);
+      }
+      await page.evaluate(() => {
+        window.__taskColumnProbe?.openSession();
+        window.__taskColumnProbe?.answerBots("rows");
+        window.__taskColumnProbe?.answerSnapshot(true);
+      });
+      await nextFrames(page, 6);
+      if (scenario !== "queued then connected") {
+        await expect(drawer).toHaveCount(0, { timeout: 500 });
+        await toggle.tap();
+      }
+      await expect(
+        drawer.getByText("Release helper", { exact: true }),
+      ).toBeVisible();
+      const search = drawer.getByTestId("task-panel-bots-search-input");
+      await search.tap();
+      await search.fill("Release helper");
+      await expect(
+        drawer.getByTestId("task-panel-bots-search-result"),
+      ).toContainText("Release helper");
+    });
+  }
 });

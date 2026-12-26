@@ -163,7 +163,10 @@ export type AnalyticsArtifactKind =
  * (menu, palette, shortcut), while this names the surface whose region was
  * captured - an export is always a direct button press, so the gesture axis
  * carries no signal here. */
-export type AnalyticsUsageImageExportSource = "epic_dialog" | "settings";
+export type AnalyticsUsageImageExportSource =
+  | "epic_dialog"
+  | "settings"
+  | "task_dashboard";
 
 /** The images the "share on X" dialog offers. */
 export type AnalyticsShareImage = "setup" | "screen" | "usage" | "team";
@@ -288,7 +291,6 @@ export type AnalyticsNotificationSurface =
   | "center"
   | "toast"
   | "native"
-  | "home"
   | "strip";
 
 export type AnalyticsNotificationAcknowledgmentSource =
@@ -420,6 +422,7 @@ export type AnalyticsSetting =
   | "diffViewerPreferences"
   | "linkOpen"
   | "browserSearchEngine"
+  | "callVoice"
   | "pinnedContextBreakdownFields"
   // The ORDER of the pinned breakdown rows, which is a complete order over
   // every field and not the selected subset `pinnedContextBreakdownFields`
@@ -434,6 +437,8 @@ export type AnalyticsSetting =
   | "startPageWallpaperCurated"
   | "startPageWallpaperTint"
   | "steerOnModEnterEnabled"
+  | "askBeforeArchivingBot"
+  | "askBeforeDeletingBot"
   | "askBeforeEndingTurn"
   | "storageArchivedChats"
   | "storageChats"
@@ -448,6 +453,7 @@ export type AnalyticsSetting =
   | "theme"
   | "tilePlacement"
   | "themePreset"
+  | "tracyEnabled"
   | "uiFontFamily"
   | "uiFontSize"
   | "voiceInputEnabled"
@@ -1430,7 +1436,7 @@ const ANALYTICS_HARNESSES = new Set<string>([
  */
 const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
   Object.keys({
-    homeTab: true,
+    tracyTab: true,
     usageLimits: true,
     resourceMonitor: true,
     minimap: true,
@@ -1448,6 +1454,7 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     access: true,
     model: true,
     mic: true,
+    call: true,
     railBots: true,
     railTerminals: true,
     railBrowsers: true,
@@ -1574,6 +1581,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     diffViewerPreferences: true,
     linkOpen: true,
     browserSearchEngine: true,
+    callVoice: true,
     pinnedContextBreakdownFields: true,
     pinnedContextBreakdownOrder: true,
     pointerCursors: true,
@@ -1585,6 +1593,8 @@ const ANALYTICS_SETTINGS = new Set<string>(
     startPageWallpaperCurated: true,
     startPageWallpaperTint: true,
     steerOnModEnterEnabled: true,
+    askBeforeArchivingBot: true,
+    askBeforeDeletingBot: true,
     askBeforeEndingTurn: true,
     storageArchivedChats: true,
     storageChats: true,
@@ -1599,6 +1609,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     theme: true,
     themePreset: true,
     tilePlacement: true,
+    tracyEnabled: true,
     uiFontFamily: true,
     uiFontSize: true,
     voiceInputEnabled: true,
@@ -2365,12 +2376,7 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
   ...eventValueEntries(
     [AnalyticsEvent.NotificationActivationCompleted],
     "surface",
-    // `home` is the fourth, and it is not optional: Home's prompt rows activate
-    // through the same `activationResultHandler` and pass it. Left out here the
-    // whole event failed validation and never reached `posthog.capture`, so
-    // every activation from Home was silently unrecorded while the TYPE
-    // (`AnalyticsNotificationSurface`) said it was a legal value.
-    new Set(["center", "toast", "native", "home", "strip"]),
+    new Set(["center", "toast", "native", "strip"]),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.SessionImportStarted],
@@ -2422,7 +2428,7 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
   ...eventValueEntries(
     [AnalyticsEvent.UsageImageExported],
     "source",
-    new Set(["epic_dialog", "settings"]),
+    new Set(["epic_dialog", "settings", "task_dashboard"]),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.SharePromptShown],

@@ -13,6 +13,7 @@ import {
   providerPackPreparingLabel,
   providerPackPreparingShortLabel,
   providerPackRetryable,
+  providerPackSendOffReason,
   type ProviderPackPreparing,
 } from "@/components/providers/provider-pack-readiness";
 
@@ -812,5 +813,30 @@ describe("OpenCode managed lines: readiness follows the selected line", () => {
         expect(boundLine2Blocks(provider)).not.toBe(true);
       },
     );
+  });
+});
+
+describe("what a held send says", () => {
+  function reasonFor(preparing: ProviderPackPreparing): string {
+    return providerPackSendOffReason(preparing, "Claude Code");
+  }
+
+  it("says what the picker says during a download", () => {
+    expect(reasonFor(blockingDownload(40))).toBe(
+      providerPackPreparingLabel(blockingDownload(40), "Claude Code"),
+    );
+  });
+
+  it("says where to retry after a failure that can be retried", () => {
+    expect(reasonFor(blockingFailure("network", null))).toMatch(
+      /In the agent picker, click Claude Code to retry or pick another agent\.$/,
+    );
+  });
+
+  it("offers only another agent after a failure that cannot be retried", () => {
+    const reason = reasonFor(blockingFailure("unrepairable", null));
+
+    expect(reason).toMatch(/You can also pick another agent\.$/);
+    expect(reason).not.toContain("to retry");
   });
 });

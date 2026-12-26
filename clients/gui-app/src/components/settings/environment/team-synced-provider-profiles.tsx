@@ -7,7 +7,9 @@ import {
   useAuthSavePress,
   useEnvironmentHandOver,
 } from "@/hooks/environment/use-environment-cloud";
+import { useCloudProviderKeyScope } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
+import { answeredSince, type QueryAnswers } from "@/hooks/use-query-answers";
 import { useAuthService } from "@/lib/host";
 import { toastSaveFailure } from "@/lib/host-error-toast";
 import { environmentMutationKeys } from "@/lib/query-keys";
@@ -51,6 +53,7 @@ import {
 import { TeamProfileEditor } from "./team-profile-editor";
 import { TeamProfileLoginDialog } from "./team-profile-login-dialog";
 import { TeamReadFailed } from "./team-read-failed";
+import { useRowSwitches } from "./use-row-switches";
 import type { EnvironmentAccountDropdown } from "./environment-local-sign-ins";
 
 export function TeamSyncedProviderProfiles(props: {
@@ -71,7 +74,13 @@ export function TeamSyncedProviderProfiles(props: {
   ) => void;
 }): ReactNode {
   const { signInRequest, onSignInHandled, providerId } = props;
-  const records = useTeamProviderRecords();
+  const listed = useTeamProviderRecords();
+  const { viewerId, identityGeneration } = useCloudProviderKeyScope();
+  const switches = useRowSwitches<true, QueryAnswers>(
+    `${viewerId}:${identityGeneration}`,
+    (asked) => listed === null || answeredSince(listed, asked),
+  );
+  const records = withShownSwitches(listed, switches.shown);
   const source = useConfigurationSource();
   const canEdit = canManageTeamProviderAccounts(source);
   const viewingHostId = useTeamViewingHost().viewingHost?.hostId ?? null;
@@ -83,11 +92,13 @@ export function TeamSyncedProviderProfiles(props: {
     Error,
     {
       readonly environmentId: string;
+      readonly providerId: ProviderId;
       readonly profileId: string;
       readonly enabled: boolean;
+      readonly pressed: PressedCloudSave;
     },
     PressedCloudSave
-  >(press, {
+  >((request) => request.pressed, {
     mutationKey: environmentMutationKeys.providersSetEnabled(),
     retry: false,
     mutationFn: (request, pressed) =>
@@ -99,7 +110,7 @@ export function TeamSyncedProviderProfiles(props: {
           const result = await auth.setProfileRecordEnabled(
             // A team page names its environment; no computer's placement chose it.
             { environmentId: request.environmentId, expectedHost: null },
-            providerIdToGuiHarnessId(props.providerId),
+            providerIdToGuiHarnessId(request.providerId),
             { profileId: request.profileId, enabled: request.enabled },
             null,
           );
@@ -108,14 +119,16 @@ export function TeamSyncedProviderProfiles(props: {
           if (result.kind === "conflict")
             throw new Error("This connection changed. Refresh and try again.");
           if (result.kind === "failed")
-            throw new Error("Couldn't update profile availability.");
+            throw new Error(
+              result.mayHaveLanded
+                ? "Couldn't confirm this change was saved."
+                : "Couldn't update profile availability.",
+            );
           // This page reads the cloud's list; a computer runs from its own copy.
-          if (!pressedSignInEnded(pressed))
-            await handOver(request.environmentId);
+          if (!pressedSignInEnded(pressed)) handOver(request.environmentId);
         },
       ),
     onError: (error) => toastSaveFailure(error, error.message),
-    onSettled: () => records?.reread(),
   });
   const [pickedId, setPickedId] = useState<string | null>(null);
   // The account Manage opened, resolved on every read: never a copy of its row.
@@ -165,8 +178,26 @@ export function TeamSyncedProviderProfiles(props: {
     setLogin({ profile, switchSourceProfileId, targetHostId });
   };
   const setEnabled = (profileId: string | null, enabled: boolean): void => {
-    if (!canEdit || put.isPending || profileId === null) return;
-    put.mutate({ environmentId: source.environmentId, profileId, enabled });
+    if (!canEdit || listed === null || profileId === null) return;
+    const { environmentId } = source;
+    const pressed = press();
+    switches.press(profileId, {
+      enabled,
+      send: () =>
+        put
+          .mutateAsync({
+            environmentId,
+            providerId,
+            profileId,
+            enabled,
+            pressed,
+          })
+          .then(
+            () => true as const,
+            () => null,
+          ),
+      reread: listed.ask,
+    });
   };
   return (
     <>
@@ -178,7 +209,6 @@ export function TeamSyncedProviderProfiles(props: {
         selected={selected}
         profiles={profiles}
         canEdit={canEdit}
-        pending={put.isPending}
         onSelect={setPickedId}
         onSetEnabled={setEnabled}
         onSignIn={() => startLogin(selected, null, null)}
@@ -200,8 +230,8 @@ export function TeamSyncedProviderProfiles(props: {
             startLogin(null, profileId, null);
             setEditingId(null);
           }}
-          enablementPending={put.isPending}
           onSetEnabled={setEnabled}
+          switchSaving={switches.saving}
           renderLaunchCommand={props.renderLaunchCommand}
         />
       ) : null}
@@ -227,7 +257,6 @@ export function TeamSyncedProviderProfiles(props: {
             <TeamLoginEligibility
               profile={activeLogin.profile}
               profiles={profiles}
-              pending={put.isPending}
               canEdit={canEdit}
               onSetEnabled={setEnabled}
             />
@@ -245,11 +274,28 @@ export function TeamSyncedProviderProfiles(props: {
   );
 }
 
+/** The list with each account's switch where the person left it. */
+function withShownSwitches(
+  records: TeamProviderRecords | null,
+  shown: (profileId: string) => boolean | null,
+): TeamProviderRecords | null {
+  if (records === null) return null;
+  return {
+    ...records,
+    providers: records.providers.map((provider) => ({
+      ...provider,
+      profiles: provider.profiles.map((profile) => ({
+        ...profile,
+        enabled: shown(profile.profileId) ?? profile.enabled,
+      })),
+    })),
+  };
+}
+
 /** The switch follows the list, not the row the sign-in opened with. */
 function TeamLoginEligibility(props: {
   readonly profile: ProviderProfile | null;
   readonly profiles: readonly ProviderProfile[];
-  readonly pending: boolean;
   readonly canEdit: boolean;
   readonly onSetEnabled: (profileId: string, enabled: boolean) => void;
 }): ReactNode {
@@ -260,7 +306,7 @@ function TeamLoginEligibility(props: {
     <ProfileEligibilityEditor
       profile={row}
       available
-      pending={props.pending}
+      pending={false}
       disabledReason={props.canEdit ? null : "You have view-only access."}
       onSetEnabled={(enabled) => props.onSetEnabled(row.profileId, enabled)}
     />
@@ -322,7 +368,6 @@ function TeamProviderProfileRows(props: {
   readonly selected: ProviderProfile | null;
   readonly profiles: readonly ProviderProfile[];
   readonly canEdit: boolean;
-  readonly pending: boolean;
   readonly onSelect: (profileId: string | null) => void;
   readonly onSetEnabled: (profileId: string | null, enabled: boolean) => void;
   readonly onSignIn: () => void;
@@ -386,7 +431,6 @@ function TeamProviderProfileRows(props: {
         accounts={props.accounts}
         profiles={props.profiles}
         canEdit={props.canEdit}
-        pending={props.pending}
         onSelect={props.onSelect}
         onSetEnabled={props.onSetEnabled}
         onSignIn={props.onSignIn}
@@ -404,7 +448,6 @@ function TeamSelectedProviderProfile(props: {
   readonly accounts: EnvironmentAccountDropdown;
   readonly profiles: readonly ProviderProfile[];
   readonly canEdit: boolean;
-  readonly pending: boolean;
   readonly onSelect: (profileId: string | null) => void;
   readonly onSetEnabled: (profileId: string | null, enabled: boolean) => void;
   readonly onSignIn: () => void;
@@ -423,13 +466,13 @@ function TeamSelectedProviderProfile(props: {
         createProfileDisabled={false}
         createProfileDisabledReason={undefined}
         shortcutHintForIndex={() => null}
-        profileEnablementPending={() => props.pending}
+        profileEnablementPending={() => false}
         contentContainer={null}
         onCloseAutoFocus={null}
         usagePresentation={null}
         eligibilityControls={{
           offered: () => true,
-          pending: () => props.pending,
+          pending: () => false,
           disabledReason: () =>
             props.canEdit ? null : "You have view-only access.",
           onSetEnabled: props.onSetEnabled,

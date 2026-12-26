@@ -30,7 +30,9 @@ const PROPOSAL: TriggerProposalStamp = {
   dismissed: false,
 };
 
-export function TriggerProposalCardFixture() {
+export function TriggerProposalCardFixture(props: {
+  readonly proposal: TriggerProposalStamp;
+}) {
   const [connected, setConnected] = useState(false);
   const [added, setAdded] = useState(false);
   let actions: ReactNode;
@@ -81,7 +83,8 @@ export function TriggerProposalCardFixture() {
         className="mx-auto w-full max-w-3xl"
       >
         <TriggerProposalCard
-          proposal={PROPOSAL}
+          blockId="proposal-block"
+          proposal={props.proposal}
           eventLabel="Issue created"
           status={added ? "Trigger added" : null}
           disconnected={!connected}
@@ -94,14 +97,18 @@ export function TriggerProposalCardFixture() {
 
 const CONNECTOR = {
   name: "Sentry",
+  addedBot: undefined,
+  place: undefined,
+  catalogueId: "sentry",
   readOnly: false,
   environmentLabel: undefined,
-  returnControls: null,
+  standing: null,
   waiting: false,
   workspace: null,
   connected: false,
   dismissed: false,
-  showConnect: true,
+  connectOffer: "ready",
+  showDismiss: true,
   reconnect: false,
   connectDisabled: false,
   dismissDisabled: false,
@@ -127,6 +134,7 @@ function TriggerStatusesFixture() {
         (["focused", "detailed"] as const).map((view) => (
           <div key={`${view}-${key}`} data-testid={`${view}-${key}`}>
             <TriggerProposalCard
+              blockId="proposal-block"
               proposal={PROPOSAL}
               eventLabel="Issue created"
               disconnected={false}
@@ -136,6 +144,7 @@ function TriggerStatusesFixture() {
                 view === "focused"
                   ? (request) => (
                       <ProposalRequestShell
+                        blockId="proposal-block"
                         request={request}
                         askedAt={askedAt}
                       />
@@ -177,6 +186,7 @@ function PendingRequestsFixture() {
     <main className={TRANSCRIPT}>
       {kinds.map((kind) => (
         <RequestShell
+          find={null}
           key={kind}
           label={kind}
           kind={kind}
@@ -199,12 +209,71 @@ function PendingRequestsFixture() {
         </RequestShell>
       ))}
       <ConnectorProposalCard
+        blockId="proposal-block"
         {...CONNECTOR}
         renderRequest={(request) => (
-          <ProposalRequestShell request={request} askedAt={askedAt} />
+          <ProposalRequestShell
+            blockId="proposal-block"
+            request={request}
+            askedAt={askedAt}
+          />
         )}
       />
-      <ConnectorProposalCard {...CONNECTOR} renderRequest={undefined} />
+      <ConnectorProposalCard
+        blockId="proposal-block"
+        {...CONNECTOR}
+        renderRequest={undefined}
+      />
+    </main>
+  );
+}
+
+const SETTLED: readonly {
+  readonly key: string;
+  readonly verdict: string;
+  readonly proposal: TriggerProposalStamp;
+}[] = [
+  { key: "one-level", verdict: "Trigger added", proposal: PROPOSAL },
+  {
+    key: "all-projects",
+    verdict: "Already added",
+    proposal: { ...PROPOSAL, scopeKey: "all", filters: {} },
+  },
+  {
+    key: "long",
+    verdict: "Trigger resumed",
+    proposal: {
+      ...PROPOSAL,
+      scopeLabel: "payments-and-checkout-service-production",
+      filters: { levels: ["fatal", "error", "warning"] },
+      heldBecause: "paused",
+    },
+  },
+];
+
+function SettledRowsFixture() {
+  return (
+    <main className="mx-auto flex w-full max-w-3xl flex-col gap-2 p-4">
+      {SETTLED.map(({ key, verdict, proposal }) => (
+        <div key={key} data-testid={key}>
+          <TriggerProposalCard
+            blockId="proposal-block"
+            proposal={proposal}
+            eventLabel="Issue created"
+            disconnected={false}
+            status={verdict}
+            verdict={verdict}
+            renderRequest={(request) => (
+              <ProposalRequestShell
+                blockId="proposal-block"
+                request={request}
+                askedAt={null}
+              />
+            )}
+            actions={null}
+          />
+        </div>
+      ))}
     </main>
   );
 }
@@ -215,9 +284,16 @@ const scene = new URLSearchParams(window.location.search);
 
 function Fixture() {
   if (scene.has("trigger-statuses")) return <TriggerStatusesFixture />;
+  if (scene.has("settled")) return <SettledRowsFixture />;
   if (scene.has("pending-requests")) return <PendingRequestsFixture />;
   if (scene.has("deferred"))
     return <DeferredTriggerScene column={TRANSCRIPT} />;
-  return <TriggerProposalCardFixture />;
+  if (scene.has("resume"))
+    return (
+      <TriggerProposalCardFixture
+        proposal={{ ...PROPOSAL, heldBecause: "paused" }}
+      />
+    );
+  return <TriggerProposalCardFixture proposal={PROPOSAL} />;
 }
 createRoot(root).render(<Fixture />);

@@ -1423,6 +1423,7 @@ describe("useLandingComposerActions", () => {
       expect(desktop.draftIds("w1")).toEqual([draftId]);
       const { result } = renderActions();
       const hand = vi.fn(() => ({
+        sendId: "send-1",
         isCurrent: () => true,
         confirm: () => undefined,
         giveBack: () => null,

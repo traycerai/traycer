@@ -149,6 +149,7 @@ import type {
   IFileSaveHost,
   ILinkCodeScanner,
   ILinkLoginDeepLinkSource,
+  IWebhookLinkSource,
   INotificationHost,
   IDeviceDictationHost,
   IPushPermissionHost,
@@ -200,6 +201,8 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -246,9 +249,12 @@ import {
   type TeamChatAutoArchiveWriteResult,
 } from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import {
+  voiceSessionsAnswerViaHttp,
   voiceSessionsAvailabilityViaHttp,
   voiceSessionsEndViaHttp,
   voiceSessionsMintViaHttp,
+  type VoiceAnswerFetchResult,
+  type VoiceAnswerRequest,
   type VoiceAvailabilityFetchResult,
   type VoiceSessionEndFetchResult,
   type VoiceSessionIndicator,
@@ -275,11 +281,14 @@ import type {
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
 import type { MobileAuthSheet } from "./auth-sheet";
+import type { MobileAppLinks } from "./app-links";
+import type { MobileConnectorLinks } from "./connector-links";
 import type { MobileConnectorReturns } from "./connector-returns";
 import { MobileConnectorReturnStore } from "./connector-return-store";
 import type { MobileVoiceAudio } from "./voice-audio";
 import type { MobilePushRegistration } from "./push-registration";
 import { approveVisibleScreen } from "./sentry";
+import { RotationCodeStore } from "./rotation-code";
 import { MobileAppIconBadge, type AppBadgePluginSlice } from "./app-badge";
 import { SignedInUser } from "./signed-in-user";
 import {
@@ -440,7 +449,10 @@ export interface MobileRunnerHostOptions {
    * started by the entry point to buffer arrivals before the host exists.
    */
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
+  readonly webhookLinks: IWebhookLinkSource | null;
   readonly connectorReturns: MobileConnectorReturns | null;
+  readonly connectorAppLinks: MobileAppLinks | null;
+  readonly connectorLinks: MobileConnectorLinks | null;
   /**
    * Native save route for everything the GUI exports (artifact markdown, the
    * usage image, a Mermaid PNG, a chat image), or `null` where the plugins it
@@ -507,6 +519,9 @@ export interface MobileRunnerHostOptions {
 }
 
 const STEP_UP_EXPIRY_SKEW_MS = 5_000;
+
+/** The one scheme this app declares that it asks the OS about. */
+const TELEGRAM_SCHEME = "tg";
 
 interface RetainedStepUpCredential {
   readonly accessToken: string;
@@ -576,7 +591,10 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly linkCodeScanner: ILinkCodeScanner | null;
   readonly deviceDescriber: IDeviceDescriber | null;
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
+  readonly webhookLinks: IWebhookLinkSource | null;
   private readonly connectorReturns: MobileConnectorReturns | null;
+  private readonly connectorAppLinks: MobileAppLinks | null;
+  private readonly connectorLinks: MobileConnectorLinks | null;
   readonly connectorReturnStore: ConnectorReturnStore;
   readonly deviceFlow: MobileDeviceFlowHost;
   private readonly authSheet: MobileAuthSheet | null;
@@ -663,7 +681,10 @@ export class MobileRunnerHost implements IRunnerHost {
     this.linkCodeScanner = options.linkCodeScanner;
     this.deviceDescriber = options.deviceDescriber;
     this.linkLoginDeepLinks = options.linkLoginDeepLinks;
+    this.webhookLinks = options.webhookLinks;
     this.connectorReturns = options.connectorReturns;
+    this.connectorAppLinks = options.connectorAppLinks;
+    this.connectorLinks = options.connectorLinks;
     this.fileSave = options.fileSave;
     this.canCopyImages = options.canCopyImages;
     this.systemBack = options.systemBack;
@@ -1607,6 +1628,20 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
+  async answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult> {
+    return voiceSessionsAnswerViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      voiceSessionId,
+      request,
+    );
+  }
+
   async endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
@@ -1842,8 +1877,11 @@ export class MobileRunnerHost implements IRunnerHost {
   async getRegisteredUrlSchemes(
     schemes: readonly string[],
   ): Promise<readonly string[]> {
-    void schemes;
-    return [];
+    if (!schemes.includes(TELEGRAM_SCHEME)) return [];
+    const { value } = await AppLauncher.canOpenUrl({
+      url: `${TELEGRAM_SCHEME}://resolve`,
+    });
+    return value ? [TELEGRAM_SCHEME] : [];
   }
 
   async requestMicrophoneAccess(): Promise<MicrophoneAccessStatus> {
@@ -1868,6 +1906,14 @@ export class MobileRunnerHost implements IRunnerHost {
     handler: (delivery: ConnectorReturnDelivery) => void,
   ): Disposable {
     return this.connectorReturns?.onConnectorReturn(handler) ?? disposable();
+  }
+
+  onConnectorLink(handler: (link: ConnectorLink) => void): Disposable {
+    return this.connectorLinks?.onConnectorLink(handler) ?? disposable();
+  }
+
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable {
+    return this.connectorAppLinks?.onConnectorAppLink(handler) ?? disposable();
   }
 
   onAuthCallback(handler: () => void): Disposable {
@@ -2233,7 +2279,8 @@ function isMissingStorageItem(error: unknown): boolean {
  * JSON under a single key. Mirrors the shared mock's rotate/migration
  * semantics (same guards, real HTTP refresh) - the installed app has a single
  * JS runtime and no shared credentials file, so there is no cross-process
- * lock; the sequential guards inside `rotate` are the whole protocol. For the
+ * lock; the sequential guards inside `rotate` are the whole protocol, with the
+ * saved rotation code (`rotation-code.ts`) covering a lost reply. For the
  * same reason this store's own writes are the only changes to its item, so the
  * item is read from storage once per process and served from memory after
  * that: on Android every read decrypts it block by block with the keystore
@@ -2248,6 +2295,7 @@ class MobileTokenStore implements ITokenStore {
   private readonly commitListeners = new Set<
     (commit: CredentialCommit) => void
   >();
+  private readonly rotationCodes = new RotationCodeStore();
   private revision = 0;
   private commitSeq = 0;
   private committedCredentialVersion = 0;
@@ -2352,11 +2400,20 @@ class MobileTokenStore implements ITokenStore {
         rejection: null,
       };
     }
+    const stillStored = (current: StoredCredentials | null): boolean =>
+      current !== null &&
+      current.user.id === stored.user.id &&
+      current.token === stored.token;
+    const rotationCode = await this.prepareSpend(
+      stored.refreshToken,
+      stillStored,
+    );
+    if (rotationCode === null) return this.overtakenRotation(expected.userId);
     const refreshed = await refreshOnceAbortable({
       authnBaseUrl: this.authnBaseUrl,
       token: stored.token,
       refreshToken: stored.refreshToken,
-      rotationCode: null,
+      rotationCode,
       clientKind: null,
       signal: null,
     });
@@ -2396,30 +2453,9 @@ class MobileTokenStore implements ITokenStore {
     // have committed meanwhile. The rotated pair is written only over the
     // exact pair it rotated, re-checked on the chain immediately before the
     // write, so an old completion can never bring a signed-out login back.
-    const written = await this.write(
-      next,
-      (current) =>
-        current !== null &&
-        current.user.id === stored.user.id &&
-        current.token === stored.token,
-    );
+    const written = await this.write(next, stillStored);
     if (!written) {
-      const now = await this.get();
-      if (now === null) {
-        return {
-          outcome: "deleted",
-          pair: null,
-          diskPressure: null,
-          rejection: null,
-        };
-      }
-      return {
-        outcome:
-          now.user.id === expected.userId ? "superseded" : "user-mismatch",
-        pair: now,
-        diskPressure: null,
-        rejection: null,
-      };
+      return this.overtakenRotation(expected.userId);
     }
     return {
       outcome: "applied",
@@ -2427,6 +2463,41 @@ class MobileTokenStore implements ITokenStore {
       diskPressure: null,
       rejection: null,
     };
+  }
+
+  /** The answer to a rotation whose pair is no longer the stored one. */
+  private async overtakenRotation(userId: string): Promise<TokenRotateResult> {
+    const now = await this.get();
+    if (now === null) {
+      return {
+        outcome: "deleted",
+        pair: null,
+        diskPressure: null,
+        rejection: null,
+      };
+    }
+    return {
+      outcome: now.user.id === userId ? "superseded" : "user-mismatch",
+      pair: now,
+      diskPressure: null,
+      rejection: null,
+    };
+  }
+
+  /**
+   * The rotation code for a spend of `refreshToken`, saved before the request
+   * leaves; `null` when `guard` rejects the stored value. On the chain, so that
+   * two refreshes of one token send one code, and so that a login already
+   * replaced is not spent and its successor's code is not overwritten.
+   */
+  private prepareSpend(
+    refreshToken: string,
+    guard: (current: StoredCredentials | null) => boolean,
+  ): Promise<string | null> {
+    return this.serialize(async () => {
+      if (!guard(await this.get())) return null;
+      return this.rotationCodes.loadOrCreate(refreshToken);
+    });
   }
 
   delete(expectedToken: string | null | undefined): Promise<"kept" | void> {
@@ -2492,6 +2563,7 @@ class MobileTokenStore implements ITokenStore {
     this.cachedCredential = Promise.resolve(null);
     this.onSignInEnded?.();
     this.commit(null, true);
+    await this.rotationCodes.forget();
     await this.connectorReturnStore.endSession();
   }
 
@@ -2561,18 +2633,26 @@ class MobileTokenStore implements ITokenStore {
     });
     if (probe.kind === "network-error") return "retryable";
     if (probe.kind !== "valid") return "identity-unknown";
+    // Network round trips follow the read above: any commit meanwhile wins
+    // exactly as an existing credential does there, even one that left the
+    // store empty.
+    const stillEmpty = (current: StoredCredentials | null): boolean =>
+      current === null && this.commitSeq === start.seq;
+    const rotationCode = await this.prepareSpend(
+      legacy.refreshToken,
+      stillEmpty,
+    );
+    if (rotationCode === null) return "file-wins";
     const refreshed = await refreshOnceAbortable({
       authnBaseUrl: this.authnBaseUrl,
       token: legacy.token,
       refreshToken: legacy.refreshToken,
-      rotationCode: null,
+      rotationCode,
       clientKind: null,
       signal: null,
     });
     if (refreshed.kind === "network-error") return "retryable";
     if (refreshed.kind === "rejected") return "terminal-dead";
-    // Two network round trips: any commit meanwhile wins exactly as an
-    // existing credential does above, even one that left the store empty.
     const written = await this.write(
       {
         token: refreshed.token,
@@ -2580,7 +2660,7 @@ class MobileTokenStore implements ITokenStore {
         savedAt: new Date().toISOString(),
         user: credentialsIdentityFromAuthenticatedUser(probe.user),
       },
-      (current) => current === null && this.commitSeq === start.seq,
+      stillEmpty,
     );
     return written ? "committed" : "file-wins";
   }
@@ -2616,6 +2696,9 @@ class MobileTokenStore implements ITokenStore {
         this.onSignInEnded?.();
       }
       this.commit(credentials, true);
+      // Only a sign-in writes unguarded. A rotated pair keeps its code: if the
+      // write stored nothing (Android), the old token still needs it.
+      if (guard === null) await this.rotationCodes.forget();
       if (replaced) await this.connectorReturnStore.endSession();
       return true;
     });

@@ -3,6 +3,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useState,
   type EffectCallback,
 } from "react";
 import { cn } from "@/lib/utils";
@@ -29,6 +30,38 @@ export const PaneSurfaceActivityContext = createContext<PaneSurfaceActivity>({
   visible: true,
   focused: true,
 });
+
+/**
+ * Whether the pane had the focus while its surface was last on screen: the
+ * live value there, and the last one while the surface waits behind the
+ * screen. A reader is not drawn when its task leaves or returns; what it must
+ * stop doing behind the screen follows `SurfacePresenceContext` instead.
+ * `null` where nobody holds one.
+ */
+export const HeldPaneFocusContext = createContext<boolean | null>(null);
+
+/**
+ * What {@link HeldPaneFocusContext} provides: `focused` while the pane is on
+ * screen, and its last value there after.
+ */
+export function useProvidedHeldPaneFocus(
+  visible: boolean,
+  focused: boolean,
+): boolean {
+  const [held, setHeld] = useState(false);
+  if (!visible) return held;
+  // Kept in the draw that shows it: the first frame of a chat that comes back
+  // as the unfocused half of a split is already right.
+  if (held !== focused) setHeld(focused);
+  return focused;
+}
+
+/** {@link HeldPaneFocusContext}, or the live focus where none is held. */
+export function useHeldPaneFocused(): boolean {
+  const held = use(HeldPaneFocusContext);
+  if (held !== null) return held;
+  return use(PaneSurfaceActivityContext).focused && use(PaneVisibilityContext);
+}
 
 /**
  * The DOM node every pane-local, kept-mounted portal (comment composer,
@@ -132,6 +165,17 @@ export function usePaneFocused(): boolean {
   return focused && visible;
 }
 
+/**
+ * Whether an overlay that is `open` may present: {@link usePaneFocused}, asked
+ * only while it is open. A closed one reads nothing of its pane, so it is not
+ * drawn each time a pane or a task is switched.
+ */
+export function usePaneFocusedWhileOpen(open: boolean): boolean {
+  if (!open) return false;
+  const activity = use(PaneSurfaceActivityContext);
+  return use(PaneVisibilityContext) && activity.focused;
+}
+
 /** What {@link usePanePortalHostPresentation} puts on the host element. */
 export interface PanePortalHostProps {
   readonly "aria-hidden": boolean;
@@ -181,32 +225,6 @@ export function usePanePortalHostPresentation(
     // was a hook rather than dropping the attribute.
     className: cn(!focused && "invisible pointer-events-none"),
   };
-}
-
-/**
- * The pane guard every Radix content wrapper needs, in one place.
- *
- * A modal overlay drives `hideOthers` + scroll-lock while open, so a background
- * split pane un-presents it by unmounting. That unmount runs Radix FocusScope's
- * close-autofocus which — for a native/deep-link focus transfer, where Radix's
- * own handler does not `preventDefault` — restores focus into the now-background
- * pane, whose focus-capture then reactivates it. `paneFocused` decides whether
- * the content renders at all; `handleCloseAutoFocus` kills the focus-restore on
- * the way out. Outside a pane both default to the permissive answer, so an
- * ordinary app-global close behaves normally.
- *
- * Shared rather than restated per wrapper: five copies of the same three
- * statements is five chances for one to drift out of step with this reasoning.
- */
-export function usePaneAwareContentGuard(
-  onCloseAutoFocus: ((event: Event) => void) | undefined,
-): {
-  readonly paneFocused: boolean;
-  readonly handleCloseAutoFocus: (event: Event) => void;
-} {
-  const paneFocused = usePaneFocused();
-  const handleCloseAutoFocus = usePaneCloseAutoFocusGuard(onCloseAutoFocus);
-  return { paneFocused, handleCloseAutoFocus };
 }
 
 /**

@@ -1,11 +1,4 @@
-import {
-  lstat,
-  mkdir,
-  readdir,
-  realpath,
-  rmdir,
-  statfs,
-} from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, rmdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { dirname } from "node:path";
@@ -33,6 +26,7 @@ import {
 import { hostInstallRecordPath } from "@traycer/protocol/config/installation";
 import { LOCAL_CLI_VERSION } from "../../cli-version";
 import { isErrnoException } from "../../runner/errors";
+import { volumeFreeBytes } from "../../store/disk-room";
 import { isPackagedRun } from "../../store/well-known-cli";
 import { windowsCliEntryImage } from "../../store/windows-cli-entry-image";
 import { regularFileSha256 } from "./installed-participants";
@@ -222,15 +216,6 @@ export function bootstrapSecurer(
       platform,
       commands: platform === "win32" ? commands : NO_WINDOWS_COMMANDS,
     });
-}
-
-export async function volumeFreeBytes(path: string): Promise<number | null> {
-  try {
-    const stats = await statfs(path);
-    return Number(stats.bavail) * Number(stats.bsize);
-  } catch {
-    return null;
-  }
 }
 
 /**

@@ -75,10 +75,10 @@ export function mayWriteComments(handle: OpenEpicStoreHandle | null): boolean {
  * After every successful mutation the cached
  * `epic.listCommentThreads` query for the targeted artifact is invalidated,
  * so the sidebar + decoration plugin re-render against the host's
- * authoritative thread snapshot. We don't apply optimistic updates: the
- * host ack is fast and the underlying Y.Doc state propagates through the
- * `/stream` transport anyway, so optimistic mutation would just race the
- * incoming CRDT update.
+ * authoritative thread snapshot. The hooks change no list themselves: what a
+ * thread shows before its list has a write is the caller's
+ * (`lib/comments/pending-comment-sender.ts` for a new comment,
+ * `lib/comments/pending-thread-changes.ts` for a reply, an edit or a resolve).
  *
  * Each mutation captures the serving peer and viewer in `onMutate` so its
  * response updates the cache entry for that request.
@@ -338,6 +338,10 @@ export function useReplyToCommentThreadForClient(
   });
 }
 
+export type EditCommentVariables = EditCommentRequest & {
+  artifactType: CommentArtifactKind;
+};
+
 export function useEditCommentForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
@@ -349,9 +353,7 @@ export function useEditCommentForClient(
     client,
     method: "epic.editComment",
     idempotencyKey: writeKeyForVariables,
-    mapVariables: (
-      variables: EditCommentRequest & { artifactType: CommentArtifactKind },
-    ) => variables,
+    mapVariables: (variables: EditCommentVariables) => variables,
     options: {
       ...lifecycle,
       onSuccess: (_data, variables, ctx) => {
@@ -388,6 +390,10 @@ export function useDeleteCommentForClient(
   });
 }
 
+export type ResolveCommentThreadVariables = SetCommentThreadResolvedRequest & {
+  artifactType: CommentArtifactKind;
+};
+
 export function useSetCommentThreadResolvedForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
@@ -399,11 +405,7 @@ export function useSetCommentThreadResolvedForClient(
     client,
     method: "epic.setCommentThreadResolved",
     idempotencyKey: writeKeyForVariables,
-    mapVariables: (
-      variables: SetCommentThreadResolvedRequest & {
-        artifactType: CommentArtifactKind;
-      },
-    ) => variables,
+    mapVariables: (variables: ResolveCommentThreadVariables) => variables,
     options: {
       ...lifecycle,
       onSuccess: (_data, variables, ctx) => {

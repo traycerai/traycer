@@ -1,8 +1,4 @@
 import { useEffect, type ReactNode } from "react";
-import {
-  MobileStripFormContext,
-  type MobileStripForm,
-} from "@/components/layout/tabs/mobile-strip-form-context";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -127,6 +123,10 @@ import { createPageQueryClient } from "./page-query-client";
  * `&titles=long` gives the sections scene's Staging a title and a request
  * longer than an expanded strip's row, so their clip and fade have work to do.
  *
+ * `&view=bots` lists each task's live bots and threads under its row, Side tab
+ * view's "Tabs, bots and threads"; without it the list is the default, tabs
+ * only.
+ *
  * `&viewer=1` (with `?tasks=marks`) signs a person in and lists every row of
  * the marks scene as a team's task, "Everything at once" as one shared with
  * them, so each row draws the people icon beside its marks.
@@ -188,6 +188,9 @@ const PAIRS =
   new URLSearchParams(window.location.search).get("tasks") === "pairs";
 const WAITING_AGENTS =
   new URLSearchParams(window.location.search).get("agents") === "waiting";
+/** `&view=bots`: Side tab view set to list bots and threads under the tabs. */
+const BOTS_UNDER_TASKS =
+  new URLSearchParams(window.location.search).get("view") === "bots";
 /** `?tasks=marks`: the task list with every combination of marks a row holds. */
 const MARKS =
   new URLSearchParams(window.location.search).get("tasks") === "marks";
@@ -205,15 +208,6 @@ const LONG_TITLES =
 /** `?drawer=1`: the list as the phone's drawer draws it, each row's mark in its card opener. */
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
-/**
- * `?form=expanded`: the strip as the phone shell draws it, expanded, which
- * keeps the open tabs' rows rather than the task list.
- */
-const PHONE_FORM: MobileStripForm | null =
-  new URLSearchParams(window.location.search).get("form") === "expanded"
-    ? "expanded"
-    : null;
-
 /**
  * `?shell=touch`: the app column as the installed app's shell composes it, with
  * the phone header. `?shell=duo` is that on a screen that reports the open
@@ -239,9 +233,6 @@ const FACTORY_ID = new URLSearchParams(window.location.search).get("factory");
 /** `?drafts=1`: six stored drafts, plus Settings and History. */
 const DRAFT_TABS =
   new URLSearchParams(window.location.search).get("drafts") === "1";
-/** `?home=1` shows the system row for its `unread={null}` tone check. */
-const HOME_ROW =
-  new URLSearchParams(window.location.search).get("home") === "1";
 
 function TouchShell(): ReactNode {
   const { chrome, strip, drawer } = useShellStrip();
@@ -314,11 +305,12 @@ function bootTouchShell(): void {
 
 function seedScene(): void {
   useLayoutStore.setState({
-    arrangement: { ...DEFAULT_ARRANGEMENT, tabStripPlacement: EDGE },
+    arrangement: {
+      ...DEFAULT_ARRANGEMENT,
+      tabStripPlacement: EDGE,
+      sideTabView: BOTS_UNDER_TASKS ? "bots" : "tabs",
+    },
   });
-  if (HOME_ROW) {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-  }
   if (PAIRS) seedSideStripPairs();
   else if (MARKS) seedSideStripMarks(MARK_NAMES, UNREAD_NAME);
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
@@ -501,9 +493,7 @@ export function StripFixture(): ReactNode {
         <RootDndProvider>
           {EDGE === "left" ? margin : content}
           <TaskListInDrawerContext value={DRAWER}>
-            <MobileStripFormContext value={PHONE_FORM}>
-              <SideTabStrip edge={EDGE} ownsTitleBar={false} />
-            </MobileStripFormContext>
+            <SideTabStrip edge={EDGE} ownsTitleBar={false} />
           </TaskListInDrawerContext>
           {EDGE === "left" ? content : margin}
         </RootDndProvider>

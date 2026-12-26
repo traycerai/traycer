@@ -55,12 +55,11 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * The sandbox provider of the Details drawer: Status, History and a
- * sanitized Export for ONE sandbox, read from the control plane's row and
- * its cost ledger, never from the host. Reading it never wakes or spends.
+ * Status, History and a sanitized Export for ONE sandbox, read from the
+ * control plane's row and its cost ledger, never from the host. Reading it
+ * never wakes or spends.
  *
- * `sandbox-details-drawer.tsx` renders it wherever a sandbox's Details opens
- * (a row, the setup line, the hover card, a notification);
+ * Settings ▸ Hosts ▸ Overview draws it for a sandbox, and
  * `sandboxDetailsProvider` hands the same entry to the Settings Details
  * drawer as its `sandbox` kind.
  */

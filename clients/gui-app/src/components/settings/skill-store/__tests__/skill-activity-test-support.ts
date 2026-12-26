@@ -8,6 +8,7 @@ import {
 } from "./skill-store-test-support";
 
 export const NEW_WORDS = "New since you last looked";
+export const EARLIER_WORDS = "Earlier";
 
 function environmentOf(call: ShellCall): string {
   const caller = call.body.caller;
@@ -16,10 +17,7 @@ function environmentOf(call: ShellCall): string {
   return typeof caller.environmentId === "string" ? caller.environmentId : "";
 }
 
-export function postedSeen(
-  shell: SkillStoreShell,
-  environmentId: string,
-): boolean {
+function postedSeen(shell: SkillStoreShell, environmentId: string): boolean {
   return shell
     .callsTo("seen")
     .some((call) => environmentOf(call) === environmentId);
@@ -44,6 +42,7 @@ export function answerPeriod(
     readonly seenUpTo: number | null;
     readonly skills: readonly unknown[];
     readonly pullRequests: readonly unknown[];
+    readonly laterSaves?: readonly unknown[];
     readonly decisions?: readonly unknown[];
   },
 ): void {
@@ -61,7 +60,7 @@ export async function openActivity(user: UserEvent): Promise<HTMLElement> {
   return screen.findByRole("table", { name: "Activity" });
 }
 
-/** What a screen reader says of a cell: its pictures are hidden from it. */
+/** What a screen reader says of part of a row: its pictures are hidden from it. */
 function spoken(element: HTMLElement): string {
   const copy = element.cloneNode(true);
   if (!(copy instanceof HTMLElement)) throw new Error("not an element");
@@ -71,26 +70,40 @@ function spoken(element: HTMLElement): string {
   return said(copy).trim();
 }
 
-/** The rows under the heads. */
-export function rowsOf(table: HTMLElement): HTMLElement[] {
+/** The table's rows under its heads, headings among them. */
+function underHeads(table: HTMLElement): HTMLElement[] {
   return within(table).getAllByRole("row").slice(1);
+}
+
+function headingOf(row: HTMLElement): string | null {
+  const words = said(row).trim();
+  return words === NEW_WORDS || words === EARLIER_WORDS ? words : null;
+}
+
+/** The rows that tell what happened, without the headings over them. */
+export function rowsOf(table: HTMLElement): HTMLElement[] {
+  return underHeads(table).filter((row) => headingOf(row) === null);
+}
+
+/** Each heading's words and each row's name, top to bottom. */
+export function outlineOf(table: HTMLElement): string[] {
+  return underHeads(table).map((row) => headingOf(row) ?? readRow(row).name);
 }
 
 export function happenedIn(table: HTMLElement): string[] {
   return rowsOf(table).map((each) => readRow(each).happened);
 }
 
+/** A row's name, what happened, who and when: the spans of its one cell. */
+export function partsOf(row: HTMLElement): HTMLElement[] {
+  const line = within(row).getByRole("cell").firstElementChild;
+  if (line === null) throw new Error("the row's cell is empty");
+  return [...line.children].filter((part) => part instanceof HTMLElement);
+}
+
 export function readRow(row: HTMLElement) {
-  const [name, happened, who, when] = within(row)
-    .getAllByRole("cell")
-    .map(spoken);
-  return {
-    name: name.replace(NEW_WORDS, ""),
-    happened,
-    who,
-    when,
-    isNew: name.includes(NEW_WORDS),
-  };
+  const [name, happened, who, when] = partsOf(row).map(spoken);
+  return { name, happened, who, when };
 }
 
 export function rowSaying(table: HTMLElement, happened: string): HTMLElement {
@@ -99,11 +112,12 @@ export function rowSaying(table: HTMLElement, happened: string): HTMLElement {
   return row;
 }
 
-export async function viewRow(
+/** Presses the row, which is one button. */
+export async function openRow(
   user: UserEvent,
   row: HTMLElement,
 ): Promise<HTMLElement> {
-  await user.click(within(row).getByRole("button", { name: "View" }));
+  await user.click(within(row).getByRole("button"));
   return screen.findByRole("dialog");
 }
 

@@ -4,6 +4,7 @@ import type {
   GithubConnectorAccount,
   GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
+import type { TeamPageHarness } from "./team-configuration-test-support";
 
 export const SELECTED_TOOLS_SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
 export const CONNECTOR_SERVICES_PATH =
@@ -52,10 +53,10 @@ export const GITHUB_RETURN_PATHS = {
   choose: (attemptId: string) => `${RETURNS_BASE}/${attemptId}/choose`,
 } as const;
 
-/** The capability GitHub's list read, prepare and start each carry. */
+/** The capabilities GitHub's list read, prepare and start each carry. */
 export const GITHUB_CAPABILITY_HEADER = {
   name: "x-traycer-host-capabilities",
-  value: "github-connect",
+  value: "github-connect,github-account-list",
 } as const;
 
 export const GITHUB_SELECTION_VERSION = "5".repeat(64);
@@ -127,19 +128,17 @@ export function releasedGithubRow() {
 
 /**
  * The selection a v1 GitHub prepare freezes from the row the press rendered:
- * events for an install, person for Link my account. GitHub never selects tools.
+ * events alone. GitHub never selects tools.
  */
-export function githubSelection(
-  row: GithubConnectorSummary,
-  part: "events" | "person",
-) {
+export function githubSelection(row: GithubConnectorSummary) {
   return {
     catalogueId: "github",
     serverId: null,
-    part,
+    part: "events",
     selectionVersion: row.github.selectionVersion,
     offer: { tools: null, events: row.events.status },
     actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+    github: { trip: "connect" },
   } as const;
 }
 
@@ -162,28 +161,6 @@ export function githubConnectedResult(account: GithubConnectorAccount) {
     actionSnapshot: EMPTY_ACTION_SNAPSHOT,
     githubLink: githubConnectedLink(account),
   } as const;
-}
-
-interface GithubCandidate {
-  readonly installationId: string;
-  readonly accountLogin: string;
-  readonly accountType: string;
-}
-
-/** One approved account the picker offers, derived from `n` (1 to 9). */
-export function githubCandidate(n: number): GithubCandidate {
-  return {
-    installationId: `${n}${n}${n}${n}${n}${n}`,
-    accountLogin: `candidate-${n}`,
-    accountType: "Organization",
-  };
-}
-
-export function githubChooseResult(
-  candidates: readonly GithubCandidate[],
-  allowAnother: boolean,
-) {
-  return { kind: "choose-github", candidates, allowAnother } as const;
 }
 
 /** The v1 result of a person link whose settlement committed. */
@@ -219,6 +196,14 @@ export function managedGithubServer(account: GithubConnectorAccount) {
   };
 }
 
+/** Chooses "Disconnect from …" in the "⋯" of an account's own line. */
+export function chooseDisconnect(line: HTMLElement): void {
+  fireEvent.keyDown(within(line).getByRole("button", { name: /^More for / }), {
+    key: "Enter",
+  });
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Disconnect from / }));
+}
+
 /** Answers the open Disconnect question with its own Disconnect. */
 export function confirmDisconnect(): void {
   fireEvent.click(
@@ -239,4 +224,31 @@ export async function withHeldConnectorNotifications(run: () => Promise<void>) {
     notifyManager.setScheduler(defaultScheduler);
     for (const callback of held) callback();
   }
+}
+
+export const BASE = "/api/v3/environments/env-a";
+
+/** The reads under way, but those of the bots' own lists. */
+export function pageReadsUnderWay({ queryClient }: TeamPageHarness): number {
+  return queryClient.isFetching({
+    predicate: ({ queryKey }) => queryKey[0] !== "bot-connector-settings",
+  });
+}
+
+/** Where in the request log a request first appears, so two can be ordered. */
+export function requestIndex(
+  harness: TeamPageHarness,
+  method: string,
+  path: string,
+): number {
+  return harness.cloudRequests.findIndex(
+    (request) =>
+      request.method === method && new URL(request.url).pathname === path,
+  );
+}
+
+export function postPaths(harness: TeamPageHarness): string[] {
+  return harness.cloudRequests
+    .filter((request) => request.method === "POST")
+    .map((request) => new URL(request.url).pathname);
 }

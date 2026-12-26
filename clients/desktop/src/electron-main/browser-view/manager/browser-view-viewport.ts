@@ -1,3 +1,4 @@
+import { holdPlaceScript } from "@traycer/protocol/host/browser/viewport";
 import { randomUUID } from "node:crypto";
 import type { MouseInputEvent, Point, Rectangle, WebFrameMain } from "electron";
 import {
@@ -11,6 +12,7 @@ import type {
 } from "@traycer-clients/shared/platform/browser-view";
 import {
   GUEST_FRAMES_KEY,
+  GUEST_READING_PLACE_KEY,
   PRELOAD_WORLD_ID,
 } from "../../../ipc-contracts/guest-frames";
 import type { GuestFramePress } from "../../../ipc-contracts/guest-frame-press-channel";
@@ -46,11 +48,17 @@ import {
   type MouseSender,
 } from "./browser-view-mouse-aim";
 
+const VIEWPORT_TIMEOUT_MS = 4_000;
 const DENSITY_EPSILON = 1e-6;
 const DPR_READBACK_TOLERANCE = 1e-3;
 
 /** How long the person's mouse may rest on a phone-held tab before its density returns. */
-const MOUSE_IDLE_MS = 10_000;
+const MOUSE_IDLE_MS = 4_500;
+/**
+ * The same for a mouse that comes back within this time of such a rest. One
+ * that moves every few seconds would switch the picture at every pause.
+ */
+const MOUSE_BACK_IDLE_MS = 10_000;
 /**
  * How often to look whether that mouse is still over the tab. Longer than the
  * host's capture page takes to trust a size again, so a mouse going in and out
@@ -68,6 +76,8 @@ interface PersonMouse {
   timer: NodeJS.Timeout | null;
   pointer: Point;
   movedAt: number;
+  /** How long it may rest, fixed until this use ends. */
+  readonly idleMs: number;
   /** The page is being asked what the resting pointer is on. */
   isAsking: boolean;
 }
@@ -121,9 +131,23 @@ interface ViewportEntry {
   /** Held while an embedded page has a press that was sent from here. */
   mouseLease: BrowserDebugLease | null;
   guestZoomLimitsUnlocked: boolean;
+  /** Turning touch off, which a page that hangs takes once it runs again. */
+  touchOff: Promise<void>;
   /** Set while the person uses the mouse on the tab. */
   personMouse: PersonMouse | null;
+  /** When a mouse at rest last gave the enlargement back. */
+  mouseRestedAt: number;
   readonly mouseAim: BrowserViewMouseAim;
+  phoneFit: {
+    readonly owner: BrowserViewElectronViewport;
+    readonly requestId: string;
+    readonly revision: number;
+    clipped: boolean;
+    blocked: boolean;
+    held: boolean;
+    scrolling: boolean;
+    release: Promise<void> | null;
+  } | null;
   /** Whether density lands without its enlargement, for the person's mouse. */
   unenlarged: boolean;
   /** Density changes the window refused in a row. */
@@ -137,6 +161,8 @@ interface ViewportEntry {
   /** The looks for embedded pages in closed roots, one after the other. */
   frameLook: Promise<void>;
   isFrameLookQueued: boolean;
+  /** Asks the page for its size once more; set while an answer is awaited. */
+  askSizeAgain: (() => void) | null;
   work: Promise<void>;
 }
 
@@ -147,6 +173,7 @@ class ViewportNotDrawnError extends Error {}
 
 interface PendingPresentation {
   readonly entry: BrowserViewEntry;
+  readonly phoneFit: BrowserViewElectronViewport | null;
   readonly revision: number;
   readonly resolve: () => void;
   readonly reject: (error: Error) => void;
@@ -182,7 +209,37 @@ interface AskedPress {
 
 /** Orders native metrics with the persistent renderer guest's intrinsic size. */
 export class BrowserViewViewport {
+  private readonly reading = new WeakMap<BrowserViewEntry, string>();
+
+  private async tellGuest(
+    entry: BrowserViewEntry,
+    call: string,
+  ): Promise<void> {
+    // A busy, navigating or destroyed guest must never delay the viewport.
+    if (entry.webContents.isDestroyed()) return;
+    try {
+      await entry.webContents.executeJavaScriptInIsolatedWorld(
+        PRELOAD_WORLD_ID,
+        [{ code: `globalThis.${GUEST_READING_PLACE_KEY}?.${call}` }],
+        false,
+      );
+    } catch {
+      /* The frame can disappear with a pending viewport change. */
+    }
+  }
+
+  abandonReadingPlace(entry: BrowserViewEntry): void {
+    const id = this.reading.get(entry);
+    if (id === undefined) return;
+    this.reading.delete(entry);
+    void this.tellGuest(entry, `cancel("${id}")`);
+  }
+
   private readonly states = new Map<BrowserViewEntry, ViewportEntry>();
+  private readonly captures = new WeakMap<
+    BrowserViewEntry,
+    { blocked: boolean }
+  >();
   private readonly pending = new Map<string, PendingPresentation>();
   private phoneDensity: BrowserViewPhoneDensityOptions | null = null;
   private lastPointer: Point | null = null;
@@ -218,6 +275,73 @@ export class BrowserViewViewport {
     resolveTarget: (windowId: string) => BrowserViewZoomLockTarget | null,
   ): void {
     this.embedderZoomLockTarget = resolveTarget;
+  }
+
+  /** The helper can reopen while one native capture still owns the drawing. */
+  attachPhoneFit(entry: BrowserViewEntry) {
+    const capture = { blocked: false };
+    this.captures.set(entry, capture);
+    const current = () =>
+      this.captures.get(entry) === capture && this.entries.isCurrent(entry);
+    const fit = this.states.get(entry)?.phoneFit;
+    if (fit?.blocked) this.setFitBlocked(entry, fit, false);
+    return {
+      probe: (expression: string): (() => void) | null => {
+        if (capture.blocked || !current()) return null;
+        const state = this.states.get(entry);
+        const drawing = state?.phoneFit;
+        const viewport = state?.confirmed;
+        if (
+          !state ||
+          !drawing?.clipped ||
+          !viewport ||
+          state.rescaling ||
+          state.latest !== drawing.owner
+        )
+          return null;
+        const { width, height } = viewport.geometry;
+        if (
+          expression !==
+          `window.__traycerCaptureHelper.matchesViewport(${width}, ${height})`
+        )
+          return null;
+        return () => {
+          if (
+            !current() ||
+            capture.blocked ||
+            state.phoneFit !== drawing ||
+            state.latest !== drawing.owner ||
+            state.confirmed !== viewport ||
+            !drawing.clipped ||
+            state.rescaling
+          )
+            return;
+          capture.blocked = true;
+          this.setFitBlocked(entry, drawing, true);
+        };
+      },
+      detach: () => {
+        if (current()) this.captures.delete(entry);
+      },
+    };
+  }
+
+  private setFitBlocked(
+    entry: BrowserViewEntry,
+    fit: NonNullable<ViewportEntry["phoneFit"]>,
+    blocked: boolean,
+  ): void {
+    fit.blocked = blocked;
+    this.send(
+      entry.identity.lifecycleWindowId,
+      RunnerHostEvent.browserViewGuestViewportRequested,
+      {
+        registrationId: entry.identity.registrationId,
+        requestId: fit.requestId,
+        revision: fit.revision,
+        fitBlocked: blocked,
+      },
+    );
   }
 
   isTouchConfirmed(entry: BrowserViewEntry): boolean {
@@ -300,6 +424,12 @@ export class BrowserViewViewport {
     await this.relockEmbedderZoomLimits(entry);
   }
 
+  /**
+   * Whether touch is on after it. Turning it off is waited for no longer than a
+   * layout: a page that hangs ends it once it runs again. Turning it on has no
+   * limit: nothing would ask for the layout again, and the phone would keep the
+   * computer's.
+   */
   private async applyTouchMode(
     entry: BrowserViewEntry,
     state: ViewportEntry,
@@ -310,6 +440,7 @@ export class BrowserViewViewport {
     if (enabled) {
       const debug = this.resolveDebugSession(entry, true);
       if (debug === null) return false;
+      await state.touchOff;
       state.touchLease ??= debug.acquireBare();
       await state.touchLease.ready();
       if (checkCurrent) this.requireCurrent(entry, state, input);
@@ -320,6 +451,37 @@ export class BrowserViewViewport {
       if (checkCurrent) this.requireCurrent(entry, state, input);
       return debug.isTouchApplied();
     }
+    const off = state.touchOff.then(() =>
+      this.turnTouchOff(entry, state, input, checkCurrent),
+    );
+    state.touchOff = off.catch(() => undefined);
+    await withinViewportDeadline(
+      () => off,
+      () =>
+        new ViewportNotDrawnError(
+          "The browser did not turn touch off in time.",
+        ),
+    ).catch((error: unknown) => {
+      if (!(error instanceof ViewportNotDrawnError)) throw error;
+      log.warn("[browser-view] touch is turned off late", {
+        error: describeLogError(error),
+      });
+      // The lease stays, so the next layout turns it off again.
+      void off.catch((lateError: unknown) => {
+        log.warn("[browser-view] touch may be on until the next layout", {
+          error: describeLogError(lateError),
+        });
+      });
+    });
+    return false;
+  }
+
+  private async turnTouchOff(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+    input: BrowserViewElectronViewport,
+    checkCurrent: boolean,
+  ): Promise<void> {
     const debug = this.resolveDebugSession(entry, false);
     if (debug !== null) {
       await debug.resetTouchViewport();
@@ -328,7 +490,6 @@ export class BrowserViewViewport {
     await this.syncGuestTouchZoomLimits(entry, state, false);
     state.touchLease?.release();
     state.touchLease = null;
-    return false;
   }
 
   private windowZoom(entry: BrowserViewEntry): number {
@@ -405,6 +566,7 @@ export class BrowserViewViewport {
     mouse: MouseInputEvent,
     pressSender: MouseSender | null,
   ): MouseSender | "taken" {
+    if (mouse.type === "mouseDown") this.abandonReadingPlace(entry);
     const aim = this.states.get(entry)?.mouseAim;
     if (aim === undefined || this.phoneDensity === null) return "other";
     // The press that guards the agent's focus is nobody's, wherever it lands.
@@ -461,11 +623,18 @@ export class BrowserViewViewport {
     if (state === undefined || !isPhoneHeld(state.confirmed) || !isPersons) {
       return false;
     }
+    // Changing density on hover would fit the whole page again, moving
+    // the target under the pointer. Enlarged presses already route by frame.
+    if (state.phoneFit?.clipped && state.personMouse === null) return false;
     const use = (state.personMouse ??= {
       buttonsDown: new Set(),
       timer: null,
       pointer,
       movedAt: 0,
+      idleMs:
+        Date.now() - state.mouseRestedAt < MOUSE_BACK_IDLE_MS
+          ? MOUSE_BACK_IDLE_MS
+          : MOUSE_IDLE_MS,
       isAsking: false,
     });
     use.pointer = pointer;
@@ -510,7 +679,7 @@ export class BrowserViewViewport {
             return;
           }
           this.watchPersonMouse(entry, state);
-          if (Date.now() - use.movedAt >= MOUSE_IDLE_MS && !use.isAsking)
+          if (Date.now() - use.movedAt >= use.idleMs && !use.isAsking)
             void this.endRestingMouse(entry, state, use);
         }, MOUSE_CHECK_MS);
   }
@@ -549,7 +718,10 @@ export class BrowserViewViewport {
       return;
     }
     if (isOnFrame) use.movedAt = Date.now();
-    else this.endPersonMouse(entry, state);
+    else {
+      state.mouseRestedAt = Date.now();
+      this.endPersonMouse(entry, state);
+    }
   }
 
   /** Reads the mouse of the window's own page, which can get a tab's press. */
@@ -561,6 +733,7 @@ export class BrowserViewViewport {
       if (!isButtonEvent(mouse) || !WINDOW_BUTTONS.has(buttonOf(mouse))) return;
       for (const [entry, { mouseAim }] of this.states) {
         if (entry.identity.lifecycleWindowId !== windowId) continue;
+        if (mouse.type === "mouseDown") this.abandonReadingPlace(entry);
         if (mouse.type === "mouseUp") mouseAim.takeWindowRelease(mouse);
         else
           mouseAim.takeWindowPress(mouse, () => this.askWindow(entry, mouse));
@@ -798,6 +971,7 @@ export class BrowserViewViewport {
 
   /** Whether `pointer`, on the screen, is over the page as the window draws it. */
   private isOnPage(state: ViewportEntry, pointer: Point): boolean {
+    if (state.phoneFit?.clipped) return false;
     const placement = state.mouseAim.placement();
     if (placement === null || state.confirmed === null) return false;
     const { corner, squeeze } = placement;
@@ -871,6 +1045,9 @@ export class BrowserViewViewport {
         });
         return;
       }
+      // Finger settlement can precede the end of a fling. The renderer
+      // must keep the same request until both have finished.
+      if (state.phoneFit?.held) return;
       const previous = state.unenlarged;
       state.unenlarged = unenlarged;
       state.rescaling = true;
@@ -952,8 +1129,11 @@ export class BrowserViewViewport {
       densityLease: null,
       touchLease: null,
       guestZoomLimitsUnlocked: false,
+      touchOff: Promise.resolve(),
       personMouse: null,
+      mouseRestedAt: 0,
       mouseLease: null,
+      phoneFit: null,
       mouseAim: new BrowserViewMouseAim(
         (aimed) => this.sendPersonMouse(entry, aimed),
         () => {
@@ -968,6 +1148,7 @@ export class BrowserViewViewport {
       rescaling: false,
       frameLook: Promise.resolve(),
       isFrameLookQueued: false,
+      askSizeAgain: null,
       work: Promise.resolve(),
     };
     if (
@@ -978,11 +1159,27 @@ export class BrowserViewViewport {
         new Error("A newer viewport request already exists."),
       );
     }
+    this.abandonReadingPlace(entry);
     state.latest = input;
     this.states.set(entry, state);
     this.readWindowMouse(entry.identity.lifecycleWindowId);
     const applied = state.work.then(async () => {
       this.requireCurrent(entry, state, input);
+      const previous = state.confirmed;
+      if (
+        previous !== null &&
+        previous.remoteHolder !== input.remoteHolder &&
+        !state.unconfirmedAfterFailure &&
+        !entry.debugSession?.isTouchBusy() &&
+        !entry.debugSession?.isPageChanging()
+      ) {
+        const id = randomUUID();
+        this.reading.set(entry, id);
+        void this.tellGuest(
+          entry,
+          `begin("${id}", ${Date.now() + VIEWPORT_TIMEOUT_MS}, ${previous.geometry.width}, ${holdPlaceScript({ desktop: true })})`,
+        );
+      }
       if (
         isLocalFitResize(state.confirmed, state.unconfirmedAfterFailure, input)
       ) {
@@ -1022,6 +1219,15 @@ export class BrowserViewViewport {
         }
         this.releaseUnusedDensityLease(state);
         this.requireCurrent(entry, state, input);
+        const id = this.reading.get(entry);
+        if (id !== undefined) {
+          if (
+            entry.debugSession?.isTouchBusy() ||
+            entry.debugSession?.isPageChanging()
+          )
+            this.abandonReadingPlace(entry);
+          else void this.tellGuest(entry, `finish("${id}", ${geometry.width})`);
+        }
         state.confirmed = { ...input, geometry, touch: appliedTouch };
         state.requestedDpr = input.geometry.dpr;
         state.refusedChanges = 0;
@@ -1031,6 +1237,7 @@ export class BrowserViewViewport {
         this.refreshDensity(entry, state);
         return geometry;
       } catch (error) {
+        this.abandonReadingPlace(entry);
         if (
           input.intent.mode === "fit" &&
           !input.remoteHolder &&
@@ -1075,9 +1282,11 @@ export class BrowserViewViewport {
         throw error;
       }
     });
+    // The next change waits for a late end of turning touch off: a page that
+    // still hangs would refuse its layout, and nothing would ask for it again.
     state.work = applied.then(
-      () => undefined,
-      () => undefined,
+      () => state.touchOff,
+      () => state.touchOff,
     );
     return applied;
   }
@@ -1106,9 +1315,67 @@ export class BrowserViewViewport {
     return work;
   }
 
+  // Changing the guest transform between two touches changes Chromium's
+  // mapping of the second point. Its scroll end includes the glide.
+  observeGuestTouch(
+    entry: BrowserViewEntry,
+    type:
+      | "touchStart"
+      | "touchCancel"
+      | "gestureScrollBegin"
+      | "gestureScrollEnd",
+  ): void {
+    const fit = this.states.get(entry)?.phoneFit;
+    if (!fit) return;
+    if (type === "touchStart") {
+      const debug = entry.debugSession;
+      if (!debug?.isTouchBusy()) return;
+      const release = debug.whenTouchSettled();
+      if (fit.release === release) return;
+      fit.release = release;
+      void release.then(() => {
+        if (this.states.get(entry)?.phoneFit !== fit || fit.release !== release)
+          return;
+        fit.release = null;
+        this.syncFitHold(entry, fit);
+      });
+    } else {
+      if (!fit.held) return;
+      fit.scrolling = type === "gestureScrollBegin";
+    }
+    this.syncFitHold(entry, fit);
+  }
+
+  private syncFitHold(
+    entry: BrowserViewEntry,
+    fit: NonNullable<ViewportEntry["phoneFit"]>,
+  ): void {
+    const held = fit.scrolling || fit.release !== null;
+    if (held === fit.held) return;
+    fit.held = held;
+    const state = this.states.get(entry);
+    if (state && !held) this.refreshDensity(entry, state);
+    this.send(
+      entry.identity.lifecycleWindowId,
+      RunnerHostEvent.browserViewGuestViewportRequested,
+      {
+        registrationId: entry.identity.registrationId,
+        requestId: fit.requestId,
+        holdScale: held,
+      },
+    );
+  }
+
   /** The tab shows another document now. */
   noteDocumentReplaced(entry: BrowserViewEntry): void {
-    this.states.get(entry)?.mouseAim.dropHeld();
+    const state = this.states.get(entry);
+    state?.mouseAim.dropHeld();
+    if (state?.phoneFit) {
+      state.phoneFit.scrolling = false;
+      state.phoneFit.release = null;
+      this.syncFitHold(entry, state.phoneFit);
+    }
+    state?.askSizeAgain?.();
   }
 
   /** Whether recovery changed page zoom after navigation published status. */
@@ -1193,10 +1460,31 @@ export class BrowserViewViewport {
   reportPresentation(
     windowId: string,
     result: BrowserViewGuestViewportResult,
-  ): void {
+  ): void | Promise<void> {
     const pending = this.pending.get(result.requestId);
+    if (pending === undefined) {
+      if (!result.applied || result.clipped === undefined) return;
+      for (const [entry, state] of this.states) {
+        if (
+          state.phoneFit?.requestId === result.requestId &&
+          state.phoneFit.revision === result.revision &&
+          entry.identity.lifecycleWindowId === windowId &&
+          entry.identity.registrationId === result.registrationId &&
+          this.entries.isCurrent(entry)
+        ) {
+          if (result.beforeFitShrink) {
+            if (state.phoneFit.clipped && state.phoneFit.owner === state.latest)
+              return entry.debugSession?.cancelTouchForFitChange();
+            return;
+          }
+          this.notePresentation(entry, state, result);
+          return;
+        }
+      }
+      return;
+    }
     if (
-      pending === undefined ||
+      result.beforeFitShrink ||
       pending.entry.identity.lifecycleWindowId !== windowId ||
       pending.entry.identity.registrationId !== result.registrationId ||
       pending.revision !== result.revision
@@ -1204,20 +1492,25 @@ export class BrowserViewViewport {
       return;
     this.pending.delete(result.requestId);
     clearTimeout(pending.timer);
-    if (result.applied && this.entries.isCurrent(pending.entry)) {
-      const corner =
-        result.corner === null
-          ? null
-          : (this.phoneDensity?.windowScreenPoint(windowId, result.corner) ??
-            null);
-      const state = this.states.get(pending.entry);
-      // The box is in the window's pixels: the page's own times its zoom, or
-      // with phone density the page's own.
-      const { entry } = pending;
-      const pageScale =
-        this.windowZoom(entry) *
-        (state?.density === null ? this.pageZoom(entry) : 1);
-      state?.mouseAim.noteDrawn(corner, result.squeeze * pageScale);
+    const { entry } = pending;
+    const state = this.states.get(entry);
+    if (
+      result.applied &&
+      state !== undefined &&
+      this.entries.isCurrent(entry)
+    ) {
+      if (pending.phoneFit)
+        state.phoneFit = {
+          owner: pending.phoneFit,
+          requestId: result.requestId,
+          revision: result.revision,
+          clipped: false,
+          blocked: this.captures.get(entry)?.blocked === true,
+          held: false,
+          scrolling: false,
+          release: null,
+        };
+      this.notePresentation(entry, state, result);
       pending.resolve();
     } else {
       pending.reject(
@@ -1226,9 +1519,37 @@ export class BrowserViewViewport {
     }
   }
 
+  private notePresentation(
+    entry: BrowserViewEntry,
+    state: ViewportEntry,
+    result: BrowserViewGuestViewportResult,
+  ): void {
+    const windowId = entry.identity.lifecycleWindowId;
+    const corner =
+      result.corner === null
+        ? null
+        : (this.phoneDensity?.windowScreenPoint(windowId, result.corner) ??
+          null);
+    const pageScale =
+      this.windowZoom(entry) *
+      (state.density === null ? this.pageZoom(entry) : 1);
+    state.mouseAim.noteDrawn(corner, result.squeeze * pageScale);
+    if (state.phoneFit !== null) {
+      state.phoneFit.clipped = result.clipped === true;
+      if (
+        state.phoneFit.clipped &&
+        state.personMouse &&
+        !hasButtonDown(state.personMouse)
+      )
+        this.endPersonMouse(entry, state);
+    }
+  }
+
   forget(entry: BrowserViewEntry): void {
     const state = this.states.get(entry);
+    this.abandonReadingPlace(entry);
     this.states.delete(entry);
+    this.captures.delete(entry);
     if (state !== undefined) {
       forgetPersonMouse(state);
       state.density = null;
@@ -1271,6 +1592,11 @@ export class BrowserViewViewport {
     entry: BrowserViewEntry,
     state: ViewportEntry,
   ): Promise<void> {
+    // Not awaited: a page that answers nothing would hold up the caller.
+    if (state.touchLease !== null && state.latest.touch !== true) {
+      void entry.debugSession?.resetPageScale();
+      void entry.debugSession?.setTouchEmulation(false).catch(() => undefined);
+    }
     await this.teardownDensityState(entry, state);
     state.confirmed = null;
     state.unconfirmedAfterFailure = true;
@@ -1280,6 +1606,7 @@ export class BrowserViewViewport {
     entry: BrowserViewEntry,
     state: ViewportEntry,
   ): Promise<void> {
+    state.phoneFit = null;
     const hadDensity = state.density !== null || state.densityLease !== null;
     state.density = null;
     const { webContents } = entry;
@@ -1395,6 +1722,12 @@ export class BrowserViewViewport {
     const windowZoom = this.windowZoom(entry);
     const target =
       input.intent.mode === "fixed" ? input.intent : input.geometry;
+    // The density override can yield to a newer request before this box is drawn.
+    const phoneFit = isPhoneHeld(input) && input.intent.mode === "fit";
+    const owner =
+      phoneFit && state.latest.revision === input.revision
+        ? state.latest
+        : null;
     const density = this.densityFor(entry, input, state.unenlarged);
     const isRemoteChange =
       state.confirmed?.remoteHolder === true || input.remoteHolder;
@@ -1437,8 +1770,10 @@ export class BrowserViewViewport {
             width: Math.max(1, Math.round(target.width * boxScale)),
             height: Math.max(1, Math.round(target.height * boxScale)),
             remoteHolder: input.remoteHolder,
+            ...(phoneFit && { phoneFit }),
             densityScale: boxScale,
           },
+          owner,
           signal,
         );
         signal.throwIfAborted();
@@ -1455,6 +1790,7 @@ export class BrowserViewViewport {
       }
     }
 
+    state.phoneFit = null;
     const hadDensity = state.density !== null || state.densityLease !== null;
     state.density = null;
     state.mouseAim.beginChange(
@@ -1510,7 +1846,9 @@ export class BrowserViewViewport {
             width,
             height,
             remoteHolder: input.remoteHolder,
+            ...(phoneFit && { phoneFit }),
           },
+          owner,
           signal,
         );
         signal.throwIfAborted();
@@ -1621,16 +1959,32 @@ export class BrowserViewViewport {
       : geometry;
   }
 
+  /**
+   * Asks the page's frame: `webContents.executeJavaScript` holds a script back
+   * until the page has loaded. The frame's answer is lost when the tab changes
+   * to another document, which is then asked instead.
+   */
   private evaluateGeometry(
     entry: BrowserViewEntry,
     expression: string,
   ): Promise<BrowserViewportGeometry> {
+    const state = this.states.get(entry);
+    if (state === undefined)
+      return Promise.reject(
+        new Error("The browser tab is no longer available."),
+      );
+    const answer = Promise.withResolvers<unknown>();
+    const ask = (): void => {
+      const page = entry.webContents.mainFrame ?? entry.webContents;
+      page
+        .executeJavaScript(expression, false)
+        .then(answer.resolve, answer.reject);
+    };
+    state.askSizeAgain = ask;
     return withinViewportDeadline(
       async (signal) => {
-        const value = await entry.webContents.executeJavaScript(
-          expression,
-          false,
-        );
+        ask();
+        const value = await answer.promise;
         signal.throwIfAborted();
         const parsed = browserViewportGeometrySchema.safeParse(value);
         if (!parsed.success)
@@ -1638,7 +1992,10 @@ export class BrowserViewViewport {
         return parsed.data;
       },
       () => new Error("The browser did not apply its viewport in time."),
-    );
+    ).finally(() => {
+      // A layout that gave up can leave its read waiting beside the next one's.
+      if (state.askSizeAgain === ask) state.askSizeAgain = null;
+    });
   }
 
   private present(
@@ -1647,10 +2004,13 @@ export class BrowserViewViewport {
       BrowserViewGuestViewportRequested,
       "requestId" | "registrationId"
     >,
+    owner: BrowserViewElectronViewport | null,
     signal: AbortSignal,
   ): Promise<void> {
     const requestId = randomUUID();
     const { revision } = presentation;
+    const state = this.states.get(entry);
+    if (state !== undefined) state.phoneFit = null;
     const windowId = entry.identity.lifecycleWindowId;
     let onAbort: (() => void) | null = null;
     const acknowledged = new Promise<void>((resolve, reject) => {
@@ -1661,7 +2021,7 @@ export class BrowserViewViewport {
             "The browser did not confirm its viewport in time.",
           ),
         );
-      }, 4_000);
+      }, VIEWPORT_TIMEOUT_MS);
       onAbort = (): void => {
         if (!this.pending.delete(requestId)) return;
         clearTimeout(timer);
@@ -1685,7 +2045,14 @@ export class BrowserViewViewport {
         return;
       }
       signal.addEventListener("abort", onAbort, { once: true });
-      this.pending.set(requestId, { entry, revision, resolve, reject, timer });
+      this.pending.set(requestId, {
+        entry,
+        revision,
+        phoneFit: owner,
+        resolve,
+        reject,
+        timer,
+      });
       const sent = this.send(
         windowId,
         RunnerHostEvent.browserViewGuestViewportRequested,
@@ -1693,6 +2060,8 @@ export class BrowserViewViewport {
           requestId,
           registrationId: entry.identity.registrationId,
           ...presentation,
+          ...(presentation.phoneFit &&
+            this.captures.get(entry)?.blocked && { fitBlocked: true }),
         },
       );
       if (
@@ -1831,7 +2200,7 @@ function withinViewportDeadline<T>(
       const error = timedOut();
       controller.abort(error);
       reject(error);
-    }, 4_000);
+    }, VIEWPORT_TIMEOUT_MS);
   });
   return Promise.race([work(controller.signal), timeout]).finally(() => {
     if (timer !== null) clearTimeout(timer);

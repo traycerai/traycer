@@ -35,6 +35,16 @@ function dialogTitle(request: StepUpPromptRequest): string {
     : "Verify session sign-out";
 }
 
+/** What signing out everywhere does besides, or null. */
+function stopsSandboxesLine(
+  request: StepUpPromptRequest,
+  mayStopSandboxes: boolean,
+): string | null {
+  return request.purpose === "global-revoke" && mayStopSandboxes
+    ? "This also stops your sandboxes and ends the work running on them."
+    : null;
+}
+
 function sentCodeDescription(request: StepUpPromptRequest): string {
   return request.purpose === "global-revoke"
     ? "Enter the code sent to your email before signing out every session."
@@ -60,6 +70,8 @@ export function StepUpChallengeDialog(props: {
   readonly request: StepUpPromptRequest | null;
   /** Without a saved address no code can be sent; the account signs in again. */
   readonly hasSavedEmail: boolean;
+  /** Whether signing out everywhere has a sandbox to stop. */
+  readonly mayStopSandboxes: boolean;
   readonly onVerified: (credential: StepUpCredential) => void;
   readonly onCancel: () => void;
   readonly onSignInAgain: () => void;
@@ -67,10 +79,12 @@ export function StepUpChallengeDialog(props: {
   if (props.request === null) {
     return null;
   }
+  const alsoStops = stopsSandboxesLine(props.request, props.mayStopSandboxes);
   if (!props.hasSavedEmail) {
     return (
       <StepUpSignInAgainDialog
         request={props.request}
+        alsoStops={alsoStops}
         onCancel={props.onCancel}
         onSignInAgain={props.onSignInAgain}
       />
@@ -80,6 +94,7 @@ export function StepUpChallengeDialog(props: {
     <StepUpChallengeDialogActive
       key={props.request.id}
       request={props.request}
+      alsoStops={alsoStops}
       onVerified={props.onVerified}
       onCancel={props.onCancel}
     />
@@ -88,6 +103,7 @@ export function StepUpChallengeDialog(props: {
 
 function StepUpSignInAgainDialog(props: {
   readonly request: StepUpPromptRequest;
+  readonly alsoStops: string | null;
   readonly onCancel: () => void;
   readonly onSignInAgain: () => void;
 }) {
@@ -102,10 +118,13 @@ function StepUpSignInAgainDialog(props: {
     >
       <DialogContent
         className="w-[min(92vw,26rem)] sm:max-w-md"
-        aria-describedby={undefined}
+        {...(props.alsoStops === null ? { "aria-describedby": undefined } : {})}
       >
         <DialogHeader>
           <DialogTitle>{dialogTitle(props.request)}</DialogTitle>
+          {props.alsoStops === null ? null : (
+            <DialogDescription>{props.alsoStops}</DialogDescription>
+          )}
         </DialogHeader>
         <DialogFooter>
           <Button
@@ -138,6 +157,7 @@ type ChallengeStatus = "sending" | "sent" | "unsent";
 
 function StepUpChallengeDialogActive(props: {
   readonly request: StepUpPromptRequest;
+  readonly alsoStops: string | null;
   readonly onVerified: (credential: StepUpCredential) => void;
   readonly onCancel: () => void;
 }) {
@@ -257,7 +277,12 @@ function StepUpChallengeDialogActive(props: {
       >
         <DialogHeader>
           <DialogTitle>{dialogTitle(props.request)}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
+          <DialogDescription>
+            {description}
+            {props.alsoStops === null ? null : (
+              <span className="block">{props.alsoStops}</span>
+            )}
+          </DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={handleSubmit}>
           <div className="space-y-2">

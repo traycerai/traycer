@@ -144,19 +144,7 @@ function ZoomMenu(props: {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem disabled={!zoom.canZoomIn} onSelect={zoom.onZoomIn}>
-          Zoom in
-        </DropdownMenuItem>
-        <DropdownMenuItem disabled={!zoom.canZoomOut} onSelect={zoom.onZoomOut}>
-          Zoom out
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={zoom.onFit}>Fit to screen</DropdownMenuItem>
-        <DropdownMenuSeparator />
-        {ZOOM_PRESETS.map((preset) => (
-          <DropdownMenuItem key={preset} onSelect={() => zoom.onZoom(preset)}>
-            {preset * 100}%
-          </DropdownMenuItem>
-        ))}
+        <CanvasZoomItems zoom={zoom} />
         {props.viewOnly ? null : (
           <>
             <DropdownMenuSeparator />
@@ -176,6 +164,26 @@ function ZoomMenu(props: {
         )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+export function CanvasZoomItems({ zoom }: { readonly zoom: CanvasZoomModel }) {
+  return (
+    <>
+      <DropdownMenuItem disabled={!zoom.canZoomIn} onSelect={zoom.onZoomIn}>
+        Zoom in
+      </DropdownMenuItem>
+      <DropdownMenuItem disabled={!zoom.canZoomOut} onSelect={zoom.onZoomOut}>
+        Zoom out
+      </DropdownMenuItem>
+      <DropdownMenuItem onSelect={zoom.onFit}>Fit to screen</DropdownMenuItem>
+      <DropdownMenuSeparator />
+      {ZOOM_PRESETS.map((preset) => (
+        <DropdownMenuItem key={preset} onSelect={() => zoom.onZoom(preset)}>
+          {preset * 100}%
+        </DropdownMenuItem>
+      ))}
+    </>
   );
 }
 

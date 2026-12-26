@@ -167,6 +167,25 @@ function claimedDispatchShape(
   );
 }
 
+/**
+ * A claim sends the message's own settings. Where the person chose no account,
+ * delivery chooses it from the sandbox's list, so only the account may differ.
+ */
+function claimedSettingsMatch(
+  sent: PreferenceFieldRecord,
+  claimed: PreferenceFieldRecord,
+  accountFollowsDefault: boolean,
+): boolean {
+  if (jsonValuesEqual(sent, claimed)) return true;
+  return (
+    accountFollowsDefault &&
+    (claimed.profileId === null ||
+      (typeof claimed.profileId === "string" &&
+        claimed.profileId.trim().length > 0)) &&
+    jsonValuesEqual({ ...sent, profileId: claimed.profileId }, claimed)
+  );
+}
+
 /** The optional presence, observation, Retry and Stop fields a driver adds to a record. */
 function driverMetadataValid(
   value: PreferenceFieldRecord,
@@ -327,7 +346,14 @@ export function pendingLandingDriverRecord(
     if (!isFieldRecord(value.settings) || !isFieldRecord(input.settings))
       return null;
     // A different resolved model needs independent catalog evidence; hold it here.
-    if (!jsonValuesEqual(value.settings, input.settings)) return null;
+    if (
+      !claimedSettingsMatch(
+        value.settings,
+        input.settings,
+        value.accountFollowsDefault === true,
+      )
+    )
+      return null;
     if (
       message === null ||
       message === undefined ||

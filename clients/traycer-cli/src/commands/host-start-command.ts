@@ -1,10 +1,6 @@
 import type { CommandContext } from "../runner/runner";
 import { keepConsoleOffStdout } from "../runner/output";
 import {
-  formatCredentialProvisionNote,
-  maybeProvisionCredential,
-} from "../host/install-auth";
-import {
   runHostStart,
   type RunHostStartDeps,
   type RunHostStartOptions,
@@ -23,6 +19,10 @@ export async function runHostStartCommand(
       "serviceLabel" in options || "probe" in options
         ? null
         : async () => {
+            // Late: only a start by hand signs the host in, and the program
+            // text this pulls in would otherwise stay with every supervisor.
+            const { formatCredentialProvisionNote, maybeProvisionCredential } =
+              await import("../host/install-auth");
             // Preserve the supervisor's single progress event. The actual
             // advisory outcome goes to the existing logger and human note.
             const credentialProvision = await maybeProvisionCredential(

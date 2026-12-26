@@ -30,7 +30,6 @@ import {
   isHistoryPath,
   parseHistorySearch,
 } from "@/lib/history-search";
-import { armHistoryModalScope } from "@/lib/history-scope-handoff";
 import { createPersistentMemoryHistory } from "@/lib/persistent-history";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 import { epicPathname } from "@/lib/routes";
@@ -179,7 +178,6 @@ beforeEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   searchControl.current = null;
   __resetTabNavigationControllerForTesting();
 });
@@ -193,7 +191,6 @@ afterEach(() => {
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
   useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
-  armHistoryModalScope("all");
   __resetTabNavigationControllerForTesting();
 });
 
@@ -270,11 +267,11 @@ describe("the History search memory across links", () => {
     });
 
     act(() => {
-      router.history.push("/epics?historyQuery=foo&historyScope=tasks");
+      router.history.push("/epics?historyQuery=foo&historySort=oldest");
     });
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({
-        historyScope: "tasks",
+        historySort: "oldest",
       });
     });
     act(() => {

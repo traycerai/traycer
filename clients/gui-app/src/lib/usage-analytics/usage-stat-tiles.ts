@@ -1,5 +1,6 @@
 import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
 import type { UsageBucket } from "@/lib/usage-analytics/usage-chart-data";
+import { leftOutTurnsNote } from "@/lib/usage-analytics/cost-format";
 
 type UsageSummaryTotals = UsageSummaryResponse["summary"]["totals"];
 
@@ -113,6 +114,5 @@ export function usageCompletenessAbsentNote(
   breakdown: UsageSummaryResponse["summary"]["usageCompletenessBreakdown"],
 ): string | null {
   if (breakdown.absent === 0) return null;
-  const turnWord = breakdown.absent === 1 ? "turn" : "turns";
-  return `Excludes ${String(breakdown.absent)} ${turnWord} with no usage reported.`;
+  return leftOutTurnsNote(breakdown.absent, "usage");
 }

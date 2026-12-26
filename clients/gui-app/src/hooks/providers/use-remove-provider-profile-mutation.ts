@@ -12,10 +12,12 @@ import { PROVIDER_INVALIDATIONS } from "@/hooks/providers/invalidations";
 import { hostQueryKeys, providersMutationKeys } from "@/lib/query-keys";
 import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import { toastFromHostError } from "@/lib/host-error-toast";
-import { useSettingsSave } from "@/hooks/environment/use-settings-save";
+import { useKeptSettingsSave } from "@/hooks/environment/use-settings-save";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { PROFILE_SAVE_KINDS } from "@/hooks/providers/provider-profile-save-request";
-import { providerStateAnswer } from "@/hooks/providers/provider-state-answer";
+import { profileActionChange } from "@/hooks/providers/kept-provider-changes";
+import { savedProviderAnswer } from "@/hooks/providers/provider-state-answer";
+import { keptProviderSaves } from "@/lib/environment/kept-saves";
 
 export interface RemoveProviderProfileRequest {
   readonly providerId: RequestOfMethod<
@@ -41,7 +43,11 @@ export function useRemoveProviderProfileForClient(
   client: HostClient<HostRpcRegistry> | null,
 ): RemoveProviderProfileMutationResult {
   const queryClient = useQueryClient();
-  const prepareSave = useSettingsSave(client, PROFILE_SAVE_KINDS);
+  const prepareSave = useKeptSettingsSave(
+    client,
+    PROFILE_SAVE_KINDS,
+    keptProviderSaves,
+  );
   const cloudSource = useEnvironmentCloud();
   return useHostMutation<
     HostRpcRegistry,
@@ -67,13 +73,14 @@ export function useRemoveProviderProfileForClient(
           { method: "providers.setEnabled", request },
           sentOn.getActiveHostId(),
           pressedOn,
+          profileActionChange(request),
         ),
       answerSaved: ({ request, client: savedOn }) =>
-        providerStateAnswer(
-          savedOn,
-          request.providerId,
-          "providers.setEnabled",
-        ),
+        savedProviderAnswer(queryClient, savedOn, {
+          providerId: request.providerId,
+          method: "providers.setEnabled",
+          change: profileActionChange(request),
+        }),
     },
     options: {
       mutationKey: providersMutationKeys.removeProfile(),

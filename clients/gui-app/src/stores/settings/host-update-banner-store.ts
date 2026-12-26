@@ -47,7 +47,9 @@ interface HostUpdateBannerState {
    * Keyed by `attemptId`, and that is what makes supersession free: a newer
    * attempt has an id nobody has dismissed, so it presents normally without any
    * expiry rule or version comparison. Keying by host, or by a boolean, would
-   * mean the next failure on that machine arrived pre-dismissed.
+   * mean the next failure on that machine arrived pre-dismissed. The one
+   * failure that automatic tries repeat has its own ids; see
+   * `landingDismissalIds` in the banner.
    */
   readonly landingDismissedAttemptIds: ReadonlyArray<string>;
   dismissLandingAttempt: (attemptId: string) => void;

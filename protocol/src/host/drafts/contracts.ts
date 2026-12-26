@@ -24,6 +24,10 @@ import {
   draftsDeleteCheckedResponseSchema,
   draftsDeleteRequestSchema,
   draftsDeleteResponseSchema,
+  draftsFindFilesRequestSchema,
+  draftsFindFilesResponseSchema,
+  draftsReadFileRequestSchema,
+  draftsReadFileResponseSchema,
   draftsListRequestSchema,
   draftsListRequestSchemaV21,
   draftsListRequestSchemaV22,
@@ -46,8 +50,10 @@ import {
   draftsSubscribeServerFrameSchemaV10,
   draftsSubscribeServerFrameSchemaV11,
   draftsUpsertRequestSchema,
+  draftsUpsertRequestSchemaV21,
   draftsUpsertResponseSchema,
   draftsUpsertResponseSchemaV10,
+  draftsUpsertResponseSchemaV21,
 } from "./schemas";
 
 /**
@@ -112,7 +118,7 @@ export const draftsMutateWholeV10 = defineRpcContract({
   responseSchema: wholeDraftMutationResultSchema,
 });
 
-// The LIVE line: the echo carries the live document.
+// The 2.0 echo carries the live document.
 export const draftsUpsertV20 = defineRpcContract({
   method: "drafts.upsert",
   schemaVersion: { major: 2, minor: 0 } as const,
@@ -152,6 +158,55 @@ export const draftsUpsertDowngradeV20ToV10 = defineDowngradePath<
       };
     }
     return { ok: true, value: parsed.data };
+  },
+});
+
+export const draftsUpsertV21 = defineRpcContract({
+  method: "drafts.upsert",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: draftsUpsertRequestSchemaV21,
+  responseSchema: draftsUpsertResponseSchemaV21,
+});
+
+export const draftsUpsertUpgradeV20ToV21 = defineUpgradePath<
+  typeof draftsUpsertV20,
+  typeof draftsUpsertV21
+>({
+  from: draftsUpsertV20.schemaVersion,
+  to: draftsUpsertV21.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const draftsUpsertDowngradeV21ToV10 = defineDowngradePath<
+  typeof draftsUpsertV21,
+  typeof draftsUpsertV10
+>({
+  from: draftsUpsertV21.schemaVersion,
+  to: draftsUpsertV10.schemaVersion,
+  // Never silently turn a checked write into an unconditional one.
+  downgradeRequest: (request) =>
+    request.storeId === undefined && request.expectedRevision === undefined
+      ? { ok: true, value: request }
+      : {
+          ok: false,
+          error: {
+            code: "DOWNGRADE_UNSUPPORTED",
+            message: "Checking a draft revision requires a newer host.",
+          },
+        },
+  downgradeResponse: (response) => {
+    // The old non-strict echo would strip "outcome" from a conflict.
+    if ("outcome" in response) {
+      return {
+        ok: false,
+        error: {
+          code: "DOWNGRADE_UNSUPPORTED",
+          message: "A draft refusal requires a newer client.",
+        },
+      };
+    }
+    return draftsUpsertDowngradeV20ToV10.downgradeResponse(response);
   },
 });
 
@@ -422,6 +477,25 @@ export const draftsReadBlobUpgradeV10ToV11 = defineUpgradePath<
   to: draftsReadBlobV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
+});
+
+/**
+ * Which attached files of a message this host lacks. A host that predates it
+ * cannot be asked: its client uploads every file it holds and sends.
+ */
+export const draftsFindFilesV10 = defineRpcContract({
+  method: "drafts.findFiles",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: draftsFindFilesRequestSchema,
+  responseSchema: draftsFindFilesResponseSchema,
+});
+
+/** An attached file from the caller's own cloud drafts. No computer serves it. */
+export const draftsReadFileV10 = defineRpcContract({
+  method: "drafts.readFile",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: draftsReadFileRequestSchema,
+  responseSchema: draftsReadFileResponseSchema,
 });
 
 /**

@@ -17,6 +17,8 @@ import {
 } from "@traycer/protocol/host/agent/gui/approval-text";
 import { bareToolName } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import { ApprovalDisplayFacts } from "@/components/chat/segments/composer-slot-approval-queue";
+import { RequestAsker } from "@/components/chat/segments/request-asker";
+import { useRunningTurnMessage } from "@/components/chat/segments/use-request-session";
 import {
   approvalNeedsIndividualDecision,
   bulkApprovableFileEditApprovals,
@@ -150,6 +152,7 @@ interface FileEditApprovalRowProps {
 
 function FileEditApprovalRow(props: FileEditApprovalRowProps) {
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const askedIn = useRunningTurnMessage(props.approval.approvalId);
   useRestartHighlightPulse(
     props.navigationHighlighted,
     props.highlightGeneration,
@@ -177,8 +180,10 @@ function FileEditApprovalRow(props: FileEditApprovalRowProps) {
         operation={props.approval.operation}
         headline={fileEditApprovalHeading(props.approval)}
         paths={props.approval.paths}
+        pathsFindUnitId={null}
         displayFacts={props.approval.displayFacts ?? []}
       />
+      <RequestAsker messageId={askedIn} />
       {props.leftOutOfApproveAll ? (
         <p
           className="m-0 text-ui-xs text-muted-foreground"
@@ -227,6 +232,8 @@ export function FileEditApprovalDetails(props: {
   readonly operation: string;
   readonly headline: string | null;
   readonly paths: ReadonlyArray<string>;
+  /** The find unit the list of paths is, `null` where none is searched. */
+  readonly pathsFindUnitId: string | null;
   readonly displayFacts: NonNullable<ChatFileEditApprovalState["displayFacts"]>;
 }) {
   const toolName =
@@ -252,7 +259,10 @@ export function FileEditApprovalDetails(props: {
         <p className="m-0 text-foreground/85">{props.headline}</p>
       )}
       {props.paths.length > 0 ? (
-        <ul className="m-0 flex min-w-0 flex-col gap-1 p-0">
+        <ul
+          data-chat-find-unit={props.pathsFindUnitId ?? undefined}
+          className="m-0 flex min-w-0 flex-col gap-1 p-0"
+        >
           {props.paths.map((filePath) => (
             <TooltipWrapper
               key={filePath}

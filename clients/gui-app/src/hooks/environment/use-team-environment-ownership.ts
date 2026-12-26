@@ -29,10 +29,11 @@ export type TeamEnvironmentOwnership = "team" | "other" | "unknown";
  *   `environment.list`.
  *
  * Either one is enough for `team`. `other` needs the list answered without a
- * match, or a build where team environments cannot exist (`listApplies`
- * false: no server pool, or no cloud access). Anything else is `unknown`: a
- * list still loading or failed, with no team row. The caller must not turn
- * `unknown` into "another collaborator's".
+ * match, a build where team environments cannot exist (`listApplies` false:
+ * no server pool, or no cloud access), or a person's id, which no list can
+ * make a team's. Anything else is `unknown`: a list still loading or failed,
+ * with no team row. The caller must not turn `unknown` into "another
+ * collaborator's".
  */
 export function teamEnvironmentOwnership(input: {
   readonly ownerHostIsTeamSandbox: boolean;
@@ -42,9 +43,10 @@ export function teamEnvironmentOwnership(input: {
 }): TeamEnvironmentOwnership {
   if (input.ownerHostIsTeamSandbox) return "team";
   if (!input.listApplies) return "other";
-  if (input.environments === undefined) return "unknown";
-  if (input.ownerUserId === null) return "other";
-  const ownerUserId = input.ownerUserId;
+  const { ownerUserId } = input;
+  if (input.environments === undefined)
+    return isPersonId(ownerUserId) ? "other" : "unknown";
+  if (ownerUserId === null) return "other";
   return input.environments.environments.some(
     (environment) =>
       environment.ownerKind === "organization" &&
@@ -54,14 +56,22 @@ export function teamEnvironmentOwnership(input: {
     : "other";
 }
 
+/** Whether an owner id is known to be a person's: a team's starts `env_`. */
+function isPersonId(ownerUserId: string | null): boolean {
+  return (
+    ownerUserId !== null &&
+    ownerUserId.length > 0 &&
+    !ownerUserId.startsWith("env_")
+  );
+}
+
 /**
  * {@link teamEnvironmentOwnership} for a chat's owner user and owner host.
  *
  * The list is the same team list `EnvironmentArmScopeMount` publishes its
- * arms from. The directory row is read through the shared connection registry,
- * as `useOwnerSandboxOpensLive` reads it, because a tile under test or a row
- * outside a host runtime has no `<HostRuntimeProvider>`; the client is
- * optional for the same reason.
+ * arms from. The directory row is read through the shared connection registry
+ * because a tile under test or a row outside a host runtime has no
+ * `<HostRuntimeProvider>`; the client is optional for the same reason.
  */
 export function useTeamEnvironmentOwnership(
   ownerUserId: string | null,

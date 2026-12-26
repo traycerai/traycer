@@ -135,6 +135,21 @@ export interface DeclineRecord {
   readonly reason: string;
 }
 
+/**
+ * The host hands its committed state object to the next append without copying
+ * it, so a write in place must throw here.
+ */
+function frozen(state: TranscriptFoldState): TranscriptFoldState {
+  deepFreeze(state);
+  return state;
+}
+
+function deepFreeze(value: unknown): void {
+  if (value === null || typeof value !== "object") return;
+  Object.freeze(value);
+  for (const inner of Object.values(value)) deepFreeze(inner);
+}
+
 export class RowFoldStore {
   readonly chatId: string;
 
@@ -495,7 +510,7 @@ export class RowFoldStore {
         "row-fold-store: the fold state lost information across a JSON roundtrip",
       );
     }
-    this.state = roundtripped;
+    this.state = frozen(roundtripped);
     this.recordCheckpointPaths(result.checkpointPaths);
 
     for (let index = 0; index < this.eventsArr.length; index += 1) {
@@ -562,9 +577,9 @@ export class RowFoldStore {
         skeleton,
       });
     }
-    this.state = JSON.parse(
-      JSON.stringify(result.state),
-    ) as TranscriptFoldState;
+    this.state = frozen(
+      JSON.parse(JSON.stringify(result.state)) as TranscriptFoldState,
+    );
     for (let index = 0; index < this.eventsArr.length; index += 1) {
       const entry = this.eventsArr[index];
       const turnKey = result.eventRowTurnKeys.get(entry.event.eventId) ?? null;

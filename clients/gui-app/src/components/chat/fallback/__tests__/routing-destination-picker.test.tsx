@@ -1782,6 +1782,14 @@ describe("RoutingDestinationPicker", () => {
     });
   });
 
+  it("still lists a provider the host never judges on", async () => {
+    kit.codexNeverJudges = true;
+    mount(failedTurn(["switch"]));
+    await open();
+
+    expect(catalogGpt5()).not.toBeNull();
+  });
+
   describe("the Max Mode label follows the tuple Switch sends", () => {
     // Max Mode is a Cursor fact: the kit adds a Cursor harness and model for
     // this block only.
@@ -2291,6 +2299,7 @@ describe("RoutingDestinationPicker", () => {
         followSelectionRef,
         onOpenChange: null,
         footer: null,
+        listsHarness: null,
       };
 
       render(

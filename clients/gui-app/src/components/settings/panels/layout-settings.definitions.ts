@@ -1,45 +1,37 @@
+import { surfaceGroupLabel } from "@/components/layout-editor/regions/region-grammar";
 import {
+  type SettingsAvailabilityContext,
   alwaysAvailable,
   isDesktopLayoutRowAvailable,
   isLayoutEditorAvailable,
   isMobileFooterRowAvailable,
+  neverOffered,
 } from "@/lib/settings/settings-availability";
+import { TASK_TITLE_ACTION_IDS } from "@/lib/layout/layout-arrangement";
+import { TASK_TITLE_ACTIONS } from "@/lib/layout/task-title-actions";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
 /**
- * Where the app's own chrome sits and how much of it shows.
+ * Where the app's own chrome sits and how much of it shows: the members of the
+ * `appearance` collection its Layout tab draws (`appearance-settings.definitions.ts`
+ * spreads them in). Here because a layout row is added beside its region, and
+ * `keyof typeof LAYOUT_MEMBERS` is what holds the effect sweep to every one.
  *
- * The page is the full-width host for the SAME section tree the inspector
- * docks (L-03), so this collection describes only what search has to land on:
- * the page, the presets block, one anchor per surface group, and the rows
- * that belong to a surface rather than to a region.
+ * The tab is the full-width host for the SAME section tree the inspector
+ * docks (L-03), so this describes only what search has to land on: the presets
+ * block, one anchor per surface group, and the rows that belong to a surface
+ * rather than to a region.
  *
  * The regions themselves are not listed here. They come from
  * `components/layout-editor/layout-search.definitions.ts`, generated from the region
  * registry, because the registry is already the one description of a region's
  * name and its keywords and a second copy here could only drift from it.
  */
-export const LAYOUT = defineSettingsSection("layout", {
-  page: {
-    availableWhen: alwaysAvailable,
-    label: "Layout",
-    description:
-      "Where the app's chrome sits and how much of it shows. Changes apply right away.",
-    keywords: [
-      "chrome",
-      "customize",
-      "footer",
-      "header",
-      "arrange",
-      "position",
-      "visibility",
-    ],
-  },
+export const LAYOUT_MEMBERS = {
   /**
-   * The page header's way into the canvas editor (L-15, L-33, H2), and the
-   * coachmark target the "Appearance and layout" guide ends on (L-50). On no
-   * area, so a search result for it picks none. Withheld where the editor can
-   * never open, with the header action and the guide's step.
+   * The tab row's way into the canvas editor (L-15, L-33, H2). In no group: it
+   * sits above the sections, on the Layout tab only, so a search result for it
+   * opens that tab. Withheld where the editor can never open, with the button.
    */
   customizeEntry: {
     kind: "row",
@@ -63,12 +55,13 @@ export const LAYOUT = defineSettingsSection("layout", {
       "visual",
     ],
   },
-  // First on the page: the coarsest control here, and the one every section's
-  // values are measured against ("Compact · Modified").
+  // First on the tab: the coarsest control here, and the one every section's
+  // values are measured against ("Compact · Modified"). The words for the tab
+  // as a whole are its, because a result for the page opens another tab.
   presets: {
     kind: "group",
     search: { anchor: "layout-presets" },
-    label: "Presets",
+    label: "Layout presets",
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -80,16 +73,18 @@ export const LAYOUT = defineSettingsSection("layout", {
       "defaults",
       "density",
       "custom",
+      "chrome",
     ],
   },
   topBar: {
     kind: "group",
     search: { anchor: "layout-surface-top-bar" },
-    label: "Task tabs",
+    label: surfaceGroupLabel("topBar"),
     description: null,
     breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: ["tabs", "home", "top bar", "title bar"],
+    availableWhen: (context: SettingsAvailabilityContext) =>
+      isDesktopLayoutRowAvailable(context) || context.tracyOn,
+    keywords: ["tabs", "top bar", "title bar"],
   },
   /**
    * Where the task tabs sit: a surface-level row, because the tab strip is not
@@ -133,10 +128,33 @@ export const LAYOUT = defineSettingsSection("layout", {
       "chrome",
     ],
   },
+  /**
+   * What a task's row lists in a side strip: the arrangement's `sideTabView`,
+   * drawn by `SideTabViewRow` on both hosts.
+   */
+  sideTabView: {
+    kind: "row",
+    group: "topBar",
+    search: { anchor: "layout-side-tab-view" },
+    label: "Side tab view",
+    description:
+      "Tabs, bots and threads also lists each open task's active bots and threads under its tab, with what each is doing or needs from you.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "view",
+      "tabs only",
+      "bots",
+      "threads",
+      "agents",
+      "needs you",
+      "vertical tabs",
+      "nested",
+    ],
+  },
   sidebar: {
     kind: "group",
     search: { anchor: "layout-surface-sidebar" },
-    label: "Sidebar",
+    label: surfaceGroupLabel("sidebar"),
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -179,6 +197,27 @@ export const LAYOUT = defineSettingsSection("layout", {
     ],
   },
   /**
+   * Which of the task menu's actions also show as buttons beside the task's
+   * title: a surface-level row, drawn by `TaskTitleActionsRow` on both hosts.
+   */
+  taskTitleActions: {
+    kind: "row",
+    group: "sidebar",
+    search: { anchor: "layout-task-title-actions" },
+    label: "Buttons by the task title",
+    description: "Show these next to the “…” menu. The menu keeps them all.",
+    availableWhen: isDesktopLayoutRowAvailable,
+    keywords: [
+      ...TASK_TITLE_ACTION_IDS.map((id) => TASK_TITLE_ACTIONS[id].label),
+      "pin",
+      "task title",
+      "buttons",
+      "icons",
+      "menu",
+      "more",
+    ],
+  },
+  /**
    * The resource readings beside each agent and terminal row, drawn by
    * `ResourceReadingsRow` on both hosts. Whether rows print is this switch;
    * which readings is the Resource monitor's Metrics choice (L-174).
@@ -204,11 +243,11 @@ export const LAYOUT = defineSettingsSection("layout", {
   chat: {
     kind: "group",
     search: { anchor: "layout-surface-chat" },
-    label: "Agent",
+    label: surfaceGroupLabel("chat"),
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
-    keywords: ["transcript", "minimap", "context"],
+    keywords: ["agent", "transcript", "minimap", "context"],
   },
   /**
    * How wide chat and artifacts read: a surface-level row, because the
@@ -233,10 +272,43 @@ export const LAYOUT = defineSettingsSection("layout", {
       "artifact",
     ],
   },
+  agent: {
+    kind: "group",
+    search: { anchor: "layout-surface-agent" },
+    label: surfaceGroupLabel("agent"),
+    description: null,
+    breadcrumb: null,
+    availableWhen: alwaysAvailable,
+    keywords: ["bot", "messages", "unread", "bold"],
+  },
+  /**
+   * Which unread messages make a task, a bot and the bot's tab stand out: a
+   * surface-level row, drawn by `HighlightUnreadRow` on both hosts.
+   */
+  highlightUnread: {
+    kind: "row",
+    group: "agent",
+    search: { anchor: "layout-highlight-unread" },
+    label: "Highlight unread messages",
+    description:
+      "Makes the task, the bot and the bot’s tab stand out until you open the message. “Important only” leaves out messages that just say what the bot is doing.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "unread",
+      "bold",
+      "highlight",
+      "important",
+      "all updates",
+      "bot",
+      "agent",
+      "message",
+      "notification",
+    ],
+  },
   composer: {
     kind: "group",
     search: { anchor: "layout-surface-composer" },
-    label: "Composer",
+    label: surfaceGroupLabel("composer"),
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -259,7 +331,7 @@ export const LAYOUT = defineSettingsSection("layout", {
   statusBar: {
     kind: "group",
     search: { anchor: "layout-surface-status-bar" },
-    label: "Usage and resources",
+    label: surfaceGroupLabel("statusBar"),
     description: null,
     breadcrumb: null,
     availableWhen: alwaysAvailable,
@@ -293,7 +365,7 @@ export const LAYOUT = defineSettingsSection("layout", {
     keywords: ["footer", "phone", "mobile", "small screen", "status bar"],
   },
   /**
-   * Last in the Presets area, and the only card with a tone: `Reset layout…`
+   * Last in Layout presets, and the only card with a tone: `Reset layout…`
    * puts every setting and the whole arrangement back, behind a confirm in
    * both hosts (L-108 overturned).
    */
@@ -314,8 +386,21 @@ export const LAYOUT = defineSettingsSection("layout", {
     search: { contributesTo: "resetLayout" },
     label: "Reset layout",
     description:
-      "Every setting, and where everything sits, goes back to how the app shipped.",
+      "Where things sit and how much shows goes back to how the app shipped. Themes and fonts stay.",
     availableWhen: alwaysAvailable,
     keywords: [],
+  },
+} as const;
+
+// Retired: its rows are the `appearance` page's Layout tab. Every section keeps
+// its one collection; no shell offers this one, so search never leads to it,
+// and its route opens that tab.
+export const LAYOUT = defineSettingsSection("layout", {
+  page: {
+    availableWhen: neverOffered,
+    label: "Layout",
+    description:
+      "Where the app's chrome sits and how much of it shows. Changes apply right away.",
+    keywords: ["chrome", "customize"],
   },
 });

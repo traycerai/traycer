@@ -1,5 +1,6 @@
 import type { DeferredTriggerProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { beforeEach, describe, expect, it } from "vitest";
+import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import {
   focusedEncodedBytes,
   neutralToolCallCopy,
@@ -55,6 +56,13 @@ const CONNECTOR_PROPOSAL_STAMP = {
   catalogueId: "github",
   reason: "PRIVATE-CONNECTOR-REASON",
   dismissed: true,
+  channel: {
+    state: "asked",
+    name: null,
+    url: null,
+    server: { id: "1100000000000000001", name: "Acme" },
+  },
+  place: { name: "Launch team", state: "added" },
 };
 
 const TRIGGER_PROPOSAL_STAMP = {
@@ -193,14 +201,19 @@ describe("focused-copies tool calls", () => {
         expect(json).not.toContain(marker);
       }
     }
-    expect(nonPersonCopy.agentMessageSend).toBeNull();
+    expect(nonPersonCopy.agentMessageSend).toEqual({
+      receiverAgentId: "worker-1",
+      message: "",
+      responseId: null,
+      expectReply: false,
+    });
     expect(nonPersonCopy.sandboxSetupProposal).toBeUndefined();
     expect(nonPersonCopy.sandbox).toBeNull();
     expect(JSON.stringify(nonPersonCopy)).not.toContain("environment-private");
     expect(JSON.stringify(nonPersonCopy)).not.toContain("sandbox-private");
   });
 
-  it("keeps a person send's message and quote with neutral routing, and drops a non-person send", () => {
+  it("keeps a person send's message and quote with neutral routing, and only the receiver of a send to an agent", () => {
     const personSend = parseTool({
       blockId: "t-send",
       toolName: "traycer_send_message",
@@ -239,7 +252,12 @@ describe("focused-copies tool calls", () => {
         expectReply: false,
       },
     });
-    expect(toolCallCopy(agentSend).agentMessageSend).toBeNull();
+    expect(toolCallCopy(agentSend).agentMessageSend).toEqual({
+      receiverAgentId: "worker-1",
+      message: "",
+      responseId: null,
+      expectReply: false,
+    });
   });
 
   it("keeps a person send's next steps, and drops them from a failed send and from a send to an agent", () => {
@@ -435,7 +453,7 @@ describe("focused-copies tool calls", () => {
     expect(copiedAnswerValue.optionIds).toEqual(["opt-1"]);
   });
 
-  it("neutralizes arbitrary tool names while keeping image_generation", () => {
+  it("neutralizes arbitrary tool names while keeping those the app reads", () => {
     const pathNamed = toolCallCopy(
       parseTool({
         blockId: "t-path-name",
@@ -445,13 +463,11 @@ describe("focused-copies tool calls", () => {
     expect(pathNamed.toolName).toBe("tool");
     expect(JSON.stringify(pathNamed)).not.toContain("src/editor.ts");
 
-    const imageGen = toolCallCopy(
-      parseTool({
-        blockId: "t-img-gen",
-        toolName: "image_generation",
-      }),
-    );
-    expect(imageGen.toolName).toBe("image_generation");
+    for (const toolName of ["image_generation", "traycer_reconcile_skill"])
+      expect(
+        toolCallCopy(parseTool({ blockId: `t-${toolName}`, toolName }))
+          .toolName,
+      ).toBe(toolName);
   });
 
   it("drops displaced stamps and private text on mixed-stamp tool calls, and replaces artifact originChatId", () => {
@@ -881,6 +897,29 @@ describe("focused-copies tool calls", () => {
     }
   });
 
+  it("copies a webhook card whole, as a new object", () => {
+    const webhook = {
+      kind: "added",
+      bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+      name: "Deploys",
+      instruction: "Say what shipped.",
+      receiverChatId: "worker-1",
+      state: "waiting",
+      reason: null,
+      forkedWithoutAnswer: true,
+    };
+    const block = parseTool({
+      blockId: "t-webhook",
+      toolName: "traycer_webhook",
+      webhook,
+    });
+
+    const copy = toolCallCopy(block);
+
+    expect(copy.webhook).toEqual(webhook);
+    expect(copy.webhook).not.toBe(block.webhook);
+  });
+
   it("copies the exact sandbox card stamps without aliases or raw tool payloads", () => {
     const setup = parseTool({
       blockId: "t-setup-copy",
@@ -939,6 +978,20 @@ describe("focused-copies tool calls", () => {
       expect(copy.sandboxSetupProposal).toBeUndefined();
       expect(copy.sandbox).toBeNull();
     }
+  });
+
+  it("keeps the repository a connector proposal asks for", () => {
+    const repository = { state: "added", owner: "acme", name: "billing" };
+
+    const copy = toolCallCopy(
+      parseTool({
+        blockId: "t-repository-proposal",
+        toolName: "traycer_propose_connector",
+        connectorProposal: { ...CONNECTOR_PROPOSAL_STAMP, repository },
+      }),
+    );
+
+    expect(copy.connectorProposal?.repository).toEqual(repository);
   });
 
   it("uses renderer precedence for competing proposal, send, artifact, and skill stamps", () => {
@@ -1044,6 +1097,44 @@ describe("focused-copies tool calls", () => {
     expect(artifactWins.sandbox).toBeNull();
     expect(artifactWins.sandboxSetupProposal).toBeUndefined();
   });
+
+  it.each([
+    {
+      names: { requestId: "request-1" },
+      made: { by: "request", requestId: "request-1" },
+    },
+    {
+      names: { preview: "true", operationId: "operation-1" },
+      made: { by: "operation", operationId: "operation-1" },
+    },
+  ])(
+    "copies a dashboard preview $made.by and nothing else of the call",
+    ({ names, made }) => {
+      const preview = parseTool({
+        blockId: "t-dashboard-preview",
+        toolName: "mcp__traycer_a2a__traycer_dashboard",
+        inputSummary: "PRIVATE-RAW-SUMMARY",
+        inputDetail: {
+          kind: "fields",
+          entries: [
+            { key: "action", label: "Action", value: "change" },
+            ...Object.entries(names).map(([key, value]) => ({
+              key,
+              label: key,
+              value,
+            })),
+            { key: "widgets", label: "Widgets", value: "PRIVATE-WIDGETS" },
+          ],
+        },
+      });
+
+      const copy = toolCallCopy(preview);
+
+      expect(JSON.stringify(copy)).not.toContain("PRIVATE-");
+      expect(dashboardPreviewCall(copy)).toEqual(made);
+      expect(singleSliceModel(copy).drawnIds).toEqual(["t-dashboard-preview"]);
+    },
+  );
 
   it("emits only the exact allowed top-level keys", () => {
     const copy = toolCallCopy(

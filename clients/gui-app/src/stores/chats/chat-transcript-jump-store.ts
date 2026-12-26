@@ -16,6 +16,7 @@
  * because `requestId` advances.
  */
 import { create } from "zustand";
+import type { ChatScrollCardKind } from "@/components/chat/chat-scroll-to-block";
 
 export type ChatTranscriptJumpTarget =
   /** The current end of the transcript. */
@@ -107,6 +108,11 @@ export interface ChatTranscriptJumpRequest {
    * in one frame.
    */
   readonly glide?: BotChatView;
+  /**
+   * For a press inside the tile on a block its rows do not hold: the card the
+   * landing expands. Such a jump gives way to the next navigation in the tile.
+   */
+  readonly card?: ChatScrollCardKind;
 }
 
 interface ChatTranscriptJumpStore {
@@ -134,6 +140,13 @@ interface ChatTranscriptJumpStore {
       readonly target: ChatTranscriptJumpTarget;
       readonly view: BotChatView;
     },
+  ) => void;
+  /** {@link requestTileJump} to a block, for a press inside the tile. */
+  readonly requestPressedBlock: (
+    hostId: string,
+    chatId: string,
+    tileInstanceId: string,
+    pressed: { readonly blockId: string; readonly card: ChatScrollCardKind },
   ) => void;
   readonly consumeJump: (
     hostId: string,
@@ -195,6 +208,13 @@ export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
           target: pressed.target,
           tileInstanceId,
           glide: pressed.view,
+        });
+      },
+      requestPressedBlock: (hostId, chatId, tileInstanceId, pressed) => {
+        park(hostId, chatId, {
+          target: { kind: "block", blockId: pressed.blockId },
+          tileInstanceId,
+          card: pressed.card,
         });
       },
       consumeJump: (hostId, chatId, requestId) =>

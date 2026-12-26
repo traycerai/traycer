@@ -1,0 +1,2161 @@
+/**
+ * A computer's drafts move when its owner changes: a team's are kept, and
+ * numbered, in the person's cloud, a person's on the computer itself.
+ *
+ * Real: the coordinator, the sessions and the draft stores. Faked: the pool's
+ * three draft methods and the computer's.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { createElement } from "react";
+import type { Editor } from "@tiptap/core";
+import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
+import type { StreamFrameEnvelope } from "@traycer-clients/shared/host-transport/i-stream-session";
+import { reconcile } from "@/lib/composer/landing-image-gc";
+import {
+  getImageBytes,
+  releaseSession,
+  startImageWrite,
+} from "@/lib/composer/landing-image-store";
+import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image-roots";
+import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
+import {
+  acquireDraftMirrorSession,
+  subscribeDraftMirrorSessions,
+  bindComposerDraftHost,
+  draftMirrorSessionCountForTests,
+  releaseDraftMirrorSession,
+  resetDraftMirrorCoordinatorForTests,
+  unbindComposerDraftHost,
+  unbindNewChatDraftHost,
+} from "@/lib/drafts/draft-mirror-coordinator";
+import type { CheckedDraftCommand } from "@/lib/drafts/checked-draft-delete";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
+import * as draftBlobTransport from "@/lib/drafts/draft-blob-transport";
+import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
+import {
+  draftKindRigs,
+  RIG_ADDRESS,
+  RIG_BLOCK_ID,
+  type DraftKindRig,
+} from "@/lib/drafts/__tests__/draft-kind-rigs";
+import {
+  forgetDraftComputers,
+  registerDraftComputers,
+  registerPersonalDraftComputers,
+} from "@/lib/drafts/__tests__/draft-computers";
+import {
+  cloudDocumentFor,
+  draftRpcError,
+  FakeDraftCloud,
+} from "@/lib/drafts/__tests__/fake-draft-cloud";
+import {
+  landingDocument,
+  negotiateDraftDeleteVersions,
+  replicaDocument,
+  SUPPORTED_DELETE_VERSIONS,
+  typed,
+} from "@/lib/drafts/__tests__/draft-listing-test-support";
+import { drivenDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
+import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
+import { isRecord } from "@/lib/editor/prosemirror-json";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import {
+  discardInterviewDraft,
+  rehydrateInterviewDraftsFromStorage,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
+import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  applyLandingHostDocument,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
+import { ComposerDraftEditorHarness } from "@/components/chat/composer/__tests__/composer-draft-test-support";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
+
+const binding = vi.hoisted(() => ({ current: null as object | null }));
+vi.mock("@/lib/host/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
+  getHostBindingSnapshot: () => binding.current,
+}));
+
+const COMPUTER = "host-changing-owner";
+const RIGS = draftKindRigs(COMPUTER);
+const [, COMPOSER, QUESTION, NEW_CHAT] = RIGS;
+
+function isDraftWriteParam(
+  params: unknown,
+): params is { readonly draft: DraftWrite } {
+  return isRecord(params) && "draft" in params && isRecord(params.draft);
+}
+
+function isCheckedDeleteParam(params: unknown): params is CheckedDraftCommand {
+  return (
+    isRecord(params) &&
+    typeof params.storeId === "string" &&
+    typeof params.hostId === "string" &&
+    typeof params.draftId === "string" &&
+    typeof params.expectedRevision === "number" &&
+    typeof params.operationId === "string"
+  );
+}
+
+function isDraftIdParam(
+  params: unknown,
+): params is { readonly draftId: string } {
+  return isRecord(params) && typeof params.draftId === "string";
+}
+
+/** A person's computer, which keeps and numbers its drafts itself. */
+class FakeComputer {
+  storeId: string | undefined = "246add78-431b-4fe5-83f6-8d93a7f34f46";
+  readonly tombstones = new Map<string, number>();
+  readonly upsertRequests: object[] = [];
+  readonly saveOptions: unknown[] = [];
+  rows: DraftDocument[] = [];
+  listAnswersAfter: Promise<void> = Promise.resolve();
+  onList: (() => void) | null = null;
+  readonly upserts: DraftWrite[] = [];
+  readonly upsertAttempts: DraftWrite[] = [];
+  readonly deletes: string[] = [];
+  readonly checkedDeletes: CheckedDraftCommand[] = [];
+  refusesUpserts = false;
+  loseNextUpsertReply = false;
+  /** What an upsert waits for before it is answered. */
+  answersAfter: Promise<void> = Promise.resolve();
+  private save(params: unknown, options: unknown) {
+    if (!isDraftWriteParam(params))
+      return Promise.reject(new Error("invalid upsert params"));
+    this.upsertAttempts.push(params.draft);
+    this.upsertRequests.push(params);
+    this.saveOptions.push(options);
+    if ("expectedRevision" in params && "storeId" in params) {
+      if (params.storeId !== this.storeId)
+        return Promise.resolve({ outcome: "unavailable" });
+      const { draftId } = params.draft;
+      const revision = this.tombstones.get(draftId);
+      const stored = this.rows.find((row) => row.draftId === draftId);
+      if (revision || (!stored && params.expectedRevision !== 0))
+        return Promise.resolve({
+          outcome: "deleted",
+          tombstone: revision ? { draftId, revision } : null,
+        });
+      if (stored && stored.revision !== params.expectedRevision)
+        return Promise.resolve({ outcome: "conflict", draft: stored });
+    }
+    if (this.refusesUpserts) return Promise.reject(new Error("offline"));
+    this.upserts.push(params.draft);
+    const draft = cloudDocumentFor(
+      COMPUTER,
+      params.draft,
+      params.draft.revision + 1,
+    );
+    this.rows = [
+      ...this.rows.filter((row) => row.draftId !== draft.draftId),
+      draft,
+    ];
+    if (this.loseNextUpsertReply) {
+      this.loseNextUpsertReply = false;
+      return Promise.reject(new Error("lost upsert reply"));
+    }
+    return this.answersAfter.then(() => ({ draft }));
+  }
+  readonly client = withDraftTestRequestMethods({
+    getRequestContextUserId: () => "user-1",
+    getActiveHostId: () => COMPUTER,
+    request: (method: string, params: unknown, options: unknown) => {
+      if (method === "drafts.list") {
+        this.onList?.();
+        return this.listAnswersAfter.then(() => ({
+          drafts: this.rows,
+          tombstones: Array.from(this.tombstones, ([draftId, revision]) => ({
+            draftId,
+            revision,
+          })),
+          snapshotSeq: 0,
+          scopeId: null,
+          storeId: this.storeId,
+        }));
+      }
+      if (method === "drafts.upsert") {
+        return this.save(params, options);
+      }
+      if (method === "drafts.deleteChecked") {
+        if (!isCheckedDeleteParam(params))
+          return Promise.reject(new Error("invalid deleteChecked params"));
+        this.checkedDeletes.push(params);
+        const existing = this.rows.find(
+          (row) => row.draftId === params.draftId,
+        );
+        const status = existing?.kind === "interview" ? "conflict" : "deleted";
+        if (status === "deleted") {
+          this.rows = this.rows.filter((row) => row.draftId !== params.draftId);
+        }
+        return Promise.resolve({ operationId: params.operationId, status });
+      }
+      if (method === "drafts.delete") {
+        if (isDraftIdParam(params)) {
+          this.deletes.push(params.draftId);
+          this.rows = this.rows.filter((row) => row.draftId !== params.draftId);
+        }
+        return Promise.resolve({ deleted: true });
+      }
+      return Promise.resolve({ deleted: true });
+    },
+  });
+}
+
+let cloud: FakeDraftCloud;
+let computer: FakeComputer;
+
+async function settle(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+/** The computer is the person's own, and its session has listed it. */
+async function openOnComputer() {
+  return (await openOnStreamingComputer()).session;
+}
+
+/** {@link openOnComputer}, with the stream in the test's hands. */
+async function openOnStreamingComputer() {
+  registerPersonalDraftComputers("user-1", [COMPUTER]);
+  // The stream opens once the listing is applied.
+  const subscribed = vi.fn();
+  const stream = drivenDraftStreamClient(subscribed);
+  const session = acquireDraftMirrorSession({
+    hostId: COMPUTER,
+    client: computer.client as never,
+    streamClient: stream.client,
+    timing: { debounceMs: 0, maxWaitMs: 0 },
+  });
+  await vi.waitFor(() => expect(subscribed).toHaveBeenCalled());
+  await settle();
+  return { session, emitFrame: stream.emitFrame };
+}
+
+/** The computer is a team's, and its session has listed the cloud. */
+async function openInCloud() {
+  registerDraftComputers(
+    new Map([[COMPUTER, { kind: "team", id: "team-1", name: "Team" }]]),
+  );
+  const session = acquireDraftMirrorSession({
+    hostId: COMPUTER,
+    client: cloud.client,
+    streamClient: null,
+    timing: { debounceMs: 0, maxWaitMs: 0 },
+  });
+  // A Start page row is installed on a later turn of the clock.
+  let listed = false;
+  void session.refresh().then(() => {
+    listed = true;
+  });
+  await vi.waitFor(() => expect(listed).toBe(true));
+  return session;
+}
+
+function editedAt(
+  document: DraftDocument,
+  lastTouchedAt: number,
+): DraftDocument {
+  return { ...document, lastTouchedAt };
+}
+
+/** A Start page draft as either place lists it. */
+function startDraft(
+  draftId: string,
+  revision: number,
+  text: string,
+  lastTouchedAt: number,
+): DraftDocument {
+  return editedAt(
+    {
+      ...landingDocument(draftId, revision, text),
+      ownerHostId: COMPUTER,
+      adoption: { state: "adopted", hostId: COMPUTER },
+    },
+    lastTouchedAt,
+  );
+}
+
+function row(draftId: string) {
+  return useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId);
+}
+
+function textOf(draftId: string): string {
+  const content = row(draftId)?.content;
+  return content === undefined ? "" : JSON.stringify(content);
+}
+
+beforeEach(installDraftStorageLock);
+beforeEach(() => {
+  installFreshIndexedDb();
+  window.localStorage.clear();
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "Date",
+    ],
+  });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-1", username: "user-1" },
+  });
+  cloud = new FakeDraftCloud("user-1");
+  computer = new FakeComputer();
+  binding.current = { hostClient: cloud.hostClient };
+});
+
+afterEach(() => {
+  cleanup();
+  resetDraftMirrorCoordinatorForTests();
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
+  useInterviewDraftStore.setState({ draftsByAddress: {} });
+  useNewConversationModalStore.getState().resetForTests();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  resetLandingDraftRetirementsForTests();
+  resetDraftBlobTransportForTests();
+  resetNegotiatedManifests();
+  forgetDraftComputers();
+  useAuthStore.getState().setSignedOut();
+  binding.current = null;
+  vi.useRealTimers();
+});
+
+function typeAtEnd(editor: Editor, text: string): void {
+  act(() => {
+    editor.view.dispatch(
+      editor.state.tr.insertText(text, editor.state.doc.content.size - 1),
+    );
+  });
+}
+
+async function mountComposer(): Promise<Editor> {
+  const ready = Promise.withResolvers<void>();
+  render(
+    createElement(ComposerDraftEditorHarness, {
+      chatId: RIG_ADDRESS.chatId,
+      epicId: RIG_ADDRESS.epicId,
+      hostId: COMPUTER,
+      editorRef: { current: null },
+      selectionRef: { current: null },
+      isActive: false,
+      onReady: ready.resolve,
+    }),
+  );
+  await ready.promise;
+  return editorOf(screen.getByRole("textbox", { name: "test" }));
+}
+
+describe("a change of the place a computer's drafts are kept", () => {
+  it.each(RIGS)(
+    "takes the cloud's revision 1 over the computer's 40: $name",
+    async (rig) => {
+      computer.rows = [
+        editedAt(rig.document("draft-moved", 40, "from the computer"), 5),
+      ];
+      await openOnComputer();
+      expect(rig.held()).toMatchObject({ hostRevision: 40 });
+
+      cloud.put(editedAt(rig.document("draft-moved", 1, "from the cloud"), 10));
+      await openInCloud();
+
+      expect(rig.held()).toMatchObject({
+        text: "from the cloud",
+        hostRevision: 1,
+        numberedBy: "cloud",
+      });
+    },
+  );
+
+  it.each(RIGS)(
+    "takes the computer's revision 1 over the cloud's 40: $name",
+    async (rig) => {
+      cloud.put(editedAt(rig.document("draft-moved", 40, "from the cloud"), 5));
+      await openInCloud();
+      expect(rig.held()).toMatchObject({
+        hostRevision: 40,
+        numberedBy: "cloud",
+      });
+
+      computer.rows = [
+        editedAt(rig.document("draft-moved", 1, "from the computer"), 10),
+      ];
+      await openOnComputer();
+
+      expect(rig.held()).toMatchObject({
+        text: "from the computer",
+        hostRevision: 1,
+        numberedBy: undefined,
+      });
+    },
+  );
+
+  it("keeps the later edit, saves what the new place lacks and drops what it calls deleted", async () => {
+    const ids = ["later-here", "tied", "unsaved", "absent", "deleted"];
+    computer.rows = ids.map((id) => startDraft(id, 40, `${id} computer`, 5));
+    computer.refusesUpserts = true;
+    await openOnComputer();
+    useLandingDraftStore
+      .getState()
+      .setDraftContent("unsaved", typed("typed and unsaved"), null);
+    await settle();
+
+    cloud.put(startDraft("later-here", 1, "older in the cloud", 3));
+    cloud.put(startDraft("tied", 1, "tied in the cloud", 5));
+    cloud.put(startDraft("unsaved", 1, "newer in the cloud", 1e15));
+    cloud.remove("deleted");
+    await openInCloud();
+    // The unsaved one is sent first as new, then on the revision it was told.
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(textOf("later-here")).toContain("later-here computer");
+    expect(textOf("tied")).toContain("tied in the cloud");
+    expect(textOf("unsaved")).toContain("typed and unsaved");
+    expect(row("deleted")).toBeUndefined();
+    const sent = (draftId: string) =>
+      cloud.saves
+        .filter((save) => save.draft.draftId === draftId)
+        .map((save) => save.draft.revision);
+    expect(sent("later-here")).toEqual([1]);
+    expect(sent("tied")).toEqual([]);
+    expect(sent("unsaved")).toEqual([0, 1]);
+    expect(sent("absent")).toEqual([0]);
+    expect(sent("deleted")).toEqual([]);
+  });
+
+  it("keeps an edited Start page draft's numbering over the directory's copy", async () => {
+    cloud.put(startDraft("d", 5, "in the cloud", 5));
+    await openInCloud();
+    useLandingDraftStore
+      .getState()
+      .setDraftContent("d", typed("typed and unsaved"), null);
+
+    applyLandingHostDocument(
+      startDraft("d", 0, "directory copy", 5),
+      typed("directory copy"),
+    );
+
+    expect(row("d")).toMatchObject({ hostRevision: 5, numberedBy: "cloud" });
+    expect(textOf("d")).toContain("typed and unsaved");
+  });
+
+  it("asks the cloud about a draft the computer lacks and removes only a deleted one", async () => {
+    cloud.put(startDraft("deleted", 1, "deleted", 5));
+    cloud.put(startDraft("still-live", 1, "still live", 5));
+    await openInCloud();
+    cloud.remove("deleted");
+
+    const asked = cloud.listings.length;
+    await openOnComputer();
+
+    expect(cloud.listings.slice(asked).map((listing) => listing.held)).toEqual([
+      [
+        { draftId: "deleted", revision: 1 },
+        { draftId: "still-live", revision: 1 },
+      ],
+    ]);
+    expect(row("deleted")).toBeUndefined();
+    expect(row("still-live")).toBeDefined();
+    expect(computer.upserts.map((draft) => draft.draftId)).toEqual([
+      "still-live",
+    ]);
+  });
+
+  it("removes nothing while the cloud cannot be asked, and asks again", async () => {
+    cloud.put(startDraft("deleted", 1, "deleted", 5));
+    await openInCloud();
+    cloud.remove("deleted");
+    cloud.handlers.list = () => {
+      throw draftRpcError("RPC_ERROR", "drafts.listForHost");
+    };
+
+    await openOnComputer();
+    expect(row("deleted")).toBeDefined();
+    expect(computer.upserts).toEqual([]);
+
+    cloud.handlers.list = cloud.serve.list;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(row("deleted")).toBeUndefined();
+    expect(computer.upserts).toEqual([]);
+  });
+
+  it("neither saves nor renumbers a read-only copy", async () => {
+    computer.rows = [
+      replicaDocument("replica-draft", 40, RIG_ADDRESS, COMPUTER),
+    ];
+    await openOnComputer();
+    expect(useComposerDraftStore.getState().drafts).not.toEqual({});
+
+    await openInCloud();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.saves).toEqual([]);
+    expect(Object.values(useComposerDraftStore.getState().drafts)).toEqual([
+      expect.objectContaining({
+        draftId: "replica-draft",
+        hostRevision: 40,
+        generation: 0,
+      }),
+    ]);
+  });
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "saves a draft that is not open here, and takes what other devices do to it: $name",
+    async (rig) => {
+      computer.rows = [editedAt(rig.document("draft-moved", 3, "typed"), 5)];
+      await openOnComputer();
+      const session = await openInCloud();
+
+      expect(cloud.document("draft-moved")).toMatchObject({ revision: 1 });
+      expect(rig.held()).toMatchObject({
+        text: "typed",
+        hostRevision: 1,
+        unsaved: false,
+      });
+
+      cloud.put(editedAt(rig.document("draft-moved", 5, "newer"), 10));
+      await session.refresh();
+      expect(rig.held()).toMatchObject({ text: "newer", hostRevision: 5 });
+
+      cloud.remove("draft-moved");
+      await session.refresh();
+      expect(rig.held()).toBeNull();
+      expect(cloud.saves).toHaveLength(1);
+    },
+  );
+
+  it("swaps the session in place and keeps every lease on it", async () => {
+    const first = await openOnComputer();
+    const second = await openInCloud();
+    expect(second).not.toBe(first);
+    const third = await openOnComputer();
+    expect(third).not.toBe(second);
+    expect(draftMirrorSessionCountForTests()).toBe(1);
+
+    releaseDraftMirrorSession(COMPUTER);
+    releaseDraftMirrorSession(COMPUTER);
+    expect(draftMirrorSessionCountForTests()).toBe(1);
+    releaseDraftMirrorSession(COMPUTER);
+    expect(draftMirrorSessionCountForTests()).toBe(0);
+  });
+});
+
+describe("an open composer while its draft is being listed", () => {
+  function negotiateComputerDraftMethods(upsertMinor: number): void {
+    recordNegotiatedHostManifest(COMPUTER, {
+      "drafts.list": { major: 2, minor: 2 },
+      "drafts.upsert": { major: 2, minor: upsertMinor },
+      "drafts.deleteChecked": { major: 1, minor: 0 },
+    });
+  }
+
+  it.each(["legacy", "checked", "cloud"])(
+    "reads the matching row again after refusing a different chat in a %s save",
+    async (place) => {
+      const id = "draft-edit-race";
+      const base = COMPOSER.document(id, 1, "one two three");
+      const correct = COMPOSER.document(id, 2, "one new two three");
+      if (correct.kind !== "chat-composer")
+        throw new Error("expected composer");
+      const wrong = {
+        ...correct,
+        target: { ...correct.target, chatId: "different-chat" },
+      };
+      if (place === "checked") negotiateComputerDraftMethods(1);
+      if (place === "cloud") cloud.put(base);
+      else computer.rows = [base];
+      const session =
+        place === "cloud" ? await openInCloud() : await openOnComputer();
+      const editor = await mountComposer();
+      if (place === "cloud") cloud.put(wrong);
+      else computer.rows = [wrong];
+      typeAtEnd(editor, "!");
+      await act(async () => {
+        await session.flush([id]);
+      });
+      expect(editor.state.doc.textContent).toBe("one two three!");
+      expect(COMPOSER.held()).toMatchObject({ hostRevision: 1, unsaved: true });
+      // A second read of that same bad row must never turn it into a write.
+      await act(async () => {
+        await session.flush([id]);
+      });
+      expect(computer.upserts).toEqual([]);
+      expect(computer.upsertAttempts).toHaveLength(place === "checked" ? 1 : 0);
+      expect(cloud.saves).toHaveLength(place === "cloud" ? 1 : 0);
+      if (place === "cloud") cloud.put(correct);
+      else computer.rows = [correct];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(editor.state.doc.textContent).toBe("one new two three!");
+      expect(COMPOSER.held()).toMatchObject({
+        hostRevision: 3,
+        unsaved: false,
+      });
+    },
+  );
+
+  it("reconsiders a pending row when the chat rebinds during a read", async () => {
+    const id = "draft-edit-race";
+    computer.rows = [COMPOSER.document(id, 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    computer.rows = [COMPOSER.document(id, 2, "one new two three")];
+    computer.onList = () => unbindComposerDraftHost(RIG_ADDRESS, COMPUTER);
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.flush([id]);
+    });
+    expect(computer.upsertAttempts).toEqual([]);
+    expect(COMPOSER.held()).toMatchObject({ hostRevision: 1, unsaved: true });
+    computer.onList = null;
+    await act(async () => {
+      bindComposerDraftHost(RIG_ADDRESS, COMPUTER);
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one new two three!",
+    ]);
+  });
+
+  it("reconciles a live personal-host conflict and conditionally saves both edits", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    await openOnComputer();
+    const editor = await mountComposer();
+    const storeId = computer.storeId;
+
+    computer.rows = [COMPOSER.document(draftId, 2, "one new two three")];
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(computer.saveOptions[0]).toMatchObject({
+      callerVersion: { major: 2, minor: 1 },
+      fallbackWireVersions: [],
+      requiredHostMethodVersion: {
+        method: "drafts.upsert",
+        version: { major: 2, minor: 1 },
+      },
+    });
+    expect(computer.upsertRequests[0]).toMatchObject({
+      storeId,
+      expectedRevision: 1,
+      draft: {
+        draftId,
+        portable: { content: typed("one two three!") },
+      },
+    });
+    expect(computer.upsertRequests.at(-1)).toMatchObject({
+      storeId,
+      expectedRevision: 2,
+      draft: {
+        draftId,
+        portable: { content: typed("one new two three!") },
+      },
+    });
+    expect(computer.rows.map(COMPOSER.textOf)).toEqual(["one new two three!"]);
+  });
+
+  it("queues the second personal checked save at the first reply's revision", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    const firstReply = Promise.withResolvers<void>();
+    computer.answersAfter = firstReply.promise;
+
+    typeAtEnd(editor, "!");
+    const firstFlush = session.flush([draftId]);
+    await vi.waitFor(() => expect(computer.upserts).toHaveLength(1));
+    expect(computer.upsertRequests).toHaveLength(1);
+
+    typeAtEnd(editor, "?");
+    const secondFlush = session.flush([draftId]);
+    await settle();
+    expect(computer.upsertRequests).toHaveLength(1);
+
+    firstReply.resolve();
+    await act(async () => {
+      await Promise.all([firstFlush, secondFlush]);
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(computer.upsertRequests).toMatchObject([
+      {
+        expectedRevision: 1,
+        draft: { portable: { content: typed("one two three!") } },
+      },
+      {
+        expectedRevision: 2,
+        draft: { portable: { content: typed("one two three!?") } },
+      },
+    ]);
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one two three!",
+      "one two three!?",
+    ]);
+    expect(computer.rows.map(COMPOSER.textOf)).toEqual(["one two three!?"]);
+    expect(COMPOSER.held()).toMatchObject({
+      text: "one two three!?",
+      hostRevision: 3,
+      unsaved: false,
+    });
+  });
+
+  it.each(["tombstone", "missing row"])(
+    "keeps only local additions after a personal-host %s",
+    async (deleted) => {
+      negotiateComputerDraftMethods(1);
+      const draftId = "draft-edit-race";
+      computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+      await openOnComputer();
+      const editor = await mountComposer();
+      const storeId = computer.storeId;
+
+      computer.rows = [];
+      if (deleted === "tombstone") computer.tombstones.set(draftId, 2);
+      typeAtEnd(editor, "!");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(editor.state.doc.textContent).toBe("!");
+      const saved = COMPOSER.held();
+      if (saved === null) throw new Error("the local addition was lost");
+      expect(saved.draftId).not.toBe(draftId);
+      expect(saved.text).toBe("!");
+      expect(computer.upsertRequests[0]).toMatchObject({
+        storeId,
+        expectedRevision: 1,
+        draft: { draftId },
+      });
+      expect(computer.upsertRequests.at(-1)).toMatchObject({
+        storeId,
+        draft: { draftId: saved.draftId, portable: { content: typed("!") } },
+      });
+      expect(computer.upsertRequests.at(-1)).toHaveProperty(
+        "expectedRevision",
+        0,
+      );
+    },
+  );
+
+  it.each([
+    { version: 0, reason: "drafts.upsert@2.0" },
+    { version: 1, reason: "no listed store ID" },
+  ])(
+    "sends no conditional fields to a personal host with $reason",
+    async ({ version }) => {
+      negotiateComputerDraftMethods(version);
+      if (version === 1) computer.storeId = undefined;
+      const draftId = "draft-edit-race";
+      computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+      await openOnComputer();
+      const editor = await mountComposer();
+
+      typeAtEnd(editor, "!");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(editor.state.doc.textContent).toBe("one two three!");
+      expect(computer.upsertRequests).toHaveLength(1);
+      expect(computer.saveOptions[0]).toMatchObject({
+        callerVersion: { major: 2, minor: 0 },
+        fallbackWireVersions: [{ major: 1, minor: 0 }],
+      });
+      expect(Object.keys(computer.upsertRequests[0]).sort()).toEqual(["draft"]);
+      expect(computer.upsertRequests[0]).toMatchObject({
+        draft: {
+          draftId,
+          portable: { content: typed("one two three!") },
+        },
+      });
+    },
+  );
+
+  it("checks the new store before reusing a personal-host revision", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    await openOnComputer();
+    const editor = await mountComposer();
+    const previous = computer.storeId;
+    computer.storeId = "d67085dc-ba13-4c87-889b-391e70ef1523";
+    computer.rows = [COMPOSER.document(draftId, 1, "one new two three")];
+
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(computer.upsertRequests[0]).toMatchObject({
+      storeId: previous,
+      expectedRevision: 1,
+    });
+    expect(computer.upsertRequests.at(-1)).toMatchObject({
+      storeId: computer.storeId,
+      expectedRevision: 1,
+    });
+    expect(computer.upserts).toMatchObject([
+      { portable: { content: typed("one new two three!") } },
+    ]);
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+  });
+
+  it("marks a committed personal save clean when its lost reply is found at the listed revision", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    computer.loseNextUpsertReply = true;
+
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.flush([draftId]);
+    });
+    expect(computer.rows).toMatchObject([
+      { draftId, revision: 2, portable: { content: typed("one two three!") } },
+    ]);
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual(["one two three!"]);
+
+    await act(async () => {
+      await session.refresh();
+    });
+
+    expect(editor.state.doc.textContent).toBe("one two three!");
+    expect(COMPOSER.held()).toMatchObject({
+      text: "one two three!",
+      hostRevision: 2,
+      unsaved: false,
+    });
+    expect(session.listedDeleteWitness(draftId, 2)).not.toBeNull();
+    expect(computer.upsertRequests).toHaveLength(1);
+    expect(computer.upserts).toHaveLength(1);
+  });
+
+  it.each([5, 2])(
+    "reconciles a dirty composer when a replacement store reuses revision %i",
+    async (revision) => {
+      negotiateComputerDraftMethods(1);
+      const draftId = "draft-edit-race";
+      computer.rows = [COMPOSER.document(draftId, revision, "one two three")];
+      const session = await openOnComputer();
+      const editor = await mountComposer();
+      typeAtEnd(editor, "!");
+
+      computer.storeId = "d67085dc-ba13-4c87-889b-391e70ef1523";
+      computer.rows = [
+        COMPOSER.document(draftId, revision, "one new two three"),
+      ];
+      await session.refresh();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(computer.upsertRequests[0]).toMatchObject({
+        storeId: computer.storeId,
+        expectedRevision: revision,
+      });
+      expect(computer.upserts.at(-1)).toMatchObject({
+        portable: { content: typed("one new two three!") },
+      });
+      expect(editor.state.doc.textContent).toBe("one new two three!");
+    },
+  );
+
+  it("retries a checked conflict after image prefetch throws without an unhandled rejection", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    await openOnComputer();
+    const editor = await mountComposer();
+    const incoming = COMPOSER.document(draftId, 2, "one new two three");
+    if (incoming.kind !== "chat-composer") throw new Error("fixture kind");
+    computer.rows = [
+      {
+        ...incoming,
+        portable: { ...incoming.portable, blobHashes: ["a".repeat(64)] },
+      },
+    ];
+    const prefetch = vi
+      .spyOn(draftBlobTransport, "readDraftBlobsIntoLocalStore")
+      .mockRejectedValueOnce(new Error("temporary image prefetch failure"))
+      .mockResolvedValue(new Map());
+
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(prefetch).toHaveBeenCalled();
+    expect(computer.upsertAttempts).toHaveLength(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(computer.upsertAttempts.length).toBeGreaterThan(1);
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    prefetch.mockRestore();
+  });
+
+  it.each([
+    {
+      label: "create hello then replace it with goodbye",
+      initial: "hello",
+      replacement: "goodbye",
+      existing: false,
+    },
+    {
+      label: "update one two three! then replace it with one two four",
+      initial: "one two three!",
+      replacement: "one two four",
+      existing: true,
+    },
+  ])(
+    "does not restore text from a lost save reply when the user replaces it: $label",
+    async ({ initial, replacement, existing }) => {
+      negotiateComputerDraftMethods(1);
+      const draftId = "draft-edit-race";
+      if (existing)
+        computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+      await openOnComputer();
+      const editor = await mountComposer();
+      computer.loseNextUpsertReply = true;
+      if (existing) typeAtEnd(editor, "!");
+      else
+        act(() => {
+          editor.commands.setContent(initial);
+        });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(computer.rows.map(COMPOSER.textOf)).toEqual([initial]);
+
+      act(() => {
+        editor.commands.setContent(replacement);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+
+      expect(editor.state.doc.textContent).toBe(replacement);
+      expect(computer.rows.map(COMPOSER.textOf)).toEqual([replacement]);
+    },
+  );
+
+  async function openEditor() {
+    cloud.put(COMPOSER.document("draft-edit-race", 1, "one two three"));
+    const session = await openInCloud();
+    const editor = await mountComposer();
+    expect(editor.state.doc.textContent).toBe("one two three");
+    return { editor, session };
+  }
+
+  it.each([
+    { label: "the list is already in flight", typeBeforeList: false },
+    { label: "before the list is requested", typeBeforeList: true },
+  ])(
+    "merges a keystroke with B's draft when $label",
+    async ({ typeBeforeList }) => {
+      const { editor, session } = await openEditor();
+      const listed = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      cloud.handlers.list = async (request) => {
+        listed.resolve();
+        await answer.promise;
+        return cloud.serve.list(request);
+      };
+
+      if (typeBeforeList) {
+        cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
+        typeAtEnd(editor, "!");
+      }
+      const refresh = session.refresh();
+      await listed.promise;
+      if (!typeBeforeList) {
+        cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
+        typeAtEnd(editor, "!");
+      }
+      answer.resolve();
+      await act(async () => {
+        await refresh;
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(editor.state.doc.textContent).toBe("one new two three!");
+      const stored = cloud.document("draft-edit-race");
+      if (stored === null) throw new Error("the cloud lost the composer draft");
+      expect(COMPOSER.textOf(stored)).toBe("one new two three!");
+      expect(cloud.saves.map((save) => COMPOSER.textOf(save.draft))).toEqual([
+        "one new two three!",
+      ]);
+
+      const savedCount = cloud.saves.length;
+      await act(async () => {
+        await session.refresh();
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(editor.state.doc.textContent).toBe("one new two three!");
+      expect(cloud.saves).toHaveLength(savedCount);
+    },
+  );
+
+  it("merges B's text returned by a cloud save conflict with the editor's keystroke", async () => {
+    const { editor } = await openEditor();
+    const answer = Promise.withResolvers<void>();
+    cloud.handlers.save = async (request) => {
+      await answer.promise;
+      return cloud.serve.save(request);
+    };
+
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(cloud.saves.map((save) => COMPOSER.textOf(save.draft))).toEqual([
+      "one two three!",
+    ]);
+    cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
+    answer.resolve();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    const stored = cloud.document("draft-edit-race");
+    if (stored === null) throw new Error("the cloud lost the composer draft");
+    expect(COMPOSER.textOf(stored)).toBe("one new two three!");
+  });
+
+  it("keeps a shared word replacement once beside the local extra word", async () => {
+    const draftId = "draft-edit-race";
+    cloud.put(COMPOSER.document(draftId, 1, "start fox end"));
+    const session = await openInCloud();
+    const editor = await mountComposer();
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insertText("wolf new", 7, 10));
+    });
+
+    cloud.put(COMPOSER.document(draftId, 2, "start wolf end"));
+    await act(async () => {
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(editor.state.doc.textContent).toBe("start wolf new end");
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the cloud lost the composer draft");
+    expect(COMPOSER.textOf(stored)).toBe("start wolf new end");
+  });
+  it("finishes the open word before installing the new draft and keeps its image rooted", async () => {
+    const { editor, session } = await openEditor();
+    const imageWrite = startImageWrite();
+    const imageBytes = new Uint8Array([19, 23, 29, 31]);
+    const hash = await imageWrite
+      .put(imageBytes)
+      .finally(() => imageWrite.end());
+    const listed = COMPOSER.document("draft-edit-race", 2, "one new two three");
+    if (listed.kind !== "chat-composer") {
+      throw new Error("expected the listed draft to be a chat composer");
+    }
+    cloud.put({
+      ...listed,
+      portable: {
+        ...listed.portable,
+        blobHashes: [hash],
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "one new two three" },
+                {
+                  type: "imageAttachment",
+                  attrs: {
+                    id: "image-b",
+                    hash,
+                    fileName: "local.png",
+                    mimeType: "image/png",
+                    size: imageBytes.byteLength,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    editor.view.dom.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    );
+    expect(editor.view.composing).toBe(true);
+    typeAtEnd(editor, "好");
+    await act(async () => {
+      await session.refresh();
+    });
+    expect(editor.state.doc.textContent).toBe("one two three好");
+    expect(cloud.saves).toEqual([]);
+    releaseSession(hash);
+    await reconcile();
+    expect(Array.from((await getImageBytes(hash)) ?? [])).toEqual(
+      Array.from(imageBytes),
+    );
+    expect(pendingIngestImageHashRoots()).toContain(hash);
+
+    typeAtEnd(editor, "吗");
+    await act(async () => {
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true }),
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(editor.state.doc.textContent).toBe("one new two three好吗");
+    expect(JSON.stringify(editor.getJSON())).toContain(hash);
+    expect(pendingIngestImageHashRoots()).not.toContain(hash);
+    expect(cloud.saves).toMatchObject([
+      {
+        draft: {
+          portable: {
+            blobHashes: [hash],
+            content: {
+              content: [
+                {
+                  content: [
+                    { text: "one new two three" },
+                    { type: "imageAttachment", attrs: { hash } },
+                    { text: "好吗" },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    ]);
+  });
+
+  it("converges the same personal-host correction without saving, then keeps B's addition beside A's keystroke", async () => {
+    const draftId = "draft-edit-race";
+    negotiateDraftDeleteVersions(COMPUTER, SUPPORTED_DELETE_VERSIONS);
+    computer.rows = [COMPOSER.document(draftId, 1, "fix teh bug")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insertText("the", 5, 8));
+    });
+    computer.rows = [COMPOSER.document(draftId, 2, "fix the bug")];
+    await act(async () => {
+      await session.refresh();
+    });
+    expect(editor.state.doc.textContent).toBe("fix the bug");
+    expect(computer.upserts).toEqual([]);
+    expect(COMPOSER.held()).toMatchObject({
+      text: "fix the bug",
+      unsaved: false,
+    });
+
+    expect(session.listedDeleteWitness(draftId, 2)).not.toBeNull();
+    computer.rows = [COMPOSER.document(draftId, 3, "fix the bug tomorrow")];
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("fix the bug tomorrow!");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "fix the bug tomorrow!",
+    ]);
+  });
+
+  it("does not resurrect a cancelled composition when the cloud removed its row", async () => {
+    const { editor, session } = await openEditor();
+    editor.view.dom.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    );
+    cloud.remove("draft-edit-race");
+    await act(async () => {
+      await session.refresh();
+    });
+    expect(cloud.saves).toEqual([]);
+
+    await act(async () => {
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true }),
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("");
+    expect(cloud.saves).toEqual([]);
+  });
+
+  it("installs revision 3 after a cancelled composition instead of resaving revision 2", async () => {
+    const { editor, session } = await openEditor();
+    typeAtEnd(editor, "!");
+    editor.view.dom.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    );
+    cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
+    await act(async () => {
+      await session.refresh();
+    });
+    cloud.put(COMPOSER.document("draft-edit-race", 3, "one newer two three"));
+    await act(async () => {
+      await session.refresh();
+    });
+    expect(editor.state.doc.textContent).toBe("one two three!");
+    expect(cloud.saves).toHaveLength(0);
+    await act(async () => {
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true }),
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("one newer two three!");
+    expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual([
+      "one newer two three!",
+    ]);
+  });
+
+  it.each([
+    {
+      base: "fix teh bug",
+      local: "fix the bug",
+      saved: "fix the bug",
+      visible: "fix the bug",
+      block: null,
+    },
+    {
+      base: "see you Monday",
+      local: "see you Tuesday",
+      saved: null,
+      visible: "Tuesday",
+      block: null,
+    },
+    {
+      base: "fix server",
+      local: "fix worker",
+      saved: null,
+      visible: "worker",
+      block: null,
+    },
+    {
+      base: "cat middle end",
+      local: "cat middle ending",
+      saved: "dog middle end",
+      visible: "dog middle ending",
+      block: null,
+    },
+    {
+      base: "sent code",
+      local: "unsent paragraph",
+      saved: null,
+      visible: "unsent paragraph",
+      block: "codeBlock",
+    },
+    {
+      base: "sent list",
+      local: "also tests",
+      saved: null,
+      visible: "also tests",
+      block: "bulletList",
+    },
+  ])(
+    "shows $visible when $base became $local here and $saved elsewhere",
+    async ({ base, local, saved, visible, block }) => {
+      const id = "draft-edit-race";
+      const document = COMPOSER.document(id, 1, base);
+      if (document.kind !== "chat-composer")
+        throw new Error("expected a chat draft");
+      const rich =
+        block === "codeBlock"
+          ? {
+              type: "codeBlock",
+              attrs: { language: null },
+              content: [{ type: "text", text: base }],
+            }
+          : {
+              type: "bulletList",
+              content: [{ type: "listItem", content: typed(base).content }],
+            };
+      const content = block
+        ? { type: "doc", content: [rich, { type: "paragraph" }] }
+        : typed(base);
+      cloud.put({ ...document, portable: { ...document.portable, content } });
+      const session = await openInCloud();
+      const editor = await mountComposer();
+      expect(editor.state.doc.textContent).toBe(base);
+      act(() => {
+        if (block)
+          editor.commands.insertContentAt(
+            editor.state.doc.content.size - 1,
+            local,
+          );
+        else
+          editor.view.dispatch(
+            editor.state.tr.insertText(
+              local,
+              1,
+              editor.state.doc.content.size - 1,
+            ),
+          );
+        editor.commands.setTextSelection(1);
+      });
+      if (saved === null) cloud.remove(id);
+      else cloud.put(COMPOSER.document(id, 2, saved));
+      await act(async () => {
+        await session.refresh();
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(editor.state.doc.textContent).toBe(visible);
+      if (saved !== null) expect(editor.state.selection.from).toBe(1);
+      expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual(
+        saved === visible ? [] : [visible],
+      );
+    },
+  );
+
+  it("checks again when typing resumes without reopening the chat", async () => {
+    computer.rows = [COMPOSER.document("draft-edit-race", 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.flush(["draft-edit-race"]);
+    });
+    expect(COMPOSER.held()).toMatchObject({ hostRevision: 2, unsaved: false });
+    computer.rows = [
+      COMPOSER.document("draft-edit-race", 3, "one new two three!"),
+    ];
+    typeAtEnd(editor, "?");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!?");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one two three!",
+      "one new two three!?",
+    ]);
+  });
+
+  it("uses the acknowledged edit as the base when the next listing arrived first", async () => {
+    const id = "draft-edit-race";
+    computer.rows = [COMPOSER.document(id, 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    const reply = Promise.withResolvers<void>();
+    computer.answersAfter = reply.promise;
+    typeAtEnd(editor, "!");
+    const saving = session.flush([id]);
+    await vi.waitFor(() => expect(computer.upserts).toHaveLength(1));
+    typeAtEnd(editor, "?");
+    computer.rows = [COMPOSER.document(id, 3, "one two three.")];
+    await act(async () => {
+      const listed = Promise.withResolvers<void>();
+      const stop = subscribeDraftMirrorSessions(listed.resolve);
+      const refresh = session.refresh();
+      await listed.promise;
+      stop();
+      reply.resolve();
+      await Promise.all([saving, refresh]);
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(editor.state.doc.textContent).toBe("one two three.?");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one two three!",
+      "one two three.?",
+    ]);
+  });
+  it("removes the acknowledged text but keeps typing done during the save", async () => {
+    const { editor, session } = await openEditor();
+    const sent = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    cloud.handlers.save = async (request) => {
+      const reply = cloud.serve.save(request);
+      sent.resolve();
+      await answer.promise;
+      return reply;
+    };
+    typeAtEnd(editor, "!");
+    const saving = session.flush(["draft-edit-race"]);
+    await sent.promise;
+    typeAtEnd(editor, "?");
+    cloud.remove("draft-edit-race");
+    answer.resolve();
+    await act(async () => {
+      await saving;
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(editor.state.doc.textContent).toBe("?");
+    expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual([
+      "one two three!",
+      "?",
+    ]);
+  });
+
+  it("keeps just what was typed after another device sent the draft", async () => {
+    const { editor, session } = await openEditor();
+    cloud.remove("draft-edit-race");
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("!");
+    expect(cloud.document("draft-edit-race")).toBeNull();
+    expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual([
+      "!",
+    ]);
+  });
+
+  it("waits for a personal-computer list before its first save", async () => {
+    computer.rows = [COMPOSER.document("draft-edit-race", 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    const listed = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    computer.onList = listed.resolve;
+    computer.listAnswersAfter = answer.promise;
+
+    const refresh = session.refresh();
+    await listed.promise;
+    computer.rows = [
+      COMPOSER.document("draft-edit-race", 2, "one new two three"),
+    ];
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(computer.upserts).toEqual([]);
+
+    answer.resolve();
+    await act(async () => {
+      await refresh;
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one new two three!",
+    ]);
+  });
+
+  it("keeps typing local until a failed personal list succeeds", async () => {
+    computer.rows = [COMPOSER.document("draft-edit-race", 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    computer.rows = [
+      COMPOSER.document("draft-edit-race", 2, "one new two three"),
+    ];
+    computer.onList = () => {
+      throw new Error("offline");
+    };
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.flush(["draft-edit-race"]);
+    });
+    expect(computer.upsertAttempts).toEqual([]);
+    expect(COMPOSER.held()).toMatchObject({
+      text: "one two three!",
+      unsaved: true,
+    });
+    computer.onList = null;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one new two three!",
+    ]);
+  });
+
+  it("reads B before a first personal-computer save, keeps the edit on failure, then saves it later", async () => {
+    computer.rows = [COMPOSER.document("draft-edit-race", 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    computer.refusesUpserts = true;
+    computer.rows = [
+      COMPOSER.document("draft-edit-race", 2, "one new two three"),
+    ];
+    const listed = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    computer.onList = listed.resolve;
+    computer.listAnswersAfter = answer.promise;
+
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await settle();
+    });
+    await listed.promise;
+    expect(computer.upserts).toEqual([]);
+    answer.resolve();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(COMPOSER.held()).toMatchObject({
+      text: "one new two three!",
+      unsaved: true,
+    });
+    expect(computer.upsertAttempts.map(COMPOSER.textOf)).toContain(
+      "one new two three!",
+    );
+
+    computer.refusesUpserts = false;
+    await act(async () => {
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one new two three!",
+    ]);
+    expect(COMPOSER.held()).toMatchObject({
+      text: "one new two three!",
+      unsaved: false,
+    });
+  });
+});
+
+describe("an unsaved edit of a draft that is not open here", () => {
+  function close(): void {
+    unbindComposerDraftHost(RIG_ADDRESS, COMPUTER);
+    unbindNewChatDraftHost(RIG_ADDRESS.epicId, COMPUTER);
+  }
+
+  /** Types into the draft and closes its chat or dialog before it is saved. */
+  function typeAndClose(rig: DraftKindRig): void {
+    rig.type(COMPUTER, "older, typed here");
+    close();
+  }
+
+  /** Types more while the first save is unanswered, then closes. */
+  async function typeOnAndClose(
+    rig: DraftKindRig,
+    answer: () => void,
+  ): Promise<void> {
+    rig.type(COMPUTER, "part one");
+    await settle();
+    rig.type(COMPUTER, "part one and two");
+    close();
+    close();
+    answer();
+    await vi.advanceTimersByTimeAsync(60_000);
+  }
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves the newer text the cloud lists, until it is open: $name",
+    async (rig) => {
+      cloud.put(rig.document("draft-old", 1, "first"));
+      const session = await openInCloud();
+      typeAndClose(rig);
+      cloud.put(rig.document("draft-old", 4, "newer"));
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(cloud.saves).toEqual([]);
+      expect(rig.held()).toMatchObject({
+        text: "older, typed here",
+        unsaved: true,
+      });
+
+      rig.type(COMPUTER, "typed once open");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(rig.held()).toMatchObject({
+        text: rig === COMPOSER ? "newer typed once open" : "typed once open",
+        hostRevision: 5,
+        unsaved: false,
+      });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves the newer text a refused save finds in the cloud: $name",
+    async (rig) => {
+      cloud.put(rig.document("draft-old", 1, "first"));
+      await openInCloud();
+      typeAndClose(rig);
+      cloud.put(rig.document("draft-old", 4, "newer"));
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(cloud.saves.map((save) => save.draft.revision)).toEqual([1]);
+      expect(cloud.document("draft-old")).toMatchObject({ revision: 4 });
+      expect(rig.held()).toMatchObject({
+        text: "older, typed here",
+        unsaved: true,
+      });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves the newer text when it closes while the refused save is in flight: $name",
+    async (rig) => {
+      cloud.put(rig.document("draft-old", 1, "first"));
+      await openInCloud();
+      const answered = Promise.withResolvers<void>();
+      cloud.handlers.save = async (request) => {
+        await answered.promise;
+        return cloud.serve.save(request);
+      };
+      rig.type(COMPUTER, "older, typed here");
+      await settle();
+      expect(cloud.saves).toHaveLength(1);
+      close();
+      cloud.put(rig.document("draft-old", 4, "newer"));
+      answered.resolve();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      const stored = cloud.document("draft-old");
+      if (stored === null) throw new Error("the cloud lost the draft");
+      expect(stored.revision).toBe(4);
+      expect(rig.textOf(stored)).toBe("newer");
+      expect(rig.held()).toMatchObject({
+        text: "older, typed here",
+        unsaved: true,
+      });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves the newer text on a person's own computer: $name",
+    async (rig) => {
+      computer.rows = [rig.document("draft-old", 1, "first")];
+      const session = await openOnComputer();
+      typeAndClose(rig);
+      computer.rows = [rig.document("draft-old", 4, "newer")];
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(computer.upserts).toEqual([]);
+      expect(rig.held()).toMatchObject({
+        text: "older, typed here",
+        unsaved: true,
+      });
+    },
+  );
+
+  it("waits to copy a dirty spent new-chat draft until its dialog opens", async () => {
+    const draftId = "draft-old";
+    cloud.put(NEW_CHAT.document(draftId, 1, "first"));
+    const session = await openInCloud();
+    NEW_CHAT.type(COMPUTER, "typed while open");
+    close();
+    cloud.remove(draftId);
+    await session.refresh();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.saves).toEqual([]);
+    expect(NEW_CHAT.held()).toMatchObject({
+      draftId,
+      text: "typed while open",
+      unsaved: true,
+    });
+
+    NEW_CHAT.type(COMPUTER, "typed while open");
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const copied = NEW_CHAT.held();
+    if (copied === null) throw new Error("the dialog draft was lost");
+    expect(copied.draftId).not.toBe(draftId);
+    expect(copied).toMatchObject({ text: "typed while open", unsaved: false });
+    expect(cloud.saves.map(({ draft }) => draft.draftId)).toEqual([
+      draftId,
+      copied.draftId,
+    ]);
+    const stored = cloud.document(copied.draftId);
+    if (stored === null) throw new Error("the copied draft was not saved");
+    expect(stored.revision).toBe(1);
+    expect(NEW_CHAT.textOf(stored)).toBe("typed while open");
+  });
+
+  /** Another device's save reaches the computer, and its stream says so. */
+  function saveElsewhere(
+    rig: DraftKindRig,
+    emitFrame: (frame: StreamFrameEnvelope) => void,
+  ): void {
+    const draft = rig.document("draft-old", 4, "newer");
+    computer.rows = [draft];
+    emitFrame({
+      kind: "upsert",
+      draftId: draft.draftId,
+      revision: draft.revision,
+      storeSeq: 1,
+      draft,
+      hasBinaryPayload: false,
+    });
+  }
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves newer text the computer streams before the first save: $name",
+    async (rig) => {
+      computer.rows = [rig.document("draft-old", 1, "first")];
+      const { emitFrame } = await openOnStreamingComputer();
+      typeAndClose(rig);
+      saveElsewhere(rig, emitFrame);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(computer.upserts).toEqual([]);
+      expect(computer.rows.map(rig.textOf)).toEqual(["newer"]);
+      expect(rig.held()).toMatchObject({
+        text: "older, typed here",
+        unsaved: true,
+      });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "leaves newer text the computer streams while a second save waits: $name",
+    async (rig) => {
+      computer.rows = [rig.document("draft-old", 1, "first")];
+      const { emitFrame } = await openOnStreamingComputer();
+      const answered = Promise.withResolvers<void>();
+      computer.answersAfter = answered.promise;
+      rig.type(COMPUTER, "part one");
+      await settle();
+      rig.type(COMPUTER, "part one and two");
+      close();
+      close();
+      await settle();
+      saveElsewhere(rig, emitFrame);
+      answered.resolve();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(computer.upserts.map(rig.textOf)).toEqual(["part one"]);
+      expect(computer.rows.map(rig.textOf)).toEqual(["newer"]);
+      expect(rig.held()).toMatchObject({
+        text: "part one and two",
+        unsaved: true,
+      });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "is saved after this device's own save in the cloud: $name",
+    async (rig) => {
+      cloud.put(rig.document("draft-old", 1, "first"));
+      await openInCloud();
+      const answered = Promise.withResolvers<void>();
+      cloud.handlers.save = async (request) => {
+        const answer = cloud.serve.save(request);
+        await answered.promise;
+        return answer;
+      };
+      await typeOnAndClose(rig, answered.resolve);
+
+      const saved = cloud.document("draft-old");
+      if (saved === null) throw new Error("the cloud lost the draft");
+      expect(rig.textOf(saved)).toBe("part one and two");
+      expect(rig.held()).toMatchObject({ unsaved: false });
+    },
+  );
+
+  it.each([COMPOSER, NEW_CHAT])(
+    "is saved after this device's own save on a person's computer: $name",
+    async (rig) => {
+      computer.rows = [rig.document("draft-old", 1, "first")];
+      await openOnComputer();
+      const answered = Promise.withResolvers<void>();
+      computer.answersAfter = answered.promise;
+      await typeOnAndClose(rig, answered.resolve);
+
+      expect(computer.upserts.map(rig.textOf)).toEqual([
+        "part one",
+        "part one and two",
+      ]);
+      expect(rig.held()).toMatchObject({ unsaved: false });
+    },
+  );
+});
+
+describe("a save the cloud answers after its session was closed", () => {
+  it.each([COMPOSER, NEW_CHAT])(
+    "makes no copy of a draft whose id is spent: $name",
+    async (rig) => {
+      cloud.put(rig.document("draft-old", 1, "first"));
+      await openInCloud();
+      const answered = Promise.withResolvers<void>();
+      cloud.handlers.save = async (request) => {
+        await answered.promise;
+        return cloud.serve.save(request);
+      };
+      rig.type(COMPUTER, "typed here");
+      await settle();
+      expect(cloud.saves).toHaveLength(1);
+      cloud.remove("draft-old");
+      releaseDraftMirrorSession(COMPUTER);
+      answered.resolve();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(rig.held()).toMatchObject({
+        draftId: "draft-old",
+        text: "typed here",
+      });
+    },
+  );
+});
+
+describe("a question's cleared answers in the cloud", () => {
+  /** Answers the question, and the cloud stores it as revision 1. */
+  async function answerAndSave() {
+    const session = await openInCloud();
+    const draftId = QUESTION.type(COMPUTER, "answered here");
+    await settle();
+    expect(cloud.document(draftId)).toMatchObject({ revision: 1 });
+    return { session, draftId };
+  }
+
+  it("keeps the answers another device saved since", async () => {
+    const { session, draftId } = await answerAndSave();
+    cloud.put(QUESTION.document(draftId, 2, "answered elsewhere"));
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await session.refresh();
+
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the newer answers were removed");
+    expect(stored.revision).toBe(2);
+    expect(QUESTION.textOf(stored)).toBe("answered elsewhere");
+    // Kept there, so it comes back here.
+    expect(QUESTION.held()).toMatchObject({
+      text: "answered elsewhere",
+      hostRevision: 2,
+    });
+  });
+
+  it("deletes them at the revision it last held when nothing is newer", async () => {
+    const { draftId } = await answerAndSave();
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    expect(cloud.document(draftId)).toBeNull();
+  });
+
+  it("sends a failed delete again at the revision it last held", async () => {
+    const { draftId } = await answerAndSave();
+    cloud.handlers.delete = () => {
+      cloud.handlers.delete = cloud.serve.delete;
+      throw draftRpcError("RPC_ERROR", "drafts.deleteForHost");
+    };
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await settle();
+    expect(cloud.document(draftId)).toMatchObject({ revision: 1 });
+    // The next listing still shows the draft, so the delete is sent again.
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([
+      { draftId, expectedRevision: 1 },
+      { draftId, expectedRevision: 1 },
+    ]);
+    expect(cloud.document(draftId)).toBeNull();
+  });
+
+  it("deletes at its installed revision, not an uninstalled listing revision, when dirty", async () => {
+    const { session, draftId } = await answerAndSave();
+    cloud.handlers.save = () => {
+      throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
+    };
+    QUESTION.type(COMPUTER, "unsaved local edit");
+    await settle();
+
+    cloud.put(QUESTION.document(draftId, 2, "answered elsewhere"));
+    await session.refresh();
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await session.refresh();
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the newer answers were removed");
+    expect(stored.revision).toBe(2);
+    expect(QUESTION.textOf(stored)).toBe("answered elsewhere");
+    expect(QUESTION.held()).toMatchObject({
+      text: "answered elsewhere",
+      hostRevision: 2,
+    });
+  });
+
+  it("keeps another device's newer answers after a save conflict and listing before clearing", async () => {
+    const { session, draftId } = await answerAndSave();
+    cloud.put(QUESTION.document(draftId, 2, "answered elsewhere"));
+    let saves = 0;
+    cloud.handlers.save = (request) => {
+      saves += 1;
+      if (saves === 1) return cloud.serve.save(request);
+      throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
+    };
+    QUESTION.type(COMPUTER, "unsaved local edit");
+    await settle();
+    expect(QUESTION.held()).toMatchObject({ hostRevision: 2 });
+
+    const listedHeld: Array<readonly { draftId: string; revision: number }[]> =
+      [];
+    cloud.handlers.list = (request) => {
+      listedHeld.push(request.held);
+      return cloud.serve.list(request);
+    };
+    await session.refresh();
+    cloud.handlers.list = cloud.serve.list;
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await session.refresh();
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the newer answers were removed");
+    expect(stored.revision).toBe(2);
+    expect(QUESTION.textOf(stored)).toBe("answered elsewhere");
+    expect(QUESTION.held()).toMatchObject({
+      text: "answered elsewhere",
+      hostRevision: 2,
+    });
+    expect(listedHeld).toEqual([[{ draftId, revision: 1 }]]);
+  });
+
+  /** Answers, saves rev 1, puts rev 2 elsewhere, then hits a save conflict. */
+  async function answerAndConflict(): Promise<string> {
+    const { draftId } = await answerAndSave();
+    cloud.put(QUESTION.document(draftId, 2, "answered elsewhere"));
+    let saves = 0;
+    cloud.handlers.save = (request) => {
+      saves += 1;
+      if (saves === 1) return cloud.serve.save(request);
+      throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
+    };
+    QUESTION.type(COMPUTER, "unsaved local edit");
+    await settle();
+    return draftId;
+  }
+
+  function expectKeptCloudAnswers(draftId: string): void {
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the newer answers were removed");
+    expect(stored.revision).toBe(2);
+    expect(QUESTION.textOf(stored)).toBe("answered elsewhere");
+    expect(QUESTION.held()).toMatchObject({
+      text: "answered elsewhere",
+      hostRevision: 2,
+    });
+  }
+
+  it("deletes at the stored revision when cleared before the first cloud listing finishes", async () => {
+    const { draftId } = await answerAndSave();
+    releaseDraftMirrorSession(COMPUTER);
+
+    const firstList = Promise.withResolvers<void>();
+    cloud.handlers.list = async (request) => {
+      await firstList.promise;
+      return cloud.serve.list(request);
+    };
+    acquireDraftMirrorSession({
+      hostId: COMPUTER,
+      client: cloud.client,
+      streamClient: null,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await settle();
+    firstList.resolve();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    expect(cloud.document(draftId)).toBeNull();
+  });
+
+  it("keeps another device's newer answers when cleared before listing after a session restart following a save conflict", async () => {
+    const draftId = await answerAndConflict();
+    QUESTION.type(COMPUTER, "second unsaved local edit");
+    await settle();
+    expect(QUESTION.held()).toMatchObject({ hostRevision: 2 });
+
+    releaseDraftMirrorSession(COMPUTER);
+    rehydrateInterviewDraftsFromStorage();
+
+    const firstList = Promise.withResolvers<void>();
+    cloud.handlers.list = async (request) => {
+      await firstList.promise;
+      return cloud.serve.list(request);
+    };
+    acquireDraftMirrorSession({
+      hostId: COMPUTER,
+      client: cloud.client,
+      streamClient: null,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await settle();
+    firstList.resolve();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expectKeptCloudAnswers(draftId);
+  });
+
+  it("keeps another device's newer answers when cleared after listing on a restarted session following a save conflict", async () => {
+    const draftId = await answerAndConflict();
+
+    releaseDraftMirrorSession(COMPUTER);
+    rehydrateInterviewDraftsFromStorage();
+
+    const firstListed = Promise.withResolvers<void>();
+    const listedHeld: Array<readonly { draftId: string; revision: number }[]> =
+      [];
+    cloud.handlers.list = (request) => {
+      listedHeld.push(request.held);
+      try {
+        return cloud.serve.list(request);
+      } finally {
+        firstListed.resolve();
+      }
+    };
+    const reopened = acquireDraftMirrorSession({
+      hostId: COMPUTER,
+      client: cloud.client,
+      streamClient: null,
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+    });
+    await firstListed.promise;
+    await settle();
+    cloud.handlers.list = cloud.serve.list;
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await reopened.refresh();
+
+    expectKeptCloudAnswers(draftId);
+    expect(listedHeld).toEqual([[{ draftId, revision: 1 }]]);
+  });
+
+  it("does not delete revision 1 saved elsewhere after a failed first save, and installs it on the next listing", async () => {
+    const session = await openInCloud();
+    cloud.handlers.save = () => {
+      throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
+    };
+
+    const draftId = QUESTION.type(COMPUTER, "local first answer");
+    await settle();
+    cloud.put(QUESTION.document(draftId, 1, "answered elsewhere"));
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([]);
+    const stored = cloud.document(draftId);
+    if (stored === null)
+      throw new Error("the other device's answers were removed");
+    expect(stored.revision).toBe(1);
+    expect(QUESTION.textOf(stored)).toBe("answered elsewhere");
+
+    await session.refresh();
+    expect(QUESTION.held()).toMatchObject({
+      text: "answered elsewhere",
+      hostRevision: 1,
+    });
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    expect(cloud.document(draftId)).toBeNull();
+  });
+
+  it("restores a lost-answer first save on the next listing in the same session so a second clear deletes it", async () => {
+    const session = await openInCloud();
+    cloud.handlers.save = (request) => {
+      cloud.serve.save(request);
+      throw draftRpcError("RPC_ERROR", "drafts.saveForHost");
+    };
+
+    const draftId = QUESTION.type(COMPUTER, "first answer");
+    await settle();
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([]);
+    expect(cloud.document(draftId)).toMatchObject({ revision: 1 });
+
+    await session.refresh();
+    expect(QUESTION.held()).toMatchObject({
+      text: "first answer",
+      hostRevision: 1,
+    });
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.deletes).toEqual([{ draftId, expectedRevision: 1 }]);
+    expect(cloud.document(draftId)).toBeNull();
+  });
+});
+
+describe("a question's cleared answers on a personal computer", () => {
+  it("uses drafts.delete rather than drafts.deleteChecked even with storeId and deleteChecked negotiated", async () => {
+    negotiateDraftDeleteVersions(COMPUTER, SUPPORTED_DELETE_VERSIONS);
+    const session = await openOnComputer();
+    const draftId = QUESTION.type(COMPUTER, "answered on computer");
+    await settle();
+
+    discardInterviewDraft(RIG_ADDRESS, RIG_BLOCK_ID);
+    await settle();
+    await session.refresh();
+
+    expect(computer.checkedDeletes).toEqual([]);
+    expect(computer.deletes).toContain(draftId);
+    expect(QUESTION.held()).toBeNull();
+  });
+});
+
+describe("a cloud save conflict after the draft left this host", () => {
+  it("does not renumber the draft when it is no longer collected for this host", async () => {
+    cloud.put(COMPOSER.document("draft-moved-away", 1, "cloud"));
+    await openInCloud();
+
+    const answered = Promise.withResolvers<void>();
+    cloud.handlers.save = async (request) => {
+      await answered.promise;
+      return cloud.serve.save(request);
+    };
+    COMPOSER.type(COMPUTER, "local edit");
+    await settle();
+
+    unbindComposerDraftHost(RIG_ADDRESS, COMPUTER);
+    bindComposerDraftHost(RIG_ADDRESS, "host-other");
+    cloud.put(COMPOSER.document("draft-moved-away", 2, "newer"));
+    answered.resolve();
+    await settle();
+
+    expect(COMPOSER.held()).toMatchObject({ hostRevision: 1 });
+  });
+});

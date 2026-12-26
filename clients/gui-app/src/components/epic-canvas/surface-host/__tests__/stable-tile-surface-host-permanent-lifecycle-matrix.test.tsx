@@ -85,10 +85,7 @@ import {
   publishTileSurfaceEnvironment,
   resetTileSurfaceEnvironmentRegistryForTesting,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
-import {
-  remeasureTileSurfaceGeometry,
-  resetTileSurfaceGeometryCoordinatorForTesting,
-} from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
 import { resetChatRemoteDeletionRegistryForTesting } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import {
   HOSTED_TILE_INSTANCE_ID_ATTRIBUTE,
@@ -125,22 +122,15 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
  * The jsdom half of the PERMANENT lifecycle-matrix gate for the
  * REAL `ChatTile -> ChatMessages -> LegendList` chain, routed through the
  * REAL production wiring (`TileCanvas` + a real `StableTileSurfaceHost`
- * sibling using the REAL `renderHostedChatSurfaceBody` renderer), with the
- * stable-tile-surface-host switch ON.
+ * sibling using the REAL `renderHostedChatSurfaceBody` renderer).
  *
  * This is deliberately the real-body companion to the composite lifecycle
  * test in `stable-tile-surface-host.test.tsx`, which drives the same kind of
  * structural operations but against a SYNTHETIC body and a standalone
- * `<StableTileSurfaceHost>` (no `TabGroupView`/`TileCanvas`, no switch-ON
- * routing, no real chat content). Extend THIS file, not that one, when a new
- * structural canvas operation needs lifecycle coverage against real chat
- * content.
+ * `<StableTileSurfaceHost>` (no `TabGroupView`/`TileCanvas`, no real chat
+ * content). Extend THIS file, not that one, when a new structural canvas
+ * operation needs lifecycle coverage against real chat content.
  */
-
-vi.mock(
-  "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch",
-  () => ({ STABLE_TILE_SURFACE_HOST_ENABLED: true }),
-);
 
 // The canvas's modules extend dnd-kit's sensors when they load, so the
 // module keeps its real exports and only the hooks are replaced.
@@ -1835,7 +1825,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     await waitForHostedChatLoaded(container, CHAT_TRACKED.instanceId);
     const tracked = queryHostedRecord(container, CHAT_TRACKED.instanceId);
     expect(tracked?.getAttribute("aria-hidden")).toBe("false");
-    expect(tracked?.hasAttribute("inert")).toBe(false);
+    expect(tracked?.hasAttribute("data-resting")).toBe(false);
 
     act(() => {
       useEpicCanvasStore
@@ -1849,16 +1839,14 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     const retained = queryHostedRecord(container, CHAT_TRACKED.instanceId);
     expect(retained).not.toBeNull();
     expect(retained?.getAttribute("aria-hidden")).toBe("true");
-    expect(retained?.hasAttribute("inert")).toBe(true);
-    expect(retained?.classList.contains("invisible")).toBe(true);
-    expect(retained?.classList.contains("opacity-0")).toBe(true);
+    expect(retained?.hasAttribute("data-resting")).toBe(true);
     expect(mountCount(CHAT_TRACKED.instanceId)).toBe(1);
     expect(unmountCount(CHAT_TRACKED.instanceId)).toBe(0);
 
     // ...and the sibling that took the foreground IS painting.
     const sibling = queryHostedRecord(container, CHAT_SIBLING.instanceId);
     expect(sibling?.getAttribute("aria-hidden")).toBe("false");
-    expect(sibling?.hasAttribute("inert")).toBe(false);
+    expect(sibling?.hasAttribute("data-resting")).toBe(false);
   });
 
   it("row 11 - NEGATIVE CONTROL: an inner tab switch is no longer a remount; falling past the pane's chat retention cap still is", async () => {
@@ -2672,7 +2660,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
 
   it("row 25 - internal-tab-bottom-follow: edge-drop split (stable-host no remount) preserves following-end", async () => {
     // Residual-risk matrix documents paint/edge-drop as remount-class under
-    // the pre-stable-host mental model. With STABLE_TILE_SURFACE_HOST_ENABLED
+    // the pre-stable-host mental model. Under `StableTileSurfaceHost`,
     // this suite's rows 4-7 prove the painted body does NOT remount - so the
     // contract here is live following-end survival (not a cache round-trip).
     // Same-pane remount round-trip is covered by rows 15-20.
@@ -2898,6 +2886,11 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     expect(scrollNode.scrollTop).toBe(maxScrollTopFor(scrollNode));
   });
   it("row 33 - a hosted chat whose record is shown at 0x0 reads the scroll node when it is hidden", async () => {
+    vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      DeliverableResizeObserver.instances.clear();
+    });
     const { scrollNode } = await mountLongTrackedChat(80);
     const slot = getTileSurfaceEnvironment(CHAT_TRACKED.instanceId)?.services
       .geometryAnchorElement;
@@ -2915,7 +2908,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
       height: 0,
       toJSON: () => ({}),
     });
-    act(() => remeasureTileSurfaceGeometry());
+    act(() => DeliverableResizeObserver.deliver());
     const geometry = observeScrollGeometryReads(scrollNode);
 
     const hideReads = geometry.capture(() =>
@@ -3055,21 +3048,25 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
     const scrollNode = messagesScroll(container, CHAT_TRACKED.instanceId);
     // The label is the "Model" row of the assistant footer's hover card.
     const footer = within(record).getAllByTestId("assistant-elapsed-footer")[0];
-    const shownLabel = (): string | null => {
-      act(() => footer.focus());
+    // Opened by the pointer's events: a focus is kept out of a hidden chat.
+    const shownLabel = async (): Promise<string | null> => {
+      fireEvent.pointerMove(footer);
+      // Past the tooltip's own delay.
+      await advanceLegendListTime(600);
       const row = screen.queryByText(TAB_HOST_MODEL_LABEL);
       const text = row === null ? null : row.textContent;
-      act(() => footer.blur());
+      fireEvent.pointerLeave(footer);
+      fireEvent.blur(footer);
       return text;
     };
-    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+    expect(await shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
     const geometry = observeScrollGeometryReads(scrollNode);
 
     const hideReads = geometry.capture(() =>
       setTopLevelVisible(CHAT_TRACKED.instanceId, false),
     );
     await settleLegendList();
-    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+    expect(await shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
     const showReads = geometry.capture(() =>
       setTopLevelVisible(CHAT_TRACKED.instanceId, true),
     );
@@ -3077,7 +3074,7 @@ describe("StableTileSurfaceHost permanent lifecycle matrix (real store/coordinat
 
     expect(hideReads).toEqual([]);
     expect(showReads).toEqual([]);
-    expect(shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
+    expect(await shownLabel()).toBe(TAB_HOST_MODEL_LABEL);
   });
 
   /**
@@ -3251,6 +3248,13 @@ function liveMessageCount(): number {
 describe("a hidden chat tile skips its stream (real ChatTile, ChatMessages and LegendList)", () => {
   const COUNT = 80;
   const GROWN = 90;
+
+  // The paint hold reads its cap from `performance.now()`, which the test
+  // clock leaves real: on a slow machine the cap came before the transcript.
+  beforeEach(() => {
+    const base = performance.now() - Date.now();
+    vi.spyOn(performance, "now").mockImplementation(() => base + Date.now());
+  });
 
   async function mountFollowingTurn(): Promise<{
     readonly container: HTMLElement;

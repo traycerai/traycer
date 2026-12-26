@@ -53,11 +53,21 @@ function isOffForWaiting(control: HTMLElement): boolean {
   );
 }
 
-/** Whether a control is off the way a write on its way draws it: natively disabled, with no tooltip and no description. */
+/** Whether a control is off the way a write on its way draws Restore this version: natively disabled, with no tooltip and no description. */
 function isOffInSilence(control: HTMLElement): boolean {
   return (
     control.hasAttribute("disabled") &&
     control.getAttribute("aria-disabled") === null &&
+    !control.hasAttribute("aria-description") &&
+    tooltipTextNear(control) === null
+  );
+}
+
+/** Whether "Applies to" is off without a word: by `aria-disabled` alone, so it can take the keyboard back, with no tooltip and no description. */
+function isAppliesToOffInSilence(control: HTMLElement): boolean {
+  return (
+    control.getAttribute("aria-disabled") === "true" &&
+    !control.hasAttribute("disabled") &&
     !control.hasAttribute("aria-description") &&
     tooltipTextNear(control) === null
   );
@@ -240,7 +250,7 @@ describe("what a waiting change leaves out of a skill because it does not apply"
     const user = userEvent.setup();
     const dialog = await openNotes(user);
 
-    expect(isOffInSilence(appliesToOf(dialog))).toBe(true);
+    expect(isAppliesToOffInSilence(appliesToOf(dialog))).toBe(true);
     await user.click(within(dialog).getByRole("tab", { name: "History" }));
     await user.click(
       await within(dialog).findByRole("button", { name: /First draft/ }),
@@ -253,7 +263,7 @@ describe("what a waiting change leaves out of a skill because it does not apply"
 });
 
 describe("a control that is off for a reason other than a waiting change", () => {
-  it("is natively disabled with no tooltip while a write is on its way: Applies to, Restore this version and Remove in the ⋯ menu", async () => {
+  it("is off with no tooltip while a write is on its way: Applies to, Restore this version and Remove in the ⋯ menu", async () => {
     const shell = shellOf(notes("v3", {}));
     shell.histories.set("notes", [
       historyVersion({
@@ -283,7 +293,7 @@ describe("a control that is off for a reason other than a waiting change", () =>
     chooseSkillMode(dialog, "frozen");
 
     await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
-    expect(isOffInSilence(appliesToOf(dialog))).toBe(true);
+    expect(isAppliesToOffInSilence(appliesToOf(dialog))).toBe(true);
     expect(isOffInSilence(restore)).toBe(true);
     const remove = within(await openMoreMenu(user, dialog)).getByRole(
       "menuitem",

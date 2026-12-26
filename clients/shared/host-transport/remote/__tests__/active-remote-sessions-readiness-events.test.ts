@@ -1,5 +1,6 @@
 import {
   NOISE_SUITE_V1,
+  NOISE_SUITE_V2,
   type NoiseSuite,
 } from "@traycer/protocol/crypto/noise";
 import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
@@ -15,7 +16,9 @@ import type { StreamMethodSupport } from "../../ws-stream-client";
 import {
   acquireRemoteSession,
   hasReadyRemoteSession,
+  readyRemoteSessionHostIds,
   resetRemoteSessionReadinessListenersForTest,
+  retireAllRemoteSessions,
   subscribeRemoteSessionReadiness,
   tryAcquireReadyRemoteSession,
   type RemoteSessionAcquirePolicy,
@@ -517,5 +520,330 @@ describe("the view's host attachment", () => {
     expect(attached).toHaveBeenCalledTimes(1);
     expect(view.isHostAttached()).toBe(true);
     view.close();
+  });
+});
+
+/** Numbers in [0, 1), the same ones for the same seed. */
+function seededNumbers(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+interface OpenedSession {
+  readonly identity: RemoteSessionIdentity;
+  readonly session: FakeSession;
+  /** Another key, epoch or kind of session was opened for its host since. */
+  superseded: boolean;
+}
+
+/** What the walk uses of an acquired view. */
+interface HeldView {
+  readonly isIdentityCurrent: () => boolean;
+  close(): void;
+}
+
+/**
+ * Each reason a ready session does not make its host ready. Worked out from
+ * what the walk did, not from the cache: the two reads under test share one
+ * predicate, so a check missing from it would leave them agreeing.
+ */
+function whyNotCounted(entry: OpenedSession): readonly string[] {
+  const { identity, session, superseded } = entry;
+  const reasons: string[] = [];
+  if (session.closeCalls > 0) reasons.push("closed by the cache");
+  if (identity.openAuth === "local-host") reasons.push("local host");
+  if (superseded) reasons.push("superseded");
+  if (
+    identity.openAuth === "session-grant-or-sign-in" &&
+    session.suite !== NOISE_SUITE_V1
+  ) {
+    reasons.push("suite");
+  }
+  return reasons;
+}
+
+/** Walks the session cache through steps drawn from `seed`. */
+function sessionWalk(seed: number) {
+  const next = seededNumbers(seed);
+  const pick = <T>(from: readonly T[]): T =>
+    from[Math.floor(next() * from.length)];
+  const hosts = Array.from({ length: 4 }, () => freshIdentity());
+  const opened: OpenedSession[] = [];
+  const held: HeldView[] = [];
+
+  const open = (
+    openAuth: RemoteSessionIdentity["openAuth"],
+    base: RemoteSessionIdentity,
+    changed: Partial<RemoteSessionIdentity>,
+  ): boolean => {
+    const identity: RemoteSessionIdentity = { ...base, openAuth, ...changed };
+    const before = opened.length;
+    held.push(
+      acquireRemoteSession(identity, ELIGIBLE_POLICY, () => {
+        const session = fakeSession();
+        opened.push({ identity, session, superseded: false });
+        return session;
+      }),
+    );
+    if (opened.length === before) return false;
+    for (const earlier of opened.slice(0, before)) {
+      if (
+        earlier.identity.hostId === identity.hostId &&
+        (earlier.identity.hostPublicKey !== identity.hostPublicKey ||
+          earlier.identity.authEpoch !== identity.authEpoch ||
+          earlier.identity.openAuth !== identity.openAuth)
+      ) {
+        earlier.superseded = true;
+      }
+    }
+    return true;
+  };
+  /** Acts on an open session `wanted` accepts, if there is one. */
+  const onOpen = (
+    wanted: (entry: OpenedSession) => boolean,
+    act: (session: FakeSession) => void,
+  ): boolean => {
+    const choices = opened.filter(
+      (entry) => !entry.session.isClosed() && wanted(entry),
+    );
+    if (choices.length === 0) return false;
+    act(pick(choices).session);
+    return true;
+  };
+  /** Lets go of a held view `wanted` accepts, if there is one. */
+  const release = (wanted: (view: HeldView) => boolean): boolean => {
+    const choices = held.filter(wanted);
+    if (choices.length === 0) return false;
+    const view = pick(choices);
+    held.splice(held.indexOf(view), 1);
+    view.close();
+    return true;
+  };
+  /** Opens a changed identity for the host of a current session. */
+  const supersede = (changed: Partial<RemoteSessionIdentity>): boolean => {
+    const current = opened.filter(
+      (entry) => !entry.superseded && !entry.session.isClosed(),
+    );
+    if (current.length === 0) return false;
+    const { identity } = pick(current);
+    return open(identity.openAuth, identity, changed);
+  };
+  const becomeReady = (session: FakeSession): void => {
+    session.ready = true;
+  };
+
+  /** Each step answers whether it found anything to do. */
+  const steps: Readonly<Record<string, () => boolean>> = {
+    "open a relay session": () =>
+      open("session-grant-or-sign-in", pick(hosts), {}),
+    "open a pool session": () => open("pool-bearer", pick(hosts), {}),
+    "open a local-host session": () => open("local-host", pick(hosts), {}),
+    "open a second session for a host": () => {
+      const current = opened.filter(
+        (entry) => !entry.superseded && !entry.session.isClosed(),
+      );
+      if (current.length === 0) return false;
+      const { identity } = pick(current);
+      return open(identity.openAuth, identity, {
+        authRecovery:
+          identity.authRecovery === "terminal" ? "revalidate" : "terminal",
+      });
+    },
+    "open under a new key": () =>
+      supersede({ hostPublicKey: staticKeyHex(`rotated-${opened.length}`) }),
+    "open under a new auth epoch": () =>
+      supersede({ authEpoch: `lease-${opened.length}` }),
+    "release a current session": () =>
+      release((view) => view.isIdentityCurrent()),
+    "release a superseded session": () =>
+      release((view) => !view.isIdentityCurrent()),
+    "let the linger run out": () => {
+      if (vi.getTimerCount() === 0) return false;
+      vi.advanceTimersByTime(REMOTE_SESSION_LINGER_MS);
+      return true;
+    },
+    "become ready, announced": () =>
+      onOpen(
+        ({ session }) => !session.ready,
+        (session) => {
+          becomeReady(session);
+          session.fireAvailabilityRecovered();
+        },
+      ),
+    "become ready, unannounced": () =>
+      onOpen(({ session }) => !session.ready, becomeReady),
+    "stop being ready, announced": () =>
+      onOpen(
+        ({ session }) => session.ready,
+        (session) => session.fireReadinessLost(),
+      ),
+    "stop being ready, unannounced": () =>
+      onOpen(
+        ({ session }) => session.ready,
+        (session) => {
+          session.ready = false;
+        },
+      ),
+    "stop matching the suite": () =>
+      onOpen(
+        ({ identity, session, superseded }) =>
+          identity.openAuth === "session-grant-or-sign-in" &&
+          !superseded &&
+          session.ready &&
+          session.suite === NOISE_SUITE_V1,
+        (session) => {
+          session.suite = pick([null, NOISE_SUITE_V2]);
+        },
+      ),
+    "close from underneath": () =>
+      onOpen(
+        () => true,
+        (session) => {
+          session.ready = false;
+          session.fireClosedUnderneath();
+        },
+      ),
+    "retire every session": () => {
+      if (!opened.some(({ session }) => !session.isClosed())) return false;
+      retireAllRemoteSessions();
+      return true;
+    },
+  };
+  const names = Object.keys(steps);
+  // Drawn evenly, the steps that open and retire sessions leave few of them
+  // ready for long, and the rest find little to do.
+  const often = [
+    "become ready, announced",
+    "become ready, unannounced",
+    "release a current session",
+    "stop matching the suite",
+  ];
+  const drawn = [
+    ...names,
+    ...names.filter((name) => name !== "retire every session"),
+    ...Array.from({ length: 4 }, () => often).flat(),
+  ];
+
+  return {
+    hostIds: hosts.map(({ hostId }) => hostId),
+    names,
+    /** Takes one step; `null` when it found nothing to do. */
+    step: (): string | null => {
+      const name = pick(drawn);
+      return steps[name]() ? name : null;
+    },
+    /** The ready hosts, and what alone keeps each other host from being one. */
+    expected: () => {
+      const ready = opened.filter(({ session }) => session.ready);
+      const hostIds = new Set(
+        ready
+          .filter((entry) => whyNotCounted(entry).length === 0)
+          .map(({ identity }) => identity.hostId),
+      );
+      const reasons = ready
+        .filter(({ identity }) => !hostIds.has(identity.hostId))
+        .map(whyNotCounted)
+        .filter((all) => all.length === 1)
+        .flat();
+      return { hostIds: [...hostIds].sort(), reasons };
+    },
+  };
+}
+
+describe("readyRemoteSessionHostIds", () => {
+  // The cache is shared by the whole file: neither what an earlier test left
+  // open nor what these open may answer for another.
+  beforeEach(retireAllRemoteSessions);
+  afterEach(retireAllRemoteSessions);
+
+  it.each([1, 2, 3])(
+    "lists exactly the hosts hasReadyRemoteSession says yes for after every change, as the same Set while they are the same (seed %i)",
+    async (seed) => {
+      const walk = sessionWalk(seed);
+      const asked = [...walk.hostIds, "host-never-used"];
+      const taken = new Set<string>();
+      const reasons = new Set<string>();
+      const sizes = new Set<"empty" | "some">();
+      let last = readyRemoteSessionHostIds();
+      let lastHostIds = [...last].sort();
+
+      const compare = (when: string): void => {
+        const listed = readyRemoteSessionHostIds();
+        const hostIds = [...listed].sort();
+        const expected = walk.expected();
+        expect(hostIds, when).toEqual(
+          asked.filter((hostId) => hasReadyRemoteSession(hostId)).sort(),
+        );
+        expect(hostIds, when).toEqual(expected.hostIds);
+        expect(listed === last, `${when}: the same Set`).toBe(
+          hostIds.join() === lastHostIds.join(),
+        );
+        for (const reason of expected.reasons) reasons.add(reason);
+        sizes.add(hostIds.length === 0 ? "empty" : "some");
+        last = listed;
+        lastHostIds = hostIds;
+      };
+
+      for (let index = 0; index < 400; index += 1) {
+        const name = walk.step();
+        if (name !== null) taken.add(name);
+        compare(`step ${index}, ${name}, before it is announced`);
+        await Promise.resolve();
+        compare(`step ${index}, ${name}, once it is announced`);
+      }
+
+      expect([...taken].sort()).toEqual([...walk.names].sort());
+      expect([...reasons].sort()).toEqual([
+        "closed by the cache",
+        "local host",
+        "suite",
+        "superseded",
+      ]);
+      expect([...sizes].sort()).toEqual(["empty", "some"]);
+    },
+  );
+
+  it("lists the new host when one stops being ready and another becomes ready between two reads", () => {
+    const [first, second] = [freshIdentity(), freshIdentity()].map(
+      (identity) => {
+        const session = fakeSession();
+        acquireRemoteSession(identity, ELIGIBLE_POLICY, () => session);
+        return { hostId: identity.hostId, session };
+      },
+    );
+    first.session.ready = true;
+    expect([...readyRemoteSessionHostIds()]).toEqual([first.hostId]);
+
+    first.session.ready = false;
+    second.session.ready = true;
+
+    expect([...readyRemoteSessionHostIds()]).toEqual([second.hostId]);
+  });
+
+  it("asks each open session once in one read, however many hosts there are", () => {
+    const sessions = Array.from({ length: 5 }, () => {
+      const identity = freshIdentity();
+      return (["revalidate", "terminal"] as const).map((authRecovery) => {
+        const session = fakeSession();
+        session.ready = true;
+        acquireRemoteSession(
+          { ...identity, authRecovery },
+          ELIGIBLE_POLICY,
+          () => session,
+        );
+        return vi.spyOn(session, "isReady");
+      });
+    }).flat();
+
+    expect(readyRemoteSessionHostIds().size).toBe(5);
+
+    expect(sessions.map((isReady) => isReady.mock.calls.length)).toEqual(
+      Array.from({ length: 10 }, () => 1),
+    );
   });
 });

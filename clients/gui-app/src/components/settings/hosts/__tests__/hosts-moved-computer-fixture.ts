@@ -556,6 +556,7 @@ export function mountShell(generation: (() => number) | undefined): {
         harness,
         probePersonal:
           review === "team_to_personal" && machine.restart !== null,
+        children: null,
       }),
   };
 }

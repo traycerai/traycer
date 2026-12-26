@@ -28,6 +28,7 @@ type FetchHandler = (
         readonly method?: string;
         readonly headers?: Record<string, string>;
         readonly body?: BodyInit | null;
+        readonly signal?: AbortSignal | null;
       }
     | undefined,
 ) => Promise<Response>;
@@ -40,6 +41,14 @@ interface DeferredResponse {
 const trackedServices: AuthService[] = [];
 
 function makeService(): { service: AuthService; host: MockRunnerHost } {
+  return makeShellService(undefined);
+}
+
+/** `hasLocalHost: false` is the phone; `undefined` is the desktop default. */
+function makeShellService(hasLocalHost: boolean | undefined): {
+  service: AuthService;
+  host: MockRunnerHost;
+} {
   const host = new MockRunnerHost({
     signInUrl:
       "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
@@ -47,7 +56,7 @@ function makeService(): { service: AuthService; host: MockRunnerHost } {
     localHost: null,
     hosts: [],
     workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
+    hasLocalHost,
     traycerCli: undefined,
   });
   const service = new AuthService({ runnerHost: host });
@@ -412,11 +421,127 @@ function base64url(value: unknown): string {
     .replace(/=+$/, "");
 }
 
+/** A real JWS-shaped token with a four-hour life whose `exp` is `seconds` from now. */
+function expiringJwt(seconds: number): string {
+  const exp = Math.trunc(Date.now() / 1000) + seconds;
+  const claims = { iat: exp - 4 * 3600, exp };
+  return `${base64url({ alg: "RS256", typ: "JWT" })}.${base64url(claims)}.signature`;
+}
+
 /** A real JWS-shaped token whose payload decodes to an `exp` already in the past. */
 function expiredJwt(): string {
-  const pastSeconds = Math.trunc(Date.now() / 1000) - 3600;
-  return `${base64url({ alg: "RS256", typ: "JWT" })}.${base64url({ exp: pastSeconds })}.signature`;
+  return expiringJwt(-3600);
 }
+
+interface AuthnRequest {
+  readonly path: string;
+  readonly authorization: string;
+}
+
+interface AuthnFake {
+  readonly requests: AuthnRequest[];
+  refresh: (signal: AbortSignal | null) => Promise<Response>;
+  user: (bearer: string) => Promise<Response>;
+}
+
+const ROTATED_TOKEN = "rotated-token";
+
+function rotatedPair(token: string): Promise<Response> {
+  return Promise.resolve(
+    new Response(
+      JSON.stringify({
+        token,
+        refreshToken: `${token}-refresh`,
+        accessToken: token,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ),
+  );
+}
+
+/** A network that swallows the request: it fails only when the caller gives up. */
+function stalledRequest(signal: AbortSignal | null): Promise<Response> {
+  return new Promise<Response>((_resolve, reject) => {
+    signal?.addEventListener("abort", () => {
+      reject(new Error("aborted"));
+    });
+  });
+}
+
+function refreshCount(authn: AuthnFake): number {
+  return authn.requests.filter((request) =>
+    request.path.includes("/auth/refresh"),
+  ).length;
+}
+
+/**
+ * The distinct bearers authn was asked to authenticate. The refresh request is
+ * excluded: it names the pair being rotated, expired access token included.
+ */
+function presentedBearers(authn: AuthnFake): string[] {
+  const bearers = authn.requests
+    .filter((request) => !request.path.includes("/auth/refresh"))
+    .map((request) => request.authorization.replace("Bearer ", ""));
+  return [...new Set(bearers)];
+}
+
+const statusSubscriptions: Array<() => void> = [];
+
+/**
+ * Holds every `/user` read until the returned response is resolved, except the
+ * expired bearer's, which authn refuses outright. Each held read gets its own
+ * copy: the credentials watcher asks alongside startup.
+ */
+function holdUserReads(authn: AuthnFake): DeferredResponse {
+  const held = createDeferredResponse();
+  // `expiredJwt()` is the only bearer these cases sign that way.
+  authn.user = (bearer) =>
+    bearer.endsWith(".signature")
+      ? status(401)
+      : held.promise.then((response) => response.clone());
+  return held;
+}
+
+function recordStatuses(): string[] {
+  const statuses: string[] = [];
+  const unsubscribe = useAuthStore.subscribe((state) => {
+    statuses.push(state.status);
+  });
+  statusSubscriptions.push(unsubscribe);
+  return statuses;
+}
+
+async function seedExpiredSession(host: MockRunnerHost): Promise<string> {
+  const token = expiredJwt();
+  await signInStoredCredentials(host, "user-1", token);
+  seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+  return token;
+}
+
+const unverifiedMainSession = () =>
+  Promise.resolve({
+    status: "unverified" as const,
+    token: null,
+    profile: null,
+    credentialVersion: 0,
+    verified: false,
+  });
+
+const SHELLS = [
+  {
+    shell: "desktop",
+    hasLocalHost: undefined,
+    refusedStatus: "unverified",
+    start: (service: AuthService) =>
+      service.startWithMainSession(unverifiedMainSession),
+  },
+  {
+    shell: "phone",
+    hasLocalHost: false,
+    refusedStatus: "signed-out",
+    start: (service: AuthService) => service.start(),
+  },
+];
 
 describe("AuthService provisional boot session", () => {
   let restoreFetch: () => void = () => undefined;
@@ -427,6 +552,7 @@ describe("AuthService provisional boot session", () => {
   });
 
   afterEach(() => {
+    statusSubscriptions.splice(0).forEach((unsubscribe) => unsubscribe());
     while (trackedServices.length > 0) {
       const service = trackedServices.pop();
       if (service !== undefined) {
@@ -760,17 +886,6 @@ describe("AuthService provisional boot session", () => {
         userId: "user-1",
         user: {},
       });
-      await assertRefusesToTheAwaitedPath(service);
-    });
-
-    it("B12: the access token is a real JWT whose exp is already in the past", async () => {
-      const { service, host } = makeService();
-      const token = expiredJwt();
-      await host.tokenStore.signIn(
-        { token, refreshToken: `${token}-refresh` },
-        { id: "user-1", email: "user-1@example.com", name: "Test User" },
-      );
-      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
       await assertRefusesToTheAwaitedPath(service);
     });
   });
@@ -1462,7 +1577,7 @@ describe("AuthService provisional boot session", () => {
         const bearer = authHeader.startsWith("Bearer ")
           ? authHeader.slice("Bearer ".length)
           : authHeader;
-        if (url.endsWith("/api/v3/user/sessions")) {
+        if (url.endsWith("/api/v3/user/sessions?include=sandbox")) {
           listSessionsCalls += 1;
           return status(401);
         }
@@ -1565,7 +1680,7 @@ describe("AuthService provisional boot session", () => {
         const bearer = authHeader.startsWith("Bearer ")
           ? authHeader.slice("Bearer ".length)
           : authHeader;
-        if (url.endsWith("/api/v3/user/sessions")) {
+        if (url.endsWith("/api/v3/user/sessions?include=sandbox")) {
           listSessionsCalls += 1;
           return status(401);
         }
@@ -2188,7 +2303,7 @@ describe("AuthService provisional boot session", () => {
         const bearer = authHeader.startsWith("Bearer ")
           ? authHeader.slice("Bearer ".length)
           : authHeader;
-        if (url.endsWith("/api/v3/user/sessions")) {
+        if (url.endsWith("/api/v3/user/sessions?include=sandbox")) {
           listSessionsCalls += 1;
           return status(401);
         }
@@ -2879,5 +2994,575 @@ describe("AuthService provisional boot session", () => {
         queryClient.clear();
       }
     });
+  });
+
+  describe("E - an expired access token at launch", () => {
+    /** Answers a rotation with a fresh pair and refuses the expired bearer. */
+    function installAuthn(): AuthnFake {
+      const authn: AuthnFake = {
+        requests: [],
+        refresh: () => rotatedPair(ROTATED_TOKEN),
+        user: (bearer) =>
+          bearer === ROTATED_TOKEN ? okWithUser("user-1", "PRO") : status(401),
+      };
+      restoreFetch();
+      restoreFetch = installFetch((input, init) => {
+        const path = new URL(String(input)).pathname;
+        const authorization = init?.headers?.Authorization ?? "";
+        authn.requests.push({ path, authorization });
+        if (path.includes("/auth/refresh")) {
+          return authn.refresh(init?.signal ?? null);
+        }
+        // The identity read falls back to the frozen route on a 404.
+        return path.endsWith("/negotiated")
+          ? status(404)
+          : authn.user(authorization.replace("Bearer ", ""));
+      });
+      return authn;
+    }
+
+    it.each(SHELLS)(
+      "E1: $shell paints the snapshot on the rotated token while /user is still pending",
+      async ({ hasLocalHost, start }) => {
+        const { service, host } = makeShellService(hasLocalHost);
+        await seedExpiredSession(host);
+        const authn = installAuthn();
+        const user = holdUserReads(authn);
+
+        await start(service);
+
+        expect(useAuthStore.getState().status).toBe("signed-in");
+        expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
+        expect(refreshCount(authn)).toBe(1);
+        expect(presentedBearers(authn)).toEqual([ROTATED_TOKEN]);
+
+        user.resolve(await okWithUserNamed("user-1", "PRO", "New Name"));
+        await flush();
+
+        expect(service.currentSubscriptionStatus()).toBe("PRO");
+        expect(useAuthStore.getState().profile?.userName).toBe("New Name");
+      },
+    );
+
+    it.each(SHELLS)(
+      "E2: $shell ends $refusedStatus on a refused rotation, never signed-in, with no retry",
+      async ({ hasLocalHost, start, refusedStatus }) => {
+        vi.useFakeTimers();
+        const { service, host } = makeShellService(hasLocalHost);
+        await seedExpiredSession(host);
+        const authn = installAuthn();
+        authn.refresh = () => status(401);
+        const statuses = recordStatuses();
+
+        await start(service);
+        const requestsAtStart = authn.requests.length;
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+        expect(useAuthStore.getState().status).toBe(refusedStatus);
+        expect(service.getLastError()).toBe(AUTH_ERROR_SESSION_EXPIRED);
+        expect(statuses).not.toContain("signed-in");
+        expect(authn.requests).toHaveLength(requestsAtStart);
+      },
+    );
+
+    it.each(SHELLS)(
+      "E3: $shell ends $refusedStatus when /user refuses the rotated token, after one refresh",
+      async ({ hasLocalHost, start, refusedStatus }) => {
+        vi.useFakeTimers();
+        const { service, host } = makeShellService(hasLocalHost);
+        await seedExpiredSession(host);
+        const authn = installAuthn();
+        const user = holdUserReads(authn);
+
+        await start(service);
+        expect(useAuthStore.getState().status).toBe("signed-in");
+        user.resolve(await status(401));
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+        expect(useAuthStore.getState().status).toBe(refusedStatus);
+        expect(service.getLastError()).toBe(AUTH_ERROR_SESSION_EXPIRED);
+        expect(refreshCount(authn)).toBe(1);
+      },
+    );
+
+    it("E4: a /user answer naming a different user signs in as that user", async () => {
+      const { service, host } = makeService();
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      const user = holdUserReads(authn);
+
+      await service.start();
+      user.resolve(await okWithUser("user-2", "PRO"));
+      await flush();
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(useAuthStore.getState().contextMetadata?.userId).toBe("user-2");
+      expect(useAuthStore.getState().profile?.userName).toBe("user-2 display");
+    });
+
+    it("E5: with no snapshot, start() waits for /user on the rotated token", async () => {
+      const { service, host } = makeService();
+      await signInStoredCredentials(host, "user-1", expiredJwt());
+      const authn = installAuthn();
+      const user = holdUserReads(authn);
+
+      let resolved = false;
+      const startPromise = service.start().then(() => {
+        resolved = true;
+      });
+      await flush();
+      expect(resolved).toBe(false);
+      expect(useAuthStore.getState().status).toBe("signed-out");
+      expect(presentedBearers(authn)).toEqual([ROTATED_TOKEN]);
+
+      user.resolve(await okWithUser("user-1", "PRO"));
+      await startPromise;
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(presentedBearers(authn)).toEqual([ROTATED_TOKEN]);
+    });
+
+    it("E6: signOut() during the refresh stays signed-out when the refresh answers late", async () => {
+      const { service, host } = makeService();
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      const refresh = createDeferredResponse();
+      authn.refresh = () => refresh.promise;
+      const statuses = recordStatuses();
+
+      const startPromise = service.start();
+      await flush();
+      expect(refreshCount(authn)).toBe(1);
+      // The store deletes after the rotation in flight, so sign-out settles
+      // only once that has answered.
+      const signedOut = service.signOut();
+      await flush();
+      refresh.resolve(await rotatedPair(ROTATED_TOKEN));
+      await signedOut;
+      await startPromise;
+      await flush();
+
+      expect(useAuthStore.getState().status).toBe("signed-out");
+      expect(statuses).not.toContain("signed-in");
+    });
+
+    it("E7: a sign-in attempt started during the refresh keeps the screen when the refresh answers late", async () => {
+      const { service, host } = makeService();
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      const refresh = createDeferredResponse();
+      authn.refresh = () => refresh.promise;
+      const statuses = recordStatuses();
+
+      const startPromise = service.start();
+      await flush();
+      expect(refreshCount(authn)).toBe(1);
+      await service.signIn();
+      refresh.resolve(await rotatedPair(ROTATED_TOKEN));
+      await startPromise;
+      await flush();
+
+      expect(useAuthStore.getState().status).toBe("signing-in");
+      expect(statuses).not.toContain("signed-in");
+    });
+
+    it("E8: a pair deleted by another window before the paint is never shown", async () => {
+      const { service, host } = makeService();
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      const user = holdUserReads(authn);
+      const rotate = host.tokenStore.rotate.bind(host.tokenStore);
+      vi.spyOn(host.tokenStore, "rotate").mockImplementation(async (args) => {
+        const result = await rotate(args);
+        vi.spyOn(host.tokenStore, "get").mockResolvedValue(null);
+        return result;
+      });
+      const statuses = recordStatuses();
+
+      const startPromise = service.start();
+      await flush();
+      expect(statuses).not.toContain("signed-in");
+
+      user.resolve(await okWithUser("user-1", "PRO"));
+      await startPromise;
+      await flush();
+
+      expect(statuses).not.toContain("signed-in");
+    });
+
+    it("E9: a pair a sibling window already rotated is adopted without a refresh of our own", async () => {
+      const { service, host } = makeService();
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      holdUserReads(authn);
+      const rotate = host.tokenStore.rotate.bind(host.tokenStore);
+      vi.spyOn(host.tokenStore, "rotate").mockImplementation(async (args) => {
+        await signInStoredCredentials(host, "user-1", "sibling-token");
+        return rotate(args);
+      });
+
+      await service.start();
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(service.getCurrentSessionSnapshot().token).toBe("sibling-token");
+      expect(refreshCount(authn)).toBe(0);
+      expect(presentedBearers(authn)).toEqual(["sibling-token"]);
+    });
+
+    /** A phone launched into a stalled network, run up to the painted session. */
+    async function launchPhoneOffline(): Promise<{
+      readonly service: AuthService;
+      readonly authn: AuthnFake;
+    }> {
+      vi.useFakeTimers();
+      const { service, host } = makeShellService(false);
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      authn.refresh = stalledRequest;
+
+      let resolved = false;
+      void service.start().then(() => {
+        resolved = true;
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(resolved).toBe(true);
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(useAuthStore.getState().profile?.userName).toBe("user-1 display");
+      return { service, authn };
+    }
+
+    it.each([
+      {
+        trigger: "the online event",
+        fire: async () => {
+          window.dispatchEvent(new Event("online"));
+          await vi.advanceTimersByTimeAsync(250);
+        },
+      },
+      {
+        trigger: "the recovery loop's 1 s retry",
+        fire: async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+        },
+      },
+    ])(
+      "E10: an offline phone launch shows the saved session, and $trigger rotates and re-checks it",
+      async ({ fire }) => {
+        const { service, authn } = await launchPhoneOffline();
+        authn.refresh = () => rotatedPair(ROTATED_TOKEN);
+
+        await fire();
+
+        expect(refreshCount(authn)).toBe(2);
+        expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
+        expect(presentedBearers(authn)).toEqual([ROTATED_TOKEN]);
+        expect(service.currentSubscriptionStatus()).toBe("PRO");
+      },
+    );
+
+    it("E11: an offline phone launch signs out when the refresh is refused once the network returns", async () => {
+      const { service, authn } = await launchPhoneOffline();
+      authn.refresh = () => status(401);
+
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(250);
+
+      expect(useAuthStore.getState().status).toBe("signed-out");
+      expect(service.getLastError()).toBe(AUTH_ERROR_SESSION_EXPIRED);
+    });
+
+    it("E12: an offline desktop launch holds unverified, and recovery signs in once the network returns", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeService();
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      authn.refresh = stalledRequest;
+
+      let resolved = false;
+      void service.start().then(() => {
+        resolved = true;
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(resolved).toBe(true);
+      expect(useAuthStore.getState().status).toBe("unverified");
+
+      authn.refresh = () => rotatedPair(ROTATED_TOKEN);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
+    });
+
+    it("E13: with main holding another account, the file's account waits for /user", async () => {
+      const { service, host } = makeService();
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      const user = holdUserReads(authn);
+      const statuses = recordStatuses();
+
+      const startPromise = service.startWithMainSession(() =>
+        Promise.resolve({
+          status: "signed-in",
+          token: "main-token",
+          profile: {
+            userId: "user-2",
+            userName: "user-2 display",
+            email: "user-2@example.com",
+            avatarUrl: null,
+          },
+          credentialVersion: 0,
+          verified: true,
+        }),
+      );
+      await flush();
+
+      expect(presentedBearers(authn)).toEqual([ROTATED_TOKEN]);
+      expect(statuses).not.toContain("signed-in");
+
+      user.resolve(await okWithUser("user-1", "PRO"));
+      await startPromise;
+    });
+
+    it("E14: a rotated token that also reads as expired signs in after one refresh", async () => {
+      const { service, host } = makeService();
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      // A device clock running a day fast reads every fresh token as expired.
+      const fresh = `${expiredJwt()}-rotated`;
+      authn.refresh = () => rotatedPair(fresh);
+      authn.user = () => okWithUser("user-1", "PRO");
+
+      await service.start();
+      await flush();
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(service.getCurrentSessionSnapshot().token).toBe(fresh);
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+      expect(refreshCount(authn)).toBe(1);
+    });
+
+    it("E15: a phone recovers a committed rotation whose reply was lost, inside authn's replay grace", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeShellService(false);
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      // authn commits, the reply is lost, and the spent refresh token replays
+      // that pair for 5 s only.
+      let committedAt: number | null = null;
+      authn.refresh = () => {
+        if (committedAt === null) {
+          committedAt = Date.now();
+          return Promise.reject(new Error("connection reset"));
+        }
+        return Date.now() - committedAt <= 5_000
+          ? rotatedPair(ROTATED_TOKEN)
+          : status(401);
+      };
+
+      await service.start();
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+    });
+
+    it("E16: a user query during the phone's check of the rotated token shares it, and no second refresh is sent", async () => {
+      const { service, host } = makeShellService(false);
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      const held = holdUserReads(authn);
+
+      await service.start();
+      await flush();
+      const requestsBeforeQuery = authn.requests.length;
+      const query = service.fetchAuthenticatedUser();
+      await flush();
+      expect(authn.requests).toHaveLength(requestsBeforeQuery);
+      held.resolve(await okWithUserNamed("user-1", "PRO", "Joined Name"));
+
+      await expect(query).resolves.toMatchObject({
+        user: { name: "Joined Name" },
+      });
+      expect(refreshCount(authn)).toBe(1);
+    });
+
+    it("E17: a phone whose check of the rotated token cannot reach authn asks again", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeShellService(false);
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      let reachable = false;
+      authn.user = () =>
+        reachable ? okWithUser("user-1", "PRO") : status(503);
+
+      await service.start();
+      // Past the read's own attempts, so only a scheduled retry can ask again.
+      await vi.advanceTimersByTimeAsync(2_000);
+      reachable = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+    });
+
+    it.each([
+      {
+        asker: "the pending retry",
+        ask: async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+        },
+      },
+      {
+        asker: "a user query",
+        ask: async (service: AuthService) => {
+          await service.fetchAuthenticatedUser().catch(() => null);
+          await vi.advanceTimersByTimeAsync(5_000);
+        },
+      },
+    ])(
+      "E18: a rotated token that expired unchecked is renewed, not refused as final, when $asker asks",
+      async ({ ask }) => {
+        vi.useFakeTimers();
+        const { service, host } = makeShellService(false);
+        await seedExpiredSession(host);
+        const authn = installAuthn();
+        const shortLived = expiringJwt(60);
+        authn.refresh = () => rotatedPair(shortLived);
+        authn.user = () => status(503);
+
+        await service.start();
+        await vi.advanceTimersByTimeAsync(2_000);
+        // Suspended past the token's life: the clock moves, no timer runs.
+        vi.setSystemTime(Date.now() + 3_600_000);
+        authn.refresh = () => rotatedPair(ROTATED_TOKEN);
+        authn.user = (bearer) =>
+          bearer === ROTATED_TOKEN ? okWithUser("user-1", "PRO") : status(401);
+
+        await ask(service);
+
+        expect(useAuthStore.getState().status).toBe("signed-in");
+        expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
+        expect(service.currentSubscriptionStatus()).toBe("PRO");
+      },
+    );
+
+    it("E21: a check in flight when the rotated token expires is renewed, not refused as final", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeShellService(false);
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      const held = createDeferredResponse();
+      authn.refresh = () => rotatedPair(expiringJwt(60));
+      authn.user = () => held.promise.then((response) => response.clone());
+
+      await service.start();
+      await vi.advanceTimersByTimeAsync(0);
+      // Suspended past the token's life with the read still out.
+      vi.setSystemTime(Date.now() + 3_600_000);
+      authn.refresh = () => rotatedPair(ROTATED_TOKEN);
+      authn.user = (bearer) =>
+        bearer === ROTATED_TOKEN ? okWithUser("user-1", "PRO") : status(401);
+      held.resolve(await status(401));
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
+      expect(service.currentSubscriptionStatus()).toBe("PRO");
+    });
+
+    it("E19: a phone whose storage fails while saving the renewed pair keeps its recovery armed", async () => {
+      vi.useFakeTimers();
+      const { service, host } = makeShellService(false);
+      await seedExpiredSession(host);
+      const authn = installAuthn();
+      authn.refresh = () => Promise.reject(new Error("connection reset"));
+      await service.start();
+      const rotate = vi
+        .spyOn(host.tokenStore, "rotate")
+        .mockRejectedValueOnce(new Error("secure storage write failed"));
+      authn.refresh = () => rotatedPair(ROTATED_TOKEN);
+
+      // The held session's 1 s retry meets the fault; the loop's next tick
+      // finds the store readable again.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(useAuthStore.getState().status).toBe("signed-out");
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(rotate).toHaveBeenCalledTimes(2);
+      expect(useAuthStore.getState().status).toBe("signed-in");
+      expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
+    });
+
+    it.each(SHELLS)(
+      "E20: $shell, clock running hours fast, asks /user again with backoff and refreshes once",
+      async ({ hasLocalHost, start }) => {
+        vi.useFakeTimers();
+        const { service, host } = makeShellService(hasLocalHost);
+        await seedExpiredSession(host);
+        const authn = installAuthn();
+        // Every pair authn issues already reads as expired on this clock.
+        let issued = 0;
+        authn.refresh = () => rotatedPair(expiringJwt(-3600 - ++issued));
+        let reachable = false;
+        authn.user = () =>
+          reachable ? okWithUser("user-1", "PRO") : status(503);
+
+        const started = start(service);
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        await started;
+        // The launch rotation, then the refresh scheduler's once-a-minute
+        // floor. The identity retries add none.
+        expect(refreshCount(authn)).toBeLessThanOrEqual(6);
+
+        reachable = true;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(service.currentSubscriptionStatus()).toBe("PRO");
+      },
+    );
+
+    it.each([
+      {
+        passed: "while the phone slept",
+        pass: () => {
+          vi.setSystemTime(Date.now() + 5 * 3_600_000);
+          return Promise.resolve();
+        },
+      },
+      {
+        passed: "awake, with the wall clock then set back",
+        pass: async () => {
+          const before = Date.now();
+          await vi.advanceTimersByTimeAsync(5 * 3_600_000);
+          vi.setSystemTime(before);
+        },
+      },
+    ])(
+      "E22: on a fast clock, a rotated token whose own life passed $passed is renewed, not refused as final",
+      async ({ pass }) => {
+        vi.useFakeTimers();
+        const { service, host } = makeShellService(false);
+        await seedExpiredSession(host);
+        const authn = installAuthn();
+        const readsExpired = expiringJwt(-3600);
+        authn.refresh = () => rotatedPair(readsExpired);
+        authn.user = () => status(503);
+
+        await service.start();
+        await vi.advanceTimersByTimeAsync(2_000);
+        authn.refresh = () => Promise.reject(new Error("offline"));
+        await pass();
+        authn.refresh = () => rotatedPair(ROTATED_TOKEN);
+        authn.user = (bearer) =>
+          bearer === ROTATED_TOKEN ? okWithUser("user-1", "PRO") : status(401);
+
+        await service.fetchAuthenticatedUser().catch(() => null);
+        await vi.advanceTimersByTimeAsync(5_000);
+
+        expect(useAuthStore.getState().status).toBe("signed-in");
+        expect(service.getCurrentSessionSnapshot().token).toBe(ROTATED_TOKEN);
+        expect(service.currentSubscriptionStatus()).toBe("PRO");
+      },
+    );
   });
 });

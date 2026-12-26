@@ -14,6 +14,7 @@ import {
   restoreRunnerHostErrors,
 } from "./restore-runner-host-errors";
 import type { DesktopPreloadBridge } from "./desktop-runner-host";
+import { fetchStartFiles } from "./fetch-start-files";
 import { startWithHostPqSignals } from "./start-with-host-pq-signals";
 
 declare global {
@@ -39,10 +40,13 @@ async function start(): Promise<void> {
     // Storage reach main first, so the open serves them.
     installDesktopUndeliveredSends(bridge.undeliveredSends);
     installDesktopLandingSends(bridge.landingSends);
-    await importLegacyLocalStorage(
+    const legacyImported = importLegacyLocalStorage(
       bridge.desktopState,
       () => window.localStorage,
     );
+    // After the first question: main answers both, in the order they came.
+    fetchStartFiles(document);
+    await legacyImported;
     await openDesktopPreferences(bridge.desktopState);
     performance.mark("startup:preferences-open");
     await startWithHostPqSignals(bridge.platform.hostKeyPin, async () => {

@@ -19,7 +19,6 @@ import {
   endProcess,
   nextName,
   suite,
-  startWorldWhileJournalHeld,
   typeAndNeverConfirm,
   installHeldBodyJournalSuiteHooks,
 } from "@/lib/registries/test-support/held-body-journal-suite";
@@ -31,52 +30,32 @@ import { waitFor } from "@testing-library/react";
 installHeldBodyJournalSuiteHooks();
 
 describe("the person's discard and the release of a task", () => {
-  it.each([
-    ["access loss", { accessLost: true }],
-    [
-      "task deletion",
-      {
-        epicDeleted: {
-          deletedByDisplayName: null,
-          deletedByTraycerUserId: null,
-        },
-      },
-    ],
-  ] as const)(
-    "%s purges an unplaced recovery before the next open",
-    async (_label, terminalState) => {
-      const name = nextName();
-      const faulty = (suite.faulty = installFaultyIndexedDb("cuts"));
-      const first = await startWorld({ name, userId: FIRST_ACCOUNT });
-      await typeAndNeverConfirm(first);
-      endProcess();
+  it("a refusal while the window follows a moved task keeps the words, and the next open shows them again", async () => {
+    const name = nextName();
+    const first = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await typeAndNeverConfirm(first);
+    const recordsBefore = (await journalKeys()).length;
+    first.followMovedTask("host-a");
+    // Traycer cloud proves the role while the words are still on their way.
+    first.peekHandle()?.store.setState({
+      permissionRole: "owner",
+      hostTransportStatus: "open",
+    });
+    first.peekHandle()?.store.setState({ accessLost: true });
+    // As the access coordinator ends it.
+    first.registry.releaseOpenEpicSession(first.epicId);
+    first.closeTab();
+    await first.rig.drive();
+    expect((await journalKeys()).length).toBe(recordsBefore);
+    endProcess();
 
-      const { world: recovering, release } = await startWorldWhileJournalHeld(
-        { name, userId: FIRST_ACCOUNT },
-        () => suite.locks.holdQueries(),
-      );
-      const handle = recovering.peekHandle();
-      if (handle === null) throw new Error("expected the recovery session");
-      if ("accessLost" in terminalState) faulty.arm((write) => write === 1);
-      handle.store.setState(terminalState);
-      if ("accessLost" in terminalState)
-        handle.store.setState({ accessLost: false });
-      await waitFor(async () => expect(await journalKeys()).toEqual([]));
-      if ("accessLost" in terminalState)
-        expect(faulty.writes()).toBeGreaterThan(1);
-      release();
-      await recovering.rig.drive();
-      expect(recovering.rig.snapshot().shown).toEqual(line());
-      endProcess();
-
-      const reopened = await startWorld({ name, userId: FIRST_ACCOUNT });
-      await reopened.rig.drive();
-      expect(reopened.rig.snapshot().shown).toEqual(line());
-      expect(writesToServers(reopened.rig)).toBe(0);
-      expect(await journalKeys()).toEqual([]);
-    },
-    20_000,
-  );
+    const second = await startWorld({ name, userId: FIRST_ACCOUNT });
+    await waitFor(() =>
+      expect(second.rig.snapshot().shown).toEqual(line(WORDS)),
+    );
+    await second.rig.poolAnswers(undefined, undefined);
+    expect(second.rig.snapshot().pool).toEqual(line(WORDS));
+  }, 20_000);
 
   it("closing the last task tab silently keeps its device copy, and the next open shows the words again", async () => {
     const name = nextName();

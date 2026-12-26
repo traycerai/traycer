@@ -43,20 +43,26 @@ import type {
   ArtifactStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes";
 import { createArtifactLaneAdapter } from "@traycer-clients/shared/epic-lanes";
-import type { ArtifactPublishedSeqDemand } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  RuntimeWorkerCallResponse,
+  ArtifactArrivalRecord,
+  ArtifactPublishedSeqDemand,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type {
-  ArtifactSeedCoverage,
+  ArtifactSessionRecordV110,
   ArtifactSubscribeSeedOffer,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import {
+  ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR,
   MAX_ARTIFACT_SESSION_RECORDS,
-  type ArtifactPlacing,
+  ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { EpicRoomEvent } from "./epic-runtime-events";
 import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { laneBodyTranslationOf } from "./lane-body-translation";
+import { stillCovers, type CheckedPlacing } from "./held-deletion";
 import { SESSION_RECORDS_WAIT_MS } from "./session-records";
 
 export interface EpicArtifactBodyLanesSources {
@@ -171,7 +177,7 @@ export interface EpicArtifactBodyLanes {
   sendUpdate(
     artifactId: string,
     update: Uint8Array,
-    placed: ArtifactPlacing | null,
+    placed: CheckedPlacing | null,
   ): SendOutcome;
   sendAwareness(artifactId: string, frame: Uint8Array): SendOutcome;
   setPublishedSeqDemand(
@@ -187,7 +193,8 @@ export interface EpicArtifactBodyLanes {
     artifactId: string,
     docGuid: string,
     sessions: readonly string[],
-  ): Promise<readonly ArtifactSeedCoverage[]>;
+    heldSince: number | undefined,
+  ): Promise<RuntimeWorkerCallResponse<"body/session-records">>;
   detachAll(reason: AdapterDetachReason): void;
   closeTransport(): void;
   openTransport(): void;
@@ -211,7 +218,65 @@ interface OpenBodyLane {
    */
   docGuid: string | null;
   readOnly: boolean;
+  servedMinor: number | null;
+  /** Shared by simultaneous questions only until this copy changes. */
+  recordsStamp?: string | undefined;
   sentMinPublishedSeq: number | null;
+}
+
+function invalidateRecords(lane: OpenBodyLane, kind: string): void {
+  if (
+    kind === "doc-snapshot" ||
+    kind === "doc-update" ||
+    kind === "doc-coverage-ack" ||
+    kind === "doc-placed-refused" ||
+    kind === "doc-unavailable"
+  )
+    lane.recordsStamp = undefined;
+}
+
+function decodeRecords(
+  lane: OpenBodyLane,
+  asked: readonly string[],
+  answer: readonly (ArtifactSessionRecordV110 | null)[],
+) {
+  const askedSet = new Set(asked);
+  const records: ArtifactArrivalRecord[] = [];
+  const named = new Set<string>();
+  let askAgain = false;
+  let unreadableEntry = false;
+  for (const entry of answer) {
+    if (entry === null) {
+      unreadableEntry = true;
+      continue;
+    }
+    named.add(entry.docGuid);
+    if (entry.result === "nothing" && askedSet.has(entry.docGuid)) {
+      records.push(entry);
+    } else if (entry.result === "record") {
+      records.push({
+        docGuid: entry.docGuid,
+        snapshotBase64: entry.snapshotBase64,
+      });
+    } else if (
+      entry.result === "unread" &&
+      entry.askAgain &&
+      askedSet.has(entry.docGuid)
+    ) {
+      askAgain = true;
+    }
+  }
+  const missingAsked =
+    lane.servedMinor !== null &&
+    lane.servedMinor >= ARTIFACT_SUBSCRIBE_UNREAD_RECORDS_MINOR &&
+    answer.length > 0 &&
+    asked.some((session) => !named.has(session));
+  return {
+    records,
+    ...(askAgain ? { askAgain: true as const } : {}),
+    ...(unreadableEntry ? { unreadableEntry: true as const } : {}),
+    ...(missingAsked ? { missingAsked: true as const } : {}),
+  };
 }
 
 function hasLiveBody(lane: OpenBodyLane): boolean {
@@ -222,12 +287,14 @@ function bindBodySeed(
   lane: OpenBodyLane,
   docGuid: string,
   readOnly: boolean,
+  servedMinor: number | undefined,
 ): void {
   if (lane.docGuid !== docGuid || lane.readOnly !== readOnly) {
     lane.sentMinPublishedSeq = null;
   }
   lane.docGuid = docGuid;
   lane.readOnly = readOnly;
+  lane.servedMinor = servedMinor ?? null;
 }
 
 export function createEpicArtifactBodyLanes(
@@ -403,6 +470,7 @@ export function createEpicArtifactBodyLanes(
       offerHeldRetry,
       docGuid: null,
       readOnly: false,
+      servedMinor: null,
       sentMinPublishedSeq: null,
       transport: "unobserved",
       notifyOnOpen: servedBodies.has(artifactId),
@@ -423,8 +491,14 @@ export function createEpicArtifactBodyLanes(
         // Learn the guid from the seed, before translating: the outbound path
         // needs it to name the document it is writing to, and the snapshot is
         // the only frame that carries it.
+        invalidateRecords(lane, event.kind);
         if (event.kind === "doc-snapshot") {
-          bindBodySeed(lane, event.docGuid, event.readOnly === true);
+          bindBodySeed(
+            lane,
+            event.docGuid,
+            event.readOnly === true,
+            event.servedMinor,
+          );
           servedBodies.add(artifactId);
         }
         if (event.kind === "doc-unavailable") {
@@ -486,6 +560,7 @@ export function createEpicArtifactBodyLanes(
         if (open.get(artifactId) !== lane) return;
         const wasOpen = lane.transport === "open";
         lane.transport = status.connection === "open" ? "open" : "down";
+        lane.recordsStamp = undefined;
         if (wasOpen && lane.transport === "down") {
           // The previous socket may have dropped the statement before delivery.
           lane.sentMinPublishedSeq = null;
@@ -720,6 +795,46 @@ export function createEpicArtifactBodyLanes(
       if (lane.docGuid === null || !hasLiveBody(lane)) {
         return { kind: "queued", reason: "body-not-seeded" };
       }
+      if (placed?.required) {
+        const { required, ...statement } = placed;
+        if (
+          lane.recordsStamp === required.stamp &&
+          lane.docGuid === required.docGuid &&
+          lane.servedMinor !== null &&
+          lane.servedMinor >= ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR &&
+          environment.clock.now() < required.expires &&
+          required.publishedSeq === placed.onPublishedSeq &&
+          readBodyPosition(artifactId, lane.docGuid) ===
+            required.publishedSeq &&
+          stillCovers(placed)
+        ) {
+          const outcome = lane.adapter.send({
+            kind: "apply-update",
+            docGuid: lane.docGuid,
+            update,
+            placed: statement,
+            placingExpires: required.expires,
+          });
+          if (outcome.kind === "sent") return outcome;
+        }
+        // Run after the send unwinds, like a refusal received on the wire.
+        // Keep the edits owed and re-place them on a fresh copy.
+        lane.recordsStamp = undefined;
+        queueMicrotask(() => {
+          if (open.get(artifactId) !== lane) return;
+          onRoomEvent(
+            {
+              kind: "room-placed-refused",
+              artifactRoomId: artifactId,
+              docGuid: required.docGuid,
+              placedId: placed.placedId,
+            },
+            false,
+          );
+          reopenLane(artifactId);
+        });
+        return { kind: "queued", reason: "stale-placing" };
+      }
       return lane.adapter.send({
         kind: "apply-update",
         docGuid: lane.docGuid,
@@ -739,19 +854,38 @@ export function createEpicArtifactBodyLanes(
       if (lane !== undefined) statePublishedSeqNeed(artifactId, lane);
     },
 
-    async readSessionRecords(artifactId, docGuid, sessions) {
+    async readSessionRecords(artifactId, docGuid, sessions, heldSince) {
       const lane = open.get(artifactId);
-      if (lane?.docGuid !== docGuid || sessions.length === 0) return [];
+      if (lane?.docGuid !== docGuid || sessions.length === 0) {
+        return { records: [] };
+      }
+      const asked = sessions.slice(-MAX_ARTIFACT_SESSION_RECORDS);
+      const stamp =
+        heldSince === undefined
+          ? undefined
+          : (lane.recordsStamp ??= crypto.randomUUID());
+      const expires = environment.clock.now() + SESSION_RECORDS_WAIT_MS;
       const answer = await lane.adapter.readSessionRecords({
         docGuid,
-        sessions: sessions.slice(-MAX_ARTIFACT_SESSION_RECORDS),
+        sessions: asked,
+        heldSince,
         waitMs: SESSION_RECORDS_WAIT_MS,
       });
-      return answer.flatMap((record) =>
-        record?.result === "record"
-          ? [{ docGuid: record.docGuid, snapshotBase64: record.snapshotBase64 }]
-          : [],
-      );
+      const decoded = decodeRecords(lane, asked, answer);
+      return {
+        ...decoded,
+        ...(stamp !== undefined &&
+        lane.servedMinor !== null &&
+        lane.servedMinor >= ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR &&
+        lane.recordsStamp === stamp &&
+        open.get(artifactId) === lane &&
+        lane.docGuid === docGuid &&
+        environment.clock.now() < expires &&
+        readBodyPosition(artifactId, docGuid) === heldSince &&
+        decoded.records.some((record) => "result" in record)
+          ? { opening: { stamp, docGuid, expires } }
+          : {}),
+      };
     },
 
     sendAwareness(artifactId, frame): SendOutcome {
@@ -789,6 +923,7 @@ export function createEpicArtifactBodyLanes(
     closeTransport(): void {
       for (const [artifactId, lane] of open) {
         // The adapter invalidates the old socket callbacks before closing it.
+        lane.recordsStamp = undefined;
         lane.transport = "down";
         lane.notifyOnOpen = servedBodies.has(artifactId);
         lane.docGuid = null;

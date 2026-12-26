@@ -48,7 +48,7 @@ describe("layoutModified", () => {
 
     useLayoutStore
       .getState()
-      .setArrangement({ ...DEFAULT_ARRANGEMENT, sidebarSide: "right" });
+      .setArrangement({ ...DEFAULT_ARRANGEMENT, sidebarSide: "left" });
     // A preset never moves anything, so it cannot put this back either.
     expect(layoutModified(getLayoutSnapshot())).toBe(false);
 
@@ -85,7 +85,7 @@ describe("the change list", () => {
   it("groups arrangement lines by field, order and provider", () => {
     useLayoutStore.getState().setArrangement({
       ...DEFAULT_ARRANGEMENT,
-      sidebarSide: "right",
+      sidebarSide: "left",
       dock: [...DEFAULT_ARRANGEMENT.dock].reverse(),
       hiddenProviders: [PROVIDER],
     });
@@ -96,8 +96,8 @@ describe("the change list", () => {
       {
         kind: "field",
         field: "sidebarSide",
-        current: "right",
-        baseline: "left",
+        current: "left",
+        baseline: "right",
       },
       { kind: "order", group: "dock" },
       { kind: "provider", providerId: PROVIDER },
@@ -106,7 +106,9 @@ describe("the change list", () => {
 
   it("revertLayoutChange on a value line puts back only that key", () => {
     useLayoutStore.getState().setRegionValues("mic", { shown: "hidden" });
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
+    useLayoutStore
+      .getState()
+      .setRegionValues("timestamps", { shown: "hidden" });
 
     const change = layoutChanges(getLayoutSnapshot()).styles.find(
       (candidate) => candidate.region === "mic",
@@ -118,7 +120,7 @@ describe("the change list", () => {
       .replaceAll(revertLayoutChange(getLayoutSnapshot(), change));
 
     expect(getLayoutSnapshot().overrides).toEqual({
-      homeTab: { shown: "shown" },
+      timestamps: { shown: "hidden" },
     });
   });
 
@@ -131,7 +133,7 @@ describe("the change list", () => {
       kind: "field",
       arrangement: {
         ...DEFAULT_ARRANGEMENT,
-        sidebarSide: "right",
+        sidebarSide: "left",
         dock: [...DEFAULT_ARRANGEMENT.dock].reverse(),
         hiddenProviders: [PROVIDER],
       },

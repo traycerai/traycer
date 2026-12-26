@@ -146,7 +146,13 @@ describe.each([
       await settled(card);
       expect(wireCalls(wire, "start")).toHaveLength(starts);
       expect(card.runner.launchUrls).toEqual([]);
-      expect(screen.queryByText("Connect GitHub to Personal")).toBeNull();
+      // The card now speaks to a person who may only view, with no Connect.
+      expect(
+        screen.getByText("You can't change connectors in Personal", {
+          exact: false,
+        }),
+      ).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
       expect(screen.queryByRole("alert")).toBeNull();
     });
 

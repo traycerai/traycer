@@ -18,8 +18,10 @@ import {
 import {
   nodeUndeliveredSendsFs,
   type UndeliveredSendsFs,
+  type WriteAtEnd,
 } from "../undelivered-sends-store";
 import { FakeClock } from "./desktop-state-test-support";
+import { savedLandingSends } from "./saved-landing-sends";
 
 interface LogLine {
   readonly level: "info" | "warn" | "error";
@@ -65,6 +67,19 @@ class DeniedReadFs implements UndeliveredSendsFs {
         { code: "EACCES", path },
       );
     nodeUndeliveredSendsFs.writeFile(path, data);
+  }
+
+  writeUnforced(path: string, data: string): void {
+    nodeUndeliveredSendsFs.writeUnforced(path, data);
+  }
+
+  writeAt(path: string, at: number, data: string, end: WriteAtEnd): void {
+    if (this.deniedWrites)
+      throw Object.assign(
+        new Error(`EACCES: permission denied, open '${path}'`),
+        { code: "EACCES", path },
+      );
+    nodeUndeliveredSendsFs.writeAt(path, at, data, end);
   }
 
   rename(from: string, to: string): void {
@@ -348,11 +363,7 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
   expect(repeated.response.kind).toBe("stale");
   expect(repeated.changed).toBe(false);
   fs.deniedWrites = false;
-  const beforeWindowProof = await readFile(
-    join(directory, LANDING_SENDS_FILE_NAME),
-    "utf8",
-  );
-  expect(JSON.parse(beforeWindowProof)).toMatchObject({
+  expect(JSON.parse(savedLandingSends(directory))).toMatchObject({
     body: {
       deliveries: [
         {
@@ -475,11 +486,7 @@ it("retries a confirmed Send receipt after Clear without treating an older windo
   ).toBe("delete-confirmed");
   store.removalsWritten(receipt.revision);
   expect(store.view()?.deliveries).toEqual([]);
-  expect(
-    JSON.parse(
-      await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
-    ),
-  ).toMatchObject({
+  expect(JSON.parse(savedLandingSends(directory))).toMatchObject({
     body: {
       retirements: {
         entries: {
@@ -1437,14 +1444,13 @@ it.each([
     expect(store.call(confirm, "w1", NO_COPIES).response.kind).toBe(
       "delete-confirmed",
     );
-    const path = join(directory, LANDING_SENDS_FILE_NAME);
-    expect(await readFile(path, "utf8")).not.toContain(scope.accountId);
+    expect(savedLandingSends(directory)).not.toContain(scope.accountId);
     const fence = ledger.clearFence();
     if (fence === null) throw new Error("expected a readable Clear fence");
     const account = credentialAccountHash(scope.accountId);
     store.retireAccount(account, fence);
     store.load();
-    expect(await readFile(path, "utf8")).not.toContain(scope.accountId);
+    expect(savedLandingSends(directory)).not.toContain(scope.accountId);
     expect(store.retiredState(draftId)).toBe("retired");
     store.resumeAccount(account);
     expect(

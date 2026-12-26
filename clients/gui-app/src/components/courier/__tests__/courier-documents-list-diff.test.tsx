@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { courierDocumentsLayout } from "@/components/courier/courier-documents-rows";
 import { CourierDocumentsList } from "@/components/courier/courier-documents-list";
 import {
   ChatDiffTargetContext,
@@ -84,7 +85,7 @@ describe("document list diffs", () => {
           <CourierDocumentsList
             id="document-list"
             lineId="diff-line"
-            documents={[DOCUMENT]}
+            list={courierDocumentsLayout([DOCUMENT]).list}
           />
         </DocumentTaskContext>
       </ChatDiffTargetContext.Provider>,
@@ -144,7 +145,7 @@ describe("document list diffs", () => {
           <CourierDocumentsList
             id="document-list"
             lineId="diff-line"
-            documents={[DOCUMENT]}
+            list={courierDocumentsLayout([DOCUMENT]).list}
           />
         </DocumentTaskContext>
       </ChatDiffTargetContext.Provider>,
@@ -163,14 +164,16 @@ describe("document list diffs", () => {
           <CourierDocumentsList
             id="document-list"
             lineId="diff-line"
-            documents={[
-              {
-                ...DOCUMENT,
-                changes: 2,
-                changedAt: 101,
-                diff: { beforeHash: "before-hash", afterHash: null },
-              },
-            ]}
+            list={
+              courierDocumentsLayout([
+                {
+                  ...DOCUMENT,
+                  changes: 2,
+                  changedAt: 101,
+                  diff: { beforeHash: "before-hash", afterHash: null },
+                },
+              ]).list
+            }
           />
         </DocumentTaskContext>
       </ChatDiffTargetContext.Provider>,
@@ -225,7 +228,7 @@ describe("document list diffs", () => {
           <CourierDocumentsList
             id="document-list"
             lineId="two-diffs"
-            documents={[DOCUMENT, second]}
+            list={courierDocumentsLayout([DOCUMENT, second]).list}
           />
         </DocumentTaskContext>
       </ChatDiffTargetContext.Provider>,
@@ -285,7 +288,7 @@ describe("document list diffs", () => {
       <CourierDocumentsList
         id="document-list"
         lineId="diff-line"
-        documents={[DOCUMENT]}
+        list={courierDocumentsLayout([DOCUMENT]).list}
       />,
     );
     expect(

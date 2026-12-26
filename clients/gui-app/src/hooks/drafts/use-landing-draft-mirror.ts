@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore, type ReactNode } from "react";
-import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
+import { useComposerSurfacePick } from "@/hooks/host/use-composer-surface-host-pin";
 import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useDraftMirrorForHost } from "./use-draft-mirror-for-host";
@@ -19,7 +19,7 @@ export function LandingDraftMirrorMount(): ReactNode {
   // failover alone must not move it: every draft adopted on the pick would
   // read as foreign and fork onto the stand-in at its next edit, retiring the
   // original and its staged choices, and the pick's mirror session would drop.
-  const pin = useComposerSurfaceHostPin();
+  const pin = useComposerSurfacePick();
   const pickHostId = useDerivedEffectiveHostId();
   const hostId = pin.honoredSelection ?? pickHostId;
   const client = useHostClientForHostId(hostId);

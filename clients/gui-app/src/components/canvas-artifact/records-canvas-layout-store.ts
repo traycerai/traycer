@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import type {
   IStreamSession,
@@ -94,6 +95,25 @@ let lastEditedAt = 0;
 function stampEdit(basePosition: number): CanvasEditStamp {
   lastEditedAt = Math.max(Date.now(), lastEditedAt + 1);
   return { editedAt: lastEditedAt, basePosition };
+}
+
+/**
+ * `next`, with the objects of `shown` for what it leaves as it was. Every
+ * snapshot is new objects throughout, and the canvas draws what is new.
+ */
+function keepUnchanged(
+  shown: CanvasLayoutSnapshot,
+  next: CanvasLayoutSnapshot,
+): CanvasLayoutSnapshot {
+  const kept = replaceEqualDeep(shown, next);
+  // That ignores the order of keys, and of two notes the later is on top.
+  const ids = Object.keys(next.notes);
+  if (Object.keys(kept.notes).every((id, index) => id === ids[index]))
+    return kept;
+  return {
+    ...kept,
+    notes: Object.fromEntries(ids.map((id) => [id, kept.notes[id]])),
+  };
 }
 
 /**
@@ -440,7 +460,10 @@ export class RecordsCanvasLayoutStore implements CanvasLayoutStorePort {
         };
     this.state = {
       ...this.state,
-      layout: this.outstanding.over(this.served.layout),
+      layout: keepUnchanged(
+        this.state.layout,
+        this.outstanding.over(this.served.layout),
+      ),
       canUndo,
       canRedo,
       readOnly,

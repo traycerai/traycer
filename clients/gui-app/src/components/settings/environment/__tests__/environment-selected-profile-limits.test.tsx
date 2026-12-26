@@ -13,6 +13,7 @@ import type {
   ProviderCliState,
   ProviderId,
   ProviderProfile,
+  ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   EnvironmentNoProfileRateLimits,
@@ -531,6 +532,29 @@ describe("EnvironmentSelectedProfileLimits", () => {
 
     expect(reads.cards).toEqual([]);
     expect(container.textContent).toBe("");
+  });
+
+  it("keeps the limits card for a computer that is not asking to sign in", () => {
+    const openCode: ProvidersListResponse["providers"][number] = {
+      ...providerRow("opencode", [], "unknown"),
+      localSignIn: { status: "unchecked", needsSignIn: false },
+    };
+    reads.providers = [openCode];
+
+    render(
+      <ConfigurationSourceContext.Provider value={PERSONAL_POOL}>
+        <EnvironmentNoProfileRateLimits
+          providerId="opencode"
+          personal
+          computer={providerComputer("host-b", "Studio", {
+            providers: [openCode],
+            native: null,
+          })}
+        />
+      </ConfigurationSourceContext.Provider>,
+    );
+
+    expect(reads.cards).toHaveLength(1);
   });
 
   it("shows the host-needed notice when no viewing host is bound", () => {

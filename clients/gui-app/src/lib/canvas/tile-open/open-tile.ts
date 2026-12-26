@@ -13,6 +13,7 @@ import {
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import type {
   NavigateNestedFocus,
   NestedFocusProvenance,
@@ -50,9 +51,14 @@ import type {
   TileOpenPlan,
 } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
+import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { dedupeStaleMovedChatBeforeOpen } from "@/lib/chats/chat-tab-ownership";
 import { queryClient } from "@/lib/query-client";
-import { openTileHit, resolveTileOpen } from "./resolve-tile-open";
+import {
+  addressHeldByOtherOwner,
+  openTileHit,
+  resolveTileOpen,
+} from "./resolve-tile-open";
 import { markTileOpenRequested } from "./tile-open-provenance";
 
 /**
@@ -224,6 +230,14 @@ function maybeDedupeStaleMovedChat(
     tabId,
     node: intent.node,
   });
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  // The resolver refuses this open, so it must not take over a copy either.
+  if (canvas !== undefined && addressHeldByOtherOwner(intent, canvas)) return;
+  replacePublishedCopyTabs(tabId, intent.node);
+}
+
+function isSingleTileCanvas(tabId: string): boolean {
+  return isMobileViewport() || readEpicTabInTopLevelSplit(tabId);
 }
 
 function openTileThrough(
@@ -252,7 +266,7 @@ function openTileThrough(
   const epicId = store.tabsById[tabId]?.epicId ?? null;
   // When opening a moved chat on its current host, swap any remaining stale
   // tab for the same bot on an old host in place so one bot never has two open
-  // tabs on different hosts.
+  // tabs on different hosts, and a saved published copy of the chat likewise.
   maybeDedupeStaleMovedChat(epicId, tabId, intent);
   const latestStore = useEpicCanvasStore.getState();
   const canvas = latestStore.canvasByTabId[tabId] ?? createEmptyCanvas();
@@ -262,8 +276,9 @@ function openTileThrough(
     canvas,
     resolveTargetTabForEpic: () => tabId,
     // Imperative reads: a placement decision is command-time, so it must not
-    // pin this call to a viewport snapshot.
-    singleTileViewport: isMobileViewport(),
+    // pin this call to a viewport snapshot. Side-by-side tasks merge all tabs
+    // into a single pane, so opens never create intra-task splits there either.
+    singleTileViewport: isSingleTileCanvas(tabId),
     mobileSlots: mobileSlotsForOpen(canvas, tabId, options.mobileTarget),
   });
   if (intent.addressAuthority === undefined) markExistingOpenRequested(plan);

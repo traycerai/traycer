@@ -107,6 +107,8 @@ vi.mock("@/lib/registries/epic-session-controller", () => ({
   getEpicSessionController: () => ({
     readTabSnapshot: () => sessionSnapshotStore.read(),
     subscribe: sessionSnapshotStore.subscribe,
+    // Called as the settings route's bot window loads.
+    syncOpenTabs: () => undefined,
   }),
 }));
 
@@ -229,6 +231,14 @@ vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
 vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
   VisibleScreenPublisher: () => null,
 }));
+// Always mounted by RootComponent too, and it takes connector links from the
+// runner host this harness does not build.
+vi.mock("@/components/layout/bridges/connector-link-bridge", () => ({
+  ConnectorLinkBridge: () => null,
+}));
+vi.mock("@/components/connector-app-link-host", () => ({
+  ConnectorAppLinkHost: () => null,
+}));
 vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
   useAppIconBadge: () => undefined,
 }));
@@ -262,6 +272,9 @@ vi.mock("@/components/layout/bridges/host-lifecycle-analytics-bridge", () => ({
 // has no QueryClientProvider, so stub it like the shell bridges above.
 vi.mock("@/providers/team-removal-tile-closer", () => ({
   TeamRemovalTileCloser: () => null,
+}));
+vi.mock("@/components/layout/voice/call-outcome-notice", () => ({
+  CallOutcomeNotice: () => null,
 }));
 vi.mock("@/providers/claimed-computer-notifier", () => ({
   ClaimedComputerNotifier: () => null,

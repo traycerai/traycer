@@ -380,6 +380,59 @@ describe("deriveEpicWriteCommandAlert", () => {
 });
 
 describe("deriveEpicSyncPillState", () => {
+  it.each<{
+    readonly name: string;
+    readonly overrides: Partial<EpicSyncPillInputs>;
+    readonly current: EpicSyncPillState;
+    readonly reloading: EpicSyncPillState;
+  }>([
+    {
+      name: "synced",
+      overrides: {},
+      current: "synced",
+      reloading: "reloading",
+    },
+    {
+      name: "stored locally",
+      overrides: { durability: "local", localProtection: "armed" },
+      current: "storedLocally",
+      reloading: "reloading",
+    },
+    {
+      name: "unsaved work",
+      overrides: { hasUnsyncedDocClassChanges: true },
+      current: "syncing",
+      reloading: "syncing",
+    },
+    {
+      name: "unprotected",
+      overrides: { durability: "local", localProtection: "unavailable" },
+      current: "unprotected",
+      reloading: "unprotected",
+    },
+    {
+      name: "a link that is down",
+      overrides: { hostTransportStatus: "closed" },
+      current: "offline",
+      reloading: "offline",
+    },
+    {
+      name: "a refused change",
+      overrides: { hasRefusedChanges: true },
+      current: "connected",
+      reloading: "connected",
+    },
+  ])(
+    "while the task loads again, $name reads $reloading",
+    ({ overrides, current, reloading }) => {
+      const inputs = { ...HEALTHY_INPUTS, ...overrides };
+      expect(deriveEpicSyncPillState(inputs)).toBe(current);
+      expect(deriveEpicSyncPillState({ ...inputs, reloading: true })).toBe(
+        reloading,
+      );
+    },
+  );
+
   it("negative control: every leg clean and connected reads synced", () => {
     expect(deriveEpicSyncPillState(HEALTHY_INPUTS)).toBe("synced");
   });

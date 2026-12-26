@@ -1,33 +1,13 @@
-import { createLexSession } from "@tailmark/core";
-import { remarkDisableIndentedCode } from "@tailmark/react";
 import type { Element, ElementContent, Root, RootContent } from "hast";
-import rehypeRaw from "rehype-raw";
-import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import remarkGfm from "remark-gfm";
-import remarkParse from "remark-parse";
-import remarkRehype from "remark-rehype";
-import { unified } from "unified";
-import { SPOKEN_BLOCK_TAGS } from "@/lib/speech/spoken-block-tags";
 import {
-  TRAYCER_AGENT_TAG,
-  TRAYCER_MERMAID_TAG,
-  TRAYCER_WIREFRAME_TAG,
-} from "./plugins/const";
-import {
-  AGENT_REFERENCE_REHYPE_PLUGINS,
-  PRODUCT_REHYPE_PLUGINS,
-} from "./plugins/product-rehype-plugins";
-import { isUuidReferenceCandidate } from "./plugins/rehype-traycer-agent-references";
-import { extendAssistantImageSanitizeSchema } from "./plugins/rehype-sanitize-schema";
+  agentReferenceOf,
+  drawnMarkdownBlocks,
+  drawnMarkdownTree,
+  type AgentLabelResolver,
+} from "./drawn-markdown";
+import { PARAGRAPH_TAGS } from "./paragraph-tags";
+import { TRAYCER_MERMAID_TAG, TRAYCER_WIREFRAME_TAG } from "./plugins/const";
 import { parseTraycerNextStepsMarkdown } from "./traycer-next-steps";
-
-export type AgentReferenceDisplay = "text" | "code";
-
-/** The label a reference chip shows, or `null` when drawn as written. */
-export type AgentLabelResolver = (
-  referenceId: string,
-  display: AgentReferenceDisplay,
-) => string | null;
 
 /**
  * A reply's paragraphs, projected from its markdown for a row that does not
@@ -38,14 +18,11 @@ export type AgentLabelResolver = (
  *
  * It follows the render step by step so the two agree: `TextSegment` splits
  * next-step blocks out with `parseTraycerNextStepsMarkdown` and shows their
- * prose and option labels; Tailmark lexes each markdown part into top-level
- * blocks and parses each block on its own (remark with GFM and indented code
- * disabled, rehype-raw, the product plugins and the agent-reference plugin
- * `AgentReferenceMarkdown` adds, then the assistant sanitize schema); an agent
- * or role reference reads the chip's label, or the id as written when it
- * resolves to nothing. Code blocks, diagrams and images are not read; raw
- * HTML reads whatever the sanitized render keeps, and a closed `<details>`
- * only its summary.
+ * prose and option labels; each markdown part is parsed as it is drawn
+ * (`drawn-markdown.ts`); an agent or role reference reads the chip's label, or
+ * the id as written when it resolves to nothing. Code blocks, diagrams and
+ * images are not read; raw HTML reads whatever the sanitized render keeps, and
+ * a closed `<details>` only its summary.
  */
 export function spokenParagraphsFromReplyMarkdown(
   markdowns: ReadonlyArray<string>,
@@ -63,9 +40,6 @@ export function spokenParagraphsFromReplyMarkdown(
   );
 }
 
-const SPEECH_SANITIZE_SCHEMA =
-  extendAssistantImageSanitizeSchema(defaultSchema);
-
 const SKIPPED_ELEMENTS: ReadonlySet<string> = new Set([
   "img",
   "pre",
@@ -73,45 +47,16 @@ const SKIPPED_ELEMENTS: ReadonlySet<string> = new Set([
   TRAYCER_WIREFRAME_TAG,
 ]);
 
-const BLOCK_ELEMENTS: ReadonlySet<string> = new Set(SPOKEN_BLOCK_TAGS);
-
-// `StreamingMarkdown`'s per-block parse as `TraycerMarkdown` configures it.
-const BLOCK_PROCESSOR = unified()
-  .use(remarkParse)
-  .use(remarkGfm)
-  .use(remarkDisableIndentedCode)
-  .use(remarkRehype, { allowDangerousHtml: true })
-  .use(rehypeRaw)
-  .use(PRODUCT_REHYPE_PLUGINS)
-  .use(AGENT_REFERENCE_REHYPE_PLUGINS)
-  .use(rehypeSanitize, SPEECH_SANITIZE_SCHEMA)
-  .freeze();
+const BLOCK_ELEMENTS: ReadonlySet<string> = new Set(PARAGRAPH_TAGS);
 
 function spokenMarkdown(
   markdown: string,
   resolveAgentLabel: AgentLabelResolver,
 ): string[] {
   if (markdown.length === 0) return [];
-  // Each block is its own document, as the render draws it: a reference
-  // definition in one block does not resolve a link in another.
-  return createLexSession()
-    .update(markdown)
-    .blocks.flatMap((block) => {
-      const tree: Root = BLOCK_PROCESSOR.runSync(
-        BLOCK_PROCESSOR.parse(block.raw),
-      );
-      return spokenParagraphs(tree, resolveAgentLabel);
-    });
-}
-
-function textOf(nodes: ReadonlyArray<RootContent | ElementContent>): string {
-  return nodes
-    .map((node) => {
-      if (node.type === "text") return node.value;
-      if (node.type === "element") return textOf(node.children);
-      return "";
-    })
-    .join("");
+  return drawnMarkdownBlocks(markdown).flatMap((block) =>
+    spokenParagraphs(drawnMarkdownTree(block), resolveAgentLabel),
+  );
 }
 
 function spokenParagraphs(
@@ -139,7 +84,7 @@ function spokenParagraphs(
       }
       // The chip in place of an id-shaped token, as `AgentReferenceMarkdown`
       // draws it for a reference in prose and for one in inline code.
-      const reference = agentReference(node.tagName, node.properties, node);
+      const reference = agentReferenceOf(node);
       if (reference !== null) {
         current +=
           resolveAgentLabel(reference.referenceId, reference.display) ??
@@ -172,26 +117,4 @@ function shownChildren(node: Element): ReadonlyArray<ElementContent> {
     (child) => child.type === "element" && child.tagName === "summary",
   );
   return summary === undefined ? [] : [summary];
-}
-
-function agentReference(
-  tagName: string,
-  properties: Readonly<Record<string, unknown>>,
-  node: { readonly children: ReadonlyArray<ElementContent> },
-): {
-  readonly referenceId: string;
-  readonly display: AgentReferenceDisplay;
-} | null {
-  if (tagName === TRAYCER_AGENT_TAG) {
-    const id = properties["data-agent-id"];
-    if (typeof id !== "string") return null;
-    const display: AgentReferenceDisplay =
-      properties["data-display"] === "code" ? "code" : "text";
-    return { referenceId: id, display };
-  }
-  if (tagName !== "code" || properties.className !== undefined) return null;
-  const text = textOf(node.children).trim();
-  return isUuidReferenceCandidate(text)
-    ? { referenceId: text, display: "code" }
-    : null;
 }

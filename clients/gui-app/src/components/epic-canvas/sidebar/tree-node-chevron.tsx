@@ -36,7 +36,7 @@ export function FingerChevron(props: {
       // fractional positions), 12px into the indent on the left, and only
       // across the 6px gap on the right: past it the box would take taps on
       // the row's icon, which open the row.
-      className="relative inline-flex cursor-pointer before:absolute before:inset-y-[calc(-0.5rem_+_1px)] before:-left-3 before:-right-1.5 before:content-['']"
+      className="relative inline-flex cursor-pointer before:absolute before:inset-y-[calc(-1rem_+_1px)] before:-left-3 before:-right-1.5 before:content-['']"
     >
       <TreeChevron expanded={props.expanded} onToggle={undefined} />
     </span>

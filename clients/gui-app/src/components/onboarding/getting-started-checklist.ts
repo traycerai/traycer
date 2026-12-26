@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
-import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { useLiveSecretsQuery } from "@/hooks/environment/use-live-secrets-query";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
@@ -79,7 +79,8 @@ export interface GettingStartedFacts {
    */
   readonly providerSetUp: boolean | null;
   readonly hasTask: boolean;
-  readonly hasSecret: boolean;
+  /** `null` on a computer in no environment: secrets are kept in one. */
+  readonly hasSecret: boolean | null;
   /** Two hosts run Personal, computers or sandboxes. */
   readonly hasSecondHost: boolean;
   readonly sandboxStaged: boolean;
@@ -110,7 +111,7 @@ function stepIsDone(
     case "task":
       return facts.hasTask;
     case "secret":
-      return facts.hasSecret;
+      return facts.hasSecret === true;
     case "move":
       return facts.thisComputersMove === "moved";
     case "install":
@@ -121,13 +122,14 @@ function stepIsDone(
 }
 
 /**
- * Whether a card is shown at all. Three are conditional, each on a fact about
+ * Whether a card is shown at all. Four are conditional, each on a fact about
  * whether the step EXISTS for this person, or can be judged, rather than
  * whether it is done: credits while a sandbox is staged in this window,
- * providers while a computer can say what is set up, and the move while this
- * computer can say where its settings stand - a card nobody can finish would
- * hold the checklist open for ever. A computer that runs a team's settings
- * (`team`) has no move to offer, so it shows no move card.
+ * providers while a computer can say what is set up, the secret unless the
+ * serving computer is in no environment, and the move while this computer can
+ * say where its settings stand - a card nobody can finish would hold the
+ * checklist open for ever. A computer that runs a team's settings (`team`) has
+ * no move to offer, so it shows no move card.
  */
 function cardApplies(
   card: GettingStartedCard,
@@ -135,6 +137,7 @@ function cardApplies(
 ): boolean {
   if (card.id === "credits") return facts.sandboxStaged;
   if (card.id === "provider") return facts.providerSetUp !== null;
+  if (card.id === "secret") return facts.hasSecret !== null;
   if (card.id === "move") {
     const move = facts.thisComputersMove;
     return move === "not_moved" || move === "moving" || move === "moved";
@@ -199,15 +202,10 @@ export function useGettingStartedFacts(): GettingStartedFacts {
   const ownEnvironment = useHostOwnEnvironment(client, hostId, hostId !== null);
   const personal = usePersonalEnvironment(hostId === null);
   const environment = hostId === null ? personal : ownEnvironment;
-  const secrets = useEnvironmentCloudQuery({
-    method: "environment.secrets.list",
-    params: { environmentId: environment.environmentId },
-    cacheKeyIdentity: [],
-    mapResponse: (response) => response,
-    enabled:
-      environment.resolved &&
-      (hostId !== null || environment.environmentId !== null),
-    poll: false,
+  const secrets = useLiveSecretsQuery({
+    environmentId: environment.environmentId,
+    secretId: null,
+    enabled: environment.resolved,
   });
   const { tasks } = useCloudEpicTasksQuery(LIST_CLOUD_TASKS_REQUEST, {
     enabled: true,
@@ -237,7 +235,9 @@ export function useGettingStartedFacts(): GettingStartedFacts {
       ? null
       : providers.data !== undefined && providerSetUp(providers.data.providers),
     hasTask: tasks.length > 0,
-    hasSecret: secrets.data?.secrets.some((secret) => !secret.revoked) === true,
+    hasSecret: ownEnvironment.local
+      ? null
+      : secrets.data !== undefined && secrets.data.length > 0,
     hasSecondHost: countedHosts.length >= 2,
     sandboxStaged: sandboxIsStagedInThisWindow(staged),
     creditsAboveZero: (sandboxBalanceMc(user) ?? 0) > 0,

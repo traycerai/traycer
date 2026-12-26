@@ -33,6 +33,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { tabSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import {
   restingTargetFor,
+  stageIsRestingPick,
+  useStageRestingHost,
   useStageTaskSandboxDefault,
   useTaskSandboxHost,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
@@ -162,6 +164,28 @@ describe("the task's sandbox placement", () => {
         verb: "start",
       },
     });
+  });
+
+  it("stages the sleeping sandbox it is given, and clears its own stage once another host is given", () => {
+    const { rerender } = renderHook(
+      ({ pickedHostId }) =>
+        useStageRestingHost({
+          surfaceKey: SURFACE,
+          pickedHostId,
+          hosts: [PERSONAL_STOPPED],
+          active: true,
+        }),
+      { initialProps: { pickedHostId: HOST } },
+    );
+    const staged = readStagedSandbox(SURFACE);
+    expect(staged).toMatchObject({
+      target: { kind: "existing", hostId: HOST, verb: "start" },
+    });
+    expect(staged !== null && stageIsRestingPick(staged)).toBe(true);
+
+    rerender({ pickedHostId: "another-host" });
+
+    expect(readStagedSandbox(SURFACE)).toBeNull();
   });
 
   it("drops an unused default when the picker closes before the sandbox wakes", () => {

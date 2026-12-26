@@ -58,6 +58,14 @@ export function judgeProviderBlocker(
   return row.unavailableReason === "other" ? "Not available" : "Not installed";
 }
 
+/**
+ * Whether the host runs its judge on this harness at all. Only an explicit
+ * `false` says no: a host too old to send the field leaves it out.
+ */
+export function harnessCanJudge(row: GuiHarnessOption): boolean {
+  return row.canJudge !== false;
+}
+
 /** The provider state behind a catalog row, or `undefined` when unknown. */
 export function providerForHarness(
   providers: ReadonlyArray<ProviderCliState> | undefined,
@@ -105,7 +113,8 @@ export type JudgeWarningCause =
  * the stored selection).
  *
  * The host's own `blocked` verdict first, since it is the one the host acts
- * on; then a harness this build does not know; then the stored provider, whose
+ * on; then a harness this build does not know; then one the host never judges
+ * on, which no fix to the provider changes; then the stored provider, whose
  * models and accounts going with it are consequences, not second findings;
  * then the model, then the account.
  *
@@ -137,6 +146,7 @@ export function judgeWarningCause(input: {
     (candidate) => candidate.id === stored.harnessId,
   );
   if (row === undefined) return { kind: "unrecognized" };
+  if (!harnessCanJudge(row)) return { kind: "unsupported-harness" };
   const blocker = judgeProviderBlocker(row);
   if (blocker !== null) return { kind: "provider", blocker };
   if (judgeModelUnavailable(stored.model, input.offeredModels)) {

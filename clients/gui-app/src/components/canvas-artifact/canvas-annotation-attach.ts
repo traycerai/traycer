@@ -79,8 +79,13 @@ function canvasSourceRange(
   };
 }
 
+/** The desktop's `WindowCaptureRect`, which says what `edges` does. */
+export interface WindowCaptureRect extends CanvasBox {
+  readonly edges: "cover" | "inside";
+}
+
 export interface WindowCaptureBridge {
-  captureRegion(rect: CanvasBox): Promise<ArrayBuffer | null>;
+  captureRegion(rect: WindowCaptureRect): Promise<ArrayBuffer | null>;
 }
 
 /**
@@ -117,7 +122,8 @@ export function nextPresentedFrame(): Promise<void> {
  *
  * The rectangle is measured after those frames: the board can be
  * dragged while the picker closes, and a rectangle measured at the pick
- * would then crop the old place.
+ * would then crop the old place. `null` when there is nothing left to
+ * photograph by then, or less than one whole pixel of it.
  */
 export async function captureCanvasRegionWithoutChrome(
   bridge: WindowCaptureBridge,
@@ -128,7 +134,12 @@ export async function captureCanvasRegionWithoutChrome(
     await nextPresentedFrame();
     const rect = captureRect();
     if (rect === null) return null;
-    return await bridge.captureRegion(rect);
+    // The rectangle ends at the pane, and what is past it can be another
+    // person's: not even a part of a pixel of that may be in the picture.
+    const crop = await bridge.captureRegion({ ...rect, edges: "inside" });
+    if (crop === null)
+      throw new Error("The selected region could not be captured. Try again.");
+    return crop.byteLength === 0 ? null : crop;
   } finally {
     useCanvasSelectionStore.getState().setCapturing(false);
   }

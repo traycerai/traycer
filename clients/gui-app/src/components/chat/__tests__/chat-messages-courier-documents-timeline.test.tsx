@@ -63,6 +63,7 @@ describe("Focused document line timeline placement", () => {
     const mounted = mount({
       ...scene(null, [userRow(2, "New prompt", DAY + 90_000), turn]),
       visible: false,
+      teamChat: true,
     });
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("expected open task store");

@@ -17,6 +17,17 @@ interface WakeProps {
 export function wakeElementOf(
   node: EpicCanvasTileRef,
 ): ReactElement<WakeProps> {
+  const wake = mountedWakeOf(node);
+  if (wake === null) {
+    throw new Error("no wake element under the tile's host provider");
+  }
+  return wake;
+}
+
+/** The same element, or `null` for a tile whose opening wakes nothing. */
+export function mountedWakeOf(
+  node: EpicCanvasTileRef,
+): ReactElement<WakeProps> | null {
   const tree: ReactNode = renderTile({
     node,
     viewTabId: "tab-1",
@@ -41,5 +52,5 @@ export function wakeElementOf(
       return child;
     }
   }
-  throw new Error("no wake element under the tile's host provider");
+  return null;
 }

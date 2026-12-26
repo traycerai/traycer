@@ -47,6 +47,7 @@ export function OrganizationBotOrderFixture(props: {
     supported: true,
     hostSupport: true,
     userId: "viewer",
+    createsTeamLabels: true,
     readView: () => view,
     subscribeView: () => () => undefined,
     register: () => () => undefined,

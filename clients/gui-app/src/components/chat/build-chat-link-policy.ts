@@ -27,6 +27,8 @@ import {
 } from "@/lib/host/resolve-index-artifact-path";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
 import { projectedArtifactForLinkPath } from "@/lib/artifacts/projected-artifact-for-link";
@@ -152,6 +154,8 @@ export interface ChatLinkLifecycle {
   readonly isWorkspaceBindingCurrent?: () => boolean;
   /** Reports an async artifact resolve/fallback that produced no open. */
   readonly onAsyncFailure: () => void;
+  /** The task has yet to confirm a source of artifact records. */
+  readonly onArtifactLoading?: () => void;
   /** A required file was absent from every candidate, with no read errors. */
   readonly onFileMissing?: () => void;
 }
@@ -169,6 +173,19 @@ function indexSourceForLinkEpic(
   return artifactEpicId === deps.openEpicId
     ? (deps.indexPathSource ?? null)
     : null;
+}
+
+/** Whether a same-task link is waiting for the task's first usable artifact records. */
+export function artifactLinkAwaitingRecords(
+  handle: OpenEpicStoreHandle,
+  targetEpicId: string | null,
+): boolean {
+  return (
+    targetEpicId !== null &&
+    targetEpicId === handle.epicId &&
+    !projectionHasArtifactRecords(handle.store.getState()) &&
+    getEpicSessionController().readArtifactIndexSession(targetEpicId) === null
+  );
 }
 
 /** Fence the whole click, including any workspace probe before the index read. */
@@ -248,6 +265,10 @@ export function buildChatLinkPolicy(deps: ChatLinkPolicyDeps): ChatLinkHandler {
       });
       return true;
     }
+    if (artifactLinkAwaitingRecords(deps.epicHandle, artifactEpicId)) {
+      lifecycle.onArtifactLoading?.();
+      return true;
+    }
     if (deps.client === null) {
       lifecycle.onAsyncFailure();
       return true;
@@ -317,6 +338,7 @@ export function peekChatLinkTile(
     beginClick: () => 0,
     isCurrent: () => true,
     onAsyncFailure: () => settle(null),
+    onArtifactLoading: () => settle(null),
   });
   if (!handled) settle(null);
   return () => {
@@ -345,6 +367,18 @@ export function openResolvedArtifact(
   const { artifact, target } = resolved;
   const { artifactEpicId, resolveHostId } = target;
   if (artifactEpicId === deps.openEpicId) {
+    const reportUnopened = (timedOut: boolean): void => {
+      if (lifecycle.isDisposed() || !lifecycle.isCurrent(target.clickToken))
+        return;
+      lifecycle.setPendingProjectedOpenCancel(null);
+      const handle =
+        getOpenEpicRegistry().peek(artifactEpicId) ?? deps.epicHandle;
+      if (timedOut && !projectionHasArtifactRecords(handle.store.getState())) {
+        lifecycle.onArtifactLoading?.();
+      } else {
+        lifecycle.onAsyncFailure();
+      }
+    };
     // Same epic: open a replaceable PREVIEW tile stamped with the active
     // host. Route through the projection waiter (passing the PREVIEW
     // opener) so an artifact not yet projected opens as soon as it
@@ -364,12 +398,8 @@ export function openResolvedArtifact(
         onOpened: () => {
           lifecycle.setPendingProjectedOpenCancel(null);
         },
-        onUnavailable: () => {
-          if (lifecycle.isDisposed() || !lifecycle.isCurrent(target.clickToken))
-            return;
-          lifecycle.setPendingProjectedOpenCancel(null);
-          lifecycle.onAsyncFailure();
-        },
+        onUnavailable: () => reportUnopened(false),
+        onTimeout: () => reportUnopened(true),
         onCleanup: null,
       }),
     );

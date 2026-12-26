@@ -1,4 +1,3 @@
-import { use } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -14,7 +13,6 @@ import {
   teammateUnlabelledNotice,
 } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { cloudChatOpensLive } from "@/lib/chats/chat-open-tile-ref";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { hostNameFromLabel } from "@/lib/host/host-name";
 
 /** What a row says of a chat its own computer has not labelled yet. */
@@ -51,7 +49,6 @@ export function useNotUpdatedWords(
   const entry = useHostDirectoryEntry(hostId);
   const older = useHostReportsOlderTraycer(hostId);
   const current = useHostReportsCurrentTraycer(hostId);
-  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   if (!unlabelled) return null;
   if (theirs) {
     return {
@@ -73,7 +70,7 @@ export function useNotUpdatedWords(
     line: NOT_UPDATED_ROW_LINE,
     notice: ownUnlabelledNotice({
       computerName,
-      opensCopy: !cloudChatOpensLive(entry, servingWitnessPresent),
+      opensCopy: !cloudChatOpensLive(entry),
       current,
     }),
   };

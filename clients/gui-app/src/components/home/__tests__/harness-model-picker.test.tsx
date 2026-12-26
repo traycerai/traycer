@@ -148,6 +148,7 @@ import type {
   ServiceTier,
 } from "@/components/home/data/landing-options";
 import type { MaxModeContext } from "@/components/home/data/model-max-mode";
+import { ChatModelContext } from "@/components/chat/chat-model-label";
 import {
   PROVIDER_PROFILE_ACCENT_COLORS,
   type ProviderCliState,
@@ -215,6 +216,8 @@ const queryMock = vi.hoisted(() => ({
   // deletes its entry; a `refetch` of the slot is recorded and re-renders the
   // hook's caller, as a settled query does.
   refusedModelSlots: new Map<string, Error>(),
+  // Harnesses whose models are still to answer.
+  heldModelHarnesses: new Set<string>(),
   harnessesLoading: false,
   harnessesError: null as Error | null,
   catalogHarnessesLoading: false,
@@ -679,6 +682,15 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     // See `useGuiHarnessesQueryForClient` above: a `null` client is a
     // permanently-disabled query, never a default-host fallback.
     if (client === null) {
+      return {
+        data: undefined,
+        isPending: true,
+        isError: false,
+        error: null,
+        refetch: () => Promise.resolve({ data: undefined }),
+      };
+    }
+    if (queryMock.heldModelHarnesses.has(harnessId)) {
       return {
         data: undefined,
         isPending: true,
@@ -1451,6 +1463,7 @@ describe("<HarnessModelPicker />", () => {
     queryMock.modelsByClient = new Map();
     queryMock.selectedModelsByProfile = new Map();
     queryMock.refusedModelSlots = new Map();
+    queryMock.heldModelHarnesses.clear();
     queryMock.catalogHarnessesByClient = new Map();
     queryMock.unresolvedHostIds = new Set();
     queryMock.endpointAbsentHostIds = new Set();
@@ -5483,6 +5496,19 @@ describe("<HarnessModelPicker />", () => {
   });
 
   /**
+   * The global test shim answers a pointer query with `matches: false`, which
+   * is the fine-pointer arm. A spy, so the suite's `restoreAllMocks` puts the
+   * shim back and a coarse pointer cannot leak into the next test.
+   */
+  function stubCoarsePointer(coarse: boolean): void {
+    const shim = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...shim(query),
+      matches: coarse && query === "(pointer: coarse)",
+    }));
+  }
+
+  /**
    * Search-on-open is a hardware-keyboard convenience, and the panel is opened
    * on every harness or model change. On a touch pointer the same focus is a
    * software keyboard over the list the tap was aiming at, so it stands down.
@@ -5492,28 +5518,6 @@ describe("<HarnessModelPicker />", () => {
    * the gate is deleted.
    */
   describe("search autofocus", () => {
-    /**
-     * The global test shim answers every media query with `matches: false`,
-     * which is the fine-pointer arm. This narrows the coarse-pointer query
-     * alone so the rest of the app's queries keep the shim's answer.
-     */
-    function stubCoarsePointer(coarse: boolean): void {
-      Object.defineProperty(window, "matchMedia", {
-        configurable: true,
-        writable: true,
-        value: (query: string) => ({
-          matches: coarse && query === "(pointer: coarse)",
-          media: query,
-          onchange: null,
-          addEventListener: () => undefined,
-          removeEventListener: () => undefined,
-          addListener: () => undefined,
-          removeListener: () => undefined,
-          dispatchEvent: () => false,
-        }),
-      });
-    }
-
     it("focuses the search when a fine pointer is driving", async () => {
       stubCoarsePointer(false);
       renderPicker(undefined);
@@ -5533,11 +5537,51 @@ describe("<HarnessModelPicker />", () => {
 
       expect(document.activeElement).not.toBe(input);
       // Declining strands nothing here: the trigger is a still-mounted button
-      // in the composer toolbar, and closing restores the composer's caret.
+      // in the composer toolbar, and closing leaves focus on it.
       expect(document.activeElement).toBe(
         screen.getByRole("button", { name: /^GPT-5\.5/ }),
       );
     });
+  });
+
+  // Focusing the message box raises a phone's keyboard, and a label opened by
+  // the focus handed back has nothing on a touch screen to close it.
+  it("gives focus back to the trigger, without its label, when the list closes on a coarse pointer", async () => {
+    stubCoarsePointer(true);
+    const messageBox = document.createElement("textarea");
+    document.body.append(messageBox);
+    const unregister = registerComposerFocus(
+      "coarse-close-composer",
+      {
+        focus: (isCurrent) => {
+          if (isCurrent()) messageBox.focus();
+        },
+        containsActiveElement: (activeElement) => activeElement === messageBox,
+        isEligible: () => true,
+      },
+      true,
+      () => true,
+    );
+
+    try {
+      renderPicker(undefined);
+      const trigger = screen.getByRole("button", { name: /^GPT-5\.5/ });
+      const search = await openPicker();
+      // The person tapped into the search, so closing has focus to hand back.
+      search.focus();
+      fireEvent.keyDown(search, { key: "Escape" });
+
+      await waitFor(() => expect(document.activeElement).toBe(trigger));
+      expect(screen.queryByRole("tooltip")).toBeNull();
+      // A tablet's keyboard still reaches the label.
+      act(() => trigger.blur());
+      act(() => trigger.focus());
+      expect(await screen.findByRole("tooltip")).not.toBeNull();
+    } finally {
+      unregister();
+      messageBox.remove();
+      resetPrimaryFocusCoordinatorForTests();
+    }
   });
 
   describe("HarnessModelPicker with an embedding", () => {
@@ -5567,6 +5611,7 @@ describe("<HarnessModelPicker />", () => {
         followSelectionRef: null,
         onOpenChange: null,
         footer: null,
+        listsHarness: null,
       };
     }
 
@@ -5603,6 +5648,34 @@ describe("<HarnessModelPicker />", () => {
     async function openJudgePicker(): Promise<HTMLInputElement> {
       return openPickerByTriggerName("Judge face");
     }
+
+    it("still lists a provider the host never judges on in a composer's picker", async () => {
+      const codex: HarnessOption = { ...CODEX_HARNESS, canJudge: false };
+      queryMock.harnesses = [codex, CLAUDE_HARNESS];
+      queryMock.catalogHarnesses = [
+        catalogHarness(codex, codexModels()),
+        catalogHarness(CLAUDE_HARNESS, claudeModels()),
+      ];
+      renderPicker({ embedding: null });
+
+      await openPickerByTriggerName(/^GPT-5\.5/);
+
+      expect(screen.getByRole("tab", { name: "Codex" })).not.toBeNull();
+    });
+
+    it("leaves an unlisted provider off the rail while the model catalog has not answered", async () => {
+      queryMock.catalogHarnesses = [];
+      const embedding: HarnessModelPickerEmbedding = {
+        ...markedEmbedding(),
+        listsHarness: (row) => row.id !== "claude",
+      };
+      renderPicker({ embedding });
+
+      await openJudgePicker();
+
+      expect(screen.getByRole("tab", { name: "Codex" })).not.toBeNull();
+      expect(screen.queryByRole("tab", { name: "Claude" })).toBeNull();
+    });
 
     it("commits a rail click onto the embedding's provider-switch slug, not composer memory", async () => {
       seedProviderMemory();
@@ -5944,6 +6017,7 @@ describe("<HarnessModelPicker />", () => {
           followSelectionRef: null,
           onOpenChange: input.spies.onOpenChange,
           footer: input.footer,
+          listsHarness: null,
         };
       }
 
@@ -6205,6 +6279,60 @@ describe("<HarnessModelPicker />", () => {
       const tooltipText = (await screen.findByRole("tooltip")).textContent;
       expect(tooltipText).toContain("Max Mode");
       expect(tooltipText).toContain(MAX_COPY);
+    });
+
+    it("marks the chip by what the chat's tab kept, and the opened picker only by the models themselves", async () => {
+      queryMock.heldModelHarnesses.add("cursor");
+      const selection: HarnessModelSelection = {
+        harnessId: "cursor",
+        modelSlug: "max-only",
+        profileId: null,
+      };
+      const look = {
+        key: "chat",
+        label: "Max Only",
+        model: {
+          ...maxOnlyModel(),
+          description: null,
+          deprecationNotice: null,
+        },
+      };
+      const picker = () => (
+        <ChatModelContext
+          value={{
+            key: look.key,
+            saved: look,
+            current: null,
+            stillAuthorized: () => true,
+            tabId: "tab",
+            instanceId: "tile",
+            chatId: "chat",
+            hostId: TEST_HOST_ID,
+            viewer: "me",
+            owner: "me",
+            harnessId: selection.harnessId,
+            profileId: selection.profileId,
+            slug: selection.modelSlug,
+          }}
+        >
+          {harness.element(false, undefined)}
+        </ChatModelContext>
+      );
+      const harness = pickerHarness({
+        selection,
+        runTargetHostId: TEST_HOST_ID,
+        maxModeContext: {
+          kind: "chat",
+          tuple: { reasoningEffort: null, serviceTier: null },
+        },
+      });
+      const { rerender } = render(picker());
+      await openPickerByTriggerName(/Max Only.*Max Mode/);
+      expect(screen.queryByTestId("model-max-mode-badge")).toBeNull();
+
+      queryMock.heldModelHarnesses.clear();
+      rerender(picker());
+      expect(screen.getByTestId("model-max-mode-badge")).not.toBeNull();
     });
 
     it("shows no chip marker or tooltip row in the none context or while the tuple is unknown", async () => {

@@ -916,3 +916,36 @@ describe("browser-tab mention attrs round-trip", () => {
     ]);
   });
 });
+
+describe("dashboard request mention attrs round-trip", () => {
+  const attrs = {
+    contextType: "dashboard-request",
+    id: "request-1",
+    epicId: "epic-1",
+    label: "Deliveries per day",
+    description: "Make it narrower",
+    tabId: "work",
+    widgetId: "deliveries",
+  };
+
+  it("keeps the request and what it is about", () => {
+    const mention = mentionAttachmentFromAttrs(attrs);
+    if (mention === null) throw new Error("expected a mention");
+    expect(mentionAttrsFromAttachment(mention)).toMatchObject(attrs);
+  });
+
+  it("keeps two requests with the same name apart", () => {
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "mention", attrs },
+        { type: "mention", attrs: { ...attrs, id: "request-2" } },
+      ],
+    };
+    expect(
+      buildAttachmentsFromJSONContent(content).map((entry) =>
+        "requestId" in entry ? entry.requestId : null,
+      ),
+    ).toEqual(["request-1", "request-2"]);
+  });
+});

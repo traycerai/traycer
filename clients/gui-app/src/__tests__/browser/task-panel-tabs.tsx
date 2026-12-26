@@ -8,6 +8,7 @@ import type {
   ChatSearchRoleFilter,
   ChatSearchTier,
 } from "@traycer/protocol/host/chat-search/schemas";
+import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -27,6 +28,8 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
@@ -97,6 +100,8 @@ const OWNER_ID = "task-panel-tabs-owner";
 const NOW = Date.now();
 // The person the task's threads are "mine" for.
 useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
   profile: {
     userId: OWNER_ID,
     userName: "Person",
@@ -112,6 +117,7 @@ const runnerHost = createFixtureRunnerHost();
 const SEARCH_MINOR =
   new URLSearchParams(window.location.search).get("search") === "1.1" ? 1 : 0;
 recordNegotiatedHostManifest(HOST_ID, {
+  "epic.listCloudChats": { major: 1, minor: 6 },
   "epic.createChat": { major: 1, minor: 6 },
   "chat.search": { major: 1, minor: SEARCH_MINOR },
   // Agent rows offer Archive only where the host can archive.
@@ -247,7 +253,10 @@ const SESSION_HOST_CLIENT = createFixtureSessionHostClient({
   queryClient,
   requestId: () => "task-panel-tabs-session",
   bearerToken: "tok-1",
-  handlers: TERMINAL_HANDLERS,
+  handlers: {
+    ...TERMINAL_HANDLERS,
+    "epic.listCloudChats": () => ({ chats: CLOUD_THREADS }),
+  },
 });
 
 const messengerFactory = createFixtureMessengerFactory({
@@ -508,6 +517,38 @@ const SEEDED_CHATS = {
   ...CONDUCTOR_CHATS,
 };
 
+// These threads are already published but private. Seed the viewer's list
+// before the panel mounts so even the first press sees the same sharing state.
+const CLOUD_THREADS = Object.values(SEEDED_CHATS)
+  .filter((chat) => chat.chatKind === "thread")
+  .map((chat): CloudChatSummaryV16 => ({
+    ...cloudRowOwnedBy({
+      taskId: EPIC_ID,
+      chatId: chat.id,
+      ownerUserId: OWNER_ID,
+      isOwnedByViewer: true,
+      ownerHostId: HOST_ID,
+    }),
+    chatKind: "thread",
+    threadOf: chat.threadOf,
+    title: chat.title,
+    createdAt: chat.createdAt,
+    metadataUpdatedAt: chat.updatedAt,
+    isArchived: chat.archivedAt !== null,
+    visibility: "private",
+    headSha256: "a".repeat(64),
+    publishedAt: chat.updatedAt,
+    throughRecordSeq: 1,
+  }));
+queryClient.setQueryData(
+  cloudChatListQueryKey({
+    hostId: HOST_ID,
+    taskId: EPIC_ID,
+    viewerUserId: OWNER_ID,
+  }),
+  { chats: CLOUD_THREADS },
+);
+
 const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
   ...SEEDED_ARTIFACTS.map((entry): FixtureTreeEntry => ({
     id: entry.id,
@@ -528,6 +569,8 @@ const TREE_ENTRIES: ReadonlyArray<FixtureTreeEntry> = [
 ];
 
 SESSION.store.setState({
+  chatRecordListAuthoritative: true,
+  snapshotLoaded: true,
   artifacts: {
     allIds: SEEDED_ARTIFACTS.map((entry) => entry.id),
     byId: Object.fromEntries(

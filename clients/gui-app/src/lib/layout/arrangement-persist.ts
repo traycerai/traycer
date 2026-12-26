@@ -8,6 +8,7 @@ import {
   DEFAULT_DOCK_ORDER,
   DEFAULT_TOOLBAR_LEFT,
   DEFAULT_TOOLBAR_RIGHT,
+  TASK_TITLE_ACTION_IDS,
   TOOLBAR_REGION_IDS,
   USAGE_PROVIDER_IDS,
   type BarHost,
@@ -17,7 +18,9 @@ import {
   type StatusBarProviderLimits,
   type StatusBarProviderLimitSelection,
   type ReadingWidth,
+  type HighlightUnread,
   type TaskTabLayout,
+  type TaskTitleActionId,
   WIDE_READING_WIDTH_MAX_PX,
   WIDE_READING_WIDTH_MIN_PX,
   type StatusBarShownProfiles,
@@ -148,7 +151,10 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<keyof LayoutArrangement> = [
   "tabStripPlacement",
   "sidebarSide",
   "sidebarStartCollapsed",
+  "taskTitleActions",
+  "sideTabView",
   "taskTabLayout",
+  "highlightUnread",
   "readingWidth",
   "wideReadingWidthPx",
 ];
@@ -244,9 +250,18 @@ export function resolvePersistedArrangement(value: unknown): LayoutArrangement {
       typeof stored.sidebarStartCollapsed === "boolean"
         ? stored.sidebarStartCollapsed
         : DEFAULT_ARRANGEMENT.sidebarStartCollapsed,
+    taskTitleActions: persistedTaskTitleActions(stored.taskTitleActions),
+    sideTabView:
+      stored.sideTabView === "tabs" || stored.sideTabView === "bots"
+        ? stored.sideTabView
+        : DEFAULT_ARRANGEMENT.sideTabView,
     taskTabLayout: persistedTaskTabLayout(
       stored.taskTabLayout,
       DEFAULT_ARRANGEMENT.taskTabLayout,
+    ),
+    highlightUnread: persistedHighlightUnread(
+      stored.highlightUnread,
+      DEFAULT_ARRANGEMENT.highlightUnread,
     ),
     readingWidth: persistedReadingWidth(
       stored.readingWidth,
@@ -306,6 +321,9 @@ function claimCluster(
  * The canonical sequence is built PER CLUSTER and per resolve: using the
  * default cluster list directly would put back a region the user deliberately
  * moved to the other side.
+ *
+ * Call goes to the end instead of beside a neighbour: it stands directly before
+ * Send, wherever the person moved the microphone it follows by default.
  */
 function resolveToolbarSide(
   stored: ReadonlyArray<ToolbarRegionId>,
@@ -316,7 +334,10 @@ function resolveToolbarSide(
     (id) =>
       stored.includes(id) || (missing.includes(id) && defaults.includes(id)),
   );
-  return mergeOrder(stored, canonical);
+  const order = mergeOrder(stored, canonical);
+  return canonical.includes("call") && !stored.includes("call")
+    ? [...order.filter((id) => id !== "call"), "call"]
+    : order;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -365,6 +386,14 @@ function persistedProviderIds(
     const parsed = rateLimitCapableProviderIdSchema.safeParse(entry);
     return parsed.success ? [parsed.data] : [];
   });
+}
+
+/** The stored actions this build knows, once each and in the menu's order. */
+function persistedTaskTitleActions(
+  value: unknown,
+): ReadonlyArray<TaskTitleActionId> {
+  if (!Array.isArray(value)) return DEFAULT_ARRANGEMENT.taskTitleActions;
+  return TASK_TITLE_ACTION_IDS.filter((id) => value.includes(id));
 }
 
 /** Opaque window keys: only non-strings and duplicates can be judged here. */
@@ -468,6 +497,13 @@ function persistedTaskTabLayout(
   fallback: TaskTabLayout,
 ): TaskTabLayout {
   return value === "scroll" || value === "shrink" ? value : fallback;
+}
+
+function persistedHighlightUnread(
+  value: unknown,
+  fallback: HighlightUnread,
+): HighlightUnread {
+  return value === "all" || value === "worth-reading" ? value : fallback;
 }
 
 function persistedReadingWidth(

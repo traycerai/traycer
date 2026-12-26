@@ -256,6 +256,7 @@ function mountGuest(
           phase: positive ? "ready" : null,
           ...(guestConfigured === undefined ? {} : { guestConfigured }),
         }),
+        true,
       ),
     { wrapper: harness.Wrapper, initialProps },
   );
@@ -278,7 +279,7 @@ function mountOwnedRow(row: SandboxSummary) {
   const view = renderHook(
     () => {
       useSetupAfter((setups) => setups.get(row.hostId));
-      return useSandboxSettingsStatus(row);
+      return useSandboxSettingsStatus(row, true);
     },
     { wrapper: harness.Wrapper },
   );
@@ -1113,7 +1114,7 @@ describe("useSandboxSettingsStatus at a staged run's hand-off", () => {
 
     // The held message's read, mounted while the settings still apply.
     const applying = view.answered();
-    const held = renderHook(() => useSandboxSettingsStatus(summary), {
+    const held = renderHook(() => useSandboxSettingsStatus(summary, true), {
       wrapper: view.Wrapper,
     });
     await act(() => applying);

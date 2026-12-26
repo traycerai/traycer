@@ -1,8 +1,22 @@
-import { copyFile, cp, mkdir, readdir, stat } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, normalize, sep } from "node:path";
-import { x as tarExtract } from "tar";
+import { createHash, type Hash } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import * as fs from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, readdir, stat } from "node:fs/promises";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  normalize,
+  resolve,
+  sep,
+} from "node:path";
+import { pipeline } from "node:stream/promises";
+import { x as tarExtract, type ReadEntry } from "tar";
 import StreamZip from "node-stream-zip";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, type CliError, cliError } from "../runner/errors";
+import { isDiskFullError } from "../store/disk-room";
 
 // Stage a host archive into `targetDir`. Supports:
 //   - `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz` via the in-process `tar` package.
@@ -40,11 +54,42 @@ export interface ExtractOptions {
   readonly onEntry: () => void;
 }
 
-export async function extractHostSource(opts: ExtractOptions): Promise<void> {
+/** Whether unpacking `source` takes more room than `source` itself. */
+export function isCompressedArchive(source: string): boolean {
+  return /\.(tgz|txz|tar\.gz|tar\.xz|zip)$/i.test(source);
+}
+
+// Production ships a real `traycer-host.exe` SEA binary; the `make
+// dev-desktop` orchestrator stages a `traycer-host.cmd` wrapper that execs
+// `node <bundle>` (Windows has no shebang, so a script wrapper is a `.cmd`,
+// not the extensionless file the POSIX dev wrapper uses). Accept both, exe
+// first.
+const WINDOWS_PROGRAM_NAMES: readonly string[] = [
+  "traycer-host.exe",
+  "traycer-host.cmd",
+  "traycer-host.bat",
+];
+const POSIX_PROGRAM_NAMES: readonly string[] = ["traycer-host"];
+const HOST_PROGRAM_NAMES: ReadonlySet<string> = new Set([
+  ...WINDOWS_PROGRAM_NAMES,
+  ...POSIX_PROGRAM_NAMES,
+]);
+
+/**
+ * SHA-256 of each file in an archive that can be the host's program, by the
+ * absolute path it is unpacked to. Taken from the archive's own bytes on their
+ * way to the disk, so it holds whatever became of the file there.
+ */
+export type ArchivedProgramSha256 = ReadonlyMap<string, string>;
+
+/** Resolves to `null` for a source that is no archive. */
+export async function extractHostSource(
+  opts: ExtractOptions,
+): Promise<ArchivedProgramSha256 | null> {
   const sourceStat = await stat(opts.source);
   if (sourceStat.isDirectory()) {
     await copyDirectoryShallow(opts.source, opts.targetDir, opts.onEntry);
-    return;
+    return null;
   }
   const ext = extname(opts.source).toLowerCase();
   const lower = opts.source.toLowerCase();
@@ -56,12 +101,10 @@ export async function extractHostSource(opts: ExtractOptions): Promise<void> {
     lower.endsWith(".tar.gz") ||
     lower.endsWith(".tar.xz")
   ) {
-    await extractTarArchive(opts.source, opts.targetDir, opts.onEntry);
-    return;
+    return extractTarArchive(opts.source, opts.targetDir, opts.onEntry);
   }
   if (ext === ".zip") {
-    await extractZipArchive(opts.source, opts.targetDir, opts.onEntry);
-    return;
+    return extractZipArchive(opts.source, opts.targetDir, opts.onEntry);
   }
   // Bare executable. Copy into the target dir keeping the basename so
   // resolveExecutable() can find it.
@@ -72,6 +115,7 @@ export async function extractHostSource(opts: ExtractOptions): Promise<void> {
   // copy is a tick the watchers never needed.
   opts.onEntry();
   await copyFile(opts.source, join(opts.targetDir, basename(opts.source)));
+  return null;
 }
 
 // Per top-level entry rather than one bulk `cp` of the whole tree: the bulk
@@ -101,11 +145,37 @@ async function extractTarArchive(
   source: string,
   targetDir: string,
   onEntry: () => void,
-): Promise<void> {
+): Promise<ArchivedProgramSha256> {
   let rejected: { entry: string; reason: string } | null = null;
+  const entries: ReadEntry[] = [];
+  const writeFailures: Error[] = [];
+  const programHashes = new Map<string, Hash>();
+  // Adds what goes into a host program's file to its checksum. The library's
+  // own `transform` could too, but with it one file waits for the other.
+  const open: typeof fs.open = async (path, flags, mode) => {
+    const file = await fs.open(path, flags, mode);
+    if (!HOST_PROGRAM_NAMES.has(basename(String(path)))) return file;
+    const hash = createHash("sha256");
+    programHashes.set(resolve(String(path)), hash);
+    const write: (data: Uint8Array) => Promise<unknown> = file.write;
+    return Object.assign(file, {
+      write: (data: Uint8Array) => {
+        hash.update(data);
+        return write.call(file, data);
+      },
+    });
+  };
   await tarExtract({
     file: source,
     cwd: targetDir,
+    // `tar` reports an entry it could not write only here, and then resolves.
+    onwarn: (_code, _message, data) => {
+      if (data instanceof Error) writeFailures.push(data);
+    },
+    onEntry: (entry) => {
+      entries.push(entry);
+    },
+    fs: { ...fs, open },
     // Strip leading components are intentionally NOT enabled - the
     // staged archive lays out the host at the top level by contract.
     // We use the filter to enforce traversal protection on every entry.
@@ -143,15 +213,75 @@ async function extractTarArchive(
       exitCode: 1,
     });
   }
+  const diskFull = writeFailures.find(isDiskFullError);
+  if (diskFull !== undefined) throw diskFull;
+  // By path, because a later entry replaces an earlier one of the same name.
+  const unpacked = new Map<string, number | null>();
+  for (const entry of entries) {
+    unpacked.set(
+      // Unset for an entry `tar` refused, which then counts as missing.
+      entry.absolute ?? join(targetDir, entry.path),
+      TAR_FILE_TYPES.has(entry.type) ? entry.size : null,
+    );
+  }
+  await assertFilesComplete(source, unpacked, writeFailures.at(0) ?? null);
+  return new Map(
+    [...programHashes].map(([path, hash]) => [path, hash.digest("hex")]),
+  );
+}
+
+const TAR_FILE_TYPES: ReadonlySet<string> = new Set([
+  "File",
+  "OldFile",
+  "ContiguousFile",
+]);
+
+/**
+ * Compares the unpacked files with the sizes the archive's own headers give.
+ * `null` marks an entry that is not a file with a body. `cause` is the first
+ * failure the unpacking reported: alone it proves nothing, because a mode or
+ * a link the file system refuses is reported the same way.
+ */
+async function assertFilesComplete(
+  source: string,
+  sizeByPath: ReadonlyMap<string, number | null>,
+  cause: Error | null,
+): Promise<void> {
+  for (const [path, expectedBytes] of sizeByPath) {
+    if (expectedBytes === null) continue;
+    const actualBytes = await fileSize(path);
+    if (actualBytes === expectedBytes) continue;
+    throw cliError({
+      code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+      message: `host install: '${basename(path)}' was not unpacked completely (${actualBytes === null ? "missing" : `${String(actualBytes)} of ${String(expectedBytes)} bytes`})`,
+      details: {
+        source,
+        path,
+        expectedBytes,
+        actualBytes,
+        cause: cause === null ? null : cause.message,
+      },
+      exitCode: 1,
+    });
+  }
+}
+
+async function fileSize(path: string): Promise<number | null> {
+  try {
+    const stats = await lstat(path);
+    return stats.isFile() ? stats.size : null;
+  } catch {
+    return null;
+  }
 }
 
 async function extractZipArchive(
   source: string,
   targetDir: string,
   onEntry: () => void,
-): Promise<void> {
+): Promise<ArchivedProgramSha256> {
+  const programSha256 = new Map<string, string>();
   const zip = new StreamZip.async({ file: source });
-  zip.on("extract", () => onEntry());
   try {
     const entries = await zip.entries();
     for (const entry of Object.values(entries)) {
@@ -165,11 +295,42 @@ async function extractZipArchive(
         });
       }
     }
-    // node-stream-zip extracts every entry under the target dir; its
-    // internal path joiner uses Node `path.resolve`, which together with
-    // the pre-flight scan above is enough to keep traversal-shaped names
-    // from escaping.
-    await zip.extract(null, targetDir);
+    // File by file, because the library's own `extract` listens for no error
+    // on the files it writes: on a full disk that ends the whole process.
+    for (const entry of Object.values(entries)) {
+      const path = join(targetDir, entry.name);
+      if (entry.isDirectory) {
+        await mkdir(path, { recursive: true });
+        continue;
+      }
+      await mkdir(dirname(path), { recursive: true });
+      const hash = HOST_PROGRAM_NAMES.has(basename(entry.name))
+        ? createHash("sha256")
+        : null;
+      await pipeline(
+        await zip.stream(entry),
+        async function* (chunks: AsyncIterable<Uint8Array>) {
+          for await (const chunk of chunks) {
+            hash?.update(chunk);
+            yield chunk;
+          }
+        },
+        createWriteStream(path),
+      );
+      if (hash !== null) programSha256.set(resolve(path), hash.digest("hex"));
+      onEntry();
+    }
+    await assertFilesComplete(
+      source,
+      new Map(
+        Object.values(entries).map((entry) => [
+          join(targetDir, entry.name),
+          entry.isDirectory ? null : entry.size,
+        ]),
+      ),
+      null,
+    );
+    return programSha256;
   } finally {
     await zip.close();
   }
@@ -216,15 +377,8 @@ export async function resolveHostExecutable(
   installDir: string,
   platform: NodeJS.Platform,
 ): Promise<string> {
-  // Production ships a real `traycer-host.exe` SEA binary; the `make
-  // dev-desktop` orchestrator stages a `traycer-host.cmd` wrapper that execs
-  // `node <bundle>` (Windows has no shebang, so a script wrapper is a `.cmd`,
-  // not the extensionless file the POSIX dev wrapper uses). Accept both, exe
-  // first.
   const expectedNames =
-    platform === "win32"
-      ? ["traycer-host.exe", "traycer-host.cmd", "traycer-host.bat"]
-      : ["traycer-host"];
+    platform === "win32" ? WINDOWS_PROGRAM_NAMES : POSIX_PROGRAM_NAMES;
 
   for (const name of expectedNames) {
     const direct = join(installDir, name);
@@ -243,6 +397,16 @@ export async function resolveHostExecutable(
     code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
     message: `host install: expected executable '${expectedNames.join("' / '")}' not found in staged install at ${installDir}`,
     details: { installDir, expectedNames },
+    exitCode: 1,
+  });
+}
+
+/** The refusal of a host program whose bytes on the disk are not the archive's. */
+export function damagedProgramError(path: string): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_INSTALL_FAILED,
+    message: `host install: '${basename(path)}' on this disk is not the one in the archive`,
+    details: { path },
     exitCode: 1,
   });
 }

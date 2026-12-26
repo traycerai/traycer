@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 describe("focusedUserRowClass", () => {
-  it("classes a person's message as drawn and an agent's message as none", () => {
+  it("classes a person's message as drawn and an agent's message as an exchange", () => {
     expect(
       focusedUserRowClass({
         rowId: "m-person",
@@ -61,7 +61,7 @@ describe("focusedUserRowClass", () => {
         sentByAgent: true,
         personReaction: false,
       }),
-    ).toBe("none");
+    ).toBe("exchange");
   });
 
   it("classes a request answer as drawn even when delivered by an agent", () => {

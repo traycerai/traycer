@@ -7,7 +7,6 @@ import { MruTracker } from "./mru-tracker";
 
 export interface CreateWindowRequest {
   readonly windowId: string;
-  readonly initialRoute: string | null;
 }
 
 export interface WindowRegistryCreateOptions {
@@ -64,6 +63,8 @@ export interface WindowRegistryRecord<
   readonly windowId: string;
   readonly webContentsId: number;
   readonly window: TWindow;
+  /** Where the window opens; every load of its page asks for it. */
+  readonly initialRoute: string | null;
 }
 
 type WindowRegistryListener = () => void;
@@ -113,11 +114,8 @@ export class WindowRegistry<
     if (this.recordsByWindowId.has(options.windowId)) {
       throw new Error(`windowId is already registered: ${options.windowId}`);
     }
-    const window = this.createWindowFn({
-      windowId: options.windowId,
-      initialRoute: options.initialRoute,
-    });
-    this.register(options.windowId, window);
+    const window = this.createWindowFn({ windowId: options.windowId });
+    this.register(options.windowId, window, options.initialRoute);
     options.beforeLoad?.(options.windowId);
     return options.windowId;
   }
@@ -130,7 +128,11 @@ export class WindowRegistry<
     await this.loadWindowFn(record.window);
   }
 
-  register(windowId: string, window: TWindow): void {
+  register(
+    windowId: string,
+    window: TWindow,
+    initialRoute: string | null,
+  ): void {
     if (this.recordsByWindowId.has(windowId)) {
       throw new Error(`windowId is already registered: ${windowId}`);
     }
@@ -143,6 +145,10 @@ export class WindowRegistry<
       windowId,
       webContentsId: window.webContents.id,
       window,
+      initialRoute:
+        initialRoute === null || initialRoute.startsWith("/")
+          ? initialRoute
+          : "/",
     };
     this.recordsByWindowId.set(windowId, record);
     this.windowIdByWebContentsId.set(record.webContentsId, windowId);

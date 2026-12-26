@@ -4,7 +4,8 @@ import { personReactionContent } from "@traycer/protocol/host/courier/person-rea
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   createCourierOmittedRowMemory,
-  extendVisibleOrdinalRangeForHydratedOmittedTail,
+  extendVisibleOrdinalRangeForHydratedOmittedRows,
+  nextDrawnOrdinal,
 } from "@/components/courier/courier-omitted-row-memory";
 import {
   NO_EXCHANGE_PEERS,
@@ -16,7 +17,11 @@ import {
   span,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
+import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
+
+const NO_WORKER_CHANGES: WorkerSkillChangesByTurn = new Map();
 
 function assistantSkeleton(
   rowId: string,
@@ -66,6 +71,7 @@ describe("createCourierOmittedRowMemory", () => {
       messages: [visible, hidden, tail],
       keptBeforeJoin: [visible],
       exchangePeers: NO_EXCHANGE_PEERS,
+      workerChanges: NO_WORKER_CHANGES,
       cut: null,
     });
 
@@ -82,6 +88,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: entry1,
         transcript: evictedWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(true);
 
@@ -91,6 +98,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: { ...entry1, bodyDigest: "digest-b" },
         transcript: evictedWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
 
@@ -104,6 +112,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: entry1,
         transcript: fencedWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
     const withheldAbsenceWindow = {
@@ -115,6 +124,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: entry1,
         transcript: withheldAbsenceWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
   });
@@ -156,6 +166,7 @@ describe("createCourierOmittedRowMemory", () => {
       messages,
       keptBeforeJoin: [],
       exchangePeers: NO_EXCHANGE_PEERS,
+      workerChanges: NO_WORKER_CHANGES,
       cut: null,
     });
 
@@ -164,7 +175,12 @@ describe("createCourierOmittedRowMemory", () => {
     ]);
     expect(
       skeleton.map((entry) =>
-        memory.isOmitted({ entry, transcript, exchangePeers }),
+        memory.isOmitted({
+          entry,
+          transcript,
+          exchangePeers,
+          workerChanges: NO_WORKER_CHANGES,
+        }),
       ),
     ).toEqual([true, true, false]);
   });
@@ -242,6 +258,7 @@ describe("createCourierOmittedRowMemory", () => {
       ],
       keptBeforeJoin: [userAfterGreeting],
       exchangePeers: NO_EXCHANGE_PEERS,
+      workerChanges: NO_WORKER_CHANGES,
       cut: null,
     });
 
@@ -250,6 +267,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: skeleton[1],
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
     expect(
@@ -257,6 +275,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: skeleton[3],
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
     expect(
@@ -264,6 +283,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: skeleton[4],
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
     expect(
@@ -271,6 +291,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: skeleton[5],
         transcript: window,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(true);
   });
@@ -312,6 +333,7 @@ describe("createCourierOmittedRowMemory", () => {
       messages: [reply, reaction],
       keptBeforeJoin: [reply],
       exchangePeers: NO_EXCHANGE_PEERS,
+      workerChanges: NO_WORKER_CHANGES,
       cut: null,
     });
 
@@ -327,6 +349,7 @@ describe("createCourierOmittedRowMemory", () => {
         entry: reactionEntry,
         transcript: coldWindow,
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
 
@@ -354,6 +377,7 @@ describe("createCourierOmittedRowMemory", () => {
       messages: [reply, reaction],
       keptBeforeJoin: [reply],
       exchangePeers: NO_EXCHANGE_PEERS,
+      workerChanges: NO_WORKER_CHANGES,
       cut: null,
     });
     expect(
@@ -367,12 +391,13 @@ describe("createCourierOmittedRowMemory", () => {
           invalidated: false,
         }),
         exchangePeers: NO_EXCHANGE_PEERS,
+        workerChanges: NO_WORKER_CHANGES,
       }),
     ).toBe(false);
   });
 });
 
-describe("extendVisibleOrdinalRangeForHydratedOmittedTail", () => {
+describe("extendVisibleOrdinalRangeForHydratedOmittedRows", () => {
   it("extends the visible range through contiguous hydrated dependent-omitted rows and stops before unhydrated rows", () => {
     const skeleton: RowSkeletonEntry[] = [
       assistantSkeleton("row-0", "d-0", 10),
@@ -392,22 +417,117 @@ describe("extendVisibleOrdinalRangeForHydratedOmittedTail", () => {
     // row-1 is self-empty, row-2 collapsed into row-0, row-3 is an unhydrated
     // agent message: extend through row-2 only so row-3 is never hydrated.
     expect(
-      extendVisibleOrdinalRangeForHydratedOmittedTail({
+      extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: { fromOrdinal: 0, toOrdinal: 1 },
-        reachesListEnd: true,
+        nextDrawnOrdinal: Number.POSITIVE_INFINITY,
+        sandboxLineEnd: 0,
         transcript,
         dependentOmittedRowIds: new Set(["row-2", "row-4"]),
+        exchangePeers: NO_EXCHANGE_PEERS,
       }),
     ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
 
-    // When scrolled away from the end of the list, leave the range alone.
+    // Rows are drawn further down: what row-0 took in is kept up to them.
     expect(
-      extendVisibleOrdinalRangeForHydratedOmittedTail({
+      extendVisibleOrdinalRangeForHydratedOmittedRows({
         range: { fromOrdinal: 0, toOrdinal: 1 },
-        reachesListEnd: false,
+        nextDrawnOrdinal: 2,
+        sandboxLineEnd: 0,
         transcript,
-        dependentOmittedRowIds: new Set(["row-2"]),
+        dependentOmittedRowIds: new Set(["row-1", "row-2"]),
+        exchangePeers: NO_EXCHANGE_PEERS,
       }),
-    ).toEqual({ fromOrdinal: 0, toOrdinal: 1 });
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 2 });
+
+    // A line of row-0's took in a sandbox from row-2, past row-1, still drawn.
+    expect(
+      extendVisibleOrdinalRangeForHydratedOmittedRows({
+        range: { fromOrdinal: 0, toOrdinal: 1 },
+        nextDrawnOrdinal: 1,
+        sandboxLineEnd: 3,
+        transcript,
+        dependentOmittedRowIds: new Set(),
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
+
+    // Loaded rows the index does not name yet are kept as well.
+    expect(
+      extendVisibleOrdinalRangeForHydratedOmittedRows({
+        range: { fromOrdinal: 0, toOrdinal: 1 },
+        nextDrawnOrdinal: 1,
+        sandboxLineEnd: 5,
+        transcript: { ...transcript, skeleton: [], skeletonComplete: false },
+        dependentOmittedRowIds: new Set(),
+        exchangePeers: NO_EXCHANGE_PEERS,
+      }),
+    ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
+  });
+});
+
+describe("a visible line over a row the Focused index leaves out", () => {
+  const PEERS: CourierExchangePeers = new Map([["thread-1", "thread-1"]]);
+
+  /** A line on row 0 that took in row 2's sandbox, past an unloaded row 1. */
+  function extended(
+    between: Partial<RowSkeletonEntry>,
+    focused: TranscriptWindow["focused"],
+    exchangePeers: CourierExchangePeers,
+  ) {
+    return extendVisibleOrdinalRangeForHydratedOmittedRows({
+      range: { fromOrdinal: 0, toOrdinal: 1 },
+      nextDrawnOrdinal: Number.POSITIVE_INFINITY,
+      sandboxLineEnd: 3,
+      transcript: {
+        ...windowOf({
+          rowCount: 3,
+          spans: [span(0, ["row-0"]), span(2, ["row-2"])],
+          skeleton: [
+            assistantSkeleton("row-0", "d-0", 10),
+            { ...assistantSkeleton("row-1", "d-1", 20), ...between },
+            assistantSkeleton("row-2", "d-2", 30),
+          ],
+          skeletonComplete: true,
+          invalidated: false,
+        }),
+        focused,
+      },
+      dependentOmittedRowIds: new Set(),
+      exchangePeers,
+    });
+  }
+
+  const exchange: Partial<RowSkeletonEntry> = {
+    focusedClass: "exchange",
+    focusedExchangeAgentIds: ["thread-1"],
+  };
+
+  it.each([
+    ["a `none` row", { focusedClass: "none" } as const],
+    ["an exchange with no peer", exchange],
+  ])("reaches the loaded row past %s", (_case, between) => {
+    expect(extended(between, { ruleVersion: 1 }, NO_EXCHANGE_PEERS)).toEqual({
+      fromOrdinal: 0,
+      toOrdinal: 3,
+    });
+    expect(extended(between, null, NO_EXCHANGE_PEERS)).toEqual({
+      fromOrdinal: 0,
+      toOrdinal: 1,
+    });
+  });
+
+  it("stops at an unloaded exchange with a peer, which is drawn", () => {
+    expect(extended(exchange, { ruleVersion: 1 }, PEERS)).toEqual({
+      fromOrdinal: 0,
+      toOrdinal: 1,
+    });
+  });
+});
+
+describe("nextDrawnOrdinal", () => {
+  it("names the next placed row, or the end of the chat", () => {
+    const rows = [{ ordinal: 0 }, { ordinal: null }, { ordinal: 4 }];
+    expect(nextDrawnOrdinal(rows, 1)).toBe(4);
+    expect(nextDrawnOrdinal(rows, 3)).toBe(Number.POSITIVE_INFINITY);
   });
 });

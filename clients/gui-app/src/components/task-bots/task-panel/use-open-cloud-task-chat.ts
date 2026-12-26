@@ -1,9 +1,10 @@
-import { use, useCallback } from "react";
+import { useCallback } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import {
   TEAM_COMPUTER_LABEL,
   teamChatLockTooltip,
-  teammateChatLockTooltip,
+  teammateChatLine,
 } from "@/lib/chats/locked-row-copy";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
@@ -18,8 +19,10 @@ import {
   cloudChatOpensLive,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
+import { replaceCopiesOfListedChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
+import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
 import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useHostBinding } from "@/lib/host";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -40,7 +43,6 @@ export function useOpenCloudTaskChat(
   mobileTarget: MobileTileOpenTarget | null,
 ): (chat: CloudChatSummaryV13, name: string, pane: CloudChatPane) => void {
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
-  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   const directory = useHostBinding()?.directory ?? null;
   return useCallback(
     (chat, name, pane) => {
@@ -50,22 +52,27 @@ export function useOpenCloudTaskChat(
           name,
           directory,
           readingHostId: sessionHostId,
-          servingWitnessPresent,
         }) ??
         makeCloudChatOpenTileRef({
           chat,
           name,
           opensLive: cloudChatOpensLive(
             readHostDirectoryEntry(chat.ownerHostId),
-            servingWitnessPresent,
           ),
           sessionHostId,
         });
-      if (openInMobileTile(epicId, ref, mobileTarget)) return;
-      if (pane === "bots") openInBotsPane(epicId, ref);
-      else openInSidePane(epicId, ref);
+      const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(epicId);
+      if (tabId !== null) tagTabsOpenedBeforeTheirCopy(epicId, tabId, ref);
+      const keptCopy =
+        tabId === null
+          ? null
+          : replaceCopiesOfListedChat(tabId, ref, chat.identity.ownerUserId);
+      const opened = keptCopy ?? ref;
+      if (openInMobileTile(epicId, opened, mobileTarget)) return;
+      if (pane === "bots") openInBotsPane(epicId, opened);
+      else openInSidePane(epicId, opened);
     },
-    [directory, epicId, mobileTarget, servingWitnessPresent, sessionHostId],
+    [directory, epicId, mobileTarget, sessionHostId],
   );
 }
 
@@ -76,8 +83,8 @@ export interface TeammateChatWords {
 }
 
 /**
- * The side list's words for a teammate's chat: on whose computer it is, and
- * that it opens read-only. A chat on a team's computer opens live, as every
+ * The side list's words for a teammate's chat: whose it is, and that it opens
+ * read-only. A chat on a team's computer opens live, as every
  * member's does, while that computer can be reached.
  */
 export function useTeammateChatLine(
@@ -91,10 +98,12 @@ export function useTeammateChatLine(
     ownerUserId,
   );
   const entry = useHostDirectoryEntry(onTeamComputer ? chat.ownerHostId : null);
-  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
   if (!onTeamComputer)
-    return { line: teammateChatLockTooltip(name), locked: true };
-  return cloudChatOpensLive(entry, servingWitnessPresent)
+    return {
+      line: teammateChatLine(name, statedChatTitleKind(chat)),
+      locked: true,
+    };
+  return cloudChatOpensLive(entry)
     ? { line: TEAM_COMPUTER_LABEL, locked: false }
     : { line: teamChatLockTooltip(), locked: true };
 }

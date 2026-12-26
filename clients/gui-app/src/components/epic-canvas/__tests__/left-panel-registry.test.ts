@@ -23,6 +23,7 @@ function railOf(
 }
 
 const BASE_CONTEXT: LeftPanelAvailabilityContext = {
+  assistantTask: false,
   commentsPanelRevealed: false,
   hasActiveCommentableArtifact: false,
   hasPullRequests: false,
@@ -121,6 +122,45 @@ describe("epic left panel registry", () => {
         visibilityOverrideById: { simulators: false },
       }),
     ).toBe(false);
+  });
+
+  it("leaves the Bots, folder and sharing panels out of the assistant task, whatever is true or checked", () => {
+    const missing: ReadonlyArray<RailPanelId> = [
+      "bots",
+      "simulators",
+      "git-diff",
+      "pull-requests",
+      "file-tree",
+      "sharing",
+    ];
+    const kept: ReadonlyArray<RailPanelId> = [
+      "artifacts",
+      "terminals",
+      "browsers",
+      "comments",
+    ];
+    const everything: Partial<LeftPanelAvailabilityContext> = {
+      commentsPanelRevealed: true,
+      hasActiveCommentableArtifact: true,
+      hasPullRequests: true,
+      localHostRunsSimulators: true,
+      hasSimulatorRecords: true,
+      visibilityOverrideById: {
+        simulators: true,
+        "git-diff": true,
+        "pull-requests": true,
+        "file-tree": true,
+        sharing: true,
+      },
+    };
+    const visibleIn = (assistantTask: boolean): ReadonlyArray<RailPanelId> =>
+      [...missing, ...kept].filter((panelId) =>
+        isVisible(panelId, { ...everything, assistantTask }),
+      );
+
+    expect(visibleIn(true)).toEqual(kept);
+    expect(visibleIn(false)).toEqual([...missing, ...kept]);
+    expect(resolveDisplayedPanelId(visibleIn(true), "bots")).toBe("artifacts");
   });
 
   describe("visibility overrides", () => {

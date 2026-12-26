@@ -161,11 +161,13 @@ function TooltipWithAnchorHold(props: {
   );
 }
 
-/** Whether `trigger` holds the focus without showing it, as after a tap. */
+/** Whether the focus is on or in `trigger` without showing, as after a tap. */
 function focusedUnseen(trigger: HTMLElement | null): boolean {
+  const focused = document.activeElement;
   return (
     trigger !== null &&
-    trigger === document.activeElement &&
-    !trigger.matches(":focus-visible")
+    focused !== null &&
+    trigger.contains(focused) &&
+    !focused.matches(":focus-visible")
   );
 }

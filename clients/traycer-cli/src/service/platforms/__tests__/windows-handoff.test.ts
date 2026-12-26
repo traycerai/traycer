@@ -1,3 +1,4 @@
+import { fixturePid } from "./fixture-pid";
 import { existsSync } from "node:fs";
 import {
   mkdir,
@@ -240,10 +241,11 @@ import {
   selectWindowsHostStopWorker,
 } from "../windows-handoff";
 
+const INIT_PID = fixturePid(1);
 // A pid no machine runs, so a published host is never mistaken for a live one.
-const HOST_PID = 2_000_000_001;
-const SHELL_PID = 7_002;
-const SCAN_PID = 7_003;
+const HOST_PID = fixturePid(2_000_000_001);
+const SHELL_PID = fixturePid(7_002);
+const SCAN_PID = fixturePid(7_003);
 const CALLER_IDENTITY = "133500000000000000";
 const label = serviceLabelFor(config.environment);
 /** This service's hand-off files: `handoff-<label id>-<uuid>.<suffix>`. */
@@ -284,47 +286,47 @@ const rowAt = (
   CallerStartIdentity: pid === process.pid ? CALLER_IDENTITY : null,
 });
 
-const OTHER_HOST_PID = 7_100;
+const OTHER_HOST_PID = fixturePid(7_100);
 /** The published host started first and is this process's direct parent. */
 const DIRECT_HOST: readonly TableRow[] = [
-  rowAt(HOST_PID, 1, true, 10),
+  rowAt(HOST_PID, INIT_PID, true, 10),
   rowAt(process.pid, HOST_PID, false, 20),
 ];
 /** The direct parent is an interpreter that merely names a slot path; the host runs elsewhere. */
 const INTERPRETER_PARENT: readonly TableRow[] = [
-  rowAt(HOST_PID, 1, true, 10),
-  rowAt(SHELL_PID, 1, true, 10),
+  rowAt(HOST_PID, INIT_PID, true, 10),
+  rowAt(SHELL_PID, INIT_PID, true, 10),
   rowAt(process.pid, SHELL_PID, false, 20),
 ];
 /** The published pid now wears an unrelated, non-slot process; the host runs elsewhere. */
 const REUSED_PARENT: readonly TableRow[] = [
-  rowAt(OTHER_HOST_PID, 1, true, 10),
-  rowAt(HOST_PID, 1, false, 10),
+  rowAt(OTHER_HOST_PID, INIT_PID, true, 10),
+  rowAt(HOST_PID, INIT_PID, false, 10),
   rowAt(process.pid, HOST_PID, false, 20),
 ];
 /** The direct parent started after this process: the edge cannot be vouched for. */
 const YOUNGER_PARENT: readonly TableRow[] = [
-  rowAt(OTHER_HOST_PID, 1, true, 10),
-  rowAt(HOST_PID, 1, false, 30),
+  rowAt(OTHER_HOST_PID, INIT_PID, true, 10),
+  rowAt(HOST_PID, INIT_PID, false, 30),
   rowAt(process.pid, HOST_PID, false, 20),
 ];
 
 /** The host started first, then a shell it started, then this process. */
 const UNDER_HOST: readonly TableRow[] = [
-  rowAt(HOST_PID, 1, true, 10),
+  rowAt(HOST_PID, INIT_PID, true, 10),
   rowAt(SHELL_PID, HOST_PID, false, 20),
   rowAt(process.pid, SHELL_PID, false, 30),
 ];
 /** A host running elsewhere in the table; this process is a genuine root. */
 const BESIDE_HOST: readonly TableRow[] = [
-  rowAt(HOST_PID, 1, true, 10),
+  rowAt(HOST_PID, INIT_PID, true, 10),
   rowAt(process.pid, 0, false, 30),
 ];
 /** A chain proved unrelated: validated up to an ancestor older than every slot process. */
-const ROOT_PID = 4_000;
-const MIDDLE_ANCESTOR_PID = 4_100;
+const ROOT_PID = fixturePid(4_000);
+const MIDDLE_ANCESTOR_PID = fixturePid(4_100);
 const UNRELATED_CHAIN: readonly TableRow[] = [
-  rowAt(HOST_PID, 1, true, 10),
+  rowAt(HOST_PID, INIT_PID, true, 10),
   rowAt(ROOT_PID, 0, false, 2),
   rowAt(MIDDLE_ANCESTOR_PID, ROOT_PID, false, 15),
   rowAt(process.pid, MIDDLE_ANCESTOR_PID, false, 30),
@@ -333,12 +335,16 @@ const UNRELATED_CHAIN: readonly TableRow[] = [
 // The chain a live Windows run reported: three Bash shells that match no slot
 // path between the CLI and the published host, which a supervisor started
 // through a launcher under the Service Control Manager.
-const WININIT_PID = 500;
-const SERVICES_PID = 504;
-const SVCHOST_PID = 600;
-const WSCRIPT_PID = 700;
-const SUPERVISOR_PID = 800;
-const BASH_PIDS = [7_201, 7_202, 7_203] as const;
+const WININIT_PID = fixturePid(500);
+const SERVICES_PID = fixturePid(504);
+const SVCHOST_PID = fixturePid(600);
+const WSCRIPT_PID = fixturePid(700);
+const SUPERVISOR_PID = fixturePid(800);
+const BASH_PIDS = [
+  fixturePid(7_201),
+  fixturePid(7_202),
+  fixturePid(7_203),
+] as const;
 const liveChain = (
   overrides: (rows: TableRow[]) => TableRow[],
 ): readonly TableRow[] =>
@@ -369,7 +375,7 @@ const LIVE_CHAIN_EQUAL_TIME = liveChain((rows) =>
 const LIVE_CHAIN_REUSED_LINK = liveChain((rows) =>
   rows.map((entry) =>
     entry.ProcessId === BASH_PIDS[2]
-      ? { ...entry, ClaimedParentProcessId: 9_999 }
+      ? { ...entry, ClaimedParentProcessId: fixturePid(9_999) }
       : entry,
   ),
 );
@@ -381,7 +387,7 @@ const ONLY_THE_SCAN: readonly TableRow[] = [
 ];
 
 /** The worker's own snapshot: a Scheduler-started process under an ancestor older than every slot process. */
-const SCHEDULER_PID = 6_500;
+const SCHEDULER_PID = fixturePid(6_500);
 const WORKER_CREATED = 50;
 const workerRow = (
   parent: number,
@@ -392,7 +398,7 @@ const workerRow = (
   ClaimedParentProcessId: claimed,
 });
 const WORKER_OUTSIDE_SLOT: readonly TableRow[] = [
-  rowAt(HOST_PID, 1, true, 10),
+  rowAt(HOST_PID, INIT_PID, true, 10),
   rowAt(SCHEDULER_PID, 0, false, 2),
   workerRow(SCHEDULER_PID, SCHEDULER_PID, WORKER_CREATED),
 ];
@@ -750,7 +756,7 @@ describe("deciding whether a command is handed off", () => {
           );
         return ok(
           JSON.stringify([
-            rowAt(HOST_PID, 1, sourceIncluded, 10),
+            rowAt(HOST_PID, INIT_PID, sourceIncluded, 10),
             rowAt(SHELL_PID, HOST_PID, false, 20),
             rowAt(process.pid, SHELL_PID, false, 30),
           ]),
@@ -2258,13 +2264,13 @@ describe("the caller's exact start stamp", () => {
 describe("the worker proves the host's exit cannot end it, by ancestry", () => {
   const PFX = "Traycer could not continue this command outside the terminal.";
   const UNPROVEN = `${PFX} Traycer could not confirm the hidden worker runs outside this terminal. Nothing was changed.`;
-  const LAUNCHER_PID = 6_001;
-  const MIDDLE_PID = 6_600;
-  const MISSING_PID = 6_999;
+  const LAUNCHER_PID = fixturePid(6_001);
+  const MIDDLE_PID = fixturePid(6_600);
+  const MISSING_PID = fixturePid(6_999);
 
   /** A workers' tables: a slot process at `created` times, and the worker with `chain`. */
   const slot = (pid: number, created: number): TableRow =>
-    rowAt(pid, 1, true, created);
+    rowAt(pid, INIT_PID, true, created);
 
   /** The foreground command is handed off with this worker snapshot. */
   async function handedOff(

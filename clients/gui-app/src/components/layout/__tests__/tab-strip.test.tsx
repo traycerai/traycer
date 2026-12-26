@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { createStore } from "zustand";
 import { registerNewTaskTarget } from "@/components/task-bots/new-conversation-actions";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import type { StripTabItemInput } from "@/components/layout/tabs/use-strip-tab-item";
@@ -16,7 +17,6 @@ import {
   TabChrome,
   HeaderTabPreview,
 } from "@/components/layout/tabs/header-tab-visual";
-import { TabStripHomeItemView } from "@/components/layout/tabs/tab-strip-home-item";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
@@ -598,6 +598,7 @@ function buildHeaderEpicHandle(
       byId: liveChatsById,
       allIds: liveAgentIds,
     },
+    chatRecordListAnswerSequence: createStore<number>(() => 0),
     permissionRole,
     snapshotMeta: null,
     isDirty: false,
@@ -1800,17 +1801,6 @@ describe("<TabStrip />", () => {
       if (bridge === null) throw new Error("expected the top join bridge");
       expect(bridge.hasAttribute("data-join-active")).toBe(true);
       expect(bridge.style.getPropertyValue("--join-outline")).toBe("#12ab34");
-    });
-
-    it("joins the active Home tab, on the canvas pane: Home paints no ground of its own", () => {
-      render(
-        <TooltipProvider>
-          <TabStripHomeItemView isActive onActivate={() => undefined} />
-        </TooltipProvider>,
-      );
-      const box = screen.getByTestId("tab-chrome-box");
-      expect(box.getAttribute("data-sheet-joined")).toBe("top");
-      expect(box.getAttribute("data-join-pane")).toBe("canvas");
     });
 
     // The active overlay DOES join during a real drag - `HeaderTabDragOverlay`

@@ -96,6 +96,7 @@ function mountWithTitles(
   const line = (
     <CourierBotExchangeLine
       exchange={{ direction, peers, ...counts, messageId: "message-1" }}
+      findUnitId="exchange-line"
     />
   );
   return render(

@@ -32,6 +32,7 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
 const NODE_ID = "chat-queue-1";
 const SETTINGS: ChatRunSettings = {
@@ -142,7 +143,7 @@ function tileInput(
     persistChatRunSettings: () => undefined,
     onEditedRowLeftQueue: () => undefined,
     personWriteRefusal: () => null,
-    agentInstallRefusal: () => null,
+    sendWaitsRefusal: () => null,
   };
 }
 
@@ -472,7 +473,7 @@ describe("answering a held steer refusal", () => {
     const tile = renderHook(() =>
       useChatQueueActions({
         ...tileInput(handle, "tile-a", queueSteerNow),
-        agentInstallRefusal: () => install.refusal,
+        sendWaitsRefusal: () => install.refusal,
       }),
     );
     act(() => {
@@ -508,7 +509,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -579,7 +580,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -651,7 +652,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -710,7 +711,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -797,7 +798,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -892,7 +893,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -960,7 +961,7 @@ describe("answering a held steer refusal", () => {
     const editId = handle.store.getState().submitQueueEdit({
       queueItemId: "queue-1",
       editSessionId: "edit-session-1",
-      content: textDoc("edited"),
+      content: sendable(textDoc("edited")),
       restore: { content: textDoc("edited"), browserAnnotations: [] },
       settings: OTHER_SETTINGS,
       intent: "steer",
@@ -1087,7 +1088,7 @@ describe("steering a queued prompt from the row", () => {
     const row = renderHook(() =>
       useChatQueueActions({
         ...tileInput(chat.handle, "tile-a", queueSteerNow),
-        agentInstallRefusal: () => install.refusal,
+        sendWaitsRefusal: () => install.refusal,
       }),
     );
     const item = chat.handle.store.getState().queue.items[0];
@@ -1253,6 +1254,7 @@ describe("explainWaitingSend", () => {
   function setupWaiting(input: {
     readonly activeTurn: ChatActiveTurn | null;
     readonly item: ChatQueuedPromptItem;
+    readonly sendWaitsRefusal?: () => string | null;
   }) {
     const handle = createHandle();
     handle.store.setState({
@@ -1264,7 +1266,10 @@ describe("explainWaitingSend", () => {
     });
     const queueSteerNow = vi.fn<ChatActions["queueSteerNow"]>(() => "steer-1");
     const tile = renderHook(() =>
-      useChatQueueActions(tileInput(handle, "tile-a", queueSteerNow)),
+      useChatQueueActions({
+        ...tileInput(handle, "tile-a", queueSteerNow),
+        sendWaitsRefusal: input.sendWaitsRefusal ?? (() => null),
+      }),
     );
     return { handle, tile, queueSteerNow };
   }
@@ -1304,6 +1309,34 @@ describe("explainWaitingSend", () => {
       editSettings: null,
     });
     expect(tile.result.current.steerRestart.open).toBe(false);
+  });
+
+  it("ends no turn for a waiting message while the chat's sandbox suspends, and says why", () => {
+    const suspending = "Box is suspending. You can send again in a moment.";
+    const { tile, queueSteerNow } = setupWaiting({
+      activeTurn: {
+        ...runningTurn("turn-1"),
+        harnessId: "claude",
+        model: "claude-sonnet-4-5",
+        sameTurnSteeringSupported: true,
+      },
+      item: { ...queuedRow(), status: "pending", settings: SETTINGS },
+      sendWaitsRefusal: () => suspending,
+    });
+    act(() => {
+      tile.result.current.waitingSend.open("queue-1");
+    });
+    expect(tile.result.current.steerRestart.open).toBe(true);
+    const toastsBefore = toast.getToasts().length;
+
+    act(() => {
+      tile.result.current.steerRestart.onRestart();
+    });
+
+    expect(queueSteerNow).not.toHaveBeenCalled();
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([
+      expect.objectContaining({ title: suspending }),
+    ]);
   });
 
   it("opens with harness reason for a fallback item on a non-steering harness and Wait sends nothing", () => {

@@ -42,6 +42,8 @@ import {
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import {
   sandboxSetupProposalStamp,
@@ -191,23 +193,37 @@ function renderTwoStampedProposals(
   );
 }
 
+function taskStampedProposal(
+  client: QueryClient,
+  nextStepActions: NextStepActionHandler,
+  offReason: string | null,
+) {
+  return (
+    <QueryClientProvider client={client}>
+      <ChatSendOffReasonContext value={offReason}>
+        <ChatTranscriptProvider
+          value={{
+            chatId: "task-chat",
+            hostId: "task-host",
+            payerHostId: null,
+          }}
+        >
+          <StampedSandboxSetupProposal
+            stamp={sandboxSetupProposalStamp}
+            nextStepActions={nextStepActions}
+            findUnitId="proposal-unit"
+          />
+        </ChatTranscriptProvider>
+      </ChatSendOffReasonContext>
+    </QueryClientProvider>
+  );
+}
+
 function renderTaskStampedProposal(
   client: QueryClient,
   nextStepActions: NextStepActionHandler,
 ) {
-  return render(
-    <QueryClientProvider client={client}>
-      <ChatTranscriptProvider
-        value={{ chatId: "task-chat", hostId: "task-host", payerHostId: null }}
-      >
-        <StampedSandboxSetupProposal
-          stamp={sandboxSetupProposalStamp}
-          nextStepActions={nextStepActions}
-          findUnitId="proposal-unit"
-        />
-      </ChatTranscriptProvider>
-    </QueryClientProvider>,
-  );
+  return render(taskStampedProposal(client, nextStepActions, null));
 }
 
 function outOfDateProposal() {
@@ -582,16 +598,16 @@ describe("sandbox setup Settings boundary", () => {
       client.clear();
     });
 
-    it("shows the card head after a failed settings check, then the card when settings answers on", async () => {
+    it("shows the card head after a settings check refused with 400, asked once, then the card when settings answers on", async () => {
       state.accountResponses.set("version", {
         status: 200,
         body: approvedVersionRead(),
       });
       state.accountResponses.set("settings", {
-        status: 500,
-        body: { statusCode: 500 },
+        status: 400,
+        body: { statusCode: 400 },
       });
-      const client = queryClient();
+      const client = appClientOnFakeTime();
       const settingsKey = sandboxSetupQueryKeys.settings(
         state.auth,
         "setup-user",
@@ -600,21 +616,16 @@ describe("sandbox setup Settings boundary", () => {
           os: "linux",
         },
       );
-      client.setQueryDefaults(settingsKey, {
-        refetchOnMount: false,
-        retryOnMount: false,
-      });
-      const failed = cacheReaches(client, () => {
-        const query = client.getQueryState(settingsKey);
-        return query?.status === "error" && query.fetchStatus === "idle";
-      });
-      notifyInline();
+      const settingsReads = () =>
+        state.accountCalls.filter((call) => call.operation === "settings")
+          .length;
       renderAssistantTool(client, stampedProposeTool);
-      await act(() => failed);
 
+      // The card this failure draws reads the settings too.
+      expect(await requestSeconds(settingsReads, 0, 10)).toEqual([0]);
       expect(client.getQueryState(settingsKey)?.status).toBe("error");
       expect(client.getQueryData(settingsKey)).toBeUndefined();
-      expect(await screen.findByText("Could not load setup.")).toBeTruthy();
+      expect(screen.getByText("Could not load setup.")).toBeTruthy();
       expect(stampedDrawing()).toBe("card");
 
       state.accountResponses.set("settings", {
@@ -1868,6 +1879,47 @@ describe("sandbox setup Settings through failed checks", () => {
     client.clear();
   });
 
+  it.each([
+    { failure: "a 400", status: 400, offline: false, sentAt: [0], onFocus: 0 },
+    {
+      failure: "a 500",
+      status: 500,
+      offline: false,
+      sentAt: [0, 1, 6, 7, 17, 18, 38, 39],
+      onFocus: 1,
+    },
+    {
+      failure: "a lost connection",
+      status: 500,
+      offline: true,
+      sentAt: [0, 1, 6, 7, 17, 18, 38, 39],
+      onFocus: 1,
+    },
+  ])(
+    "reads a stamped call's version, never answered, at $sentAt after $failure, and $onFocus more on focus",
+    async ({ status, offline, sentAt, onFocus }) => {
+      state.offline = offline;
+      state.accountResponses.set("version", {
+        status,
+        body: { statusCode: status },
+      });
+      const client = appClientOnFakeTime();
+      renderStampedProposal(client);
+      const versionReads = () =>
+        state.accountCalls.filter((call) => call.operation === "version")
+          .length;
+      expect(await requestSeconds(versionReads, 0, 70)).toEqual(sentAt);
+
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+      await settle();
+      expect(versionReads()).toBe(sentAt.length + onFocus);
+      client.clear();
+    },
+  );
+
   it("shows the setup offer on the next poll once its failed first decline read recovers, with no focus and no refetch", async () => {
     state.fixOpenerAvailable = true;
     state.accountResponses.set("read-decline", {
@@ -2021,6 +2073,70 @@ describe("the compact proposal card's decision", () => {
     turnOnCount: 4,
     approvalNumber: 4,
   };
+
+  const asks = [
+    {
+      name: "Ask the bot to update",
+      shows: "Setup changed",
+      read: outOfDateProposal,
+    },
+    {
+      name: "Ask the bot to fix",
+      shows: "1 check failing",
+      read: () =>
+        readyProposal(true, [
+          { name: "unit", outcome: "failed", detail: null },
+        ]),
+    },
+  ];
+
+  it.each(asks)(
+    "holds $name, saying why, until the chat's agent is installed",
+    async ({ name, read }) => {
+      state.accountResponses.set("version", { status: 200, body: read() });
+      const onSend = vi.fn(() => true);
+      const client = queryClient();
+      const reason = "Preparing Claude Code… 40%";
+      const { rerender } = render(
+        taskStampedProposal(client, { canSend: false, onSend }, reason),
+      );
+      const ask = await screen.findByRole<HTMLButtonElement>("button", {
+        name,
+      });
+      const toastsBefore = toast.getToasts().length;
+
+      expect(ask.disabled).toBe(false);
+      expect(ask.getAttribute("aria-disabled")).toBe("true");
+      act(() => ask.focus());
+      fireEvent.click(ask);
+      expect(onSend).not.toHaveBeenCalled();
+      expect(toast.getToasts().slice(toastsBefore)).toEqual([
+        expect.objectContaining({ title: reason }),
+      ]);
+
+      rerender(taskStampedProposal(client, { canSend: true, onSend }, null));
+
+      expect(document.activeElement).toBe(ask);
+      expect(screen.getByRole("button", { name })).toBe(ask);
+      expect(ask.getAttribute("aria-disabled")).toBeNull();
+      fireEvent.click(ask);
+      expect(onSend).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(asks)(
+    "offers no $name to a person who may only read",
+    async ({ name, shows, read }) => {
+      state.accountResponses.set("version", { status: 200, body: read() });
+      renderTaskStampedProposal(queryClient(), {
+        canSend: false,
+        onSend: () => true,
+      });
+
+      expect(await screen.findByText(shows)).toBeTruthy();
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    },
+  );
 
   it("asks the bot to fix a failing check once, and still saves anyway", async () => {
     state.accountResponses.set("version", {

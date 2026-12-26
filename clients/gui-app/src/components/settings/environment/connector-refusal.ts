@@ -4,7 +4,7 @@ import {
   githubAccountRefusalLine,
   type GithubRefusalLogins,
 } from "@traycer/protocol/environment/connector-installs";
-import type { ConnectorReturnResult } from "@traycer/protocol/environment/connector-returns";
+import type { ConnectorFailure } from "@traycer/protocol/environment/connector-list";
 
 export const CONNECT_FAILED = "Couldn't connect. Try again.";
 
@@ -58,10 +58,7 @@ const connectRefusals = new Map([
   ["connector_authority_changed", CONNECT_PERMISSION_REQUIRED],
   ["environment_action_forbidden", CONNECT_PERMISSION_REQUIRED],
   ["forbidden", CONNECT_PERMISSION_REQUIRED],
-  [
-    "environment_not_found",
-    "This environment is unavailable to you. Open an environment you can access and try again.",
-  ],
+  ["environment_not_found", "This environment is unavailable to you."],
   [
     "connector_install_changed",
     "This connection changed during setup. Return to Connectors and start again.",
@@ -112,7 +109,7 @@ const teamsConsentRefusals = new Map([
 ]);
 
 export function teamsRefusalLine(
-  refusal: Extract<ConnectorReturnResult, { kind: "refused" }>,
+  refusal: Pick<ConnectorFailure, "code" | "reason">,
 ): string {
   const line =
     refusal.code === "connector_consent_changed" && refusal.reason !== null
@@ -147,7 +144,7 @@ export function githubRefusalLine(
     case "connector_app_update_required":
       return GITHUB_CONNECT_COPY.update;
     case "connector_access_denied":
-      return GITHUB_CONNECT_COPY.denied;
+      return GITHUB_ACCOUNT_COPY.cancelled;
     case "connector_state_expired":
       return GITHUB_CONNECT_COPY.expired;
     case "github_identity_mismatch":

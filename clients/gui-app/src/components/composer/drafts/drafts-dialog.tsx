@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/popover";
 import { useDraftInventory } from "@/hooks/drafts/use-draft-inventory";
 import { useDraftInventoryActions } from "@/hooks/drafts/use-draft-inventory-actions";
+import { useCloudDraftListsFollowChanges } from "@/hooks/drafts/use-pool-drafts";
 import {
   draftRowSourceChip,
   neighbourRowId,
@@ -101,6 +102,7 @@ export function DraftsDialog(
     { surface: "landing", activeDraftId: null },
     "all",
   );
+  useCloudDraftListsFollowChanges(true);
   const actions = useDraftInventoryActions(hostId, "avatar_menu");
   const openingRow = useRef(false);
   const recordedOpen = useRef(false);

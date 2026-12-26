@@ -27,7 +27,7 @@ import {
   hostBucket,
   response as usageSummaryResponse,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import {
   Dialog,
@@ -49,7 +49,9 @@ import {
 } from "@/lib/host";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { useSandboxDetailsStore } from "@/stores/sandboxes/sandbox-details-store";
+import { useSandboxPageRequestStore } from "@/stores/sandboxes/sandbox-page-request-store";
+import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import {
@@ -223,7 +225,7 @@ const usageClient =
         null,
         CHARGED
           ? (request) =>
-              taskSandboxUsageAnswer(request, {
+              sandboxUsageAnswer(request, {
                 window: { fromAtMs: 0, toAtMs: 1 },
                 coverage: "complete",
                 sandboxes: ROWS.map((row) => ({
@@ -253,8 +255,13 @@ const taskHosts = {
   },
 };
 
+// A failure's Details is drawn only while Settings can open.
+setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
+
 export function Surface(): ReactNode {
-  const detailsId = useSandboxDetailsStore((state) => state.sandboxId);
+  const detailsId = useSandboxPageRequestStore(
+    (state) => state.request?.sandboxId ?? null,
+  );
   const request = useSandboxUsageNavigation((state) => state.request);
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [plainOpen, setPlainOpen] = useState(false);

@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
+import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -23,11 +24,9 @@ createRoot(root).render(
         data-testid="column"
         className="flex min-h-0 min-w-0 flex-1 flex-col"
       >
-        <EpicShell
-          epicId="task-canvas-top"
-          tabId="task-canvas-top-tab"
-          active
-        />
+        <EpicSurfaceActiveContext value>
+          <EpicShell epicId="task-canvas-top" tabId="task-canvas-top-tab" />
+        </EpicSurfaceActiveContext>
       </div>
     </TooltipProvider>
   </QueryClientProvider>,

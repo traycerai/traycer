@@ -143,6 +143,13 @@ if (runsFirstShard) {
   exitCode = firstFailure(
     exitCode,
     runVitest(
+      "vitest.hidden-screens.config.ts",
+      "src/__tests__/hidden-screens/hidden-screens.compiled.tsx",
+    ),
+  );
+  exitCode = firstFailure(
+    exitCode,
+    runVitest(
       "vitest.react-compiler.config.ts",
       "src/components/epic-canvas/comm-graph/__tests__/use-comm-graph-snapshot-cloud-authority.test.tsx",
     ),

@@ -1,9 +1,13 @@
 import { useRef, useState, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { SECRETS_NO_ANSWER_MESSAGE } from "@traycer-clients/shared/environment/environment-cloud";
 import type { AuthnSecretsCreateResponse } from "@traycer-clients/shared/environment/configuration-secrets";
 import { SecretIntakeFields } from "@/components/settings/secrets/secret-intake-fields";
-import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
+import {
+  newSecretAudience,
+  useSecretComputersView,
+} from "@/components/settings/secrets/secret-computers";
+import { SecretCustodyLine } from "@/components/settings/secrets/secret-computers-lines";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,6 +22,7 @@ import {
   useEnvironmentSecretsCreateMutation,
   useEnvironmentSecretsVerifyCandidateMutation,
 } from "@/hooks/environment/team/use-secret-value-mutations";
+import { failedWriteLine } from "@/lib/environment/environment-cloud-calls";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   secretChangeRefusalLine,
@@ -43,10 +48,7 @@ import {
   secretVerifyLine,
   type SecretVerifyLine,
 } from "@/lib/sandboxes/secret-verify-copy";
-import {
-  PROVIDER_KEYS_LINE,
-  secretCustodySentence,
-} from "@/lib/sandboxes/secrets-page-copy";
+import { PROVIDER_KEYS_LINE } from "@/lib/sandboxes/secrets-page-copy";
 import { HowTraycerHandlesThis } from "@/components/settings/members/how-traycer-handles-this";
 import { dataHandlingNoticeText } from "@/components/settings/members/data-handling-notice-text";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
@@ -90,12 +92,6 @@ const NOTE_TONE: Readonly<Record<SecretVerifyLine["tone"], string>> = {
   success: "text-success-foreground",
   warning: "text-warning-foreground",
 };
-
-function errorText(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.length > 0
-    ? error.message
-    : fallback;
-}
 
 function createOutcomeNote(
   outcome: AuthnSecretsCreateResponse,
@@ -183,19 +179,15 @@ function KindPicker(props: {
 }
 
 /** Where the value is stored and who reads it, then how Traycer handles it. */
-function Custody(): ReactNode {
-  const source = useConfigurationSource();
-  const personal =
-    source.kind === "host" || source.configuration === "personal";
-  const name = useConfigurationName();
+function Custody(props: { readonly kind: DesktopSecretKind }): ReactNode {
+  // A database login is saved here in parts, which stays on sandboxes.
+  const audience = newSecretAudience(
+    useSecretComputersView(),
+    props.kind === "api_key",
+  );
   return (
     <div className="flex flex-col gap-1">
-      <p
-        className="max-w-[72ch] text-ui-xs text-muted-foreground"
-        data-testid="secret-custody-sentence"
-      >
-        {secretCustodySentence(personal, name)}
-      </p>
+      <SecretCustodyLine audience={audience} testId="secret-custody-sentence" />
       <HowTraycerHandlesThis noticeText={dataHandlingNoticeText()} />
     </div>
   );
@@ -248,6 +240,11 @@ function initialStepOf(
     : { kind: "form", form: prefilledForm(initialKind, prefill) };
 }
 
+interface SentForm {
+  readonly form: SecretFormState;
+  readonly draft: symbol;
+}
+
 export function AddSecretDialog(props: {
   readonly open: boolean;
   readonly initialKind?: DesktopSecretKind;
@@ -258,19 +255,24 @@ export function AddSecretDialog(props: {
   const { prefill } = props;
   const initialStep = initialStepOf(props.initialKind, prefill);
   const [step, setStep] = useState<Step>(initialStep);
-  // The form a Verify or Save sends, read at dispatch.
-  const sentForm = useRef<SecretFormState | null>(null);
-  const readSentForm = (): SecretFormState => {
-    if (sentForm.current === null) throw new Error("Nothing to send.");
-    return sentForm.current;
+  // The form a Verify or Save sends, read at dispatch. Every edit makes a new
+  // form, so the same one sent again is the same draft.
+  const sent = useRef<SentForm | null>(null);
+  const setSent = (form: SecretFormState): void => {
+    if (sent.current?.form !== form) sent.current = { form, draft: Symbol() };
+  };
+  const readSent = (): SentForm => {
+    if (sent.current === null) throw new Error("Nothing to send.");
+    return sent.current;
   };
   const verifyCandidate = useEnvironmentSecretsVerifyCandidateMutation(
     props.client,
-    () => secretVerifyCandidateRequest(readSentForm()),
+    () => secretVerifyCandidateRequest(readSent().form),
   );
-  const create = useEnvironmentSecretsCreateMutation(props.client, () =>
-    secretCreateRequest(readSentForm()),
-  );
+  const create = useEnvironmentSecretsCreateMutation(props.client, () => {
+    const { form, draft } = readSent();
+    return { request: secretCreateRequest(form), draft };
+  });
   const busy = verifyCandidate.isPending || create.isPending;
   const [verifyNote, setVerifyNote] = useState<SecretVerifyLine | null>(null);
   const [saveNote, setSaveNote] = useState<SecretVerifyLine | null>(null);
@@ -316,7 +318,7 @@ export function AddSecretDialog(props: {
   const verify = async (form: SecretFormState): Promise<void> => {
     const sentFrom = openGeneration.current;
     setVerifyNote(null);
-    sentForm.current = form;
+    setSent(form);
     try {
       const result = await verifyCandidate.mutateAsync();
       if (openGeneration.current !== sentFrom) return;
@@ -327,7 +329,10 @@ export function AddSecretDialog(props: {
         return;
       setVerifyNote({
         tone: "warning",
-        text: errorText(error, "Couldn't check."),
+        text:
+          error instanceof Error && error.message.length > 0
+            ? error.message
+            : "Couldn't check.",
       });
     }
   };
@@ -335,7 +340,7 @@ export function AddSecretDialog(props: {
   const save = async (form: SecretFormState): Promise<void> => {
     const sentFrom = openGeneration.current;
     setSaveNote(null);
-    sentForm.current = form;
+    setSent(form);
     try {
       // The mutation re-reads the list once the secret is saved, whichever
       // open is showing.
@@ -353,7 +358,11 @@ export function AddSecretDialog(props: {
         return;
       setSaveNote({
         tone: "warning",
-        text: errorText(error, "Couldn't save this secret."),
+        text: failedWriteLine(
+          error,
+          SECRETS_NO_ANSWER_MESSAGE.change,
+          "Couldn't save this secret.",
+        ),
       });
     }
   };
@@ -386,7 +395,7 @@ export function AddSecretDialog(props: {
           {step.kind === "form" ? (
             <>
               <SecretIntakeFields state={step.form} onChange={changeForm} />
-              <Custody />
+              <Custody kind={step.form.kind} />
               <Note note={verifyNote} testId="secret-form-verify-line" />
               {continuePressed ? <FormProblem form={step.form} /> : null}
             </>
@@ -396,7 +405,7 @@ export function AddSecretDialog(props: {
               className="flex flex-col gap-2 text-ui-sm"
               data-testid="secret-save-confirmation"
             >
-              <Custody />
+              <Custody kind={step.form.kind} />
               <Note note={saveNote} testId="secret-save-note" />
             </div>
           ) : null}
