@@ -1194,6 +1194,29 @@ describe("a mention of a chat the open task holds no row of", () => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
+  it("does nothing for a second click before the bot's own row lands", async () => {
+    await mentioned(17);
+    const publish = answerWithRowsHeldBack({ ownerUserId: USER_ID });
+    await userEvent.click(chip());
+    await waitFor(() => {
+      expect(referenced()).toBe(true);
+    });
+
+    await userEvent.click(chip());
+    expect(opened()).toBe(false);
+
+    await act(async () => {
+      publish();
+      await session.flush();
+    });
+    await waitFor(() => {
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: ["bot", "w"] },
+      ]);
+    });
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   it("opens a teammate's chat from its reference alone", async () => {
     await mentioned(17);
     const publish = answerWithRowsHeldBack({
