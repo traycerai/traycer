@@ -678,8 +678,27 @@ test("leaves another page at its top as it comes, once the comment waiting for i
   for (const release of held) release();
 
   await expect(far).toBeAttached();
-  // Past the page's first answers, on which the element would be brought up.
-  await page.waitForTimeout(1_000);
+  await painted(page);
+  // A new comment picked on the page as it came: by the time its box is up, the
+  // page has answered what was asked of it after anything asked as it came, a
+  // scroll to the element among them. The element picked is held on screen,
+  // wherever such a scroll would leave the page.
+  await pageFrame(page)
+    .locator("#marked")
+    .evaluate((element: HTMLElement) => {
+      Object.assign(element.style, {
+        position: "fixed",
+        top: "200px",
+        left: "16px",
+      });
+    });
+  // The pin on that element's comment: the app has taken the page in, and
+  // hears what it reports.
+  await expect(
+    page.getByRole("button", { name: /^Open comment/ }),
+  ).toBeVisible();
+  await mousePick(page, "#marked");
+  await expect(newComment(page)).toBeVisible();
   expect(
     await pageFrame(page)
       .locator("html")
@@ -714,6 +733,21 @@ async function moveOffTheCorner(page: Page, selector: string): Promise<void> {
   await expect.poll(() => offUnder(page, selector)).toBeLessThanOrEqual(1);
 }
 
+/**
+ * Waits for the page on show to have painted. It has a process of its own, and
+ * a pointer move made before then can be lost.
+ */
+async function painted(page: Page): Promise<void> {
+  await pageFrame(page)
+    .locator("html")
+    .evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
+}
+
 /** Somebody else writes the page anew, and it has loaded again. */
 async function changePage(page: Page): Promise<void> {
   const document = pageFrame(page).locator("html");
@@ -722,14 +756,7 @@ async function changePage(page: Page): Promise<void> {
     (window as ProbeWindow).__commentModeProbe?.changePage(),
   );
   await expect(document).not.toHaveAttribute("data-load-id", loaded ?? "");
-  // The page has a process of its own, and a pointer move made before it has
-  // painted can be lost.
-  await document.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
+  await painted(page);
 }
 
 async function boxNow(page: Page): Promise<Box> {

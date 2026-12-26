@@ -1,6 +1,11 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { shallow } from "zustand/shallow";
 import { followInsertedIds } from "@/lib/comments/board-file-order";
 import type { CanvasElementPlace } from "@/lib/sandbox/canvas-bridge";
+import {
+  useAnchoredDraftStore,
+  type AnchoredCommentDraft,
+} from "@/stores/comments/anchored-draft-store";
 import { frameLocator } from "./canvas-element-locator";
 import type {
   CanvasFrameRegistry,
@@ -25,17 +30,33 @@ export const NO_COMMENTED_PAGES: CommentedInPage = {
   subscribe: () => () => undefined,
 };
 
+/** The id of the commented element, also one its comment had written for it. */
+function commentedId({
+  selection,
+  insertedId,
+  anchor,
+}: AnchoredCommentDraft): string | null {
+  const writtenId = "elementId" in anchor ? anchor.elementId : null;
+  return selection?.element.tid ?? insertedId ?? writtenId;
+}
+
 /**
  * The commented element on the page as this view now shows it, or `null` where
  * another element can stand in its place since: only an element's own id
  * outlasts a change made by someone else.
  */
 export function commentedOnPage(
-  selection: CanvasSelection,
+  draft: AnchoredCommentDraft,
   { sha256 }: Pick<CanvasSelectionFrame, "sha256">,
 ): CanvasSelection | null {
-  if (selection.element.tid !== null) return selection;
-  return sha256 === null ? null : followInsertedIds(selection, sha256);
+  const { selection } = draft;
+  if (selection === null || selection.element.tid !== null) return selection;
+  // The page it was picked in does not show an id written since.
+  const followed =
+    sha256 === null ? null : followInsertedIds(selection, sha256);
+  const tid = commentedId(draft);
+  if (followed !== null || tid === null) return followed;
+  return { ...selection, element: { ...selection.element, tid } };
 }
 
 function samePlace(a: PlaceInPage, b: PlaceInPage): boolean {
@@ -52,15 +73,20 @@ function samePlace(a: PlaceInPage, b: PlaceInPage): boolean {
 export function useCommentedInPage({
   registry,
   selection,
-  isSaving,
+  readDraft,
   onPageChanged,
 }: {
   readonly registry: CanvasFrameRegistry;
   readonly selection: CanvasSelection | null;
-  readonly isSaving: boolean;
+  /**
+   * The comment as it is when the page reports. The page can report between
+   * the press that saves it and the render that tells.
+   */
+  readonly readDraft: () => AnchoredCommentDraft | null;
   /** Told when the page takes the element from its comment, or gives it back. */
   readonly onPageChanged: (isChanged: boolean) => void;
 }): CommentedInPage {
+  const readNow = useEffectEvent(readDraft);
   const changed = useEffectEvent(onPageChanged);
   const said = useRef<{
     readonly selection: CanvasSelection;
@@ -78,18 +104,27 @@ export function useCommentedInPage({
       if (before === "page-changed") changed(false);
       for (const listener of listeners) listener();
     };
-    let asked: CanvasSelectionFrame | null = null;
+    let asked: object | null = null;
     let stopAsking = (): void => undefined;
     const askPage = (): void => {
-      const page = registry.get(boardPath);
-      if (asked?.bridge === page.bridge && asked.sha256 === page.sha256) return;
-      asked = page;
+      const draft = readNow();
+      if (draft?.selection !== selection) return;
+      const { bridge, sha256, crashed } = registry.get(boardPath);
+      const isSaving = draft.submitting === true;
+      const tid = commentedId(draft);
+      const now = { bridge, sha256, crashed, isSaving, tid };
+      if (asked !== null && shallow(asked, now)) return;
+      asked = now;
       stopAsking();
       stopAsking = () => undefined;
-      const { bridge } = page;
+      // A message stands in for the page.
+      if (crashed) {
+        say("not-drawn");
+        return;
+      }
       // A page loading again, or a board far from view, has said nothing new.
-      if (bridge === null || page.sha256 === null) return;
-      const commented = commentedOnPage(selection, page);
+      if (bridge === null || sha256 === null) return;
+      const commented = commentedOnPage(draft, { sha256 });
       const locator =
         commented === null ? null : frameLocator(commented.element);
       if (locator === null) {
@@ -114,13 +149,15 @@ export function useCommentedInPage({
         say(place);
       });
     };
-    const stopListening = registry.subscribe(askPage);
+    const stopPages = registry.subscribe(askPage);
+    const stopDrafts = useAnchoredDraftStore.subscribe(askPage);
     askPage();
     return () => {
-      stopListening();
+      stopPages();
+      stopDrafts();
       stopAsking();
     };
-  }, [registry, selection, isSaving, listeners]);
+  }, [registry, selection, listeners]);
   return useMemo(
     () => ({
       placeOf: (commented) =>

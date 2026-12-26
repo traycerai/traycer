@@ -1720,6 +1720,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
     it("asks about another pick again once the page has its element again", async () => {
       const { first } = await writingOnElement(element("div.a"));
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
       vi.spyOn(first.host, "elementPlace").mockResolvedValue(
         element("div.a").box,
@@ -1730,8 +1731,13 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       // The page as it was.
       act(() => first.events().onServedSource?.(BOARD, SHA));
       await settle();
+      await pickIn(first, { ...element("div.b"), marker: 2 });
 
-      expect(openDraft().selectAgain).toBeUndefined();
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(openDraft()).toMatchObject({
+        content: WORDS,
+        selection: { element: { selector: "div.a" } },
+      });
     });
 
     // Picked again, one that may be saved already would be saved twice.

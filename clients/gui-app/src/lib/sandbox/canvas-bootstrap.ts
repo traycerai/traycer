@@ -68,7 +68,9 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     let boxed: Element | null = element;
     while (boxed !== null && !hasOwnBox(boxed)) boxed = boxed.parentElement;
     return (
-      boxed === null || !("checkVisibility" in boxed) || boxed.checkVisibility()
+      boxed === null ||
+      !("checkVisibility" in boxed) ||
+      boxed.checkVisibility({ visibilityProperty: true, opacityProperty: true })
     );
   };
   const normalize = (value: string): string =>

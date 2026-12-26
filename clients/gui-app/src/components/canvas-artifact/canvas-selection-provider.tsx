@@ -101,18 +101,19 @@ const PAGE = "iframe, .react-flow, [data-canvas-drawing-layer]";
  * it from another, as on a page it does not show or another artifact's.
  */
 function commentedElement(
-  { artifactId, selection }: AnchoredCommentDraft,
+  draft: AnchoredCommentDraft,
   view: {
     readonly artifactId: string;
     readonly registry: CanvasFrameRegistry;
   },
 ): CanvasSelection | null {
+  const { artifactId, selection } = draft;
   if (selection === null) return null;
   const page =
     artifactId === view.artifactId
       ? view.registry.get(selection.boardPath)
       : { sha256: null };
-  return commentedOnPage(selection, page);
+  return commentedOnPage(draft, page);
 }
 
 /**
@@ -313,18 +314,19 @@ export function CanvasSelectionProvider(
     selection: useAnchoredDraftStore(
       ({ byEpicId }) => openDraft(byEpicId)?.selection ?? null,
     ),
-    isSaving: useAnchoredDraftStore(
-      ({ byEpicId }) => openDraft(byEpicId)?.submitting === true,
-    ),
+    readDraft: () => openDraft(useAnchoredDraftStore.getState().byEpicId),
     // As after a save the page refused: the next element picked takes the
-    // words. One that may be saved already must not be saved again there.
+    // words. One being saved, or saved with its answer lost, must not be saved
+    // again there.
     onPageChanged: (isChanged) => {
       const { byEpicId, updateDraft } = useAnchoredDraftStore.getState();
       const draft = openDraft(byEpicId);
-      if (draft !== null && draft.submission === undefined)
-        updateDraft(epicId, draft.draftId, {
-          selectAgain: isChanged ? true : undefined,
-        });
+      if (draft === null) return;
+      const canMove =
+        draft.submitting !== true && draft.submission === undefined;
+      updateDraft(epicId, draft.draftId, {
+        selectAgain: isChanged && canMove ? true : undefined,
+      });
     },
   });
   /** Out of the way of the comment's box, which stands at its element. */

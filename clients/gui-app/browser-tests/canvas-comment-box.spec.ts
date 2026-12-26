@@ -328,6 +328,18 @@ function seenWhole(page: Page): Promise<boolean> {
   });
 }
 
+/**
+ * Moves board A's name, and the token under it. A box that follows has taken an
+ * answer its page gave after this.
+ */
+async function shiftName(page: Page): Promise<void> {
+  await board(page, "A")
+    .locator(NAME)
+    .evaluate((element: HTMLElement) => {
+      element.style.marginBottom = "40px";
+    });
+}
+
 test.describe("the box beside what a comment is on", () => {
   for (const target of [
     {
@@ -541,11 +553,15 @@ test.describe("the box beside what a comment is on", () => {
       await writeWords(page);
       await expect.poll(() => offText(page, token)).toBeLessThanOrEqual(1);
       if (when === "once it becomes so") await loseBox();
+      const before = await boxOf(commentBox(page));
 
-      // Past several of the looks the box takes at its page.
-      await page.waitForTimeout(1_000);
+      await shiftName(page);
 
-      expect(await offText(page, token)).toBeLessThanOrEqual(1);
+      // The box follows the text, so its page has answered for it as it is.
+      await expect
+        .poll(async () => (await boxOf(commentBox(page))).y)
+        .not.toBe(before.y);
+      await expect.poll(() => offText(page, token)).toBeLessThanOrEqual(1);
       expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
     });
 
@@ -611,11 +627,11 @@ test.describe("the box and its pane", () => {
     const rest = await boxOf(commentBox(page));
     const stop = await recordFrames(page, BOARD_A_FRAME);
 
-    // A step at a time over more than a second, so that the other view is
-    // still reporting its copy long after this one last looked at its own.
+    // A step and two painted frames at a time, so that the other view reports
+    // its copy many times after this one last looked at its own.
     for (let step = 1; step <= 25; step += 1) {
       await scrollBoardA(beside, step * 10);
-      await page.waitForTimeout(40);
+      await nextFrames(page, 2);
     }
 
     const frames = await stop();
@@ -926,6 +942,23 @@ test.describe("the box's label", () => {
 });
 
 test.describe("a comment on what can no longer be found", () => {
+  /** How often board A has been asked where an element is, from now on. */
+  async function countLooks(page: Page): Promise<() => Promise<number>> {
+    type Counting = typeof window & { looks: number };
+    const root = board(page, "A").locator("html");
+    await root.evaluate(() => {
+      const counting = Object.assign(window, { looks: 0 });
+      window.addEventListener(
+        "message",
+        (event: MessageEvent<{ readonly method?: string }>) => {
+          if (event.data.method === "traycer/canvas/element-box")
+            counting.looks += 1;
+        },
+      );
+    });
+    return () => root.evaluate(() => (window as Counting).looks);
+  }
+
   /** The box says `says`, and keeps its place, its words and the keyboard. */
   async function expectKept(
     page: Page,
@@ -944,6 +977,82 @@ test.describe("a comment on what can no longer be found", () => {
     await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
     await expect.poll(() => offElement(page, selector)).toBeLessThanOrEqual(1);
   }
+
+  for (const [property, value] of [
+    ["visibility", "hidden"],
+    ["opacity", "0"],
+  ] as const)
+    test(`says out of view, with no arrow, of an element that becomes ${property}: ${value}, its box where it was`, async ({
+      page,
+    }) => {
+      await commentOnName(page, "");
+      const before = await boxOf(commentBox(page));
+      const set = (to: string): Promise<void> =>
+        board(page, "A")
+          .locator(NAME)
+          .evaluate(
+            (element: HTMLElement, style) => {
+              element.style.setProperty(style.property, style.to);
+            },
+            { property, to },
+          );
+
+      await set(value);
+      await expectKept(page, before, NOT_SHOWN);
+
+      await set("");
+      await expectFound(page, NAME);
+    });
+
+  test("says out of view, with no arrow, of a board whose reload failed, until Retry loads it", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    const before = await boxOf(commentBox(page));
+    const boardA = { breaks: true };
+    // Written anew, the board throws as it loads and draws nothing, which is
+    // how the app knows a load that failed.
+    await page.route(
+      /\.traycer-artifact\.invalid\/.*boards\/a\.html/,
+      async (route) => {
+        const served = await page.evaluate(
+          (url) => (window as ProbeWindow).__playProbe?.serve(url),
+          route.request().url(),
+        );
+        if (!boardA.breaks || served === undefined) {
+          await route.fallback();
+          return;
+        }
+        await route.fulfill({
+          status: served.status,
+          contentType: served.mediaType,
+          body: Buffer.concat([
+            Buffer.from(served.base64, "base64"),
+            Buffer.from(
+              "<style>body{display:none}</style><script>throw new Error('broken')</script>",
+            ),
+          ]),
+        });
+      },
+    );
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+    );
+    const retry = page.getByRole("button", { name: "Retry" });
+    await expect(retry).toBeVisible();
+
+    await expectKept(page, before, NOT_SHOWN);
+
+    boardA.breaks = false;
+    // The box, held where it was, lies over the button: the reader moves the
+    // board out from under it.
+    await page.mouse.move(1200, 500);
+    await pan(page, page, 0, 240);
+    await expectKept(page, before, NOT_SHOWN);
+    await retry.click();
+    await expect(board(page, "A").locator(NAME)).toHaveText("A2");
+    await expectFound(page, NAME);
+  });
 
   test("says so of a deleted drawing, its box where it was, until the drawing is back", async ({
     page,
@@ -1104,24 +1213,33 @@ test.describe("a comment on what can no longer be found", () => {
     const notices = await recordNotices(page);
     const places = await recordFrames(page, BOARD_A_FRAME);
 
-    // The board's own script keeps it busy, past that wait.
+    // The board's own script keeps it busy past that wait, and moves the
+    // element as it lets go, so that the answers after it are told apart.
     await board(page, "A")
-      .locator("body")
-      .evaluate(() => {
+      .locator(NAME)
+      .evaluate((element: HTMLElement) => {
         setTimeout(() => {
           const until = Date.now() + 8_000;
           while (Date.now() < until);
+          element.style.marginBottom = "40px";
         }, 0);
       });
-    await page.waitForTimeout(7_000);
 
+    // Answered again: the box is where the element has moved to.
+    await expect
+      .poll(async () => (await boxOf(commentBox(page))).y, { timeout: 20_000 })
+      .not.toBe(rest.y);
+    await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
+    const moved = await boxOf(commentBox(page));
     const said = await notices();
     const frames = await places();
     // The app went on painting while the board was busy.
     expect(said.length).toBeGreaterThan(100);
     expect(said.filter((says) => says !== "")).toEqual([]);
     expect(
-      frames.filter(({ box }) => box.x !== rest.x || box.y !== rest.y),
+      frames.filter(({ box }) =>
+        [rest, moved].every((at) => box.x !== at.x || box.y !== at.y),
+      ),
     ).toEqual([]);
   });
 
@@ -1130,18 +1248,21 @@ test.describe("a comment on what can no longer be found", () => {
     page,
   }) => {
     await commentOnName(page, "");
+    const looks = await countLooks(page);
     const stop = await recordNotices(page);
     const view = page.locator("[data-canvas-surface]").locator("..");
 
     await view.evaluate((element) => {
       element.style.display = "none";
     });
-    // Four of the looks the box takes at its page, which nothing answers to.
-    await page.waitForTimeout(1_000);
+    // Several of the looks the box takes at its page, which nothing can draw.
+    const hidden = await looks();
+    await expect.poll(looks).toBeGreaterThanOrEqual(hidden + 4);
     await view.evaluate((element) => {
       element.style.display = "";
     });
-    await page.waitForTimeout(1_000);
+    await shiftName(page);
+    await expectFound(page, NAME);
 
     const frames = await stop();
     expect(frames.length).toBeGreaterThan(2);
