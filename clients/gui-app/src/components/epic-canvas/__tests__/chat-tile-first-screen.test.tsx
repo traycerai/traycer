@@ -56,6 +56,22 @@ vi.mock("@/components/home/mobile/composer-options-sheet", () => ({
   ComposerOptionsSheet: () => null,
 }));
 
+// Keep the real messages and their list measurements. These cases never
+// open the action menu that each visible bubble mounts.
+vi.mock("@/components/courier/courier-bubble-actions", async (load) => ({
+  ...(await load<
+    typeof import("@/components/courier/courier-bubble-actions")
+  >()),
+  CourierBubbleLine: () => null,
+}));
+
+// The editor and its controls mount on reveal, but these tests only read
+// the transcript above them.
+vi.mock("../renderers/chat-tile-lower-surfaces", async (load) => ({
+  ...(await load<typeof import("../renderers/chat-tile-lower-surfaces")>()),
+  ChatTileLowerSurfaces: () => null,
+}));
+
 const ROWS = 30;
 const NEWEST = ROWS - 1;
 const SAVED = 5;
@@ -78,6 +94,7 @@ function botChat(focused: boolean): PagedChat {
 }
 
 const streams: PagedStream[] = [];
+const requestResnapshot = vi.fn();
 let releaseRecordList: () => void = () => undefined;
 
 /**
@@ -98,7 +115,7 @@ async function openOnNewestRow(chat: PagedChat): Promise<PagedStream> {
       requestTranscriptRange: (request) => {
         stream.rangeRequests.push(request);
       },
-      requestResnapshot: () => undefined,
+      requestResnapshot,
       heldRecordsLine: () => null,
       close: () => undefined,
     };
@@ -185,6 +202,7 @@ beforeEach(() => {
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
   // The height of the thirty rows, so the list opens where a real one would.
   setLegendListScrollContainerScrollHeightOverride(2_700);
+  requestResnapshot.mockClear();
   streams.length = 0;
 });
 afterEach(() => {
@@ -244,18 +262,110 @@ describe("a bot's chat opening with only its newest row", () => {
     expect(placeholdersOnScreen()).toBe(0);
   });
 
-  it("draws the list at once in Detailed", async () => {
+  it("waits for visible bodies in Detailed and opens with no placeholders", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
 
-    await openOnNewestRow(botChat(false));
-
+    const chat = botChat(false);
+    const stream = await openOnNewestRow(chat);
+    expect(loadingState()).not.toBeNull();
+    expect(listRows()).toBe(0);
+    expect(answerWhileLoading(stream, chat)).toContain(NEWEST - 1);
+    await settleLegendList();
+    expect(placeholdersOnScreen()).toBe(0);
     expect(loadingState()).toBeNull();
     expect(mountedRow(rowId(NEWEST))).not.toBeNull();
   });
 });
 
+describe("a restored chat whose index resets", () => {
+  const original = botChat(false);
+  const messages = [
+    ...original.messages.slice(0, NEWEST - 1),
+    personMessage("changed-key", 100 + NEWEST - 1),
+    personMessage("provider-key", 100 + NEWEST),
+  ];
+  const replacement: PagedChat = {
+    ...original,
+    epoch: original.epoch + 1,
+    messages,
+    skeleton: skeletonOf(messages),
+  };
+
+  function resetIndex(stream: PagedStream) {
+    act(() => {
+      stream.callbacks.onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        epoch: replacement.epoch,
+        rowCount: ROWS,
+        indexRevision: ROWS,
+        changes: [{ type: "reindexed" }],
+      });
+    });
+  }
+
+  function expectLoading() {
+    expect(loadingState()).not.toBeNull();
+    expect(listRows()).toBe(0);
+  }
+
+  function expectRevealed() {
+    expect(loadingState()).toBeNull();
+    expect(screen.queryByTestId("chat-tile-preparing")).toBeNull();
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+  }
+
+  it("waits through a reset for the new first screen, then reveals it without placeholders", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    const stream = await openOnNewestRow(original);
+    expectLoading();
+    const oldRequest = stream.rangeRequests.shift();
+    if (!oldRequest) throw new Error("no first screen request");
+
+    resetIndex(stream);
+    expect(requestResnapshot).toHaveBeenCalledTimes(1);
+    expectLoading();
+    emitPaged(stream, replacement, NEWEST, []);
+    expectLoading();
+    answerRange(stream, original, oldRequest);
+    await advanceLegendListTime(2_100);
+    expectLoading();
+    expect(stream.rangeRequests[0]?.epoch).toBe(replacement.epoch);
+
+    expect(answerWhileLoading(stream, replacement)).toContain(NEWEST - 1);
+    expect(placeholdersOnScreen()).toBe(0);
+    await settleLegendList();
+    expectRevealed();
+    expect(rowsOnScreen()).toEqual(
+      expect.arrayContaining(["changed-key", "provider-key"]),
+    );
+    expect(placeholdersOnScreen()).toBe(0);
+  });
+
+  it("does not bring loading back on a reset just after the first reveal", async () => {
+    setCourierDetailedView(CHAT_ARTIFACT.id, true);
+    const stream = await openOnNewestRow(original);
+    expectLoading();
+    answerWhileLoading(stream, original);
+    await settleLegendList();
+    expectRevealed();
+    expect(rowsOnScreen()).toContain(rowId(NEWEST));
+
+    resetIndex(stream);
+    expect(requestResnapshot).toHaveBeenCalledTimes(1);
+    expectRevealed();
+    emitPaged(stream, replacement, NEWEST, []);
+    expectRevealed();
+    await answerAll(stream, replacement);
+    expectRevealed();
+    expect(rowsOnScreen()).toContain("provider-key");
+  });
+});
+
 describe("a switch to Detailed whose stream does not answer", () => {
-  it("shows the loading state after two seconds, until the screen it opens on is loaded", async () => {
+  it("keeps Focused rows past two seconds until the Detailed screen has loaded", async () => {
     const focused = botChat(true);
     const stream = await openOnNewestRow(focused);
     answerWhileLoading(stream, focused);
@@ -269,21 +379,24 @@ describe("a switch to Detailed whose stream does not answer", () => {
     expect(loadingState()).toBeNull();
     expect(listRows()).toBeGreaterThan(0);
 
+    const before = rowsOnScreen();
     await advanceLegendListTime(1);
-    expect(loadingState()).not.toBeNull();
-    expect(listRows()).toBe(0);
+    expect(loadingState()).toBeNull();
+    expect(rowsOnScreen()).toEqual(before);
 
     const detailed = botChat(false);
     const beside = streams[1];
-    act(() => {
-      beside.callbacks.onConnectionStatus("open", null, null, null);
-    });
-    emitPaged(beside, detailed, NEWEST, []);
-    expect(loadingState()).not.toBeNull();
-    const answered = answerWhileLoading(beside, detailed);
-    await settleLegendList();
-
-    expect(answered).toContain(NEWEST - 1);
+    sendIndex(beside, detailed);
+    expect(loadingState()).toBeNull();
+    expect(rowsOnScreen()).toEqual(before);
+    expect(
+      beside.rangeRequests.some(
+        ({ fromOrdinal, toOrdinal }) =>
+          fromOrdinal <= NEWEST - 1 && toOrdinal >= NEWEST - 1,
+      ),
+    ).toBe(true);
+    await answerAll(beside, detailed);
+    expect(loadingState()).toBeNull();
     expect(rowsOnScreen()).toEqual(
       expect.arrayContaining([rowId(NEWEST - 1), rowId(NEWEST)]),
     );

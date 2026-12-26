@@ -13,6 +13,7 @@ import type { DesktopJsonValue } from "@/lib/windows/types";
 import type { GitStage } from "@traycer/protocol/host";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
+import type { ChatModelLook } from "./tile-schema/chat-model-look";
 import type { ChatTileMark } from "./tile-schema/chat-tile-mark";
 import type {
   EdgeDropPosition,
@@ -24,6 +25,7 @@ import {
   TILE_KIND_BROWSER_SESSION,
   TILE_KIND_COMM_GRAPH,
   TILE_KIND_DASHBOARD,
+  TILE_KIND_BOTS_DEPTH,
   TILE_KIND_DELETED_ARTIFACTS,
   TILE_KIND_AGENT_CONVERSATION,
   TILE_KIND_CHAT_OPENING,
@@ -124,6 +126,8 @@ export interface EpicArtifactRef {
   readonly htmlVersion?: HtmlArtifactVersionSelection;
   /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */
   readonly fileVersion?: FileArtifactVersion;
+  /** The chat's model as its message box last drew it. Only that box reads it. */
+  readonly modelLabel?: ChatModelLook;
   /** The mark a chat's tab last wore. Only its icon reads it. */
   readonly chatMark?: ChatTileMark | undefined;
   readonly id: string;
@@ -659,6 +663,21 @@ export interface DeletedArtifactsTileRef {
   readonly epicId: string;
 }
 
+/**
+ * A task's Bots list drawn with each row's workers behind it, one per task:
+ * its id is the task's, so opening it again focuses the open one. It reads
+ * the open task's chats and no host, so `hostId` is the same inert
+ * placeholder the communication graph carries.
+ */
+export interface BotsDepthTileRef {
+  readonly id: string;
+  readonly instanceId: string;
+  readonly type: typeof TILE_KIND_BOTS_DEPTH;
+  readonly name: string;
+  readonly hostId: string;
+  readonly epicId: string;
+}
+
 export interface DashboardTileRef {
   readonly type: typeof TILE_KIND_DASHBOARD;
   readonly id: string;
@@ -847,6 +866,7 @@ export type EpicCanvasTileRef =
   | SnapshotDiffTileRef
   | ManagedCommandOutputTileRef
   | CommGraphTileRef
+  | BotsDepthTileRef
   | DashboardTileRef
   | DeletedArtifactsTileRef
   | PublishedChatTileRef
@@ -906,6 +926,12 @@ export function isCommGraphTileRef(
   value: EpicCanvasTileRef,
 ): value is CommGraphTileRef {
   return value.type === TILE_KIND_COMM_GRAPH;
+}
+
+export function isBotsDepthTileRef(
+  value: EpicCanvasTileRef,
+): value is BotsDepthTileRef {
+  return value.type === TILE_KIND_BOTS_DEPTH;
 }
 
 export function isDeletedArtifactsTileRef(

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  connectorChatMentionText,
+  connectorTeamsMentionText,
   matchesConnectorMention,
   matchesMentionName,
 } from "../connector-mention-text";
@@ -62,11 +62,10 @@ describe("matchesMentionName", () => {
   });
 });
 
-describe("connectorChatMentionText", () => {
-  it.each([
-    ["teams", "@Traycer Swift Check"],
-    ["discord", "/traycer, then pick Swift Check"],
-  ] as const)("says how to reach a bot on %s", (provider, expected) => {
-    expect(connectorChatMentionText(provider, "Swift Check")).toBe(expected);
+describe("connectorTeamsMentionText", () => {
+  it("says how to reach a bot, with the name's spaces collapsed", () => {
+    expect(connectorTeamsMentionText("  Swift \t Check ")).toBe(
+      "@Traycer Swift Check",
+    );
   });
 });

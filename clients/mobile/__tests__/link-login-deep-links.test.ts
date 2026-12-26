@@ -10,7 +10,10 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LinkLoginDeepLinkDelivery } from "@traycer-clients/shared/platform/runner-host";
+import { MobileAppLinks } from "../src/app-links";
+import { MobileConnectorLinks } from "../src/connector-links";
 import { MobileConnectorReturns } from "../src/connector-returns";
+import { MobileWebhookLinks } from "../src/webhook-links";
 import {
   CONNECTOR_RETURN_CONFIG,
   CONNECTOR_RETURN_SCHEME,
@@ -90,6 +93,7 @@ function deferred<T>(): {
 }
 
 beforeEach(() => {
+  window.localStorage.clear();
   connectorHistory.value = "";
   connectorHistory.read.mockReset();
   connectorHistory.read.mockImplementation(async () => ({
@@ -109,10 +113,57 @@ afterEach(() => {
 });
 
 describe("MobileLinkLoginDeepLinks", () => {
+  it("hands a place the website opens to its own listener, not to the sign-in input", async () => {
+    window.localStorage.clear();
+    const url = `${CONNECTOR_RETURN_SCHEME}://connect/telegram/ticket_0123456789-abcdef`;
+    const app = fakeApp(url);
+    const appLinks = new MobileAppLinks(CONNECTOR_RETURN_SCHEME, vi.fn());
+    const offer = vi.spyOn(appLinks, "offer");
+    const receiveLink = vi.fn();
+    appLinks.onConnectorAppLink(receiveLink);
+    const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+    const receiveCode = vi.fn();
+    deepLinks.onLinkLoginCode(receiveCode);
+
+    deepLinks.start([appLinks]);
+    await app.launchRead;
+    app.open(url);
+
+    // The launch read is marked as one; a press while running is not.
+    expect(offer.mock.calls).toEqual([
+      [url, "launch"],
+      [url, "open"],
+    ]);
+    expect(receiveLink).toHaveBeenCalledWith({
+      kind: "telegram-ticket",
+      ticket: "ticket_0123456789-abcdef",
+    });
+    expect(receiveCode).not.toHaveBeenCalled();
+  });
+
+  it("keeps a connector return away from the places the website opens", async () => {
+    const app = fakeApp(undefined);
+    const returns = new MobileConnectorReturns(CONNECTOR_RETURN_CONFIG);
+    const offer = vi.spyOn(returns, "offer");
+    const openLink = vi.fn();
+    const receiveLink = vi.fn();
+    const appLinks = new MobileAppLinks(CONNECTOR_RETURN_SCHEME, openLink);
+    appLinks.onConnectorAppLink(receiveLink);
+    const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+    deepLinks.start([appLinks, returns]);
+    await app.launchRead;
+
+    app.open(connectorReturnUrl(0x35));
+
+    expect(offer).toHaveReturnedWith(true);
+    expect(openLink).not.toHaveBeenCalled();
+    expect(receiveLink).not.toHaveBeenCalled();
+  });
+
   it("replays a cold-start launch URL to a subscriber that arrives later", async () => {
     const app = fakeApp(PAYLOAD);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
 
     // The GUI mounts only now - after the host runtime has booted.
@@ -122,10 +173,29 @@ describe("MobileLinkLoginDeepLinks", () => {
     expect(received).toEqual([NORMALIZED]);
   });
 
+  it("leaves the Webhook address to its taker and passes every other on to sign-in", async () => {
+    const app = fakeApp(undefined);
+    const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+    const webhookLinks = new MobileWebhookLinks("traycer");
+    const opened = vi.fn();
+    webhookLinks.onOpened(opened);
+    deepLinks.start([webhookLinks]);
+    await app.launchRead;
+    const received: string[] = [];
+    deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
+
+    app.open("traycer://settings/connectors/webhook");
+    expect(opened).toHaveBeenCalledTimes(1);
+
+    app.open(PAYLOAD);
+    expect(received).toEqual([NORMALIZED]);
+    expect(opened).toHaveBeenCalledTimes(1);
+  });
+
   it("delivers a warm open straight to the subscriber", async () => {
     const app = fakeApp(undefined);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
     const received: string[] = [];
     deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
@@ -138,7 +208,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("still accepts the superseded traycer:// payload", async () => {
     const app = fakeApp(`traycer://link-login?code=${CODE}`);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
     const received: string[] = [];
     deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
@@ -152,7 +222,7 @@ describe("MobileLinkLoginDeepLinks", () => {
     // a sign-in that was working.
     const app = fakeApp(PAYLOAD);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
     const received: string[] = [];
     deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
@@ -165,7 +235,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("drops every URL that is not a link-login payload, silently", async () => {
     const app = fakeApp(undefined);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
     const received: string[] = [];
     deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
@@ -183,7 +253,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("keeps only the newest code while nothing is subscribed", async () => {
     const app = fakeApp(undefined);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
 
     app.open(PAYLOAD);
@@ -207,7 +277,7 @@ describe("MobileLinkLoginDeepLinks", () => {
     try {
       const app = fakeApp(undefined);
       const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-      deepLinks.start(null);
+      deepLinks.start([]);
       await app.launchRead;
       const received: string[] = [];
       deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
@@ -231,7 +301,7 @@ describe("MobileLinkLoginDeepLinks", () => {
     try {
       const app = fakeApp(undefined);
       const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-      deepLinks.start(null);
+      deepLinks.start([]);
       await app.launchRead;
       const received: LinkLoginDeepLinkDelivery[] = [];
       deepLinks.onLinkLoginCode((delivery) => received.push(delivery));
@@ -253,7 +323,7 @@ describe("MobileLinkLoginDeepLinks", () => {
   it("stops delivering to a disposed subscriber", async () => {
     const app = fakeApp(undefined);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-    deepLinks.start(null);
+    deepLinks.start([]);
     await app.launchRead;
     const handler = vi.fn();
     const subscription = deepLinks.onLinkLoginCode(handler);
@@ -276,12 +346,148 @@ describe("MobileLinkLoginDeepLinks", () => {
     const deepLinks = new MobileLinkLoginDeepLinks(failing);
 
     try {
-      expect(() => deepLinks.start(null)).not.toThrow();
+      expect(() => deepLinks.start([])).not.toThrow();
       await bothWarnings.promise;
       expect(warn).toHaveBeenCalledTimes(2);
     } finally {
       warn.mockRestore();
     }
+  });
+
+  describe("connector link integration", () => {
+    const pressed = (press: string) =>
+      `${CONNECTOR_RETURN_SCHEME}://settings/connectors/gitlab?press=${press}`;
+    const url = pressed("a1");
+    const gitlab = { catalogueId: "gitlab", environmentId: null };
+
+    /** One WebView's start: its own instances over the storage they share. */
+    function startWebView(app: FakeApp) {
+      const links = new MobileConnectorLinks(CONNECTOR_RETURN_SCHEME);
+      const opened = vi.fn();
+      links.onConnectorLink(opened);
+      new MobileLinkLoginDeepLinks(app.plugin).start([links]);
+      return opened;
+    }
+
+    it.each([false, true])(
+      "opens one launch once, announced both ways with openFirst=%s, and nothing when a new WebView is told of it again",
+      async (openFirst) => {
+        const announce = async () => {
+          const app = fakeApp(url);
+          const opened = startWebView(app);
+          if (openFirst) app.open(url);
+          await app.launchRead;
+          if (!openFirst) app.open(url);
+          return { app, opened };
+        };
+
+        const first = await announce();
+        const again = await announce();
+
+        expect(first.opened.mock.calls).toEqual([[gitlab]]);
+        expect(again.opened).not.toHaveBeenCalled();
+
+        again.app.open(pressed("b2"));
+
+        expect(again.opened.mock.calls).toEqual([[gitlab]]);
+      },
+    );
+
+    it("opens a link nobody had listened for when the next WebView is told of it", async () => {
+      const app = fakeApp(url);
+      new MobileLinkLoginDeepLinks(app.plugin).start([
+        new MobileConnectorLinks(CONNECTOR_RETURN_SCHEME),
+      ]);
+      await app.launchRead;
+
+      const next = fakeApp(url);
+      const opened = startWebView(next);
+      await next.launchRead;
+
+      expect(opened.mock.calls).toEqual([[gitlab]]);
+    });
+
+    it("keeps no URL of a link it handled", async () => {
+      const app = fakeApp(url);
+      startWebView(app);
+      await app.launchRead;
+
+      const stored = Object.values({ ...window.localStorage });
+
+      expect(stored).toEqual([expect.stringMatching(/^[a-f0-9]{64} \d+$/)]);
+    });
+  });
+
+  describe("other takers of an address", () => {
+    it("opens Settings at Webhook for the press that launched the app, and not again when the page reloads", async () => {
+      const launched =
+        "traycer://settings/connectors/webhook?press=press-1&environment=env-1";
+      const loadPage = async () => {
+        const app = fakeApp(launched);
+        const webhookLinks = new MobileWebhookLinks("traycer");
+        const opened = vi.fn();
+        webhookLinks.onOpened(opened);
+        new MobileLinkLoginDeepLinks(app.plugin).start([webhookLinks]);
+        await app.launchRead;
+        return { app, opened };
+      };
+
+      const first = await loadPage();
+      expect(first.opened).toHaveBeenCalledExactlyOnceWith({
+        environmentId: "env-1",
+      });
+
+      const reloaded = await loadPage();
+      expect(reloaded.opened).not.toHaveBeenCalled();
+
+      reloaded.app.open("traycer://settings/connectors/webhook?press=press-2");
+      expect(reloaded.opened).toHaveBeenCalledExactlyOnceWith({
+        environmentId: null,
+      });
+    });
+
+    it("offers it to each in order, with how it arrived, until one takes it", async () => {
+      const launched = "traycer://fake/launched";
+      const opened = "traycer://fake/opened";
+      const app = fakeApp(launched);
+      const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+      const offers: Array<[string, string, string]> = [];
+      const taker = (name: string, takes: boolean) => ({
+        offer: (url: string, arrival: "launch" | "open"): boolean => {
+          offers.push([name, url, arrival]);
+          return takes;
+        },
+      });
+
+      deepLinks.start([
+        taker("first", false),
+        taker("second", true),
+        taker("third", true),
+      ]);
+      await app.launchRead;
+      app.open(opened);
+
+      expect(offers).toEqual([
+        ["first", launched, "launch"],
+        ["second", launched, "launch"],
+        ["first", opened, "open"],
+        ["second", opened, "open"],
+      ]);
+    });
+
+    it("keeps a taken address from sign-in, and passes it one nobody took", async () => {
+      const app = fakeApp(PAYLOAD);
+      const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+      const received: string[] = [];
+      deepLinks.onLinkLoginCode((delivery) => received.push(delivery.code));
+
+      deepLinks.start([{ offer: (url) => url === PAYLOAD }]);
+      await app.launchRead;
+      app.open(PAYLOAD);
+      app.open("https://traycer.ai/link?code=22222-33333");
+
+      expect(received).toEqual(["2222233333"]);
+    });
   });
 
   describe("connector return integration", () => {
@@ -294,7 +500,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       const hasReturnScheme = vi.fn(() => registration.promise);
       const received: unknown[] = [];
 
-      deepLinks.start(returns);
+      deepLinks.start([returns]);
       const returned = returns.onConnectorReturn((delivery) =>
         received.push(delivery),
       );
@@ -330,7 +536,7 @@ describe("MobileLinkLoginDeepLinks", () => {
           received.push(delivery),
         );
 
-        deepLinks.start(returns);
+        deepLinks.start([returns]);
         if (openFirst) app.open(url);
         await app.launchRead;
         if (!openFirst) app.open(url);
@@ -348,7 +554,7 @@ describe("MobileLinkLoginDeepLinks", () => {
         hasReturnScheme: async () => ({ registered: true }),
       });
 
-      deepLinks.start(returns);
+      deepLinks.start([returns]);
       await app.launchRead;
       const received: unknown[] = [];
       const subscription = returns.onConnectorReturn((delivery) =>
@@ -370,7 +576,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       const subscription = returns.onConnectorReturn((delivery) =>
         received.push(delivery),
       );
-      deepLinks.start(returns);
+      deepLinks.start([returns]);
       await app.launchRead;
 
       app.open(connectorReturnUrl(0x11));
@@ -459,7 +665,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
       try {
         returns.onConnectorReturn(connectorHandler);
-        deepLinks.start(returns);
+        deepLinks.start([returns]);
         await app.launchRead;
         deepLinks.onLinkLoginCode(codeHandler);
 
@@ -477,6 +683,59 @@ describe("MobileLinkLoginDeepLinks", () => {
       } finally {
         warning.mockRestore();
       }
+    });
+
+    it("routes Telegram settings, other connectors, Webhook and chat links to their own handlers", async () => {
+      const app = fakeApp(
+        `${CONNECTOR_RETURN_SCHEME}://settings/connectors/gitlab`,
+      );
+      const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+      const returns = new MobileConnectorReturns(CONNECTOR_RETURN_CONFIG);
+      await returns.checkRegistration({
+        hasReturnScheme: async () => ({ registered: true }),
+      });
+      const links = new MobileConnectorLinks(CONNECTOR_RETURN_SCHEME);
+      const webhookLinks = new MobileWebhookLinks(CONNECTOR_RETURN_SCHEME);
+      const linkHandler = vi.fn();
+      const webhookHandler = vi.fn();
+      const chatHandler = vi.fn();
+      const appLinks = new MobileAppLinks(CONNECTOR_RETURN_SCHEME, chatHandler);
+      const telegramHandler = vi.fn();
+      const returnHandler = vi.fn();
+      const codeHandler = vi.fn();
+      links.onConnectorLink(linkHandler);
+      appLinks.onConnectorAppLink(telegramHandler);
+      webhookLinks.onOpened(webhookHandler);
+      returns.onConnectorReturn(returnHandler);
+      deepLinks.onLinkLoginCode(codeHandler);
+
+      deepLinks.start([webhookLinks, appLinks, returns, links]);
+      await app.launchRead;
+      app.open(`${CONNECTOR_RETURN_SCHEME}://settings/connectors/slack`);
+      app.open(`${CONNECTOR_RETURN_SCHEME}://settings/connectors/telegram`);
+      app.open(`${CONNECTOR_RETURN_SCHEME}://settings/connectors/webhook`);
+      app.open(
+        `${CONNECTOR_RETURN_SCHEME}://open/550e8400-e29b-41d4-a716-446655440000/6ba7b810-9dad-41d1-80b4-00c04fd430c8/7c9e6679-7425-40de-944b-e07fc1f90ae7`,
+      );
+
+      expect(telegramHandler).toHaveBeenCalledExactlyOnceWith({
+        kind: "telegram-settings",
+      });
+      expect(linkHandler.mock.calls).toEqual([
+        [{ catalogueId: "gitlab", environmentId: null }],
+        [{ catalogueId: "slack", environmentId: null }],
+      ]);
+      expect(webhookHandler).toHaveBeenCalledExactlyOnceWith({
+        environmentId: null,
+      });
+      expect(chatHandler).toHaveBeenCalledExactlyOnceWith({
+        kind: "chatLink",
+        epicId: "550e8400-e29b-41d4-a716-446655440000",
+        botChatId: "6ba7b810-9dad-41d1-80b4-00c04fd430c8",
+        chatId: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      });
+      expect(returnHandler).not.toHaveBeenCalled();
+      expect(codeHandler).not.toHaveBeenCalled();
     });
 
     it("hydrates digest history before releasing a fresh phase after restart", async () => {
@@ -497,7 +756,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       firstReturns.onConnectorReturn(firstReceive);
       const firstApp = fakeApp(undefined);
       const firstDeepLinks = new MobileLinkLoginDeepLinks(firstApp.plugin);
-      firstDeepLinks.start(firstReturns);
+      firstDeepLinks.start([firstReturns]);
       await firstApp.launchRead;
       firstApp.open(repeatedUrl);
       await firstWrite.promise;
@@ -521,7 +780,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       );
       const restartedReceive = vi.fn();
       restartedReturns.onConnectorReturn(restartedReceive);
-      relaunchedDeepLinks.start(restartedReturns);
+      relaunchedDeepLinks.start([restartedReturns]);
       const registration = restartedReturns.checkRegistration({
         hasReturnScheme: async () => ({ registered: true }),
       });
@@ -548,7 +807,7 @@ describe("MobileLinkLoginDeepLinks", () => {
       });
       const app = fakeApp(undefined);
       const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
-      deepLinks.start(returns);
+      deepLinks.start([returns]);
       await app.launchRead;
       app.open(connectorReturnUrl(0x41));
       expect(connectorHistory.write).not.toHaveBeenCalled();

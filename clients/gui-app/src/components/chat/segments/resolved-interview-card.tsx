@@ -34,14 +34,6 @@ import { cn } from "@/lib/utils";
 import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { chatNoun } from "@/lib/display-title";
 
-// A note is the user's aside on an answer: quieter than the answer itself. The
-// prose body colour is a Typography variable, so the muted tone has to be set
-// through it rather than a text-colour utility the prose wrapper would win over.
-const NOTE_PROSE_CLASS = cn(
-  "italic",
-  "[--tw-prose-body:var(--color-muted-foreground)]",
-  "[--tw-prose-invert-body:var(--color-muted-foreground)]",
-);
 import {
   useChatCollapsibleTileInstanceId,
   useChatFindActiveTargetUnitId,
@@ -49,6 +41,8 @@ import {
   useClearChatFindActiveTarget,
   useSetChatFindForcedOpen,
 } from "@/stores/chats/chat-find-force-store-context";
+
+const NOTE_PROSE_CLASS = "italic md-prose-muted-body";
 
 interface ResolvedInterviewCardProps {
   readonly blockId: string;

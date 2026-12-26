@@ -17,6 +17,7 @@ import {
 } from "@traycer-clients/shared/host-transport/remote/local-fallback-stream-client";
 import { UnusableRemoteIdentityError } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { LocalStreamAdmission } from "@traycer-clients/shared/host-transport/remote/local-stream-admission";
+import { readHostSignIn } from "@traycer-clients/shared/host-transport/host-sign-in";
 import { LocalCredentialProvisioner } from "@traycer-clients/shared/host-transport/remote/local-credential-provisioner";
 import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
 import { DEFAULT_DIAL_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/transport-config";
@@ -685,6 +686,10 @@ export function buildHostStreamClient(
               bearerAtAcquire.identity.userId === params.userId;
             const live = (): boolean =>
               sameAccount() && identityCurrent() && sameGeneration();
+            let currentOpening: (() => boolean) | null = null;
+            const evidence = transportEvidenceRelay.localSessionEvidence(
+              () => currentOpening?.() === true,
+            );
             const admission = new LocalStreamAdmission({
               hostId,
               userId: params.userId,
@@ -723,13 +728,41 @@ export function buildHostStreamClient(
                   : null;
               },
               auth: admission.auth,
-              prepareOpen: admission.prepareOpen.bind(admission),
+              prepareOpen: async (...args) => {
+                const open = await admission.prepareOpen(...args);
+                if (!open) return null;
+                currentOpening = open.mayContinue;
+                return {
+                  ...open,
+                  onEnded: () => {
+                    if (currentOpening === open.mayContinue) {
+                      currentOpening = null;
+                      evidence.endOpening();
+                    }
+                    open.onEnded();
+                  },
+                };
+              },
               onLegacyRequired,
-              onHostCredentialState: (state, canProvision) => {
+              onHostCredentialState: (
+                state,
+                canProvision,
+                sessionId,
+                signInState,
+              ) => {
                 admission.noteCredentialState(state);
                 noteHostCredentialState(hostId, state);
                 useHostCredentialStatusStore.getState().report(hostId, state);
                 provisioner.observe(state, canProvision);
+                const signedIn = readHostSignIn(
+                  signInState ?? state,
+                  canProvision,
+                );
+                if (signedIn !== null)
+                  evidence.reportHostSignIn(hostId, sessionId, {
+                    userId: params.userId,
+                    signedIn,
+                  });
               },
               cloudAuthorized: () => live() && params.cloudAuthorized(),
               showsNobodySignedIn: false,
@@ -740,13 +773,15 @@ export function buildHostStreamClient(
               streamRegistry: hostStreamRpcRegistry,
               webSocketFactory: browserStreamWebSocketFactory,
               requestId: uuidv4,
-              evidence: transportEvidenceRelay,
+              evidence,
               clientIdentity: getGuiClientIdentity(),
               livenessProbe: null,
               ...dialTraceFor(hostId, "host-stream"),
             });
             session.onClosed(() => {
               closed = true;
+              currentOpening = null;
+              evidence.endOpening();
               provisioner.close();
             });
             return session;

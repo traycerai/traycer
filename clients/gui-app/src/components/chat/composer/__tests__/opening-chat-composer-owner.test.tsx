@@ -5,16 +5,16 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { ComposerStartupTileContext } from "../composer-startup-text-context";
-import { RestoredComposerContext } from "../restored-chat-composer-context";
+import { OpeningComposerContext } from "../opening-chat-composer-context";
 import {
   ChatComposerInSlot,
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
-} from "../restored-chat-composer";
+} from "../opening-chat-composer";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import type { ChatComposerProps } from "../chat-composer";
-import type { RestoredComposerOwner } from "../restored-chat-composer-context";
+import type { OpeningComposerOwner } from "../opening-chat-composer-context";
 
 /**
  * A new task's early message box ends for good when the live chat registers
@@ -59,7 +59,7 @@ const PRE_LIVE: OpeningComposerPreLive = {
   workspaceControls: null,
   onSubmitMessage: null,
   topSpacing: "normal",
-  restoredDraft: undefined,
+  openingDraft: undefined,
   sendDisabled: false,
   sendDisabledHint: null,
   sendDisabledNotice: "toast",
@@ -103,10 +103,10 @@ const LIVE_INPUT: ChatComposerProps = {
   restingSandbox: null,
 };
 
-const seen: { owner: RestoredComposerOwner | null } = { owner: null };
+const seen: { owner: OpeningComposerOwner | null } = { owner: null };
 
 function OwnerProbe(): ReactNode {
-  const owner = use(RestoredComposerContext);
+  const owner = use(OpeningComposerContext);
   useLayoutEffect(() => {
     seen.owner = owner;
   });
@@ -143,7 +143,7 @@ function mount(withLiveBox: boolean) {
   return render(openingChat(withLiveBox));
 }
 
-function ownerNow(): RestoredComposerOwner {
+function ownerNow(): OpeningComposerOwner {
   if (seen.owner === null) throw new Error("the owner was not read");
   return seen.owner;
 }
@@ -192,20 +192,10 @@ describe("OpeningChatComposerOwner's early box", () => {
     const { container } = mount(false);
 
     act(() => {
-      ownerNow().settle(false);
+      ownerNow().lowerRowsDrawn();
     });
 
     expect(earlyBoxes(container)).toBe(0);
-  });
-
-  it("stays through a verdict that leaves the chat writable", () => {
-    const { container } = mount(false);
-
-    act(() => {
-      ownerNow().settle(true);
-    });
-
-    expect(earlyBoxes(container)).toBe(1);
   });
 
   it("ends for good when the live chat draws its lower rows with no box", () => {

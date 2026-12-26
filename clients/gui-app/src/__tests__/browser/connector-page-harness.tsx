@@ -11,7 +11,6 @@ import {
   ConfigurationSourceContext,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
-import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -20,13 +19,31 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
+import { Dialog as DialogPrimitive } from "radix-ui";
+import { SystemTabModalSurface } from "@/components/layout/dialogs/system-tab-modal-host";
 
 const router = createRouter({
   routeTree: createRootRoute(),
   history: createMemoryHistory(),
 });
 
-/** The real Connectors page, once its runner is signed in. */
+/** The real Settings modal, with its Close and Escape paths wired for a fixture. */
+export function ConnectorSettingsDialogFixture(): ReactNode {
+  const [open, setOpen] = useState(true);
+  return (
+    <DialogPrimitive.Root open={open} onOpenChange={setOpen}>
+      <SystemTabModalSurface
+        active={{ kind: "settings", section: "mcp-servers" }}
+        editingTheme={false}
+        onPromote={null}
+        onClose={() => setOpen(false)}
+      />
+    </DialogPrimitive.Root>
+  );
+}
+
+/** A real Connectors page, once its runner is signed in. */
 export function ConnectorPageHarness(props: {
   readonly queryClient: QueryClient;
   readonly runner: IRunnerHost;
@@ -35,6 +52,7 @@ export function ConnectorPageHarness(props: {
   readonly source: ConfigurationSource;
   /** What the app mounts beside the page. */
   readonly beside: ReactNode;
+  readonly page: ReactNode;
 }): ReactNode {
   const { signedIn } = props;
   const [ready, setReady] = useState(false);
@@ -60,14 +78,17 @@ export function ConnectorPageHarness(props: {
           fallback={null}
         >
           <RouterContextProvider router={router}>
-            <TooltipProvider>
-              {props.beside}
-              <ConfigurationSourceContext value={props.source}>
-                <main>
-                  <EnvironmentMcpServersPage />
-                </main>
-              </ConfigurationSourceContext>
-            </TooltipProvider>
+            <ThemeProvider>
+              <TooltipProvider>
+                {props.beside}
+                <ConfigurationSourceContext value={props.source}>
+                  {/* Scrolls as the settings' own pane does. */}
+                  <main className="relative h-dvh overflow-x-hidden overflow-y-auto bg-background text-foreground">
+                    {props.page}
+                  </main>
+                </ConfigurationSourceContext>
+              </TooltipProvider>
+            </ThemeProvider>
           </RouterContextProvider>
         </HostRuntimeProvider>
       </RunnerHostProvider>

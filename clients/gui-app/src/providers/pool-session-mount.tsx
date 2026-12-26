@@ -1,10 +1,23 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import type { RequestContext } from "@traycer/protocol/auth/request-context";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useHostClient } from "@/lib/host";
 import {
   clearPoolSessionOpenState,
   openPoolSessionIfNeeded,
   recoverPoolSession,
+  watchClosedPoolSession,
 } from "@/lib/host/pool-session-opener";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { isMobileApp } from "@/lib/mobile-app";
 import { subscribeWakeSignals } from "@/lib/host/stream-wake-reconnect";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -21,7 +34,7 @@ import {
  * of an in-place rotated context, and recovery if the session closed
  * terminally or is parked on reconnect backoff.
  */
-export function PoolSessionMount(): null {
+export function PoolSessionMount(): ReactNode {
   const hostClient = useHostClient();
   const runnerHost = useRunnerHostOrNull();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
@@ -62,5 +75,36 @@ export function PoolSessionMount(): null {
       recoverPoolSession(hostClient, "wake-online");
     });
   }, [hostClient, runnerHost, authorized, userId, requestContext]);
+
+  if (
+    !isMobileApp() ||
+    !authorized ||
+    userId === null ||
+    requestContext === null
+  )
+    return null;
+  return (
+    <PhonePoolRecovery
+      hostClient={hostClient}
+      requestContext={requestContext}
+    />
+  );
+}
+
+function PhonePoolRecovery({
+  hostClient,
+  requestContext,
+}: {
+  readonly hostClient: HostClient<HostRpcRegistry>;
+  readonly requestContext: RequestContext;
+}): null {
+  const activeTask = useEpicCanvasStore((state) => state.activeTabId !== null);
+  const waitingForPeer = useSelectionAuthorityStore(
+    (state) => activeTask && state.servingPeer === null,
+  );
+  useEffect(() => {
+    if (!waitingForPeer) return;
+    return watchClosedPoolSession(hostClient, requestContext);
+  }, [waitingForPeer, requestContext, hostClient]);
   return null;
 }

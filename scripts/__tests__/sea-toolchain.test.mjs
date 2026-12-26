@@ -1052,3 +1052,227 @@ describe("provisionOfficialNode production wiring (K2 cold review)", () => {
     expect(run.calls).toEqual([]);
   });
 });
+
+describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
+  const requireFromHere = createRequire(import.meta.url);
+  const toolchain = requireFromHere(TOOLCHAIN_PATH);
+
+  const EXPECTED_NODE_24_24_SHA256 = {
+    "linux-x64":
+      "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937",
+    "linux-arm64":
+      "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8",
+    "darwin-x64":
+      "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272",
+    "darwin-arm64":
+      "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14",
+    "win32-x64":
+      "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc",
+  };
+  const EXPECTED_NODE_24_24_CHECKSUMS_SHA256 =
+    "b32739fdcdf461db1b6a446350f9fbc8fe147e65bc38976015c6553181de21cb";
+
+  function setupNodeVersions(workflowFile) {
+    const workflow = parseYaml(
+      readFileSync(
+        path.join(REPO_ROOT, ".github", "workflows", workflowFile),
+        "utf8",
+      ),
+    );
+    const versions = [];
+    for (const job of Object.values(workflow.jobs ?? {})) {
+      for (const step of job.steps ?? []) {
+        if (
+          typeof step.uses === "string" &&
+          step.uses.startsWith("actions/setup-node@")
+        ) {
+          versions.push(step.with?.["node-version"]);
+        }
+      }
+    }
+    return versions;
+  }
+
+  function extractBundleCjsCalls(source) {
+    const calls = [];
+    const matcher = /\bbundleCjs\(\s*\{/g;
+    for (
+      let match = matcher.exec(source);
+      match !== null;
+      match = matcher.exec(source)
+    ) {
+      const openBrace = match.index + match[0].length - 1;
+      let depth = 0;
+      let index = openBrace;
+      for (; index < source.length; index += 1) {
+        const ch = source[index];
+        if (ch === "{") depth += 1;
+        else if (ch === "}") {
+          depth -= 1;
+          if (depth === 0) break;
+        }
+      }
+      expect(depth).toBe(0);
+      calls.push(source.slice(openBrace, index + 1));
+      matcher.lastIndex = index + 1;
+    }
+    return calls;
+  }
+
+  it("pins 24.24.0 in tools-mirror.lock.json and OFFICIAL_NODE_TARBALL_SHA256 while retaining v24.20.0", () => {
+    const lock = JSON.parse(
+      readFileSync(path.join(REPO_ROOT, "tools-mirror.lock.json"), "utf8"),
+    );
+    const nodeEntries = lock.artifacts.filter((entry) => entry.name === "node");
+    expect(nodeEntries).toHaveLength(5);
+    expect(
+      new Set(nodeEntries.map((entry) => `${entry.os}-${entry.arch}`)),
+    ).toEqual(new Set(Object.keys(EXPECTED_NODE_24_24_SHA256)));
+    for (const entry of nodeEntries) {
+      const tuple = `${entry.os}-${entry.arch}`;
+      expect(entry.version, tuple).toBe("24.24.0");
+      expect(entry.sha256, tuple).toBe(EXPECTED_NODE_24_24_SHA256[tuple]);
+      if (entry.os === "linux" || entry.os === "darwin") {
+        expect(
+          toolchain.lookupPinnedTarballDigest("v24.24.0", entry.os, entry.arch),
+          tuple,
+        ).toBe(entry.sha256);
+      }
+    }
+
+    const checksums = lock.artifacts.filter(
+      (entry) => entry.name === "node-checksums",
+    );
+    expect(checksums).toHaveLength(1);
+    expect(checksums[0].version).toBe("24.24.0");
+    expect(checksums[0].sha256).toBe(EXPECTED_NODE_24_24_CHECKSUMS_SHA256);
+
+    const v2420 = toolchain.OFFICIAL_NODE_TARBALL_SHA256["v24.20.0"];
+    expect(v2420).toBeTypeOf("object");
+    expect(Object.keys(v2420).sort()).toEqual([
+      "darwin-arm64",
+      "darwin-x64",
+      "linux-arm64",
+      "linux-x64",
+    ]);
+  });
+
+  it("keeps CLI workflows on 24.24.0, non-CLI workflows on 24.20.0, and tools-mirror.census.json aligned", () => {
+    for (const workflowFile of [
+      "publish-cli-package-managers.yml",
+      "real-supervisor.yml",
+    ]) {
+      const raw = readFileSync(
+        path.join(REPO_ROOT, ".github", "workflows", workflowFile),
+        "utf8",
+      );
+      expect(
+        raw.split("\n").filter((line) => line.includes("24.20.0")),
+        workflowFile,
+      ).toEqual([]);
+      const versions = setupNodeVersions(workflowFile);
+      expect(versions.length, workflowFile).toBeGreaterThan(0);
+      expect(versions, workflowFile).toEqual(
+        Array(versions.length).fill("24.24.0"),
+      );
+    }
+
+    for (const workflowFile of [
+      "browser-regressions.yml",
+      "measurements.yml",
+      "publish-desktop-cask.yml",
+      "publish-desktop-windows-package-managers.yml",
+    ]) {
+      const versions = setupNodeVersions(workflowFile);
+      expect(versions.length, workflowFile).toBeGreaterThan(0);
+      expect(versions, workflowFile).toEqual(
+        Array(versions.length).fill("24.20.0"),
+      );
+    }
+
+    const census = JSON.parse(
+      readFileSync(path.join(REPO_ROOT, "tools-mirror.census.json"), "utf8"),
+    );
+    for (const workflowFile of ["pre-commit.yml", "test.yml"]) {
+      const rows = census.filter(
+        (row) =>
+          row.workflow === `.github/workflows/${workflowFile}` &&
+          typeof row.fetches === "string" &&
+          row.fetches.startsWith("whole official Node "),
+      );
+      expect(rows.length, workflowFile).toBeGreaterThan(0);
+      for (const row of rows) {
+        expect(row.fetches, `${workflowFile}:${row.job}`).toBe(
+          "whole official Node 24.24.0 archive",
+        );
+      }
+    }
+
+    for (const [workflowFile, expected] of [
+      ["publish-cli-package-managers.yml", "Node.js 24.24.0"],
+      ["real-supervisor.yml", "Node.js 24.24.0"],
+      ["browser-regressions.yml", "Node.js 24.20.0"],
+      ["measurements.yml", "Node.js 24.20.0"],
+      ["publish-desktop-cask.yml", "Node.js 24.20.0"],
+      ["publish-desktop-windows-package-managers.yml", "Node.js 24.20.0"],
+    ]) {
+      const rows = census.filter(
+        (row) =>
+          row.workflow === `.github/workflows/${workflowFile}` &&
+          typeof row.step === "string" &&
+          row.step.startsWith("actions/setup-node@"),
+      );
+      expect(rows.length, workflowFile).toBeGreaterThan(0);
+      for (const row of rows) {
+        expect(row.fetches, `${workflowFile}:${row.job}`).toBe(expected);
+      }
+    }
+  });
+
+  it("honours bundleCjs target (defaulting to node24 and preserving using under node26)", async () => {
+    const workDir = mkdtempSync(path.join(tmpdir(), "sea-cli-target-"));
+    try {
+      const entry = path.join(workDir, "entry.js");
+      writeFileSync(
+        entry,
+        "function f(r) { using x = r; return x; }\nmodule.exports = { f };\n",
+        "utf8",
+      );
+      const defaultOut = path.join(workDir, "default.cjs");
+      const node26Out = path.join(workDir, "node26.cjs");
+      await toolchain.bundleCjs({
+        entry,
+        outfile: defaultOut,
+        externals: [],
+        cwd: workDir,
+      });
+      await toolchain.bundleCjs({
+        entry,
+        outfile: node26Out,
+        externals: [],
+        cwd: workDir,
+        target: "node26",
+      });
+      expect(readFileSync(defaultOut, "utf8")).not.toContain("using x = r;");
+      expect(readFileSync(node26Out, "utf8")).toContain("using x = r;");
+    } finally {
+      rmSync(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('passes target: "node24" on every bundleCjs call in CLI build and proof scripts', () => {
+    for (const relPath of [
+      "clients/traycer-cli/scripts/cli-sea-bundle.cjs",
+      "clients/traycer-cli/scripts/build-cli-sea.cjs",
+      "clients/traycer-cli/scripts/smoke-cli-exit-code.cjs",
+      "clients/traycer-cli/scripts/windows-restoration-proof/package.cjs",
+    ]) {
+      const source = readFileSync(path.join(REPO_ROOT, relPath), "utf8");
+      const calls = extractBundleCjsCalls(source);
+      expect(calls.length, relPath).toBeGreaterThan(0);
+      for (const call of calls) {
+        expect(call, relPath).toMatch(/\btarget:\s*"node24"/);
+      }
+    }
+  });
+});

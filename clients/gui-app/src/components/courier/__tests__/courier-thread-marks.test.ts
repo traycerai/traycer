@@ -3,6 +3,11 @@ import { personReactionContent } from "@traycer/protocol/host/courier/person-rea
 import * as requestAnswerLinks from "@/components/chat/segments/request-answer-links";
 import type { SlackUserMessage } from "@traycer/protocol/persistence/epic/schemas";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import {
+  failedRowAt,
+  rateLimit,
+  settledRow,
+} from "@/components/courier/__tests__/courier-failure-fixtures";
 import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
@@ -71,6 +76,22 @@ describe("courierThreadMarks: the time under a run that ends on a card", () => {
     ).toBeNull();
   });
 
+  it.each(["notice first", "error first"])(
+    "draws none under a failure routing could not save, written %s",
+    (order) => {
+      const failed = settledRow(failedRowAt(1, 0, rateLimit(1)), 1);
+      const segments =
+        order === "notice first"
+          ? failed.segments
+          : failed.segments.toReversed();
+      const { cardRunTime } = courierThreadMarks(
+        [row({ ...failed, segments })],
+        CONTEXT,
+      );
+      expect(cardRunTime.size).toBe(0);
+    },
+  );
+
   it("keeps the run's own time under an approval without a request, an interview and any other card", () => {
     const interview: MessageSegment = {
       id: "interview",
@@ -105,6 +126,32 @@ describe("courierThreadMarks: the time under a run that ends on a card", () => {
     expect(
       cardTimeUnder({ ...notice, id: "shell-gate-unchecked:call-1" }),
     ).not.toBeNull();
+  });
+
+  it("keeps the run's own time under a post drawn as its line alone, not under one with a bubble", () => {
+    const post = (markdown: string, files: string[]): MessageSegment => ({
+      id: "post",
+      kind: "text",
+      markdown,
+      isStreaming: false,
+      connectorPost: {
+        sendId: "send-1",
+        provider: "slack",
+        place: { id: "C-eng", name: "#eng", kind: "public" },
+        thread: null,
+        status: "posted",
+        cause: null,
+        reason: null,
+        dismissed: false,
+        text: markdown === "" ? null : markdown,
+        files,
+        url: null,
+      },
+    });
+
+    expect(cardTimeUnder(post("", []))).not.toBeNull();
+    expect(cardTimeUnder(post("Deployed.", []))).toBeNull();
+    expect(cardTimeUnder(post("", ["report.pdf"]))).toBeNull();
   });
 });
 
@@ -294,14 +341,24 @@ describe("courierThreadMarks, the time on each bubble", () => {
     ]);
   });
 
+  function recovered(id: string): MessageSegment {
+    return {
+      kind: "text",
+      id,
+      markdown: id,
+      isStreaming: false,
+      externalReply: { sendId: id, status: "posted" },
+    };
+  }
+
   it("counts the unseen bubbles and puts the New line above the first of them", () => {
     const marks = courierThreadMarks(
       [
         row(person(0, START)),
-        row(bot(1, START + MINUTE, [text("seen")])),
+        row(bot(1, START + MINUTE, [recovered("seen")])),
         row(person(2, START + 2 * MINUTE)),
-        row(bot(3, START + 3 * MINUTE, [text("a"), text("b")])),
-        row(bot(4, START + 4 * MINUTE, [text("c")])),
+        row(bot(3, START + 3 * MINUTE, [recovered("a"), recovered("b")])),
+        row(bot(4, START + 4 * MINUTE, [recovered("c")])),
       ],
       {
         ...CONTEXT,
@@ -319,7 +376,7 @@ describe("courierThreadMarks, the time on each bubble", () => {
     ...CONTEXT,
     unseen: { after: START + MINUTE, upTo: START + 3 * MINUTE },
   };
-  const unseenReply = row(bot(2, START + 2 * MINUTE, [text("new")]));
+  const unseenReply = row(bot(2, START + 2 * MINUTE, [recovered("new")]));
 
   it("counts only loaded bubbles, as a floor, with a row not loaded after the last seen one", () => {
     const marks = courierThreadMarks(
@@ -354,6 +411,35 @@ describe("courierThreadMarks, the time on each bubble", () => {
       expect(marks.unreadMore).toBe(true);
     },
   );
+
+  it("keeps the saved edge without losing a day change later in the screen", () => {
+    const first = row(person(0, START));
+    if (first.kind !== "hydrated") throw new Error("Expected a loaded person");
+    const marks = courierThreadMarks(
+      [
+        { ...first, heldStart: { opensDay: false, afterRunEnd: true } },
+        row(person(1, START + MINUTE)),
+        row(person(2, START + DAY)),
+      ],
+      { ...CONTEXT, greetedAt: null },
+    );
+    expect([...marks.dayBefore.keys()]).toEqual(["message-2"]);
+    expect(marks.afterRunEnd.has(first.key)).toBe(true);
+  });
+
+  it("keeps a genuine day line at the saved edge without adding a run gap", () => {
+    const first = row(person(0, START));
+    if (first.kind !== "hydrated") throw new Error("Expected a loaded person");
+    const marks = courierThreadMarks(
+      [
+        { ...first, heldStart: { opensDay: true, afterRunEnd: false } },
+        row(person(1, START + MINUTE)),
+      ],
+      { ...CONTEXT, now: CONTEXT.now + DAY },
+    );
+    expect([...marks.dayBefore]).toEqual([[first.key, "Yesterday"]]);
+    expect(marks.afterRunEnd.has(first.key)).toBe(false);
+  });
 
   it("still opens a new day where the day changes", () => {
     const marks = courierThreadMarks(

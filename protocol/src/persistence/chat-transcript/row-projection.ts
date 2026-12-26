@@ -2290,6 +2290,9 @@ export function* foldTranscriptRows(
     let lastUserTimestamp = walkRegion.lastUserTimestampBefore;
     // Attempt turn keys per span; the first continues the region's span.
     const spans: string[][] = [[...walkRegion.spanKeysBefore]];
+    // A bot can run thousands of turns without a user closing the span.
+    // Keep first-seen order without scanning the whole span on each record.
+    const seenInSpan = new Set(walkRegion.spanKeysBefore);
     let seated: {
       readonly entry: WalkEntry;
       readonly spanIndex: number;
@@ -2314,6 +2317,7 @@ export function* foldTranscriptRows(
         }
         // Every user record closes a span, nested or not.
         spans.push([]);
+        seenInSpan.clear();
         continue;
       }
       const folded = turnFacts.get(facts.turnKey) ?? null;
@@ -2322,7 +2326,10 @@ export function* foldTranscriptRows(
         walkedEntries.set(facts.turnKey, { sessionAnchor, lastUserTimestamp });
       }
       if (!facts.hasBlocks || folded.autonomous) continue;
-      if (!span.includes(facts.turnKey)) span.push(facts.turnKey);
+      if (!seenInSpan.has(facts.turnKey)) {
+        seenInSpan.add(facts.turnKey);
+        span.push(facts.turnKey);
+      }
     }
 
     const markingSpans = new Map<string, number[]>();

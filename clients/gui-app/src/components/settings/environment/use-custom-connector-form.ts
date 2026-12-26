@@ -36,9 +36,11 @@ import {
 } from "@traycer/protocol/environment/custom-connector-form-body";
 import {
   busyLabel,
+  signInBlocked,
   submitOpensBrowser,
 } from "@traycer/protocol/environment/custom-connector-form-words";
 import {
+  connectorAddress,
   connectorFailureLine,
   type ConnectorFailure,
 } from "@traycer/protocol/environment/connector-list";
@@ -95,8 +97,13 @@ export interface CustomConnectorFormSetup {
   readonly fence: GuardedConnectorFence | "pending" | null;
   readonly onClose: () => void;
   readonly onConnect: (target: ConnectorFormTarget) => void;
-  /** Saved under this name, with how switching it on ended. */
-  readonly onSaved: (switchedOn: McpServerEnableOutcome, name: string) => void;
+  /** Saved under this name and shown address, with how switching it on ended. */
+  readonly onSaved: (
+    switchedOn: McpServerEnableOutcome,
+    name: string,
+    serverId: string,
+    address: string,
+  ) => void;
 }
 
 export type ConnectorFormScreen =
@@ -121,6 +128,7 @@ export type FormControl =
   | "addHeader";
 
 export interface CustomConnectorFormWork {
+  readonly blocked: boolean;
   readonly form: CustomConnectorForm;
   readonly screen: ConnectorFormScreen;
   /** Where the cursor was last sent. Each request is a new object. */
@@ -448,8 +456,9 @@ export function useCustomConnectorForm(
     const { switchedOn } = answer;
     const stillOff = switchedOn === "refused" || switchedOn === "unknown";
     const outcome = customConnectorOutcome(next, trial);
+    const address = connectorAddress(customConnectorDefinition(next));
     return () => {
-      setup.onSaved(switchedOn, next.name);
+      setup.onSaved(switchedOn, next.name, id, address);
       // The page says that what was saved is still off.
       if (stillOff) onClose();
       else setScreen({ kind: "done", outcome });
@@ -460,13 +469,13 @@ export function useCustomConnectorForm(
     pressOn(anyway, pressNow(null));
   };
   const pressOn = (anyway: boolean, pressed: PressedCloudSave): void => {
-    if (fence === "pending") return;
+    if (fence === "pending" || signInBlocked(latest.current, !personal)) return;
     const release = slot.take("save");
     if (release === null) return;
     window.clearTimeout(settling.current);
     const untried = anyway ? lastTrial(latest.current) : null;
     const { form: next, step } = submitCustomConnector(latest.current, taken);
-    if (step === "save") {
+    if (step === "save" && !signInBlocked(next, !personal)) {
       commit(next);
       setCursor({ at: "submit" });
       void attempt(next, { pressed, fence, untried }).then((end) => {
@@ -526,6 +535,7 @@ export function useCustomConnectorForm(
               catalogueId: null,
               name: stopped.name,
               environment,
+              connectorsUrl: null,
             }).line,
           },
     );
@@ -545,6 +555,7 @@ export function useCustomConnectorForm(
     busy: slot.holder === null ? null : busyLabel(form, testing),
     held: fence === "pending",
     team: !personal,
+    blocked: signInBlocked(form, !personal),
     secrets: {
       choices: savedSecretsFor(form, secrets.data ?? []),
       state: secretsState(secrets),

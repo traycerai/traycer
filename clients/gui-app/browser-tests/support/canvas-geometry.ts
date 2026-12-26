@@ -226,12 +226,6 @@ export async function prepareCanvas(
   await probe(page, "restoreTabs()");
 }
 
-export async function setHomeShown(page: Page, shown: boolean): Promise<void> {
-  await page.evaluate(
-    `import('/src/stores/layout/layout-store.ts').then((m) => m.useLayoutStore.getState().setRegionValues('homeTab', { shown: ${JSON.stringify(shown ? "shown" : "hidden")} }))`,
-  );
-}
-
 /** Moves one strip item to the head of the strip, so it is the first tab or row. */
 export async function moveItemFirst(page: Page, itemId: string): Promise<void> {
   await page.evaluate(
@@ -269,14 +263,12 @@ export async function activateLastTab(page: Page): Promise<void> {
 
 /** A lone task tab made the first item in the strip, and active. */
 export async function activateFirstSingle(page: Page): Promise<void> {
-  await setHomeShown(page, false);
   await moveItemFirst(page, ALPHA_ITEM);
   await probe(page, "activateEpicTab('fixture-alpha')");
 }
 
 /** The split pair made the first item in the strip, and active. */
 export async function activateFirstSplit(page: Page): Promise<void> {
-  await setHomeShown(page, false);
   await moveItemFirst(page, SPLIT_ITEM);
   await activateSplit(page);
 }

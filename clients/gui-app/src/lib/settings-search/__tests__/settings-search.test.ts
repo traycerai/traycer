@@ -121,6 +121,17 @@ describe("settings search", () => {
     expect(searchSettings("   ", DESKTOP)).toEqual([]);
   });
 
+  it("finds both bot questions by the words of the box that switches them off", () => {
+    for (const query of ["don't ask again", "ask before"]) {
+      expect(labelsFor(query, DESKTOP), query).toEqual(
+        expect.arrayContaining([
+          "Ask before archiving a bot",
+          "Ask before deleting a bot",
+        ]),
+      );
+    }
+  });
+
   it("describes the Variables and shells page by what Personal shares", () => {
     const shell = searchSettings("Variables and shells", DESKTOP).find(
       (result) =>
@@ -354,11 +365,11 @@ describe("settings search", () => {
   });
 
   it.each(["github", "unlink"])(
-    "finds Sessions for %s, where the person's GitHub link is unlinked",
+    "finds Connectors for %s, where the person's GitHub user is unlinked",
     (query) => {
       expect(
         searchSettings(query, DESKTOP).map((result) => result.entry.section),
-      ).toContain("devices");
+      ).toContain("mcp-servers");
     },
   );
 
@@ -407,7 +418,7 @@ describe("settings search", () => {
     );
   });
 
-  it("lands wallpaper-effect vocabulary on the Start page group, not the Customization page", () => {
+  it("lands wallpaper-effect vocabulary on the Start page group, not the Appearance page", () => {
     // These rows contribute to the Start page group. They used to contribute
     // to the page, so a search opened Appearance on Themes, where none of
     // them is.
@@ -454,7 +465,6 @@ describe("settings search", () => {
       // the landing finds that region's row.
       expect(regionsFor("minimap", DESKTOP)).toContain("minimap");
       expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
-      expect(regionsFor("home tab", DESKTOP)).toContain("homeTab");
       expect(regionsFor("microphone", DESKTOP)).toContain("mic");
       for (const query of ["call", "phone", "voice", "talk"]) {
         expect(regionsFor(query, DESKTOP), query).toContain("call");
@@ -499,8 +509,8 @@ describe("settings search", () => {
       expect(regionsFor("access", MOBILE)).not.toContain("access");
     });
 
-    it("finds the page by appearance, a word its name does not carry", () => {
-      expect(labelsFor("appearance", DESKTOP)).toContain("Customization");
+    it("finds the Appearance page by its previous name", () => {
+      expect(labelsFor("customization", DESKTOP)).toContain("Appearance");
     });
 
     it("answers layout with Layout presets, before the rows that share the word", () => {

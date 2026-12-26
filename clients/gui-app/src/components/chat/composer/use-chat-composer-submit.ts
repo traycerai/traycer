@@ -100,6 +100,7 @@ import type { ComposerSendNotice } from "@/components/home/composer/composer-sen
 import type { ChatComposerSubmitInput } from "./chat-composer";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { clearChatComposerDraft } from "./clear-chat-composer-draft";
+import { readDisplayedComposerDraftId } from "./composer-displayed-draft";
 import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -139,7 +140,7 @@ interface UseChatComposerSubmitArgs {
   readonly draftAddress: ChatDraftAddress;
   /**
    * Whether the draft is kept in the store at `draftAddress`: not while the
-   * box waits for its chat (`restoredDraft`), whose accepted send clears only
+   * box waits for its chat (`openingDraft`), whose accepted send clears only
    * the editor.
    */
   readonly draftStored: boolean;
@@ -861,7 +862,12 @@ export function useChatComposerSubmit(
           ...buildAttachmentsFromJSONContent(submittedContent),
           ...liveAnnotationRecords,
         ];
-        const custody = storedDraftDeliveries(storedDraft, targetHostId);
+        const custody = storedDraftDeliveries(
+          storedDraft,
+          targetHostId,
+          liveContent,
+          readDisplayedComposerDraftId(editor.getEditorIncarnation()),
+        );
         const restore: ChatSendRestore = {
           content: liveContent,
           browserAnnotations: liveAnnotationRecords,
@@ -1689,10 +1695,15 @@ interface ComposerDraftSidecars {
 function storedDraftDeliveries(
   storedDraft: ChatDraftAddress | undefined,
   hostId: string | null,
+  submittedContent: JsonContent,
+  displayedDraftId: string | null | undefined,
 ): Pick<ChatSendRestore, "draftDeliveries"> {
   return storedDraft === undefined
     ? {}
-    : captureComposerDraftDeliveries(storedDraft, hostId);
+    : captureComposerDraftDeliveries(
+        { address: storedDraft, submittedContent, displayedDraftId },
+        hostId,
+      );
 }
 
 /**

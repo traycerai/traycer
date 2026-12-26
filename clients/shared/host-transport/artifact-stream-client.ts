@@ -51,7 +51,6 @@ import {
   type ArtifactPlacing,
   type ArtifactSubscribeClientFrameV10,
   type ArtifactSubscribeClientFrameV16,
-  type ArtifactSubscribeClientFrameV17,
   type ArtifactSubscribeClientFrameV18,
   type ArtifactSubscribeSeedOffer,
   type ArtifactSubscribeServerFrameV18,
@@ -156,8 +155,17 @@ export interface ArtifactStreamClientOptions {
   readonly callbacks: ArtifactStreamCallbacks;
 }
 
+/** A proxy must check the opening and deadline once more at the socket. */
+export interface ArtifactWriteSession extends IStreamSession {
+  sendPlacedFrame?(
+    envelope: StreamFrameEnvelope,
+    bytes: Uint8Array,
+    expires: number,
+  ): void;
+}
+
 export class ArtifactStreamClient {
-  private readonly session: IStreamSession;
+  private readonly session: ArtifactWriteSession;
   private readonly artifactId: string;
   private readonly callbacks: ArtifactStreamCallbacks;
   private closed = false;
@@ -207,13 +215,19 @@ export class ArtifactStreamClient {
     docGuid: string,
     updateBytes: Uint8Array,
     placed: ArtifactPlacing | null,
-  ): void {
-    if (this.closed) return;
+    expires: number | null,
+  ): void | false {
+    if (this.closed) return false;
     const version = this.session.getNegotiatedSchemaVersion();
     const states =
       placed !== null &&
       version?.major === 1 &&
       version.minor >= ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR;
+    if (
+      expires !== null &&
+      (!states || !this.streamOpen || this.writableDocGuid !== docGuid)
+    )
+      return false;
     const frame: ArtifactSubscribeClientFrameV18 = {
       kind: "applyUpdate",
       artifactId: this.artifactId,
@@ -221,7 +235,9 @@ export class ArtifactStreamClient {
       ...(states ? { placed } : {}),
       hasBinaryPayload: true,
     };
-    this.session.sendClientFrame(frame, updateBytes);
+    if (expires !== null && this.session.sendPlacedFrame)
+      this.session.sendPlacedFrame(frame, updateBytes, expires);
+    else this.session.sendClientFrame(frame, updateBytes);
   }
 
   /** States a read need on the current writable subscription. */
@@ -251,12 +267,14 @@ export class ArtifactStreamClient {
 
   /**
    * Asks what saved revisions hold of the documents in `sessions`. False when
-   * this connection cannot be asked, so no answer comes.
+   * this connection cannot be asked, so no answer comes. A host that does not
+   * know `heldSince` is asked without it.
    */
   needSessionRecords(
     docGuid: string,
     requestId: string,
     sessions: readonly string[],
+    heldSince: number | undefined,
   ): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     if (
@@ -266,12 +284,16 @@ export class ArtifactStreamClient {
       version.minor < ARTIFACT_SUBSCRIBE_SESSION_RECORDS_MINOR
     )
       return false;
-    const frame: ArtifactSubscribeClientFrameV17 = {
+    const states =
+      heldSince !== undefined &&
+      version.minor >= ARTIFACT_SUBSCRIBE_PLACED_EDITS_MINOR;
+    const frame: ArtifactSubscribeClientFrameV18 = {
       kind: "needSessionRecords",
       artifactId: this.artifactId,
       docGuid,
       requestId,
       sessions: [...sessions],
+      ...(states ? { heldSince } : {}),
       hasBinaryPayload: false,
     };
     this.session.sendClientFrame(frame, null);

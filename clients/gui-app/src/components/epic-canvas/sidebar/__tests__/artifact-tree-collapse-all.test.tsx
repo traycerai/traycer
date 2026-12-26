@@ -41,6 +41,7 @@ vi.mock(
 // The bots rail reads the task column's bots, which this mount has no column for.
 vi.mock("@/components/task-bots/task-panel/task-rail-bodies", () => ({
   BotsRailBody: () => null,
+  WaitingBotsRail: () => null,
   BotsRailCount: () => null,
   BotsRailAdd: () => null,
 }));

@@ -1,3 +1,6 @@
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
+import { createResetHost } from "./chat-tile-reindex-host";
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -24,6 +27,7 @@ import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip"
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
@@ -45,7 +49,8 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { workerChange } from "@/components/chat/__tests__/worker-skill-change-fixture";
+import { hostQueryKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -86,7 +91,7 @@ import { createPageQueryClient } from "./page-query-client";
  * the person was reading when they last left the chat.
  *
  * `window.__eyeProbe` is the driver: `hostRecordsSend` is the host after her
- * first message since the migration (the chat folds and the message and a reply
+ * first message or card answer (`?card`) since the migration (the chat folds and the message and a reply
  * join the transcript); `chooseView` is a stored view choice on this device.
  * `browser-tests/courier-old-chat-eye.spec.ts` drives it.
  */
@@ -170,7 +175,8 @@ const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
 /** When the new message was accepted: after every old exchange. */
 const NEW_AT = Date.UTC(2026, 11, 12, 9, 0);
-const NEW_MESSAGE_ID = "message-new";
+const CARD = PARAMS.has("card");
+const NEW_MESSAGE_ID = CARD ? "request-answer:database" : "message-new";
 
 function oldHistoryValueFor(state: HistoryParam): ChatOldHistory | null {
   if (state === "none") return null;
@@ -203,7 +209,17 @@ function userMessage(
   return {
     role: "user",
     messageId,
-    sender: { type: "user", userId: OWNER_ID },
+    sender:
+      CARD && messageId === NEW_MESSAGE_ID
+        ? {
+            type: "agent",
+            harnessId: "claude",
+            agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+            displayName: "Traycer",
+            reply: { expectsReply: false },
+            inReplyTo: null,
+          }
+        : { type: "user", userId: OWNER_ID },
     message: {
       kind: "user",
       content: {
@@ -349,7 +365,11 @@ function oldMessages(): Chat["messages"] {
 
 function sendRows(text: string): Chat["messages"] {
   return [
-    userMessage(NEW_MESSAGE_ID, text, NEW_AT),
+    userMessage(
+      NEW_MESSAGE_ID,
+      CARD ? `Asked "Which database?", the person picked: "${text}".` : text,
+      NEW_AT,
+    ),
     bubbleReply("message-new-reply", `Noted: ${text}`, NEW_AT + 1),
   ];
 }
@@ -551,20 +571,42 @@ if (DRAFT_LINES > 0) {
     );
 }
 
+// The reset regression drives this same tile through the windowed stream.
+const resetHost = PARAMS.has("resetRows")
+  ? createResetHost({
+      count: Number(PARAMS.get("resetRows")),
+      focused: !PARAMS.has("detailed"),
+      hostId: HOST_ID,
+      chatId: CHAT_ID,
+      epicId: EPIC_ID,
+      userMessage,
+      bubbleReply,
+      assistantMessage,
+      snapshot: (cb) => sendSnapshot(cb, []),
+      show: (value) => showTile?.(value),
+      remount: () => remountTile?.(),
+    })
+  : null;
+if (resetHost) setCourierDetailedView(CHAT_ID, PARAMS.has("detailed"));
+
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   liveCallbacks = callbacks;
-  if (!HELD) setTimeout(() => sendSnapshot(callbacks, transcript), 0);
+  if (resetHost) resetHost.attach(callbacks);
+  else if (!HELD) setTimeout(() => sendSnapshot(callbacks, transcript), 0);
   return {
-    sendAction: () => undefined,
+    sendAction: (frame) => {
+      if (frame.kind === "send") resetHost?.sent(frame);
+    },
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
     accessPublicationProtocolSupported: () => true,
     historyFactProtocolSupported: () => true,
     draftBlobBridgeSupported: () => false,
-    requestTranscriptRange: () => undefined,
-    requestResnapshot: () => undefined,
+    focusedIndexProtocolSupported: () => resetHost !== null,
+    requestTranscriptRange: (request) => resetHost?.range(callbacks, request),
+    requestResnapshot: () => resetHost?.resnapshot(),
     heldRecordsLine: () => null,
-    close: () => undefined,
+    close: () => resetHost?.detach(callbacks),
   };
 });
 
@@ -683,6 +725,43 @@ const MODEL = guiAgentModelOptionSchema.parse({
 });
 
 const queryClient = createPageQueryClient();
+if (PARAMS.has("workerSteer") && resetHost) {
+  const at = resetHost.lastTime;
+  queryClient.setQueryData(
+    skillStoreQueryKeys.workerChanges(OWNER_ID, EPIC_ID, CHAT_ID),
+    [
+      ...Array.from({ length: 40 }, (_, i) =>
+        workerChange("notes-" + String(i), at - 27950 + i * 500),
+      ),
+      workerChange("latest", at - 350),
+      workerChange("during", at + 5),
+    ],
+  );
+}
+if (PARAMS.has("silentWorker") && resetHost) {
+  queryClient.setQueryData(
+    skillStoreQueryKeys.workerChanges(OWNER_ID, EPIC_ID, CHAT_ID),
+    [workerChange("during", resetHost.runningAt + 100)],
+  );
+}
+if (PARAMS.has("workerHistory") && resetHost) {
+  // Rows are 100 ms apart. These changes fall halfway through silent
+  // turns in the missing middle, and just after the first tail reply.
+  const at = resetHost.lastTime;
+  queryClient.setQueryData(
+    skillStoreQueryKeys.workerChanges(OWNER_ID, EPIC_ID, CHAT_ID),
+    [
+      ...Array.from({ length: 40 }, (_, i) => {
+        const change = workerChange("old-" + String(i), at - 49650 + i * 600);
+        return {
+          ...change,
+          worker: { ...change.worker, chatId: "worker-" + String(i) },
+        };
+      }),
+      workerChange("latest", at - 6250),
+    ],
+  );
+}
 
 // The mock host never reports ready, so the composer's catalog reads stay
 // disabled; seed the rows they would fetch, for a model to send with.
@@ -772,7 +851,35 @@ function RetainedTileShell(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-const chatTileElement = (
+let showTile: ((value: boolean) => void) | null = null;
+let remountTile: (() => void) | null = null;
+function RemountableTile() {
+  const [shown, setShown] = useState(true);
+  const [mount, setMount] = useState(0);
+  useEffect(() => {
+    showTile = setShown;
+    remountTile = () => setMount((value) => value + 1);
+    return () => {
+      showTile = null;
+      remountTile = null;
+    };
+  }, []);
+  return (
+    <TabBodySelectedContext value={shown}>
+      <div
+        key={mount}
+        style={{
+          display: "contents",
+          visibility: shown ? "visible" : "hidden",
+        }}
+      >
+        {tile}
+      </div>
+    </TabBodySelectedContext>
+  );
+}
+
+const tile = (
   <ChatTile
     node={{
       id: CHAT_ID,
@@ -787,6 +894,7 @@ const chatTileElement = (
   />
 );
 
+const chatTileElement = resetHost ? <RemountableTile /> : tile;
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const rootRoute = createRootRoute({
@@ -829,6 +937,11 @@ const rootRoute = createRootRoute({
                         </MobileHeaderChatContext>
                         {MENU ? (
                           <DropdownMenu open>
+                            {/* Anchor the open drawer menu inside the viewport for pointer input. */}
+                            <DropdownMenuTrigger
+                              className="fixed bottom-4 left-4"
+                              aria-label="Chat menu"
+                            />
                             <DropdownMenuContent>
                               <DetailedViewMenuItem
                                 chat={{

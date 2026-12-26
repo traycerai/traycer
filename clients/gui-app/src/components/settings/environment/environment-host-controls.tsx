@@ -195,7 +195,7 @@ export function UsedByHostsLabel(props: {
   );
 }
 
-function HostPickerMenuItem(props: {
+export function HostPickerMenuItem(props: {
   readonly host: EnvironmentOverrideHost;
   readonly osFilter: HostOs | null;
   readonly fieldSummary: string;

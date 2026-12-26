@@ -227,6 +227,42 @@ describe("the record a download leaves", () => {
     });
   });
 
+  it.each([
+    {
+      code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      message: "a newer update attempt took the stage during download",
+      details: { phase: "waiting-for-work" },
+    },
+    {
+      code: CLI_ERROR_CODES.CLI_LOCK_BUSY,
+      message: "host download lost its promotion lock",
+      details: { reason: "host-download", holder: null },
+    },
+  ] as const)(
+    "records a promotion race lost with $code after transfer as refused",
+    async ({ code, message, details }) => {
+      const lostRace = cliError({ code, message, details, exitCode: 75 });
+      mocks.downloadAndStageHostMock.mockImplementation(
+        async (options: {
+          readonly onWillDownload: (version: string) => Promise<void>;
+        }) => {
+          await options.onWillDownload("1.6.0");
+          throw lostRace;
+        },
+      );
+
+      await expect(download(null)).rejects.toBe(lostRace);
+      expect(await last()).toMatchObject({
+        command: "host download",
+        initiator: "manual",
+        outcome: "refused",
+        targetVersion: "1.6.0",
+        code,
+        message,
+      });
+    },
+  );
+
   it("one the app ran says so", async () => {
     mocks.downloadAndStageHostMock.mockRejectedValue(busy);
     vi.stubEnv("TRAYCER_HOST_UPDATE_INITIATOR", "desktop");

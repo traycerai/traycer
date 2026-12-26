@@ -1,5 +1,7 @@
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   bindStartupKeysToChat,
+  rejectLocalStartupTarget,
   type StartupChatTile,
 } from "@/lib/composer/startup-keys";
 import { restoredChatTile } from "@/lib/composer/focused-chat-tile";
@@ -207,7 +209,7 @@ export function WindowsBridgeProvider(
   } | null>(null);
   const [knownLocalHost, setKnownLocalHost] = useState<{
     readonly request: WindowsBridgeHydrationRequest;
-    readonly hostId: string;
+    readonly hostId: string | null;
   } | null>(null);
 
   useLayoutEffect(() => {
@@ -221,27 +223,42 @@ export function WindowsBridgeProvider(
       },
     );
     let cancelled = false;
-    // Asked for now, not once the chat is known: the message box can open
-    // early only until the chat's own body mounts.
+    // Ask while restoring tabs so a stopped host can still be identified.
     if (runnerHost.hasLocalHost)
       void runnerHost
         .getLastKnownLocalHostId()
         .then((hostId) => {
-          if (hostId === null || cancelled) return;
+          if (cancelled) return;
           setKnownLocalHost({ request: hydrationRequest, hostId });
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (!cancelled)
+            setKnownLocalHost({ request: hydrationRequest, hostId: null });
+        });
     return () => {
       cancelled = true;
       uninstall();
     };
   }, [bridge, hydrationRequest, runnerHost]);
 
+  useLayoutEffect(() => {
+    if (
+      !hasHydrated ||
+      !restoredTile ||
+      restoredTile.request !== hydrationRequest
+    )
+      return;
+    if (!runnerHost.hasLocalHost)
+      rejectLocalStartupTarget(restoredTile.tile, null);
+    else if (knownLocalHost?.request === hydrationRequest)
+      rejectLocalStartupTarget(restoredTile.tile, knownLocalHost.hostId);
+  }, [hasHydrated, restoredTile, hydrationRequest, knownLocalHost, runnerHost]);
   const restoredChat = useMemo<RestoredWindowChat | null>(
     () =>
       hasHydrated &&
       restoredTile?.request === hydrationRequest &&
-      knownLocalHost?.request === hydrationRequest
+      knownLocalHost?.request === hydrationRequest &&
+      knownLocalHost.hostId !== null
         ? { tile: restoredTile.tile, localHostId: knownLocalHost.hostId }
         : null,
     [hasHydrated, hydrationRequest, knownLocalHost, restoredTile],
@@ -495,8 +512,8 @@ function installDesktopWindowsBridge(
 
   let restoredChatNamed = false;
   /**
-   * Name the chat the window restored in front, once: the message box opens
-   * early for it, and text typed while the window starts is kept for it. A
+   * Name the chat the window restored in front, once. Keep startup typing bound
+   * to the original host even if a tab moves while the host is starting. A
    * load that still waits for its account shows no task and names nothing.
    */
   const nameRestoredChat = (route: string, compatible: boolean): void => {
@@ -506,7 +523,20 @@ function installDesktopWindowsBridge(
       return;
     restoredChatNamed = true;
     const tile = restoredChatTile(route);
-    bindStartupKeysToChat(tile);
+    const source =
+      tile === null
+        ? undefined
+        : useEpicCanvasStore.getState().canvasByTabId[tile.viewTabId]
+            ?.tilesByInstanceId[tile.tileInstanceId];
+    bindStartupKeysToChat(
+      tile && source?.type === "chat"
+        ? {
+            ...tile,
+            hostId: source.hostId,
+            localDraftOwnerUserId: source.localDraftOwnerUserId,
+          }
+        : tile,
+    );
     if (tile !== null && compatible) onRestoredChat(tile);
   };
 

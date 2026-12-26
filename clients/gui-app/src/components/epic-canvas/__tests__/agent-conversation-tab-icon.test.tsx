@@ -16,6 +16,7 @@ import {
 import { makeAgentConversationTileRef } from "@/stores/epics/canvas/tile-schema/agent-conversation-tile";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
+import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-depth-tile";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
@@ -87,6 +88,7 @@ describe("agent conversation tile icon", () => {
         hostId: "host-a",
       }),
       "comm-graph": makeCommGraphTileRef(EPIC_ID),
+      "bots-depth": makeBotsDepthTileRef(EPIC_ID),
       dashboard: makeDashboardTileRef({
         epicId: EPIC_ID,
         hostId: "host-a",

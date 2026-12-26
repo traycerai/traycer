@@ -1,3 +1,14 @@
+import {
+  createFakeAuthorityClock,
+  createTestAuthority,
+  fleetHost,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { createInProcessSelectionAuthorityClient } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
+import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
+import {
+  FAILOVER_CANDIDATE_STABILITY_MS,
+  silentAuthorityLog,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createHostTokenSource,
@@ -595,6 +606,93 @@ describe("buildHostStreamClient for a local host", () => {
       firstStream.close();
       secondStream?.close();
       client.close("test-finished");
+    }
+  });
+
+  it("moves pages on the local carrier's sign-in change while the same stream stays open", async () => {
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const hostId = mockLocalHostEntry.hostId;
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: hostId,
+        hosts: [fleetHost(hostId, "local")],
+      },
+      initialIdentityKey: USER_A,
+      clock,
+      poolConfigured: true,
+    });
+    const binding = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client: binding,
+      now: () => clock.now(),
+      log: silentAuthorityLog,
+    });
+    const release = transportEvidenceRelay.bind(kernel);
+    const client = await build(provider, cloudVerdictOf(provider));
+    try {
+      await kernel.start();
+      kernel.sessionEstablished("pool", "pool-ready", "pool-direct", undefined);
+      const discovered = nextCreatedSocket();
+      client.subscribe("epic.subscribe", { epicId: "discovery" });
+      const first = await discovered;
+      const opened = waitForTextFrame(first, "open");
+      first.fireOpen();
+      await opened;
+      const subscribed = waitForTextFrame(first, "subscribe");
+      first.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await subscribed;
+      const created = nextCreatedSocket();
+      client.subscribe("epic.subscribe", { epicId: "task" });
+      const socket = await created;
+      await openMuxAndWaitForSubscription(socket);
+      const current = () => authority.engine.snapshot().servingPeer;
+      const computer = { kind: "computer", hostId };
+      expect(current()).toEqual(computer);
+      const tell = async (state: string, seq: number) => {
+        const observed = Promise.withResolvers<void>();
+        const report = transportEvidenceRelay.reportHostSignIn.bind(
+          transportEvidenceRelay,
+        );
+        const spy = vi
+          .spyOn(transportEvidenceRelay, "reportHostSignIn")
+          .mockImplementation((...args) => {
+            report(...args);
+            observed.resolve();
+          });
+        try {
+          socket.fireMessage(
+            encodeHostMuxMessage(
+              MuxFrameType.HOST_CREDENTIAL_STATE,
+              SESSION_CONTROL_STREAM_ID,
+              seq,
+              { state },
+            ),
+          );
+          await observed.promise;
+        } finally {
+          spy.mockRestore();
+        }
+      };
+      await tell("needs-reauth", 1);
+      expect(current()).toEqual({ kind: "pool" });
+      await tell("active", 2);
+      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+      expect(current()).toEqual({ kind: "pool" });
+      clock.advance(1);
+      expect(current()).toEqual(computer);
+      expect(socket.closed).toBeNull();
+    } finally {
+      client.close("test-finished");
+      release();
+      kernel.dispose();
+      binding.dispose();
+      authority.dispose();
     }
   });
 

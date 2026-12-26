@@ -33,7 +33,10 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import { PARENT_BOT_PRIVATE_TOOLTIP } from "@/lib/chats/chat-sharing-ux";
+import {
+  PARENT_BOT_PRIVATE_TOOLTIP,
+  UNPUBLISHED_SHARING_TOOLTIP,
+} from "@/lib/chats/chat-sharing-ux";
 import {
   setCloudChats,
   setCloudSharingDefault,
@@ -714,14 +717,11 @@ describe.each<MenuKind>(["more", "context"])(
       renderTab("bots", false);
       await OPENERS[kind](LIVE);
 
-      const share = await screen.findByTestId(
-        entryId(kind, "share-item", LIVE).replace(
-          "context-share-item",
-          "context-share",
-        ),
-      );
+      const share = await screen.findByRole("menuitem", {
+        name: "Share with task",
+        description: UNPUBLISHED_SHARING_TOOLTIP,
+      });
       expect(isDisabled(share)).toBe(true);
-      expect(share.textContent).toContain("Publishes shortly");
       await userEvent.setup().click(share);
       expect(sends.visibility).not.toHaveBeenCalled();
     });

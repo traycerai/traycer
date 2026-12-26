@@ -1,4 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { model } from "./transcript-list-rows-fixtures";
+import {
+  hostTranscript,
+  hostSnapshot,
+  turnRecord,
+} from "./held-records-host-fixture";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -9,6 +16,9 @@ import {
   applyWindowedSnapshot,
   emptyTranscriptWindow,
   hydratedRecords,
+  planTranscriptHydration,
+  mapWindowMessages,
+  transcriptHydrationGaps,
   streamWindowMessage,
   updateWindowMessage,
   type TranscriptWindow,
@@ -485,4 +495,197 @@ describe("a turn's held message against the parts a host answers with", () => {
       ]);
     },
   );
+});
+
+describe("a snapshot retires only the rows from its cut", () => {
+  it.each([0, CUT_FROM, HELD_ROWS])(
+    "keeps the records before an empty tail at %i",
+    (fromOrdinal) => {
+      const held = heldWindow();
+      const next = applyWindowedSnapshot(
+        held,
+        {
+          epoch: EPOCH,
+          indexRevision: HELD_REVISION,
+          rowCount: HELD_ROWS,
+          tail: { fromOrdinal, rowIds: [], messages: [], events: [] },
+        },
+        null,
+        null,
+      );
+      expect(hydratedRecords(next).messages).toEqual(
+        originalMessages(fromOrdinal),
+      );
+      expect(next.spans.flatMap((span) => span.rowIds)).toEqual(
+        originalMessages(fromOrdinal).map((message) => message.messageId),
+      );
+      expect(next.staleSpans).toEqual([]);
+      expect(planTranscriptHydration(next, null, [])).toEqual(
+        fromOrdinal === HELD_ROWS
+          ? null
+          : { fromOrdinal, toOrdinal: HELD_ROWS },
+      );
+    },
+  );
+
+  it("keeps the beginning of a span when a reconnect shortens the list", () => {
+    const next = applyWindowedSnapshot(
+      heldWindow(),
+      {
+        epoch: EPOCH,
+        indexRevision: null,
+        rowCount: CUT_FROM,
+        tail: { fromOrdinal: CUT_FROM, rowIds: [], messages: [], events: [] },
+      },
+      null,
+      null,
+    );
+    expect(next.skeletonComplete).toBe(false);
+    expect(hydratedRecords(next).messages).toEqual(originalMessages(CUT_FROM));
+    expect(next.records.messages.size).toBe(CUT_FROM);
+  });
+});
+
+it("discards an unnamed crossing span before a shorter index arrives", () => {
+  const held = applyWindowedSnapshot(
+    emptyTranscriptWindow(),
+    {
+      epoch: EPOCH,
+      rowCount: 4,
+      indexRevision: null,
+      tail: { fromOrdinal: 0, messages: originalMessages(4), events: [] },
+    },
+    null,
+    null,
+  );
+  expect(held.spans[0].rowIds).toEqual(["", "", "", ""]);
+  const next = applyWindowedSnapshot(
+    held,
+    {
+      epoch: EPOCH,
+      rowCount: 3,
+      indexRevision: null,
+      tail: { fromOrdinal: 3, messages: [], events: [] },
+    },
+    null,
+    null,
+  );
+  const rendered = hydratedRecords(next).messages.map(({ messageId }) => ({
+    ...model(messageId),
+    role: "user" as const,
+  }));
+  const rows = transcriptListRows({
+    window: next,
+    rendered,
+    splitLongTurns: true,
+    oldHistory: null,
+  });
+  expect(rows.filter((row) => row.kind === "hydrated")).toEqual([]);
+  expect(rendered).toEqual([]);
+  expect(planTranscriptHydration(next, null, [])).toEqual({
+    fromOrdinal: 0,
+    toOrdinal: 3,
+  });
+});
+
+it("asks again when a renamed reply can no longer prove its old row", () => {
+  const reply = turnRecord({
+    turnId: "draft",
+    messageId: "reply",
+    startedAt: 1,
+    blocks: [],
+    imageState: null,
+  });
+  const entries = [
+    skeletonEntry(0, "a"),
+    {
+      ...skeletonEntry(1, "b"),
+      role: "assistant" as const,
+      rowId: "assistant:draft",
+    },
+    skeletonEntry(2, "c"),
+  ];
+  const held = applyWindowedSnapshot(
+    emptyTranscriptWindow(),
+    {
+      epoch: EPOCH,
+      rowCount: 3,
+      indexRevision: null,
+      tail: {
+        fromOrdinal: 0,
+        rowIds: entries.map((row) => row.rowId),
+        messages: [userMessage(0, "ask"), reply, userMessage(2, "later")],
+        events: [],
+      },
+    },
+    "draft",
+    null,
+  );
+  const indexed = applySkeletonChunk(held, {
+    epoch: EPOCH,
+    fromOrdinal: 0,
+    isFinal: true,
+    entries,
+  });
+  const renamed = mapWindowMessages(
+    indexed,
+    (message) =>
+      message.role === "assistant"
+        ? { ...message, turnId: "provider" }
+        : message,
+    null,
+  );
+  expect(renamed.spans[0].rowIds[1]).toBe("assistant:draft");
+  const next = applyWindowedSnapshot(
+    renamed,
+    {
+      epoch: EPOCH,
+      rowCount: 3,
+      indexRevision: HELD_REVISION,
+      tail: { fromOrdinal: 2, messages: [], events: [] },
+    },
+    "provider",
+    null,
+  );
+  expect(planTranscriptHydration(next, null, [])).toEqual({
+    fromOrdinal: 0,
+    toOrdinal: 3,
+  });
+});
+
+it("keeps a shared turn record without claiming the omitted slice", () => {
+  const host = hostTranscript("none", 10);
+  const { snapshot } = hostSnapshot(host, EPOCH);
+  const held = applyWindowedSnapshot(
+    emptyTranscriptWindow(),
+    {
+      epoch: EPOCH,
+      rowCount: snapshot.rowCount,
+      indexRevision: null,
+      tail: snapshot.tail,
+    },
+    null,
+    null,
+  );
+  const indexed = applySkeletonChunk(held, {
+    epoch: EPOCH,
+    fromOrdinal: 0,
+    isFinal: true,
+    entries: [...host.entries],
+  });
+  const next = applyWindowedSnapshot(
+    indexed,
+    {
+      epoch: EPOCH,
+      rowCount: snapshot.rowCount,
+      indexRevision: HELD_REVISION,
+      tail: { fromOrdinal: 13, messages: [], events: [] },
+    },
+    null,
+    null,
+  );
+  expect(next.records.messages.has("old-turn")).toBe(true);
+  expect(
+    transcriptHydrationGaps(next, { fromOrdinal: 11, toOrdinal: 18 }),
+  ).toEqual([{ fromOrdinal: 13, toOrdinal: 18 }]);
 });

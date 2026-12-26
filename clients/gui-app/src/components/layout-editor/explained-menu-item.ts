@@ -1,6 +1,6 @@
 /**
  * A menu item that is OFF but says why, and stays reachable: the
- * held-elsewhere "Customize layout..." and the rail's last shown panel. Its
+ * held-elsewhere "Customize Layout" and the rail's last shown panel. Its
  * label is `ExplainedMenuItemLabel` (`explained-menu-item-label.tsx`).
  *
  * Radix's `disabled` takes an item out of roving focus, so a keyboard or

@@ -19,7 +19,8 @@ export const botIdSchema = lazySchema(() =>
 );
 
 /**
- * What a chat of a task is, as the host that created it stated it once:
+ * What a chat of a task is, as the host that owns it states it. It starts as
+ * below, and a person can change it later (`epic.changeChatRole`):
  *
  * - `bot`: a person's chat (a person's copy of another chat and a chat on an
  *   artifact included), or one an agent of another task started.

@@ -1,3 +1,4 @@
+import { retireDrawnRows, releaseHiddenScreens } from "./drawn-screen";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
@@ -202,11 +203,13 @@ import {
   applyRangeResponse,
   applySkeletonChunk,
   applyWindowedSnapshot,
+  changedPrefixBodies,
   appendLiveRecords,
   bodyInvalidatingOrdinals,
   classifyRewrittenRows,
   currentRangePart,
   EAGER_TAIL_ROW_COUNT,
+  MAX_HISTORY_READ_ROWS,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
   heldMessageCopy,
@@ -224,6 +227,8 @@ import {
   planPassiveFollowBodyRefresh,
   planTranscriptHydration,
   provenRangePart,
+  replacementOrdinal,
+  rangeCoveredByPrefix,
   reuseCachedRows,
   firstGapWithoutCarry,
   activeTurnOrdinalsOf,
@@ -1866,6 +1871,15 @@ function countPreSnapshotRetry(
 /** What came of asking for a page: `"waiting"` sent nothing, and may later. */
 export type OlderFocusedRowsRead = "asked" | "waiting" | "done";
 
+export interface RestoringWithdrawnOrigin {
+  readonly messageId: string;
+  readonly timestamp: number;
+  readonly sender: OpenChatQueuedPromptItem["sender"];
+  readonly attachments: ReadonlyArray<Attachment> | null;
+  readonly browserAnnotations: ReadonlyArray<Attachment>;
+  readonly settings: ChatRunSettings | null;
+}
+
 export interface ChatSessionState {
   readonly sendWouldQueue?: boolean;
   readonly pendingTurn?: PendingTurn | null;
@@ -2037,6 +2051,19 @@ export interface ChatSessionState {
    * `peekMessageDeliveryRestoration`.
    */
   readonly messageDelivery: ChatMessageDeliveryV169 | null;
+  /**
+   * The single withdrawn opening in {@link ChatSessionState.messageDelivery}
+   * still being written back into this client's composer, or `null` once the
+   * draft write lands, a visible save-failure action takes over, the delivery
+   * is superseded, or the store is disposed.
+   */
+  readonly restoringWithdrawnMessageId: string | null;
+  /**
+   * Preserved sender, timestamp, and attachment metadata for
+   * {@link ChatSessionState.restoringWithdrawnMessageId} so transcript
+   * projection keeps the row in place without render-time state.
+   */
+  readonly restoringWithdrawnOrigin: RestoringWithdrawnOrigin | null;
   /**
    * A withdrawn opening this client put back in its composer and has not yet
    * told the host about (`messageDeliveryRestored`). Kept until that action is
@@ -2876,7 +2903,7 @@ export interface ChatSessionState {
    * same range are absorbed here, and an identical planned request is not
    * re-sent while the one in flight is unanswered.
    */
-  reportVisibleTranscriptRange: (range: OrdinalRange | null) => void;
+  reportVisibleTranscriptRange: (range: ViewportRange | null) => void;
   /**
    * Asks once more for the rows this transcript waits for, its newest above
    * all, without waiting out the answer that is overdue. That one still counts
@@ -3250,6 +3277,12 @@ export interface ChatSessionState {
     restoredHere: boolean,
   ) => void;
   /**
+   * Ends the transcript hold for `messageId`'s withdrawn row when a visible
+   * draft-save failure action takes over, guarded by the current `messageId`,
+   * while leaving the prompt claimable for Retry.
+   */
+  releaseMessageDeliveryRestoreHold: (messageId: string) => void;
+  /**
    * Registers what a mounted composer of this chat would restore into now
    * (`null` while it cannot take a restore), until the returned call; bound
    * in the commit that mounts it, so no frame can find a mounted composer
@@ -3438,6 +3471,8 @@ interface StreamNotificationAttempt {
 }
 
 export interface ChatSessionStoreHandle {
+  /** Live streams only. A previous refusal is history once another try starts. */
+  readonly awaitingRetryAfterRefusal?: () => boolean;
   readonly waitingTriggers?: WaitingTriggers;
   readonly savedSecrets?: SavedSecrets;
   /** The windows of the chat's two views. Absent on a published copy. */
@@ -3521,10 +3556,14 @@ const VIEWPORT_READ_CONCURRENCY = 2;
 const VIEWPORT_SETTLE_MS = 100;
 const VIEWPORT_PRESSURE_SETTLE_MS = 750;
 
+export interface ViewportRange extends OrdinalRange {
+  /** Speculative rows above the gap never count as visible for eviction or retries. */
+  readonly readAheadFrom?: number | undefined;
+}
+
 // Leave several scroll steps for the next range to arrive. The host also
 // bounds each response by bytes, independently of the number of rows.
 const MIN_MOVING_HISTORY_READ_ROWS = 50;
-const MAX_HISTORY_READ_ROWS = 80;
 const HISTORY_READ_STEPS = 5;
 const UPCOMING_READ_SUPPRESS_MS = 750;
 
@@ -4334,6 +4373,118 @@ function messageDeliveryNames(
  * when the host's own removal arrives - on the windowed line that is a reindex
  * and a resnapshot later.
  */
+function fallbackWithdrawnOriginTimestamp(
+  next: Pick<ChatSessionState, "chat" | "messages" | "queue">,
+): number {
+  let afterHistory: number | null = null;
+  for (const row of next.messages) {
+    if (afterHistory === null || row.timestamp > afterHistory) {
+      afterHistory = row.timestamp;
+    }
+  }
+  let beforeQueue: number | null = null;
+  for (const item of next.queue.items) {
+    if (beforeQueue === null || item.createdAt < beforeQueue) {
+      beforeQueue = item.createdAt;
+    }
+  }
+  if (afterHistory !== null && beforeQueue !== null) {
+    return beforeQueue > afterHistory + 1
+      ? afterHistory + 1
+      : (afterHistory + beforeQueue) / 2;
+  }
+  if (beforeQueue !== null) return beforeQueue - 1;
+  if (afterHistory !== null) return afterHistory + 1;
+  return next.chat?.updatedAt ?? next.chat?.createdAt ?? 1;
+}
+
+function originFromSessionSlice(
+  slice: Pick<ChatSessionState, "messages" | "pendingUserMessages" | "queue">,
+  messageId: string,
+): RestoringWithdrawnOrigin | null {
+  const pending = slice.pendingUserMessages.find(
+    (item) => item.messageId === messageId,
+  );
+  if (pending !== undefined) {
+    return {
+      messageId,
+      timestamp: pending.timestamp,
+      sender: pending.sender,
+      attachments: pending.attachments,
+      browserAnnotations: pending.attachments.filter(
+        (attachment) => attachment.kind === "browser-annotation",
+      ),
+      settings: pending.settings,
+    };
+  }
+  for (const row of slice.messages) {
+    if (
+      row.role === "user" &&
+      row.messageId === messageId &&
+      row.message.kind === "user"
+    ) {
+      return {
+        messageId,
+        timestamp: row.timestamp,
+        sender: row.sender,
+        attachments: null,
+        browserAnnotations: row.message.browserAnnotations,
+        settings: null,
+      };
+    }
+  }
+  for (const item of slice.queue.items) {
+    if (
+      item.kind === "prompt" &&
+      item.messageId === messageId &&
+      item.message.kind === "user"
+    ) {
+      return {
+        messageId,
+        timestamp: item.createdAt,
+        sender: item.sender,
+        attachments: null,
+        browserAnnotations: item.message.browserAnnotations,
+        settings: item.settings,
+      };
+    }
+  }
+  return null;
+}
+
+function captureRestoringWithdrawnOrigin(
+  previous: Pick<
+    ChatSessionState,
+    "messages" | "pendingUserMessages" | "queue" | "restoringWithdrawnOrigin"
+  >,
+  next: Pick<
+    ChatSessionState,
+    "access" | "chat" | "messages" | "pendingUserMessages" | "queue"
+  >,
+  restoringId: string | null,
+  fallbackUserId: string | null,
+): RestoringWithdrawnOrigin | null {
+  if (restoringId === null) return null;
+  if (previous.restoringWithdrawnOrigin?.messageId === restoringId) {
+    return previous.restoringWithdrawnOrigin;
+  }
+  return (
+    originFromSessionSlice(previous, restoringId) ??
+    originFromSessionSlice(next, restoringId) ?? {
+      messageId: restoringId,
+      timestamp: fallbackWithdrawnOriginTimestamp(next),
+      sender: {
+        type: "user",
+        userId:
+          next.access?.ownerUserId ?? next.chat?.userId ?? fallbackUserId ?? "",
+      },
+      attachments: null,
+      browserAnnotations: [],
+      settings: null,
+    }
+  );
+}
+
 export function withdrawnMessageDeliveryId(
   delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
@@ -4986,6 +5137,19 @@ function chatStoreStanding(
   };
 }
 
+// Process a completed index in the store, before a second reset can
+// overtake the renderer. Both snapshot and ordinary publications come here.
+function retireMissingScreenRows(window: TranscriptWindow): void {
+  if (window.skeletonComplete && !window.invalidated) {
+    retireDrawnRows(
+      window.screenScope,
+      (id) =>
+        replacementOrdinal(skeletonOrdinalByRowId(window.skeleton), id) ===
+          undefined || window.unavailableRowIds.includes(id),
+    );
+  }
+}
+
 function buildChatSessionStore(
   options: ChatSessionStoreOptions,
   shared: ChatStoreShared,
@@ -5146,6 +5310,9 @@ function buildChatSessionStore(
   let recencyStamp = 0;
   let disposed = false;
   let streamClient: ChatStreamClientHandle | null = null;
+  // The tile retains preSnapshotRetries for its clock and error report. Task
+  // readiness may only interrupt the current refusal, never a later request.
+  let awaitingRetryAfterRefusal = false;
   // The connection epoch on which the host sent an answer no conforming host
   // sends. Reads on that connection declare nothing, so the host costs one
   // timeout per connection; a resume that holds the connection keeps the stop.
@@ -6216,6 +6383,39 @@ function buildChatSessionStore(
   if (inheritedDeliveryRestoreAck !== null) {
     handledMessageDeliveryIds.add(inheritedDeliveryRestoreAck.messageId);
   }
+  const releasedDeliveryRestoreHoldIds = new Set<string>();
+
+  const computeRestoringWithdrawnMessageId = (
+    candidate: Pick<ChatSessionState, "access" | "messageDelivery">,
+  ): string | null => {
+    if (disposed) return null;
+    const delivery = candidate.messageDelivery;
+    if (delivery === null || delivery.state.phase !== "withdrawn") {
+      return null;
+    }
+    const { messageId } = delivery;
+    if (
+      delivery.state.restore === null ||
+      handledMessageDeliveryIds.has(messageId) ||
+      releasedDeliveryRestoreHoldIds.has(messageId) ||
+      !messageDeliveryIsFrom(candidate, options.userId)
+    ) {
+      return null;
+    }
+    if (
+      readPersistedDeliveryRestoreAck(chatDraftScope)?.messageId === messageId
+    ) {
+      handledMessageDeliveryIds.add(messageId);
+      return null;
+    }
+    if (
+      delivery.state.restoreClaimed &&
+      !watchedMessageDeliveryIds.has(messageId)
+    ) {
+      return null;
+    }
+    return messageId;
+  };
 
   /**
    * Send the acknowledgement a restored opening still owes, if it can go now.
@@ -6299,6 +6499,7 @@ function buildChatSessionStore(
   };
 
   const closeStreamClient = (): void => {
+    awaitingRetryAfterRefusal = false;
     if (streamClient === null) return;
     const client = streamClient;
     streamClient = null;
@@ -6315,6 +6516,7 @@ function buildChatSessionStore(
   const store = create<ChatSessionState>()((rawSet, get) => {
     let openTiming: OpenStreamMark | undefined;
     const finishOpen = (outcome: "snapshot" | "failed"): void => {
+      awaitingRetryAfterRefusal = false;
       if (!openTiming) return;
       if (outcome === "snapshot") openTiming.receive(outcome);
       else openTiming.failed();
@@ -6327,7 +6529,23 @@ function buildChatSessionStore(
         const patch = typeof update === "function" ? update(state) : update;
         if (patch === state) return state;
         const next = { ...state, ...patch };
-        return { ...patch, ...reconcileSendState(state, next) };
+        const restoringId = computeRestoringWithdrawnMessageId(next);
+        const restoringOrigin = captureRestoringWithdrawnOrigin(
+          state,
+          next,
+          restoringId,
+          options.userId,
+        );
+        return {
+          ...patch,
+          ...(restoringId === state.restoringWithdrawnMessageId
+            ? {}
+            : { restoringWithdrawnMessageId: restoringId }),
+          ...(restoringOrigin === state.restoringWithdrawnOrigin
+            ? {}
+            : { restoringWithdrawnOrigin: restoringOrigin }),
+          ...reconcileSendState(state, next),
+        };
       });
       flushHeldStop();
     };
@@ -8920,6 +9138,8 @@ function buildChatSessionStore(
      * duplicate rows.
      */
     let windowedLine = false;
+    // Epoch numbers can be reused by another subscription to the same chat.
+    let suffixStream: number | null = null;
 
     /**
      * The witnessed image-resolution write stream - the directional evidence
@@ -8940,7 +9160,7 @@ function buildChatSessionStore(
      * not the connection), and the timeline re-reports on its next
      * viewability pass anyway.
      */
-    let visibleTranscriptRange: OrdinalRange | null = null;
+    let visibleTranscriptRange: ViewportRange | null = null;
     let suppressViewportReadAhead = false;
     let olderReadRows = 0;
     // Whether the page above the first view of a Focused index is still to be
@@ -9051,6 +9271,7 @@ function buildChatSessionStore(
       readonly range: OrdinalRange;
       readonly deadline: number;
       readonly speculative: boolean;
+      readonly fillingSilentTail?: boolean;
     }
     let inFlightHydrationRequest: HydrationRequest | null = null;
     // A required row can temporarily take over the wait for the final row.
@@ -9741,8 +9962,28 @@ function buildChatSessionStore(
       return false;
     };
 
+    // A first layout can briefly report the head during a silent tail
+    // read. Coalesce it like a fast scroll. A real move gets a fresh
+    // plan at the end of the same short viewport settle interval.
+    const silentTailSettle = (): number => {
+      const active = inFlightHydrationRequest;
+      const visible = visibleTranscriptRange;
+      if (!active || !visible || active.epoch !== get().transcriptWindow.epoch)
+        return 0;
+      if (
+        !active.fillingSilentTail &&
+        !fillingSilentTail(get().transcriptWindow)
+      )
+        return 0;
+      return visible.fromOrdinal < active.range.fromOrdinal ||
+        visible.toOrdinal > active.range.toOrdinal
+        ? viewportDemandAt + VIEWPORT_SETTLE_MS
+        : 0;
+    };
+
     const viewportSettleDueAt = (now: number): number => {
-      if (hydrationRequestMarks.size < VIEWPORT_READ_CONCURRENCY) return 0;
+      if (hydrationRequestMarks.size < VIEWPORT_READ_CONCURRENCY)
+        return silentTailSettle();
       let pending = 0;
       let current = 0;
       let viewportCurrent = 0;
@@ -9765,7 +10006,8 @@ function buildChatSessionStore(
         if (mark.viewportRead) viewportCurrent += 1;
       }
       const pendingFull = pending >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 2;
-      if (!pendingFull && current < VIEWPORT_READ_CONCURRENCY) return 0;
+      if (!pendingFull && current < VIEWPORT_READ_CONCURRENCY)
+        return silentTailSettle();
       const settleAt = viewportDemandAt + VIEWPORT_SETTLE_MS;
       return latestViewportSentAt !== null &&
         (pendingFull || viewportCurrent > VIEWPORT_READ_CONCURRENCY)
@@ -9876,19 +10118,26 @@ function buildChatSessionStore(
     // fill the view, and most of those draw nothing once loaded. Until the
     // index is complete no older-history read runs ahead of the view, so
     // read a run upwards here, or each few rows cost their own round trip.
+    // A full index used by Focused has no visibility classes, even when
+    // complete. The tile supplies a byte-bounded start for this case.
     const botRunAbove = (
       transcript: TranscriptWindow,
       gap: OrdinalRange,
-      visible: OrdinalRange,
+      visible: ViewportRange,
     ): OrdinalRange | null => {
       if (
-        transcript.skeletonComplete ||
+        (transcript.skeletonComplete &&
+          (transcript.focused !== null ||
+            visible.readAheadFrom === undefined)) ||
         gap.fromOrdinal !== visible.fromOrdinal ||
-        gap.toOrdinal >= visible.toOrdinal
+        (visible.readAheadFrom === undefined &&
+          gap.toOrdinal >= visible.toOrdinal)
       )
         return null;
       const run = transcriptHydrationGaps(transcript, {
-        fromOrdinal: Math.max(0, gap.toOrdinal - EAGER_TAIL_ROW_COUNT),
+        fromOrdinal:
+          visible.readAheadFrom ??
+          Math.max(0, gap.toOrdinal - EAGER_TAIL_ROW_COUNT),
         toOrdinal: gap.toOrdinal,
       }).at(-1);
       return run !== undefined && run.fromOrdinal < gap.fromOrdinal
@@ -9911,7 +10160,8 @@ function buildChatSessionStore(
         visible === null ||
         planned === null ||
         required.includes(planned.fromOrdinal) ||
-        effectiveChatRole(state).kind !== "bot"
+        (visible.readAheadFrom === undefined &&
+          effectiveChatRole(state).kind !== "bot")
       )
         return planned;
       return (
@@ -10062,7 +10312,10 @@ function buildChatSessionStore(
       };
     };
 
-    const resetHydration = (interviewEpoch: number | null): void => {
+    const resetHydration = (
+      interviewEpoch: number | null,
+      keep: ReadonlySet<string>,
+    ): void => {
       clearViewportSettle();
       viewportDemandAt = 0;
       clearUpcomingRead();
@@ -10070,7 +10323,14 @@ function buildChatSessionStore(
       pageAheadOwed = true;
       olderPage = null;
       suppressViewportReadAhead = false;
-      clearInFlightHydration();
+      const waiting = inFlightHydrationRequest;
+      if (
+        waiting !== null &&
+        keep.has(waiting.requestId) &&
+        interviewEpoch !== null
+      )
+        awaitHydration({ ...waiting, epoch: interviewEpoch });
+      else clearInFlightHydration();
       pendingTail = null;
       passiveFollowDemands.clear();
       for (const timer of passiveRetryTimers.values())
@@ -10078,11 +10338,17 @@ function buildChatSessionStore(
       passiveRetryTimers.clear();
       servedPrefix = null;
       if (interviewEpoch === null) retiredReads.clear();
-      else
-        for (const id of hydrationRequestMarks.keys())
+      for (const [id, mark] of hydrationRequestMarks) {
+        if (interviewEpoch !== null && keep.has(id)) {
+          if (mark.wait !== null)
+            mark.wait = { ...mark.wait, epoch: interviewEpoch };
+          continue;
+        }
+        if (interviewEpoch !== null)
           retireRangeRead(id, "reset", recovery.range(id)?.declaration ?? null);
-      hydrationRequestMarks.clear();
-      observedTurnWriteMarks.clear();
+        hydrationRequestMarks.delete(id);
+      }
+      if (keep.size === 0) observedTurnWriteMarks.clear();
       // The old requests lose authority at a restream. An unconfirmed
       // decision for the same durable record still needs a compatible body.
       setObservedInterviewEpoch(interviewEpoch);
@@ -10242,7 +10508,7 @@ function buildChatSessionStore(
       return true;
     };
 
-    const upcomingReadCanCover = (
+    const upcomingReadOverlap = (
       id: string,
       mark: HydrationRequestMark,
       target: {
@@ -10250,67 +10516,92 @@ function buildChatSessionStore(
         readonly transcript: TranscriptWindow;
         readonly now: number;
       },
-    ): number => {
+    ): (OrdinalRange & { expiresAt: number }) | null => {
       const { range, transcript, now } = target;
       const { sentAt, write, partialRewrites, wait } = mark;
-      const expiresAt = sentAt + UPCOMING_READ_SUPPRESS_MS;
+      if (wait === null) return null;
+      const expiresAt = Math.min(
+        wait.deadline,
+        sentAt + UPCOMING_READ_SUPPRESS_MS,
+      );
       if (
-        wait === null ||
         partialRewrites !== null ||
         expiresAt <= now ||
-        wait.deadline <= now ||
         wait.epoch !== transcript.epoch ||
-        write !== activeTurnWriteMark ||
-        wait.range.fromOrdinal > range.fromOrdinal ||
-        wait.range.toOrdinal < range.toOrdinal
+        write !== activeTurnWriteMark
       )
-        return 0;
+        return null;
+      const fromOrdinal = Math.max(wait.range.fromOrdinal, range.fromOrdinal);
+      const toOrdinal = Math.min(wait.range.toOrdinal, range.toOrdinal);
+      if (fromOrdinal >= toOrdinal) return null;
+      // Only ordinary viewport reads can split another visible read.
+      if (
+        (!mark.viewportRead || wait.speculative || !mark.completeIndex) &&
+        (fromOrdinal !== range.fromOrdinal || toOrdinal !== range.toOrdinal)
+      )
+        return null;
       const entry = liveHydrationEntry(id, mark, now);
       if (
         entry === undefined ||
         entry.superseded === "all" ||
         entry.superseded.size !== 0 ||
-        !fitsSingleRangeHint(
-          transcript,
-          wait.range.fromOrdinal,
-          range.toOrdinal,
-        )
+        !fitsSingleRangeHint(transcript, wait.range.fromOrdinal, toOrdinal)
       )
-        return 0;
-      return expiresAt;
+        return null;
+      return { fromOrdinal, toOrdinal, expiresAt };
     };
 
-    // Suppress a duplicate visible ask only briefly while a recent covering
-    // read is in flight, so truncation or a dropped reply cannot block visible
-    // rows until the full request timeout.
-    const holdForUpcomingRead = (
+    const gapOutsideUpcomingReads = (
       range: OrdinalRange,
       transcript: TranscriptWindow,
-      now: number,
-    ): boolean => {
-      if (
-        !transcript.skeletonComplete ||
-        range.toOrdinal >= transcriptTailEnd(transcript) ||
-        writingTurnId() !== null
-      )
-        return false;
-      let suppressUntil = 0;
+    ): OrdinalRange | null => {
+      const now = performance.now();
+      const overlaps: OrdinalRange[] = [];
+      let suppressUntil = Infinity;
       for (const [id, mark] of hydrationRequestMarks) {
-        suppressUntil = Math.max(
-          suppressUntil,
-          upcomingReadCanCover(id, mark, { range, transcript, now }),
+        const overlap = upcomingReadOverlap(id, mark, {
+          range,
+          transcript,
+          now,
+        });
+        if (overlap === null) continue;
+        overlaps.push(overlap);
+        suppressUntil = Math.min(suppressUntil, overlap.expiresAt);
+      }
+      if (overlaps.length === 0) return range;
+      // The viewport planner starts at the first unseated gap. Send the
+      // last uncovered piece first, so if the middle lands it can still
+      // find the earlier piece without waiting for this answer.
+      const gaps: OrdinalRange[] = [];
+      let { fromOrdinal } = range;
+      overlaps.sort((a, b) => a.fromOrdinal - b.fromOrdinal);
+      for (const covered of overlaps) {
+        if (covered.fromOrdinal > fromOrdinal)
+          gaps.push({ fromOrdinal, toOrdinal: covered.fromOrdinal });
+        fromOrdinal = Math.max(fromOrdinal, covered.toOrdinal);
+      }
+      if (fromOrdinal < range.toOrdinal)
+        gaps.push({ fromOrdinal, toOrdinal: range.toOrdinal });
+
+      // A split can expose hidden rows at either edge in Focused.
+      const visibleGaps =
+        transcript.focused === null
+          ? gaps
+          : gaps.flatMap((gap) => transcriptHydrationGaps(transcript, gap));
+      // Wake for a covering read or work still unsent. When this send
+      // completes coverage, its normal deadline owns recovery. Repeatedly
+      // waking for each other's expiry would alternate lost reads forever.
+      if (visibleGaps.length !== 1) {
+        clearUpcomingRead();
+        upcomingReadTimer = window.setTimeout(
+          () => {
+            upcomingReadTimer = null;
+            if (!disposed && windowedLine) requestPlannedHydration();
+          },
+          Math.max(0, suppressUntil - now),
         );
       }
-      if (suppressUntil <= now) return false;
-      clearUpcomingRead();
-      upcomingReadTimer = window.setTimeout(
-        () => {
-          upcomingReadTimer = null;
-          if (!disposed && windowedLine) requestPlannedHydration();
-        },
-        Math.max(0, suppressUntil - now),
-      );
-      return true;
+      return visibleGaps.at(-1) ?? null;
     };
 
     const keepPendingTailWait = (
@@ -10342,6 +10633,40 @@ function buildChatSessionStore(
       return true;
     };
 
+    const fillingSilentTail = (window: TranscriptWindow): boolean =>
+      window.focused === null &&
+      visibleTranscriptRange?.readAheadFrom !== undefined;
+
+    const readsSilentTail = (
+      transcript: TranscriptWindow,
+      options: { readonly required: boolean; readonly passive: boolean },
+      tail: boolean,
+    ): boolean =>
+      !tail &&
+      !options.required &&
+      !options.passive &&
+      fillingSilentTail(transcript);
+
+    // A hint can grow or shrink without moving the visible gap. Do not
+    // replace a page already answering that gap.
+    const waitForSilentTail = (
+      window: TranscriptWindow,
+      range: OrdinalRange,
+    ): boolean => {
+      const active = inFlightHydrationRequest;
+      return (
+        active !== null &&
+        active.epoch === window.epoch &&
+        range.toOrdinal < window.rowCount &&
+        visibleTranscriptRange !== null &&
+        active.range.fromOrdinal <=
+          Math.max(range.fromOrdinal, visibleTranscriptRange.fromOrdinal) &&
+        active.range.toOrdinal >=
+          Math.min(range.toOrdinal, visibleTranscriptRange.toOrdinal) &&
+        (active.fillingSilentTail === true || fillingSilentTail(window))
+      );
+    };
+
     const keepHydrationWait = (
       range: OrdinalRange,
       transcript: TranscriptWindow,
@@ -10357,15 +10682,58 @@ function buildChatSessionStore(
       )
         return true;
       const now = performance.now();
-      if (!options.passive && resumeMatchingRead(range, transcript.epoch, now))
-        return true;
       if (
         !options.passive &&
         !options.required &&
-        holdForUpcomingRead(range, transcript, now)
+        waitForSilentTail(transcript, range)
       )
         return true;
+      if (!options.passive && resumeMatchingRead(range, transcript.epoch, now))
+        return true;
       return keepPendingTailWait(range, transcript, now);
+    };
+
+    const uncoveredRead = (
+      range: OrdinalRange,
+      transcript: TranscriptWindow,
+      plan: {
+        readonly required: boolean;
+        readonly passive: boolean;
+        readonly speculative: boolean;
+      },
+    ): OrdinalRange | null => {
+      const waiting = keepHydrationWait(range, transcript, plan);
+      if (
+        plan.required ||
+        plan.speculative ||
+        !transcript.skeletonComplete ||
+        range.toOrdinal >= transcriptTailEnd(transcript) ||
+        writingTurnId() !== null
+      )
+        return waiting ? null : range;
+      const missing = waiting
+        ? null
+        : gapOutsideUpcomingReads(range, transcript);
+      const visible = visibleTranscriptRange;
+      if (
+        missing !== null ||
+        visible === null ||
+        range.fromOrdinal < visible.fromOrdinal ||
+        range.toOrdinal >= visible.toOrdinal
+      )
+        return missing;
+
+      // A short answer can leave a hole after the pending first gap.
+      // Look past it while that request is still on the wire.
+      for (const later of transcriptHydrationGaps(transcript, {
+        fromOrdinal: range.toOrdinal,
+        toOrdinal: visible.toOrdinal,
+      })) {
+        if (keepHydrationWait(later, transcript, plan)) continue;
+        const uncovered = gapOutsideUpcomingReads(later, transcript);
+        if (uncovered !== null) return uncovered;
+      }
+      return null;
     };
 
     const passiveReadMatches = (
@@ -11265,26 +11633,29 @@ function buildChatSessionStore(
         tryCache: boolean;
       },
     ): OrdinalRange | null => {
-      const ordinary =
+      const cacheable =
         !plan.passive &&
         !plan.required &&
         next.toOrdinal < transcriptTailEnd(window) &&
         canReuseHeldRecords(client);
       const gap =
-        ordinary && !window.skeletonComplete
+        cacheable && !window.skeletonComplete
           ? firstGapWithoutCarry(
               window,
               next,
               plan.speculative ? null : visibleTranscriptRange,
             )
           : next;
-      if (gap === null || keepHydrationWait(gap, window, plan)) return null;
-      if (!ordinary || !window.skeletonComplete) return gap;
+      if (gap === null) return null;
+      const missing = uncoveredRead(gap, window, plan);
       if (
+        missing === null ||
+        !cacheable ||
+        !window.skeletonComplete ||
         (!plan.tryCache && !plan.speculative) ||
-        !restoreCachedPage(client, window, next)
+        !restoreCachedPage(client, window, missing)
       )
-        return next;
+        return missing;
       // An ordinary hit can expose one read-ahead page. Never keep
       // reopening a gap that eviction just made again.
       if (plan.tryCache) sendPlannedHydration(false);
@@ -11327,7 +11698,6 @@ function buildChatSessionStore(
         tryCache,
       });
       if (next === null) return;
-      clearUpcomingRead();
       const requestId = uuidv4();
       const now = performance.now();
       const isTail = next.toOrdinal === transcriptTailEnd(transcriptWindow);
@@ -11337,6 +11707,7 @@ function buildChatSessionStore(
         range: next,
         deadline: now + HYDRATION_REQUEST_TIMEOUT_MS,
         speculative: ordinary === null && passive === null,
+        fillingSilentTail: readsSilentTail(transcriptWindow, options, isTail),
       };
       if (passive !== null)
         registerPassiveRead(passive, request, transcriptWindow);
@@ -11735,6 +12106,18 @@ function buildChatSessionStore(
         read?.declaration ?? null,
         streamClient?.heldRecordsLine() ?? null,
       );
+      // Only a request retained through every intervening bridge can
+      // answer in an older coordinate space. All normal write, identity
+      // and record checks still apply after translating the epoch.
+      const held = recovery.range(range.requestId);
+      if (
+        complete !== null &&
+        held !== undefined &&
+        held.requestedEpoch === complete.epoch &&
+        complete.fromOrdinal >= held.range.fromOrdinal &&
+        complete.fromOrdinal + complete.rowIds.length <= held.range.toOrdinal
+      )
+        return { ...complete, epoch: held.epoch };
       if (complete !== null) return complete;
       if (read !== undefined) heldRecordsStoppedAt = connectionEpoch;
       appLogger.warn(
@@ -12460,14 +12843,22 @@ function buildChatSessionStore(
     /** {@link ChatSessionState.reportVisibleTranscriptRange}'s implementation;
      *  hoisted beside the planner it drives rather than defined inline in the
      *  state object two thousand lines below. */
-    const applyVisibleTranscriptRange = (range: OrdinalRange | null): void => {
+    const applyVisibleTranscriptRange = (range: ViewportRange | null): void => {
       const unchanged =
         (range === null && visibleTranscriptRange === null) ||
         (range !== null &&
           visibleTranscriptRange !== null &&
           range.fromOrdinal === visibleTranscriptRange.fromOrdinal &&
           range.toOrdinal === visibleTranscriptRange.toOrdinal);
-      if (unchanged) return;
+      if (unchanged) {
+        // A tab can change visibility without moving. Change only the hint,
+        // preserving any suppression after a stale or truncated answer.
+        if (visibleTranscriptRange?.readAheadFrom !== range?.readAheadFrom) {
+          visibleTranscriptRange = range;
+          if (range?.readAheadFrom !== undefined) requestPlannedHydration();
+        }
+        return;
+      }
       const transcript = get().transcriptWindow;
       olderReadRows = olderHistoryReadRows(
         visibleTranscriptRange,
@@ -12643,6 +13034,7 @@ function buildChatSessionStore(
         >
       > | null,
     ): void => {
+      retireMissingScreenRows(window);
       const previousWindow = get().transcriptWindow;
       pruneFencedInterviewProgress(window);
       const records = hydratedRecords(window);
@@ -12709,6 +13101,8 @@ function buildChatSessionStore(
             ],
           };
         }
+        if (overBytes > 0)
+          releaseHiddenScreens(state.transcriptWindow.screenScope);
         const current = estimatedTranscriptWindowBytes(state.transcriptWindow);
         const { window, outcome } = evictChatWindowForAccountant(
           state.transcriptWindow,
@@ -13287,8 +13681,11 @@ function buildChatSessionStore(
       } = snapshot;
       const evidence = snapshotInterviewEvidence(before, snapshot);
       const window = applyWindowedSnapshot(
-        before,
+        snapshot.indexSuffix?.base && suffixStream !== connectionEpoch
+          ? { ...before, indexRevisionRebuilding: true }
+          : before,
         {
+          indexSuffix: snapshot.indexSuffix,
           epoch,
           rowCount,
           indexRevision,
@@ -13439,6 +13836,7 @@ function buildChatSessionStore(
       proof: SnapshotProof | null,
       aux: Partial<ChatSessionState>,
     ): void => {
+      retireMissingScreenRows(window);
       if (!isTailHydrated(window)) {
         const records = hydratedRecords(window);
         noteQueueEditContent(records.messages, null);
@@ -13594,20 +13992,29 @@ function buildChatSessionStore(
       retiredReads.hold(answer);
     };
 
-    const indexIsComplete = (): boolean => {
-      const { skeletonComplete, invalidated } = get().transcriptWindow;
-      return skeletonComplete && !invalidated;
+    // A restart can merge chunks into a populated array. Only a contiguous
+    // prefix from this connection can prove a body before the final chunk.
+    // Keep the original answer pinned if its peer slices are still to come.
+    const canJudgeAnswer = (answer: HeldRangeAnswer): boolean => {
+      const window = get().transcriptWindow;
+      if (window.invalidated) return false;
+      if (window.skeletonComplete) return true;
+      const through = window.skeletonStreamCoveredThrough;
+      if (
+        !through ||
+        answer.range.epoch > window.epoch ||
+        answer.reason === "untracked" ||
+        answer.reason === "partial-rewrite"
+      )
+        return false;
+      return rangeCoveredByPrefix(window, answer.range);
     };
 
-    /**
-     * Seat the rows of an answer that the complete index proves current.
-     *
-     * Nothing the request recorded is used: its ordinals and its age belong to
-     * an index that was replaced.
-     */
+    /** Coverage is known. A digest mismatch is final for this answer. */
     const seatProvenRows = (answer: HeldRangeAnswer): void => {
+      const current = get().transcriptWindow;
       const { part, seated, writing } = provenRangePart(
-        get().transcriptWindow,
+        current,
         answer.range,
         writingTurnId(),
       );
@@ -13647,12 +14054,11 @@ function buildChatSessionStore(
           heldAnswerLogFields(answer),
         );
         keepServedRecords(answer.range, false);
-      } else if (indexIsComplete()) {
-        keepServedRecords(answer.range, false);
-        seatProvenRows(answer);
       } else {
-        holdRangeAnswer(answer);
+        const ready = canJudgeAnswer(answer);
+        if (!ready) holdRangeAnswer(answer);
         keepServedRecords(answer.range, false);
+        if (ready) seatProvenRows(answer);
       }
     };
 
@@ -13702,8 +14108,7 @@ function buildChatSessionStore(
      * rows whether it lands before, during or after a rebuild.
      */
     const seatHeldAnswers = (): void => {
-      if (!indexIsComplete()) return;
-      const answers = retiredReads.takeHeld();
+      const answers = retiredReads.takeHeld(canJudgeAnswer);
       if (answers.length === 0) return;
       for (const answer of answers) seatProvenRows(answer);
       settleRangeRecordCache(
@@ -13851,7 +14256,8 @@ function buildChatSessionStore(
       // (`extra` below), and fall back to the legacy shape the discriminator
       // now reports.
       windowedLine = false;
-      resetHydration(null);
+      suffixStream = null;
+      resetHydration(null, new Set());
       rangeRecordCache.clear();
       clearStreamCompletionWatchdog();
       // Not merely unawaited: this line no longer HAS ordinals, so an answer
@@ -15329,6 +15735,62 @@ function buildChatSessionStore(
         : null;
     }
 
+    const ignoreSnapshot = (
+      frame: ChatWindowedSnapshotFrame,
+      heldEpoch: number,
+    ): boolean => {
+      const { indexSuffix, transcriptEpoch, indexRevision } = frame.snapshot;
+      if (indexSuffix?.base && transcriptEpoch <= heldEpoch) {
+        // Only this subscription can identify a duplicate. On reconnect a
+        // new producer may have restarted its counters at the same number.
+        if (suffixStream !== connectionEpoch)
+          requestResnapshotOnceForEpoch(heldEpoch);
+        return true;
+      }
+      return isStaleSnapshotEpoch(heldEpoch, transcriptEpoch, indexRevision);
+    };
+
+    const recoverMissedSuffix = (
+      frame: ChatWindowedSnapshotFrame,
+      window: TranscriptWindow,
+    ): void => {
+      if (frame.snapshot.indexSuffix?.base && window.invalidated)
+        requestResnapshotOnceForEpoch(window.epoch);
+    };
+
+    const crossSnapshotBoundary = (
+      frame: ChatWindowedSnapshotFrame,
+      before: TranscriptWindow,
+      window: TranscriptWindow,
+    ): void => {
+      const suffix = frame.snapshot.indexSuffix;
+      const keepRequests = new Set<string>();
+      if (suffix?.base && !window.invalidated && window.skeletonComplete) {
+        const changed = changedPrefixBodies(before, suffix);
+        for (const [id, mark] of hydrationRequestMarks) {
+          const read = recovery.range(id);
+          if (
+            mark.connectionEpoch === connectionEpoch &&
+            read?.epoch === suffix.base.epoch &&
+            read.range.toOrdinal <= suffix.fromOrdinal &&
+            !changed.some(
+              (at) => at >= read.range.fromOrdinal && at < read.range.toOrdinal,
+            )
+          )
+            keepRequests.add(id);
+        }
+      }
+      if (frame.snapshot.indexRevision === null) {
+        suffixStream = suffix?.base === null ? connectionEpoch : null;
+      }
+      resetHydration(window.epoch, keepRequests);
+      recovery.authorityBoundary({
+        epoch: window.epoch,
+        announcesRebuild: frame.snapshot.indexRevision === null,
+        keepRequests,
+      });
+    };
+
     const callbacks: Omit<ChatStreamCallbacks, "onConnectionStatus"> & {
       readonly applyStatus: (
         event: ChatStreamStatus,
@@ -15515,15 +15977,7 @@ function buildChatSessionStore(
         }
         const { focusedIndex } = frame.snapshot;
         const heldEpoch = heldWindowIn(focusedIndex).epoch;
-        if (
-          isStaleSnapshotEpoch(
-            heldEpoch,
-            frame.snapshot.transcriptEpoch,
-            frame.snapshot.indexRevision,
-          )
-        ) {
-          return;
-        }
+        if (ignoreSnapshot(frame, heldEpoch)) return;
         if (!acceptPoolSnapshot(frame.snapshot)) return;
         forgetRecordsOfOtherIndex(focusedIndex);
         finishOpen("snapshot");
@@ -15642,11 +16096,7 @@ function buildChatSessionStore(
             rebased ||
             window.invalidated)
         ) {
-          resetHydration(window.epoch);
-          recovery.authorityBoundary({
-            epoch: window.epoch,
-            announcesRebuild: frame.snapshot.indexRevision === null,
-          });
+          crossSnapshotBoundary(frame, windowBeforeSnapshot, window);
           // The boundary subsumes the repair obligation, budget included. An
           // authoritative snapshot re-seats the turn's body from the host,
           // which IS the repair the catch-up was asking for - carrying the
@@ -15763,6 +16213,7 @@ function buildChatSessionStore(
           // the new coordinate space with no watchdog at all.
           restartDeadline: frame.snapshot.indexRevision === null || rebased,
         });
+        recoverMissedSuffix(frame, window);
         seatHeldAnswers();
         requestPlannedHydration();
       },
@@ -17897,6 +18348,10 @@ function buildChatSessionStore(
       };
       return {
         onOpenStream: openTiming?.bind,
+        // Mux can send SUBSCRIBE again while still reporting reconnecting.
+        onSubscribeAttempt: guarded(() => {
+          awaitingRetryAfterRefusal = false;
+        }),
         ...(requiredHandshake === undefined
           ? {}
           : { requiredPoolStreamHandshake: requiredHandshake }),
@@ -18012,6 +18467,16 @@ function buildChatSessionStore(
         // one task, so the only thing this reorders against is the rest of that
         // construction, and the epoch bump inside is counted either way.
         onConnectionStatus: (status, reason, retryCause, continuity) => {
+          if (!streamGuard.isCurrent(streamGeneration)) return;
+          // Record in wire order, even when store construction defers status
+          // delivery. The host's sign-in and registration probes retry themselves.
+          awaitingRetryAfterRefusal =
+            status === "reconnecting" &&
+            continuity !== "held" &&
+            retryCause !== null &&
+            retryCause.doorReason !== "owner_sign_in" &&
+            retryCause.doorReason !== "registering" &&
+            (!storeReady || !get().snapshotLoaded);
           const event = {
             status,
             reason,
@@ -18237,6 +18702,8 @@ function buildChatSessionStore(
       events: [],
       queue: EMPTY_QUEUE,
       messageDelivery: null,
+      restoringWithdrawnMessageId: null,
+      restoringWithdrawnOrigin: null,
       unacknowledgedDeliveryRestore:
         inheritedDeliveryRestoreAck === null
           ? null
@@ -20241,10 +20708,22 @@ function buildChatSessionStore(
           messageId
         ) {
           handledMessageDeliveryIds.add(messageId);
+          if (state.restoringWithdrawnMessageId === messageId) {
+            set({
+              restoringWithdrawnMessageId: null,
+              restoringWithdrawnOrigin: null,
+            });
+          }
           return null;
         }
         if (withdrawn.restore === null) {
           handledMessageDeliveryIds.add(messageId);
+          if (state.restoringWithdrawnMessageId === messageId) {
+            set({
+              restoringWithdrawnMessageId: null,
+              restoringWithdrawnOrigin: null,
+            });
+          }
           return null;
         }
         if (
@@ -20274,19 +20753,35 @@ function buildChatSessionStore(
         const { messageId, content } = restoration;
         if (handledMessageDeliveryIds.has(messageId)) return;
         handledMessageDeliveryIds.add(messageId);
+        releasedDeliveryRestoreHoldIds.delete(messageId);
         // Arm 5 of the class in {@link forgetRefusedContentBlobAcks}: the host
         // can withdraw an opening for bytes it no longer holds
         // (`missingHashes`), and the resend of this prompt must not trust the
         // memo that said it did.
         forgetRefusedContentBlobAcks(options.hostId, content);
-        const delivery = get().messageDelivery;
+        const currentState = get();
+        const delivery = currentState.messageDelivery;
         const withdrawn =
           delivery?.messageId === messageId ? delivery.state : null;
-        if (!restoredHere || withdrawn?.phase !== "withdrawn") return;
+        if (!restoredHere || withdrawn?.phase !== "withdrawn") {
+          if (currentState.restoringWithdrawnMessageId === messageId) {
+            set({
+              restoringWithdrawnMessageId: null,
+              restoringWithdrawnOrigin: null,
+            });
+          }
+          return;
+        }
         const { reason } = withdrawn;
         // The restoration slot's feedback, spoken the same way: the prompt is
         // back in the composer and this is why.
         set((current) => ({
+          ...(current.restoringWithdrawnMessageId === messageId
+            ? {
+                restoringWithdrawnMessageId: null,
+                restoringWithdrawnOrigin: null,
+              }
+            : {}),
           errorNotices: appendErrorNotice(
             current.errorNotices,
             {
@@ -20299,8 +20794,27 @@ function buildChatSessionStore(
           ),
         }));
       },
+      releaseMessageDeliveryRestoreHold: (messageId) => {
+        if (disposed || get().messageDelivery?.messageId !== messageId) {
+          return;
+        }
+        releasedDeliveryRestoreHoldIds.add(messageId);
+        if (get().restoringWithdrawnMessageId === messageId) {
+          set({
+            restoringWithdrawnMessageId: null,
+            restoringWithdrawnOrigin: null,
+          });
+        }
+      },
       dispose: () => {
         if (disposed) return;
+        releasedDeliveryRestoreHoldIds.clear();
+        if (get().restoringWithdrawnMessageId !== null) {
+          rawSet({
+            restoringWithdrawnMessageId: null,
+            restoringWithdrawnOrigin: null,
+          });
+        }
         stopExchangePeers();
         stopDisplacedRecovery?.();
         stopResumedHandBackReview();
@@ -20356,7 +20870,7 @@ function buildChatSessionStore(
         unsubscribeLiveCompletionAcknowledgements();
         lease.unregister();
         clearBufferedDeltas();
-        resetHydration(null);
+        resetHydration(null, new Set());
         rangeRecordCache.clear();
         recovery.dropAll();
         forgetCatchUpBudget();
@@ -20545,6 +21059,7 @@ function buildChatSessionStore(
     );
   }
   const handle: ChatSessionStoreHandle = {
+    awaitingRetryAfterRefusal: () => awaitingRetryAfterRefusal,
     transcripts: transcripts?.views,
     setExchangePeers: (peers) => {
       if (exchangePeers.getState().peers !== peers)
