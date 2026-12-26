@@ -649,8 +649,7 @@ describe("ChatDraftTile New bot draft", () => {
     ).toBe(false);
   });
 
-  it("attaches a personal task to the selected team's environment before creating its first bot", async () => {
-    const attach = Promise.withResolvers<{ prepared: true }>();
+  function installTeamDirectory() {
     const cloudCalls: string[] = [];
     const listEnvironments = vi
       .spyOn(MockRunnerHost.prototype, "listEnvironments")
@@ -687,6 +686,12 @@ describe("ChatDraftTile New bot draft", () => {
       listEnvironments.mockRestore();
       attachTaskEnvironment.mockRestore();
     });
+    return { cloudCalls, attachTaskEnvironment };
+  }
+
+  it("attaches a personal task to the selected team's environment before creating its first bot", async () => {
+    const attach = Promise.withResolvers<{ prepared: true }>();
+    const { cloudCalls } = installTeamDirectory();
     const { messenger } = await mountDraftTileRig({
       thread: null,
       remoteHosts: [remoteEntry(HOST_B, sandboxFacts("team-target"))],
@@ -837,6 +842,162 @@ describe("ChatDraftTile New bot draft", () => {
       { hash: file.hash, fileName: file.fileName },
     ]);
   });
+
+  it("folds text after an attachment refusal and can send again without navigator.locks", async () => {
+    const attachStarted = Promise.withResolvers<void>();
+    installTeamDirectory();
+    const firstAttach = Promise.withResolvers<{ prepared: true }>();
+    const creates: CreateChatRequestV18[] = [];
+    let attachCalls = 0;
+    const firstText = doc("first message");
+    const foldedText: JsonContent = {
+      type: "doc",
+      content: [
+        ...(firstText.content ?? []),
+        ...(doc("typed while attaching").content ?? []),
+      ],
+    };
+    const { draft, messenger } = await mountDraftTileRig({
+      thread: null,
+      remoteHosts: [remoteEntry(HOST_B, sandboxFacts("team-target"))],
+      rows: [],
+      prepareDraft: async (created) => {
+        await editChatDraft(created, { content: firstText });
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+        useComposerRunSettingsStore
+          .getState()
+          .setGlobalRunSettings(HOST_B, settingsFor("model-a"), 1);
+      },
+      handlers: {
+        ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+        "epic.attachEnvironment": () => {
+          attachCalls += 1;
+          if (attachCalls === 1) {
+            attachStarted.resolve();
+            return firstAttach.promise;
+          }
+          return { prepared: true };
+        },
+        "epic.createChat": (request) => {
+          creates.push(request);
+          return { chatId: request.chatId, resolution: "created" };
+        },
+      },
+    });
+
+    await untilClockless(() => composerBody().canSubmit);
+    switchComputer(HOST_B);
+    await untilClockless(() => composerBody().canSubmit);
+    locks?.remove();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await attachStarted.promise;
+
+    act(() => {
+      composerBody().onDocumentChange(doc("typed while attaching"), {
+        from: 1,
+        to: 1,
+      });
+    });
+    firstAttach.reject(
+      new HostRpcError({
+        code: "FORBIDDEN",
+        message: "The task owner refused this attachment.",
+        requestId: "phone-draft-attach-refusal",
+        method: "epic.attachEnvironment",
+        fatalDetails: null,
+      }),
+    );
+    await untilClockless(
+      () =>
+        JSON.stringify(useChatDrafts.getState().get(draft.id)?.content) ===
+          JSON.stringify(foldedText) && composerBody().canSubmit,
+    );
+
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.createChat"),
+    ).toHaveLength(0);
+    expect((await readChatDraft(USER, draft.id))?.content).toEqual(foldedText);
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await untilClockless(() => creates.length === 1);
+    expect(attachCalls).toBe(2);
+    expect(creates[0]?.initialMessage?.content).toEqual(foldedText);
+  });
+
+  it.each(["personal computer", "cloud bridge"] as const)(
+    "returns the draft after 120 seconds when the %s never answers, and ignores its late success",
+    async (stage) => {
+      const ATTACH_TIMEOUT_MS = 120_000;
+
+      const attachStarted = Promise.withResolvers<void>();
+      const computerAnswer = Promise.withResolvers<{ prepared: true }>();
+      const cloudAnswer = Promise.withResolvers<{ kind: "ok" }>();
+      const creates: CreateChatRequestV18[] = [];
+      const message = doc("keep this draft");
+      const { cloudCalls: calls, attachTaskEnvironment } =
+        installTeamDirectory();
+      attachTaskEnvironment.mockImplementation(() => {
+        attachStarted.resolve();
+        return cloudAnswer.promise;
+      });
+      const { draft } = await mountDraftTileRig({
+        thread: null,
+        remoteHosts: [remoteEntry(HOST_B, sandboxFacts("team-target"))],
+        rows: [],
+        prepareDraft: async (created) => {
+          await editChatDraft(created, { content: message });
+          useComposerRunSettingsStore
+            .getState()
+            .setGlobalRunSettings(HOST, settingsFor("model-a"), 1);
+          useComposerRunSettingsStore
+            .getState()
+            .setGlobalRunSettings(HOST_B, settingsFor("model-a"), 1);
+        },
+        handlers: {
+          ...claudeCatalog([CATALOG_DEFAULT_MODEL, "model-a"], []),
+          "epic.attachEnvironment": () => {
+            if (stage === "cloud bridge") return { prepared: true };
+            attachStarted.resolve();
+            return computerAnswer.promise;
+          },
+          "epic.createChat": (request) => {
+            creates.push(request);
+            return { chatId: request.chatId, resolution: "created" };
+          },
+        },
+      });
+
+      await untilClockless(() => composerBody().canSubmit);
+      switchComputer(HOST_B);
+      await untilClockless(() => composerBody().canSubmit);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      await attachStarted.promise;
+
+      await act(() => vi.advanceTimersByTimeAsync(ATTACH_TIMEOUT_MS - 1));
+      expect(locks?.heldNames()).toContain(draft.id);
+      expect(creates).toHaveLength(0);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(locks?.heldNames()).not.toContain(draft.id);
+      expect(composerBody().canSubmit).toBe(true);
+      expect((await readChatDraft(USER, draft.id))?.content).toEqual(message);
+      expect(creates).toHaveLength(0);
+
+      await act(async () => {
+        if (stage === "personal computer")
+          computerAnswer.resolve({ prepared: true });
+        else cloudAnswer.resolve({ kind: "ok" });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(calls).toEqual(
+        stage === "personal computer" ? [] : ["listEnvironments"],
+      );
+      expect(creates).toHaveLength(0);
+      expect((await readChatDraft(USER, draft.id))?.content).toEqual(message);
+    },
+  );
 
   it("keeps another window's edit and quote when a held team attachment is refused", async () => {
     const attachStarted = Promise.withResolvers<void>();

@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import {
   isAttachEnvironmentUnsupported,
@@ -33,9 +34,32 @@ export function useChatTargetAttachment(
       toastAttachEnvironmentNeedsOwnHost();
       return false;
     }
-    const operation = takeOperation?.() ?? null;
+    const origin = takeOperation?.() ?? null;
+    // The host dial and reply, directory read and attachment POST have
+    // separate budgets. The desktop bridge carrying them can lose a reply.
+    const deadline = Promise.withResolvers<false>();
+    let expired = false;
+    const timer = window.setTimeout(() => {
+      expired = true;
+      deadline.resolve(false);
+    }, 120_000);
+    const operation =
+      origin === null
+        ? null
+        : {
+            ...origin,
+            onOriginSignIn: () => !expired && origin.onOriginSignIn(),
+          };
     try {
-      await attach.mutateAsync({ epicId, teamId, operation });
+      const answer = await Promise.race([
+        attach.mutateAsync({ epicId, teamId, operation }),
+        deadline.promise,
+      ]).finally(() => window.clearTimeout(timer));
+      if (answer === false) {
+        if (origin?.onOriginSignIn() && current())
+          toast.error("Reconnect to this computer and retry.");
+        return false;
+      }
     } catch (error) {
       // Older computers do not prepare attachments. Keep the fork dialog's
       // compatibility path, but never continue after a refusal.

@@ -1,3 +1,4 @@
+import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
@@ -121,12 +122,13 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   useEpicCreateChatForHostClient: () => ({
-    mutate: (
-      request: CreateChatMutationInput,
-      callbacks: CreateChatCommandCallbacks,
-    ) => {
-      mocks.createChat.current(request, callbacks);
-    },
+    mutateAsync: (request: CreateChatMutationInput) =>
+      new Promise((resolve, reject) => {
+        mocks.createChat.current(request, {
+          onSuccess: resolve,
+          onError: reject,
+        });
+      }),
   }),
 }));
 
@@ -575,6 +577,66 @@ afterEach(() => {
 });
 
 describe("the Clone click's fork attempt", () => {
+  it("keeps the clone lock through unmount until the dispatched create settles", async () => {
+    const locks = installFakeWebLocks();
+    onTestFinished(() => locks.restore());
+    const firstDispatch = Promise.withResolvers<void>();
+    const secondDispatch = Promise.withResolvers<void>();
+    const pendingCreates: CreateChatCommandCallbacks[] = [];
+    mocks.createChat.current = (_, callbacks) => {
+      pendingCreates.push(callbacks);
+      if (pendingCreates.length === 1) firstDispatch.resolve();
+      else secondDispatch.resolve();
+    };
+    const first = renderHook(() => useChatCloneOnHostSwitch(hookArgs()), {
+      wrapper: Wrapper,
+    });
+    await act(async () => {
+      first.result.current.clone();
+      await firstDispatch.promise;
+    });
+    expect(pendingCreates).toHaveLength(1);
+    const [name] = locks.heldNames();
+    first.unmount();
+
+    const second = renderHook(() => useChatCloneOnHostSwitch(hookArgs()), {
+      wrapper: Wrapper,
+    });
+    const attempt = vi.spyOn(navigator.locks, "request");
+    onTestFinished(() => {
+      attempt.mockRestore();
+    });
+    await act(async () => {
+      // Another window's click is a separate task, after dialog teardown.
+      await new Promise<void>((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          channel.port1.close();
+          channel.port2.close();
+          second.result.current.clone();
+          resolve();
+        };
+        channel.port2.postMessage(null);
+      });
+      const request = attempt.mock.results[0];
+      if (request.type !== "return")
+        throw new Error("missing second lock request");
+      await Promise.race([request.value, secondDispatch.promise]);
+    });
+    expect(pendingCreates).toHaveLength(1);
+
+    const released = navigator.locks.request(name, () => undefined);
+    pendingCreates[0].onSuccess({ chatId: "clone-chat-1" });
+    await released;
+    await act(async () => {
+      second.result.current.clone();
+      await secondDispatch.promise;
+      pendingCreates[1].onSuccess({ chatId: "clone-chat-2" });
+    });
+    expect(pendingCreates).toHaveLength(2);
+    second.unmount();
+  });
+
   it("isolates and removes its cancelled read while ordinary active and queued reads settle", async () => {
     const active = Promise.withResolvers<{
       settings: ChatRunSettings | null;
@@ -610,7 +672,7 @@ describe("the Clone click's fork attempt", () => {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
     });
-    scriptDeferredFork();
+    const { refuseFork } = scriptDeferredFork();
     const cloneHook = renderHook(() => useChatCloneOnHostSwitch(hookArgs()), {
       wrapper: Wrapper,
     });
@@ -643,6 +705,7 @@ describe("the Clone click's fork attempt", () => {
       });
     });
     cloneHook.unmount();
+    refuseFork();
     await removed;
     expect(sourceMessenger.calls[0].authority.abortSignal.aborted).toBe(false);
     expect(sourceMessenger.calls[1].authority.abortSignal.aborted).toBe(true);
@@ -659,12 +722,12 @@ describe("the Clone click's fork attempt", () => {
     clone.resolve({ settings: SESSION_SETTINGS });
   });
 
-  it("names no settings and the latest-checkpoint fork source, though a tuple is known, and is sent before the source computer has answered", () => {
+  it("names no settings and the latest-checkpoint fork source, though a tuple is known, and is sent before the source computer has answered", async () => {
     sourceComputer.answer = () =>
       new Promise<never>(() => {
         // The source computer never answers.
       });
-    const { requests } = scriptCreateChat(null);
+    const { requests, settled } = scriptCreateChat(null);
 
     openSession(SESSION_SETTINGS, "retained");
     const cloning = pressClone();
@@ -679,6 +742,7 @@ describe("the Clone click's fork attempt", () => {
         settings: null,
       },
     ]);
+    await act(() => settled);
     expect(cloning.current.cloning).toBe(false);
   });
 
@@ -793,7 +857,7 @@ describe("a source listing on the clone click", () => {
   it("reports destination defaults once after a successful retry for an unknown listed harness", async () => {
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
     pressListedClone({ listing, owner: "user-1" });
-    await settled;
+    await act(() => settled);
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
     expect(
       vi
@@ -833,7 +897,7 @@ describe("a source listing on the clone click", () => {
         owner: "user-1",
         published: row,
       });
-      await settled;
+      await act(() => settled);
       expect(requests.map((request) => request.settings)).toEqual([null, null]);
       const notices = vi
         .mocked(toast)
@@ -851,7 +915,7 @@ describe("a source listing on the clone click", () => {
   ])("ignores a listing with %s", async (_case, row, owner) => {
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
     pressListedClone({ listing: row, owner });
-    await settled;
+    await act(() => settled);
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
     expect(toast).not.toHaveBeenCalledWith(defaultsNotice);
   });
@@ -861,7 +925,7 @@ describe("a source listing on the clone click", () => {
       Promise.resolve({ settings: ANSWERED_SETTINGS });
     const { requests, settled } = scriptCreateChat(checkpointUnavailable());
     pressListedClone({ listing, owner: "user-1" });
-    await settled;
+    await act(() => settled);
     expect(requests.map((request) => request.settings)).toEqual([
       null,
       ANSWERED_SETTINGS,
@@ -875,7 +939,7 @@ describe("a source listing on the clone click", () => {
       listing: { ...listing, runSettingsSummary: "claude" },
       owner: "user-1",
     });
-    await settled;
+    await act(() => settled);
     expect(requests.map((request) => request.settings)).toEqual([null, null]);
     expect(targetComputer.modelRequests).toBe(0);
     expect(toast).toHaveBeenCalledWith(defaultsNotice);
@@ -884,7 +948,7 @@ describe("a source listing on the clone click", () => {
   it("does not report defaults when the history fork succeeds", async () => {
     const { requests, settled } = scriptCreateChat(null);
     pressListedClone({ listing, owner: "user-1" });
-    await settled;
+    await act(() => settled);
     expect(requests.map((request) => request.settings)).toEqual([null]);
     expect(toast).not.toHaveBeenCalledWith(defaultsNotice);
   });

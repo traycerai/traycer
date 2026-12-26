@@ -1,3 +1,4 @@
+import { withChatLock } from "./chat-operation-lock";
 import { useChatTargetAttachment } from "@/hooks/epic/use-chat-target-attachment";
 import {
   useCallback,
@@ -1684,13 +1685,11 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
     // Another window may still be sending the message, and holds the draft
     // until its send has an answer.
     const waiting = new AbortController();
-    void navigator.locks
-      .request(initial.id, { signal: waiting.signal }, () =>
-        foldLaterText(initial),
-      )
-      .catch(() => {
-        if (!waiting.signal.aborted) saveFailed();
-      });
+    void withChatLock(initial.id, { signal: waiting.signal }, async () => {
+      await foldLaterText(initial);
+    }).catch(() => {
+      if (!waiting.signal.aborted) saveFailed();
+    });
     return () => waiting.abort();
   }, [initial, saveFailed]);
   return {
@@ -2605,17 +2604,16 @@ function DraftEditor(props: {
           : "Couldn't confirm the send. Try again.",
       );
     let held = false;
-    void navigator.locks
-      .request(draft.id, { ifAvailable: true }, async (lock) => {
-        held = lock !== null;
-        if (!held) {
-          setProblem("This draft is already being sent.");
-          return;
-        }
-        await submitDraft().catch(sendFailed);
-        if (preparing !== null)
-          await restoreUnsentDraft(preparing).catch(saveFailed);
-      })
+    void withChatLock(draft.id, { ifAvailable: true }, async (granted) => {
+      held = granted;
+      if (!held) {
+        setProblem("This draft is already being sent.");
+        return;
+      }
+      await submitDraft().catch(sendFailed);
+      if (preparing !== null)
+        await restoreUnsentDraft(preparing).catch(saveFailed);
+    })
       .catch(sendFailed)
       .finally(() => {
         started?.close();

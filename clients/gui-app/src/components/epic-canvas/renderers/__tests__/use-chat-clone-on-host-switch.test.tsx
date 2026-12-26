@@ -275,4 +275,67 @@ describe("useChatCloneOnHostSwitch - S6 same-host refusal", () => {
     expect(releaseObserverStarted).toBe(true);
     expect(webLocks.heldNames()).toEqual([]);
   });
+
+  it("excludes concurrent hooks on one page without Web Locks until attachment and clone completion", async () => {
+    webLocks.remove();
+    expect(navigator.locks).toBeUndefined();
+
+    const attachmentStarted = Promise.withResolvers<void>();
+    const attachment = Promise.withResolvers<boolean>();
+    const attachTarget = vi.fn(() => {
+      attachmentStarted.resolve();
+      return attachment.promise;
+    });
+    cloneTargetState.attachTarget = attachTarget;
+
+    const cloneStarted = Promise.withResolvers<CloneChatOnHostSwitchArgs>();
+    cloneOnHostSwitchMock.mockImplementation((args) => {
+      cloneStarted.resolve(args);
+      return () => undefined;
+    });
+
+    const firstHook = renderHook(() => useChatCloneOnHostSwitch(ARGS), {
+      wrapper: Wrapper,
+    });
+    const secondHook = renderHook(() => useChatCloneOnHostSwitch(ARGS), {
+      wrapper: Wrapper,
+    });
+
+    act(() => {
+      firstHook.result.current.clone();
+      firstHook.result.current.clone();
+      secondHook.result.current.clone();
+    });
+    await act(async () => {
+      await attachmentStarted.promise;
+    });
+
+    expect(attachTarget).toHaveBeenCalledTimes(1);
+    expect(cloneOnHostSwitchMock).not.toHaveBeenCalled();
+    expect(firstHook.result.current.cloning).toBe(true);
+
+    attachment.resolve(true);
+    let firstCloneArgs: CloneChatOnHostSwitchArgs | undefined;
+    await act(async () => {
+      firstCloneArgs = await cloneStarted.promise;
+    });
+    expect(attachTarget).toHaveBeenCalledTimes(1);
+    expect(cloneOnHostSwitchMock).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      firstHook.result.current.clone();
+      secondHook.result.current.clone();
+    });
+    expect(attachTarget).toHaveBeenCalledTimes(1);
+    expect(cloneOnHostSwitchMock).toHaveBeenCalledTimes(1);
+
+    const completed = firstCloneArgs;
+    if (completed === undefined)
+      throw new Error("clone completion callback was not captured");
+    act(() => {
+      completed.onCloneCreated();
+    });
+
+    expect(firstHook.result.current.cloning).toBe(false);
+  });
 });
