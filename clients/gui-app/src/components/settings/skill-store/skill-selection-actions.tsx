@@ -315,6 +315,7 @@ function askedOf(change: SkillBulkChange): readonly string[] {
     case "set_mode":
       return change.skillIds;
     case "delete":
+    case "restore":
       return change.skills.map(({ skillId }) => skillId);
     case "turn":
       return [...change.skillIds, ...change.traycers];
