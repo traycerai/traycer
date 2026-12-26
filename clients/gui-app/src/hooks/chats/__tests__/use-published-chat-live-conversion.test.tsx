@@ -6,6 +6,7 @@
  */
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { selectMobileSecondaryTile } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
@@ -30,16 +31,25 @@ const COPY = makePublishedChatTileRef({
   hostId: "my-host",
 });
 
-/** The kinds of the task's tabs after its one saved copy has rendered. */
-function tabsAfterRender(input: {
+interface OwnerCase {
   readonly poolState: ChatOwnerPoolState;
   readonly isTeammateCloudCopy: boolean;
   readonly ownerRefusesStore: boolean;
-}): ReadonlyArray<string | undefined> {
-  owner.poolState = input.poolState;
+}
+
+function openTaskWithCopy(): string {
   const store = useEpicCanvasStore.getState();
   const tabId = store.openEpicTab(TASK_ID, "Task");
   store.openTileInTab(tabId, COPY);
+  return tabId;
+}
+
+/** The kinds of the task's tabs after its one saved copy has rendered. */
+function tabsAfterRender(
+  tabId: string,
+  input: OwnerCase,
+): ReadonlyArray<string | undefined> {
+  owner.poolState = input.poolState;
   const root = useEpicCanvasStore.getState().canvasByTabId[tabId]?.root;
   if (root === undefined) throw new Error("expected the task's canvas");
   const [pane] = collectPanes(root);
@@ -72,7 +82,7 @@ describe("usePublishedChatLiveConversion while the owner's computer is away", ()
     "turns a teammate's copy into the chat while the owner is %s",
     (poolState) => {
       expect(
-        tabsAfterRender({
+        tabsAfterRender(openTaskWithCopy(), {
           poolState,
           isTeammateCloudCopy: true,
           ownerRefusesStore: false,
@@ -80,6 +90,31 @@ describe("usePublishedChatLiveConversion while the owner's computer is away", ()
       ).toEqual(["chat"]);
     },
   );
+
+  it("keeps the phone's second tile on the chat the copy became", () => {
+    const tabId = openTaskWithCopy();
+    useEpicCanvasStore.getState().setMobileSecondaryTile(tabId, {
+      instanceId: COPY.instanceId,
+      transient: false,
+    });
+
+    expect(
+      tabsAfterRender(tabId, {
+        poolState: "offline",
+        isTeammateCloudCopy: true,
+        ownerRefusesStore: false,
+      }),
+    ).toEqual(["chat"]);
+
+    const { canvasByTabId, mobileSecondaryTileByTabId } =
+      useEpicCanvasStore.getState();
+    const canvas = canvasByTabId[tabId];
+    if (canvas === undefined) throw new Error("expected the task's canvas");
+    expect(
+      selectMobileSecondaryTile(canvas, mobileSecondaryTileByTabId[tabId], null)
+        ?.ref,
+    ).toMatchObject({ type: "chat", id: COPY.chatId });
+  });
 
   it.each([
     {
@@ -101,6 +136,8 @@ describe("usePublishedChatLiveConversion while the owner's computer is away", ()
       ownerRefusesStore: false,
     },
   ] as const)("keeps the copy when $name", (input) => {
-    expect(tabsAfterRender(input)).toEqual(["published-chat"]);
+    expect(tabsAfterRender(openTaskWithCopy(), input)).toEqual([
+      "published-chat",
+    ]);
   });
 });

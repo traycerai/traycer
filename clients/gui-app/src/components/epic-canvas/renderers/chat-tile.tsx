@@ -2463,6 +2463,7 @@ function useChatTileSandboxPresentation(input: {
     startAsked: start.asked,
   });
   const poolReadOnlyNotice = usePoolChatReadOnlyNotice({
+    handle,
     epicId,
     chatId: node.id,
     ownerUserId: clickedPoolOwner,
@@ -2539,7 +2540,57 @@ function useHostCopyOnScreen(
   return snapshotLoaded ? "dropped" : "none";
 }
 
+/** The kind the open stream states for its chat, `chat` until it states one. */
+function useStreamedChatTitleKind(
+  handle: ChatSessionStoreHandle | null,
+): ChatTitleKind {
+  return useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        handle === null ? () => undefined : handle.store.subscribe(listener),
+      [handle],
+    ),
+    () => {
+      if (handle === null) return "chat";
+      const { kind } = effectiveChatRole(handle.store.getState());
+      return kind === "bot" || kind === "thread" || kind === "agent"
+        ? kind
+        : "chat";
+    },
+  );
+}
+
+/** The kind the notice names the chat by: as listed, else as its stream states. */
+function useNoticeChatTitleKind(
+  chat: {
+    readonly handle: ChatSessionStoreHandle | null;
+    readonly chatId: string;
+    readonly ownerUserId: string | undefined;
+    readonly ownerHostId: string;
+  },
+  listed: CloudChatSummaryV13 | null,
+): ChatTitleKind {
+  const listedKind = useListedChatTitleKind(
+    { ...chat, ownerUserId: chat.ownerUserId ?? null },
+    listed,
+  );
+  const streamedKind = useStreamedChatTitleKind(chat.handle);
+  return listedKind === "chat" ? streamedKind : listedKind;
+}
+
+/**
+ * Whether the notice speaks even with no computer connected. The message box
+ * offers one by itself then, but a teammate's chat has no box.
+ */
+function speaksWithNoComputer(copyFacts: {
+  readonly ownedByViewer: boolean;
+  readonly environmentOwned: boolean;
+}): boolean {
+  return !copyFacts.ownedByViewer && !copyFacts.environmentOwned;
+}
+
 function usePoolChatReadOnlyNotice(input: {
+  readonly handle: ChatSessionStoreHandle | null;
   readonly epicId: string;
   readonly chatId: string;
   readonly ownerUserId: string | undefined;
@@ -2558,7 +2609,7 @@ function usePoolChatReadOnlyNotice(input: {
     ownerUserId: ownerUserId ?? null,
     chatId: input.chatId,
   });
-  const chatKind = useListedChatTitleKind(input.chatId, listed);
+  const chatKind = useNoticeChatTitleKind(input, listed);
   const recordHead = useEpicChatRecordHead(
     epicId,
     ownerUserId ?? null,
@@ -2583,7 +2634,8 @@ function usePoolChatReadOnlyNotice(input: {
       hostLabel: ownerLabel ?? "The host",
       chatKind,
     });
-  if (appHostId === POOL_HOST_ID) return null;
+  if (appHostId === POOL_HOST_ID && !speaksWithNoComputer(copyFacts))
+    return null;
   return publishedChatLockReason({
     ...copyFacts,
     ownerName,

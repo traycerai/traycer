@@ -38,6 +38,7 @@ import {
 } from "@/lib/chats/chat-open-expectations";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import {
   makeOpenableNodeRef,
   type EpicCanvasTileRef,
@@ -491,6 +492,37 @@ describe("a teammate's bot in the Bots list", () => {
 
     expect(opened.inBotsPane).toEqual([{ epicId: EPIC_ID, ref: poolRef }]);
     expect(opened.cloudRefFor).toEqual([]);
+  });
+
+  it("takes over a saved copy although a bot with nothing published opens without its owner", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, "Task");
+    store.openTileInTab(
+      tabId,
+      makePublishedChatTileRef({
+        taskId: EPIC_ID,
+        chatId: "their-bot",
+        ownerUserId: "dana-user",
+        ownerHostId: "dana-host",
+        name: "Their bot",
+        hostId: HOST,
+      }),
+    );
+    opened.poolRef = makeOpenableNodeRef({
+      id: "their-bot",
+      instanceId: "their-bot-tab",
+      type: "chat",
+      name: "Their bot",
+      hostId: "dana-host",
+    });
+    renderTab("bots", [THEIR_BOT]);
+
+    fireEvent.click(screen.getByTestId("task-panel-teammate-bot-row"));
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    expect(Object.values(canvas?.tilesByInstanceId ?? {})).toMatchObject([
+      { type: "chat", id: "their-bot", hostId: "dana-host" },
+    ]);
   });
 
   it("changes nothing when no teammate's bot is given", () => {

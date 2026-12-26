@@ -8020,7 +8020,29 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(0);
   });
 
-  it("restores the foreign-owner line and Clone when a computer serves the pool read", async () => {
+  it("says whose bot it is while the task's chat list has not answered", async () => {
+    taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.installDeferred();
+    const { taskTransport } = mountColdPoolTask();
+    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-2" });
+    await completePoolTask(taskTransport);
+    await advanceLegendListTime(0);
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+      chatHarness
+        .callbacks()
+        .onWindowedSnapshot(poolWindowedSnapshot({ ownerUserId: "owner-2" }));
+    });
+
+    expect(screen.getByTestId("chat-tile").textContent).toContain(
+      "This bot belongs to",
+    );
+  });
+
+  it("keeps the foreign-owner line when a computer takes over from Traycer cloud, and offers Clone", async () => {
     const servingHostId = "other-serving-computer";
     const servingEntry = remoteEntry(servingHostId, null);
     poolComposerActionsTestState.directoryEntry = servingEntry;
@@ -8064,6 +8086,13 @@ describe("<ChatTile />", () => {
       .listHandles()
       .find((handle) => handle.servingHostId === POOL_HOST_ID);
     expect(poolHandle).toBeDefined();
+    // Nothing but Traycer cloud serves the app yet.
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("chat-tile").textContent).toMatch(
+      /This bot belongs to .+ — showing the last published copy\. Published Dec 25, 4:30 PM\./,
+    );
 
     act(() => {
       authority.publishFleet(
@@ -8351,7 +8380,7 @@ describe("<ChatTile />", () => {
     expect(screen.getByText("Windowed pool message")).toBeTruthy();
     expect(
       screen.getByText(
-        "This agent lives on Test host, which is offline — showing the last published copy. Sending resumes when that host is back.",
+        "This bot lives on Test host, which is offline — showing the last published copy. Sending resumes when that host is back.",
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();

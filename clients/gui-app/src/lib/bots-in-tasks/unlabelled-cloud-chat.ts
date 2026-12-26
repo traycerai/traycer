@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { collaboratorReference } from "@/lib/chats/collaborator-reference";
 import { statedChatTitleKind, type ChatTitleKind } from "./chat-title-kind";
@@ -45,18 +46,30 @@ export function useListedCloudChat(input: {
 }
 
 /**
- * The kind a chat on screen is named by when it may be a teammate's: the task's
- * own chats hold only the viewer's, so a teammate's takes the kind its cloud
- * list row (`listed`) states.
+ * The kind a chat on screen is named by when it may be a teammate's: its
+ * owner's record in the task, else the kind its cloud list row (`listed`)
+ * states, else a record of that id on the same host. Another person's chat on
+ * another computer can share the id, and its record says nothing here.
  */
 export function useListedChatTitleKind(
-  chatId: string,
+  chat: {
+    readonly chatId: string;
+    readonly ownerUserId: string | null;
+    readonly ownerHostId: string;
+  },
   listed: CloudChatSummaryV13 | null,
 ): ChatTitleKind {
-  const held = useChatTitleKind(chatId);
-  return held === "chat" && listed !== null
-    ? statedChatTitleKind(listed)
-    : held;
+  const { chatId, ownerUserId, ownerHostId } = chat;
+  const record = useMaybeEpicStore<"owner" | "host" | null>((state) => {
+    if (!Object.hasOwn(state.chats.byId, chatId)) return null;
+    const { userId, hostId } = state.chats.byId[chatId];
+    if (userId === ownerUserId) return "owner";
+    return hostId === ownerHostId ? "host" : null;
+  }, null);
+  const held = useChatTitleKind(record === null ? null : chatId);
+  if (record === "owner" && held !== "chat") return held;
+  const stated = listed === null ? "chat" : statedChatTitleKind(listed);
+  return stated === "chat" ? held : stated;
 }
 
 /** A panel row's line for a chat its own computer has not labelled yet. */

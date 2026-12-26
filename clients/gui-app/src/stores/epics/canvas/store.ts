@@ -1660,6 +1660,36 @@ function updateTabCanvas(
 }
 
 /**
+ * The phone's second slots once `removedInstanceId` has given way to
+ * `liveRef` on `canvas`: a slot that named it names the tile that took over,
+ * so the split stays.
+ */
+function secondaryTilesAfterReplace(
+  state: EpicCanvasStore,
+  canvas: EpicCanvasState | undefined,
+  replaced: {
+    readonly tabId: string;
+    readonly removedInstanceId: string;
+    readonly liveRef: EpicCanvasTileRef;
+  },
+): EpicCanvasStore["mobileSecondaryTileByTabId"] {
+  const slots = state.mobileSecondaryTileByTabId;
+  const held = slots[replaced.tabId];
+  if (
+    canvas === undefined ||
+    held?.instanceId !== replaced.removedInstanceId ||
+    canvas.tilesByInstanceId[replaced.removedInstanceId] !== undefined
+  )
+    return slots;
+  const survivor = findPaneTabForRef(canvas, replaced.liveRef);
+  if (survivor === null) return slots;
+  return {
+    ...slots,
+    [replaced.tabId]: { ...held, instanceId: survivor.instanceId },
+  };
+}
+
+/**
  * `updater` applied to the canvas of the tab's modal, or `state` itself while
  * none is open. A modal left with no tile on show is closed.
  */
@@ -3953,6 +3983,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             // not come back: keep the closed-tile ledger as it was.
             return {
               ...updated,
+              mobileSecondaryTileByTabId: secondaryTilesAfterReplace(
+                state,
+                updated.canvasByTabId?.[tabId],
+                { tabId, removedInstanceId: publishedInstanceId, liveRef },
+              ),
               closedTilePayloadsByTabId: state.closedTilePayloadsByTabId,
             };
           });

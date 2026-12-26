@@ -15,7 +15,7 @@ import {
  * computer is out of reach opened as one. The swap keeps the pane, the slot
  * and the selection, and the open then lands on it.
  *
- * Only a chat that names its owner takes over a copy, and only one of the same
+ * Only a chat whose owner is known takes over a copy, and only one of the same
  * chat, owner and host: a fork or another person's chat can share the id.
  */
 export function replacePublishedCopyTabs(
@@ -23,6 +23,33 @@ export function replacePublishedCopyTabs(
   node: EpicCanvasTileRef,
 ): void {
   if (node.type !== "chat" || node.ownerUserId === undefined) return;
+  replaceCopiesOf(tabId, node, {
+    userId: node.ownerUserId,
+    hostId: node.hostId,
+  });
+}
+
+/**
+ * {@link replacePublishedCopyTabs} for a chat of `ownerUserId` opened from its
+ * row in the task `epicId`. The tile of a chat with nothing in Traycer cloud
+ * names no owner, so its row does.
+ */
+export function replaceCopiesOfListedChat(
+  epicId: string,
+  node: EpicCanvasTileRef,
+  ownerUserId: string,
+): void {
+  if (node.type !== "chat") return;
+  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(epicId);
+  if (tabId === null) return;
+  replaceCopiesOf(tabId, node, { userId: ownerUserId, hostId: node.hostId });
+}
+
+function replaceCopiesOf(
+  tabId: string,
+  node: EpicCanvasTileRef,
+  owner: { readonly userId: string; readonly hostId: string },
+): void {
   const store = useEpicCanvasStore.getState();
   const canvas = store.canvasByTabId[tabId];
   if (canvas === undefined) return;
@@ -33,8 +60,8 @@ export function replacePublishedCopyTabs(
         tile === undefined ||
         !isPublishedChatTileRef(tile) ||
         tile.chatId !== node.id ||
-        tile.ownerHostId !== node.hostId ||
-        tile.ownerUserId !== node.ownerUserId
+        tile.ownerHostId !== owner.hostId ||
+        tile.ownerUserId !== owner.userId
       ) {
         continue;
       }
@@ -43,5 +70,22 @@ export function replacePublishedCopyTabs(
         instanceId: uuidv4(),
       });
     }
+  }
+}
+
+/**
+ * Closes the published copies a saved layout holds beside the chat's own tab
+ * in the header tab `tabId`. Nothing opens on a restore, and a copy that is
+ * not the selected tab never renders to convert itself.
+ *
+ * Only a chat that names its owner counts: it reads its copy in Traycer cloud
+ * itself, where one that names none may have nothing else to show.
+ */
+export function closeCopiesBesideTheirChat(tabId: string): void {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  if (canvas === undefined) return;
+  for (const tile of Object.values(canvas.tilesByInstanceId)) {
+    if (tile?.type === "chat" && tile.ownerUserId !== undefined)
+      replacePublishedCopyTabs(tabId, tile);
   }
 }

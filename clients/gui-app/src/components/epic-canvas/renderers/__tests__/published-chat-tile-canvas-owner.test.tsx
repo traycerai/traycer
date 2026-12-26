@@ -1,6 +1,7 @@
 import {
   cloudPartRequests,
   cloudResolverRequests,
+  environments,
   installPublishedChatTileHooks,
   mountPublishedChatCanvas,
   fixtureState,
@@ -600,6 +601,7 @@ describe("TabGroupView with the live and published chat renderers", () => {
     }
 
     async function restoreSavedCopy(): Promise<void> {
+      environments.list ??= { environments: [] };
       createCanvasAuthority("dead");
       await clearChatPartCache(undefined);
       openCanvasChat(publishedCanvasChat("host-1"));
@@ -622,6 +624,25 @@ describe("TabGroupView with the live and published chat renderers", () => {
       expect(
         Object.values(saved?.tilesByInstanceId ?? {}).map((tile) => tile?.type),
       ).toEqual(["chat"]);
+    });
+
+    it("stays the copy for a team computer's chat", async () => {
+      signInAsTeammate();
+      environments.list = {
+        environments: [
+          {
+            environmentId: "u-1",
+            ownerKind: "organization",
+            ownerId: "team-1",
+            roomId: "room-team",
+            label: "acme",
+          },
+        ],
+      };
+      await restoreSavedCopy();
+
+      expect(await screen.findByText("here is the change")).not.toBeNull();
+      expect(canvasChatNode(OWNER_NODE.id)).toBeNull();
     });
 
     it("stays the copy for the viewer's own chat", async () => {

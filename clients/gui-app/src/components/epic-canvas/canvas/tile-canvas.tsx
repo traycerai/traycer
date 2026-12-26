@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
   useMemo,
 } from "react";
+import { closeCopiesBesideTheirChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { useEpicCanvas, useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { AssistantCanvas } from "@/components/epic-canvas/assistant/assistant-canvas";
@@ -187,6 +188,10 @@ function TileCanvasLive(
   const isMobile = useIsMobileViewport();
   const assistantTask = useIsAssistantTask(epicId);
   const restoredOnly = props.restoreGeometryOnly === true;
+  const hasLayout = root !== null;
+  useLayoutEffect(() => {
+    if (hasLayout && !restoredOnly) closeCopiesBesideTheirChat(tabId);
+  }, [hasLayout, restoredOnly, tabId]);
   useLayoutEffect(() => {
     if (root === null || restoredOnly) return;
     markOpenGate(epicId, tabId, "canvasLiveMs");

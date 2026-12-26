@@ -90,7 +90,10 @@ function listedAnswer(chatId: string, ownerUserId: string | null) {
       return {
         chatId: listed?.identity.chatId ?? null,
         unlabelled: listed !== null && isUnlabelledCloudChat(listed),
-        kind: useListedChatTitleKind(chatId, listed),
+        kind: useListedChatTitleKind(
+          { chatId, ownerUserId, ownerHostId: "their-host" },
+          listed,
+        ),
       };
     },
     { wrapper: Providers },
@@ -164,6 +167,20 @@ describe("useListedCloudChat", () => {
 
     await waitFor(() => {
       expect(labelled.result.current.kind).toBe("bot");
+    });
+  });
+
+  it("names a teammate's bot by its row beside the viewer's thread of the same id", async () => {
+    coolAllEpics();
+    warmEpic(EPIC_ID, [
+      chatProjection(LABELLED, { userId: "viewer-1", chatKind: "thread" }),
+    ]);
+    const theirs = listedAnswer(LABELLED, OWNER);
+    const own = listedAnswer(LABELLED, "viewer-1");
+
+    expect(own.result.current.kind).toBe("thread");
+    await waitFor(() => {
+      expect(theirs.result.current.kind).toBe("bot");
     });
   });
 

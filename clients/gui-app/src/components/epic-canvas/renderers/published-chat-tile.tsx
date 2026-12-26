@@ -110,7 +110,10 @@ import {
 } from "@/components/epic-canvas/renderers/published-chat-lock-reason";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { usePublishedChatLiveConversion } from "@/hooks/chats/use-published-chat-live-conversion";
-import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
+import {
+  useChatOwnerCopyFacts,
+  useTeamEnvironmentOwnership,
+} from "@/hooks/environment/use-team-environment-ownership";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { cloudChatBelongsToViewer } from "@/lib/chats/cloud-chat-view-ownership";
@@ -299,6 +302,8 @@ interface PublishedChatOwner {
   readonly sandboxState: ChatSandboxState;
   readonly sandbox: ChatSandboxView;
   readonly startSandbox: ChatSandboxStart["start"];
+  /** Known to be another person's: `false` for a team's and while undecided. */
+  readonly isTeammates: boolean;
   readonly lockFacts: PublishedCopyOwnerFacts;
   /** The kind the copy's sentences name the chat by. */
   readonly chatKind: ChatTitleKind;
@@ -325,6 +330,10 @@ function usePublishedChatOwner(
     node.ownerUserId,
     node.ownerHostId,
     node.chatId,
+  );
+  const teamOwnership = useTeamEnvironmentOwnership(
+    node.ownerUserId,
+    node.ownerHostId,
   );
   const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
   const ownership = {
@@ -357,7 +366,7 @@ function usePublishedChatOwner(
     ownerUserId: node.ownerUserId,
     chatId: node.chatId,
   });
-  const chatKind = useListedChatTitleKind(node.chatId, listed);
+  const chatKind = useListedChatTitleKind(node, listed);
   const ownerReportsCurrent = useHostReportsCurrentTraycer(
     node.ownerHostId.length > 0 ? node.ownerHostId : null,
   );
@@ -367,6 +376,7 @@ function usePublishedChatOwner(
     sandboxState,
     sandbox,
     startSandbox: start.start,
+    isTeammates: !ownership.ownedByViewer && teamOwnership === "other",
     lockFacts: {
       ...ownership,
       ownerName,
@@ -857,7 +867,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     ownerRefusesStore: owner.lockFacts.ownerRefusesStore,
     ownerIsThisHost: owner.lockFacts.ownerIsThisHost,
     isTeammateCloudCopy:
-      !owner.lockFacts.ownedByViewer &&
+      owner.isTeammates &&
       matchingCloudChat !== null &&
       matchingCloudChat.headSha256 !== null,
   });

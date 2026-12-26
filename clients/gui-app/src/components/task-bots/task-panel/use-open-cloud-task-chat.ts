@@ -19,6 +19,7 @@ import {
   cloudChatOpensLive,
   makeCloudChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
+import { replaceCopiesOfListedChat } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { poolChatOpenerRef } from "@/lib/commands/sources/open/chats-subpage";
 import { useHostBinding } from "@/lib/host";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
@@ -58,6 +59,7 @@ export function useOpenCloudTaskChat(
           ),
           sessionHostId,
         });
+      replaceCopiesOfListedChat(epicId, ref, chat.identity.ownerUserId);
       if (openInMobileTile(epicId, ref, mobileTarget)) return;
       if (pane === "bots") openInBotsPane(epicId, ref);
       else openInSidePane(epicId, ref);
