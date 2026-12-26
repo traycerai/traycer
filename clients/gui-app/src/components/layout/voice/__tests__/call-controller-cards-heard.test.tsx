@@ -153,6 +153,7 @@ describe("a read-back that did not sound for long enough", () => {
       { label: "Set offset to –5", said: "Set offset to 5" },
       { label: "Adjust by - $500", said: "Adjust by $500" },
       { label: "Adjust by – $500", said: "Adjust by $500" },
+      { label: "Offset: – 5", said: "Offset: 5" },
       { label: "Orders > $1,000", said: "Orders one thousand dollars" },
     ].map((row) => ({ ...row, sounded: 4_000, sends: 0, given: 2 })),
     {
@@ -218,6 +219,7 @@ describe("a read-back that did not sound for long enough", () => {
       { description: "Delete the API key", short: 1_665, whole: 2_600 },
       { description: "Call the AWS IAM API", short: 1_720, whole: 3_500 },
       { description: "Rotate the api key", short: 1_665, whole: 2_600 },
+      { description: "Rotate the OIDC key", short: 1_710, whole: 2_700 },
     ].flatMap(({ description, short, whole }) => {
       const inFull = { description, written: "API", said: "API" };
       return [
@@ -226,14 +228,14 @@ describe("a read-back that did not sound for long enough", () => {
       ];
     }),
     // A bound left out.
-    {
-      description: "Auto-approve refunds < $500",
-      written: "< $500",
-      said: "$500",
+    ...["$500", "US$500"].map((amount) => ({
+      description: `Auto-approve refunds < ${amount}`,
+      written: `< ${amount}`,
+      said: amount,
       sounded: 4_000,
       sends: 0,
       given: 2,
-    },
+    })),
     // Capitals said as a word: 30 letters at the usual 67.5 ms, and 32.
     ...[
       { description: "DROP TABLE USERS", sounded: OKAY_MS + 2_025 },

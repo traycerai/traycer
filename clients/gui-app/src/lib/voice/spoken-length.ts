@@ -58,9 +58,11 @@ const INITIALS_RE = new RegExp(
   String.raw`(?<!${LATIN})[A-Z]{2,3}(?=s?(?!${LATIN}))`,
   "gu",
 );
-/** Initials that are spelled in small letters too, as in "src/api/user_id.ts". */
+/** Initials that are spelled in small letters too, as in "src/api/user_id.ts", or longer. */
 const KNOWN_INITIALS =
-  "api url uri ui id ip os ai cpu gpu cli sdk ide iam aws usb".split(" ");
+  "api url uri ui id ip os ai cpu gpu cli sdk ide iam aws usb uuid oidc hdmi icmp isbn nvme".split(
+    " ",
+  );
 /** Capitals as short as initials that are said as a word. */
 const SAID_AS_WORD = new Set(
   [

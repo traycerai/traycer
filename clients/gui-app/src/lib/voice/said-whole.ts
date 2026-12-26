@@ -91,7 +91,7 @@ const ZONE =
 const BEFORE_AMOUNT =
   "by|to|of|at|is|was|as|from|than|equals|and|or|between|below|above|under|over";
 const oneOf = (words: string, gap: string): string =>
-  String.raw`(?<![\p{L}\p{M}])(?:${words})${gap}`;
+  String.raw`(?<![\p{L}\p{M}])(?:${words}|${words.toUpperCase()})${gap}`;
 /** Behind it, a word that a number can hang on by a hyphen, and none of `not`. */
 const afterWord = (gap: string, not: string): string =>
   String.raw`(?<=[\p{L}\p{M}]{2}${gap})(?<!${oneOf(not, gap)})`;
@@ -110,17 +110,31 @@ const HYPHEN = [
 ].join("|");
 /** What can stand between a sign and the digits of its number. */
 const TO_DIGITS = String.raw`\s*\p{Sc}?\s*\.?(?=\d)`;
+const TO_SIGNED = String.raw`\s*[-\u2212]?${TO_DIGITS}`;
+/** A currency in letters, as {@link casedOf} has "US$500", "USD 500", "R$ 20". */
+const CODE = "[A-Z]{1,3}";
+/** One after a minus. One letter needs its "$" there: "-A 3" and "-O2" are flags. */
+const CODE_OF_MINUS = String.raw`(?:[A-Z]{2,3}|[A-Z](?=\s*[\d.]+ [$€£]))`;
+const BOUND = "[<>≤≥≠≈±~^]";
 const OF_NUMBER = [
   String.raw`\u2212|-(?=${TO_DIGITS})`,
+  String.raw`(?<![\p{L}\p{M}\p{N}-])-(?=\s*${CODE_OF_MINUS}${TO_DIGITS})`,
   String.raw`(?<![\p{L}\p{M}\p{N}.])\.(?=\d)`,
-  String.raw`[<>≤≥=≠≈±~^](?=\s*[-\u2212]?${TO_DIGITS})`,
-  String.raw`(?<=\d\s*[%$€£]?\s*)[/*×÷+](?=\s*[-\u2212]?${TO_DIGITS})`,
+  `${BOUND}(?=${TO_SIGNED})`,
+  // Not the ">" of "RC1 -> RC2", nor the "<" of "<H1>".
+  String.raw`(?<![-=])${BOUND}(?!${CODE}\d+>)(?=\s*[-\u2212]?\s*${CODE}${TO_SIGNED})`,
+  String.raw`(?<=\d\s*[%$€£]?\s*)[/*×÷+](?=${TO_SIGNED})`,
   String.raw`(?<=\d)[.,](?=\d)`,
   String.raw`(?<=\d\s*)[%$€£]`,
 ].join("|");
-/** An en dash with spaces around it, where "-" would be a minus. */
-const SPACED_MINUS_RE = new RegExp(
-  String.raw`(?<=${oneOf(`${ZONE}|${BEFORE_AMOUNT}`, String.raw`\s+`)})[\u2012\u2013](?=${TO_DIGITS})`,
+/** An en dash before a number, which can be a minus or not, as "-" can. */
+const DASH_OF_NUMBER_RE = new RegExp(
+  String.raw`[\u2012\u2013](?=\s*(?:${CODE})?${TO_DIGITS})`,
+  "gu",
+);
+/** Capitals that can be a currency, which only their case tells from a word. */
+const CASE_RE = new RegExp(
+  String.raw`(${CODE}(?=[\s\p{Sc}\p{Pd}\u2212.]*\d))|[A-Z]+|[^A-Z]+`,
   "gu",
 );
 const ATOM_RE = new RegExp(
@@ -135,21 +149,17 @@ const PUNCTUATION_RE = /^(?![#%&*/@\\_])\p{P}/u;
 /** A dash that ends a word, as in "B-": that is a minus. */
 const MINUS_RE = /[\p{L}\p{M}\p{N}]-(?![\p{L}\p{M}\p{N}])/u;
 
-/**
- * A text in one spelling of what can be written in several. A minus sign stays
- * one, where "-" can be a hyphen, and so is an en dash right before a number or
- * after "by" and the like. Between two digits it is a "-", which can be that of
- * a range. An amount goes before its currency, as it is said.
- */
-export function plainOf(text: string): string {
+/** {@link plainOf} a text, but for the case of what can be a currency. */
+function casedOf(text: string): string {
   return text
     .normalize("NFKC")
-    .toLowerCase()
+    .replace(
+      CASE_RE,
+      (part: string, code: string | undefined) => code ?? part.toLowerCase(),
+    )
     .replace(/\u200d|\ufe0f|\u20e3/gu, "")
     .replace(/(?<=\d)[\u2012\u2013](?=\d)/gu, "-")
-    .replace(/[\u2012\u2013](?=\p{Sc}?\.?\d)/gu, "\u2212")
-    .replace(SPACED_MINUS_RE, "\u2212")
-    .replace(/[\u2012-\u2015]/gu, "\u2013")
+    .replace(/[\u2012\u2013](?=(?:\p{Sc}\s?)?\.?\d)/gu, "\u2212")
     .replace(/[\u2010\u2011]/gu, "-")
     .replaceAll("<=", "≤")
     .replaceAll(">=", "≥")
@@ -157,15 +167,27 @@ export function plainOf(text: string): string {
     .replace(/(?<![\d.,])\d{1,3}(?:,\d{3})+(?!\d)/gu, (grouped) =>
       grouped.replaceAll(",", ""),
     )
-    .replace(/([-\u2212]?)([$€£])\s?([-\u2212]?\d*\.?\d+)/gu, " $1$3 $2");
+    .replace(/([-\u2212]?)([$€£])\s?([-\u2212]?\d*\.?\d+)/gu, " $1$3 $2")
+    .replace(DASH_OF_NUMBER_RE, "-")
+    .replace(/[\u2012-\u2015]/gu, "\u2013");
+}
+
+/**
+ * A text in one spelling of what can be written in several. A minus sign stays
+ * one, where "-" can be a hyphen, and so is an en dash right before a number.
+ * Any other en dash before a number is a "-". An amount goes before its
+ * currency, as it is said.
+ */
+export function plainOf(text: string): string {
+  return casedOf(text).toLowerCase();
 }
 
 export function atomsOf(text: string): ReadonlyArray<Atom> {
-  const plain = plainOf(text);
+  const plain = casedOf(text);
   let before: string | undefined;
   let digitsBefore = "";
   return Array.from(plain.matchAll(ATOM_RE), ({ index, groups, 0: raw }) => {
-    const value = raw === "\u2212" ? "-" : raw;
+    const value = raw === "\u2212" ? "-" : raw.toLowerCase();
     const isDigits = groups?.digits !== undefined;
     const isSign = !isDigits && groups?.letter === undefined;
     const inNumber = groups?.inNumber !== undefined;
@@ -391,7 +413,7 @@ export function aroundWhole(
 ): SaidWhole | null {
   const due = atomsOf(text);
   const said = atomsOf(transcript);
-  const plain = plainOf(transcript);
+  const plain = casedOf(transcript);
   for (const [at, { index }] of said.entries()) {
     const end = endOfSaid(
       due,

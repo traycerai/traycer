@@ -50,6 +50,11 @@ describe("how long a text is as it is said", () => {
     { text: "WHY", letters: 3 },
     // Known initials in small letters: api 9 and its "s" 1.
     { text: "apis", letters: 10 },
+    // Longer ones that are known, 4 at 3.
+    ...["UUID", "oidc", "HDMI", "ICMP", "ISBN", "NVMe"].map((text) => ({
+      text,
+      letters: 12,
+    })),
     // user 4, underscore 10 at 1.9, id 6.
     { text: "user_id", letters: 29 },
     { text: "ID", letters: 6 },
