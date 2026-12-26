@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import {
   QueryClient,
@@ -19,6 +27,8 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { LocalHistoryReadResponse } from "@traycer/protocol/host/epic/local-history";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import type { FleetRefreshOutcome } from "@traycer-clients/shared/platform/runner-host";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   HostCompatibilityProvider,
   hostRpcRegistry,
@@ -38,6 +48,12 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import { clearSessionCreatedEpics } from "@/lib/epics/session-created-epics";
+import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { rememberHosts } from "@/lib/host/remembered-hosts";
+import { setMobileApp } from "@/lib/mobile-app";
 
 /**
  * The reconciler's only action is destructive: it force-closes epic tabs whose
@@ -74,6 +90,26 @@ const SECOND_HOST: HostDirectoryEntry = {
   version: "2.0.0",
   transportDialability: "dialable",
 };
+
+function rememberedComputer(hostId: string): HostListItem {
+  return {
+    hostId,
+    displayName: hostId,
+    platform: "Linux",
+    kind: "personal",
+    publicKey: staticKeyHex(`remembered-${hostId}`),
+    createdAt: "2026-08-01T00:00:00.000Z",
+    updatePolicy: "manual",
+    status: {
+      connectivity: "connectable",
+      viewerReachability: "unknown",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: "1.2.3",
+      lastSeenAt: "2026-08-01T00:00:00.000Z",
+    },
+  };
+}
 
 type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
 type GetTaskContextsResponse = ResponseOfMethod<
@@ -210,6 +246,7 @@ interface MountOptions {
   readonly remoteEntries?: readonly HostDirectoryEntry[];
   /** What the host's `epic.localHistory.read` rejects with, when it does. */
   readonly localHistoryFailure?: HostRpcError;
+  readonly holdFleetRefresh?: boolean;
 }
 
 /**
@@ -273,6 +310,8 @@ interface MountedReconciler {
    * change produces.
    */
   readonly setReconcilerMounted: (mounted: boolean) => void;
+  readonly releaseFleetRefresh: () => void;
+  readonly fleetRefreshStarted: () => boolean;
 }
 
 function mountReconciler(options: MountOptions): MountedReconciler {
@@ -285,6 +324,16 @@ function mountReconciler(options: MountOptions): MountedReconciler {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
+  let releaseFleetRefresh: () => void = () => undefined;
+  let fleetRefreshStarted = false;
+  if (options.holdFleetRefresh === true) {
+    const pending = Promise.withResolvers<FleetRefreshOutcome>();
+    vi.spyOn(host, "refreshHostFleet").mockImplementation(() => {
+      fleetRefreshStarted = true;
+      return pending.promise;
+    });
+    releaseFleetRefresh = () => pending.resolve({ kind: "published" });
+  }
   void host.tokenStore.signIn(
     { token: "test-token", refreshToken: "test-refresh-token" },
     { id: "user-1", email: "test@example.com", name: "Test User" },
@@ -335,6 +384,8 @@ function mountReconciler(options: MountOptions): MountedReconciler {
   const { rerender } = render(tree(true));
   return {
     queryClient,
+    releaseFleetRefresh,
+    fleetRefreshStarted: () => fleetRefreshStarted,
     setReconcilerMounted: (mounted: boolean) => {
       rerender(tree(mounted));
     },
@@ -415,8 +466,13 @@ describe("EpicTabExistenceReconciler fail-closed paths", () => {
     useAuthStore.getState().setSignedOut();
     useEpicCanvasStore.getState().closeTabsForEpics([OPEN_EPIC_ID]);
     useInitialChatHandoffStore.getState().resetForTests();
+    useComposerRunSettingsStore.setState(
+      useComposerRunSettingsStore.getInitialState(),
+      true,
+    );
     clearSessionCreatedEpics();
     resetNegotiatedManifests();
+    setMobileApp(false);
     vi.restoreAllMocks();
     restoreFetch();
   });
@@ -790,8 +846,16 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
         SECOND_STALE_EPIC_ID,
       ]);
     useInitialChatHandoffStore.getState().resetForTests();
+    useComposerRunSettingsStore.setState(
+      useComposerRunSettingsStore.getInitialState(),
+      true,
+    );
     clearSessionCreatedEpics();
     resetNegotiatedManifests();
+    setMobileApp(false);
+    window.localStorage.removeItem(
+      "traycer-gui-app:remembered-hosts:test-user",
+    );
     vi.restoreAllMocks();
     restoreFetch();
   });
@@ -848,6 +912,104 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
     });
     expect(collectOpenEpicIds()).toContain(LOCAL_HOME_EPIC_ID);
     queryClient.clear();
+  });
+
+  it("waits for the stale host query to include every computer before probing a cloud-absent task", async () => {
+    setMobileApp(true);
+    onTestFinished(() => setMobileApp(false));
+    rememberHosts("test-user", [rememberedComputer(localSnapshot.hostId)]);
+    recordNegotiatedHostMethods(localSnapshot.hostId, [
+      "host.status",
+      "epic.getTaskContexts",
+    ]);
+    useEpicCanvasStore
+      .getState()
+      .openEpicTab(LOCAL_HOME_EPIC_ID, "Remote home");
+    const runSettings: ChatRunSettings = {
+      ultracode: false,
+      harnessId: "codex",
+      model: "remembered-model",
+      permissionMode: "supervised",
+      reasoningEffort: null,
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+    };
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(
+        LOCAL_HOME_EPIC_ID,
+        localSnapshot.hostId,
+        runSettings,
+        1,
+      );
+
+    const cloudAbsence = Promise.withResolvers<GetTaskContextsResponse>();
+    const getTaskContexts = vi.fn(() => cloudAbsence.promise);
+    const listTaskHosts: string[] = [];
+    const listTasksByHost = vi.fn(
+      (hostId: string, _params: ListTasksRequest): ListTasksResponse => {
+        listTaskHosts.push(hostId);
+        return completeListTasksResponse(
+          hostId === SECOND_HOST.hostId
+            ? [localHomedListTasksRow(LOCAL_HOME_EPIC_ID)]
+            : [],
+        );
+      },
+    );
+    const mounted = mountReconciler({
+      getTaskContexts,
+      listTasksByHost,
+      remoteEntries: [SECOND_HOST],
+      holdFleetRefresh: true,
+    });
+
+    await waitFor(() => {
+      expect(getTaskContexts).toHaveBeenCalledOnce();
+      expect(mounted.fleetRefreshStarted()).toBe(true);
+    });
+    const picker = mounted.queryClient
+      .getQueryCache()
+      .getAll()
+      .find((query) => query.queryKey[0] === "host-picker");
+    if (picker === undefined)
+      throw new Error("host picker query did not mount");
+    mounted.queryClient.setQueryData(picker.queryKey, [
+      { ...mockLocalHostEntry, hostId: localSnapshot.hostId },
+    ]);
+    cloudAbsence.resolve({
+      tasks: { [LOCAL_HOME_EPIC_ID]: { status: "confirmed-absent" } },
+    });
+    await waitFor(() => {
+      expect(
+        reconcileQueryKeys(mounted.queryClient).some(
+          (key) =>
+            mounted.queryClient.getQueryCache().find({ queryKey: key })?.state
+              .status === "success",
+        ),
+      ).toBe(true);
+    });
+    expect(listTasksByHost).not.toHaveBeenCalled();
+    expect(collectOpenEpicIds()).toContain(LOCAL_HOME_EPIC_ID);
+    expect(
+      useComposerRunSettingsStore
+        .getState()
+        .getEpicRunSettings(LOCAL_HOME_EPIC_ID, localSnapshot.hostId),
+    ).toEqual(runSettings);
+
+    mounted.releaseFleetRefresh();
+    mounted.queryClient.setQueryData(picker.queryKey, [
+      { ...mockLocalHostEntry, hostId: localSnapshot.hostId },
+      SECOND_HOST,
+    ]);
+    await waitFor(() => {
+      expect(listTasksByHost).toHaveBeenCalledTimes(2);
+      expect(new Set(listTaskHosts)).toEqual(
+        new Set([localSnapshot.hostId, SECOND_HOST.hostId]),
+      );
+    });
+    expect(collectOpenEpicIds()).toContain(LOCAL_HOME_EPIC_ID);
+    mounted.queryClient.clear();
   });
 
   it("does not close tabs when any host's local-home page is truncated", async () => {

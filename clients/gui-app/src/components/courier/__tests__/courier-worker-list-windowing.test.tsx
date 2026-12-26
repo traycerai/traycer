@@ -50,6 +50,7 @@ import {
 import { courierWorker, courierWorkerLists } from "./courier-workers-fixture";
 
 interface DirStub {
+  readonly awaitsFirstListing: () => boolean;
   readonly list: () => Promise<readonly HostDirectoryEntry[]>;
   readonly findById: (id: string) => HostDirectoryEntry | null;
   readonly onChange: (cb: () => void) => { readonly dispose: () => void };
@@ -167,6 +168,7 @@ function createHarness(
   const stopCallWaiters = new Set<() => void>();
   let [attached, dirLists] = [0, 0];
   const directory: DirStub = {
+    awaitsFirstListing: () => false,
     list: () => {
       dirLists += 1;
       for (const wake of [...dirListWaiters]) wake();

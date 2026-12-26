@@ -16,9 +16,7 @@ import {
   EPIC_ID,
   BOT_ID,
   HOST_ID,
-  OWNER_ID,
   deferred,
-  openDialogAtTab,
 } from "@/components/task-bots/__tests__/bot-settings-dialog-channels-support";
 import {
   G1_ROW,
@@ -30,12 +28,7 @@ import {
   type Server,
   UNCONNECTED_GITHUB,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import {
-  closeBotSettings,
-  openBotWebhook,
-  useBotSettingsDialogStore,
-  type BotWebhookOpening,
-} from "@/components/task-bots/bot-settings-dialog-store";
+import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 import {
   ALERTS,
   ALERTS_ID,
@@ -57,6 +50,7 @@ import {
   hold,
   isOn,
   open,
+  openAt,
   openRow,
   pressAddWebhook,
   rowNamed,
@@ -685,16 +679,6 @@ describe("when the edit right is lost while the settings are open", () => {
 });
 
 describe("opened at a webhook", () => {
-  function openAt(server: Server, opening: BotWebhookOpening): void {
-    openDialogAtTab(server, OWNER_ID, false, "profile");
-    act(() => {
-      closeBotSettings();
-    });
-    act(() => {
-      openBotWebhook(EPIC_ID, BOT_ID, opening, null);
-    });
-  }
-
   it.each([
     { canEditMentions: false, creates: 0 },
     { canEditMentions: true, creates: 1 },

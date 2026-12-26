@@ -2027,6 +2027,42 @@ describe("DesktopTouchFrames", () => {
     release();
   });
 
+  it.each(["answer", "detach"])(
+    "holds Fit for a child drag until its cancel %s",
+    async (end) => {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const release = await harness.ready();
+      vi.useFakeTimers();
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]),
+      );
+      await harness.session.dispatch(
+        ROOT_TARGET,
+        touchCommand("touchMove", [{ id: 1, x: 100, y: 226 }]),
+      );
+      const answer = harness.holdAnswer(
+        (command) =>
+          command.method === "Input.dispatchTouchEvent" &&
+          command.params["type"] === "touchCancel",
+      );
+      const ready = vi.fn();
+      const change = harness.session.cancelTouchForFitChange().then(ready);
+      await answer.reached;
+      expect(harness.touchCommands().at(-1)?.sessionId).toBe(
+        harness.sessionByFrameId.get("oopif-a"),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ready).not.toHaveBeenCalled();
+      if (end === "detach") harness.detachFrame("oopif-a");
+      else answer.release();
+      await change;
+      expect(ready).toHaveBeenCalledOnce();
+      answer.release();
+      release();
+    },
+  );
+
   it("cancels an active live OOPIF touch on its child session, and skips root fallback when already detached", async () => {
     const { frames, sent: dispatched, page } = framesOverOneOopif();
 
