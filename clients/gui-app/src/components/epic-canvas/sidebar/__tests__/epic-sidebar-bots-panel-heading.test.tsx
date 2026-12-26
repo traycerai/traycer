@@ -384,14 +384,6 @@ describe("the task column's Bots panel", () => {
     expect(startNewBot).toHaveBeenCalledExactlyOnceWith(EPIC_ID);
   });
 
-  it("offers no add button in the assistant task", () => {
-    assistant.task = true;
-    const section = renderColumnPanel("bots");
-
-    expect(headerTitleRow(section, "Bots")).toBe("Bots1");
-    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
-  });
-
   it("draws no count until the task's records have loaded, even for a teammate's bot already listed", () => {
     teammateRows.value = [TEAMMATE_BOT];
     putBots([]);

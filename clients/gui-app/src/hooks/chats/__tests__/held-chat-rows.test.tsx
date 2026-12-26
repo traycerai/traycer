@@ -668,6 +668,64 @@ describe("letting a row go", () => {
     expect(task.reads().slice(before)).toEqual([["w"]]);
   });
 
+  it("does not bring it back by a read that answers after it went", async () => {
+    const task = await openWithReadWorker();
+    const out = holdReads(task);
+    await (await task.poll()).answer(UNCHANGED);
+    await waitFor(() => {
+      expect(out).toHaveLength(1);
+    });
+    await working([]);
+    await (await task.poll()).answer(UNCHANGED);
+    await waitFor(() => {
+      expect(places(task)).toEqual(NOWHERE);
+    });
+
+    await readSettled(task, () =>
+      acting(() => out[0].resolve(rowsAnswer({ chats: [WORKER] }))),
+    );
+
+    expect(places(task)).toEqual(NOWHERE);
+  });
+
+  it("updates a row still held by a read that answers once nothing wants it", async () => {
+    const task = await openWithReadWorker();
+    const out = holdReads(task);
+    await (await task.poll()).answer(UNCHANGED);
+    await waitFor(() => {
+      expect(out).toHaveLength(1);
+    });
+    await working([]);
+    const renamed = { ...WORKER, title: "Renamed", revision: 4 };
+    const title = () => task.session.store.getState().chats.byId.w.title;
+
+    await readSettled(task, () =>
+      acting(() => out[0].resolve(rowsAnswer({ chats: [renamed] }))),
+    );
+    expect(title()).toBe("Renamed");
+
+    await working(["w"]);
+    await (await task.poll()).answer(UNCHANGED);
+
+    expect(title()).toBe("Renamed");
+  });
+
+  it("holds nothing of a first read that answers once nothing wants the chat", async () => {
+    const task = await openTask([BOT]);
+    const out = holdReads(task);
+    await working(["w"]);
+    await waitFor(() => {
+      expect(out).toHaveLength(1);
+    });
+    await working([]);
+
+    await readSettled(task, () =>
+      acting(() => out[0].resolve(rowsAnswer({ chats: [WORKER] }))),
+    );
+
+    expect(places(task)).toEqual(NOWHERE);
+  });
+
   it("never lets go a row the list has come to hold", async () => {
     const task = await openWithReadWorker();
     await (await task.poll()).answer(snapshot([BOT, WORKER]));

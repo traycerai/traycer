@@ -6,6 +6,7 @@
  */
 export const voiceMutationKeys = {
   mint: () => ["voice.sessions.mint"] as const,
+  answer: () => ["voice.sessions.answer"] as const,
   end: () => ["voice.sessions.end"] as const,
   /** The availability read a call makes as it starts, under its own account. */
   callAvailability: () => ["voice.availability.call"] as const,
