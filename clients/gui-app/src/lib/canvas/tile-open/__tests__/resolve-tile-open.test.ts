@@ -1369,6 +1369,28 @@ describe("an open on a screen of one chat", () => {
     });
   });
 
+  it("opens the chat in the pane when the canvas has no tab for it", () => {
+    const canvas = canvasOf({
+      root: pane("p1", [SPEC_A.instanceId]),
+      activePaneId: "p1",
+      tiles: [SPEC_A],
+    });
+
+    expect(
+      resolveOneChat(
+        "chat",
+        { ...BASE_INTENT, node: CHAT_A, gesture: "single" },
+        canvas,
+      ),
+    ).toEqual({
+      kind: "open-in-pane",
+      tabId: TAB_ID,
+      paneId: "p1",
+      mode: "permanent",
+      index: null,
+    });
+  });
+
   it("shows anything else in the modal, though the saved canvas holds it as a hidden tab", () => {
     expect(resolveOneChat("modal", BASE_INTENT, savedCanvas(SPEC_A))).toEqual({
       kind: "show-in-modal",
@@ -1392,7 +1414,7 @@ describe("an open on a screen of one chat", () => {
     );
   });
 
-  it.each<OneChatOpen>(["chat", "modal", "float"])(
+  it.each<OneChatOpen>(["chat", "modal", "float", "nothing"])(
     "opens nothing at an address another owner holds, asked as %s",
     (oneChat) => {
       const held: EpicCanvasTileRef = {
