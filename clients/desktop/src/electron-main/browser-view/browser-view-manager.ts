@@ -403,6 +403,11 @@ export class BrowserViewManager {
   private readonly nativeTabTransferListeners = new Set<
     (transfer: BrowserViewNativeTabTransfer) => void
   >();
+  /** The attempt of each tab whose typed address waits for its logins. */
+  private readonly attemptsAwaitingLogins = new WeakMap<
+    BrowserViewEntry,
+    number
+  >();
   private readonly typedAddressLoginSources =
     new Set<BrowserViewTypedAddressLogins>();
   private readonly seedStorageState: BrowserViewManagerOptions["seedStorageState"];
@@ -1045,7 +1050,7 @@ export class BrowserViewManager {
         return true;
       case "reload":
         this.controlNavigates(entry, input.origin);
-        this.reloadEntry(entry);
+        this.reloadGuest(entry, false);
         return true;
       case "stop":
         this.stopEntry(entry);
@@ -1119,7 +1124,7 @@ export class BrowserViewManager {
       return;
     }
     entry.certificateError = null;
-    this.reloadEntry(entry);
+    this.reloadGuest(entry, false);
   }
 
   async startPipCapture(
@@ -1738,8 +1743,8 @@ export class BrowserViewManager {
 
   /**
    * The saved logins to wait for before `url` loads, asked of the stream
-   * holding the tab. Only for a site the tab is not on: a tab already there
-   * got them on its way in.
+   * holding the tab. Not for the site the tab is on: that page has the cookies
+   * it was opened with, or none when a link led there.
    */
   private typedAddressLogins(
     entry: BrowserViewEntry,
@@ -1761,16 +1766,22 @@ export class BrowserViewManager {
   private async landLogins(
     entry: BrowserViewEntry,
     logins: Promise<BrowserViewEnsureTab | null>,
+    attempt: number,
   ): Promise<void> {
     try {
       const input = await logins;
-      if (input === null || !this.entries.isCurrent(entry)) return;
+      if (input === null || !this.isLatestAttempt(entry, attempt)) return;
       await this.seedStorageState(input, entry.webContents);
     } catch (error) {
       log.warn("[browser-view] a typed address loads without its saved login", {
         error: describeLogError(error),
       });
     }
+  }
+
+  /** Whether neither a stop, a newer navigation nor a close ended `attempt`. */
+  private isLatestAttempt(entry: BrowserViewEntry, attempt: number): boolean {
+    return this.entries.isCurrent(entry) && entry.navigationAttempt === attempt;
   }
 
   private async navigate(
@@ -1788,14 +1799,10 @@ export class BrowserViewManager {
     entry.certificateError = null;
     this.emitStatus(entry);
     if (logins !== null) {
-      await this.landLogins(entry, logins);
-      // Stopped, replaced by a newer address, or closed while it waited.
-      if (
-        !this.entries.isCurrent(entry) ||
-        entry.navigationAttempt !== attempt
-      ) {
-        return;
-      }
+      this.attemptsAwaitingLogins.set(entry, attempt);
+      await this.landLogins(entry, logins, attempt);
+      if (!this.isLatestAttempt(entry, attempt)) return;
+      this.attemptsAwaitingLogins.delete(entry);
       // The page still shown can have committed a navigation of its own.
       entry.requestedUrl = url;
       this.setStatus(entry, "loading", null);
@@ -1814,20 +1821,11 @@ export class BrowserViewManager {
       // error's `dead`, which its card is shown for, an error page's reason,
       // a crash - says more than "Navigation failed", which took the card
       // down, as `handleFailedLoad` already holds for a page's own loads.
-      if (
-        this.entries.isCurrent(entry) &&
-        entry.navigationAttempt === attempt &&
-        entry.status === "loading"
-      ) {
+      if (this.isLatestAttempt(entry, attempt) && entry.status === "loading") {
         this.setStatus(entry, "ready", "Navigation failed");
       }
       throw new Error("Navigation failed");
     }
-  }
-
-  private reloadEntry(entry: BrowserViewEntry): void {
-    this.startNavigationAttempt(entry);
-    this.reloadGuest(entry, false);
   }
 
   /**
@@ -1843,9 +1841,10 @@ export class BrowserViewManager {
 
   /**
    * Every reload, the tile's and the menu's: it discards any address still
-   * loading, as Stop does.
+   * loading or waiting for its logins, as Stop does.
    */
   private reloadGuest(entry: BrowserViewEntry, ignoreCache: boolean): void {
+    this.startNavigationAttempt(entry);
     entry.requestedUrl = entry.currentUrl;
     this.debugSessions
       .ensure(entry)
@@ -2112,6 +2111,15 @@ export class BrowserViewManager {
     reason: string | null,
   ): void {
     if (!this.entries.isCurrent(entry)) return;
+    // The page still shown settled a navigation of its own. The address that
+    // waits is still to load, so the tab goes on loading and Stop still acts.
+    if (
+      status === "ready" &&
+      this.attemptsAwaitingLogins.get(entry) === entry.navigationAttempt
+    ) {
+      this.emitStatus(entry);
+      return;
+    }
     if (entry.status === status && entry.statusReason === reason) return;
     // Any move out of "ready" (reload/back/forward, cert error, renderer gone)
     // invalidates the isolated world the overlay runs in.

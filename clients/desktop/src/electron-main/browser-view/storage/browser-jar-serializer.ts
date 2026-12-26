@@ -94,7 +94,8 @@ export class BrowserJarSerializer {
   private barrierGate: Promise<void> = Promise.resolve();
 
   /**
-   * Runs a whole-jar READ with no barrier running under it - for a read that
+   * Runs a whole-jar READ with no barrier running under it, and after the
+   * per-site work requested before it - for a read that
    * must not see a jar mid-barrier, which is the one thing a barrier's action
    * cannot promise its per-site steps add up to at every instant: a
    * whole-jar capture taken while the login import is writing site by site
@@ -113,19 +114,28 @@ export class BrowserJarSerializer {
    * of its own (the final capture at quit): a gate still closed when it runs
    * out answers `barrier-held` and reads nothing, rather than shipping the
    * hybrid it exists to prevent. `null` waits however long the barrier
-   * holds. Never called by a barrier's own action - that would wait on
-   * itself.
+   * holds. Never called by a barrier's or a site's own action - that would
+   * wait on itself.
+   *
+   * The per-site work: a home offers its sign-ins and then asks for the jar.
+   * Read before those cookies are written, the jar says they are gone, and
+   * the home drops them.
    */
   readBehindBarrier<T>(
     read: () => Promise<T>,
     waitMs: number | null,
   ): Promise<JarReadOutcome<T>> {
     const gate = this.barrierGate;
+    const siteWork = Promise.all(this.domainChains.values()).then(ignore);
     const run = (async (): Promise<JarReadOutcome<T>> => {
       if (waitMs === null) {
         await gate;
-      } else if (!(await settlesWithin(gate, waitMs))) {
-        return { ok: false, reason: "barrier-held" };
+        await siteWork;
+      } else {
+        if (!(await settlesWithin(gate, waitMs))) {
+          return { ok: false, reason: "barrier-held" };
+        }
+        await settlesWithin(siteWork, waitMs);
       }
       return { ok: true, value: await read() };
     })();

@@ -5669,10 +5669,17 @@ describe("BrowserViewManager native tab lifecycle", () => {
       expect(tab.seeded()).toBe(0);
     });
 
-    it.each(["stopped", "replaced"])(
-      "never loads an address the person %s while it waited",
+    it.each(["stopped", "replaced", "reloaded over"])(
+      "never loads an address the person %s while it waited, nor writes its login",
       async (how) => {
         const tab = await typeAddress(TYPED, "tileChrome");
+        if (how === "reloaded over") {
+          const typed = tab.harness.nativeTabStatuses.at(-1);
+          tab.harness.manager.reloadBrowserTab(tab.view.id, false);
+          expect(
+            tab.harness.nativeTabStatuses.at(-1)?.navigationAttempt,
+          ).toBeGreaterThan(typed?.navigationAttempt ?? Infinity);
+        }
         if (how === "stopped") {
           await tab.harness.manager.controlElectronTab("window-1", {
             ...tab.capability,
@@ -5693,13 +5700,36 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
         // In the order asked, so the first address's turn is over by the
         // time the second one loads.
-        tab.answer.resolve(null);
+        tab.answer.resolve(loginsFor(TYPED));
         tab.later.resolve(null);
         await vi.waitFor(() => expect(tab.view.loadUrls).toContain(next));
 
         expect(tab.view.loadUrls).not.toContain(TYPED);
+        expect(tab.seeded()).toBe(0);
       },
     );
+
+    it("goes on loading while it waits, though the page still shown moves on", async () => {
+      const tab = await typeAddress(TYPED, "tileChrome");
+      const moved = "https://example.com/moved";
+      tab.view.emit("did-start-navigation", {}, moved, false, true, 1, 2);
+      tab.view.emit("did-navigate", {}, moved, 200, "OK");
+      tab.view.emit("did-stop-loading");
+      expect(tab.harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "loading",
+      });
+
+      await tab.harness.manager.controlElectronTab("window-1", {
+        ...tab.capability,
+        action: { kind: "stop" },
+        origin: "tileChrome",
+      });
+
+      expect(tab.harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "ready",
+        url: moved,
+      });
+    });
 
     it.each([
       ["the site the tab is on", "https://www.example.com/next", "tileChrome"],

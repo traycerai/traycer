@@ -2653,6 +2653,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
     }) {
       const recorder = createTabRecorder();
       const sent: BrowserSessionsClientFrame[] = [];
+      const gates = { acked: 4 };
       const electronTabs = createElectronTabs({
         hostId: "host-1",
         windowId: "window-1",
@@ -2662,7 +2663,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
         connectionId: () => "connection-1",
         sendsFingerPairs: () => false,
         answersTypedAddresses: () => route.answersTypedAddresses,
-        forgetLedgerAcked: () => 5,
+        forgetLedgerAcked: () => gates.acked,
         primaryJarGate: () => ({
           userId: "user-1",
           unansweredRemovalSites: null,
@@ -2685,7 +2686,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       const tab = capabilityOf(registrationId);
       const requests = () =>
         sent.filter((frame) => frame.kind === "electronTabSeedRequest");
-      return { recorder, electronTabs, tab, requests };
+      return { recorder, electronTabs, tab, requests, gates };
     }
 
     const REMOTE = {
@@ -2695,9 +2696,10 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
     } as const;
 
     it("asks its home, and hands the cookies on for that address behind the gates of the answer", async () => {
-      const { recorder, electronTabs, tab, requests } =
+      const { recorder, electronTabs, tab, requests, gates } =
         await acceptedTab(REMOTE);
       const logins = recorder.typeAddress(tab, TYPED);
+      gates.acked = 5;
       const [request] = requests();
       expect(request).toMatchObject({
         sessionId: tab.sessionId,

@@ -311,6 +311,35 @@ describe("BrowserJarSerializer.readBehindBarrier", () => {
     expect(actionRan).toBe(true);
   });
 
+  it("reads after the writes to single sites requested before it", async () => {
+    const serializer = new BrowserJarSerializer();
+    const jar: string[] = [];
+    const write = Promise.withResolvers<void>();
+    void serializer.runOnDomain("example.com", async () => {
+      await write.promise;
+      jar.push("sid");
+    });
+    const read = serializer.readBehindBarrier(async () => [...jar], null);
+    await vi.advanceTimersByTimeAsync(0);
+
+    write.resolve();
+
+    await expect(read).resolves.toEqual({ ok: true, value: ["sid"] });
+  });
+
+  it("still reads when a bounded read's wait for a site runs out", async () => {
+    const serializer = new BrowserJarSerializer();
+    void serializer.runOnDomain(
+      "example.com",
+      () => new Promise<void>(() => undefined),
+    );
+    const read = serializer.readBehindBarrier(async () => "jar", 50);
+
+    await vi.advanceTimersByTimeAsync(50);
+
+    await expect(read).resolves.toEqual({ ok: true, value: "jar" });
+  });
+
   it("holds a read behind a running barrier, and holds a barrier requested after the read behind the read", async () => {
     const serializer = new BrowserJarSerializer();
     let releaseBarrierA = (): void => undefined;
