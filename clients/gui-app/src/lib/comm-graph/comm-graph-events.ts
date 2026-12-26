@@ -31,6 +31,16 @@ export type CommGraphEventEnds = Pick<
   "senderAgentId" | "receiverAgentId"
 >;
 
+export type CommGraphEnd = "sender" | "receiver";
+
+/** The agent at one end of a row, or `null` without one. */
+export function commGraphAgentAt(
+  ends: CommGraphEventEnds,
+  end: CommGraphEnd,
+): string | null {
+  return end === "sender" ? ends.senderAgentId : ends.receiverAgentId;
+}
+
 export interface CommGraphEventDirection {
   readonly fromAgentId: string | null;
   readonly toAgentId: string | null;
@@ -45,19 +55,24 @@ export interface CommGraphEventDirection {
  * awaiting the reply, so their visible direction is the reverse of the raw log
  * ownership fields.
  */
+export function commGraphDirectionEnds(kind: CommGraphEvent["kind"]): {
+  readonly from: CommGraphEnd;
+  readonly to: CommGraphEnd;
+} {
+  return kind === "a2a_notice"
+    ? { from: "receiver", to: "sender" }
+    : { from: "sender", to: "receiver" };
+}
+
+/** `ends` in the direction of `commGraphDirectionEnds`. */
 export function commGraphEventDirection(
   kind: CommGraphEvent["kind"],
   ends: CommGraphEventEnds,
 ): CommGraphEventDirection {
-  if (kind === "a2a_notice") {
-    return {
-      fromAgentId: ends.receiverAgentId,
-      toAgentId: ends.senderAgentId,
-    };
-  }
+  const { from, to } = commGraphDirectionEnds(kind);
   return {
-    fromAgentId: ends.senderAgentId,
-    toAgentId: ends.receiverAgentId,
+    fromAgentId: commGraphAgentAt(ends, from),
+    toAgentId: commGraphAgentAt(ends, to),
   };
 }
 
