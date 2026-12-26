@@ -718,6 +718,49 @@ function desktopTouchGestureSource(): string {
       return null;
     }
   };
+  // In the white space just off a line Chrome can report its opposite end
+  // or a different paragraph. Keep a direct hit, including on another row.
+  const handlePosition = (anchor, { x, y }, shadowRoots) => {
+    const at = (left, top) => shadowRoots.length > 0
+      ? document.caretPositionFromPoint(left, top, { shadowRoots })
+      : document.caretPositionFromPoint(left, top);
+    const hit = at(x, y);
+    if (!hit || anchor.control) return hit;
+    const box = hit.getClientRect?.();
+    if (!box) return hit;
+    // Just outside the text Chrome can give the body at offset zero with
+    // an empty rectangle. Its origin isn't a caret to measure against.
+    const empty = box.width === 0 && box.height === 0 && hit.offsetNode === document.body && hit.offset === 0;
+    if (!empty && (!box.height || (y >= box.top && y <= box.bottom))) return hit;
+    const marks = marked();
+    if (!marks || marks.collapsed) return hit;
+    const moveStart = samePlace(anchor, marks.end);
+    if (!moveStart && !samePlace(anchor, marks.start)) return hit;
+    const { node } = moveStart ? marks.start : marks.end;
+    const parent = node.parentElement;
+    if (node.nodeType !== 3 || !parent || parent.isContentEditable) return hit;
+    const root = node.getRootNode();
+    if (hit.offsetNode.getRootNode() !== root || !root.elementFromPoint(x, y)?.contains(node)) return hit;
+    // Follow the moving end after a crossing or scroll. A wrap can give
+    // a collapsed range two possible rows.
+    const point = marks.range.cloneRange();
+    point.collapse(moveStart);
+    const rows = point.getClientRects();
+    if (rows.length !== 1) return hit;
+    const row = rows[0], middle = row.top + row.height / 2;
+    if (!row.height || Math.abs(y - middle) > row.height) return hit;
+    const bounds = parent.getBoundingClientRect();
+    const inside = Math.max(bounds.left + 0.5, Math.min(x, bounds.right - 0.5));
+    const near = at(inside, middle);
+    if (near?.offsetNode !== node) return hit;
+    const candidate = near.getClientRect();
+    if (!candidate || candidate.top !== row.top || candidate.bottom !== row.bottom) return hit;
+    const gap = (rect) => Math.max(0, rect.top - y, y - rect.bottom);
+    const distance = (rect) => Math.hypot(rect.left - x, gap(rect));
+    const away = distance(candidate);
+    if (away > row.height) return hit;
+    return empty || (gap(candidate) <= gap(box) && away < distance(box)) ? near : hit;
+  };
   const caretBox = (range, atStart) => {
     const point = range.cloneRange();
     point.collapse(atStart);
@@ -1185,9 +1228,7 @@ function desktopTouchGestureSource(): string {
     target.y = besideBar(target, anchor.control || anchor.node);
     const shadowRoots = openShadowRootsAt(target.x, target.y, anchor.control || anchor.node);
     learnRoots(shadowRoots);
-    const position = shadowRoots.length > 0
-      ? document.caretPositionFromPoint(target.x, target.y, { shadowRoots })
-      : document.caretPositionFromPoint(target.x, target.y);
+    const position = handlePosition(anchor, target, shadowRoots);
     if (!position) return !anchor.control && anchor.node.getRootNode().host ? -1 : 0;
     if (anchor.control) {
       const control = anchor.control;
