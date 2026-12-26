@@ -187,8 +187,8 @@ export function useMentionNames(input: {
     [...edits.values()].some((edit) => !targetService(edit, services));
   const checking = useRef<{
     edit: NameEdit;
-    result: Promise<boolean>;
-    retired: boolean;
+    result: Promise<boolean | "retired">;
+    retire: () => void;
   } | null>(null);
 
   function recordName(
@@ -310,10 +310,11 @@ export function useMentionNames(input: {
     const pending = checking.current;
     if (
       pending &&
+      latest.current.stamp === state.stamp &&
       pending.edit === latest.current.editing &&
       input.unread(pending.edit.provider)
     )
-      pending.retired = true;
+      pending.retire();
     latest.current = state;
     if (begin.isPending && input.unread(begin.variables.service.provider)) {
       opening.current = null;
@@ -407,33 +408,33 @@ export function useMentionNames(input: {
   }
   const check = useMutation({
     mutationKey: botConnectorMutationKeys.checkMentionName(),
-    mutationFn: validate,
+    mutationFn: ({
+      edit,
+      retired,
+    }: {
+      edit: NameEdit;
+      retired: Promise<"retired">;
+    }) => Promise.race([validate(edit), retired]),
   });
   // A pointer press outside can both dismiss the popover and change tab.
   // Both actions must wait for the same answer to this exact edit.
-  function accept(): Promise<boolean> {
+  function checkEdit(): Promise<boolean | "retired"> {
     if (begin.isPending) return Promise.resolve(false);
     if (!editing) return Promise.resolve(true);
     if (checking.current?.edit === editing) return checking.current.result;
-    const result = check.mutateAsync(editing).finally(() => {
-      if (checking.current?.edit === editing) checking.current = null;
-    });
-    checking.current = { edit: editing, result, retired: false };
+    // Leaving must not wait on a check whose edit no longer exists.
+    const retired = Promise.withResolvers<"retired">();
+    const result = check
+      .mutateAsync({ edit: editing, retired: retired.promise })
+      .finally(() => {
+        if (checking.current?.edit === editing) checking.current = null;
+      });
+    checking.current = {
+      edit: editing,
+      result,
+      retire: () => retired.resolve("retired"),
+    };
     return result;
-  }
-
-  // A failed read retires this edit even if Retry restores the same install
-  // before the answer. Only the press waiting to leave may proceed.
-  async function mayLeave(): Promise<boolean> {
-    const result = accept();
-    const pending = checking.current;
-    return (
-      (await result) ||
-      (pending?.edit === editing &&
-        pending.retired &&
-        latest.current.stamp === stamp &&
-        latest.current.editing === null)
-    );
   }
 
   function retire(id: string) {
@@ -497,8 +498,7 @@ export function useMentionNames(input: {
     unavailable: invalid,
     lostTarget,
     editingService,
-    pending:
-      begin.isPending || (check.isPending && check.variables === editing),
+    pending: begin.isPending || check.isPending,
     opening: begin.isPending,
     begin: (service, workspace) => {
       opening.current = workspace;
@@ -516,8 +516,8 @@ export function useMentionNames(input: {
         ? draft.text
         : workspace.mentionName;
     },
-    accept,
-    mayLeave,
+    accept: async () => (await checkEdit()) === true,
+    mayLeave: async () => (await checkEdit()) !== false,
     save,
     discardUnavailable: () =>
       retain((edit) => targetService(edit, services) !== undefined),

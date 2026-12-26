@@ -186,34 +186,77 @@ describe("a press waiting for a Jira name check", () => {
       });
       await writesSettled();
     };
-    const retire = async (outcome: "retry" | "unread" | "both unread") => {
+    const retire = async (
+      outcome: "retry" | "unread" | "both unread" | "profile",
+      read: "mentions" | "descriptors",
+    ) => {
       await checked();
-      const { mentions } = server.state;
-      server.state.mentions = mentions.filter(
-        ({ provider }) => provider !== "jira",
-      );
-      server.state.mentionsFailed = ["jira"];
-      if (outcome === "both unread") {
-        server.state.mentionsFailed.push("teams");
-        server.state.chatMentions = [];
+      const { mentions, descriptors } = server.state;
+      if (read === "descriptors") {
+        server.state.descriptors = descriptors.filter(
+          ({ provider }) => provider !== "jira",
+        );
+        server.state.descriptorsFailed = ["jira"];
+      } else {
+        server.state.mentions = mentions.filter(
+          ({ provider }) => provider !== "jira",
+        );
+        server.state.mentionsFailed = ["jira"];
+        if (outcome === "both unread") {
+          server.state.mentionsFailed.push("teams");
+          server.state.chatMentions = [];
+        }
       }
       await act(() =>
         dialogState.queryClient.invalidateQueries({
-          queryKey: ["bot-connector-settings", "mentions"],
+          queryKey: ["bot-connector-settings", read],
         }),
       );
-      await screen.findByText("Couldn't load Jira.");
+      if (outcome !== "profile") await screen.findByText("Couldn't load Jira.");
       await screen.findByText("Couldn't save Mention name.");
       expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
       if (outcome === "retry") {
         server.state.mentions = mentions;
         server.state.mentionsFailed = [];
+        server.state.descriptors = descriptors;
+        server.state.descriptorsFailed = [];
         await user.click(dialog.getByRole("button", { name: "Retry" }));
         await dialog.findByRole("switch", { name: "Jira" });
       }
     };
     return { user, server, dialog, checked, answer, retire };
   }
+
+  describe.each(["mentions", "descriptors"] as const)(
+    "after a failed %s read",
+    (read) => {
+      it.each([
+        { close: "X", retry: false },
+        { close: "Escape", retry: false },
+        { close: "X", retry: true },
+        { close: "Escape", retry: true },
+      ])(
+        "sends Teams before the check answers when closed by $close (retry $retry)",
+        async ({ close, retry }) => {
+          const { user, server, dialog, retire, answer } = await editJira();
+          await user.click(dialog.getByRole("switch", { name: "Teams" }));
+          await retire(retry ? "retry" : "unread", read);
+          if (close === "X")
+            await user.click(dialog.getByRole("button", { name: "Close" }));
+          else await user.keyboard("{Escape}");
+          await waitFor(() =>
+            expect(useBotSettingsDialogStore.getState().target).toBeNull(),
+          );
+          expect(opsOf(server, "mentions.update")).toMatchObject([
+            { write: { provider: "teams", scopeKeys: [] } },
+          ]);
+          await answer();
+          expect(opsOf(server, "mentions.update")).toHaveLength(1);
+          expect(opsOf(server, "mention-name.update")).toEqual([]);
+        },
+      );
+    },
+  );
 
   it.each([
     { retry: false, refused: false },
@@ -228,7 +271,7 @@ describe("a press waiting for a Jira name check", () => {
           kind: "mention_taken",
         };
       await user.click(dialog.getByRole("switch", { name: "Teams" }));
-      await retire(retry ? "retry" : "unread");
+      await retire(retry ? "retry" : "unread", "mentions");
       await answer();
       await waitFor(() =>
         expect(opsOf(server, "mentions.update")).toMatchObject([
@@ -246,25 +289,27 @@ describe("a press waiting for a Jira name check", () => {
   it("opens the requested Slack panel after Jira is retired", async () => {
     const { user, server, dialog, retire, answer } = await editJira();
     await user.click(dialog.getByRole("button", { name: "Slack" }));
-    await retire("unread");
-    await answer();
+    await retire("unread", "mentions");
     await screen.findByRole("dialog", { name: "Slack" });
+    await answer();
+    expect(screen.getByRole("dialog", { name: "Slack" })).toBeTruthy();
     expect(opsOf(server, "mention-name.update")).toEqual([]);
   });
 
-  it("closes the Channels panel for Profile after Jira recovers", async () => {
+  it("opens Profile as soon as Jira is retired and shows the unsaved name there", async () => {
     const { user, server, dialog, retire, answer } = await editJira();
     await user.click(dialog.getByRole("tab", { name: "Profile" }));
-    await retire("retry");
-    await answer();
+    await retire("profile", "mentions");
     await dialog.findByRole("textbox", { name: "Name" });
+    await answer();
+    expect(dialog.getByRole("textbox", { name: "Name" })).toBeTruthy();
     expect(opsOf(server, "mention-name.update")).toEqual([]);
   });
 
   it("rechecks Teams before releasing the switch held by Jira", async () => {
     const { user, server, dialog, retire, answer } = await editJira();
     await user.click(dialog.getByRole("switch", { name: "Teams" }));
-    await retire("both unread");
+    await retire("both unread", "mentions");
     await answer();
     await screen.findByText("Couldn't load Teams.");
     expect(opsOf(server, "mentions.update")).toEqual([]);
@@ -277,7 +322,7 @@ describe("a press waiting for a Jira name check", () => {
       kind: "mention_taken",
     };
     await user.click(screen.getByRole("button", { name: "Close Jira" }));
-    await retire("retry");
+    await retire("retry", "mentions");
     await answer();
     expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
     expect(opsOf(server, "mention-name.update")).toEqual([]);

@@ -1432,20 +1432,30 @@ function useChannelsActAtOnce(input: {
   readonly canWriteOwn: boolean;
   readonly busy: boolean;
   readonly take: (kind: WindowWrite) => (() => void) | null;
-  readonly onFailed: (failed: ReadonlyArray<string>) => void;
+  readonly onFailed: (
+    failed: ReadonlyArray<string>,
+    onlyRetiredName: boolean,
+  ) => void;
 }) {
   const { connectors, busy, take, onFailed } = input;
   const mayWrite = useLiveFlag(input.canWriteOwn);
   const apply = useMutation<
-    ReadonlyArray<string>,
+    { failed: readonly string[]; onlyRetiredName: boolean },
     Error,
     ReadonlyArray<FieldWrite>
   >({
     mutationKey: epicMutationKeys.saveBotSettings(),
-    mutationFn: async (writes) =>
-      mayWrite()
-        ? unsavedFields(writes, () => Promise.resolve())
-        : writes.map((item) => item.field),
+    mutationFn: async (writes) => {
+      const failed = mayWrite()
+        ? await unsavedFields(writes, () => Promise.resolve())
+        : writes.map((item) => item.field);
+      // A retired name reports a loss without attempting a name write.
+      const onlyRetiredName =
+        failed.length === 1 &&
+        failed[0] === MENTION_NAME_FIELD &&
+        !writes.some(({ phase }) => phase === "mention-name");
+      return { failed, onlyRetiredName };
+    },
   });
   // A change whose connection is gone waits for the person to discard it.
   const sending =
@@ -1466,20 +1476,23 @@ function useChannelsActAtOnce(input: {
     if (release === null) return;
     void apply
       .mutateAsync([...channels.writes, ...mentions.writes])
-      .then((failed) => {
+      .then(({ failed, onlyRetiredName }) => {
         if (failed.length === 0) return;
-        channels.revert();
-        mentions.revert();
-        // A refused name opens again in its own menu, beside the reason.
-        if (failed.includes(MENTION_NAME_FIELD)) channels.setPanel(null);
-        onFailed(failed);
+        // The press released by a retired name may already have opened another panel.
+        if (!onlyRetiredName) {
+          channels.revert();
+          mentions.revert();
+          if (failed.includes(MENTION_NAME_FIELD)) channels.setPanel(null);
+        }
+        onFailed(failed, onlyRetiredName);
       })
       .catch(() => undefined)
       .finally(release);
   });
   return {
     /** The fields the last change did not land. */
-    failed: apply.data ?? [],
+    failed: apply.data?.failed ?? [],
+    onlyRetiredName: apply.data?.onlyRetiredName,
     /** A change is held that goes out by itself. */
     sending,
   };
@@ -1874,11 +1887,12 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     canWriteOwn,
     busy,
     take: slot.take,
-    onFailed: (failed) => {
+    onFailed: (failed, onlyRetiredName) => {
       if (!settingsOpen(epicId, chat.id, props.opening)) {
         toast.error(couldNotSave(failed));
         return;
       }
+      if (onlyRetiredName) return;
       // These two open their menu again, which draws on Channels.
       if (failed.includes(MENTION_NAME_FIELD) || failed.includes(HANDLE_FIELD))
         setTab("channels");
@@ -2030,7 +2044,7 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           ) : null}
         </div>
       </Tabs>
-      {tab === "channels" ? (
+      {tab === "channels" || channels.onlyRetiredName ? (
         <FailedNotice text={channelsFailure(channels.failed, connectors)} />
       ) : null}
       {tab === "triggers" ? <TripNotice line={trip.line} /> : null}
