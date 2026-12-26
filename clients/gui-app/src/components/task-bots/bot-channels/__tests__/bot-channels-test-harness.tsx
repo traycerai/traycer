@@ -133,7 +133,7 @@ function Harness(props: HarnessOptions): ReactNode {
   return (
     <>
       <BotChannelsSection
-        local={false}
+        takesConnectors
         hostId={props.hostId}
         slack={slack}
         github={github}

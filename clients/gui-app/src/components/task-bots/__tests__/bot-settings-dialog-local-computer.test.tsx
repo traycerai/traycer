@@ -1,73 +1,134 @@
-import { act, screen, within } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  HOST_ID,
   OWNER_ID,
-  dialogState,
   openDialogAtTab,
-  setupDialogChannelsHooks,
 } from "@/components/task-bots/__tests__/bot-settings-dialog-channels-support";
 import {
   createServer,
+  opsOf,
   telegramConnected,
   telegramRead,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { ALERTS } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
 import {
-  ALERTS,
-  webhookServer,
-} from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
-import {
+  open,
+  openAt,
   rowNamed,
+  serverWith,
   settled,
+  setupWebhookRowHooks,
 } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-rows-support";
 
-// No computer runs in these tests, so this answers for one kept local.
+const LOCAL = { resolved: true, local: true, reachable: true };
+const ASKED = { resolved: false, local: false, reachable: true };
+const UNREACHABLE = { resolved: false, local: false, reachable: false };
+
+const computer = vi.hoisted(() => ({
+  says: { resolved: true, local: true, reachable: true },
+}));
+
+// No computer runs here, so what it says is each test's to choose.
 vi.mock("@/hooks/environment/use-host-own-environment", () => ({
   useHostOwnEnvironment: () => ({
     environmentId: null,
-    resolved: true,
+    resolved: computer.says.resolved,
     failed: false,
-    local: true,
+    local: computer.says.local,
     retry: () => {},
   }),
 }));
+vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
+  useConnectableHostIds: () => ({
+    hostIds: computer.says.reachable ? [HOST_ID] : [],
+    resolved: true,
+  }),
+}));
 
-setupDialogChannelsHooks();
+setupWebhookRowHooks();
 
-it("offers no Webhook on a computer kept local", async () => {
-  const server = createServer({ channels: [], webhooks: webhookServer([]) });
-  openDialogAtTab(server, OWNER_ID, false, "triggers");
-  await screen.findByText("Event triggers");
-  await settled();
-
-  expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
+beforeEach(() => {
+  computer.says = LOCAL;
 });
 
-it("keeps a webhook that is already there on a computer kept local", async () => {
-  const server = createServer({
-    channels: [],
-    webhooks: webhookServer([ALERTS]),
-  });
-  openDialogAtTab(server, OWNER_ID, false, "triggers");
-
-  const row = await rowNamed("Alerts");
-  await settled();
-  expect(within(row).getByRole("switch")).toHaveProperty("disabled", false);
-  expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
-});
-
-it("offers no Telegram on a computer kept local, and keeps one that is connected", async () => {
-  const server = createServer({
+function telegramServer() {
+  return createServer({
     channels: [{ provider: "telegram", state: "not_connected" }],
   });
-  openDialogAtTab(server, OWNER_ID, false, "channels");
-  await settled();
-  expect(screen.queryByRole("button", { name: "Add to Telegram" })).toBeNull();
+}
 
-  server.state.telegram = telegramRead(telegramConnected({}));
-  await act(() =>
-    dialogState.queryClient.invalidateQueries({
-      queryKey: ["bot-connector-settings", "telegram"],
-    }),
-  );
-  expect(await screen.findByText("@triage_bot")).not.toBeNull();
+describe.each([
+  { computerIs: "kept local", says: LOCAL },
+  { computerIs: "yet to say where it is", says: ASKED },
+])("on a computer $computerIs", ({ says }) => {
+  beforeEach(() => {
+    computer.says = says;
+  });
+
+  it("offers no Webhook", async () => {
+    open(serverWith([]));
+    await screen.findByText("Event triggers");
+    await settled();
+
+    expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
+  });
+
+  it("adds no webhook when the settings are opened to add one", async () => {
+    const server = serverWith([]);
+    openAt(server, { kind: "add" });
+    await screen.findByText("Event triggers");
+    await settled();
+
+    expect(opsOf(server, "webhooks.create")).toHaveLength(0);
+  });
+
+  it("offers no Telegram", async () => {
+    openDialogAtTab(telegramServer(), OWNER_ID, false, "channels");
+    await settled();
+
+    expect(
+      screen.queryByRole("button", { name: "Add to Telegram" }),
+    ).toBeNull();
+  });
+});
+
+describe("on a computer that can't be reached to say where it is", () => {
+  beforeEach(() => {
+    computer.says = UNREACHABLE;
+  });
+
+  it("offers Webhook", async () => {
+    open(serverWith([]));
+
+    expect(
+      await screen.findByRole("button", { name: "Add by hand" }),
+    ).not.toBeNull();
+  });
+
+  it("offers Telegram", async () => {
+    openDialogAtTab(telegramServer(), OWNER_ID, false, "channels");
+
+    expect(
+      await screen.findByRole("button", { name: "Add to Telegram" }),
+    ).not.toBeNull();
+  });
+});
+
+describe("what is already there on a computer kept local", () => {
+  it("keeps a webhook, with its switch", async () => {
+    open(serverWith([ALERTS]));
+
+    const row = await rowNamed("Alerts");
+    await settled();
+    expect(within(row).getByRole("switch")).toHaveProperty("disabled", false);
+  });
+
+  it("keeps a connected Telegram bot", async () => {
+    const server = telegramServer();
+    server.state.telegram = telegramRead(telegramConnected({}));
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    expect(await screen.findByText("@triage_bot")).not.toBeNull();
+  });
 });

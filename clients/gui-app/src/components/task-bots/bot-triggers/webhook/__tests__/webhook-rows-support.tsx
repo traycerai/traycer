@@ -1,9 +1,11 @@
 import type { ConnectorWebhook } from "@traycer/protocol/environment/connector-webhooks";
 import { setupConnectorUser } from "@/__tests__/connector-user";
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, expect } from "vitest";
 import {
+  BOT_ID,
+  EPIC_ID,
   OWNER_ID,
   dialogState,
   deferred,
@@ -18,6 +20,11 @@ import {
   webhookServer,
   type WebhookOp,
 } from "@/components/task-bots/bot-triggers/webhook/__tests__/webhook-server";
+import {
+  closeBotSettings,
+  openBotWebhook,
+  type BotWebhookOpening,
+} from "@/components/task-bots/bot-settings-dialog-store";
 import { useWebhookPressStore } from "@/components/task-bots/bot-triggers/webhook/webhook-press-store";
 
 /** The dialog's hooks, and a press store of its own for every test. */
@@ -32,6 +39,17 @@ export function setupWebhookRowHooks(): void {
 export function open(server: Server): UserEvent {
   openDialogAtTab(server, OWNER_ID, false, "triggers");
   return setupConnectorUser();
+}
+
+/** The bot's settings opened at one webhook, or at adding one. */
+export function openAt(server: Server, opening: BotWebhookOpening): void {
+  openDialogAtTab(server, OWNER_ID, false, "profile");
+  act(() => {
+    closeBotSettings();
+  });
+  act(() => {
+    openBotWebhook(EPIC_ID, BOT_ID, opening, null);
+  });
 }
 
 export function serverWith(

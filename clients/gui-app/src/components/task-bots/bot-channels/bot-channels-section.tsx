@@ -536,8 +536,8 @@ interface ChannelSectionProps {
   readonly mentions: BotMentionsForm;
   readonly profile?: string;
   readonly sandboxRemoved?: boolean;
-  /** The bot's computer is in no environment. */
-  readonly local: boolean;
+  /** Whether the bot's computer is known to take connectors. */
+  readonly takesConnectors: boolean;
   readonly form: BotChannelsForm;
   readonly disabled: boolean;
   /** Opens the bot's name, for a service that can't take the one it has. */
@@ -676,7 +676,7 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
     canEdit: form.canEdit,
     locked: props.disabled,
     removalsOnly: sandboxRemoved,
-    local: props.local,
+    takesConnectors: props.takesConnectors,
     leave: (then) =>
       mentions.leave(() => {
         form.setPanel(null);

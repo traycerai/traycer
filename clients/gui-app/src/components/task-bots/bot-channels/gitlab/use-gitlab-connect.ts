@@ -19,7 +19,7 @@ import {
 } from "@/hooks/environment/use-connector-services";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
-import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
+import { useHostPlacing } from "@/hooks/environment/use-host-takes-connectors";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 
 const GITLAB = "gitlab";
@@ -56,12 +56,7 @@ function useConnectPlace(hostId: string, enabled: boolean): ConnectPlace {
   const descriptor = environments.data?.environments.find(
     (entry) => entry.environmentId === environmentId,
   );
-  const computers = useConnectableHostIds();
-  // A computer that can't be reached never says where it is.
-  const placing =
-    !placement.resolved &&
-    !placement.failed &&
-    (!computers.resolved || computers.hostIds.includes(hostId));
+  const placing = useHostPlacing(hostId, placement);
   return {
     environmentId,
     environment: descriptor?.label ?? null,

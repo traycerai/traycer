@@ -27,12 +27,12 @@ export function useTelegramChannel(args: {
   readonly locked: boolean;
   /** Its computer is gone: what is connected can still be stopped. */
   readonly removalsOnly: boolean;
-  /** Its computer is in no environment: it can't be added there. */
-  readonly local: boolean;
+  /** Whether its computer is known to take one. */
+  readonly takesConnectors: boolean;
   /** Runs `then` once the panel that is open lets go. */
   readonly leave: (then: () => void) => void;
 }): TelegramChannel {
-  const { leave, local, locked, removalsOnly } = args;
+  const { leave, locked, removalsOnly, takesConnectors } = args;
   // Its own read says whether the server offers it: the channels list has no
   // answer for a teammate who can't edit the bot.
   const telegram = useBotTelegram({
@@ -46,7 +46,7 @@ export function useTelegramChannel(args: {
   const connected = standing?.kind === "connected";
   if (standing === null) return { row: null, tile: null, connected, unread };
   if (standing.kind === "none") {
-    const adds = telegram.canEdit && !removalsOnly && !local;
+    const adds = telegram.canEdit && !removalsOnly && takesConnectors;
     return {
       row: null,
       tile: adds
