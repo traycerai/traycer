@@ -54,7 +54,7 @@ export function ChatUnreadScope(props: {
 }) {
   // The chat kind can resolve in the same commit as the first snapshot.
   // Keep the transcript mounted when it turns out to be an ordinary agent.
-  const unseen = useCourierUnseenOnShow(props.bot ? props.chatId : null);
+  const unseen = useCourierUnseenOnShow(props.chatId, props.bot);
   return <Showing value={unseen}>{props.children}</Showing>;
 }
 
