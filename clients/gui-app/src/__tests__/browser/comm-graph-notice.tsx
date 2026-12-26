@@ -140,7 +140,7 @@ function NoticeOnCanvas(): ReactNode {
     onJumpToSender: noop,
     canJumpToCreated: () => false,
     onJumpToCreated: noop,
-    onOpenAgent: noop,
+    openerOf: () => null,
   } as const;
   return (
     <>

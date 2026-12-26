@@ -82,7 +82,7 @@ vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-jump", () => ({
     jumpToSender: vi.fn(),
     canJumpToCreated: false,
     jumpToCreated: vi.fn(),
-    openAgent: vi.fn(),
+    openerOf: () => null,
   }),
 }));
 vi.mock("@/components/epic-canvas/comm-graph/comm-graph-canvas", () => ({

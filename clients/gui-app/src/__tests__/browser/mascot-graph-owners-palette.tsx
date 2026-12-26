@@ -310,7 +310,6 @@ function DetailPanel(props: { readonly agent: CommGraphAgentNode }): ReactNode {
         canJumpToCreated={never}
         onJumpToCreated={nothing}
         openerOf={() => null}
-        onOpenAgent={nothing}
         onClose={nothing}
       />
     </div>

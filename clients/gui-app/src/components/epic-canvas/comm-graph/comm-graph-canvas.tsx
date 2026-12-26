@@ -71,7 +71,7 @@ import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-g
 import { CommGraphQuietLine } from "@/components/epic-canvas/comm-graph/comm-graph-quiet-line";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
-import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import { commGraphEdgeInteraction } from "@/components/epic-canvas/comm-graph/comm-graph-edge-interaction";
 import {
   commGraphEdgeTravel,
@@ -225,7 +225,7 @@ export interface CommGraphCanvasProps {
   /** Created-row jump to the child's transcript start - see `CommGraphJump`. */
   readonly canJumpToCreated: (event: CommGraphEvent) => boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  readonly onOpenAgent: (agent: CommGraphAgentNode) => void;
+  readonly openerOf: CommGraphAgentOpener;
 }
 
 /** Flattens the travel resolution into the edge's two data fields. */
@@ -325,7 +325,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     onCameraChange,
     placedEvents,
     playing,
@@ -714,8 +714,6 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     [onCameraChange],
   );
 
-  const openerOf = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
-
   const closePanel = useCallback(() => setSelectedDetail(null), []);
 
   return (
@@ -845,7 +843,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
         onJumpToSender={onJumpToSender}
         canJumpToCreated={canJumpToCreated}
         onJumpToCreated={onJumpToCreated}
-        onOpenAgent={onOpenAgent}
+        openerOf={openerOf}
         onClose={closePanel}
       />
     </div>

@@ -290,7 +290,7 @@ function Graph(props: {
     onJumpToSender: jump.jumpToSender,
     canJumpToCreated: jump.canJumpToCreated,
     onJumpToCreated: jump.jumpToCreated,
-    onOpenAgent: jump.openAgent,
+    openerOf: jump.openerOf,
   };
   return OFFICE ? (
     <CommGraphOfficeCanvas

@@ -38,6 +38,7 @@ import {
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import {
@@ -45,6 +46,9 @@ import {
   commGraphJumpTarget,
   type CommGraphJumpTarget,
 } from "@/lib/comm-graph/comm-graph-jump";
+
+/** What opens the agent of an id, or `null` for one that has no link. */
+export type CommGraphAgentOpener = (agentId: string) => (() => void) | null;
 
 export interface CommGraphJump {
   readonly canJump: (event: CommGraphEvent) => boolean;
@@ -76,8 +80,11 @@ export interface CommGraphJump {
    * agent is deliberately only ever this: the broker OBSERVED it going quiet,
    * so nothing in its transcript is the notice, and its tail is whatever it
    * happens to be doing now rather than the row that was clicked.
+   *
+   * Every drawn row asks it for both its ends on each render, so it looks the
+   * agent up and never searches the list.
    */
-  readonly openAgent: (agent: CommGraphAgentNode) => void;
+  readonly openerOf: CommGraphAgentOpener;
 }
 
 /** The place in its chat a target names, or `null` for the chat as it opens. */
@@ -92,6 +99,15 @@ function placeOfTarget(
     case "agent":
       return null;
   }
+}
+
+/** The owner a live chat tab of the task names, or `null` when it names none. */
+function tabOwner(epicId: string, instanceId: string): string | null {
+  const { canvasByTabId, resolveTabIdForEpic } = useEpicCanvasStore.getState();
+  const tabId = resolveTabIdForEpic(epicId);
+  if (tabId === null) return null;
+  const tile = canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+  return tile?.type === "chat" ? (tile.ownerUserId ?? null) : null;
 }
 
 export function useCommGraphJump(
@@ -120,12 +136,13 @@ export function useCommGraphJump(
       place: ChatTranscriptJumpTarget | null,
     ): void => {
       const records = session?.store.getState().chats.byId ?? {};
+      const ownerUserId = chatRow(records, agent.id)?.userId ?? null;
       const node = taskChatTileRef({
         taskId: epicId,
         chatId: agent.id,
         name: agent.name,
         ownerHostId: agent.hostId,
-        ownerUserId: chatRow(records, agent.id)?.userId ?? null,
+        ownerUserId,
         sessionHostId,
       });
       // Every open here is a deliberate action, never a raw click gesture.
@@ -136,6 +153,16 @@ export function useCommGraphJump(
       if (
         place === null ||
         (placement.kind !== "created" && placement.kind !== "focused-existing")
+      ) {
+        return;
+      }
+      // People's chats can share an id on one computer, and a chat that names
+      // no owner opens on any tab there. Another person's tab is not moved.
+      const shownOwner = tabOwner(epicId, placement.instanceId);
+      if (
+        shownOwner !== null &&
+        ownerUserId !== null &&
+        shownOwner !== ownerUserId
       ) {
         return;
       }
@@ -150,9 +177,12 @@ export function useCommGraphJump(
     ],
   );
 
-  const openAgent = useCallback(
-    (agent: CommGraphAgentNode): void => openAgentAt(agent, null),
-    [openAgentAt],
+  const openerOf = useCallback(
+    (agentId: string) => {
+      const agent = recordedById.get(agentId);
+      return agent === undefined ? null : () => openAgentAt(agent, null);
+    },
+    [recordedById, openAgentAt],
   );
 
   const canJump = useCallback(
@@ -236,6 +266,6 @@ export function useCommGraphJump(
     jumpToSender,
     canJumpToCreated,
     jumpToCreated,
-    openAgent,
+    openerOf,
   };
 }

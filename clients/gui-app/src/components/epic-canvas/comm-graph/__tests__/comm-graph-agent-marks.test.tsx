@@ -238,8 +238,7 @@ function panelElement(subject: CommGraphAgentNode): ReactElement {
       onJumpToSender={nothing}
       canJumpToCreated={none}
       onJumpToCreated={nothing}
-      openerOf={() => null}
-      onOpenAgent={nothing}
+      openerOf={() => nothing}
       onClose={nothing}
     />
   );

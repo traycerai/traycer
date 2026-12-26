@@ -362,7 +362,7 @@ export function OfficeBotMascotsFixture(): ReactNode {
                       onJumpToSender={noop}
                       canJumpToCreated={() => false}
                       onJumpToCreated={noop}
-                      onOpenAgent={noop}
+                      openerOf={() => null}
                     />
                   </div>
                 </div>

@@ -21,7 +21,7 @@ import type {
 } from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
-import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphThreadPanelProps {
   readonly pair: CommGraphPairRows;

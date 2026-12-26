@@ -15,7 +15,7 @@ import type {
 import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { commGraphEventTouchesAgent } from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphAgentDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-panel";
-import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphAgentDetailSurfaceProps {
   /** `null` closes the surface; nothing renders beside the canvas. */
@@ -37,7 +37,7 @@ export interface CommGraphAgentDetailSurfaceProps {
   readonly onJumpToSender: (event: CommGraphEvent) => void;
   readonly canJumpToCreated: (event: CommGraphEvent) => boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  readonly onOpenAgent: (agent: CommGraphAgentNode) => void;
+  readonly openerOf: CommGraphAgentOpener;
   readonly onClose: () => void;
 }
 
@@ -60,7 +60,7 @@ export function CommGraphAgentDetailSurface(
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     shownAgentIds,
   } = props;
 
@@ -77,8 +77,6 @@ export function CommGraphAgentDetailSurface(
       commGraphEventTouchesAgent(event, agent.id, foreignEndOf),
     );
   }, [agent, events, foreignEndOf]);
-
-  const openerOf = useCommGraphOpenAgentById(agents, onOpenAgent);
 
   if (agent === null) return null;
   // Scrubbed to before the agent existed, there is nothing to show for it. A
@@ -100,7 +98,6 @@ export function CommGraphAgentDetailSurface(
       onJumpToSender={onJumpToSender}
       canJumpToCreated={canJumpToCreated}
       onJumpToCreated={onJumpToCreated}
-      onOpenAgent={onOpenAgent}
       openerOf={openerOf}
       onClose={onClose}
     />

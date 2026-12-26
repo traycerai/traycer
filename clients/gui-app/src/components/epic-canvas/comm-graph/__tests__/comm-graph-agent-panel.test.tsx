@@ -124,7 +124,6 @@ function renderPanel(input: PanelInput): {
         canJumpToCreated={none}
         onJumpToCreated={nothing}
         openerOf={(agentId) => (names.has(agentId) ? nothing : null)}
-        onOpenAgent={nothing}
         onClose={nothing}
       />
     );

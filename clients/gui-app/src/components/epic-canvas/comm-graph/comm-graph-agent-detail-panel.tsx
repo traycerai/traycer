@@ -30,7 +30,7 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { CommGraphAgentMark } from "@/components/epic-canvas/comm-graph/comm-graph-agent-mark";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
-import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphAgentDetailPanelProps {
   readonly agent: CommGraphAgentNode;
@@ -49,9 +49,11 @@ export interface CommGraphAgentDetailPanelProps {
   /** Created-row jump to the child's transcript start - see `CommGraphJump`. */
   readonly canJumpToCreated: (event: CommGraphEvent) => boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  /** Opens an agent's tile with no scroll - an anchor-less heading link. */
+  /**
+   * Opens an agent's tile with no scroll: the header's button, and a row's
+   * link that names no place in the chat.
+   */
   readonly openerOf: CommGraphAgentOpener;
-  readonly onOpenAgent: (agent: CommGraphAgentNode) => void;
   readonly onClose: () => void;
 }
 
@@ -73,12 +75,12 @@ export function CommGraphAgentDetailPanel(
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
     openerOf,
   } = props;
   const recordedKind = useChatTitleKind(agent.id);
   const noun = chatNoun(agent.card?.kind ?? recordedKind);
   const openLabel = `Open ${noun}`;
+  const onOpen = openerOf(agent.id);
   const iconNode = {
     id: agent.id,
     instanceId: agent.id,
@@ -122,7 +124,7 @@ export function CommGraphAgentDetailPanel(
         </>
       }
       actions={
-        agent.card === undefined ? (
+        onOpen === null ? null : (
           <TooltipWrapper
             label={openLabel}
             side="bottom"
@@ -135,12 +137,12 @@ export function CommGraphAgentDetailPanel(
               variant="muted"
               aria-label={openLabel}
               data-testid="comm-graph-agent-panel-open"
-              onClick={() => onOpenAgent(agent)}
+              onClick={onOpen}
             >
               <ExternalLinkIcon />
             </Button>
           </TooltipWrapper>
-        ) : null
+        )
       }
       events={events}
       initialHistoryCaughtUp={initialHistoryCaughtUp}

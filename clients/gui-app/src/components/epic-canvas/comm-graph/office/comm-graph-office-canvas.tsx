@@ -58,7 +58,6 @@ import {
   commGraphPairRows,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
-import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import type {
   CommGraphTileCamera,
@@ -2759,7 +2758,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     onCameraChange,
     onRegisterFlush,
     placedEvents,
@@ -4508,7 +4507,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   );
   useRegisterTileFindAdapter(findAdapter);
 
-  const openerOf = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
   const closePanel = useCallback(() => setSelectedDetail(null), []);
 
   return (
@@ -4691,7 +4689,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         onJumpToSender={onJumpToSender}
         canJumpToCreated={canJumpToCreated}
         onJumpToCreated={onJumpToCreated}
-        onOpenAgent={onOpenAgent}
+        openerOf={openerOf}
         onClose={closePanel}
       />
     </div>

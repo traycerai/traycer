@@ -335,12 +335,13 @@ function officeElement(
   options: OfficeRenderOptions,
   overrides: Partial<CommGraphOfficeCanvasProps>,
 ) {
+  const listed = overrides.agents ?? [ORCHESTRATOR, REVIEWER];
   return (
     <CommGraphOfficeCanvas
       epicId="epic-1"
       tileInstanceId="comm-graph-instance-1"
       agents={[ORCHESTRATOR, REVIEWER]}
-      epicAgents={overrides.agents ?? [ORCHESTRATOR, REVIEWER]}
+      epicAgents={listed}
       placedEvents={options.events}
       asOfEvents={options.events}
       agentIds={visibleIds}
@@ -367,7 +368,9 @@ function officeElement(
       onJumpToSender={vi.fn()}
       canJumpToCreated={() => false}
       onJumpToCreated={vi.fn()}
-      onOpenAgent={vi.fn()}
+      openerOf={(agentId) =>
+        listed.some((one) => one.id === agentId) ? vi.fn() : null
+      }
       {...overrides}
     />
   );
@@ -948,14 +951,14 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("lists a panel's messages from the position, drawn or not, and opens whoever they name", () => {
-    const onOpenAgent = vi.fn();
+    const opened = vi.fn<(agentId: string) => void>();
     render(
       withQueryClient(
         officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {
           agents: [ORCHESTRATOR],
           epicAgents: [ORCHESTRATOR, REVIEWER],
           asOfEvents: [REQUEST_EVENT],
-          onOpenAgent,
+          openerOf: (agentId) => () => opened(agentId),
         }),
       ),
     );
@@ -967,7 +970,7 @@ describe("CommGraphOfficeCanvas", () => {
     expect(panel.textContent).toContain("take a look");
     fireEvent.click(within(panel).getByRole("button", { name: /Reviewer/ }));
 
-    expect(onOpenAgent).toHaveBeenCalledWith(REVIEWER);
+    expect(opened).toHaveBeenCalledWith(REVIEWER.id);
   });
 
   it("registers a Find adapter that searches the agents on the floor", async () => {
@@ -3276,7 +3279,7 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("names and opens an end of the pair that is not on the floor", () => {
-    const onOpenAgent = vi.fn();
+    const opened = vi.fn<(agentId: string) => void>();
     const both = new Set([ORCHESTRATOR.id, REVIEWER.id]);
     const view = render(
       withQueryClient(officeElement(both, STATIC_OFFICE, {})),
@@ -3299,7 +3302,7 @@ describe("CommGraphOfficeCanvas", () => {
         officeElement(new Set([ORCHESTRATOR.id]), IN_FLIGHT, {
           agents: [ORCHESTRATOR],
           epicAgents: [ORCHESTRATOR, REVIEWER],
-          onOpenAgent,
+          openerOf: (agentId) => () => opened(agentId),
         }),
       ),
     );
@@ -3309,7 +3312,7 @@ describe("CommGraphOfficeCanvas", () => {
     fireEvent.click(
       within(panel).getAllByRole("button", { name: /Reviewer/ })[0],
     );
-    expect(onOpenAgent).toHaveBeenCalledWith(REVIEWER);
+    expect(opened).toHaveBeenCalledWith(REVIEWER.id);
   });
 
   it("pans to an agent found through Find, aimed from the seat book (scene.locate), not a pixel result", async () => {
@@ -5015,7 +5018,7 @@ function officeElementWithView(
       onJumpToSender={vi.fn()}
       canJumpToCreated={() => false}
       onJumpToCreated={vi.fn()}
-      onOpenAgent={vi.fn()}
+      openerOf={() => null}
       {...overrides}
     />
   );

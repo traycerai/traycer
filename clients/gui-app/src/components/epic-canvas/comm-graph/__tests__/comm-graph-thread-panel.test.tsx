@@ -17,7 +17,7 @@ import {
   type Mock,
 } from "vitest";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
-import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import {
   CommGraphThreadPanel,
   type CommGraphThreadPanelProps,

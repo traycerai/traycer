@@ -49,7 +49,7 @@ export function OfficeFloor(props: {
       onJumpToSender={ignore}
       canJumpToCreated={() => false}
       onJumpToCreated={ignore}
-      onOpenAgent={ignore}
+      openerOf={() => null}
     />
   );
 }

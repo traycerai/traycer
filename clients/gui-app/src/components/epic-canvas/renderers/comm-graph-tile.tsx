@@ -337,7 +337,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
     jumpToSender,
     canJumpToCreated,
     jumpToCreated,
-    openAgent,
+    openerOf,
   } = useCommGraphJump(node.epicId, epicAgents);
 
   // The CAMERA, patched. A renderer knows where it has been panned to and
@@ -622,7 +622,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
     onJumpToSender: jumpToSender,
     canJumpToCreated,
     onJumpToCreated: jumpToCreated,
-    onOpenAgent: openAgent,
+    openerOf,
   };
 
   return (

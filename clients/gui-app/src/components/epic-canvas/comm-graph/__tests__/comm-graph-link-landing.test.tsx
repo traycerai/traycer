@@ -154,6 +154,73 @@ describe("which tab a graph link moves", () => {
     );
   });
 
+  describe.each([
+    { created: "another computer", hostId: "host-origin" },
+    { created: "the chat's computer", hostId: OWNER_NODE.hostId },
+  ])("with the creation recorded on $created", ({ hostId }) => {
+    const others = {
+      ...OWNER_NODE,
+      ownerUserId: "u-2",
+      instanceId: "others-tab",
+    };
+
+    /** The task holds the chat as its owner's, and its creation from `hostId`. */
+    function recordOwnersChat(): void {
+      canvas.createCanvasAuthority("ready");
+      act(() => {
+        canvas.session.store.getState().applyChatRecords(
+          [
+            {
+              ...chatListRow(OWNER_NODE.id, OWNER_NODE.name, 1),
+              ownerUserId: "u-1",
+              originHostId: OWNER_NODE.hostId,
+            },
+          ],
+          null,
+        );
+      });
+      useGraph.setState({ events: [{ ...created(1), hostId }] });
+    }
+
+    it("moves nothing in another owner's tab, the only one on the chat", async () => {
+      recordOwnersChat();
+      canvas.openCanvasChat(others);
+      await graph.renderTask();
+      await canvas.waitForCanvasHandle(others, "owner");
+      graph.deliverRows(canvas.canvasStreamCallbacks[0], [
+        FIRST_ROW,
+        SECOND_ROW,
+      ]);
+      await shownIn(others.instanceId, FIRST_ROW.text);
+      const highlights = watchHighlights();
+
+      await follow(START_LINK);
+      await settleLegendList();
+
+      expect(graph.frontTab()).toBe(others.instanceId);
+      expect(highlights).toEqual([]);
+    });
+
+    it("lands in the owner's own tab beside another owner's", async () => {
+      recordOwnersChat();
+      const own = { ...OWNER_NODE, ownerUserId: "u-1", instanceId: "own-tab" };
+      graph.openSideBySide(own, others);
+      await graph.renderTask();
+      await canvas.waitForCanvasHandle(own, "owner");
+      for (const callbacks of canvas.canvasStreamCallbacks) {
+        graph.deliverRows(callbacks, [FIRST_ROW, SECOND_ROW]);
+      }
+      await shownIn(own.instanceId, FIRST_ROW.text);
+      await shownIn(others.instanceId, FIRST_ROW.text);
+
+      await follow(START_LINK);
+
+      expect(graph.frontTab()).toBe(own.instanceId);
+      await expectHighlighted(own.instanceId, FIRST_ROW.text);
+      expect(highlightedIn(others.instanceId)).toBeNull();
+    });
+  });
+
   it("moves neither the chat's tab showing its copy nor another owner's copy", async () => {
     canvas.createCanvasAuthority("ready");
     const fork = graph.otherOwnersCopy("u-2", OWNER_NODE.hostId);

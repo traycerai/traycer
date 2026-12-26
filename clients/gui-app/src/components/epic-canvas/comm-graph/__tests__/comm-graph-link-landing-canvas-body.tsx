@@ -2,7 +2,6 @@ import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
-import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
@@ -23,7 +22,6 @@ function ignoreClose(): void {}
 function GraphPanel(props: { readonly epicId: string }) {
   const { agents, events, panel } = useGraph();
   const jump = useCommGraphJump(props.epicId, agents);
-  const openerOf = useCommGraphOpenAgentById(agents, jump.openAgent);
   const ids = new Set(agents.map((node) => node.id));
   const names = new Map(agents.map((node) => [node.id, node.name]));
   const foreignEndOf = commGraphForeignEndAmong(ids);
@@ -34,6 +32,7 @@ function GraphPanel(props: { readonly epicId: string }) {
     onJumpToSender: jump.jumpToSender,
     canJumpToCreated: jump.canJumpToCreated,
     onJumpToCreated: jump.jumpToCreated,
+    openerOf: jump.openerOf,
   };
   if (panel === "agent") {
     return (
@@ -48,7 +47,6 @@ function GraphPanel(props: { readonly epicId: string }) {
         foreignEndOf={foreignEndOf}
         held={HELD}
         initialHistoryCaughtUp
-        onOpenAgent={jump.openAgent}
         onClose={ignoreClose}
       />
     );
@@ -70,7 +68,6 @@ function GraphPanel(props: { readonly epicId: string }) {
       foreignEndOf={foreignEndOf}
       held={HELD}
       initialHistoryCaughtUp
-      openerOf={openerOf}
       onClose={ignoreClose}
     />
   );

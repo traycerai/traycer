@@ -693,7 +693,7 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
       onJumpToSender: () => undefined,
       canJumpToCreated: () => false,
       onJumpToCreated: () => undefined,
-      onOpenAgent: () => undefined,
+      openerOf: () => null,
     };
     return (
       <>
@@ -1330,7 +1330,7 @@ describe("an older page of a long feed", () => {
           onJumpToSender={() => undefined}
           canJumpToCreated={() => false}
           onJumpToCreated={() => undefined}
-          onOpenAgent={() => undefined}
+          openerOf={() => null}
         />
       );
     }

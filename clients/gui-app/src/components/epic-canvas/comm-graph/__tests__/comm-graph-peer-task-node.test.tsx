@@ -203,7 +203,9 @@ function canvasElement(
           onJumpToSender={vi.fn()}
           canJumpToCreated={() => false}
           onJumpToCreated={vi.fn()}
-          onOpenAgent={vi.fn()}
+          openerOf={(agentId) =>
+            agents.some((agent) => agent.id === agentId) ? vi.fn() : null
+          }
         />
       </TooltipProvider>
     </WithTestQueryClient>

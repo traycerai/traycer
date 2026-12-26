@@ -125,7 +125,7 @@ function JumpSurface(props: JumpSurfaceProps) {
       onJumpToSender={jump.jumpToSender}
       canJumpToCreated={jump.canJumpToCreated}
       onJumpToCreated={jump.jumpToCreated}
-      onOpenAgent={jump.openAgent}
+      openerOf={jump.openerOf}
       onClose={ignoreClose}
     />
   );
@@ -192,6 +192,43 @@ describe("useCommGraphJump", () => {
     });
 
     expect(screen.getByRole("button", { name: "Open Reviewer" })).toBeTruthy();
+  });
+
+  it("looks each row's agents up, however many rows are drawn", () => {
+    let reads = 0;
+    const counted: CommGraphAgentNode = {
+      ...agent("counted", "Bystander"),
+      get id() {
+        reads += 1;
+        return "counted";
+      },
+    };
+    // First, so that a search of the list for any other agent reads it.
+    const listed = () => [counted, ...AGENTS];
+    const readsOnRedraw = (rows: number): number => {
+      const events = Array.from({ length: rows }, (_, index) => ({
+        ...EVENTS[0],
+        id: index + 1,
+      }));
+      const view = render(
+        <JumpSurface agents={listed()} events={events} agentId="a" />,
+      );
+      reads = 0;
+      view.rerender(
+        <JumpSurface agents={listed()} events={events} agentId="a" />,
+      );
+      const read = reads;
+      expect(
+        screen.getAllByRole("button", { name: "Open Reviewer" }),
+      ).toHaveLength(rows);
+      view.unmount();
+      return read;
+    };
+
+    const once = readsOnRedraw(1);
+
+    expect(once).toBeGreaterThan(0);
+    expect(readsOnRedraw(50)).toBe(once);
   });
 
   it("refuses a Communication Graph node click for a pending chat", () => {
@@ -300,7 +337,7 @@ describe("what opening an agent opens", () => {
       build.pool = pool;
       const { result } = renderJumpOver([...AGENTS, LISTED_AGENT]);
 
-      act(() => result.current.openAgent(LISTED_AGENT));
+      act(() => result.current.openerOf(LISTED_AGENT.id)?.());
 
       const node = openedNode();
       expect(node).toMatchObject({
