@@ -215,6 +215,8 @@ function revealAfterLayout(
     if (done) return;
     done = true;
     watch.stop();
+    // A header drag can take ownership of the scroll offset while we wait.
+    if (useEpicDndStore.getState().activeHeaderTab !== null) return;
     if (member.isConnected) revealMember(scroller, member, axis);
   };
   const watch = watchAfterLayout([scroller], () => {

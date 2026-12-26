@@ -1634,6 +1634,54 @@ describe("<SideTabStrip />", () => {
     }
   });
 
+  it.each(["observer", "next activation"])(
+    "leaves a clipped row alone when a drag starts before the %s",
+    async (delivery) => {
+      const refs = openEpicTabs(["Alpha", "Beta"]);
+      const alpha = refs.at(0);
+      const beta = refs.at(1);
+      if (alpha === undefined || beta === undefined)
+        throw new Error("expected two tabs");
+      let selected = { top: 0, bottom: 32 };
+      const geometry = installRevealGeometry(() => selected);
+      DeliverableResizeObserver.instances.clear();
+      vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+      try {
+        await renderStrip("/elsewhere", LEFT_STRIP);
+        act(() => DeliverableResizeObserver.deliver());
+        selected = { top: 368, bottom: 400 };
+        act(() => {
+          useTabsStore.setState({ activeItemId: tabItemId(beta) });
+        });
+        act(() => {
+          useEpicDndStore.getState().headerTabDragStarted(
+            {
+              kind: HEADER_TAB_DND_TYPE,
+              stripItemId: tabItemId(alpha),
+              tabKind: "epic",
+              tabId: alpha.id,
+              index: 0,
+            },
+            null,
+            null,
+            null,
+          );
+        });
+        if (delivery === "next activation") {
+          act(() => {
+            useTabsStore.setState({ activeItemId: tabItemId(alpha) });
+          });
+        }
+        act(() => DeliverableResizeObserver.deliver());
+        expect(geometry.scrolled()).toBe(0);
+      } finally {
+        geometry.restore();
+        DeliverableResizeObserver.instances.clear();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("keeps the reveal position across two activations before observer delivery", async () => {
     const refs = openEpicTabs(["Alpha", "Beta"]);
     const alpha = refs.at(0);
