@@ -261,24 +261,25 @@ export function useSettingsEnvironmentDefaultHost(
       state.targetObservationViewerKey.includes(":admitted:"),
   );
   const signedOut = signedOutAfterSession || signedOutFromObservedViewer;
-  const departedHostIds = useMemo(
-    () =>
+  const departedHostIds = useMemo(() => {
+    if (
       viewerChanged ||
       signedOut ||
       snapshotViewerGeneration !== viewerGeneration
-        ? []
-        : rawDepartedHostIds.filter(
-            (hostId) => !retiredDepartedHostIds.includes(hostId),
-          ),
-    [
-      rawDepartedHostIds,
-      retiredDepartedHostIds,
-      signedOut,
-      snapshotViewerGeneration,
-      viewerChanged,
-      viewerGeneration,
-    ],
-  );
+    ) {
+      return [];
+    }
+    if (retiredDepartedHostIds.length === 0) return rawDepartedHostIds;
+    const retiredSet = new Set(retiredDepartedHostIds);
+    return rawDepartedHostIds.filter((hostId) => !retiredSet.has(hostId));
+  }, [
+    rawDepartedHostIds,
+    retiredDepartedHostIds,
+    signedOut,
+    snapshotViewerGeneration,
+    viewerChanged,
+    viewerGeneration,
+  ]);
   const ownTargetHostId = useSelectionAuthorityStore((state) =>
     state.targetObservationViewerKey === viewerKey
       ? state.ownTargetHostId

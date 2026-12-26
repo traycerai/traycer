@@ -52,13 +52,13 @@ type HostListEventOrder = readonly [
 ];
 
 const HOST_LIST_EVENT_ORDERS = [
-  ["session", "directory", "registry"],
-  ["session", "registry", "directory"],
-  ["directory", "session", "registry"],
-  ["directory", "registry", "session"],
-  ["registry", "session", "directory"],
-  ["registry", "directory", "session"],
-] as const satisfies readonly HostListEventOrder[];
+  { order: ["session", "directory", "registry"] },
+  { order: ["session", "registry", "directory"] },
+  { order: ["directory", "session", "registry"] },
+  { order: ["directory", "registry", "session"] },
+  { order: ["registry", "session", "directory"] },
+  { order: ["registry", "directory", "session"] },
+] as const satisfies readonly { readonly order: HostListEventOrder }[];
 
 function installThreeComputerAuthority() {
   return mountTestSelectionAuthority({
@@ -485,7 +485,9 @@ describe("Settings keeps the window's own computer through host restart", () => 
 
   it.each(HOST_LIST_EVENT_ORDERS)(
     "keeps the own target through list and session loss/recovery order %j",
-    async (lossOrder) => {
+    async ({ order: lossOrder }) => {
+      expect(Array.isArray(lossOrder)).toBe(true);
+      expect(lossOrder).toHaveLength(3);
       const authority = await openOwnLocalUpdates();
       expectOwnUpdatesOnly();
 
@@ -500,10 +502,12 @@ describe("Settings keeps the window's own computer through host restart", () => 
             world.directory = world.directory.filter(
               (entry) => entry.hostId !== WINDOW_HOST_ID,
             );
+            authority.advance(1);
           } else {
             world.registry = world.registry.filter(
               (item) => item.hostId !== WINDOW_HOST_ID,
             );
+            authority.advance(1);
           }
           syncAuthorityOptions(authority);
           return Promise.resolve();
@@ -511,6 +515,15 @@ describe("Settings keeps the window's own computer through host restart", () => 
         expectNoRemoteHostControls();
         expectOwnDefaultRetained();
       }
+
+      expect(servingComputerHostIdOf(authority.snapshot())).toBe(OTHER_HOST_ID);
+      expect(world.localHostId).toBe(NO_LOCAL_HOST_ID);
+      expect(
+        world.directory.some((entry) => entry.hostId === WINDOW_HOST_ID),
+      ).toBe(false);
+      expect(
+        world.registry.some((item) => item.hostId === WINDOW_HOST_ID),
+      ).toBe(false);
 
       await waitForRemoteStatusAnswer(OTHER_HOST_ID);
       expectNoRemoteHostControls();
@@ -520,10 +533,13 @@ describe("Settings keeps the window's own computer through host restart", () => 
         await act(() => {
           if (event === "session") {
             authority.connectComputer(WINDOW_HOST_ID);
+            authority.advance(1);
           } else if (event === "directory") {
             world.directory = [mockLocalHostEntry, ...world.directory];
+            authority.advance(1);
           } else {
             world.registry = [ownAccountItem("connectable"), ...world.registry];
+            authority.advance(1);
           }
           syncAuthorityOptions(authority);
           return Promise.resolve();
@@ -537,6 +553,15 @@ describe("Settings keeps the window's own computer through host restart", () => 
               .snapshot()
               .leases.find((lease) => lease.hostId === WINDOW_HOST_ID)?.status,
           ).toBe("ready");
+          if (lossOrder[0] === "session") {
+            expect(
+              world.directory.some((entry) => entry.hostId === WINDOW_HOST_ID),
+            ).toBe(false);
+            expect(
+              world.registry.some((item) => item.hostId === WINDOW_HOST_ID),
+            ).toBe(false);
+            expect(world.localHostId).toBe(NO_LOCAL_HOST_ID);
+          }
         }
         expectNoRemoteHostControls();
         expectOwnDefaultRetained();
