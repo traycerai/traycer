@@ -73,9 +73,10 @@ export function useMarksFit(
     const lead = leadRef?.current ?? null;
     const neighbours = slack?.observed(box) ?? [];
     const update = (): void => {
-      const leadWidth = lead === null ? 0 : lead.offsetWidth + columnGapOf(box);
+      const leadWidth =
+        lead === null ? 0 : layoutWidth(lead) + columnGapOf(box);
       const widths = Array.from(measure.children, (line) =>
-        line instanceof HTMLElement ? line.offsetWidth + leadWidth : 0,
+        line instanceof HTMLElement ? layoutWidth(line) + leadWidth : 0,
       );
       const full = widths.at(0) ?? 0;
       // Nothing measured yet: the lines are not laid out.
@@ -83,7 +84,7 @@ export function useMarksFit(
       const given = slack === null ? 0 : Math.max(0, slack.read(box));
       const margin = slack !== null && drawn.current !== "full" ? 1 : 0;
       const fit = marksFitFor(
-        box.clientWidth + given - margin,
+        layoutWidth(box) + given - margin,
         full,
         widths.at(1) ?? 0,
       );
@@ -106,6 +107,13 @@ export function useMarksFit(
     };
   }, [boxRef, measureRef, contentKey, leadRef, slack]);
   return read;
+}
+
+// The box and its hidden lines can round to the same pixel while the word
+// sticks out. Computed widths keep the fraction and ignore the card's scale.
+function layoutWidth(element: HTMLElement): number {
+  const width = Number.parseFloat(getComputedStyle(element).width);
+  return Number.isNaN(width) ? 0 : width;
 }
 
 /** The marks' own gap between items, in pixels; 0 where it is not set. */
