@@ -201,7 +201,8 @@ export type ListedIncident = z.infer<typeof listedIncidentSchema>;
  * An event a trigger brought: an issue, an alert. Title and facts are plain
  * text, never Markdown: whoever can raise an error in the customer's product
  * writes them. `batch` counts the events of one message that stands for
- * several; its times are epoch milliseconds. `waited`: it came in while the
+ * several; its times are epoch milliseconds, and `open` is how many were open
+ * when the bot was told. Absent: nobody said. `waited`: it came in while the
  * bot's computer was off, between these two times. `offAt` is null where nobody
  * knows since when. `state`: what the service has told since without a message
  * of its own, an incident resolved or reopened, at the service's own time.
@@ -221,6 +222,7 @@ export const externalMessageEventSchema = lazySchema(() =>
     batch: z
       .object({
         count: z.number().int().positive(),
+        open: z.number().int().nonnegative().optional().catch(undefined),
         firstAt: z.number(),
         lastAt: z.number(),
       })

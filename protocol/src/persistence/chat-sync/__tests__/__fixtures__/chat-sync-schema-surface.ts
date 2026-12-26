@@ -3222,6 +3222,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "exclusiveMinimum": 0,
                                                 "maximum": 9007199254740991
                                               },
+                                              "open": {
+                                                "type": "integer",
+                                                "minimum": 0,
+                                                "maximum": 9007199254740991
+                                              },
                                               "firstAt": {
                                                 "type": "number"
                                               },

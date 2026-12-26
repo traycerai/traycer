@@ -140,6 +140,7 @@ import { CourierPersonMessageReaction } from "@/components/courier/courier-react
 import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
+  hasOpenCard,
   missedIncidentsOf,
   type MissedIncidents,
 } from "@/components/chat/missed-incidents";
@@ -495,7 +496,7 @@ function MissedIncidentsView(props: {
   return (
     <CourierOtherPersonContext value>
       <div className="flex w-full min-w-0 flex-col gap-1.5">
-        {missed.open.length === 0 ? null : (
+        {hasOpenCard(missed) ? (
           <MissedIncidentsCard
             messageId={messageId}
             provider={provider}
@@ -503,7 +504,7 @@ function MissedIncidentsView(props: {
             incidents={missed.open}
             more={missed.openMore}
           />
-        )}
+        ) : null}
         {missed.resolvedLine === null ? null : (
           <ExternalBatchDisplayView
             messageId={messageId}

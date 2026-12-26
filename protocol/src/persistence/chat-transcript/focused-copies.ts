@@ -640,6 +640,7 @@ function messageEventCopy(
       ? null
       : {
           count: event.batch.count,
+          open: event.batch.open,
           firstAt: event.batch.firstAt,
           lastAt: event.batch.lastAt,
         };

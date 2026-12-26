@@ -585,6 +585,76 @@ describe("<UserMessageBody /> on missed incidents", () => {
     within(screen.getByTestId("external-event")).getByText("11 more incidents");
   });
 
+  it.each([
+    {
+      name: "all open",
+      open: 120,
+      since: 0,
+      more: /^117 more incidents/,
+      line: null,
+    },
+    {
+      name: "all open, with a listed one resolved since",
+      open: 120,
+      since: 1,
+      more: /^116 more incidents/,
+      line: /^1 incident · /,
+    },
+    {
+      name: "all open, with every listed one resolved since",
+      open: 120,
+      since: 100,
+      more: /^20 more incidents$/,
+      line: /^100 incidents · /,
+    },
+    {
+      name: "resolved but for the listed ones",
+      open: 100,
+      since: 0,
+      more: /^97 more incidents/,
+      line: /^20 incidents$/,
+    },
+    {
+      name: "not known to be open, with a listed one resolved since",
+      open: undefined,
+      since: 1,
+      more: /^116 more incidents/,
+      line: /^1 incident · /,
+    },
+  ])(
+    "counts 20 of 120 it doesn't list as they stood when told: $name",
+    ({ open, since, more, line }) => {
+      const listed = Array.from({ length: 100 }, (_, index) => {
+        const at = BEGAN + index * 60_000;
+        return listedIncident(index, at, index < since ? at + 30_000 : null);
+      });
+      drawInBotChat(
+        incidentMessage(1, Date.now(), {
+          title: "120 incidents",
+          url: null,
+          reference: null,
+          facts: [],
+          triggers: [],
+          batch: {
+            count: 120,
+            open,
+            firstAt: BEGAN,
+            lastAt: BEGAN + 7_200_000,
+          },
+          incidents: listed,
+        }),
+      );
+
+      expect(openCard()).not.toBeNull();
+      screen.getByText(more);
+      if (line === null)
+        expect(
+          screen.queryByRole("button", { name: /^\d+ incident/ }),
+        ).toBeNull();
+      else expect(resolvedLine().textContent).toMatch(line);
+    },
+  );
+
   it("lets Find search the incidents' titles and not what the bot was given", () => {
     const [row] = buildChatFindRows(
       [
