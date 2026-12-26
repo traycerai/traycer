@@ -79,6 +79,7 @@ function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
+    cursorEventId: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,

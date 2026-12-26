@@ -79,6 +79,7 @@ function inputOf(picture: Picture): OfficeSceneInput {
     pulseKey: null,
     stepMs: 800,
     cursorMs: null,
+    cursorEventId: null,
     clockMs: 0,
     playing: false,
     reducedMotion: true,

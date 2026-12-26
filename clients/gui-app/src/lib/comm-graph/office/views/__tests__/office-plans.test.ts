@@ -182,6 +182,7 @@ function sceneInputFor(args: {
     pulseKey: null,
     stepMs: 0,
     cursorMs: null,
+    cursorEventId: null,
     clockMs: 0,
     playing: false,
     reducedMotion: true,

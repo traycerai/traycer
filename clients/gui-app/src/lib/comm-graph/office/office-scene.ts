@@ -1684,6 +1684,7 @@ export class OfficeScene {
   private reducedMotion = false;
   private stepMs = 0;
   private cursorMs: number | null = null;
+  private cursorEventId: string | null = null;
   private clockMs = 0;
   private nowMs = 0;
   private synced = false;
@@ -1886,6 +1887,7 @@ export class OfficeScene {
     this.reducedMotion = input.reducedMotion;
     this.stepMs = input.stepMs;
     this.cursorMs = input.cursorMs;
+    this.cursorEventId = input.cursorEventId;
     this.clockMs = input.clockMs;
     this.pulse = input.pulse;
     this.partition = input.partition;
@@ -3420,19 +3422,15 @@ export class OfficeScene {
    * whatever was mid-flight has not happened yet: an envelope from a later row
    * must not keep flying over the earlier floor, let alone land there.
    *
-   * Two rows can share a millisecond, and a step between them moves the cursor
-   * without moving `cursorMs`. The pulse key names the row, so a key change at
-   * an equal time is a move too - taken as a rewind either way, because
-   * dropping a flight the next row would restart costs nothing and keeping one
-   * from a later row costs the truth of the earlier prefix.
+   * Many rows can share a millisecond. Those go by event id, the order they are
+   * played in (`compareCommGraphSortKeys`), so playing on through them is not a
+   * step back and drops nothing.
    */
   private cursorRewoundBy(input: OfficeSceneInput): boolean {
     if (input.cursorMs === null) return false;
     if (this.cursorMs === null) return true;
-    if (input.cursorMs < this.cursorMs) return true;
-    return (
-      input.cursorMs === this.cursorMs && input.pulseKey !== this.lastPulseKey
-    );
+    if (input.cursorMs !== this.cursorMs) return input.cursorMs < this.cursorMs;
+    return (input.cursorEventId ?? "") < (this.cursorEventId ?? "");
   }
 
   /**

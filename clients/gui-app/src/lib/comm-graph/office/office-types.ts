@@ -1067,6 +1067,11 @@ export interface OfficeSceneInput {
    * count as archived AS OF the floor being shown; live compares against now.
    */
   readonly cursorMs: number | null;
+  /**
+   * The cursor row's event id, which tells the rows of one millisecond apart in
+   * the order they are played. `null` while live, and for a row without one.
+   */
+  readonly cursorEventId: string | null;
   /** What the wall clock shows: the cursor time during replay, local time while live. */
   readonly clockMs: number;
   /**

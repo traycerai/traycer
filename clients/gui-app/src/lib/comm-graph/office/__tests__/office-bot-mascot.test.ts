@@ -263,6 +263,7 @@ function buildSceneInput(options: SceneSyncOptions): OfficeSceneInput {
     pulseKey: null,
     stepMs: 600,
     cursorMs: options.cursorMs,
+    cursorEventId: null,
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,

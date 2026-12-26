@@ -271,6 +271,7 @@ function sceneInput(
     // 800ms steps put the envelope's clamped flight at 600ms.
     stepMs: 800,
     cursorMs: null,
+    cursorEventId: null,
     clockMs: 0,
     playing: false,
     reducedMotion: false,
@@ -880,6 +881,62 @@ describe("OfficeScene", () => {
 
     forwardScene.sync({ ...forwardWithPulse, cursorMs: 10 });
     expect(envelopes(frameOf(forwardScene))).toHaveLength(1);
+  });
+
+  /** A played row of one millisecond, the `row`th in event id order. */
+  function burstRow(
+    row: number,
+    pulse: CommGraphPulse | null,
+  ): OfficeSceneInput {
+    const eventId = `row-${String(row).padStart(4, "0")}`;
+    return sceneInput({
+      agents: AGENTS,
+      visibleAgentIds: BOTH,
+      playing: true,
+      cursorMs: 5,
+      cursorEventId: eventId,
+      pulse,
+      pulseKey: eventId,
+    });
+  }
+
+  it("keeps an envelope and a walk-in flying while playback crosses one millisecond", () => {
+    const scene = new OfficeScene(testView(layoutOffice), null);
+    scene.sync(
+      sceneInput({
+        agents: AGENTS,
+        visibleAgentIds: ALPHA_ONLY,
+        playing: true,
+        cursorMs: 5,
+        cursorEventId: "row-0000",
+      }),
+    );
+    scene.sync(burstRow(1, REQUEST_PULSE));
+    scene.tick(50);
+    const flying = envelopes(frameOf(scene));
+    const walking = characterRect(frameOf(scene), "beta");
+    expect(flying).toHaveLength(1);
+    expect(walking).not.toEqual(seatedRect("beta"));
+
+    for (let row = 2; row <= 1_001; row += 1) {
+      scene.sync(burstRow(row, null));
+    }
+
+    expect(envelopes(frameOf(scene))).toEqual(flying);
+    expect(characterRect(frameOf(scene), "beta")).toEqual(walking);
+    scene.tick(50);
+    expect(characterRect(frameOf(scene), "beta")).not.toEqual(walking);
+  });
+
+  it("drops an in-flight envelope on a step back within one millisecond", () => {
+    const scene = new OfficeScene(testView(layoutOffice), null);
+    scene.sync(burstRow(1, null));
+    scene.sync(burstRow(2, REQUEST_PULSE));
+    expect(envelopes(frameOf(scene))).toHaveLength(1);
+
+    scene.sync(burstRow(1, null));
+
+    expect(envelopes(frameOf(scene))).toHaveLength(0);
   });
 
   it("freezes ambient motion under a paused historical cursor, and recalls an errand already under way", () => {
