@@ -2058,11 +2058,18 @@ for (const after of ["waits", "scrolls"] as const) {
     await buttonIn(page, "square", "Connect Square").click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("textbox", { name: "API key" }).fill("a-square-key");
+    await page.clock.install();
     await hold(page, "GET connector-services");
     await dialog.getByRole("button", { name: "Add", exact: true }).click();
-    // The save gives up on the held read before it says it is done.
     const done = page.getByRole("dialog", { name: /^Square connected/ });
-    await expect(done).toBeVisible({ timeout: 60_000 });
+    // The save waits for the held services read and its retry. Jump one
+    // request deadline at a time so the retry can start between jumps.
+    await expect
+      .poll(async () => {
+        await page.clock.fastForward(15_000);
+        return done.isVisible();
+      })
+      .toBe(true);
     await done.getByRole("button", { name: "Done", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     const pane = page.locator("main");
