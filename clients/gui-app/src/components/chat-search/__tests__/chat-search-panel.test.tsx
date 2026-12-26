@@ -53,8 +53,13 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
 }));
 
 const methodSupport = vi.hoisted(() => ({ current: true as boolean | null }));
+const searchMinor = vi.hoisted(() => ({ current: 1 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => methodSupport.current,
+  useHostMethodSchemaVersion: () => ({
+    major: 1,
+    minor: searchMinor.current,
+  }),
 }));
 
 const readiness = vi.hoisted(() => ({
@@ -210,6 +215,7 @@ afterEach(() => {
   openResultMock.mockReset();
   useChatSearchStore.getState().resetForTests();
   effectiveHostId.current = "host-1";
+  searchMinor.current = 1;
   setReachable(true);
 });
 
@@ -293,6 +299,73 @@ describe("ChatSearchDialogHost layout", () => {
     expect(resultsList.classList.contains("min-h-0")).toBe(true);
     expect(resultsList.classList.contains("overflow-y-auto")).toBe(true);
   });
+});
+
+describe("ChatSearchPanel: whose words are searched", () => {
+  it.each([
+    {
+      minor: 1,
+      filter: "any" as const,
+      tiers: ["user", "reply"],
+      roleFilter: "person",
+    },
+    {
+      minor: 1,
+      filter: "human" as const,
+      tiers: ["user"],
+      roleFilter: "human",
+    },
+    {
+      minor: 1,
+      filter: "assistant" as const,
+      tiers: ["reply"],
+      roleFilter: "person",
+    },
+    { minor: 0, filter: "any" as const, tiers: ["user"], roleFilter: "human" },
+    {
+      minor: 0,
+      filter: "assistant" as const,
+      tiers: ["user"],
+      roleFilter: "human",
+    },
+  ])(
+    "asks a chat.search@1.$minor host under the $filter filter for $tiers as $roleFilter",
+    ({ minor, filter, tiers, roleFilter }) => {
+      searchMinor.current = minor;
+      serveStatus({ kind: "idle" });
+      useChatSearchStore.getState().setRoleFilter(filter);
+
+      render(<ChatSearchPanel onClose={vi.fn()} />);
+      fireEvent.change(
+        screen.getByRole("searchbox", { name: "Search agents" }),
+        { target: { value: "hello" } },
+      );
+
+      expect(latestBase()).toMatchObject({ tiers, roleFilter });
+    },
+  );
+
+  it.each([
+    { minor: 1, offered: true },
+    { minor: 0, offered: false },
+  ])(
+    "offers the Agent reply filter on a chat.search@1.$minor host: $offered",
+    ({ minor, offered }) => {
+      searchMinor.current = minor;
+      serveStatus({ kind: "idle" });
+
+      render(<ChatSearchPanel onClose={vi.fn()} />);
+      fireEvent.keyDown(
+        screen.getByRole("combobox", { name: "Message filter" }),
+        { key: "ArrowDown" },
+      );
+
+      expect(screen.getByRole("option", { name: "You" })).toBeTruthy();
+      expect(
+        screen.queryByRole("option", { name: "Agent reply" }) !== null,
+      ).toBe(offered);
+    },
+  );
 });
 
 describe("ChatSearchPanel: query cap", () => {

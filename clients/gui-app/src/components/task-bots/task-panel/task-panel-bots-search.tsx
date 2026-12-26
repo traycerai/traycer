@@ -45,6 +45,7 @@ import {
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   chatSearchHitJumpTarget,
+  chatSearchOpenTarget,
   chatSearchRoleLabels,
   formatMatchCount,
 } from "@/lib/chat-search/chat-search-results";
@@ -200,23 +201,7 @@ export function TaskBotsSearchList(props: {
         openCloud(subject.chat, titleOf(subject), "side");
         return;
       case "other":
-        openHit({
-          epicId,
-          chatId: subject.chatId,
-          messageId: hit === null ? null : hit.messageId,
-        });
-        // The route parks a plain `message` jump for the hit, on the session
-        // host and synchronously; a bot's reply replaces it with its own, so
-        // an archived bot or thread lands on the send as an open one does.
-        if (hit !== null && hit.tier === "reply") {
-          useChatTranscriptJumpStore
-            .getState()
-            .requestJump(
-              sessionHostId,
-              subject.chatId,
-              chatSearchHitJumpTarget(hit),
-            );
-        }
+        openHit(chatSearchOpenTarget({ epicId, chatId: subject.chatId }, hit));
         return;
     }
     if (hit === null) return;
