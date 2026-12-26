@@ -106,8 +106,8 @@ function ownButtons(row: HTMLElement): HTMLElement[] {
     .filter((button) => button.closest("li") === row);
 }
 
-function menuButton(row: HTMLElement): HTMLElement | undefined {
-  return ownButtons(row).find((button) =>
+function menuButton(buttons: readonly HTMLElement[]): HTMLElement | undefined {
+  return buttons.find((button) =>
     button.getAttribute("aria-label")?.startsWith("More for "),
   );
 }
@@ -117,8 +117,7 @@ function nameOf(button: HTMLElement): string {
 }
 
 /** Opens a row's "⋯" and returns its items. */
-function openMenu(row: HTMLElement): HTMLElement[] {
-  const menu = menuButton(row);
+function openMenu(menu: HTMLElement | undefined): HTMLElement[] {
   if (menu === undefined) return [];
   fireEvent.keyDown(menu, { key: "Enter" });
   return screen.queryAllByRole("menuitem");
@@ -126,7 +125,11 @@ function openMenu(row: HTMLElement): HTMLElement[] {
 
 /** What a row's "⋯" holds, empty where it has none. */
 export function menuOf(row: HTMLElement): string[] {
-  const items = openMenu(row);
+  return readMenu(menuButton(ownButtons(row)));
+}
+
+function readMenu(menu: HTMLElement | undefined): string[] {
+  const items = openMenu(menu);
   const names = items.map((item) => item.textContent);
   if (items.length > 0) fireEvent.keyDown(items[0], { key: "Escape" });
   return names;
@@ -140,14 +143,15 @@ export function offeredBy(item: HTMLElement): string[] {
       .queryAllByRole("button")
       .filter((tile) => !tile.hasAttribute("disabled"))
       .map(() => "Connect");
-  const menu = menuButton(item);
+  const buttons = ownButtons(item);
+  const menu = menuButton(buttons);
   return [
-    ...ownButtons(item)
+    ...buttons
       .filter(
         (button) => button !== menu && !button.hasAttribute("aria-expanded"),
       )
       .map(nameOf),
-    ...menuOf(item),
+    ...readMenu(menu),
   ];
 }
 
@@ -156,7 +160,10 @@ export function offeredBy(item: HTMLElement): string[] {
  * document, which makes a plain `waitFor` check again without end.
  */
 export async function waitForOffer(check: () => void): Promise<void> {
-  await waitFor(check, { container: document.createElement("div") });
+  await waitFor(check, {
+    container: document.createElement("div"),
+    interval: 5,
+  });
 }
 
 /** The button of a row that offers `action`, on the row itself. */
@@ -177,7 +184,9 @@ export function choose(row: HTMLElement, action: string): void {
     fireEvent.click(button);
     return;
   }
-  const item = openMenu(row).find(({ textContent }) => textContent === action);
+  const item = openMenu(menuButton(ownButtons(row))).find(
+    ({ textContent }) => textContent === action,
+  );
   if (item === undefined)
     throw new Error(
       `${rowName(row) ?? "The row"} offers no ${action}, only: ${offeredBy(row).join(", ")}.`,

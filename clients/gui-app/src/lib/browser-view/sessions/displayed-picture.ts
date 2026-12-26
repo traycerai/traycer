@@ -32,7 +32,7 @@ function encode(c: CanvasRenderingContext2D): Promise<Blob | null> {
   }
 }
 
-export function readMiniature(
+function readMiniature(
   source: VisiblePicture | HTMLCanvasElement,
 ): Uint8Array | null {
   const d = readColourMiniature(source);
@@ -48,7 +48,7 @@ export function readMiniature(
   return d;
 }
 
-export function readColourMiniature(
+function readColourMiniature(
   source: VisiblePicture | HTMLCanvasElement,
 ): Uint8Array | null {
   const mini = surface(50, 86);
@@ -65,9 +65,7 @@ export function readColourMiniature(
   }
 }
 
-export async function encodeMiniature(
-  sample: Uint8Array,
-): Promise<Blob | null> {
+async function encodeMiniature(sample: Uint8Array): Promise<Blob | null> {
   if (sample.length !== 50 * 86 * 4) return null;
   const mini = surface(50, 86);
   if (!mini) return null;
@@ -197,137 +195,5 @@ export class TouchPictures {
         send();
       },
     };
-  }
-}
-
-function canSampleVideo(source: HTMLVideoElement): boolean {
-  return (
-    source.readyState >= 2 && source.videoWidth > 0 && source.videoHeight > 0
-  );
-}
-
-type TypingSample = {
-  readonly source: HTMLVideoElement;
-  readonly media: HTMLVideoElement["srcObject"];
-  readonly armEpoch: number;
-  readonly negotiationId: number;
-  readonly segment: number;
-  readonly pixels: Uint8Array;
-  last: number;
-  dirty: boolean;
-  callback: number | null;
-};
-
-function sameDisplayedPage(a: Uint8Array, b: Uint8Array): boolean {
-  let difference = 0;
-  for (let i = 0; i < a.length; i += 4) {
-    for (let channel = i; channel < i + 3; channel++)
-      difference += Math.abs(a[channel] - b[channel]);
-  }
-  return difference <= 2 * 50 * 86 * 3;
-}
-
-/** A request can only consume pixels frozen at the original key. A newer
- * segment displaces the old one even when its encoder is still running. */
-export class TypingPictures {
-  private sample: TypingSample | null = null;
-  private serial = 0;
-  private expiry: number | null = null;
-
-  clear(): void {
-    const held = this.sample;
-    this.sample = null;
-    if (this.expiry !== null) window.clearTimeout(this.expiry);
-    this.expiry = null;
-    if (!held) return;
-    held.pixels.fill(0);
-    if (held.callback !== null)
-      held.source.cancelVideoFrameCallback(held.callback);
-  }
-
-  freeze(
-    source: HTMLVideoElement,
-    armEpoch: number,
-    negotiationId: number,
-  ): number | null {
-    const now = performance.now();
-    let held = this.sample;
-    if (
-      held &&
-      (held.source !== source ||
-        held.media !== source.srcObject ||
-        held.armEpoch !== armEpoch ||
-        held.negotiationId !== negotiationId ||
-        now - held.last >= 400)
-    ) {
-      this.clear();
-      held = null;
-    }
-    if (!canSampleVideo(source)) {
-      this.clear();
-      return null;
-    }
-    if (!held || held.dirty) {
-      const pixels = readColourMiniature(source);
-      if (!pixels) {
-        this.clear();
-        return null;
-      }
-      if (held && sameDisplayedPage(held.pixels, pixels)) pixels.fill(0);
-      else {
-        this.clear();
-        held = {
-          source,
-          media: source.srcObject,
-          armEpoch,
-          negotiationId,
-          segment: ++this.serial,
-          pixels,
-          last: now,
-          dirty: true,
-          callback: null,
-        };
-        this.sample = held;
-      }
-      if (typeof source.requestVideoFrameCallback === "function") {
-        const watched = held;
-        watched.dirty = false;
-        watched.callback = source.requestVideoFrameCallback(() => {
-          watched.callback = null;
-          watched.dirty = true;
-        });
-      }
-    }
-    held.last = now;
-    if (this.expiry !== null) window.clearTimeout(this.expiry);
-    this.expiry = window.setTimeout(() => this.clear(), 1250);
-    return held.segment;
-  }
-
-  async answer(
-    armEpoch: number,
-    negotiationId: number,
-    segment: number,
-  ): Promise<Uint8Array | null> {
-    const held = this.sample;
-    if (
-      !held ||
-      held.armEpoch !== armEpoch ||
-      held.negotiationId !== negotiationId ||
-      held.segment !== segment
-    )
-      return null;
-    const image = await encodeMiniature(held.pixels);
-    if (
-      !image ||
-      image.size > BROWSER_TOUCH_PICTURE_LIMIT ||
-      this.sample !== held
-    )
-      return null;
-    const bytes = new Uint8Array(await image.arrayBuffer());
-    if (this.sample === held && held.media === held.source.srcObject)
-      return bytes;
-    bytes.fill(0);
-    return null;
   }
 }

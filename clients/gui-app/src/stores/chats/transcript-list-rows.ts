@@ -189,6 +189,12 @@ export interface OutsideFoldBox {
   readonly titled: boolean;
 }
 
+/** The space and day line above a row whose predecessor is off the saved screen. */
+export interface HeldRowStart {
+  readonly opensDay: boolean;
+  readonly afterRunEnd: boolean;
+}
+
 export type TranscriptListRow =
   | {
       readonly kind: "hydrated";
@@ -212,6 +218,7 @@ export type TranscriptListRow =
       readonly part: TranscriptRowPart | null;
       /** What the fold of an outside exchange draws around this item. */
       readonly outsideFold?: OutsideFoldEdges;
+      readonly heldStart?: HeldRowStart;
     }
   | {
       readonly kind: "placeholder";

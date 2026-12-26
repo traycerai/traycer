@@ -56,9 +56,9 @@ function project(
 
 // The old part of the index is immutable. Avoid making the fixture spend
 // the time under test projecting 34,000 old rows again on every reset.
-function history(options: Options) {
+function history(options: Options, dense: boolean) {
   const at = Date.now() - options.count * 100 - 60000;
-  const stride = 6;
+  const stride = dense ? 1 : 6;
   const messages = Array.from({ length: options.count }, (_, i) => {
     // Focused can show dozens of ordinals in one screen because work
     // between sends appears only in Detailed.
@@ -83,7 +83,9 @@ function history(options: Options) {
 export function createResetHost(options: Options) {
   const { epicId, chatId } = options;
   const common = { epicId, chatId, hasBinaryPayload: false as const };
-  const { messages, rows, descriptors } = history(options);
+  const params = new URLSearchParams(location.search);
+  const splitAtEnd = params.has("splitAtEnd");
+  const { messages, rows, descriptors } = history(options, splitAtEnd);
   let lookup = buildTranscriptRecordLookup(messages, []);
   const subscribers = new Map<ChatStreamCallbacks, boolean>();
   let epoch = 1;
@@ -124,7 +126,7 @@ export function createResetHost(options: Options) {
   let rangesHeld = 0;
   let activeTurn: ChatActiveTurn | null = null;
   let waiting = false;
-  const suffixMode = new URLSearchParams(location.search).has("suffix");
+  const suffixMode = params.has("suffix");
   let pendingRecovery = false;
   const log: string[] = [];
   function answer(
@@ -173,6 +175,13 @@ export function createResetHost(options: Options) {
       });
     through = to;
   }
+  // The warm split starts with 21 loaded bodies. The suffix renames
+  // the last assistant and adds the already accepted person message.
+  const suffixStart = splitAtEnd ? options.count - 1 : options.count;
+  function tailSize(bridge: boolean) {
+    if (!splitAtEnd) return 4;
+    return bridge ? 2 : 21;
+  }
   function snapshot(
     receiver: ChatStreamCallbacks | undefined,
     bridge: boolean,
@@ -182,8 +191,8 @@ export function createResetHost(options: Options) {
       snapshotCount++;
       through = 0;
     }
-    const start = aux?.start ?? rows.length - 4;
-    const fromOrdinal = bridge ? options.count : Math.max(0, start - 4);
+    const start = aux?.start ?? rows.length - tailSize(bridge);
+    const fromOrdinal = bridge ? suffixStart : Math.max(0, start - 4);
     const suffix = suffixMode
       ? {
           indexSuffix: {
@@ -426,11 +435,43 @@ export function createResetHost(options: Options) {
     replaceTail();
     reset();
   }
+  function startSplit() {
+    epoch = 0;
+    blocked = true;
+    const last = options.count - 1;
+    markRunning(
+      "row-" + String(last) + "-turn",
+      "row-" + String(last - 1),
+      runningAt,
+    );
+    replaceTail();
+    driver.start();
+  }
+  let acceptedSteer: Message | null = null;
+  function publishSteer(user: Message) {
+    if (user.role !== "user" || user.message.kind !== "user")
+      throw new Error("Expected a steer");
+    for (const callbacks of [...subscribers.keys()])
+      callbacks.onMessageAccepted({
+        ...common,
+        kind: "messageAccepted",
+        message: { ...user, message: user.message },
+      });
+  }
+  function acceptSteer() {
+    acceptedSteer = options.userMessage(
+      "incoming",
+      "Incoming steer",
+      Date.now(),
+    );
+    publishSteer(acceptedSteer);
+  }
   function split() {
     const current = messages.at(-1);
     const timestamp = Date.now();
-    const user = options.userMessage("incoming", "Incoming steer", timestamp);
-
+    const user =
+      acceptedSteer ??
+      options.userMessage("incoming", "Incoming steer", timestamp);
     if (
       current?.role !== "assistant" ||
       user.role !== "user" ||
@@ -454,15 +495,10 @@ export function createResetHost(options: Options) {
     for (const callbacks of [...subscribers.keys()])
       callbacks.onBlockDelta({ ...common, kind: "blockDelta", event: steer });
     messages.push(user);
-    for (const callbacks of [...subscribers.keys()])
-      callbacks.onMessageAccepted({
-        ...common,
-        kind: "messageAccepted",
-        message: { ...user, message: user.message },
-      });
+    if (!acceptedSteer) publishSteer(user);
     // This send creates the second slice. It travels on the live stream
     // as well as in the snapshot that later names its row.
-    delta(0);
+    if (!splitAtEnd) delta(0);
     replaceTail();
     reset();
   }
@@ -601,6 +637,8 @@ export function createResetHost(options: Options) {
   }
   const driver = {
     startRunning,
+    startSplit,
+    acceptSteer,
     publishRunning,
     reconnect,
     accept,

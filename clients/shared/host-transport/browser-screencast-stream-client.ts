@@ -17,7 +17,6 @@ import {
   BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
   BROWSER_TOUCH_PICTURE_LIMIT,
   type BrowserTouchPicture,
-  type BrowserTypingPicture,
   BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
   BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
@@ -96,7 +95,7 @@ export class BrowserScreencastStreamClient {
     );
   }
 
-  servesTypingPictures(): boolean {
+  private supportsTypingStamp(): boolean {
     const v = this.session.getNegotiatedSchemaVersion();
     return (
       !this.closed &&
@@ -104,14 +103,7 @@ export class BrowserScreencastStreamClient {
       v.minor >= BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR
     );
   }
-  sendTypingPicture(header: BrowserTypingPicture, bytes: Uint8Array): void {
-    if (
-      this.live &&
-      this.servesTypingPictures() &&
-      bytes.length <= BROWSER_TOUCH_PICTURE_LIMIT
-    )
-      this.session.sendClientFrame(header, bytes);
-  }
+
   servesTouchPictures(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
@@ -138,7 +130,7 @@ export class BrowserScreencastStreamClient {
     if (
       frame.kind === "keyboard" &&
       frame.typing &&
-      !this.servesTypingPictures()
+      !this.supportsTypingStamp()
     )
       return;
     if (this.closed) return;

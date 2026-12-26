@@ -1,3 +1,4 @@
+import { setupConnectorUser } from "@/__tests__/connector-user";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   act,
@@ -196,7 +197,7 @@ function pairServer() {
 
 async function openService(provider: string): Promise<HTMLElement> {
   const service = await screen.findByRole("button", { name: provider });
-  await userEvent.setup().click(service);
+  await setupConnectorUser().click(service);
   return screen.getByRole("dialog", { name: provider });
 }
 
@@ -205,7 +206,7 @@ describe("one unread service in Channels", () => {
     const gate = Promise.withResolvers<void>();
     const server = alphaServer([]);
     server.state.nameReadGate = gate.promise;
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const { queryClient } = mount(server, EDITABLE);
     await sectionLoaded();
     await user.click(
@@ -248,7 +249,7 @@ describe("one unread service in Channels", () => {
         server.state.mentionNameCheckFailureByInstall["account-a"] = {
           kind: "mention_taken",
         };
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       const { queryClient } = mount(server, EDITABLE);
       await sectionLoaded();
       await typeAlphaName(user, await openService("Jira"), "Another reviewer");
@@ -286,7 +287,7 @@ describe("one unread service in Channels", () => {
     async (edit) => {
       const server = alphaServer([]);
       server.state.chatMentions = [chatMention("teams")];
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       const { queryClient } = mount(server, EDITABLE);
       await sectionLoaded();
       if (edit === "switch") {
@@ -368,7 +369,7 @@ describe("one unread service in Channels", () => {
 describe("bot mention settings", () => {
   it("loads a workspace name only after Edit, validates it, then saves its new value", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
 
@@ -420,7 +421,7 @@ describe("bot mention settings", () => {
 
   it("switches a mention off through its own update and never writes a channel connection", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
 
@@ -467,7 +468,7 @@ describe("bot mention settings", () => {
       workspaceKey: "2".repeat(64),
       followsDisplayName: false,
     };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -521,7 +522,7 @@ describe("bot mention settings", () => {
         },
       },
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const mounted = mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -634,7 +635,7 @@ describe("bot mention settings", () => {
       workspaceKey: WORKSPACE_KEY,
       followsDisplayName: true,
     };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, { ...EDITABLE, botName: "Reviewer 3" });
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -659,7 +660,7 @@ describe("bot mention settings", () => {
 
   it("keeps a taken name open with the reason, and drops it when left again", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -692,7 +693,7 @@ describe("bot mention settings", () => {
 
   it("closes an untouched name editor without checking or pinning the automatic name", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -714,7 +715,7 @@ describe("bot mention settings", () => {
 
   it("does not check or write when a normalized draft equals the loaded name", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -739,7 +740,7 @@ describe("bot mention settings", () => {
 
   it("retains an accepted edit on reopen and clears it when reverted to the loaded value", async () => {
     const server = serverFor(undefined);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -779,7 +780,7 @@ describe("bot mention settings", () => {
       options: [{ key: "project:core", label: "Core" }],
       moreOptions: [{ key: "project:operations", label: "Operations team" }],
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -810,7 +811,7 @@ describe("bot mention settings", () => {
       options: [{ key: "project:core", label: "Core" }],
       moreOptions: [{ key: "project:operations", label: "Operations team" }],
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -881,7 +882,7 @@ describe("bot mention settings", () => {
         { key: "project:alpha-second", label: "Alpha second project" },
       ],
     });
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const mounted = mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -936,7 +937,7 @@ describe("one editor menu at a time", () => {
     async ({ phone }) => {
       setPhoneLayoutOnly(phone);
       const server = alphaServer([ENABLED_SLACK]);
-      const user = userEvent.setup();
+      const user = setupConnectorUser();
       const mounted = mount(server, EDITABLE);
       await sectionLoaded();
       await waitFor(() =>
@@ -1007,7 +1008,7 @@ describe("one editor menu at a time", () => {
 describe("leaving a mention submenu for a chat row", () => {
   it("checks the held name once and opens Slack on a single click", async () => {
     const server = alphaServer([ENABLED_SLACK]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -1024,7 +1025,7 @@ describe("leaving a mention submenu for a chat row", () => {
 
   it("keeps the menu open on a refused check, then returns focus to its row when the menu closes itself", async () => {
     const server = alphaServer([ENABLED_SLACK]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));
@@ -1056,7 +1057,7 @@ describe("leaving a mention submenu for a chat row", () => {
 describe("switching a service off while its name is edited", () => {
   it("drops a refused name and saves only the removal", async () => {
     const server = alphaServer([ENABLED_SLACK]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await sectionLoaded();
     const pair = await openService("Jira");
@@ -1088,7 +1089,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
   it("draws mention rows and their panel beside Retry when the first channels read fails", async () => {
     const server = alphaServer([NOT_CONNECTED_SLACK]);
     server.state.channelsFailure = { kind: "unavailable" };
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     mount(server, EDITABLE);
     await screen.findByText("channels failed");
     await screen.findByText("Couldn't load Channels.");
@@ -1110,7 +1111,7 @@ describe("a failed channels read leaves the mention part drawn", () => {
 
   it("keeps the mention part and Discard changes when a refetch fails over cached channels", async () => {
     const server = alphaServer([ENABLED_SLACK]);
-    const user = userEvent.setup();
+    const user = setupConnectorUser();
     const mounted = mount(server, EDITABLE);
     await sectionLoaded();
     await waitFor(() => expect(opsOf(server, "mentions.list")).toHaveLength(1));

@@ -9,7 +9,6 @@ import {
   markBrowserGuestTile,
   setBrowserGuestTilePlacement,
   unmarkBrowserGuestTile,
-  type BrowserGuestTilePlacement,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import {
   notifyTileRects,
@@ -20,7 +19,13 @@ export function usePublishBrowserGuestTile(input: {
   readonly surfaceRef: RefObject<HTMLElement | null>;
   readonly stageRef: RefObject<HTMLElement | null> | null;
   readonly registrationId: string;
-  readonly viewport: BrowserGuestTilePlacement["viewport"];
+  readonly viewport: {
+    readonly width: number;
+    readonly height: number;
+    readonly scale: number;
+    readonly autoFit: boolean;
+    readonly requestId: string | null;
+  } | null;
   readonly instanceId: string;
   readonly viewTabId: string;
   readonly viewTabKind: HostedTileViewTabKind;
@@ -48,7 +53,6 @@ export function usePublishBrowserGuestTile(input: {
   const height = viewport?.height ?? null;
   const scale = viewport?.scale ?? null;
   const autoFit = viewport?.autoFit ?? true;
-  const clipped = viewport?.clipped === true;
   const requestId = viewport?.requestId ?? null;
 
   useLayoutEffect(() => {
@@ -83,14 +87,7 @@ export function usePublishBrowserGuestTile(input: {
       viewport:
         width === null || height === null || scale === null
           ? null
-          : {
-              width,
-              height,
-              scale,
-              autoFit,
-              requestId,
-              ...(clipped && { clipped }),
-            },
+          : { width, height, scale, autoFit, requestId },
     });
   }, [
     anchorName,
@@ -106,7 +103,6 @@ export function usePublishBrowserGuestTile(input: {
     height,
     scale,
     autoFit,
-    clipped,
     requestId,
   ]);
 

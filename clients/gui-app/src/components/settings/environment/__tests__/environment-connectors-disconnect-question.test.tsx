@@ -1,3 +1,4 @@
+import { withRouter } from "@/__tests__/connector-router";
 import { declaredServer } from "./mcp-skills-test-support";
 import { authnWritesSince } from "./environment-mcp-servers-test-support";
 import {
@@ -127,7 +128,7 @@ const ASKED_PRESSES = [
 ];
 
 async function renderReady(harness: TeamPageHarness, row: string) {
-  render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+  render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
   await offersDisconnect(row);
   await settled(harness);
 }
@@ -142,7 +143,7 @@ async function renderWithUsage(
     <BotConnectorSettingsClientContext value={usageClient(read)}>
       <EnvironmentMcpServersPage />
     </BotConnectorSettingsClientContext>,
-    { wrapper: harness.Wrapper },
+    { wrapper: withRouter(harness) },
   );
   await offersDisconnect(row);
   await settled(harness);
@@ -156,7 +157,7 @@ async function renderAs(harness: TeamPageHarness, row: string) {
     </ConfigurationSourceContext.Provider>
   );
   const view = render(page(poolSource("editor")), {
-    wrapper: harness.Wrapper,
+    wrapper: withRouter(harness),
   });
   await offersDisconnect(row);
   await settled(harness);

@@ -1488,6 +1488,9 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
           ]);
         });
         const queryClient = createAppQueryClient();
+        queryClient.setQueryDefaults(["bot-connector-settings"], {
+          retryDelay: 0,
+        });
         const lines = mountBotLines(server, { queryClient });
         const editBot = mount(server.base, {
           ...EDITABLE,

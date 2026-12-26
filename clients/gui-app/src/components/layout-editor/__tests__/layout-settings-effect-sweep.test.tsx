@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   advanceSweepTime,
   holdClocksStill,
@@ -7,6 +7,7 @@ import {
   resetToShippedLayout,
   sameSignature,
   shippedLayoutSnapshot,
+  stopSweep,
   SWEEP_CONFIGURED_PROVIDERS,
   type SweepMount,
   type SweepWindow,
@@ -171,6 +172,8 @@ interface EntryResult {
   readonly entry: SweepEntry;
   /** The write changed the stored layout. */
   readonly stored: boolean;
+  /** The plan's actual write, for comparison with the mounted control. */
+  readonly mirroredLayout: string | null;
   /** The app column rendered differently afterwards. */
   readonly changed: boolean;
   /** Nothing moved between the baseline and a second look at it, before the write. */
@@ -278,10 +281,12 @@ async function sweepWindow(windowKind: SweepWindow): Promise<WindowRun> {
     await mount.apply(() => {
       entry.write.run();
     });
-    const stored = JSON.stringify(getLayoutSnapshot()) !== storedBefore;
+    const storedAfter = JSON.stringify(getLayoutSnapshot());
     results.push({
       entry,
-      stored,
+      stored: storedAfter !== storedBefore,
+      mirroredLayout:
+        windowKind === "sample" && entry.mirrors !== null ? storedAfter : null,
       changed: !sameSignature(mount.signature(), before),
       baselineHeld,
     });
@@ -320,7 +325,10 @@ beforeAll(async () => {
   }
 }, 120_000);
 
-afterAll(() => {
+afterEach(stopSweep);
+
+afterAll(async () => {
+  await stopSweep();
   releaseClocks?.();
   useSettingsStore.getState().setTracyEnabled(false);
   if (priorVoiceInputEnabled !== null) {
@@ -970,7 +978,8 @@ describe("the plan is held to the registries and to the real page", () => {
     }
   }, CENSUS_TIMEOUT_MS);
 
-  afterAll(() => {
+  afterAll(async () => {
+    await stopSweep();
     panel?.unmount();
   });
 
@@ -1079,10 +1088,12 @@ describe("the plan is held to the registries and to the real page", () => {
     async () => {
       const opened = panel;
       if (opened === null) throw new Error("the settings panel did not mount");
-      const mirrored = plan().filter((entry) => entry.mirrors !== null);
+      const mirrored = runOf("sample").results.filter(
+        ({ entry }) => entry.mirrors !== null,
+      );
       expect(mirrored.length).toBeGreaterThan(0);
       const differ: string[] = [];
-      for (const entry of mirrored) {
+      for (const { entry, mirroredLayout } of mirrored) {
         const page = await pageAfter(opened, entry.given);
         const target = elementFor(opened, entry, page);
         if (target === null) {
@@ -1091,19 +1102,7 @@ describe("the plan is held to the registries and to the real page", () => {
         }
         await operatePageControl(opened, target.key, target.node);
         const viaPage = JSON.stringify(getLayoutSnapshot());
-        await opened.apply(() => {
-          resetToShippedLayout();
-        });
-        for (const step of entry.given) {
-          await opened.apply(() => {
-            step.run();
-          });
-        }
-        await opened.apply(() => {
-          entry.write.run();
-        });
-        const viaPlan = JSON.stringify(getLayoutSnapshot());
-        if (viaPage !== viaPlan) {
+        if (viaPage !== mirroredLayout) {
           differ.push(`${entry.id} (re-states ${entry.mirrors ?? ""})`);
         }
       }

@@ -1,3 +1,6 @@
+import { SideTabStrip } from "@/components/layout/tabs/side-strip/side-tab-strip";
+import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
+import { FixtureOrganizationContext } from "./organization-fixture-context";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { EpicSessionProvider } from "@/providers/epic-session-provider";
@@ -64,6 +67,8 @@ import { applyRail } from "@/lib/layout/rail-view";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
+  EpicSessionPresentationContext,
+  type EpicSessionPresentation,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -478,11 +483,13 @@ const VIEW_TAB_ID = useEpicCanvasStore
   .openEpicTab(EPIC_ID, TASK_TITLE);
 // The header's chip and title read the task's tab from the strip's own store.
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
-if (PAGE_PARAMS.has("drawer")) {
+const showStrip = PAGE_PARAMS.has("strip");
+if (showStrip) installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+if (showStrip || PAGE_PARAMS.has("drawer")) {
   useTabsStore.setState({
     activeItemId: tabItemId({ kind: "epic", id: VIEW_TAB_ID }),
   });
-  useMobileTaskPanelStore.getState().setOpen(VIEW_TAB_ID, true);
+  if (!showStrip) useMobileTaskPanelStore.getState().setOpen(VIEW_TAB_ID, true);
 }
 
 const FIXTURE_KEYBINDING_ROUTER: KeybindingRouter = {
@@ -541,6 +548,16 @@ function recoveryAuthority() {
   };
 }
 const recovery = PAGE_PARAMS.has("recovery") ? recoveryAuthority() : null;
+
+// openSession supplies the connected handle directly. Give its drawer the
+// matching presentation so that a successful retry also restores input.
+const readyPresentation: EpicSessionPresentation = {
+  kind: "ready",
+  targetHostId: HOST_ID,
+  originalHostId: HOST_ID,
+  retry: () => undefined,
+  openOnOriginalHost: () => undefined,
+};
 
 function Drawer() {
   const snapshotLoaded = useEpicSnapshotLoaded();
@@ -848,15 +865,31 @@ export function Column(): ReactNode {
     };
   }, []);
   const recovering = recovery !== null && session === null;
+  const drawer = showStrip ? (
+    session !== null && (
+      <EpicSessionPresentationContext value={readyPresentation}>
+        <EpicSessionHostClientContext value={SESSION_HOST_CLIENT}>
+          <Drawer />
+        </EpicSessionHostClientContext>
+      </EpicSessionPresentationContext>
+    )
+  ) : (
+    <Drawer />
+  );
   const layout = (
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
+        {showStrip ? (
+          <FixtureOrganizationContext>
+            <SideTabStrip edge="left" ownsTitleBar={false} />
+          </FixtureOrganizationContext>
+        ) : null}
         {COLUMN_SIDE === "right" ? (
           <main data-testid="task-column-main" className="min-w-0 flex-1" />
         ) : null}
         <EpicSessionContext value={session}>
-          {PAGE_PARAMS.has("drawer") ? (
-            <Drawer />
+          {showStrip || PAGE_PARAMS.has("drawer") ? (
+            drawer
           ) : (
             <EpicSidebarColumn
               epicId={EPIC_ID}

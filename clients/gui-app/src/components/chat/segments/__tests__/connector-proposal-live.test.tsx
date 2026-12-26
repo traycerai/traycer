@@ -1,3 +1,9 @@
+import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
+import {
+  startEnvironmentListClock,
+  advanceEnvironmentTime,
+} from "@/hooks/environment/__tests__/environment-list-test-clock";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { markedLine } from "@/components/chat/__tests__/marked-line-matcher";
 import {
   installLiveHarness,
@@ -88,6 +94,50 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 installLiveHarness();
+
+function mountFailedEnvironmentList(
+  path: "personal-directory" | "full-list",
+  peerBlockId: string | undefined,
+  runner: MockRunnerHost | undefined,
+) {
+  let failedReadsRemaining = 1;
+  let directoryReads = 0;
+  const setFocused = startEnvironmentListClock();
+  serveListed(CATALOGUE_ID, "disconnected");
+  serveDirectory(personalDirectory, (url, method) => {
+    if (url.pathname !== "/api/environments" || method !== "GET")
+      return undefined;
+    directoryReads += 1;
+    if (failedReadsRemaining === 0) return undefined;
+    failedReadsRemaining -= 1;
+    return jsonResponse(503, {});
+  });
+  useAuthStore.setState({ shareableTeams: [] });
+  const live = renderLive({
+    environmentResolver:
+      path === "full-list" ? environmentAnswer(PERSONAL_ID) : undefined,
+    connect: vi.fn<UnifiedConnectorConnect>(),
+    dismiss: vi.fn(),
+    transcriptHostId: WINDOW_HOST,
+    ...(runner === undefined ? {} : { runner }),
+    ...(peerBlockId === undefined ? {} : { peerBlockId }),
+    binding: placementBinding(
+      {
+        "environment.status": () =>
+          environmentStatusFixture({ principal: { kind: "personal" } }),
+      },
+      ["environment.status"],
+    ),
+  });
+  return {
+    live,
+    setFocused,
+    directoryReads: () => directoryReads,
+    failNextRead: () => {
+      failedReadsRemaining += 1;
+    },
+  };
+}
 
 describe("ConnectorProposalLive", () => {
   it("shows Slack with Dismiss when the resolver is unavailable", async () => {
@@ -1404,6 +1454,122 @@ describe("ConnectorProposalLive", () => {
       fireEvent.click(await pressableConnect());
       await waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
       expect(connect.mock.calls[0][0].environmentId).toBe(PERSONAL_ID);
+    },
+  );
+
+  it.each(["personal-directory", "full-list"] as const)(
+    "shares the next %s read across open cards and stops on success",
+    async (path) => {
+      const fixture = mountFailedEnvironmentList(
+        path,
+        "connector-proposal-peer",
+        undefined,
+      );
+      await advanceEnvironmentTime(29_999);
+      expect(fixture.directoryReads()).toBe(1);
+      await advanceEnvironmentTime(1);
+      expect(fixture.directoryReads()).toBe(2);
+      await act(async () => {
+        await vi.waitFor(() => {
+          const buttons = screen.getAllByRole<HTMLButtonElement>("button", {
+            name: /^Connect/,
+          });
+          expect(buttons).toHaveLength(2);
+          expect(buttons.every((button) => !button.disabled)).toBe(true);
+        });
+      });
+      // Once placement is known the card also reads its environment name.
+      const readsWhenReady = fixture.directoryReads();
+      await advanceEnvironmentTime(60_000);
+      expect(fixture.directoryReads()).toBe(readsWhenReady);
+    },
+  );
+
+  it("stops retrying the environment list after services omit the catalogue id", async () => {
+    const fixture = mountFailedEnvironmentList(
+      "full-list",
+      undefined,
+      undefined,
+    );
+    await advanceEnvironmentTime(1_000);
+    expect(fixture.directoryReads()).toBe(1);
+    expect(screen.getByText("Slack")).toBeTruthy();
+    serveListed("sentry", "connected");
+    await act(async () => {
+      await fixture.live.queryClient.refetchQueries({
+        queryKey: connectorServicesScopeKey(PERSONAL_ID, VIEWER_ID),
+      });
+    });
+    await advanceEnvironmentTime(1_000);
+    expect(screen.queryByText("Slack")).toBeNull();
+    await advanceEnvironmentTime(30_000);
+    expect(fixture.directoryReads()).toBe(1);
+  });
+
+  it("does not repeat a failed read in a hidden window", async () => {
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("hidden");
+    try {
+      const fixture = mountFailedEnvironmentList(
+        "personal-directory",
+        undefined,
+        undefined,
+      );
+      await advanceEnvironmentTime(60_000);
+      expect(fixture.directoryReads()).toBe(1);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it("stops after the last card leaves even if the second read failed", async () => {
+    const fixture = mountFailedEnvironmentList(
+      "personal-directory",
+      undefined,
+      undefined,
+    );
+    fixture.failNextRead();
+    await advanceEnvironmentTime(30_000);
+    expect(fixture.directoryReads()).toBe(2);
+    fixture.live.unmount();
+    await advanceEnvironmentTime(30_000);
+    expect(fixture.directoryReads()).toBe(2);
+  });
+
+  it.each([true, false])(
+    "reads a failed environment list on return to the window (focused on resume: %s)",
+    async (focused) => {
+      const runner = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.test/sign-in",
+        authnBaseUrl: "https://auth.traycer.test",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: false,
+        traycerCli: null,
+      });
+      const fixture = mountFailedEnvironmentList(
+        "full-list",
+        undefined,
+        runner,
+      );
+      await advanceEnvironmentTime(1_000);
+      expect(fixture.directoryReads()).toBe(1);
+      if (!focused) fixture.setFocused(false);
+      act(() =>
+        runner.emitSystemResumed({
+          backgroundedForMs: 1_000,
+          screenLocked: false,
+        }),
+      );
+      if (!focused) {
+        await advanceEnvironmentTime(30_000);
+        expect(fixture.directoryReads()).toBe(1);
+        fixture.setFocused(true);
+      }
+      await advanceEnvironmentTime(1_000);
+      expect(fixture.directoryReads()).toBe(2);
     },
   );
 
