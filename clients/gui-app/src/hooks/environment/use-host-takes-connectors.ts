@@ -5,6 +5,7 @@ import {
 import { useConnectableHostIds } from "@/hooks/host/use-connectable-host-ids";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 
 interface ContactedHostPlacement extends HostPlacement {
@@ -24,13 +25,14 @@ export function useContactedHostPlacement(
   const placement = useHostOwnEnvironment(client, hostId, enabled);
   const computers = useConnectableHostIds();
   const reachable = computers.hostIds.includes(hostId);
+  const version = useHostDirectoryEntry(hostId)?.version ?? null;
   const supported = useHostMethodSupport(hostId, "environment.status");
   // The placement read is off until a handshake says the computer has it, so
   // it can't be the first to contact one.
   const contact = useHostCapabilityProbe({
     client,
     stale: enabled !== false && reachable && supported !== true,
-    incarnation: [reachable],
+    incarnation: [reachable, version],
   });
   const unanswered = supported === null && contact.isError;
   return {

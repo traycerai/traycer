@@ -14,6 +14,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
+  hostEntryFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -29,6 +30,7 @@ import { OwnEnvironmentAuthProvider } from "./own-environment-auth-provider";
 const computer = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
   reachable: true,
+  version: "1.5.0",
 }));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
@@ -41,11 +43,19 @@ vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
   }),
 }));
 
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => ({
+    ...hostEntryFixture(WINDOW_HOST),
+    version: computer.version,
+  }),
+}));
+
 let runtime: OwnEnvironmentAuthRuntime;
 let transport: OwnEnvironmentTransport;
 
 beforeEach(async () => {
   computer.reachable = true;
+  computer.version = "1.5.0";
   resetNegotiatedManifests();
   transport = installOwnEnvironmentTransport(() => undefined, {
     environments: [],
@@ -82,7 +92,7 @@ function mount(
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
   const answers: boolean[] = [];
-  renderHook(
+  const { rerender } = renderHook(
     () => {
       answers.push(useHostTakesConnectors(WINDOW_HOST, true));
     },
@@ -96,7 +106,7 @@ function mount(
       ),
     },
   );
-  return { answers, contact, queryClient };
+  return { answers, contact, queryClient, rerender };
 }
 
 /** What a completed handshake with a computer that has environments records. */
@@ -150,10 +160,32 @@ describe("a computer nothing has contacted yet", () => {
   });
 });
 
-it("asks again of a computer updated since it was last contacted", async () => {
-  recordNegotiatedHostMethods(WINDOW_HOST, ["host.status"]);
-  const { answers } = mount(shakesHands, { kind: "personal" });
+describe("a computer from before environments", () => {
+  beforeEach(() => {
+    recordNegotiatedHostMethods(WINDOW_HOST, ["host.status"]);
+  });
 
-  expect(answers).not.toContain(true);
-  await waitFor(() => expect(answers.at(-1)).toBe(true));
+  it("is asked again after an update nothing has seen", async () => {
+    const { answers } = mount(shakesHands, { kind: "personal" });
+
+    expect(answers).not.toContain(true);
+    await waitFor(() => expect(answers.at(-1)).toBe(true));
+  });
+
+  it("is asked again when it is updated meanwhile", async () => {
+    const { answers, contact, queryClient, rerender } = mount(
+      () => {
+        if (computer.version !== "1.5.0") shakesHands();
+      },
+      { kind: "personal" },
+    );
+    await waitFor(() => expect(contact).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(answers).not.toContain(true);
+
+    computer.version = "1.6.0";
+    rerender();
+
+    await waitFor(() => expect(answers.at(-1)).toBe(true));
+  });
 });
