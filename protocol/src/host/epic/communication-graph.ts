@@ -870,9 +870,14 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * - A cursor is a position in that order. It need not name a stored row.
  * - The cursor's own row is left out, unless `includeCursor` asks for it. It
  *   is then the last row of a `before` page or the first of an `after` page.
- * - Go by `next`, never by the number of rows. Null alone means the start or
- *   the head was reached. Send it back with `includeCursor: false` to continue
- *   the same way, and no row is repeated.
+ * - Go by `next`, never by the number of rows. It is the position the page
+ *   covered up to, counting the rows it served and those it withheld. Send it
+ *   back with `includeCursor: false` to continue the same way: no row the
+ *   caller may read and this version can represent is skipped, and no served
+ *   row is repeated. Null alone means the start or the head was reached.
+ * - How far a page gets can depend on what was visible while it was read. A
+ *   row that becomes readable only after a page has passed it is replayed
+ *   neither by paging nor by the live feed.
  * - A read with `includeCursor: true` can return its own cursor as `next`: its
  *   page then ends at that row. A read with `includeCursor: false` never does.
  *   Its `next` is always further on, or null.
