@@ -37,17 +37,6 @@ export const authQueryKeys = {
     userId,
     environmentId,
   ],
-  teamChatAutoArchive: (
-    auth: object | null,
-    userId: string | null,
-    teamId: string,
-  ): readonly unknown[] => [
-    "auth",
-    "team-chat-auto-archive",
-    auth,
-    userId,
-    teamId,
-  ],
   /** A claimed computer's cover and the team's own screens share the entry. */
   claimedComputers: (
     auth: object | null,

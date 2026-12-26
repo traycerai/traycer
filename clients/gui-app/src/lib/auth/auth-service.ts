@@ -121,11 +121,6 @@ import type {
   TraycerModelsFetchResult,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type {
-  TeamChatAutoArchiveReadResult,
-  TeamChatAutoArchiveSetRequest,
-  TeamChatAutoArchiveWriteResult,
-} from "@traycer-clients/shared/host-client/team-chat-auto-archive";
-import type {
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionMintFetchResult,
@@ -5388,19 +5383,6 @@ export class AuthService
     return this.runnerHost.getSandboxCatalogue(bearer, context);
   }
 
-  /** An era no longer live throws {@link SupersededAuthEraError}, before the request or after its answer. */
-  async getTeamChatAutoArchive(
-    teamId: string,
-    era: AuthEra,
-  ): Promise<TeamChatAutoArchiveReadResult> {
-    this.assertLiveAuthEra(era);
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    const result = await this.runnerHost.getTeamChatAutoArchive(bearer, teamId);
-    this.assertLiveAuthEra(era);
-    return result;
-  }
-
   chosenSignIn(): ChosenSignIn {
     return {
       identityGeneration: this.identityGeneration,
@@ -5436,21 +5418,6 @@ export class AuthService
     return this.currentBearer === null
       ? null
       : readAccessTokenFamilyId(this.currentBearer);
-  }
-
-  /**
-   * A sign-in that has ended throws instead of sending as someone else; a same-user
-   * refresh has not.
-   */
-  async setTeamChatAutoArchive(
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-    chosenBy: ChosenSignIn,
-  ): Promise<TeamChatAutoArchiveWriteResult> {
-    if (!this.signInCurrent(chosenBy)) throw new SupersededAuthEraError();
-    const bearer = this.cloudBearer();
-    if (bearer === null) return { kind: "unauthorized" };
-    return this.runnerHost.setTeamChatAutoArchive(bearer, teamId, request);
   }
 
   private assertLiveAuthEra(era: AuthEra): void {

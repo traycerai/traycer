@@ -32,11 +32,6 @@ import type {
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type {
-  TeamChatAutoArchiveReadResult,
-  TeamChatAutoArchiveSetRequest,
-  TeamChatAutoArchiveWriteResult,
-} from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
 import type { WindowCaptureRect } from "../ipc-contracts/window-capture-types";
@@ -567,17 +562,6 @@ export interface DesktopPreloadBridge {
    */
   selectionAuthority: SelectionAuthorityClient;
   refreshSelectionFleet: () => Promise<FleetRefreshOutcome>;
-
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult>;
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult>;
 }
 
 export interface DesktopFileDropsBridge {
@@ -1882,21 +1866,6 @@ export class DesktopRunnerHost implements IRunnerHost {
     }
     this.localHostHandlers.clear();
     this.systemResumedHandlers.clear();
-  }
-
-  getTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-  ): Promise<TeamChatAutoArchiveReadResult> {
-    return this.bridge.getTeamChatAutoArchive(bearerToken, teamId);
-  }
-
-  setTeamChatAutoArchive(
-    bearerToken: string,
-    teamId: string,
-    request: TeamChatAutoArchiveSetRequest,
-  ): Promise<TeamChatAutoArchiveWriteResult> {
-    return this.bridge.setTeamChatAutoArchive(bearerToken, teamId, request);
   }
 }
 

@@ -35,12 +35,6 @@ import {
   isSkillsRoute,
   skillsRequestViaHttp,
 } from "@traycer-clients/shared/host-client/skills-request";
-import {
-  fetchTeamChatAutoArchiveViaHttp,
-  parseTeamChatAutoArchiveSetRequest,
-  putTeamChatAutoArchiveViaHttp,
-  type TeamChatAutoArchiveWriteResult,
-} from "@traycer-clients/shared/host-client/team-chat-auto-archive";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   sandboxCancelWakeRequestSchema,
@@ -964,44 +958,6 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
-      );
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.getTeamChatAutoArchive,
-    async (_event, bearerToken: unknown, teamId: unknown) => {
-      assertString(bearerToken, "getTeamChatAutoArchive.bearerToken");
-      assertString(teamId, "getTeamChatAutoArchive.teamId");
-      return fetchTeamChatAutoArchiveViaHttp(
-        config.serverBaseUrl,
-        bearerToken,
-        await iapProxyToken(),
-        fetchEnvironmentTransport,
-        teamId,
-      );
-    },
-  );
-
-  bridge.handleInvoke(
-    RunnerHostInvoke.setTeamChatAutoArchive,
-    async (
-      _event,
-      bearerToken: unknown,
-      teamId: unknown,
-      request: unknown,
-    ): Promise<TeamChatAutoArchiveWriteResult> => {
-      assertString(bearerToken, "setTeamChatAutoArchive.bearerToken");
-      assertString(teamId, "setTeamChatAutoArchive.teamId");
-      const parsedRequest = parseTeamChatAutoArchiveSetRequest(request);
-      if (parsedRequest === null) return { kind: "failed" };
-      return putTeamChatAutoArchiveViaHttp(
-        config.serverBaseUrl,
-        bearerToken,
-        await iapProxyToken(),
-        fetchEnvironmentTransport,
-        teamId,
-        parsedRequest,
       );
     },
   );

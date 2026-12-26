@@ -120,7 +120,7 @@ import {
   pendingUploadFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { profileResponse } from "@/components/settings/environment/__tests__/team-chat-auto-archive-test-support";
+import { profileResponse } from "@/lib/auth/__tests__/profile-response";
 import {
   createRealSignInBinding,
   type RealSignInBinding,

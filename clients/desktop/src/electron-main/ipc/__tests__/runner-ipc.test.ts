@@ -993,8 +993,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.getSandbox,
           RunnerHostInvoke.getSandboxCatalogue,
           RunnerHostInvoke.getTraycerModels,
-          RunnerHostInvoke.getTeamChatAutoArchive,
-          RunnerHostInvoke.setTeamChatAutoArchive,
           RunnerHostInvoke.createSandbox,
           RunnerHostInvoke.destroySandbox,
           RunnerHostInvoke.patchSandbox,

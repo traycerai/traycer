@@ -315,19 +315,6 @@ const SERVER_CALLS: ReadonlyArray<{
       h.attachTaskEnvironment(BEARER, { taskId: ID, environmentId: ID }),
   },
   {
-    name: "getTeamChatAutoArchive",
-    call: (h) => h.getTeamChatAutoArchive(BEARER, ID),
-  },
-  {
-    name: "setTeamChatAutoArchive",
-    call: (h) =>
-      h.setTeamChatAutoArchive(BEARER, ID, {
-        enabled: true,
-        includeUserCreated: false,
-        idleSeconds: 86_400,
-      }),
-  },
-  {
     name: "listSandboxSetupBuilds",
     call: (h) => h.listSandboxSetupBuilds(BEARER, ID),
   },
