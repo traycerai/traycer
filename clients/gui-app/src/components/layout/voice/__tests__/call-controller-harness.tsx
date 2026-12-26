@@ -159,7 +159,8 @@ vi.mock("@/lib/host/use-durable-stream-transport", () => {
   };
   return { useDurableStreamTransportFactory: () => open };
 });
-vi.mock("@/lib/voice/audio-level", () => ({
+vi.mock("@/lib/voice/audio-level", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/voice/audio-level")>()),
   watchAudioLevel: (
     _remote: object,
     speaking: (speaking: boolean) => void,
