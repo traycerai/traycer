@@ -262,6 +262,28 @@ describe("useEpicBotAndThreadRecords", () => {
     ]);
   });
 
+  it.each([
+    { parent: "a chat of the task", parentKind: "chat", kept: false },
+    { parent: "an artifact", parentKind: "artifact", kept: true },
+  ] as const)(
+    "goes by its place in the task for a chat of $parent whose record says no kind",
+    ({ parentKind, kept }) => {
+      const child: ChatProjection = {
+        ...chat("child", null),
+        parentId: parentKind === "chat" ? "bot" : "spec",
+        parentKind,
+      };
+      const session = sessionHolding([bot, child]);
+      const { result } = renderHook(() => useEpicBotAndThreadRecords(), {
+        wrapper: session.wrapper,
+      });
+
+      expect(result.current.map((entry) => entry.id)).toEqual(
+        kept ? ["bot", "child"] : ["bot"],
+      );
+    },
+  );
+
   it("keeps the same list when only a worker's record changes", () => {
     const session = sessionHolding([bot, worker]);
     const { result } = renderHook(() => useEpicBotAndThreadRecords(), {
@@ -294,6 +316,13 @@ describe("useHeldChatRecords", () => {
     });
 
     expect(result.current).toBe(before);
+
+    const renamed = { ...asked, title: "Renamed" };
+    act(() => {
+      session.hold([renamed, other]);
+    });
+
+    expect(result.current).toEqual([renamed]);
   });
 });
 

@@ -70,6 +70,8 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { noteChangedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -1306,44 +1308,44 @@ describe("useCommGraphAgents model read", () => {
   });
 });
 
+/** A held feed with a message from the bot to each of `receivers`. */
+function naming(receivers: ReadonlyArray<string>) {
+  return heldFeedOf({
+    events: receivers.map((receiverAgentId, index) =>
+      commGraphMessageOf({
+        id: index + 1,
+        senderAgentId: "bot",
+        receiverAgentId,
+      }),
+    ),
+  });
+}
+
+function worker(chatId: string, hostId: string): CompatibleChatRecordSummary {
+  return {
+    ...listedRow(chatId, "claude", VIEWER, hostId),
+    chatKind: "agent",
+  };
+}
+
+function renderKnown(
+  held: CommGraphHeldFeed,
+  placedEvents: ReadonlyArray<CommGraphEvent>,
+) {
+  return renderHook(
+    () => {
+      const listed = useCommGraphAgents();
+      const known = useCommGraphKnownAgents(listed, held, {
+        placedEvents,
+        readsModels: true,
+      });
+      return { ...known, hostIds: listed.hostIds };
+    },
+    { wrapper },
+  );
+}
+
 describe("useCommGraphKnownAgents model read of workers", () => {
-  /** A held feed with a message from the bot to each of `receivers`. */
-  function naming(receivers: ReadonlyArray<string>) {
-    return heldFeedOf({
-      events: receivers.map((receiverAgentId, index) =>
-        commGraphMessageOf({
-          id: index + 1,
-          senderAgentId: "bot",
-          receiverAgentId,
-        }),
-      ),
-    });
-  }
-
-  function worker(chatId: string, hostId: string): CompatibleChatRecordSummary {
-    return {
-      ...listedRow(chatId, "claude", VIEWER, hostId),
-      chatKind: "agent",
-    };
-  }
-
-  function renderKnown(
-    held: CommGraphHeldFeed,
-    placedEvents: ReadonlyArray<CommGraphEvent>,
-  ) {
-    return renderHook(
-      () => {
-        const listed = useCommGraphAgents();
-        const known = useCommGraphKnownAgents(listed, held, {
-          placedEvents,
-          readsModels: true,
-        });
-        return { ...known, hostIds: listed.hostIds };
-      },
-      { wrapper },
-    );
-  }
-
   it("draws and asks for the bot, the thread and the workers its messages name alone", async () => {
     const host = addHost(
       HOST_A,
@@ -1417,5 +1419,156 @@ describe("useCommGraphKnownAgents model read of workers", () => {
     await listRows([]);
     expect(nodeOf(result.current.nodes, "worker-1")?.card?.kind).toBe("agent");
     expect(model()).toBeNull();
+  });
+
+  it.each([
+    { named: "no message", receivers: [] },
+    { named: "a message of the picture", receivers: ["child"] },
+  ])(
+    "reads a child chat that says no kind as a worker, named by $named",
+    async ({ receivers }) => {
+      const host = addHost(
+        HOST_A,
+        answering(() => settingsOf(OPUS, "claude")),
+      );
+      const other = addHost(
+        HOST_B,
+        answering(() => settingsOf(OPUS, "claude")),
+      );
+      installBinding();
+      // Neither row says what it is; one has a parent in the task.
+      await listRows([
+        listedRow("parentless", "claude", VIEWER, HOST_A),
+        {
+          ...listedRow("child", "claude", VIEWER, HOST_B),
+          parentChatId: "parentless",
+          parentKind: "chat",
+        },
+      ]);
+      const held = naming(receivers);
+      const isNamed = receivers.length > 0;
+
+      const { result } = renderKnown(held, held.events);
+
+      await vi.waitFor(() => {
+        expect(nodeOf(result.current.nodes, "parentless")?.model).toBe(OPUS);
+        expect(nodeOf(result.current.nodes, "child")?.model ?? null).toBe(
+          isNamed ? OPUS : null,
+        );
+      });
+      expect(result.current.nodes.map((node) => node.id)).toEqual(
+        isNamed ? ["parentless", "child"] : ["parentless"],
+      );
+      expect([...result.current.namedOnlyIds]).toEqual(receivers);
+      expect(result.current.hostIds).toEqual([HOST_A]);
+      expect(host.asked.flat()).toEqual(["parentless"]);
+      expect(other.asked.flat()).toEqual(receivers);
+    },
+  );
+});
+
+describe("useCommGraphKnownAgents after a change to one chat of many", () => {
+  const SILENT = Array.from(
+    { length: 200 },
+    (_unused, index) => `silent-${String(index).padStart(3, "0")}`,
+  );
+
+  /**
+   * Puts `change` on chat `chatId` as a patch from the worker does, the same
+   * ids with one row replaced, and returns the ids of the rows read from then on.
+   */
+  function patchChat(
+    chatId: string,
+    change: Partial<ChatProjection>,
+  ): ReadonlySet<string> {
+    const read = new Set<string>();
+    const note = (key: string | symbol): void => {
+      if (typeof key === "string") read.add(key);
+    };
+    act(() => {
+      session.store.setState(({ chats }) => {
+        const next = new Proxy(
+          { ...chats.byId, [chatId]: { ...chats.byId[chatId], ...change } },
+          {
+            get: (rows, key, receiver) => {
+              note(key);
+              const value: unknown = Reflect.get(rows, key, receiver);
+              return value;
+            },
+            has: (rows, key) => {
+              note(key);
+              return Reflect.has(rows, key);
+            },
+            getOwnPropertyDescriptor: (rows, key) => {
+              note(key);
+              return Reflect.getOwnPropertyDescriptor(rows, key);
+            },
+          },
+        );
+        noteChangedRows(next, chats.byId, [chatId]);
+        return { chats: { allIds: chats.allIds, byId: next } };
+      });
+    });
+    return read;
+  }
+
+  /** The graph's agents over a bot, a thread, one named worker and 200 more. */
+  async function renderOverMany() {
+    await listRows([
+      { ...listedRow("bot", "claude", VIEWER, HOST_A), chatKind: "bot" },
+      { ...listedRow("thread", "claude", VIEWER, HOST_A), chatKind: "thread" },
+      worker("worker-named", HOST_A),
+      ...SILENT.map((chatId) => worker(chatId, HOST_B)),
+    ]);
+    const held = naming(["worker-named"]);
+    const rendered = renderHook(
+      () => {
+        const listed = useCommGraphAgents();
+        const known = useCommGraphKnownAgents(listed, held, {
+          placedEvents: held.events,
+          readsModels: true,
+        });
+        return { ...known, listed };
+      },
+      { wrapper },
+    );
+    expect(rendered.result.current.nodes.map((node) => node.id)).toEqual([
+      "bot",
+      "thread",
+      "worker-named",
+    ]);
+    return rendered;
+  }
+
+  it("reads that row alone for a worker no message names, and gives the same agents", async () => {
+    const { result } = await renderOverMany();
+    const { listed, nodes } = result.current;
+
+    const read = patchChat("silent-007", { title: "Renamed" });
+
+    expect([...read].filter((id) => id !== "silent-007")).toEqual([]);
+    expect(result.current.listed.chats).toBe(listed.chats);
+    expect(result.current.listed.hostIds).toBe(listed.hostIds);
+    expect(result.current.nodes).toBe(nodes);
+  });
+
+  it.each(["bot", "worker-named"])(
+    "renames %s without reading a worker no message names",
+    async (chatId) => {
+      const { result } = await renderOverMany();
+
+      const read = patchChat(chatId, { title: "Renamed" });
+
+      expect(nodeOf(result.current.nodes, chatId)?.name).toBe("Renamed");
+      expect(SILENT.filter((id) => read.has(id))).toEqual([]);
+    },
+  );
+
+  it("draws a worker that no message names once it is a thread", async () => {
+    const { result } = await renderOverMany();
+
+    patchChat("silent-007", { chatKind: "thread" });
+
+    expect(nodeOf(result.current.nodes, "silent-007")).toBeDefined();
   });
 });

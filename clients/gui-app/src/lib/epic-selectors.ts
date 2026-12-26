@@ -22,6 +22,7 @@
  */
 import {
   useLayoutEffect,
+  useCallback,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -147,7 +148,12 @@ import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-
 import { useArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 import { drawableIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
-import type { TaskChatCensus } from "@/lib/bots-in-tasks/classify-task-chat";
+import {
+  classifiableChat,
+  classifyTaskChat,
+  type TaskChatCensus,
+} from "@/lib/bots-in-tasks/classify-task-chat";
+import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 
 // ─── Type re-exports ──────────────────────────────────────────────────────
 
@@ -1553,7 +1559,7 @@ function retainRows<T>(
   return previous;
 }
 
-function makeChatReader(reads: (chat: ChatProjection) => boolean) {
+function makeChatReader() {
   let previous: OpenEpicState["chats"] | undefined;
   let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
   // The immutable slice determines every row. The optional session can
@@ -1565,9 +1571,7 @@ function makeChatReader(reads: (chat: ChatProjection) => boolean) {
           ? EMPTY_CHAT_PROJECTIONS
           : retainRows(
               records,
-              chats.allIds
-                .filter((id) => reads(chats.byId[id]))
-                .map((id) => chats.byId[id]),
+              chats.allIds.map((id) => chats.byId[id]),
             );
       previous = chats;
     }
@@ -1580,7 +1584,7 @@ function makeChatReader(reads: (chat: ChatProjection) => boolean) {
  * adoption check. Single source of truth: the epic Y.Doc projection.
  */
 export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
-  const [select] = useState(() => makeChatReader(() => true));
+  const [select] = useState(makeChatReader);
   return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
 }
 
@@ -1590,29 +1594,93 @@ export function useEpicHasChats(): boolean {
 }
 
 /**
+ * Reads every chat only when the list's ids change, or when a change does not
+ * name its rows. Any other change is read by the rows it names: which role a
+ * chat has rests on its own record and on the list's ids alone.
+ */
+function makeBotAndThreadReader() {
+  let previous: ChatsSlice | undefined;
+  let ids: ReadonlySet<string> = new Set();
+  let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
+  return ({
+    chats,
+    chatMigration,
+  }: OpenEpicState): readonly ChatProjection[] => {
+    if (chats === previous) return records;
+    const changed =
+      previous?.allIds === chats.allIds
+        ? changedRows(previous.byId, chats.byId)
+        : null;
+    previous = chats;
+    // Not the whole state: the census' part about a team's chats walks the
+    // list at every change, and only says whether a bot's role is settled.
+    const census = taskChatCensus({ chats, chatMigration });
+    const isWorker = (id: string): boolean =>
+      classifyTaskChat(classifiableChat(chats.byId[id]), census) === "agent";
+    if (
+      changed === null ||
+      changed.some((id) => ids.has(id) === isWorker(id))
+    ) {
+      ids = new Set(chats.allIds.filter((id) => !isWorker(id)));
+    } else if (!changed.some((id) => ids.has(id))) {
+      return records;
+    }
+    records = retainRows(
+      records,
+      Array.from(ids, (id) => chats.byId[id]),
+    );
+    return records;
+  };
+}
+
+/**
  * {@link useEpicChatRecords} without the workers, of which a task can hold
- * thousands. A chat whose record does not say what it is, which older ones do
- * not, is here.
+ * thousands. A chat is one by the role the task panel gives it, so an older one
+ * whose record does not say what it is counts by its place in the task.
  */
 export function useEpicBotAndThreadRecords(): ReadonlyArray<ChatProjection> {
-  const [select] = useState(() =>
-    makeChatReader((chat) => chat.chatKind !== "agent"),
-  );
+  const [select] = useState(makeBotAndThreadReader);
   return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
+}
+
+/** Looks its chats up only when the ids asked for or one of their rows change. */
+function makeNamedChatReader() {
+  let previous: ChatsSlice | undefined;
+  let previousIds: ReadonlySet<string> | undefined;
+  let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
+  return (
+    chatIds: ReadonlySet<string>,
+    chats: ChatsSlice,
+  ): readonly ChatProjection[] => {
+    const changed =
+      previous !== undefined && chatIds === previousIds
+        ? changedRows(previous.byId, chats.byId)
+        : null;
+    previous = chats;
+    previousIds = chatIds;
+    if (changed !== null && !changed.some((id) => chatIds.has(id))) {
+      return records;
+    }
+    records = retainRows(
+      records,
+      Array.from(chatIds)
+        .filter((id) => Object.hasOwn(chats.byId, id))
+        .map((id) => chats.byId[id]),
+    );
+    return records;
+  };
 }
 
 /** The records this session holds of `chatIds`. It asks no host for one. */
 export function useHeldChatRecords(
   chatIds: ReadonlySet<string>,
 ): ReadonlyArray<ChatProjection> {
-  return useMaybeEpicStore(
-    useShallow(({ chats }: OpenEpicState): ReadonlyArray<ChatProjection> =>
-      Array.from(chatIds)
-        .filter((id) => Object.hasOwn(chats.byId, id))
-        .map((id) => chats.byId[id]),
-    ),
-    EMPTY_CHAT_PROJECTIONS,
+  const [read] = useState(makeNamedChatReader);
+  const select = useCallback(
+    ({ chats }: OpenEpicState) => read(chatIds, chats),
+    [chatIds, read],
   );
+  return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
 }
 
 /**
