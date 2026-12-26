@@ -1,3 +1,4 @@
+import { waitForDraftWord } from "@/components/chat/composer/composer-composition";
 import type { DraftTarget } from "@traycer/protocol/persistence/draft/schemas";
 import type { DraftDeleteSelection } from "./checked-draft-delete";
 import {
@@ -852,6 +853,18 @@ function collectHeldDraftIds(): ReadonlySet<string> {
   return ids;
 }
 
+// A keyboard may still be choosing the first character. The store is
+// clean until it commits, but applying a frame now would erase that word.
+function composingDraft(draftId: string): boolean {
+  const address = findComposerDraftAddressByDraftId(draftId);
+  if (!address) return false;
+  return waitForDraftWord(address, () => {
+    const hostId = composerBoundHostId(address);
+    if (hostId && !composerDraftIsDirty(draftId))
+      void sessions.get(hostId)?.session.refresh();
+  });
+}
+
 const sink: DraftMirrorSink = {
   async reconcileComposer(draftId, document, hostId, stillCurrent) {
     const address = findComposerDraftAddressByDraftId(draftId);
@@ -866,8 +879,12 @@ const sink: DraftMirrorSink = {
         predatesComposerDelete(document))
     )
       return;
+    const install = () => {
+      if (stillCurrent() && composerBoundHostId(address) === hostId)
+        reconcileComposerDraft(address, draftId, document);
+    };
     if (!document) {
-      if (stillCurrent()) reconcileComposerDraft(address, draftId, null);
+      if (!waitForDraftWord(address, install)) install();
       return;
     }
     const holder = holdDocumentBlobs(document);
@@ -876,8 +893,7 @@ const sink: DraftMirrorSink = {
         (await prefetchDocumentBlobs(document, 0, stillCurrent)) !== "continue"
       )
         return;
-      if (stillCurrent() && composerBoundHostId(address) === hostId)
-        reconcileComposerDraft(address, draftId, document);
+      if (!waitForDraftWord(address, install)) install();
     } finally {
       if (holder !== null) releasePendingIngestImageHashes(holder);
     }
@@ -897,6 +913,7 @@ const sink: DraftMirrorSink = {
     return (
       landingDraftIsDirty(draftId) ||
       composerDraftIsDirty(draftId) ||
+      composingDraft(draftId) ||
       interviewDraftIsDirty(draftId) ||
       newChatDraftIsDirty(draftId)
     );
@@ -2179,13 +2196,12 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
       notOpenHere: boundTo === undefined,
-      composerCurrent: () => {
+      composerGeneration: () => {
         const live = readComposerDraftSnapshot(address);
-        return (
-          live.draftId === draft.draftId &&
-          live.generation === draft.generation &&
+        return live.draftId === draft.draftId &&
           live.generation > live.syncedGeneration
-        );
+          ? live.generation
+          : null;
       },
       write: composerDraftWrite({
         draftId: draft.draftId,

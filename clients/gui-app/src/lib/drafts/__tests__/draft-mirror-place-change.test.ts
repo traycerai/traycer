@@ -597,6 +597,103 @@ describe("an open composer while its draft is being listed", () => {
     expect(COMPOSER.textOf(stored)).toBe("one new two three!");
   });
 
+  it("keeps a shared word replacement once beside the local extra word", async () => {
+    const draftId = "draft-edit-race";
+    cloud.put(COMPOSER.document(draftId, 1, "start fox end"));
+    const session = await openInCloud();
+    const editor = await mountComposer();
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insertText("wolf new", 7, 10));
+    });
+
+    cloud.put(COMPOSER.document(draftId, 2, "start wolf end"));
+    await act(async () => {
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(editor.state.doc.textContent).toBe("start wolf new end");
+    const stored = cloud.document(draftId);
+    if (stored === null) throw new Error("the cloud lost the composer draft");
+    expect(COMPOSER.textOf(stored)).toBe("start wolf new end");
+  });
+  it("finishes the open word before installing the new draft", async () => {
+    const { editor, session } = await openEditor();
+    editor.view.dom.dispatchEvent(
+      new CompositionEvent("compositionstart", { bubbles: true }),
+    );
+    expect(editor.view.composing).toBe(true);
+    typeAtEnd(editor, "好");
+    cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
+    await act(async () => {
+      await session.refresh();
+    });
+    expect(editor.state.doc.textContent).toBe("one two three好");
+    expect(cloud.saves).toEqual([]);
+    typeAtEnd(editor, "吗");
+    await act(async () => {
+      editor.view.dom.dispatchEvent(
+        new CompositionEvent("compositionend", { bubbles: true }),
+      );
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three好吗");
+    expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual([
+      "one new two three好吗",
+    ]);
+  });
+
+  it("checks again when typing resumes without reopening the chat", async () => {
+    computer.rows = [COMPOSER.document("draft-edit-race", 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.flush(["draft-edit-race"]);
+    });
+    expect(COMPOSER.held()).toMatchObject({ hostRevision: 2, unsaved: false });
+    computer.rows = [
+      COMPOSER.document("draft-edit-race", 3, "one new two three!"),
+    ];
+    typeAtEnd(editor, "?");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!?");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one two three!",
+      "one new two three!?",
+    ]);
+  });
+
+  it("removes the acknowledged text but keeps typing done during the save", async () => {
+    const { editor, session } = await openEditor();
+    const sent = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    cloud.handlers.save = async (request) => {
+      const reply = cloud.serve.save(request);
+      sent.resolve();
+      await answer.promise;
+      return reply;
+    };
+    typeAtEnd(editor, "!");
+    const saving = session.flush(["draft-edit-race"]);
+    await sent.promise;
+    typeAtEnd(editor, "?");
+    cloud.remove("draft-edit-race");
+    answer.resolve();
+    await act(async () => {
+      await saving;
+      await session.refresh();
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(editor.state.doc.textContent).toBe("?");
+    expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual([
+      "one two three!",
+      "?",
+    ]);
+  });
+
   it("keeps just what was typed after another device sent the draft", async () => {
     const { editor, session } = await openEditor();
     cloud.remove("draft-edit-race");

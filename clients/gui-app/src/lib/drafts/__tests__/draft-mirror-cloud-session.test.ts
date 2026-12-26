@@ -527,7 +527,11 @@ describe("a cloud session's saves", () => {
           supersedes: draft.supersedes,
           revision: draft.revision,
         })),
-      ).toEqual([{ supersedesRevision: 1, supersedes: spent, revision: 0 }]);
+      ).toEqual([
+        rig === COMPOSER
+          ? { supersedesRevision: null, supersedes: null, revision: 0 }
+          : { supersedesRevision: 1, supersedes: spent, revision: 0 },
+      ]);
     },
   );
 

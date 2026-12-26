@@ -1,3 +1,7 @@
+import {
+  ComposerCompositionContext,
+  useChatDraftComposition,
+} from "../composer-composition";
 import { useState } from "react";
 import { recordComposerAuthoredEdit } from "@/stores/composer/composer-draft-store";
 import { useChatComposerDraft } from "../use-chat-composer-draft";
@@ -48,7 +52,8 @@ export function ComposerDraftEditorHarness(
   });
   const [pickerStore] = useState(() => createComposerPickerStore());
 
-  return (
+  const report = useChatDraftComposition({ epicId, chatId });
+  const prompt = (
     <ComposerPromptEditor
       ref={(instance) => {
         editorRef.current = instance;
@@ -84,5 +89,10 @@ export function ComposerDraftEditorHarness(
         onReady?.();
       }}
     />
+  );
+  return (
+    <ComposerCompositionContext value={report}>
+      {prompt}
+    </ComposerCompositionContext>
   );
 }

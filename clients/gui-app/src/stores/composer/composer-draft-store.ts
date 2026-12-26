@@ -88,7 +88,6 @@ import {
   mintSendableComposerDraftId,
 } from "@/lib/drafts/draft-ids";
 import { joinComposerEdits } from "@/lib/drafts/join-composer-edits";
-import { contentHasInput } from "@/lib/composer/composer-content";
 import { notifyDraftLocalEdit } from "@/lib/drafts/draft-local-edits";
 import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
@@ -2379,15 +2378,30 @@ export function reconcileComposerDraft(
       row.hostRevision >= saved.revision)
   )
     return;
-  const next = joinedComposerRow(row, draftId, saved);
+  const next = joinedComposerRow(row, saved);
   useComposerDraftStore.setState({ drafts: withRowAt(drafts, key, next) });
   if (next.draftId && next.syncedGeneration < next.generation)
     notifyDraftLocalEdit(next.draftId);
 }
 
+function afterComposerDeletion(
+  row: DraftState,
+  content: JsonContent,
+): DraftState {
+  const detached = detachedSubmittedRow(row);
+  if (!contentIsSubmittable(content) && row.browserAnnotations.length === 0)
+    return detached;
+  return {
+    ...detached,
+    draftId: mintSendableComposerDraftId(),
+    draftEditId: undefined,
+    numberedBy: undefined,
+    supersedesRevision: undefined,
+  };
+}
+
 function joinedComposerRow(
   row: DraftState,
-  draftId: string,
   saved:
     | (Extract<DraftDocument, { kind: "chat-composer" }> & DraftNumbering)
     | null,
@@ -2400,12 +2414,7 @@ function joinedComposerRow(
     incoming,
   );
   const generation = row.generation + 1;
-  let identity = row;
-  if (!saved) {
-    identity = contentHasInput(joined.content)
-      ? forkedDraft(row, mintSendableComposerDraftId(), draftId)
-      : detachedSubmittedRow(row);
-  }
+  const identity = saved ? row : afterComposerDeletion(row, joined.content);
   return {
     ...identity,
     ...joined,
@@ -2420,9 +2429,11 @@ function joinedComposerRow(
     resetEpoch: row.resetEpoch + 1,
     revision: row.revision + 1,
     generation,
-    syncedGeneration: sameDraftHostContent(incoming, joined.content)
-      ? generation
-      : row.syncedGeneration,
+    syncedGeneration:
+      identity.draftId === null ||
+      sameDraftHostContent(incoming, joined.content)
+        ? generation
+        : row.syncedGeneration,
   };
 }
 

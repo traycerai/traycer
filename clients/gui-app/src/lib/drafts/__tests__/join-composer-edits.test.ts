@@ -45,6 +45,17 @@ describe("joinComposerEdits", () => {
     expect(joined.selection).toEqual(caret(16));
   });
 
+  it("applies the same correction just once even if typing continued", () => {
+    const joined = joinComposerEdits(
+      doc(text("fix teh bug", undefined)),
+      doc(text("fix the bug!", undefined)),
+      caret(13),
+      doc(text("fix the bug", undefined)),
+    );
+    expect(plainText(joined.content)).toBe("fix the bug!");
+    expect(joined.selection).toEqual(caret(13));
+  });
+
   it("keeps disjoint marked text and attachments and maps a UTF-16 caret", () => {
     const file = {
       type: "fileAttachment",

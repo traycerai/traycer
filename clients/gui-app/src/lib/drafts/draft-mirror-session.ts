@@ -83,7 +83,7 @@ export interface DraftDirtyWrite {
   readonly supersedesRevision?: number | undefined;
   /** The draft's chat or dialog is not open on this device. */
   readonly notOpenHere?: boolean;
-  readonly composerCurrent?: () => boolean;
+  readonly composerGeneration?: () => number | null;
 }
 
 /** A draft held here for one computer, as a change of its place sees it. */
@@ -2048,7 +2048,7 @@ export class DraftMirrorSession {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return Promise.resolve();
     if (
-      entry.composerCurrent &&
+      entry.composerGeneration &&
       entry.write.revision > 0 &&
       (this.readingComputer || this.touchedSinceListing !== null)
     ) {
@@ -2143,7 +2143,7 @@ export class DraftMirrorSession {
       return null;
     if (entry.changed.has(draftId)) return "refresh";
     if (
-      entry.composerCurrent &&
+      entry.composerGeneration &&
       !this.keptInCloud() &&
       entry.write.revision > 0 &&
       !this.checkedComposers.has(draftId)
@@ -2183,8 +2183,8 @@ export class DraftMirrorSession {
       this.noteDirty(draftId);
       return null;
     }
-    if (entry.composerCurrent) {
-      if (!entry.composerCurrent()) {
+    if (entry.composerGeneration) {
+      if (entry.composerGeneration() !== entry.generation) {
         entry.changed.add(draftId);
         return "refresh";
       }
@@ -2316,7 +2316,7 @@ export class DraftMirrorSession {
       appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {
         error: describeLogError(error),
       });
-      if (latest.composerCurrent) this.checkedComposers.delete(draftId);
+      if (latest.composerGeneration) this.checkedComposers.delete(draftId);
       // Dirty gate is correct (keep suppressing host frames) but it must
       // have a live retry behind it — re-arm with bounded backoff.
       if (!this.writeIsRetired(draftId) && this.sink.isDirty(draftId)) {
@@ -2341,13 +2341,13 @@ export class DraftMirrorSession {
       !this.sink.isDirty(draftId)
     )
       return;
-    if (live.composerCurrent) this.keepComposer(stored);
+    if (live.composerGeneration) this.keepComposer(stored);
     if (this.waitsForOpening(live, stored.revision)) {
       this.clearTimer(draftId);
       return;
     }
     if (
-      live.composerCurrent &&
+      live.composerGeneration &&
       this.savedHere.get(draftId) !== stored.revision
     ) {
       await this.reconcileWaiting(draftId, signal);
@@ -2371,7 +2371,7 @@ export class DraftMirrorSession {
       }
       case "spent": {
         this.clearTimer(draftId);
-        if (entry.composerCurrent) {
+        if (entry.composerGeneration) {
           await this.sink.reconcileComposer?.(
             draftId,
             null,
@@ -2407,6 +2407,10 @@ export class DraftMirrorSession {
       if (this.sink.isDirty(draftId)) this.noteDirty(draftId);
       return;
     }
+    // The next clean-to-dirty transition starts another edit. An open
+    // stream alone cannot tell us that another device hasn't just saved.
+    if (ready.composerGeneration?.() === ready.generation)
+      this.checkedComposers.delete(draftId);
     this.savedHere.set(draftId, response.draft.revision);
     if (
       (this.waitingComposers.get(draftId)?.revision ?? 0) <=
@@ -2427,25 +2431,49 @@ export class DraftMirrorSession {
     if (this.keptInCloud())
       this.countWaitingSaveFrom(draftId, response.draft.revision);
     if (ready.changed.has(draftId)) {
-      const same = await this.sameCommittedEdit(ready);
-      if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
-      if (
-        storeId !== this.listedStoreId ||
-        !same ||
-        ready.changed.has(draftId)
-      ) {
-        this.noteDirty(draftId);
-        return;
-      }
+      await this.acknowledgeChanged(ready, response, signal, storeId);
+      return;
     }
-    this.rememberUpsert(ready, response.draft, storeId);
+    this.finishSave(ready, response.draft, storeId);
+  }
+
+  private async acknowledgeChanged(
+    ready: CollectedWrite,
+    response: DraftsUpsertResponse,
+    signal: AbortSignal,
+    storeId: string | null,
+  ) {
+    const draftId = ready.write.draftId;
+    const same = await this.sameCommittedEdit(ready);
+    if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
+    if (storeId !== this.listedStoreId || !same || ready.changed.has(draftId)) {
+      // The saved document is now the base of any typing that followed
+      // it. Acknowledging its generation leaves that later edit dirty.
+      if (
+        storeId === this.listedStoreId &&
+        (ready.composerGeneration?.() ?? 0) > ready.generation
+      )
+        this.rememberUpsert(ready, response.draft, storeId);
+      this.noteDirty(draftId);
+      return;
+    }
+    this.finishSave(ready, response.draft, storeId);
+  }
+
+  private finishSave(
+    ready: CollectedWrite,
+    document: DraftDocument,
+    storeId: string | null,
+  ): void {
+    const draftId = ready.write.draftId;
+    this.rememberUpsert(ready, document, storeId);
     // `clearTimer`, not `pending.delete`: `schedule()` can have re-armed
     // this draft while the upsert was in flight, and a bare map delete
     // leaves that handle out of `clearAllTimers()`'s reach - it would then
     // fire after `close()`.
     this.clearTimer(draftId);
-    if (this.sink.isDirty(response.draft.draftId)) {
-      this.schedule(response.draft.draftId);
+    if (this.sink.isDirty(draftId)) {
+      this.schedule(draftId);
     }
   }
 

@@ -75,13 +75,54 @@ function additions(base: string[], local: string[]): JoinStep[] {
   return runs;
 }
 
+const letters = (items: Unit[]) => items.map((item) => item.letter);
+
+function sameReplacement(shorter: Unit[], longer: Unit[]): boolean {
+  if (
+    shorter.length !== longer.length &&
+    (shorter.length === 0 || !/\s/u.test(longer[shorter.length].letter))
+  )
+    return false;
+  return shorter.every(({ letter }, index) => letter === longer[index].letter);
+}
+
+// Two identical edits of a word count once, even when one writer has
+// already gone on typing in another part of the draft.
+function withSharedEdits(before: Unit[], ours: Unit[], theirs: Unit[]): Unit[] {
+  const base = letters(before);
+  const mine = textChanges(base, letters(ours));
+  const peer = new Map(
+    textChanges(base, letters(theirs)).map((change) => [
+      change.baseFrom,
+      change,
+    ]),
+  );
+  const result: Unit[] = [];
+  let start = 0;
+  for (const change of mine) {
+    const other = peer.get(change.baseFrom);
+    if (!other || other.baseTo !== change.baseTo) continue;
+    const local = ours.slice(change.from, change.to);
+    const saved = theirs.slice(other.from, other.to);
+    const shorter = local.length < saved.length ? local : saved;
+    const longer = shorter === local ? saved : local;
+    if (!sameReplacement(shorter, longer)) continue;
+    for (let i = start; i < change.baseFrom; i++) result.push(before[i]);
+    for (const part of shorter) result.push(part);
+    start = change.baseTo;
+  }
+  return result.concat(before.slice(start));
+}
+
 export function joinComposerEdits(
   base: JsonContent | undefined,
   local: JsonContent,
   selection: DraftSelection | null,
   saved: JsonContent,
 ): { content: JsonContent; selection: DraftSelection | null } {
-  if (jsonValuesEqual(local, saved)) return { content: local, selection };
+  if (jsonValuesEqual(local, saved) || jsonValuesEqual(base, saved))
+    return { content: local, selection };
+  if (jsonValuesEqual(local, base)) return { content: saved, selection: null };
   if (
     !base ||
     [base, local, saved].some((doc) =>
@@ -90,10 +131,12 @@ export function joinComposerEdits(
   )
     return draftWithBoxBelow(saved, local, selection);
   const atoms = new Map<string, string>();
-  const before = units(base, atoms);
+  const original = units(base, atoms);
   const ours = units(local, atoms);
   const theirs = units(saved, atoms);
-  const letters = (items: Unit[]) => items.map((item) => item.letter);
+  const before = contentHasInput(saved)
+    ? withSharedEdits(original, ours, theirs)
+    : original;
   const steps = contentHasInput(saved)
     ? joinTypedText(letters(before), letters(ours), letters(theirs))
     : additions(letters(before), letters(ours));
