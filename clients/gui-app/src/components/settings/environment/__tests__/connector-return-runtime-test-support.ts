@@ -18,6 +18,7 @@ import { RunnerHostContext } from "@/providers/runner-host-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { retireSignedOutConnections } from "../connector-return-broker";
 import { UnifiedConnectorConnectMount } from "../unified-connector-connect-mount";
+import type { TeamEnvironmentCloudResponses } from "./team-environment-cloud-handlers";
 import {
   teamPageSignedIn,
   type TeamPageHarness,
@@ -173,8 +174,8 @@ afterEach(() => {
  * that sign-in carries a session family, and waits for it to publish its first
  * owners. A page rendered afterwards with the same wrapper starts through it.
  */
-async function mountConnectorReturnRuntime(
-  harness: TeamPageHarness,
+export async function mountConnectorReturnRuntime(
+  harness: Pick<TeamPageHarness, "auth" | "runnerHost" | "Wrapper">,
   launch: ConnectorReturnWireOptions["launch"],
 ): Promise<ConnectorRuntimeFixture> {
   await teamPageSignedIn();
@@ -437,10 +438,11 @@ const ATTEMPT_OPERATIONS = [
  * capability read, a prepare and a start per provider, and each prepared
  * attempt's status, cancel, redeem, choose and relaunch. No legacy connect route is served.
  */
-function installConnectorReturnWire(
-  harness: TeamPageHarness,
-  options: ConnectorReturnWireOptions,
+export function installConnectorReturnWire(
+  cloudResponses: TeamEnvironmentCloudResponses,
+  overrides: Partial<ConnectorReturnWireOptions>,
 ): ConnectorReturnWire {
+  const options = { ...WIRE_DEFAULTS, ...overrides };
   const returnsPath = `${options.environmentPath}/connector-returns`;
   let capabilityReads = 0;
   const prepares: WireCall[] = [];
@@ -450,7 +452,7 @@ function installConnectorReturnWire(
     body: Record<string, unknown>;
   }> = [];
   const known = new Set<string>();
-  harness.cloudResponses.set(`GET ${returnsPath}/capabilities`, () => {
+  cloudResponses.set(`GET ${returnsPath}/capabilities`, () => {
     capabilityReads += 1;
     return (
       options.capabilities?.() ??
@@ -466,7 +468,7 @@ function installConnectorReturnWire(
     known.add(attemptId);
     let phaseId = WIRE_PHASE_ID;
     for (const operation of ATTEMPT_OPERATIONS) {
-      harness.cloudResponses.set(
+      cloudResponses.set(
         `POST ${returnsPath}/${attemptId}/${operation}`,
         async (request: EnvironmentTransportRequest) => {
           const call = { provider, attemptId, body: bodyRecord(request.body) };
@@ -487,7 +489,7 @@ function installConnectorReturnWire(
     }
   }
   for (const provider of WIRE_PROVIDERS) {
-    harness.cloudResponses.set(
+    cloudResponses.set(
       `POST ${returnsPath}/${provider}/prepare`,
       async (request) => {
         const call = callFor(provider, request.body);
@@ -503,7 +505,7 @@ function installConnectorReturnWire(
         );
       },
     );
-    harness.cloudResponses.set(
+    cloudResponses.set(
       `POST ${returnsPath}/${provider}/start`,
       async (request) => {
         const call = callFor(provider, request.body);
@@ -536,7 +538,7 @@ export async function mountConnectorReturns(
   readonly runtime: ConnectorRuntimeFixture;
 }> {
   const options = { ...WIRE_DEFAULTS, ...overrides };
-  const wire = installConnectorReturnWire(harness, options);
+  const wire = installConnectorReturnWire(harness.cloudResponses, options);
   return {
     wire,
     runtime: await mountConnectorReturnRuntime(harness, options.launch),

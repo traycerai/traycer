@@ -1,7 +1,6 @@
 import {
   spinningButtons,
   spinners,
-  githubMenu,
   pressConnect,
   MOVED_SELECTION_VERSION,
   type World,
@@ -19,7 +18,7 @@ import {
   githubItem,
   accountItem,
 } from "./environment-connectors-github-test-support";
-import { choose, waitForOffer } from "./connector-list-test-support";
+import { choose } from "./connector-list-test-support";
 import {
   EnvironmentBPerson,
   EnvironmentAViewAllowed,
@@ -64,12 +63,6 @@ import {
   wireRefusal,
   type ConnectorReturnWireOptions,
 } from "./connector-return-runtime-test-support";
-import {
-  BUILD_BOT,
-  usageClient,
-  usageOf,
-} from "./environment-connectors-plain-row-fixtures";
-import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 
 describe("GitHub's per-account actions", () => {
   it.each([
@@ -80,7 +73,7 @@ describe("GitHub's per-account actions", () => {
         statusReason: "github_install_approved",
       }),
       press: (github: HTMLElement) =>
-        choose(accountItem(github, "octo-1"), "Connect"),
+        choose(accountItem(github, "octo-1"), "Connect octo-1"),
     },
   ])(
     "shows one spinner on GitHub's line and none on a button while $pressed is held",
@@ -103,7 +96,7 @@ describe("GitHub's per-account actions", () => {
     },
   );
 
-  it("shows the spinner on the account's menu and on no other control while its Disconnect is held", async () => {
+  it("says Disconnecting on the account's line, with nothing to press there or on GitHub's row, while its Disconnect is held", async () => {
     const account = githubAccount(1, {});
     const harness = mountGithub(newWorld([account]), "editor", [], []);
     const held = Promise.withResolvers<EnvironmentTransportAnswer>();
@@ -113,15 +106,16 @@ describe("GitHub's per-account actions", () => {
     );
     renderPage(harness);
     const github = await githubItem();
-    const menu = within(github).getByRole("button", {
-      name: "More for octo-1",
-    });
 
-    choose(accountItem(github, "octo-1"), "Disconnect");
+    choose(accountItem(github, "octo-1"), "Disconnect from Acme");
     confirmDisconnect();
 
-    await waitFor(() => expect(spinningButtons(github)).toEqual([menu]));
-    expect(spinners(github)).toHaveLength(1);
+    await waitFor(() =>
+      expect(accountItem(github, "octo-1").textContent).toContain(
+        "Disconnecting",
+      ),
+    );
+    expect(within(github).queryAllByRole("button")).toEqual([]);
 
     held.resolve(json(409, { code: "connector_app_update_required" }));
     await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
@@ -236,7 +230,7 @@ describe("GitHub's per-account actions", () => {
     expect(environmentB.reads()).toBe(1);
     const reads = servicesReads(harness);
 
-    choose(accountItem(github, "octo-1"), "Disconnect");
+    choose(accountItem(github, "octo-1"), "Disconnect from Acme");
     confirmDisconnect();
 
     await waitFor(() => expect(servicesReads(harness)).toBeGreaterThan(reads));
@@ -275,7 +269,7 @@ describe("GitHub's per-account actions", () => {
       const view = render(tree(true), { wrapper: harness.Wrapper });
       const github = await githubItem();
       await screen.findByTestId("env-b-person");
-      choose(accountItem(github, "octo-1"), "Disconnect");
+      choose(accountItem(github, "octo-1"), "Disconnect from Acme");
       confirmDisconnect();
       await waitFor(() => expect(posts(harness, path)).toHaveLength(1));
       return {
@@ -366,7 +360,7 @@ describe("GitHub's per-account actions", () => {
       const github = await githubItem();
       const reads = servicesReads(harness);
 
-      choose(accountItem(github, "octo-1"), "Disconnect");
+      choose(accountItem(github, "octo-1"), "Disconnect from Acme");
       confirmDisconnect();
 
       await waitFor(() =>
@@ -387,10 +381,10 @@ describe("GitHub's per-account actions", () => {
         expect(within(github).queryByText(/octo-1/u)).toBeNull(),
       );
       expect(accountItem(github, "octo-2")).toBeTruthy();
-      // The removed line is gone, so focus lands on GitHub's own "⋯".
+      // The removed line is gone, so focus lands on GitHub's own button.
       await waitFor(() =>
         expect(document.activeElement).toBe(
-          within(github).getByRole("button", { name: "More for GitHub" }),
+          within(github).getByRole("button", { name: "Add account" }),
         ),
       );
     },
@@ -406,7 +400,7 @@ describe("GitHub's per-account actions", () => {
     renderPage(harness);
     const github = await githubItem();
 
-    choose(accountItem(github, "octo-1"), "Disconnect");
+    choose(accountItem(github, "octo-1"), "Disconnect from Acme");
     confirmDisconnect();
 
     expect(
@@ -485,9 +479,9 @@ describe("a GitHub start refused after the page unmounted", () => {
     fireEvent.click(
       within(await githubItem()).getByRole("button", { name: "Dismiss" }),
     );
-    await waitForOffer(() =>
-      expect(githubMenu()).toEqual(["Connect another account"]),
-    );
+    expect(
+      await screen.findByRole("button", { name: "Add account" }),
+    ).toBeTruthy();
     expect(screen.queryByText(/Couldn't read/u)).toBeNull();
     expect(wire.starts()).toHaveLength(1);
   });
@@ -598,7 +592,7 @@ describe("a GitHub start refused after the page unmounted", () => {
       );
       const view = render(tree(true), { wrapper: harness.Wrapper });
       const github = await githubItem();
-      choose(accountItem(github, "octo-1"), "Disconnect");
+      choose(accountItem(github, "octo-1"), "Disconnect from Acme");
       confirmDisconnect();
       await waitFor(() => expect(posts(harness, path)).toHaveLength(1));
       const retained = environmentARead(harness);
@@ -645,7 +639,7 @@ describe("a GitHub start refused after the page unmounted", () => {
 });
 
 describe("a GitHub account's Disconnect asks before it sends", () => {
-  const QUESTION = "Disconnect octo-1 on GitHub?";
+  const QUESTION = "Disconnect octo-1 from Acme?";
 
   /** The page over two connected accounts, under a source the case can change. */
   async function renderTwoAccounts() {
@@ -670,7 +664,8 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
       harness,
       path,
       button: within(github).getByRole("button", { name: "More for octo-1" }),
-      press: () => choose(accountItem(github, "octo-1"), "Disconnect"),
+      press: () =>
+        choose(accountItem(github, "octo-1"), "Disconnect from Acme"),
       becomes: (source: ConfigurationSource) => view.rerender(page(source)),
     };
   }
@@ -690,57 +685,12 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     const question = screen.getByRole("dialog", { name: QUESTION });
     expect(
       within(question).getByText(
-        "Bots in Acme stop working with octo-1 on GitHub.",
+        "Bots and sandboxes stop working with octo-1 on GitHub.",
       ),
     ).toBeTruthy();
     expect(question.textContent).not.toContain("octo-2");
     await idle(harness);
     expect(posts(harness, path)).toEqual([]);
-  });
-
-  it.each([
-    {
-      accounts: [githubAccount(1, {})],
-      told: "names the bot",
-      says: "1 bot stops working with octo-1 on GitHub.Build bot",
-    },
-    {
-      accounts: [githubAccount(1, {}), githubAccount(2, {})],
-      told: "names no bot, since the read can't say which account one uses",
-      says: "Bots in Acme stop working with octo-1 on GitHub.",
-    },
-  ])("$told with $accounts.length connected", async ({ accounts, says }) => {
-    const harness = mountGithub(newWorld(accounts), "editor", [], []);
-    const client = usageClient(() => usageOf("github", [BUILD_BOT]));
-    render(
-      <BotConnectorSettingsClientContext value={client}>
-        <EnvironmentMcpServersPage />
-      </BotConnectorSettingsClientContext>,
-      { wrapper: harness.Wrapper },
-    );
-    const github = await githubItem();
-    await idle(harness);
-
-    choose(accountItem(github, "octo-1"), "Disconnect");
-
-    expect(screen.getByRole("dialog", { name: QUESTION }).textContent).toBe(
-      `${QUESTION}${says}CancelDisconnect`,
-    );
-  });
-
-  it("speaks of your bots in Personal", async () => {
-    const { press, becomes } = await renderTwoAccounts();
-    const source = poolSource("owner");
-    if (source.kind !== "pool") throw new Error("poolSource reads the pool");
-    becomes({ ...source, configuration: "personal" });
-
-    press();
-
-    expect(
-      within(screen.getByRole("dialog", { name: QUESTION })).getByText(
-        "Your bots stop working with octo-1 on GitHub.",
-      ),
-    ).toBeTruthy();
   });
 
   it.each(["Cancel", "Escape"])(
@@ -828,7 +778,7 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     const harness = mountGithub(newWorld([account]), "editor", [], []);
     renderPage(harness);
 
-    choose(accountItem(await githubItem(), "octo-1"), "Disconnect");
+    choose(accountItem(await githubItem(), "octo-1"), "Disconnect from Acme");
 
     expect(screen.getByRole("dialog", { name: QUESTION }).textContent).toBe(
       `${QUESTION}CancelDisconnect`,
@@ -856,9 +806,9 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     renderPage(harness);
     const github = within(await githubItem());
     const button = github.getByRole("button", { name: "More for octo-1" });
-    const behind = github.getByRole("button", { name: "Cancel request" });
+    const behind = github.getByRole("button", { name: "Stop waiting" });
     await idle(harness);
-    choose(accountItem(await githubItem(), "octo-1"), "Disconnect");
+    choose(accountItem(await githubItem(), "octo-1"), "Disconnect from Acme");
 
     fireEvent.click(
       within(screen.getByRole("dialog", { name: QUESTION })).getByRole(
@@ -888,7 +838,7 @@ describe("a GitHub account's Disconnect asks before it sends", () => {
     );
     renderPage(harness);
 
-    choose(accountItem(await githubItem(), "octo-1"), "Cancel request");
+    choose(accountItem(await githubItem(), "octo-1"), "Stop waiting");
 
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(posts(harness, path)).toHaveLength(1));

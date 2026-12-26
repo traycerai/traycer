@@ -282,6 +282,19 @@ let shownScene = initialScene;
 const conversation = query.get("view") !== "detailed";
 
 const base = new ConnectorPageRunner({
+  environments: [
+    {
+      environmentId: ENVIRONMENT_ID,
+      ownerKind: "organization",
+      ownerId: "team-1",
+      roomId: "room-a",
+      kind: "team",
+      providerHandle: "handle-a",
+      effectiveRole: "editor",
+      hostCount: 1,
+      label: TEAM_LABEL,
+    },
+  ],
   // A stored note's card asks the chat's computer which environment it is in.
   localHost: {
     hostId: HOST_ID,
@@ -292,7 +305,6 @@ const base = new ConnectorPageRunner({
     displayName: "Sam's Mac",
     availability: "available",
   },
-  environments: [],
   onRequest: (request) => {
     const { pathname } = new URL(request.url);
     if (
@@ -384,22 +396,6 @@ const runner: IRunnerHost = new Proxy<IRunnerHost>(base, {
       case "validateAuthTokenIdentity":
         return () =>
           Promise.resolve({ kind: "valid" as const, user: FIXTURE_USER });
-      case "listEnvironments":
-        return () =>
-          Promise.resolve({
-            kind: "ok" as const,
-            list: {
-              environments: [
-                {
-                  environmentId: ENVIRONMENT_ID,
-                  ownerKind: "organization" as const,
-                  ownerId: "team-1",
-                  roomId: "room-a",
-                  label: TEAM_LABEL,
-                },
-              ],
-            },
-          });
       case "connectorReturnStore":
         return store;
       case "connectorReturnScheme":
@@ -560,6 +556,7 @@ export function ConnectorProposalFixture(): ReactNode {
                             blockId={`proposal-${String(state.revision)}`}
                             catalogueId={state.catalogueId}
                             dismissed={false}
+                            repository={undefined}
                             place={undefined}
                             environmentResolver={RESOLVER}
                             connect={undefined}

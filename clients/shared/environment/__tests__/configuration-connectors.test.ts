@@ -10,7 +10,6 @@ import {
   listConfigurationConnectorProviders,
   readConfigurationSlackService,
   readDiscordAccount,
-  readGithubPersonLink,
   cancelSentryAdminRequest,
   renewSentryAdminRequest,
   startConfigurationConnectorInstall,
@@ -18,12 +17,10 @@ import {
   startTelegramPersonLink,
   switchOnPagerDutyWebhook,
   unlinkDiscordAccount,
-  unlinkGithubPerson,
 } from "../configuration-connectors";
 import type { GithubConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
-  SETTINGS_REFUSED_MESSAGE,
   type EnvironmentCloud,
   type EnvironmentTransportRequest,
 } from "../environment-cloud";
@@ -309,7 +306,7 @@ describe("listConfigurationConnectors", () => {
       `/api/v3/environments/${ENVIRONMENT_ID}/connector-services`,
     );
     expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
-      "github-connect,connector-return",
+      "github-connect,github-account-list,connector-return",
     );
     expect(requests[0]?.body).toBeNull();
   });
@@ -334,7 +331,7 @@ describe("listConfigurationConnectors", () => {
       listConfigurationConnectors(cloud, ENVIRONMENT_ID),
     ).resolves.toEqual({ connectors: [githubConnector] });
     expect(requests[0]?.headers["x-traycer-host-capabilities"]).toBe(
-      "github-connect,connector-return",
+      "github-connect,github-account-list,connector-return",
     );
   });
 
@@ -575,7 +572,11 @@ describe("GitHub account actions", () => {
   });
 });
 
-const PERSON_LINK_PATH = "/api/v3/user/github/link";
+const slackStartUrl = "https://slack.com/oauth/v2/authorize?scope=commands";
+const serviceSnapshot = {
+  tools: toolsSnapshot,
+  install: installSnapshot,
+} as const;
 
 async function thrownBy(operation: Promise<unknown>): Promise<unknown> {
   return operation.then(
@@ -583,106 +584,6 @@ async function thrownBy(operation: Promise<unknown>): Promise<unknown> {
     (error: unknown) => error,
   );
 }
-
-describe("the person's own GitHub link", () => {
-  it.each([
-    {
-      answer: "a linked login",
-      link: { login: "octocat", version: SELECTION_VERSION },
-    },
-    {
-      answer: "a link with no login",
-      link: { login: null, version: SELECTION_VERSION },
-    },
-    { answer: "no link", link: null },
-  ])(
-    "reads $answer with one GET that names no environment",
-    async ({ link }) => {
-      const { cloud, requests } = cloudReturning({ link });
-
-      await expect(
-        readGithubPersonLink(cloud, new AbortController().signal),
-      ).resolves.toEqual(link);
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.method).toBe("GET");
-      expect(requestPath(requests[0]?.url)).toBe(PERSON_LINK_PATH);
-    },
-  );
-
-  it("reads a server without the route as no link", async () => {
-    const { cloud } = cloudAnswering(404, { code: "not_found" });
-
-    await expect(
-      readGithubPersonLink(cloud, new AbortController().signal),
-    ).resolves.toBeNull();
-  });
-
-  it("throws when the read fails", async () => {
-    const { cloud } = cloudAnswering(500, {});
-
-    const failure = await thrownBy(
-      readGithubPersonLink(cloud, new AbortController().signal),
-    );
-
-    expect(failure).toBeInstanceOf(EnvironmentCloudError);
-    expect(failure).toMatchObject({ kind: "unavailable" });
-  });
-
-  it("unlinks with one DELETE carrying the version", async () => {
-    const { cloud, requests } = cloudReturning({ unlinked: true });
-
-    await expect(
-      unlinkGithubPerson(cloud, SELECTION_VERSION),
-    ).resolves.toBeUndefined();
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.method).toBe("DELETE");
-    expect(requestPath(requests[0]?.url)).toBe(PERSON_LINK_PATH);
-    expect(requests[0]?.body).toEqual({ version: SELECTION_VERSION });
-  });
-
-  it("reports a link changed since the read as a revision conflict", async () => {
-    const { cloud, requests } = cloudAnswering(409, {
-      code: "revision_conflict",
-    });
-
-    const failure = await thrownBy(
-      unlinkGithubPerson(cloud, SELECTION_VERSION),
-    );
-
-    expect(failure).toBeInstanceOf(ConnectorRevisionConflictError);
-    expect(failure).toMatchObject({ message: SETTINGS_REFUSED_MESSAGE });
-    expect(requests).toHaveLength(1);
-  });
-
-  it("uses the settings refusal message when sign-in changes during unlink", async () => {
-    let signedIn = true;
-    const origin = createEnvironmentCloud("fixture bearer");
-    const cloud: EnvironmentCloud = {
-      ...origin,
-      onOriginSignIn: () => signedIn,
-      transport: async () => {
-        signedIn = false;
-        return { status: 200, text: JSON.stringify({ unlinked: true }) };
-      },
-    };
-
-    const failure = await thrownBy(
-      unlinkGithubPerson(cloud, SELECTION_VERSION),
-    );
-
-    expect(failure).toBeInstanceOf(EnvironmentCloudError);
-    expect(failure).toMatchObject({
-      kind: "no_response",
-      message: SETTINGS_REFUSED_MESSAGE,
-    });
-  });
-});
-
-const slackStartUrl = "https://slack.com/oauth/v2/authorize?scope=commands";
-const serviceSnapshot = {
-  tools: toolsSnapshot,
-  install: installSnapshot,
-} as const;
 
 describe("the person's own Discord account", () => {
   const url = "/api/user/discord/account?environmentId=team%2Fa";

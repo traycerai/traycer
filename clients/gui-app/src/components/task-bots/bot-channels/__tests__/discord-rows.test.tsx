@@ -236,6 +236,7 @@ function nameTaken() {
 function waitingAtDiscord(): ReturnView {
   return {
     github: false,
+    askers: [],
     key: "discord",
     name: "Discord",
     catalogueId: "discord",

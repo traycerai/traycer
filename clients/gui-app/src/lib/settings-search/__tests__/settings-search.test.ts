@@ -360,11 +360,11 @@ describe("settings search", () => {
   });
 
   it.each(["github", "unlink"])(
-    "finds Sessions for %s, where the person's GitHub link is unlinked",
+    "finds Connectors for %s, where the person's GitHub user is unlinked",
     (query) => {
       expect(
         searchSettings(query, DESKTOP).map((result) => result.entry.section),
-      ).toContain("devices");
+      ).toContain("mcp-servers");
     },
   );
 

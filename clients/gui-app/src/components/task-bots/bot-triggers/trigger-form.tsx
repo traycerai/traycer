@@ -373,12 +373,17 @@ function TriggerEvents(props: {
   readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
 }) {
   const { source, value } = props;
-  const { counted, shared } = triggerServiceForm(source.provider);
+  const { counted, retired, shared } = triggerServiceForm(source.provider);
+  // What the trigger had when the form opened, so an unticked event stays.
+  const [had] = useState(() => value.triggers.map(({ kind }) => kind));
   const elsewhere = shared === undefined ? [] : sharedParameters(shared);
   return (
     <div className="flex flex-col gap-1">
       {formEvents(source.provider, props.descriptor.triggers)
-        .filter((def) => !def.addressesBot)
+        .filter(
+          ({ kind, addressesBot }) =>
+            !addressesBot && (!retired.includes(kind) || had.includes(kind)),
+        )
         .map((definition) => {
           const { kind } = definition;
           const trigger = value.triggers.find((item) => item.kind === kind);

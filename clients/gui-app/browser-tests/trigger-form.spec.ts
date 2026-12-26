@@ -751,7 +751,8 @@ for (const size of [WIDE, SMALL, PHONE])
       await dialog.getByRole("button", { name: "Add by hand" }).click();
       await dialog.getByRole("button", { name: "GitHub" }).click();
       const form = dialog.getByRole("group", { name: /^New GitHub / });
-      await expect(form.getByRole("checkbox")).toHaveCount(11);
+      // Only a saved trigger can still list the retired check-suite event.
+      await expect(form.getByRole("checkbox")).toHaveCount(10);
       await shoot(page, info, `foot-github-${size.name}`);
       await expectFootUnscrolled(form);
     });

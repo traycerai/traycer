@@ -183,15 +183,19 @@ test("bots that couldn't be read show as unknown, with nothing to open", async (
   ).toHaveCount(0);
 });
 
-/** How far the page scrolls sideways, and what of a connector sticks out. */
-function beyondViewport(page: Page) {
+/** Nothing in the page's connectors, or in an open window, is past its edge. */
+async function expectNothingBeyond(page: Page): Promise<void> {
   // The page's own pane scrolls, not the document.
-  return page.evaluate(() => ({
+  const beyond = await page.evaluate(() => ({
     page: [...document.querySelectorAll("main")].reduce(
       (most, main) => Math.max(most, main.scrollWidth - main.clientWidth),
       0,
     ),
-    connectors: [...document.querySelectorAll("li[data-connector] *")]
+    content: [
+      ...document.querySelectorAll(
+        "li[data-connector] *, [role='dialog'], [role='dialog'] *",
+      ),
+    ]
       .filter((element) => {
         const box = element.getBoundingClientRect();
         return (
@@ -201,6 +205,7 @@ function beyondViewport(page: Page) {
       })
       .map((element) => element.textContent),
   }));
+  expect(beyond).toEqual({ page: 0, content: [] });
 }
 
 for (const width of [320, 390, 768, 1280]) {
@@ -208,11 +213,57 @@ for (const width of [320, 390, 768, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     await open(page, "settled");
     await expect(buttonIn(page, "slack", "3 bots")).toBeVisible();
+    await expectNothingBeyond(page);
+    await addTab(page).click();
+    await expect(buttonIn(page, "gitlab", "Connect GitLab")).toBeVisible();
+    await expectNothingBeyond(page);
 
-    for (const part of [yoursTab(page), addTab(page)]) {
-      await part.click();
-      expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
-    }
+    // GitHub's row in each state an account can be in.
+    await open(page, "github");
+    await expect(
+      connector(page, "github").getByText("acme-infra").first(),
+    ).toBeVisible();
+    await expectNothingBeyond(page);
+  });
+}
+
+for (const size of [
+  { width: 390, height: 640 },
+  { width: 1280, height: 600 },
+]) {
+  test(`GitHub's long lists scroll inside their window at ${String(size.width)} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(size);
+    await open(page, "githubKnown");
+    await buttonIn(page, "github", "Connect GitHub").click();
+    const accounts = page.getByRole("dialog");
+    await expect(
+      accounts.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expectNothingBeyond(page);
+    const lastAccount = accounts.getByText("acme-30", { exact: true });
+    await expect(lastAccount).not.toBeInViewport();
+    await lastAccount.scrollIntoViewIfNeeded();
+    await expect(lastAccount).toBeInViewport({ ratio: 1 });
+    await expect(
+      accounts.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+
+    await open(page, "githubLinked");
+    await buttonIn(page, "github", "412 repositories").click();
+    const repositories = page.getByRole("dialog");
+    const done = repositories.getByRole("button", {
+      name: "Done",
+      exact: true,
+    });
+    await expect(done).toBeInViewport({ ratio: 1 });
+    await expectNothingBeyond(page);
+    const more = repositories.getByText("and 112 more", { exact: true });
+    await expect(more).not.toBeInViewport();
+    await more.scrollIntoViewIfNeeded();
+    await expect(more).toBeInViewport({ ratio: 1 });
+    await expect(done).toBeInViewport({ ratio: 1 });
   });
 }
 
@@ -222,7 +273,7 @@ for (const scene of ["teamsAsked", "teamsFullAsked", "teamsSignInEnded"]) {
     await open(page, scene);
     await expect(buttonIn(page, "teams", "Copy request")).toBeVisible();
 
-    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+    await expectNothingBeyond(page);
   });
 }
 
@@ -295,7 +346,7 @@ for (const { scene, line, buttons } of SENTRY_SCENES) {
       .getByRole("button")
       .all())
       await expect(button).toBeInViewport({ ratio: 1 });
-    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+    await expectNothingBeyond(page);
   });
 }
 
@@ -322,7 +373,7 @@ test("PagerDuty's webhook is switched on from the keyboard on a phone", async ({
   for (const button of await row.getByRole("button").all())
     await expect(button).toBeInViewport({ ratio: 1 });
   expect((await ids(rows(page)))[0]).toBe("pagerduty");
-  expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+  await expectNothingBeyond(page);
 
   await buttonIn(page, "pagerduty", "Switch on PagerDuty").press("Enter");
 
@@ -357,7 +408,7 @@ test("the message for a PagerDuty admin fits a phone", async ({ page }) => {
   ).toBeInViewport({ ratio: 1 });
   for (const button of await row.getByRole("button").all())
     await expect(button).toBeInViewport({ ratio: 1 });
-  expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+  await expectNothingBeyond(page);
 });
 
 test("focus stays in Sentry's row when it turns out an admin has to approve", async ({
@@ -496,6 +547,85 @@ test("Having trouble? works from the keyboard, and Enter return code puts focus 
   await page.keyboard.press("Enter");
   await expect(field).toHaveCount(0);
   await expectFocusIn(page, "sentry");
+});
+
+test("GitHub's list takes focus, and gives it back to Connect", async ({
+  page,
+}) => {
+  await open(page, "githubKnown");
+  const connect = buttonIn(page, "github", "Connect GitHub");
+  await connect.press("Enter");
+  await expect(page.getByRole("dialog").locator(":focus")).toHaveCount(1);
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(connect).toBeFocused();
+});
+
+test("closing the list GitHub's tile opened gives focus back to the tile", async ({
+  page,
+}) => {
+  await open(page, "githubKnownBeside");
+  await addTab(page).click();
+  const connect = buttonIn(page, "github", "Connect GitHub");
+  await connect.press("Enter");
+  await expect(page.getByRole("dialog").locator(":focus")).toHaveCount(1);
+
+  await page.keyboard.press("Escape");
+
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(connect).toBeFocused();
+  await expect(connect).toBeInViewport({ ratio: 1 });
+  await expectOpen(page, "add");
+});
+
+test("closing the list GitHub came back with leaves your connectors open", async ({
+  page,
+}) => {
+  await open(page, "githubTripBeside");
+  await buttonIn(page, "github", "Add account").click();
+  await expect(connector(page, "github")).toContainText("Waiting for GitHub");
+  await addTab(page).click();
+  await expect(addTab(page)).toBeFocused();
+
+  await page.evaluate(() => {
+    window.__connectorList?.answer("status", {
+      kind: "result",
+      result: { kind: "github-accounts" },
+    });
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.getByRole("dialog").locator(":focus")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expectOpen(page, "yours");
+  // The window gives the focus back to the tab that was pressed, which does
+  // not open its part for that.
+  const focused = page.locator("[role=tab]:focus");
+  await expect(focused).toBeVisible();
+  await expectOpen(page, "yours");
+});
+
+test("an account's windows give focus back to what opened them", async ({
+  page,
+}) => {
+  await open(page, "githubLinked");
+  const names = buttonIn(page, "github", "412 repositories");
+  await names.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(names).toBeFocused();
+
+  const more = buttonIn(page, "github", "More for acme");
+  await more.press("Enter");
+  await expect(item(page, "Change repositories")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item(page, "Agents")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
 });
 
 test("a row's ⋯ menu works from the keyboard and gets focus back", async ({
@@ -1256,7 +1386,7 @@ async function below(page: Page, target: Locator): Promise<number> {
 }
 
 for (const [width, height] of [
-  [1280, 900],
+  [1280, 800],
   [1280, 500],
   [390, 844],
 ]) {
@@ -1468,7 +1598,7 @@ for (const { surface, width, row, search: field } of [
     await page.screenshot({
       path: info.outputPath(`bots-none-${surface}.png`),
     });
-    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+    await expectNothingBeyond(page);
 
     await newBot.click();
 
@@ -1565,7 +1695,7 @@ for (const [width, height] of [
     await expect(row.getByText("Paused", { exact: true })).toBeVisible();
     await expect(row.getByText(/Last incident/u)).toHaveCount(0);
     expect((await box(resume)).top).toBe((await box(edit)).top);
-    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+    await expectNothingBeyond(page);
     for (const colorScheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme });
       await page.screenshot({
@@ -1611,12 +1741,23 @@ async function box(
   };
 }
 
+/** The row's three spacing units follow the app's text size. */
+async function rowInset(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75,
+  );
+}
+
 /** PagerDuty's "⋯" or "✕" is at the row's top right, beside the name. */
 async function expectCorner(page: Page, control: string): Promise<void> {
   const row = connector(page, "pagerduty");
   const corner = await box(buttonIn(page, "pagerduty", control));
   const name = await box(row.getByText("PagerDuty", { exact: true }).first());
-  expect(Math.round((await box(row)).right - corner.right)).toBe(12);
+  expect((await box(row)).right - corner.right).toBeCloseTo(
+    await rowInset(page),
+    1,
+  );
   // Level with the name, and off the letters of the line below, which start a
   // few pixels into the line's box.
   expect(
@@ -1642,8 +1783,9 @@ async function expectButtonsBelow(
 async function expectWholeWidth(page: Page): Promise<void> {
   const row = connector(page, "pagerduty");
   const block = row.locator("[data-connector-name]").locator("../..");
-  expect(Math.round((await box(row)).right - (await box(block)).right)).toBe(
-    12,
+  expect((await box(row)).right - (await box(block)).right).toBeCloseTo(
+    await rowInset(page),
+    1,
   );
 }
 
@@ -1683,7 +1825,7 @@ for (const width of [390, 320]) {
     expect((await box(buttonIn(page, "pagerduty", "1 bot"))).top).toBe(
       (await box(buttonIn(page, "pagerduty", "Switch on PagerDuty"))).top,
     );
-    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+    await expectNothingBeyond(page);
   });
 
   test(`at ${width}, a refused Connect gives its line the row's width and keeps ✕ beside the name`, async ({
@@ -1732,7 +1874,7 @@ for (const width of [390, 320]) {
       ),
       ["Copy message", "Try again"],
     );
-    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+    await expectNothingBeyond(page);
   });
 }
 
@@ -1747,17 +1889,19 @@ test("a row that fits a phone keeps its bots beside its name", async ({
 
   const bots = await box(buttonIn(page, "slack", "3 bots"));
   expect(bots.top).toBeLessThan(name.bottom + 8);
-  // "⋯" stays level with the button before it, on GitHub's account line too.
-  const repositories = await box(buttonIn(page, "github", "12 repositories"));
-  for (const [id, before] of [
-    ["slack", bots],
-    ["github", repositories],
-  ] as const) {
-    const menu = await box(
-      connector(page, id).locator("[data-connector-menu]").last(),
-    );
-    expect(menu.top + menu.bottom).toBe(before.top + before.bottom);
-  }
+  const menu = await box(buttonIn(page, "slack", "More for Slack"));
+  expect(menu.top + menu.bottom).toBe(bots.top + bots.bottom);
+
+  // GitHub shows the repository count beneath the account name.
+  const account = await box(
+    connector(page, "github").getByText("acme", { exact: true }),
+  );
+  const accountMenu = await box(buttonIn(page, "github", "More for acme"));
+  expect(
+    Math.abs(
+      accountMenu.top + accountMenu.bottom - account.top - account.bottom,
+    ),
+  ).toBeLessThanOrEqual(2);
 });
 
 for (const [width, scene, beside] of [
@@ -1817,7 +1961,7 @@ for (const width of [320, 390, 1152]) {
     expect(words.top).toBeGreaterThanOrEqual((await box(addTab(page))).bottom);
     expect(words.bottom).toBeLessThanOrEqual(chips.top);
     expect(words.left).toBe(chips.left);
-    expect(await beyondViewport(page)).toEqual({ page: 0, connectors: [] });
+    await expectNothingBeyond(page);
   });
 }
 

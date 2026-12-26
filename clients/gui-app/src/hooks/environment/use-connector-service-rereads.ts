@@ -6,7 +6,11 @@ import {
   useState,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { connectorServiceConnection } from "@traycer/protocol/environment/connector-installs";
+import {
+  connectorServiceConnection,
+  githubRequestGoesOn,
+} from "@traycer/protocol/environment/connector-installs";
+import { githubAccountView } from "@traycer/protocol/environment/github-account-view";
 import { linearNeed } from "@traycer/protocol/environment/linear-standing";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import {
@@ -18,6 +22,19 @@ import { useAppReturn } from "@/hooks/use-app-return";
 
 /** How often the services are read while a row waits for something in Linear. */
 const WAITING_POLL_MS = 5_000;
+
+/** GitHub watches active requests itself. A suspended account can change on its own page. */
+function readsOnReturn(data: ConnectorServicesResult["data"]): boolean {
+  if (data === undefined) return true;
+  return data.connectors.some(
+    (row) =>
+      !("github" in row) ||
+      row.github.accounts.some(
+        (account) =>
+          githubAccountView(account, row.github, null).action?.kind === "open",
+      ),
+  );
+}
 
 /**
  * Keeps the Connectors page in step with what is done on a service's own page:
@@ -44,18 +61,35 @@ export function useConnectorServiceRereads(
   )
     setAddingToTeam(false);
 
-  const reread = async (): Promise<void> => {
-    const moved = await services.reread();
-    if (!moved || environmentId === null) return;
-    // The servers and bots on screen were read for the rows as they were.
+  const watched = addingToTeam || (!visiting && readsOnReturn(data));
+  const refreshDependents = (): void => {
+    if (environmentId === null) return;
     invalidateConfigurationReads(queries, environmentId, [
       "environment.configuration.mcpServers.list",
       "environment.configuration.items",
     ]);
-    await invalidateBotConnectorSettings(queries);
+    void invalidateBotConnectorSettings(queries);
+  };
+
+  // A pending GitHub request can start the shared read on visibility, before
+  // focus, or on its own timer. Watch the answer whichever read won the race.
+  const githubReading = data?.connectors.some(
+    (row) => "github" in row && row.github.accounts.some(githubRequestGoesOn),
+  );
+  const previous = useRef<typeof data>(undefined);
+  const refresh = useEffectEvent(refreshDependents);
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = watched && githubReading ? data : undefined;
+    if (before !== undefined && data !== undefined && before !== data)
+      refresh();
+  }, [data, watched, githubReading]);
+
+  const reread = async (): Promise<void> => {
+    const moved = await services.reread();
+    if (moved && !githubReading) refreshDependents();
   };
   const rereadNow = useEffectEvent(reread);
-  const watched = !visiting || addingToTeam;
   // An open sign-in asks for its own state on each return, which counts as a
   // press and may read no services. The return's read waits for its end.
   const owed = useRef(false);

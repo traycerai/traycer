@@ -14,9 +14,6 @@ import {
   githubServices,
 } from "@/components/chat/segments/__tests__/connector-proposal-live-test-support";
 import {
-  PHASE_TWO,
-  PHASE_THREE,
-  SECOND_NONCE,
   LAUNCH_URL,
   GITHUB_ACCOUNT,
   newReturnsWire,
@@ -24,7 +21,6 @@ import {
   wireCalls,
   returnSteps,
   firstCall,
-  startedAttemptId,
   renderedRow,
   renderedGithubRow,
   heldState,
@@ -34,31 +30,29 @@ import {
   pressConnect,
   pressUntilWaiting,
   githubReturn,
-  githubPicker,
   teamViewerDirectory,
 } from "@/components/chat/segments/__tests__/connector-proposal-live-wire-test-support";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CONNECTOR_RETRY_LINK_CAPABILITY } from "@traycer/protocol/environment/connector-installs";
 import {
-  CONNECTOR_RETRY_LINK_CAPABILITY,
-  GITHUB_CONNECT_COPY,
-} from "@traycer/protocol/environment/connector-installs";
+  githubListAskers,
+  useGithubAccountsStore,
+} from "@/stores/settings/github-accounts-store";
+import type { GithubConnectorAccount } from "@traycer/protocol/environment/connector-installs";
 import { type UnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import {
-  GITHUB_AUTHORIZE_URL,
   GITHUB_AWAITING_RESULT,
   GITHUB_CAPABILITY_HEADER,
   GITHUB_RETURN_PATHS,
   GITHUB_SELECTION_VERSION,
   githubAccount,
-  githubCandidate,
-  githubChooseResult,
+  githubConnectedLink,
   githubConnectedResult,
   githubRow,
   githubSelection,
   releasedGithubRow,
 } from "@/components/settings/environment/__tests__/environment-connectors-support";
-import { LAUNCH_PATH } from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
 import {
   installOwnEnvironmentTransport,
   jsonResponse,
@@ -324,51 +318,48 @@ describe("ConnectorProposalLive GitHub", () => {
       explained: false,
       label: "Personal",
     },
-  ])(
-    "offers $name no GitHub Connect, destination or picker",
-    async (access) => {
-      harness.transport?.restore();
-      const installed = installOwnEnvironmentTransport(
-        (request) => servicesAnswer(request),
-        { environments: access.directory.environments },
-      );
-      harness.transport = installed;
-      harness.servicesRoute = () => githubServices([]);
-      const live = renderLive({
-        environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-        connect: vi.fn<UnifiedConnectorConnect>(),
-        dismiss: vi.fn(),
-        catalogueId: "github",
-        canEdit: access.canEdit,
-        viewer: access.viewer,
-      });
+  ])("offers $name no GitHub Connect or destination", async (access) => {
+    harness.transport?.restore();
+    const installed = installOwnEnvironmentTransport(
+      (request) => servicesAnswer(request),
+      { environments: access.directory.environments },
+    );
+    harness.transport = installed;
+    harness.servicesRoute = () => githubServices([]);
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn<UnifiedConnectorConnect>(),
+      dismiss: vi.fn(),
+      catalogueId: "github",
+      canEdit: access.canEdit,
+      viewer: access.viewer,
+    });
 
-      expect(await screen.findByText("GitHub")).toBeTruthy();
-      await waitFor(() =>
-        expect(harness.servicesCalls).toContain(ENVIRONMENT_ID),
-      );
-      await waitFor(() => expect(live.queryClient.isFetching()).toBe(0));
-      // The environment directory was read, so the card was judged on its role.
-      expect(
-        installed.requests.some(
-          (request) => request.url.pathname === "/api/environments",
-        ),
-      ).toBe(true);
-      // Only the person who may answer the bot, but not change connectors,
-      // is told why, and is given the words to pass on.
-      expect(
-        screen.queryByText(markedLine(`Connect GitHub to ${access.label}`)) !==
-          null,
-      ).toBe(access.explained);
-      expect(
-        screen.queryByText(
-          `Can you connect GitHub to ${access.label} in Traycer?`,
-        ) !== null,
-      ).toBe(access.explained);
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-      expect(screen.queryByText("Choose a GitHub account")).toBeNull();
-    },
-  );
+    expect(await screen.findByText("GitHub")).toBeTruthy();
+    await waitFor(() =>
+      expect(harness.servicesCalls).toContain(ENVIRONMENT_ID),
+    );
+    await waitFor(() => expect(live.queryClient.isFetching()).toBe(0));
+    // The environment directory was read, so the card was judged on its role.
+    expect(
+      installed.requests.some(
+        (request) => request.url.pathname === "/api/environments",
+      ),
+    ).toBe(true);
+    // Only the person who may answer the bot, but not change connectors,
+    // is told why, and is given the words to pass on.
+    expect(
+      screen.queryByText(markedLine(`Connect GitHub to ${access.label}`)) !==
+        null,
+    ).toBe(access.explained);
+    expect(
+      screen.queryByText(
+        `Can you connect GitHub to ${access.label} in Traycer?`,
+      ) !== null,
+    ).toBe(access.explained);
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Choose a GitHub account")).toBeNull();
+  });
 
   it("keeps the connected account out of a viewer's card", async () => {
     harness.servicesRoute = () => githubServices([GITHUB_ACCOUNT]);
@@ -400,131 +391,92 @@ describe("ConnectorProposalLive GitHub", () => {
     expect(screen.queryByText(markedLine(/Connect GitHub to/))).toBeNull();
     expect(screen.queryByText(/octo-1/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-    expect(screen.queryByText("Choose a GitHub account")).toBeNull();
   });
 
-  describe("picker", () => {
-    it("shows the approved accounts and posts the chosen installation with the current phase", async () => {
-      const { card, wire, serve } = await githubPicker(true);
-
-      for (const name of ["candidate-1", "candidate-2", "Another account"]) {
-        expect(screen.getByRole("button", { name })).toBeTruthy();
-      }
-      expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Not now" })).toBeNull();
-      expect(wireCalls(wire, "redeem")).toHaveLength(1);
-      expect(wireCalls(wire, "choose")).toEqual([]);
-
-      serve([GITHUB_ACCOUNT]);
-      wire.choose = () => githubConnectedResult(GITHUB_ACCOUNT);
-      fireEvent.click(screen.getByRole("button", { name: "candidate-1" }));
-
-      await waitFor(() => expect(wireCalls(wire, "choose")).toHaveLength(1));
-      const choose = firstCall(wire, "choose");
-      expect(choose.path).toBe(
-        GITHUB_RETURN_PATHS.choose(startedAttemptId(wire)),
-      );
-      const { verifier, ...chosen } = choose.body;
-      expect(typeof verifier).toBe("string");
-      expect(chosen).toEqual({
-        phaseId: PHASE_TWO,
-        choice: {
-          kind: "github",
-          installationId: githubCandidate(1).installationId,
-        },
+  describe("a person whose GitHub user is known", () => {
+    beforeEach(() => {
+      useGithubAccountsStore.setState({
+        environments: new Map(),
+        views: new Map(),
       });
-      await waitFor(() => expect(card.botRefreshes()).toBe(1));
-      expect(await screen.findByText(/Connected.*octo-1/)).toBeTruthy();
-      expect(screen.queryByText("Choose a GitHub account")).toBeNull();
-      expectNoVendorPage(card);
     });
 
-    it.each([true, false])(
-      "offers Another account only when it is allowed (allowAnother %s)",
-      async (allowAnother) => {
-        const { card, wire } = await githubPicker(allowAnother);
-
-        const another = screen.queryByRole("button", {
-          name: "Another account",
-        });
-        expect(another !== null).toBe(allowAnother);
-        if (another === null) return;
-
-        wire.phaseId = PHASE_THREE;
-        wire.choose = () => ({
-          kind: "authorize",
-          url: GITHUB_AUTHORIZE_URL,
-          launchNonce: SECOND_NONCE,
-        });
-        fireEvent.click(another);
-
-        await waitFor(() => expect(wireCalls(wire, "choose")).toHaveLength(1));
-        // A failed dispatch would show the browser line instead of a second launch.
-        await waitFor(() => {
-          expect(
-            screen.queryByText(GITHUB_CONNECT_COPY.browserFailed),
-          ).toBeNull();
-          expect(card.runner.launchUrls).toHaveLength(2);
-        });
-        expect(card.runner.launchUrls[1]).toBe(
-          `https://authn.example.test${LAUNCH_PATH}#${SECOND_NONCE}`,
-        );
-        expect(firstCall(wire, "choose").body).toMatchObject({
-          phaseId: PHASE_TWO,
-          choice: { kind: "github-another" },
-        });
-        expect(await screen.findByText("Waiting for GitHub")).toBeTruthy();
-        expect(screen.queryByText("Choose a GitHub account")).toBeNull();
-        expectNoVendorPage(card);
-      },
-    );
-
-    it.each(["a chat viewer", "a non-editor"])(
-      "retires the picker when the card turns to %s",
-      async (viewer) => {
-        const { card, wire } = await githubPicker(true);
-
-        if (viewer === "a chat viewer") card.live.makeViewer();
-        else card.live.makeNonEditor();
-
-        expect(screen.queryByText("Choose a GitHub account")).toBeNull();
-        expect(
-          screen.queryByRole("button", { name: "candidate-1" }),
-        ).toBeNull();
-        expect(wireCalls(wire, "choose")).toEqual([]);
-      },
-    );
-
-    it("sends nothing from a button of an earlier phase", async () => {
-      const { wire, serve } = await githubPicker(true);
-      const earlier = screen.getByRole("button", { name: "candidate-1" });
-
-      // A status read moves the attempt to a new phase with one account.
-      wire.phaseId = PHASE_THREE;
-      wire.status = () => githubChooseResult([githubCandidate(1)], false);
-      act(() => {
-        window.dispatchEvent(new Event("focus"));
+    /** The row's read for somebody who already signed in to GitHub elsewhere. */
+    function knownUserServices(accounts: readonly GithubConnectorAccount[]) {
+      const row = githubRow(accounts, false);
+      return jsonResponse(200, {
+        connectors: [
+          {
+            ...row,
+            github: {
+              ...row.github,
+              signIn: {
+                status: "known",
+                login: "octo-user",
+                version: GITHUB_SELECTION_VERSION,
+                severalUsers: false,
+              },
+            },
+          },
+        ],
       });
-      await waitFor(() => expect(wireCalls(wire, "status")).toHaveLength(1));
+    }
+
+    it("opens the account list without a browser, and shows the account once it connects", async () => {
+      let served: readonly GithubConnectorAccount[] = [];
+      harness.servicesRoute = () => knownUserServices(served);
+      const wire = newReturnsWire(["github"]);
+      const card = await mountCard({
+        wire,
+        catalogueId: "github",
+        directory: proposalDirectory,
+      });
+
+      await pressConnect("GitHub");
+
       await waitFor(() =>
         expect(
-          screen.queryByRole("button", { name: "Another account" }),
-        ).toBeNull(),
+          useGithubAccountsStore.getState().environments.get(ENVIRONMENT_ID)
+            ?.listOpen,
+        ).toBe(true),
       );
+      expect(wire.calls).toEqual([]);
+      expect(card.runner.launchUrls).toEqual([]);
 
-      fireEvent.click(earlier);
-      expect(wireCalls(wire, "choose")).toEqual([]);
-
-      serve([GITHUB_ACCOUNT]);
-      wire.choose = () => githubConnectedResult(GITHUB_ACCOUNT);
-      fireEvent.click(
-        await screen.findByRole("button", { name: "candidate-1" }),
+      served = [GITHUB_ACCOUNT];
+      // The list's Connect reads the row again before it tells who asked.
+      await act(() =>
+        card.live.queryClient.invalidateQueries({ queryKey: scopeKey() }),
       );
-      await waitFor(() => expect(wireCalls(wire, "choose")).toHaveLength(1));
-      expect(firstCall(wire, "choose").body).toMatchObject({
-        phaseId: PHASE_THREE,
+      act(() => {
+        for (const tell of githubListAskers(ENVIRONMENT_ID))
+          tell({
+            kind: "connected",
+            ...githubConnectedLink(GITHUB_ACCOUNT),
+          });
       });
+
+      expect(await screen.findByText(/Connected.*octo-1/)).toBeTruthy();
+    });
+
+    it("opens the same list when a browser trip ends on it", async () => {
+      const { card, wire } = await githubReturn({
+        after: [],
+        result: { kind: "github-accounts" },
+        cached: null,
+      });
+
+      await waitFor(() =>
+        expect(
+          useGithubAccountsStore.getState().environments.get(ENVIRONMENT_ID)
+            ?.listOpen,
+        ).toBe(true),
+      );
+      await waitFor(() =>
+        expect(screen.queryByText("Waiting for GitHub")).toBeNull(),
+      );
+      expect(wireCalls(wire, "redeem")).toHaveLength(1);
+      expect(card.botRefreshes()).toBe(0);
     });
   });
 
@@ -643,7 +595,7 @@ describe("ConnectorProposalLive GitHub", () => {
       {
         code: "connector_access_denied",
         extra: {},
-        line: "GitHub denied access.",
+        line: "Cancelled on GitHub",
       },
       {
         code: "connector_state_expired",

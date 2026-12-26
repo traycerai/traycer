@@ -1,6 +1,8 @@
 import {
   Fragment,
   useId,
+  useMemo,
+  useRef,
   useState,
   type ComponentProps,
   type ReactNode,
@@ -31,6 +33,7 @@ import {
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useIsTextTruncated } from "@/hooks/ui/use-is-text-truncated";
+import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import { BotEditorOverlay } from "../bot-editor-overlay";
 import type { ChannelRowMenu, ChannelService } from "./channel-row";
@@ -275,7 +278,8 @@ export interface ServiceRowAction {
   readonly external: boolean;
   readonly destructive: boolean;
   readonly disabled: boolean;
-  readonly onSelect: () => void;
+  /** `opener` is the row's "⋯", for a window to give the focus back to. */
+  readonly onSelect: (opener: HTMLElement | null) => void;
 }
 
 interface ServiceRowActionsProps {
@@ -324,14 +328,16 @@ function ActionsMenu({
   setButton,
   ...props
 }: ServiceRowActionsProps): ReactNode {
+  const opener = useRef<HTMLButtonElement>(null);
+  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
+          ref={button}
           type="button"
           variant="muted"
           size="icon"
-          ref={setButton}
           aria-label={`More for ${connectorProviderLabel(props.provider)}`}
         >
           <MoreHorizontal aria-hidden />
@@ -348,7 +354,7 @@ function ActionsMenu({
             <DropdownMenuItem
               variant={action.destructive ? "destructive" : "default"}
               disabled={action.disabled}
-              onSelect={action.onSelect}
+              onSelect={() => action.onSelect(opener.current)}
             >
               {Icon === null ? null : <Icon aria-hidden />}
               {action.label}
@@ -366,15 +372,17 @@ function ActionsSheet({
   ...props
 }: ServiceRowActionsProps): ReactNode {
   const [open, setOpen] = useState(false);
+  const opener = useRef<HTMLButtonElement>(null);
+  const button = useMemo(() => mergeRefs(opener, setButton), [setButton]);
   const name = connectorProviderLabel(props.provider);
   return (
     <>
       <Button
+        ref={button}
         type="button"
         variant="muted"
         size="icon-sm-touch"
         className="-mr-1"
-        ref={setButton}
         aria-label={`More for ${name}`}
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -402,7 +410,7 @@ function ActionsSheet({
                 disabled={action.disabled}
                 onClick={() => {
                   setOpen(false);
-                  action.onSelect();
+                  action.onSelect(opener.current);
                 }}
               >
                 {Icon === null ? null : <Icon aria-hidden />}

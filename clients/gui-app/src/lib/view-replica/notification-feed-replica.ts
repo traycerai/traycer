@@ -1,9 +1,9 @@
 import { z } from "zod";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import {
-  hostNotificationsCloudFeedRowSchemaV115,
+  hostNotificationsCloudFeedRowSchemaV116,
   hostNotificationsCloudFeedSummarySchema,
-  type HostNotificationsCloudFeedRowV115,
+  type HostNotificationsCloudFeedRowV116,
   type HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -20,7 +20,7 @@ const SERVICE = "host.notifications.cloudFeed.subscribe";
 
 /** The account notification feed as the list and the badge paint it. */
 export interface NotificationFeedReplicaPage {
-  readonly rows: readonly HostNotificationsCloudFeedRowV115[];
+  readonly rows: readonly HostNotificationsCloudFeedRowV116[];
   readonly summary: HostNotificationsCloudFeedSummary;
   /**
    * The `cloudFeed.subscribe` version the serving tier negotiated when this
@@ -40,7 +40,7 @@ const shellSchema = z.object({
     })
     .nullable(),
 });
-const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV115);
+const rowsSchema = z.array(hostNotificationsCloudFeedRowSchemaV116);
 
 /**
  * A cloud snapshot contains the whole visible feed. Its stored counts can

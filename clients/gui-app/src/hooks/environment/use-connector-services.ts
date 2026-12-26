@@ -11,9 +11,14 @@ import { useCallback, useSyncExternalStore } from "react";
 import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
-import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
+import {
+  GITHUB_REQUEST_REREAD_MS,
+  githubRequestGoesOn,
+  type EnvironmentConnectorsResponse,
+} from "@traycer/protocol/environment/connector-installs";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
+import { useAppReturn } from "@/hooks/use-app-return";
 import { signInReadMeta, subscribeSignInMoved } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { environmentMutationKeys } from "@/lib/query-keys";
@@ -108,16 +113,18 @@ function subscribeQuietReads(listener: () => void): () => void {
 }
 
 /** Whether a read is on its way that somebody waits for. */
-function useAwaitedRead(
+function useReadProgress(
   query: Query | undefined,
-  isFetching: boolean,
-): boolean {
+  fetching: boolean,
+  answer: ConnectorServicesAnswer | undefined,
+) {
   const isQuiet = useSyncExternalStore(
     subscribeQuietReads,
     () => query !== undefined && quietReads.has(query),
     () => false,
   );
-  return isFetching && !isQuiet;
+  const isFetching = fetching && !isQuiet;
+  return { isFetching, isAwaited: isFetching && !isUnasked(query, answer) };
 }
 
 /** Whether a press on a connector is still at work. It reads again itself. */
@@ -125,7 +132,7 @@ export function connectorPressRuns(client: QueryClient): boolean {
   return [
     environmentMutationKeys.connectorServiceWrite(),
     environmentMutationKeys.connectorReturn(),
-    environmentMutationKeys.githubPersonUnlink(),
+    environmentMutationKeys.githubUnlink(),
     environmentMutationKeys.configurationMcpServersPut(),
     environmentMutationKeys.configurationMcpServersDelete(),
     environmentMutationKeys.configurationMcpServersSetEnabled(),
@@ -138,6 +145,47 @@ function isAccessRefusal(error: unknown): boolean {
     (error.kind === "unauthorized" ||
       error.kind === "forbidden" ||
       error.kind === "not_readable")
+  );
+}
+
+/** Whether a GitHub request in the answer still waits for the account's owner. */
+function requestGoesOn(answer: ConnectorServicesAnswer | undefined): boolean {
+  return (
+    answer?.value.connectors.some(
+      (service) =>
+        "github" in service &&
+        service.github.accounts.some(githubRequestGoesOn),
+    ) === true
+  );
+}
+
+/** The read of each list that news from elsewhere started last. */
+const newsReads = new WeakMap<Query, Promise<unknown>>();
+
+/** Whether a read of this query is one that nobody asked for. */
+function isUnasked(
+  query: Query | undefined,
+  answer: ConnectorServicesAnswer | undefined,
+): boolean {
+  return (
+    query?.state.status === "success" &&
+    !query.state.isInvalidated &&
+    (requestGoesOn(answer) ||
+      (newsReads.has(query) && newsReads.get(query) === query.promise))
+  );
+}
+
+/** A quiet reread keeps its answer immediately, a GitHub refresh after one retry. */
+function keepsAnswer(
+  query: Query | undefined,
+  answer: ConnectorServicesAnswer,
+  kept: ConnectorServicesAnswer | null,
+  error: unknown,
+): boolean {
+  if (isAccessRefusal(error)) return false;
+  return (
+    kept !== null ||
+    (isUnasked(query, answer) && query?.state.fetchFailureCount === 1)
   );
 }
 
@@ -274,6 +322,28 @@ export function connectorServicesScopeKey(
   viewerId: string,
 ) {
   return [...connectorServicesEnvironmentKey(environmentId), viewerId] as const;
+}
+
+/**
+ * Reads the list again because of news from elsewhere, and settles once the
+ * views on screen have their answer. A failure takes nothing off them.
+ */
+export async function rereadConnectorServicesOnNews(
+  client: QueryClient,
+  environmentId: string,
+  viewerId: string,
+): Promise<void> {
+  const queryKey = connectorServicesScopeKey(environmentId, viewerId);
+  void client.invalidateQueries({
+    queryKey,
+    type: "inactive",
+    refetchType: "none",
+  });
+  const onScreen: QueryFilters = { queryKey, type: "active" };
+  const read = client.refetchQueries(onScreen);
+  for (const query of client.getQueryCache().findAll(onScreen))
+    if (query.promise !== undefined) newsReads.set(query, query.promise);
+  await read;
 }
 
 export function connectorServicesViewerFilter(viewerId: string): QueryFilters {
@@ -679,6 +749,11 @@ export interface ConnectorServicesResult {
   readonly isSuccess: boolean;
   /** False during a `reread`, which nobody waits for. */
   readonly isFetching: boolean;
+  /**
+   * False while the read under way is one that nobody asked for, made because of
+   * a GitHub request: what is shown stays good until it answers.
+   */
+  readonly isAwaited: boolean;
   /** False while the answer is one another view had read before this one. */
   readonly isFetchedAfterMount: boolean;
   readonly accessRefused: boolean;
@@ -736,11 +811,19 @@ export function useConnectorServices(
     // The source captures the sign-in represented by viewerId; its function
     // identity is not a cache key, and its origin is checked before and after.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
-    queryOptions({
+    queryOptions<ConnectorServicesAnswer>({
       queryKey,
       meta: signInReadMeta(viewerId, null),
       retry: (failureCount, error) =>
         !isAccessRefusal(error) && failureCount < 1,
+      refetchInterval: ({ state }) =>
+        requestGoesOn(state.data) && !isAccessRefusal(state.error)
+          ? GITHUB_REQUEST_REREAD_MS
+          : false,
+      refetchOnWindowFocus: ({ state }) =>
+        requestGoesOn(state.data) && !isAccessRefusal(state.error)
+          ? "always"
+          : false,
       enabled:
         environmentId !== null &&
         source !== null &&
@@ -794,7 +877,12 @@ export function useConnectorServices(
             viewerId,
             cloud,
           });
-          if (kept !== null && !isAccessRefusal(error)) return kept;
+          if (
+            cached !== undefined &&
+            keepsAnswer(issuingQuery, cached, kept, error) &&
+            connectorServicesEraCurrent(era)
+          )
+            return cached;
           throw error;
         }
         if (!connectorServicesEraCurrent(era)) {
@@ -831,10 +919,17 @@ export function useConnectorServices(
     authorized,
   });
   const refetchQuery = result.refetch;
+  // A window beside the browser regains focus without having been hidden.
+  useAppReturn(
+    requestGoesOn(stored),
+    useCallback(async () => {
+      await refetchQuery({ cancelRefetch: false });
+    }, [refetchQuery]),
+  );
   const refetch = useCallback(async () => {
     await refetchQuery();
   }, [refetchQuery]);
-  const isFetching = useAwaitedRead(query, result.isFetching);
+  const progress = useReadProgress(query, result.isFetching, result.data);
   const { isEnabled } = result;
   const reread = async (): Promise<boolean> => {
     if (
@@ -864,7 +959,7 @@ export function useConnectorServices(
     isPending: result.isPending,
     isError: result.isError,
     isSuccess: result.isSuccess,
-    isFetching,
+    ...progress,
     isFetchedAfterMount: result.isFetchedAfterMount,
     accessRefused,
     isViewAllowed,

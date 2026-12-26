@@ -17,7 +17,7 @@ import {
 import type { ConfigurationConnectorServer } from "@traycer-clients/shared/environment/configuration-settings";
 import {
   githubStandsConnected,
-  type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   CONNECTOR_LIST_COPY as COPY,
@@ -33,6 +33,7 @@ import {
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
+import { useGithubEnvironment } from "@/stores/settings/github-accounts-store";
 import {
   acknowledgeSettingsOpenIntent,
   useSettingsOpenIntent,
@@ -49,6 +50,7 @@ import { attemptPhase } from "./connector-attempt-status";
 import {
   connectorConfigured,
   connectorSwitchedOff,
+  githubToolsAlone,
   matchesSearch,
   repairedBots,
   slackStanding,
@@ -99,6 +101,11 @@ import { useLastUsage } from "./use-row-panel";
 import { GithubListRow } from "./github-list-row";
 import { useDiscordListing } from "./use-discord-listing";
 import {
+  githubChoiceMatches,
+  githubConnectedFor,
+  type GithubChoice,
+} from "./connector-selection";
+import {
   onlySharedTeams,
   ownTeamsConnection,
   type TeamsRowConnection,
@@ -121,6 +128,9 @@ export interface GithubListing {
   readonly hasService: boolean;
   readonly managed: readonly ConfigurationConnectorServer[];
   readonly legacy: readonly ConfigurationConnectorServer[];
+  /** The account that was connected from this page, until its row lit up. */
+  readonly justConnected: GithubChoice | null;
+  readonly onLit: () => void;
 }
 
 interface EntryRowState {
@@ -131,6 +141,8 @@ interface EntryRowState {
   /** It waits for the service's own admin, and lights up at their yes. */
   readonly awaitsAdmin: boolean;
   readonly connected: boolean;
+  /** Set for as long as the row lights up for what was just connected. */
+  readonly onLit: (() => void) | null;
   readonly content: ReactNode;
 }
 
@@ -149,6 +161,12 @@ interface Entry {
   /** A tile of its own. Null for one that a press connects. */
   readonly tile: ReactNode;
 }
+
+/** An attempt that stands so has nothing on its way. */
+const CONNECTS_NOTHING: ReadonlySet<ListAttempt> = new Set<ListAttempt>([
+  "failed",
+  "accounts",
+]);
 
 const NEEDS_THE_PERSON = 0;
 const NEEDS_A_LOGIN = 1;
@@ -187,8 +205,9 @@ export function EnvironmentConnectorList(props: {
     search,
     props.onSearch,
   );
+  const github = useGithubUnderWay(props.github, page, returns);
   const entries = [
-    githubEntry(props.github, page),
+    githubEntry(props.github, page, github.attempt),
     ...props.listings.flatMap((listing) =>
       discord.kind !== "ordinary" && listing.key === DISCORD
         ? discordEntries(listing, discord, page)
@@ -219,6 +238,7 @@ export function EnvironmentConnectorList(props: {
       offersServices: props.offersServices,
     },
     props.saved,
+    github.returns,
   );
   const found = searched
     ? entries.filter((entry) => matchesSearch(search, entry.words))
@@ -283,13 +303,14 @@ function UnseenRows(props: {
   readonly of: readonly string[];
 }): ReactNode {
   const shown = new Set(props.found.map(({ key }) => key));
+  const kept = new Set(props.of);
   return props.entries.map(({ key, connector, row, tile }) =>
     // A service with a tile of its own starts its setup when its row is drawn,
     // which out of sight would open a window over the list.
     row === null ||
     tile !== null ||
     shown.has(key) ||
-    !props.of.includes(connector) ? null : (
+    !kept.has(connector) ? null : (
       <div key={key} hidden data-connector={connector}>
         {row.content}
       </div>
@@ -305,6 +326,7 @@ function useListParts(
   entries: readonly Entry[],
   services: { readonly read: boolean; readonly offersServices: boolean },
   saved: number,
+  returns: number,
 ): {
   readonly open: ListPart | null;
   readonly onOpen: (part: ListPart) => void;
@@ -328,6 +350,7 @@ function useListParts(
       ),
     ),
     saved,
+    returns,
   });
   if (open !== followed) {
     setFollowed(open);
@@ -411,9 +434,14 @@ export function GithubAlone(props: {
   readonly page: ConnectorRowPage;
   readonly github: GithubListing;
 }): ReactNode {
-  const entry = githubEntry(props.github, props.page);
+  const { connection } = props.github;
+  const entry = githubEntry(
+    props.github,
+    props.page,
+    githubAttempt(connection, connection.connects, false),
+  );
   // Unread accounts have nothing to say beside the read that failed.
-  if (entry === null || props.github.connection.row === undefined) return null;
+  if (entry === null || connection.row === undefined) return null;
   const { key, name, row, connect } = entry;
   return row === null ? (
     <ConnectorsToAdd count={1} category={null} onCategory={null}>
@@ -440,9 +468,11 @@ function EntryRow(props: {
     <ConnectorRow
       connector={connector}
       connecting={
-        row.awaitsAdmin || (row.attempt !== null && row.attempt !== "failed")
+        row.awaitsAdmin ||
+        (row.attempt !== null && !CONNECTS_NOTHING.has(row.attempt))
       }
       connected={row.connected}
+      onLit={row.onLit}
     >
       {row.content}
     </ConnectorRow>
@@ -471,8 +501,9 @@ function useWebhookBots(usage: ConnectorUsageRead): {
 /** The connectors this visit has connected or tried to, the latest first. */
 function useTouchedConnectors(entries: readonly Entry[]): readonly string[] {
   const [touched, setTouched] = useState<readonly string[]>([]);
+  const known = new Set(touched);
   const fresh = entries.flatMap(({ connector, row }) =>
-    row !== null && row.attempt !== null && !touched.includes(connector)
+    row !== null && row.attempt !== null && !known.has(connector)
       ? [connector]
       : [],
   );
@@ -540,11 +571,12 @@ function sortedRows(
   found: readonly Entry[],
   touched: readonly string[],
 ): readonly (Pick<Entry, "key" | "connector"> & EntryRowState)[] {
+  const first = new Set(touched);
   const place = new Map(
     [
       ...touched,
       ...CONNECTOR_LIST_SERVICES.map(({ id }) => id).filter(
-        (id) => !touched.includes(id),
+        (id) => !first.has(id),
       ),
     ].map((key, index) => [key, index]),
   );
@@ -553,10 +585,10 @@ function sortedRows(
       row === null ? [] : [{ key, connector, ...row }],
     )
     .sort(
-      (first, second) =>
-        first.rank - second.rank ||
-        (place.get(first.connector) ?? place.size) -
-          (place.get(second.connector) ?? place.size),
+      (one, other) =>
+        one.rank - other.rank ||
+        (place.get(one.connector) ?? place.size) -
+          (place.get(other.connector) ?? place.size),
     );
 }
 
@@ -628,6 +660,7 @@ function webhookEntry(
             rank: SETTLED,
             attempt: null,
             connected: true,
+            onLit: null,
             awaitsAdmin: false,
             content: (
               <BotServiceRow
@@ -749,6 +782,7 @@ function listingEntry(
         attempt: "adding",
         awaitsAdmin: false,
         connected: false,
+        onLit: null,
         content: <AddingConnector name={name} catalogueId={catalogueId} />,
       },
     };
@@ -766,6 +800,7 @@ function listingEntry(
         attempt: attemptPhase(shown),
         awaitsAdmin: false,
         connected,
+        onLit: null,
         content: failed ? (
           <ConnectorAttemptFailed {...identity} />
         ) : (
@@ -788,6 +823,7 @@ function listingEntry(
         attempt: null,
         awaitsAdmin: false,
         connected,
+        onLit: null,
         content: <TeamsConnectionRow listing={listing} page={page} {...own} />,
       },
     };
@@ -818,6 +854,7 @@ function settledRow(
       attempt: null,
       awaitsAdmin: !approved,
       connected: approved,
+      onLit: null,
       content: (
         <ConnectorApprovalRow listing={listing} page={page} wait={wait} />
       ),
@@ -828,6 +865,7 @@ function settledRow(
     attempt: null,
     awaitsAdmin: false,
     connected: now.connected,
+    onLit: null,
     content: (
       <SettledConnector listing={listing} page={page} usage={now.usage} />
     ),
@@ -858,6 +896,7 @@ function discordEntries(
           attempt: null,
           awaitsAdmin: false,
           connected: false,
+          onLit: null,
           content: (
             <DiscordUnread fetching={discord.fetching} retry={discord.retry} />
           ),
@@ -885,7 +924,11 @@ function discordEntries(
     ...shared,
     key,
     words: serverName === null ? listing.words : [...listing.words, serverName],
-    row: { ...row, rank: needsThePerson ? NEEDS_THE_PERSON : SETTLED },
+    row: {
+      ...row,
+      onLit: null,
+      rank: needsThePerson ? NEEDS_THE_PERSON : SETTLED,
+    },
   }));
 }
 
@@ -947,35 +990,104 @@ function serviceCategory(catalogueId: string | null): string | null {
   );
 }
 
-function githubEntry(
-  github: GithubListing,
-  page: ConnectorRowPage,
-): Entry | null {
-  const { connection, managed, legacy } = github;
-  const row: EnvironmentConnectorSummary | undefined = connection.row;
+/** What of GitHub's is being connected here, or just failed to. */
+function githubAttempt(
+  { attempt, listOpen }: Pick<GithubConnection, "attempt" | "listOpen">,
+  connects: GithubConnection["connects"],
+  takingOver: boolean,
+): ListAttempt | null {
+  if (attempt !== null) return attemptPhase(attempt);
+  if (takingOver || connects.some(({ code }) => code === null))
+    return "connecting";
+  if (listOpen) return "accounts";
+  return connects.length > 0 ? "failed" : null;
+}
+
+/**
+ * The same, and how often the person came back from GitHub, read past its row:
+ * a read of the row that fails must not look like an attempt that ended.
+ */
+function useGithubUnderWay(
+  { connection }: GithubListing,
+  page: ConnectorListPage,
+  returns: readonly ReturnView[],
+): { readonly attempt: ListAttempt | null; readonly returns: number } {
+  const environmentId = page.canEdit ? page.environmentId : null;
+  const now = useGithubEnvironment(environmentId);
   const accounts = connection.row?.github.accounts ?? [];
-  const { attempt } = connection;
-  const holds = accounts.length + managed.length + legacy.length > 0;
-  if (!github.hasService && !holds && attempt === null) return null;
-  const connected =
+  const key =
+    environmentId === null ? null : connectorKey(environmentId, GITHUB, null);
+  const attempt = returns.find((view) => view.key === key) ?? null;
+  return {
+    attempt: githubAttempt(
+      { attempt, listOpen: now.listOpen },
+      now.connects.filter(
+        (connect) => githubConnectedFor(accounts, connect) === null,
+      ),
+      now.takingOver,
+    ),
+    returns: now.returns,
+  };
+}
+
+function githubConnected(
+  accounts: readonly GithubConnectorAccount[],
+  { legacy }: GithubListing,
+): boolean {
+  return (
     githubStandsConnected(accounts) ||
     legacy.some(
       (server) => connectorConfigured(server) || connectorSwitchedOff(server),
-    );
+    )
+  );
+}
+
+function githubWords(
+  accounts: readonly GithubConnectorAccount[],
+  { connection, managed, legacy }: GithubListing,
+): readonly string[] {
+  return [
+    ...accounts.map((account) => account.accountLogin ?? ""),
+    ...githubToolsAlone(connection, managed).map(
+      (server) => server.managedGithub?.accountLogin ?? "",
+    ),
+    ...legacy.flatMap((server) => [server.name, connectorAddress(server)]),
+  ];
+}
+
+/**
+ * GitHub's row lights up for the account that was connected, and not for an
+ * attempt that ends while others are connected already.
+ */
+function githubLitUp({
+  connection: { row },
+  justConnected,
+  onLit,
+}: GithubListing): EntryRowState["onLit"] {
+  if (row === undefined || justConnected === null) return null;
+  return githubChoiceMatches(row, justConnected) ? onLit : null;
+}
+
+function githubEntry(
+  github: GithubListing,
+  page: ConnectorRowPage,
+  attempt: ListAttempt | null,
+): Entry | null {
+  const { connection, managed, legacy } = github;
+  const { row } = connection;
+  const accounts = row?.github.accounts ?? [];
+  const alone = githubToolsAlone(connection, managed);
+  const holds = accounts.length + alone.length + legacy.length > 0;
+  if (!github.hasService && !holds && attempt === null) return null;
+  const connected = githubConnected(accounts, github);
   const category = serviceCategory(GITHUB);
   return {
     key: GITHUB,
     connector: GITHUB,
     name: "GitHub",
     category,
-    words: [
-      "GitHub",
-      category ?? "",
-      ...accounts.map((account) => account.accountLogin ?? ""),
-      ...managed.map((server) => server.managedGithub?.accountLogin ?? ""),
-      ...legacy.flatMap((server) => [server.name, connectorAddress(server)]),
-    ],
-    connect: page.canEdit ? () => connection.connect(null) : null,
+    words: ["GitHub", category ?? "", ...githubWords(accounts, github)],
+    connect: page.canEdit ? connection.connect : null,
     tile: null,
     // Accounts that couldn't be read are a line in the list, not an offer.
     row:
@@ -985,9 +1097,10 @@ function githubEntry(
               attempt !== null || (holds && !connected)
                 ? NEEDS_THE_PERSON
                 : SETTLED,
-            attempt: attempt === null ? null : attemptPhase(attempt),
+            attempt,
             awaitsAdmin: false,
-            connected,
+            connected: false,
+            onLit: githubLitUp(github),
             content: (
               <GithubListRow
                 page={page}
@@ -1033,6 +1146,7 @@ function telegramEntry(
             attempt: setup === null ? null : "opening",
             awaitsAdmin: false,
             connected: connected > 0,
+            onLit: null,
             content: <TelegramListRow {...shared} />,
           },
   };

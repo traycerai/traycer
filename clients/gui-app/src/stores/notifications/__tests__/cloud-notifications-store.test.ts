@@ -17,7 +17,7 @@ import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV115,
+  HostNotificationsCloudFeedRowV116,
   HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -106,7 +106,7 @@ function cloudFailureRow(
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPendingRow(
   entryId: string,
-): HostNotificationsCloudFeedRowV115 {
+): HostNotificationsCloudFeedRowV116 {
   return {
     entryId,
     originHostId: "00000000-0000-0000-0000-000000000000",
@@ -845,7 +845,7 @@ describe("cloud notifications store", () => {
     );
     const session = client.sessions[0];
     const reconnect = vi.spyOn(session, "requestReconnect");
-    const botService: HostNotificationsCloudFeedRowV115 = {
+    const botService: HostNotificationsCloudFeedRowV116 = {
       entryId: "bot-service-1",
       originHostId: "host-a",
       coalesceKey: "bot.service:chat-1",
@@ -890,7 +890,7 @@ describe("cloud notifications store", () => {
     close();
   });
 
-  it("keeps a V115 snapshot's approved connector row", () => {
+  it("keeps a V116 snapshot's approved connector row", () => {
     const client = new ControlledWsStreamClient();
     const close = openCloudNotificationsStream(
       reconnectEngine,
@@ -969,7 +969,7 @@ describe("cloud notifications store", () => {
   });
 
   describe("a team's waiting review count under an optimistic read", () => {
-    function seed(rows: HostNotificationsCloudFeedRowV115[]): number {
+    function seed(rows: HostNotificationsCloudFeedRowV116[]): number {
       useCloudNotificationsStore.getState().applySnapshot({
         rows,
         summary: {
@@ -1091,7 +1091,7 @@ describe("cloud notifications store", () => {
       entryId: string,
       pendingCount: number,
       updatedAt: number,
-    ): HostNotificationsCloudFeedRowV115 => ({
+    ): HostNotificationsCloudFeedRowV116 => ({
       entryId,
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -1971,7 +1971,7 @@ describe("cloud notifications store", () => {
     it("keeps a team's waiting review count in rows and counts through a confirmed clear-all, while ordinary rows are hidden", () => {
       const store = useCloudNotificationsStore.getState();
       const rowA = cloudFailureRow("entry-a", 10);
-      const reviewPending: HostNotificationsCloudFeedRowV115 = {
+      const reviewPending: HostNotificationsCloudFeedRowV116 = {
         entryId: "review-pending-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "a2a-review-queue:env-1",

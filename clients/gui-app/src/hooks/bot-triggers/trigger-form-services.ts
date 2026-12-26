@@ -6,6 +6,7 @@ import type {
   ConnectorBindingSchema,
   ConnectorProviderId,
 } from "@traycer/protocol/environment/connector-bindings";
+import { GITHUB_BOT_COPY } from "@traycer/protocol/environment/connector-github-bot";
 import {
   ALL_SCOPE,
   type TriggerDraft,
@@ -134,6 +135,10 @@ export type TriggerServiceForm = {
     readonly kind: string;
     readonly parameter: string;
   } | null;
+  /** Events only a trigger that has them already is offered. */
+  readonly retired: readonly string[];
+  /** Said of a place the service no longer lists. Null says nothing. */
+  readonly placeGone: ((place: string) => string) | null;
   readonly shared?: SharedTriggerFilters;
   /** Add makes the trigger it starts with, which a person can edit after. */
   readonly addsAtOnce?: boolean;
@@ -200,13 +205,14 @@ const PLAIN_FORM: TriggerServiceForm = {
   choices: {},
   events: [],
   counted: null,
+  retired: [],
+  placeGone: null,
 };
 
 const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
   {
     linear: {
-      events: [],
-      start: [],
+      ...PLAIN_FORM,
       choices: {
         statusNames: {
           source: "listed",
@@ -227,7 +233,6 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
           afterEvent: null,
         },
       },
-      counted: null,
     },
     sentry: {
       start: [{ kind: "issue.created", parameters: {} }],
@@ -274,8 +279,17 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
       },
       events: [],
       counted: { kind: "issue.created", parameter: "levels" },
+      retired: [],
+      placeGone: null,
+    },
+    github: {
+      ...PLAIN_FORM,
+      // GitHub sends it beside the failed check that caused it.
+      retired: ["check_suite_failed"],
+      placeGone: GITHUB_BOT_COPY.notConnected,
     },
     jira: {
+      ...PLAIN_FORM,
       start: [{ kind: "issue.created", parameters: {} }],
       choices: {
         assigneeAccountIds: {
@@ -318,13 +332,10 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
         { kind: "issue.assigned", label: "Issues assigned to" },
         { kind: "issue.transitioned", label: "Issues moved to" },
       ],
-      counted: null,
     },
     pagerduty: {
+      ...PLAIN_FORM,
       start: [{ kind: "incident.triggered", parameters: {} }],
-      choices: {},
-      events: [],
-      counted: null,
       shared: {
         places: { parameter: "serviceIds", most: 64 },
         groups: [

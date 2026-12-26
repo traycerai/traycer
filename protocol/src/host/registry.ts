@@ -980,7 +980,11 @@ import {
   chatFeedbackDraftPreviewV10,
 } from "@traycer/protocol/host/chat/feedback-draft";
 import { chatConnectorPostV10 } from "@traycer/protocol/host/chat/connector-post";
-import { chatConnectorProposalV10 } from "@traycer/protocol/host/chat/connector-proposal";
+import {
+  chatConnectorProposalUpgradeV10ToV11,
+  chatConnectorProposalV10,
+  chatConnectorProposalV11,
+} from "@traycer/protocol/host/chat/connector-proposal";
 import {
   chatTriggerProposalUpgradeV10ToV11,
   chatTriggerProposalV10,
@@ -1461,6 +1465,7 @@ import {
   hostNotificationsCloudFeedSubscribeV113,
   hostNotificationsCloudFeedSubscribeV114,
   hostNotificationsCloudFeedSubscribeV115,
+  hostNotificationsCloudFeedSubscribeV116,
   hostNotificationsCloudFeedMarkRead,
   hostNotificationsCloudFeedMarkAllRead,
   hostNotificationsCloudFeedResolve,
@@ -12016,11 +12021,15 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "chat.connectorProposal": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: chatConnectorProposalV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: chatConnectorProposalV11,
+          upgradeFromPreviousVersion: chatConnectorProposalUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -17155,7 +17164,7 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
   },
   "host.notifications.cloudFeed.subscribe": {
     1: {
-      latestMinor: 15,
+      latestMinor: 16,
       versions: {
         0: {
           contract: hostNotificationsCloudFeedSubscribeV10,
@@ -17196,6 +17205,8 @@ const HOST_STREAM_RPC_REGISTRY_NOTIFICATIONS_DEFINITION = {
         14: { contract: hostNotificationsCloudFeedSubscribeV114 },
         // `@1.15`: `bot.service`, `bot.told` and `connector.approved`.
         15: { contract: hostNotificationsCloudFeedSubscribeV115 },
+        // `@1.16`: `connector.request.ended`.
+        16: { contract: hostNotificationsCloudFeedSubscribeV116 },
       },
     },
   },

@@ -8,7 +8,6 @@ import {
   type ConnectorCatalogueEntry,
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
-  GITHUB_ACCOUNT_COPY,
   connectorServiceConnection,
   endedToolsServerId,
   sharedJiraNeedsSignIn,
@@ -834,18 +833,30 @@ export function slackStanding(
   };
 }
 
+/**
+ * The accounts' tools that have a line of their own. They come from another read
+ * than the accounts, and either can be older, so only the accounts have lines.
+ * While those can't be read, the tools stay reachable by themselves.
+ */
+export function githubToolsAlone(
+  { row }: Pick<GithubConnection, "row">,
+  managed: readonly ConfigurationConnectorServer[],
+): readonly ConfigurationConnectorServer[] {
+  return row === undefined ? managed : [];
+}
+
 /** The services that stand as tiles whose press connects them. */
 export function offeredServices(
   listings: readonly ConnectorListing[],
   github: Pick<GithubConnection, "row">,
-  githubServers: number,
+  handAdded: number,
 ): readonly string[] {
   const accounts = github.row?.github.accounts.length;
   return [
     ...listings.flatMap(({ key, service, standing, blocked }) =>
       service !== undefined && standing === "absent" && !blocked ? [key] : [],
     ),
-    ...(accounts === 0 && githubServers === 0 ? ["github"] : []),
+    ...(accounts === 0 && handAdded === 0 ? ["github"] : []),
   ];
 }
 
@@ -883,6 +894,20 @@ export function attemptFailure(
   return connectorFailureLine(
     failure ?? { code: "unknown", reason: null, approvalUrl: null },
     connector,
+  );
+}
+
+/**
+ * Whether an attempt that ran out installed Traycer all the same: the account
+ * then says so on a line of its own.
+ */
+export function attemptInstalledAccount(
+  { failure }: Pick<ReturnView, "failure">,
+  accounts: readonly Pick<GithubConnectorAccount, "reason">[],
+): boolean {
+  return (
+    failure?.code === "connector_state_expired" &&
+    accounts.some(({ reason }) => reason === "installed_not_connected")
   );
 }
 
@@ -1133,12 +1158,4 @@ export function hasGithubTools(server: ConfigurationConnectorServer): boolean {
     managedGithub !== undefined &&
     item.key === managedGithub.nativeKey
   );
-}
-
-/** Which of a connected account's repositories are on, where that is known. */
-export function repositoriesOn(account: GithubConnectorAccount): string | null {
-  if (account.repositorySelection === "all") return GITHUB_ACCOUNT_COPY.all;
-  return account.repositoryCount === null
-    ? null
-    : GITHUB_ACCOUNT_COPY.count(account.repositoryCount);
 }

@@ -67,6 +67,7 @@ export const INSTALL = {
 
 /** What the server answers with, which a test moves as the real one would. */
 export interface LinearWorld {
+  beside?: readonly EnvironmentConnectorSummary[];
   /** Null once Linear is connected no longer. */
   state: LinearState | null;
   /** Null is a read that fails. */
@@ -224,7 +225,7 @@ export function prepareLinearPage(
       text: JSON.stringify({
         connectors: [
           linearReported(environmentId, world.state, added),
-          githubRow([], false),
+          ...(world.beside ?? [githubRow([], false)]),
         ],
       }),
     }),

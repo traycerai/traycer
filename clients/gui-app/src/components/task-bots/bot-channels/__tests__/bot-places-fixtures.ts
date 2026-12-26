@@ -59,12 +59,12 @@ export interface PlacesState {
   allPlacesGate: Promise<void> | null;
   /** Fails each places.list with this. */
   placesFailure: BotConnectorSettingsFailure | null;
+  /** Holds each places.list until it settles. */
+  placesGate: Promise<void> | null;
   /** Fails each places.update with this, storing nothing. */
   placeUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds each places.update until it settles. */
   placeUpdateGate: Promise<void> | null;
-  /** Holds each places.list until it settles. */
-  placesGate: Promise<void> | null;
 }
 
 export const NO_PLACES: PlacesState = {
@@ -72,9 +72,9 @@ export const NO_PLACES: PlacesState = {
   allPlaces: {},
   allPlacesGate: null,
   placesFailure: null,
+  placesGate: null,
   placeUpdateFailure: null,
   placeUpdateGate: null,
-  placesGate: null,
 };
 
 export type PlacesRequest = Extract<
@@ -93,7 +93,10 @@ export function placesGateFor(
   request: PlacesRequest,
 ): Promise<void> | null {
   if (request.op === "places.update") return state.placeUpdateGate;
-  return request.query.view === "all" ? state.allPlacesGate : null;
+  return (
+    state.placesGate ??
+    (request.query.view === "all" ? state.allPlacesGate : null)
+  );
 }
 
 export function answerPlaces(

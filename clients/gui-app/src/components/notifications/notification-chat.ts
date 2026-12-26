@@ -7,7 +7,10 @@ import { chatRow } from "@/components/task-bots/chat-rows";
 import type { NotificationSenderMark } from "@traycer-clients/shared/notifications/feed-delivery";
 import type { HostNotificationChatSender } from "@traycer/protocol/host/notifications/payloads";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import type { NotificationPayload } from "@/lib/notifications/payload";
+import {
+  isConnectorsNotice,
+  type NotificationPayload,
+} from "@/lib/notifications/payload";
 
 /** The chat of a task a notification is about. */
 export interface NotificationChat {
@@ -49,6 +52,7 @@ function chatTarget(
 function notificationChatTargetOf(
   payload: NotificationPayload,
 ): NotificationChatTarget | null {
+  if (isConnectorsNotice(payload)) return null;
   switch (payload.kind) {
     case "chat":
       return chatTarget(payload.epicId, payload.chatId, payload.hostId ?? null);
@@ -66,7 +70,6 @@ function notificationChatTargetOf(
     case "a2aReviewQueue":
     case "taskMoveRequest":
     case "sandboxSetup":
-    case "connectors":
       return null;
   }
 }

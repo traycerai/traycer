@@ -1,7 +1,6 @@
 import type { z } from "zod";
 import {
   CONNECTOR_RETRY_LINK_CAPABILITY,
-  GITHUB_CONNECT_CAPABILITY,
   TEAMS_SIGN_IN_FIRST_CAPABILITY,
 } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -46,6 +45,7 @@ import {
   type EnvironmentCloud,
   type EnvironmentErrorKind,
 } from "./environment-cloud";
+import { GITHUB_CAPABILITIES } from "./configuration-github-accounts";
 
 const CONNECT_FAILED = "Couldn't connect. Try again.";
 
@@ -100,7 +100,7 @@ const CAPABILITIES: readonly string[] = [CONNECTOR_RETRY_LINK_CAPABILITY];
 const PROVIDER_CAPABILITIES: Partial<
   Record<ConnectorReturnProvider, readonly string[]>
 > = {
-  github: [GITHUB_CONNECT_CAPABILITY, ...CAPABILITIES],
+  github: [...GITHUB_CAPABILITIES, ...CAPABILITIES],
   teams: [TEAMS_SIGN_IN_FIRST_CAPABILITY, ...CAPABILITIES],
 };
 
@@ -262,7 +262,9 @@ async function readEnvelope(
         operation === "preview" ||
         !matchesConnectorReturnAuthorization(provider, result))) ||
     (result.kind === "choose-site" && provider !== "jira") ||
-    ((result.kind === "choose-github" || result.kind === "linked") &&
+    ((result.kind === "github-accounts" ||
+      result.kind === "github-switch" ||
+      result.kind === "linked") &&
       provider !== "github") ||
     (result.kind === "connected" &&
       ((provider === "github") !== (result.githubLink !== null) ||

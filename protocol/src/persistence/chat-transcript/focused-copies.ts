@@ -724,6 +724,10 @@ function connectorProposalCopy(
     channel:
       stamp.channel === undefined ? undefined : channelCopy(stamp.channel),
     place: stamp.place === undefined ? undefined : placeCopy(stamp.place),
+    repository:
+      stamp.repository === undefined
+        ? undefined
+        : repositoryCopy(stamp.repository),
   };
 }
 
@@ -743,6 +747,18 @@ type ProposedServer = NonNullable<ProposedChannel["server"]>;
 
 function serverCopy(server: ProposedServer): Every<ProposedServer> {
   return { id: server.id, name: server.name };
+}
+
+type ProposedRepository = NonNullable<ConnectorProposalStamp["repository"]>;
+
+function repositoryCopy(
+  repository: ProposedRepository,
+): Every<ProposedRepository> {
+  return {
+    state: repository.state,
+    owner: repository.owner,
+    name: repository.name,
+  };
 }
 
 function webhookStampCopy(stamp: WebhookStamp): Every<WebhookStamp> {
@@ -2048,6 +2064,7 @@ function payloadCopy(payload: PersonWrittenPayload): UserPayload {
           payload.event === undefined
             ? undefined
             : messageEventCopy(payload.event),
+        happened: undefined,
         ended: payload.ended,
       };
       return copy;
@@ -2120,6 +2137,7 @@ function neutralPayload(
         place: undefined,
         note: undefined,
         event: undefined,
+        happened: undefined,
         ended: undefined,
       };
       return copy;

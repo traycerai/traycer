@@ -1,6 +1,6 @@
-import type { HostNotificationsCloudFeedRowV115 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV116 } from "@traycer/protocol/host/notifications/contracts";
 
-export const CONNECTOR_APPROVED_ROW: HostNotificationsCloudFeedRowV115 = {
+export const CONNECTOR_APPROVED_ROW: HostNotificationsCloudFeedRowV116 = {
   entryId: "connector-approved-1",
   originHostId: "00000000-0000-0000-0000-000000000000",
   coalesceKey: "connector.approved:env-1:sentry",

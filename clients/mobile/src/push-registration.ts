@@ -2010,9 +2010,10 @@ function readString(value: unknown): string | null {
  * the host it came from - opens that target, as the same row does from the
  * notification center. Otherwise it is chat when both ids exist, epic when
  * only the epic does. A row about a sandbox setup opens that setup when it has
- * no chat, or one the person can no longer open, and a row about an approved
- * connection opens Connectors on that service. A row that names a message of
- * its chat, a bot's told answer, opens the chat there. Anything less returns `{}`,
+ * no chat, or one the person can no longer open, one about a connector opens
+ * the Connectors page it names, and one about an approved connection opens
+ * Connectors on that service. A row that names a message of its chat, a bot's
+ * told answer, opens the chat there. Anything less returns `{}`,
  * which the bridge parses as `unknown` and answers by opening the notification
  * center - the honest fallback, never a dropped tap.
  */
@@ -2025,7 +2026,7 @@ export function activationPayloadFromPushData(data: unknown): unknown {
   const target =
     epicId !== null && originHostId !== null
       ? exactPushTarget(record, epicId, chatId)
-      : null;
+      : connectorsPagePushTarget(record);
   const route =
     target ??
     connectorsPushTarget(record) ??
@@ -2081,6 +2082,17 @@ function setupPushTarget(
   return environmentId === null || os === null
     ? null
     : { kind: "sandboxSetup", environmentId, os };
+}
+
+/** The Connectors page a push is about, by its configuration and service. */
+function connectorsPagePushTarget(
+  record: Record<string, unknown>,
+): Record<string, string> | null {
+  const configurationId = readString(record.connectorsConfigurationId);
+  const service = readString(record.connectorService);
+  return configurationId === null || service === null
+    ? null
+    : { kind: "connectorsPage", configurationId, service };
 }
 
 /** The route a push's exact-target fields name, or `null` when it names none. */

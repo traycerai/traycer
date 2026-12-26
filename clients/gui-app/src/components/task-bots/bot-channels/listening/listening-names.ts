@@ -22,6 +22,20 @@ export function placeName(
   return name === "" ? UNNAMED[kind ?? "public"] : name;
 }
 
+/**
+ * The number people know a conversation by, "#42", where its thread is one:
+ * an issue, pull request or discussion on GitHub. "#42/discussion_r987", under
+ * one comment of it, is the same conversation. Null for an id nobody reads.
+ */
+export function conversationNumber(thread: string | null): string | null {
+  return /^#\d+/.exec(thread ?? "")?.[0] ?? null;
+}
+
+/** A place's name, with the number of the conversation in it: "acme/web #42". */
+export function conversationName(name: string, thread: string | null): string {
+  return [name, conversationNumber(thread)].filter(Boolean).join(" ");
+}
+
 /** What a sentence calls a row, which is a place or a thread of one. */
 function rowName(
   { thread, name, kind }: ConnectorPlaceRow,
@@ -84,4 +98,21 @@ export function threadPlace({
   kind,
 }: ConnectorPlaceRow): string | null {
   return inPlace === null ? null : placeName(inPlace, kind);
+}
+
+export function rowKey({ place, thread }: ConnectorPlaceRow): string {
+  return JSON.stringify([place, thread]);
+}
+
+/** A thread that moved between two page loads is on both: the first stays. */
+export function withoutRepeats(
+  rows: readonly ConnectorPlaceRow[],
+): readonly ConnectorPlaceRow[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    const key = rowKey(row);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }

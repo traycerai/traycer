@@ -5,6 +5,8 @@ import {
 import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
+  type GithubConnectorAccount,
+  type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import {
@@ -97,6 +99,34 @@ function linearCardNeed(
   return need?.kind === "approval" ? null : need;
 }
 
+/** The connected account of `owner`, whichever way its name is cased. */
+export function connectedGithubAccount(
+  { github }: GithubConnectorSummary,
+  owner: string,
+): GithubConnectorAccount | null {
+  return (
+    github.accounts.find(
+      ({ status, accountLogin }) =>
+        status === "connected" &&
+        accountLogin?.toLowerCase() === owner.toLowerCase(),
+    ) ?? null
+  );
+}
+
+/** Whether the service works for what the card asks for. */
+function worksFor(
+  entry: EnvironmentConnectorSummary,
+  githubOwner: string | null,
+): boolean {
+  return (
+    connectorServiceConnection(entry) === "connected" &&
+    !connectorApprovalEnded(entry) &&
+    (githubOwner === null ||
+      !("github" in entry) ||
+      connectedGithubAccount(entry, githubOwner) !== null)
+  );
+}
+
 /**
  * Whether a connected service still may not do what the proposal is for. A
  * server that doesn't say so asks nobody to connect again.
@@ -124,6 +154,8 @@ export function proposalCardView(input: {
   readonly catalogueId: string;
   readonly purpose: ConnectorProposalStamp["purpose"];
   readonly dismissed: boolean;
+  /** The GitHub account the card needs. Null: any connection will do. */
+  readonly githubOwner: string | null;
   readonly environment: ProposalEnvironmentRead;
   readonly services: ProposalServicesRead;
   readonly connectReady: boolean;
@@ -154,13 +186,13 @@ function serviceCardView(
   entry: EnvironmentConnectorSummary,
   name: string,
   input: {
+    readonly githubOwner: string | null;
     readonly purpose: ConnectorProposalStamp["purpose"];
     readonly connectReady: boolean;
   },
 ): ProposalCardView {
   const connection = connectorServiceConnection(entry);
-  const approvalEnded = connectorApprovalEnded(entry);
-  const connected = connection === "connected" && !approvalEnded;
+  const connected = worksFor(entry, input.githubOwner);
   const forNotes = connected && lacksNotes(entry, input.purpose);
   if (connected && !forNotes) return { kind: "connected", name };
   const approval = connectorApprovalWait(entry);
@@ -170,7 +202,7 @@ function serviceCardView(
     connectEnabled: input.connectReady,
     // A request that waits is not an account that was connected.
     reconnect:
-      approvalEnded ||
+      connectorApprovalEnded(entry) ||
       (!("github" in entry) &&
         approval === null &&
         connection === "partly_connected"),

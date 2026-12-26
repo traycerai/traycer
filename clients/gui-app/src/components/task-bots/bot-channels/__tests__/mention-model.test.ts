@@ -46,6 +46,7 @@ function servicesOf(
       mentions,
       chatMentions: null,
       waitingNames: [],
+      githubRemoved: false,
       canEdit: true,
     }),
   );
@@ -115,6 +116,7 @@ describe("Teams and Discord mentions", () => {
       mentions: [],
       chatMentions: [chatMention("discord"), chatMention("teams")],
       waitingNames: [],
+      githubRemoved: false,
       canEdit: true,
     });
 
@@ -145,6 +147,7 @@ describe("Teams and Discord mentions", () => {
         },
       ],
       waitingNames: [],
+      githubRemoved: false,
       canEdit: true,
     });
 

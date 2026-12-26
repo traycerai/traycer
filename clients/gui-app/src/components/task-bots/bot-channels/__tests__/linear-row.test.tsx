@@ -85,6 +85,7 @@ vi.mock(
       typeof import("@/hooks/environment/use-connector-services")
     >()),
     useConnectorServices: () => ({
+      answer: null,
       isViewAllowed: () => workspace.allowed,
       data: workspace.read
         ? {
@@ -392,7 +393,12 @@ describe("Linear's row", () => {
       await advance(1_000);
 
       expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
-      expect(screen.getByText(HANDLE)).toBeTruthy();
+      expect(
+        screen.getByRole("button", {
+          name: "Linear settings",
+          description: HANDLE,
+        }),
+      ).toBeTruthy();
     });
 
     it("reads the services again when the service moves to another install during the wait", async () => {
@@ -781,7 +787,7 @@ describe("Linear's tile", () => {
       canEditMentions: false,
     });
     mountReviewer(server, EDITABLE);
-    await screen.findByRole("switch", { name: "GitHub" });
+    await screen.findByRole("button", { name: "GitHub settings" });
 
     expect(
       buttonOf(await screen.findByRole("button", { name: "Add to Linear" }))

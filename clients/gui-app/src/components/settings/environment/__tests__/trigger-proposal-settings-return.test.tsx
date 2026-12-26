@@ -12,7 +12,9 @@ import {
 } from "./team-configuration-test-support";
 import {
   CONNECTOR_SERVICES_PATH,
+  GITHUB_SELECTION_VERSION,
   githubAccount,
+  githubConnectedResult,
   githubRow,
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
@@ -34,6 +36,7 @@ import {
   type EnvironmentConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
 import type { GithubChoice } from "@/hooks/environment/use-github-connect";
+import { ThemeProvider } from "@/providers/theme-provider";
 
 const EVENTS_INSTALL_KEY = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const REPLACEMENT_INSTALL_KEY = "cccccccc-dddd-4eee-8fff-111111111111";
@@ -345,6 +348,82 @@ describe("Settings return evidence for a trigger proposal", () => {
     expect(screen.queryByRole("button", { name: /^Disconnect/u })).toBeNull();
     expect(onConnected).not.toHaveBeenCalled();
     expect(onReturn).not.toHaveBeenCalled();
+  });
+
+  it("connects a known GitHub user from the account list and reports that account", async () => {
+    negotiateMethods(ALL_METHODS);
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    const account = githubAccount(1, {});
+    let connected = false;
+    const base = "/api/v3/environments/env-a/connector-installs/github";
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+      const row = githubRow(connected ? [account] : [], false);
+      const signIn = {
+        status: "known",
+        login: "octo-user",
+        version: GITHUB_SELECTION_VERSION,
+        severalUsers: false,
+      };
+      return wireJson(200, {
+        connectors: [{ ...row, github: { ...row.github, signIn } }],
+      });
+    });
+    harness.cloudResponses.set(`GET ${base}/accounts`, () =>
+      wireJson(200, {
+        login: "octo-user",
+        version: GITHUB_SELECTION_VERSION,
+        accounts: [
+          {
+            installationId: "111",
+            accountLogin: "octo-1",
+            accountType: "Organization",
+            repositorySelection: "all",
+            repositoryCount: null,
+            state: "available",
+            linkId: null,
+            manageUrl: null,
+            alsoIn: [],
+          },
+        ],
+      }),
+    );
+    harness.cloudResponses.set(`POST ${base}/accounts/connect`, () => {
+      connected = true;
+      return wireJson(200, githubConnectedResult(account));
+    });
+    const { runtime, wire } = await mountConnectorReturns(harness, {});
+    const onConnected =
+      vi.fn<
+        (eventsInstallKey: string | null, github: GithubChoice | null) => void
+      >();
+    render(
+      <ThemeProvider>
+        <ConnectorSettingsVisit
+          intent={visitIntent("github")}
+          onConnected={onConnected}
+          onReturn={vi.fn()}
+        />
+      </ThemeProvider>,
+      { wrapper: harness.Wrapper },
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Connect octo-1" }),
+    );
+
+    await waitFor(() =>
+      expect(onConnected).toHaveBeenCalledExactlyOnceWith(account.installKey, {
+        kind: "connected",
+        linkId: account.linkId,
+        ownershipGeneration: account.ownershipGeneration,
+        revision: account.revision,
+        installKey: account.installKey,
+      }),
+    );
+    expect(runtime.opened).toEqual([]);
+    expect(wire.prepares()).toEqual([]);
   });
 
   it("keeps the legacy non-chat completion callback", async () => {

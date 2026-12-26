@@ -104,7 +104,7 @@ function uniqueOptions(
   return unique;
 }
 
-function scopeOptionsQuery(input: {
+export function scopeOptionsQuery(input: {
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
   readonly provider: ConnectorProviderId;

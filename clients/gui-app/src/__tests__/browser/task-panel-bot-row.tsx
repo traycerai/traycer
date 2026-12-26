@@ -1451,6 +1451,7 @@ function connectorMentionAnswer(
           mentions,
           chatMentions: EVERY_SERVICE ? EVERY_CHAT_MENTION : null,
           waitingNames: [],
+          githubRemoved: false,
           canEdit: true,
         },
       };

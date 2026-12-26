@@ -2,6 +2,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -157,14 +158,42 @@ export function ConnectorList(props: {
   );
 }
 
+/** The part whose tab a key moves to from the tab of `part`. */
+function partOfKey(event: KeyboardEvent, part: ListPart): ListPart | null {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+    return null;
+  switch (event.key) {
+    case "ArrowLeft":
+    case "ArrowRight":
+      return part === "add" ? "yours" : "add";
+    case "Home":
+    case "PageUp":
+      return "yours";
+    case "End":
+    case "PageDown":
+      return "add";
+    default:
+      return null;
+  }
+}
+
 /** A list's words and its count, on the switch. */
 function PartTab(props: {
   readonly part: ListPart;
   readonly title: string;
   readonly count: number;
+  /** A key moved to the tab of `part`, which opens it. */
+  readonly onKey: (part: ListPart) => void;
 }): ReactNode {
   return (
-    <TabsTrigger value={props.part} className="min-w-0">
+    <TabsTrigger
+      value={props.part}
+      className="min-w-0"
+      onKeyDown={(event) => {
+        const part = partOfKey(event, props.part);
+        if (part !== null) props.onKey(part);
+      }}
+    >
       {props.title}{" "}
       <span className="rounded-full bg-foreground/8 px-1.5 text-ui-xs tabular-nums @max-[300px]:bg-transparent @max-[300px]:px-0">
         {props.count}
@@ -197,25 +226,40 @@ export function ConnectorParts(props: {
 }): ReactNode {
   const { open, onOpen } = props;
   const root = useRef<HTMLDivElement>(null);
+  const press = (part: ListPart): void => {
+    if (part === open) return;
+    // The part it opens starts at its top.
+    rewindPaneTo(root.current);
+    onOpen(part);
+  };
   // An empty box would still take a gap in the page's column.
   if (props.yours === null && props.toAdd === null) return null;
   return (
     <Tabs
       ref={root}
       value={open ?? ""}
-      onValueChange={(value) => {
-        // A press on the switch: the part it opens starts at its top.
-        rewindPaneTo(root.current);
-        onOpen(value === "add" ? "add" : "yours");
-      }}
+      // The focus also comes back to a tab by itself, from a window that closes
+      // or with the app, when the list may have opened the other part.
+      activationMode="manual"
+      onValueChange={(value) => press(value === "add" ? "add" : "yours")}
       className={cn("min-w-0", open === null ? "gap-6" : "-mt-2 gap-0")}
     >
       {open === null ? null : (
         // Wider than the list by the focus ring of what passes under it.
         <div className="sticky top-0 z-10 -mx-1 bg-background px-1 pt-2 pb-3">
           <TabsList className="w-full">
-            <PartTab part="yours" title={COPY.yours} count={props.yoursCount} />
-            <PartTab part="add" title={COPY.add} count={props.toAddCount} />
+            <PartTab
+              part="yours"
+              title={COPY.yours}
+              count={props.yoursCount}
+              onKey={press}
+            />
+            <PartTab
+              part="add"
+              title={COPY.add}
+              count={props.toAddCount}
+              onKey={press}
+            />
           </TabsList>
         </div>
       )}

@@ -79,6 +79,7 @@ import { useAuthService, useHostClient } from "@/lib/host";
 import { useNotificationsServingHostEntry } from "@/hooks/host/use-notifications-serving-host-entry";
 import { useReactiveLocalHostEntry } from "@/hooks/host/use-reactive-local-host-entry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { rereadEndedGithubRequests } from "@/hooks/environment/github-reread";
 import { useNotificationShow } from "@/hooks/notifications/use-notifications";
 import { useNotificationNotifies } from "@/hooks/notifications/use-notification-notifies";
 import { useNotificationActivationWithNavigate } from "@/hooks/notifications/use-notification-activation";
@@ -116,8 +117,8 @@ import {
 } from "@/lib/notifications";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import type {
-  HostNotificationCloudEntryV215,
-  HostNotificationsCloudFeedRowV115,
+  HostNotificationCloudEntryV216,
+  HostNotificationsCloudFeedRowV116,
   HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -582,7 +583,7 @@ function NotificationsSessionBody(
   const recordCompletions = useCallback(
     (
       inputs: ReadonlyArray<{
-        readonly entry: HostNotificationCloudEntryV215;
+        readonly entry: HostNotificationCloudEntryV216;
         readonly originHostId: string;
         readonly semanticId: string;
       }>,
@@ -1366,6 +1367,7 @@ function NotificationsSessionBody(
             })),
           );
           completeIndicatorsReask.schedule();
+          rereadEndedGithubRequests(queryClient, accountId, arrivals);
           void displayCloudSnapshotArrivals(arrivals, {
             showNotification,
             playChime: playNotificationChime,
@@ -1381,6 +1383,7 @@ function NotificationsSessionBody(
       cloudFeedPeerHostId,
       recordCompletions,
       completeIndicatorsReask,
+      queryClient,
       showNotification,
       notifies,
     ],
@@ -1840,7 +1843,7 @@ const EMPTY_RESOLVED_REQUEST_TARGET: ResolvedRequestToastTarget = {
 };
 
 function resolvedRequestTargetFromEntries(
-  entries: ReadonlyArray<HostNotificationCloudEntryV215>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV216>,
   originHostId: string | null,
 ): ResolvedRequestToastTarget {
   const requestIds: string[] = [];
@@ -1872,7 +1875,7 @@ function requestIdsFromHostById(
 }
 
 function cloudRowRequestToastIdentity(
-  row: HostNotificationsCloudFeedRowV115,
+  row: HostNotificationsCloudFeedRowV116,
 ): CloudRequestToastIdentity | null {
   if (row.entry.kind !== "request.opened") return null;
   // Track the unique occurrence id (`row.entryId`), never `row.coalesceKey`
@@ -1896,7 +1899,7 @@ function appendCloudIdentity(
 }
 
 function appendResolvedHostDeltaEntries(
-  entries: ReadonlyArray<HostNotificationCloudEntryV215>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV216>,
   originHostId: string | null,
   unresolvedDeltaRequestIds: Set<string>,
   target: {
@@ -2045,7 +2048,7 @@ function resolvedRequestTargetFromHostFeedFrame(
 }
 
 function reconcileCloudResolvedRequests(
-  rows: ReadonlyArray<HostNotificationsCloudFeedRowV115>,
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV116>,
   previousUnresolved: ReadonlyMap<string, CloudRequestToastIdentity>,
 ): {
   readonly resolvedTarget: ResolvedRequestToastTarget;

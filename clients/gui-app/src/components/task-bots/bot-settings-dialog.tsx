@@ -45,6 +45,10 @@ import {
 } from "./bot-channels/use-bot-mentions";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
 import {
+  useGithubChannel,
+  type GithubInChannels,
+} from "@/components/task-bots/bot-channels/github/use-github-channel";
+import {
   useDiscordRows,
   type DiscordRows,
 } from "@/components/task-bots/bot-channels/discord/use-discord-rows";
@@ -738,6 +742,7 @@ function useEditorVisit(props: BotSettingsFormProps) {
 /** The bot's services that hold more than their tab draws. */
 interface ServiceRows {
   readonly slack: SlackRow;
+  readonly github: GithubInChannels;
   readonly discord: DiscordRows;
   readonly gitlab: GitlabChannel;
 }
@@ -750,20 +755,22 @@ interface ServiceRows {
 function ConnectorsKept(props: {
   readonly hostId: string;
   readonly name: string;
-  readonly connectors: BotConnectorForms;
-  readonly triggersOn: TriggersOpening | null;
-  /** Closes the window, once what it holds unsaved is settled. */
-  readonly onLeave: () => void;
-  readonly onRename: () => void;
+  readonly tab: string;
   /** A write of this window is under way, so nothing else may start. */
   readonly busy: boolean;
+  readonly connectors: BotConnectorForms;
+  readonly triggersOn: TriggersOpening | null;
   readonly connect: (
     provider: ConnectorProviderId,
     success: () => void,
   ) => void;
+  /** Closes the window, once what it holds unsaved is settled. */
+  readonly onLeave: () => void;
+  readonly onRename: () => void;
   readonly children: (rows: ServiceRows) => ReactNode;
 }): ReactNode {
-  const { channels, triggers, mentions, sandboxRemoved } = props.connectors;
+  const { channels, mentions, triggers, sandboxRemoved } = props.connectors;
+  const { connect, tab } = props;
   const slack = useSlackRow({
     bot: channels.bot,
     botName: props.name,
@@ -772,6 +779,32 @@ function ConnectorsKept(props: {
     canEdit: channels.canEdit,
     onRename: props.onRename,
     onHandle: () => channels.setPanel("slack"),
+  });
+  // Asked about from the first look at Channels on, and not of every window.
+  const [channelsSeen, setChannelsSeen] = useState(tab === "channels");
+  if (!channelsSeen && tab === "channels") setChannelsSeen(true);
+  const github = useGithubChannel({
+    bot: channels.bot,
+    botName: props.name,
+    hostId: props.hostId,
+    service: channelsSeen
+      ? (mentions.services.find(({ provider }) => provider === "github") ??
+        null)
+      : null,
+    canEdit: channels.editsBot,
+    canChange: mentions.canEdit,
+    locked: props.busy,
+    removalsOnly: sandboxRemoved,
+    leave: (then) =>
+      mentions.leave(() => {
+        channels.setPanel(null);
+        then();
+      }),
+    onConnect: (connected) =>
+      connect("github", () => {
+        mentions.retry();
+        connected();
+      }),
   });
   const discord = useDiscordRows({
     bot: channels.bot,
@@ -790,7 +823,7 @@ function ConnectorsKept(props: {
   const [owner] = useState(() => ({}));
   return (
     <WindowKeptContext value={owner}>
-      {props.children({ slack, discord, gitlab })}
+      {props.children({ slack, github, discord, gitlab })}
     </WindowKeptContext>
   );
 }
@@ -813,9 +846,9 @@ function ConnectorSections(props: {
     success: () => void,
   ) => void;
 }): ReactNode {
-  const { channels, triggers, webhooks, sandboxRemoved } = props.connectors;
-  const { visit, connect, rows } = props;
-  // Connectors says who can connect a service to somebody who can't.
+  const { channels, mentions, triggers, webhooks, sandboxRemoved } =
+    props.connectors;
+  const { visit, connect, tab, rows } = props;
   const visitAllowed = channels.editsBot;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
@@ -826,9 +859,10 @@ function ConnectorSections(props: {
         <BotChannelsSection
           hostId={props.hostId}
           slack={rows.slack}
+          github={rows.github}
           discord={rows.discord}
           gitlab={rows.gitlab}
-          mentions={props.connectors.mentions}
+          mentions={mentions}
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
           form={channels}
@@ -839,7 +873,7 @@ function ConnectorSections(props: {
       </TabsContent>
       <TabsContent
         value="triggers"
-        hidden={props.tab !== "triggers"}
+        hidden={tab !== "triggers"}
         forceMount
         className="min-w-0 data-[state=inactive]:hidden"
       >
@@ -857,9 +891,9 @@ function ConnectorSections(props: {
             hostId={props.hostId}
             bot={channels.bot}
             sandboxRemoved={sandboxRemoved}
-            noRight={!props.connectors.mentions.canEdit}
-            rightUnread={props.connectors.mentions.canEditUnread}
-            shown={props.tab === "triggers"}
+            noRight={!mentions.canEdit}
+            rightUnread={mentions.canEditUnread}
+            shown={tab === "triggers"}
             projectOff={({ provider, scopeKey }) =>
               provider === "gitlab" &&
               isGitlabPlaceOff(rows.gitlab.answer?.connection ?? null, scopeKey)
@@ -878,6 +912,7 @@ function ConnectorSections(props: {
           />
         </HostTeamPeopleProvider>
       </TabsContent>
+      {rows.github.windows}
       <WebhookDiscardQuestion form={webhooks} />
       {visit !== null && visitAllowed ? (
         <Suspense
@@ -2042,15 +2077,16 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           <ConnectorsKept
             hostId={props.hostId}
             name={chat.title}
+            tab={tab}
+            busy={busy}
             connectors={connectors}
             triggersOn={props.triggersOn}
+            connect={connect}
             onLeave={requestClose}
             onRename={() => {
               nameWanted.current = true;
               showTab("profile");
             }}
-            busy={busy}
-            connect={connect}
           >
             {surface}
           </ConnectorsKept>

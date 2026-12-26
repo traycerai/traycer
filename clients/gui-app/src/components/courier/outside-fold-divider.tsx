@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight, UnfoldVertical } from "lucide-react";
+import { ConversationWords } from "@/components/chat/conversation-words";
 import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
 import type {
@@ -53,8 +54,11 @@ export function OutsideFoldDivider(props: {
           <UnfoldVertical className="size-3.5 shrink-0" aria-hidden />
           <span className="flex min-w-0">
             <NumberedPlace number={number}>
-              {label}
-              {number === null ? counted : null}
+              {number === null ? (
+                <ConversationWords lead={null} text={label} tail={counted} />
+              ) : (
+                label
+              )}
             </NumberedPlace>
             {number === null ? null : counted}
           </span>

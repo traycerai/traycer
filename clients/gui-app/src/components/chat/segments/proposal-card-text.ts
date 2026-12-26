@@ -3,7 +3,9 @@ import {
   connectorCatalogueName,
   connectorCatalogueProvider,
 } from "@traycer/protocol/environment/connector-catalogue";
+import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
 import type {
+  ConnectorProposalStamp,
   DeferredTriggerProposalStamp,
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
@@ -20,6 +22,13 @@ import { rowProvider } from "./trigger-row-words";
 /** Find's unit in the card of a connector or a trigger a bot proposed. */
 export function proposalFindUnitId(blockId: string): string {
   return `proposal:${blockId}`;
+}
+
+/** The title of the card for a repository the bot can't reach. */
+export function proposedRepositoryTitle(
+  repository: NonNullable<ConnectorProposalStamp["repository"]>,
+): string {
+  return GITHUB_ACCOUNT_COPY.cardTitle(repository.name, repository.owner);
 }
 
 /** A machine id: digits or capitals with a digit, a UUID, or a Teams thread. */
@@ -140,10 +149,11 @@ export function proposalFindText(
     return [words.name, words.instruction].join("\n");
   }
   if (connectorProposal !== undefined) {
-    return connectorProposal.dismissed && !isBotConversation
-      ? null
-      : (connectorProposal.place?.name ??
-          connectorCatalogueName(connectorProposal.catalogueId));
+    const { catalogueId, dismissed, place, repository } = connectorProposal;
+    if (dismissed && !isBotConversation) return null;
+    return repository === undefined
+      ? (place?.name ?? connectorCatalogueName(catalogueId))
+      : proposedRepositoryTitle(repository);
   }
   const trigger = segment.deferredTriggerProposal ?? segment.triggerProposal;
   if (trigger === undefined) return null;

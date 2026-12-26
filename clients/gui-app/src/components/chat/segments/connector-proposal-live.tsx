@@ -49,13 +49,18 @@ import {
 import {
   queryOptions,
   useQuery,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type {
   EnvironmentConnectorSummary,
   EnvironmentConnectorsResponse,
+  GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
-import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import type {
+  ChatConnectorProposalRequest,
+  ChatConnectorProposalResponse,
+} from "@traycer/protocol/host/chat/connector-proposal";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
@@ -65,12 +70,14 @@ import {
   type ChatTileSessionValue,
 } from "@/components/chat/chat-tile-session-context";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   useHostOwnEnvironment,
   type HostPlacement,
 } from "@/hooks/environment/use-host-own-environment";
 import {
   RetiredConnectorServicesRead,
+  connectorServicesScopeKey,
   retireConnectorServicesRead,
   useConnectorServices,
   useRenderedConnectorServicesRead,
@@ -78,15 +85,21 @@ import {
   type ConnectorServicesRenderedContinuation,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
+import { useAppReturn } from "@/hooks/use-app-return";
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
 import { useConnectorServicesWatch } from "@/hooks/environment/use-connector-services-watch";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
-import { connectorProposalQueryKeys } from "@/lib/query-keys";
+import {
+  connectorProposalQueryKeys,
+  environmentQueryKeys,
+} from "@/lib/query-keys";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { proposedRepositoryTitle } from "./proposal-card-text";
 import type { RenderProposalRequest } from "./request-shell";
 import { ConnectorProposalApproval } from "./connector-proposal-approval";
 import type { Offer } from "./answer-offer";
@@ -111,11 +124,18 @@ import { failsAsInList, failureHasActions } from "./connector-proposal-words";
 import { useConnectedBy } from "./use-connected-by";
 import { useServicesSinceEnded } from "./use-services-since-ended";
 import {
+  AddedRepositoryCard,
+  AskedRepositoryCard,
+  type ProposedRepository,
+  type TellReached,
+} from "./github-repository-proposal";
+import {
   useUnifiedConnectorConnect,
   type ConnectorForBot,
   type UnifiedConnectorConnect,
 } from "./connector-proposal-connect";
 import {
+  connectedGithubAccount,
   connectorCatalogueName,
   proposalCardView,
   type ProposalCardView,
@@ -217,7 +237,9 @@ function useTranscriptPlacement(
   dismissed: boolean,
   catalogueId: string,
   live: boolean,
-): ProposalEnvironmentRead {
+): Pick<HostPlacement, "failed" | "retry"> & {
+  readonly read: ProposalEnvironmentRead;
+} {
   const transcript = useMaybeChatTranscript();
   const binding = useHostBinding();
   const hostId = transcript === null ? null : transcript.hostId;
@@ -233,26 +255,32 @@ function useTranscriptPlacement(
     hostId,
     asked ? "at-once" : false,
   );
-  return proposalPlacementRead(asked, placement);
+  return {
+    read: proposalPlacementRead(asked, placement),
+    failed: placement.failed,
+    retry: placement.retry,
+  };
 }
 
 /** Beside somebody else's request, a "Not now" that can't be sent is left out. */
 function offersDismiss(
   reader: ProposalReader,
   mayDismiss: boolean,
-  canSend: boolean,
+  dismiss: ((request: ChatConnectorProposalRequest) => void) | undefined,
+  hostCanAct: boolean,
 ): boolean {
+  const canSend = dismiss !== undefined || hostCanAct;
   return mayDismiss && (reader === "answer" || canSend);
 }
 
-/** `hostCanDismiss`: the session's host is reachable and has the method. */
+/** `hostCanAct`: the session's host is reachable and has the method. */
 function proposalDismissDisabled(
   busy: boolean,
   session: ChatTileSessionValue | null,
   dismiss: ((request: ChatConnectorProposalRequest) => void) | undefined,
-  hostCanDismiss: boolean,
+  hostCanAct: boolean,
 ): boolean {
-  return busy || session === null || (dismiss === undefined && !hostCanDismiss);
+  return busy || session === null || (dismiss === undefined && !hostCanAct);
 }
 
 function proposalConnectDisabled(
@@ -763,7 +791,129 @@ function listDenied(error: unknown): boolean {
   );
 }
 
+function dismissedProposalTitle(
+  catalogueId: string,
+  repository: ProposedRepository | undefined,
+): string | null {
+  return repository === undefined
+    ? connectorCatalogueName(catalogueId)
+    : proposedRepositoryTitle(repository);
+}
+
+function shouldClearRefusal(
+  refusal: string | null,
+  active: boolean,
+  error: unknown,
+): boolean {
+  return refusal !== null && (active || listDenied(error));
+}
+
+function showsRepositoryCard(
+  repository: ProposedRepository | undefined,
+  readOnly: boolean,
+  view: ProposalCardView,
+): repository is ProposedRepository {
+  return repository !== undefined && (readOnly || view.kind !== "connect");
+}
+
+/**
+ * While the card of a repository is open, reads again on every return to the
+ * app what the card stands on: whoever gives the environment's GitHub user
+ * access can be someone else, on another day. A read that failed leaves only the
+ * card's title, so it is read again too.
+ */
+function useRepositoryReread(input: {
+  readonly repository: ProposedRepository | undefined;
+  readonly view: ProposalCardView;
+  readonly reader: ProposalReader;
+  /** The person may not change the environment's connectors here. */
+  readonly readOnly: boolean;
+  readonly environmentId: string | null;
+  readonly placement: Pick<HostPlacement, "failed" | "retry">;
+  readonly environments: Pick<
+    UseQueryResult<EnvironmentListResponseV11, HostRpcError>,
+    "isError" | "refetch"
+  >;
+}): void {
+  const { view, readOnly, environmentId, placement, environments } = input;
+  const queryClient = useQueryClient();
+  const viewerId = useCloudChatViewerId();
+  const shown =
+    input.reader === "answer" &&
+    view.kind !== "hidden" &&
+    showsRepositoryCard(input.repository, readOnly, view);
+  const unread = placement.failed || environments.isError;
+  useAppReturn(shown && (!readOnly || unread), async () => {
+    if (placement.failed) placement.retry();
+    // Several open cards return together: one read serves them all.
+    const joined = { cancelRefetch: false };
+    if (environments.isError) await environments.refetch(joined);
+    if (environmentId === null) return;
+    await Promise.all(
+      [
+        connectorServicesScopeKey(environmentId, viewerId),
+        environmentQueryKeys.githubAccounts(environmentId, viewerId),
+      ].map((queryKey) => queryClient.invalidateQueries({ queryKey }, joined)),
+    );
+  });
+}
+
+function renderRepositoryProposal(input: {
+  readonly blockId: string;
+  readonly repository: ProposedRepository;
+  readonly renderRequest: RenderProposalRequest | undefined;
+  readonly readOnly: boolean;
+  readonly environmentId: string | null;
+  readonly services: ProposalServicesRead;
+  readonly renderedRead: ConnectorServicesRenderedContinuation | null;
+  readonly waiting: boolean;
+  readonly connectOffer: Offer;
+  /** The connector list's first read is over, however it ended. */
+  readonly listAnswered: boolean;
+  readonly dismissDisabled: boolean;
+  readonly onDismiss: () => void;
+  readonly tellReached: TellReached | null;
+}): ReactNode {
+  const { repository } = input;
+  // The first read may still make this the card that connects GitHub, whose
+  // Connect lands where "Not now" stands here. A list that keeps failing is
+  // read again and again, and must not hold the button each time.
+  const undecided = input.connectOffer === "waiting" && !input.listAnswered;
+  const row =
+    input.services.kind === "success"
+      ? input.services.connectors.find(
+          (item): item is GithubConnectorSummary => "github" in item,
+        )
+      : undefined;
+  return (
+    <AskedRepositoryCard
+      blockId={input.blockId}
+      repository={repository}
+      renderRequest={input.renderRequest}
+      environmentId={input.environmentId}
+      account={
+        row === undefined ? null : connectedGithubAccount(row, repository.owner)
+      }
+      connection={{
+        row,
+        scope: input.renderedRead,
+        waiting: input.waiting,
+      }}
+      dismiss={
+        input.readOnly
+          ? null
+          : {
+              disabled: input.dismissDisabled || undecided,
+              onDismiss: input.onDismiss,
+            }
+      }
+      tellReached={input.tellReached}
+    />
+  );
+}
+
 function proposalActions(input: {
+  readonly reader: ProposalReader;
   readonly mayDismiss: boolean;
   readonly locked: boolean;
   readonly dismissPending: boolean;
@@ -772,7 +922,8 @@ function proposalActions(input: {
   readonly dismiss:
     | ((request: ChatConnectorProposalRequest) => void)
     | undefined;
-  readonly hostCanDismiss: boolean;
+  readonly hostCanAct: boolean;
+  readonly hostCanAdd: boolean;
   readonly active: boolean;
   readonly environmentLabel: string | undefined;
   readonly view: ProposalCardView;
@@ -785,7 +936,16 @@ function proposalActions(input: {
         busy,
         input.session,
         input.dismiss,
-        input.hostCanDismiss,
+        input.hostCanAct,
+      ),
+    // Not its own wait for the host: that would end the tries that follow.
+    addDisabled:
+      input.reader !== "answer" ||
+      proposalDismissDisabled(
+        input.locked,
+        input.session,
+        input.dismiss,
+        input.hostCanAdd,
       ),
     connectDisabled: proposalConnectDisabled(
       busy || input.active || !input.environmentLabel,
@@ -802,6 +962,8 @@ interface ProposalProps {
   /** The card says that the service's events ended, and proposes nothing. */
   readonly ended?: EndedConnection | undefined;
   readonly dismissed: boolean;
+  /** The proposal is to add this repository to its GitHub account. */
+  readonly repository: ProposedRepository | undefined;
   readonly place: ConnectorProposalStamp["place"];
   readonly environmentResolver: ProposalEnvironmentResolver | undefined;
   readonly connect: UnifiedConnectorConnect | null | undefined;
@@ -811,6 +973,16 @@ interface ProposalProps {
 }
 
 export function ConnectorProposalLive(props: ProposalProps) {
+  const { repository } = props;
+  if (repository?.state === "added" && !props.dismissed) {
+    return (
+      <AddedRepositoryCard
+        blockId={props.blockId}
+        repository={repository}
+        renderRequest={props.renderRequest}
+      />
+    );
+  }
   if (props.catalogueId === "telegram")
     return (
       <TelegramProposal
@@ -830,6 +1002,66 @@ export function ConnectorProposalLive(props: ProposalProps) {
 function GithubProposal(props: ProposalProps) {
   const ownership = useWindowHostOwnership();
   return <LiveCard {...props} restrictPersonal={ownership !== "not-team"} />;
+}
+
+/** Whether the host is done with the card, so that asking again changes nothing. */
+function proposalSettled(response: ChatConnectorProposalResponse): boolean {
+  return (
+    response.kind === "proposal" || response.code !== "session-unavailable"
+  );
+}
+
+/** What a press or an answer of GitHub's does to the card on its host. */
+function useProposalAction(
+  session: ChatTileSessionValue | null,
+  blockId: string,
+) {
+  const { dismissMutation, hostCanDismiss } = useProposalDismiss(
+    session,
+    blockId,
+  );
+  // `added` needs 1.1.
+  const actionVersion = useHostMethodSchemaVersion(
+    session === null ? null : session.hostId,
+    "chat.connectorProposal",
+  );
+
+  /** Resolves to whether the host is done with the card. */
+  const act = async (
+    action: ChatConnectorProposalRequest["action"],
+    disabled: boolean,
+    override: ((request: ChatConnectorProposalRequest) => void) | undefined,
+  ): Promise<boolean> => {
+    if (disabled || session === null) return false;
+    const request: ChatConnectorProposalRequest = {
+      ...proposalDismissRequest(session, blockId),
+      action,
+    };
+    if (override !== undefined) {
+      override(request);
+      return true;
+    }
+    return dismissMutation
+      .mutateAsync(request)
+      .then(proposalSettled, () => false);
+  };
+
+  return {
+    act,
+    dismissPending: dismissMutation.isPending,
+    hostCanAct: hostCanDismiss,
+    hostCanAdd:
+      hostCanDismiss &&
+      actionVersion !== null &&
+      (actionVersion.major > 1 || actionVersion.minor >= 1),
+  };
+}
+
+function useProposalVerdict(locked: boolean, settled: boolean): boolean {
+  // A list that is only loading keeps the verdict a press was made under.
+  const [verdict, setVerdict] = useState(locked);
+  if (settled && verdict !== locked) setVerdict(locked);
+  return verdict;
 }
 
 /**
@@ -885,7 +1117,7 @@ function LiveCard(
     props.connect !== undefined ? props.connect : registeredConnect;
   const livePlacement = props.environmentResolver === undefined;
 
-  const placed = useTranscriptPlacement(
+  const placement = useTranscriptPlacement(
     props.dismissed,
     props.catalogueId,
     livePlacement,
@@ -898,7 +1130,7 @@ function LiveCard(
   );
   const { environment, environmentId, listRead } = proposalPlacement({
     livePlacement,
-    placed,
+    placed: placement.read,
     injected,
     authorized,
   });
@@ -913,6 +1145,7 @@ function LiveCard(
     catalogueId: props.catalogueId,
     purpose: props.purpose,
     dismissed: props.dismissed,
+    githubOwner: props.repository?.owner ?? null,
     environment,
     services,
     connectReady: connect !== null,
@@ -929,6 +1162,15 @@ function LiveCard(
     });
   // Nothing on the card connects or dismisses.
   const locked = access !== "full";
+  useRepositoryReread({
+    repository: props.repository,
+    view,
+    reader,
+    readOnly: locked,
+    environmentId,
+    placement,
+    environments,
+  });
   const connection = useConnectorReturn(
     locked ? null : environmentId,
     props.catalogueId,
@@ -936,9 +1178,7 @@ function LiveCard(
   );
   const transcript = useMaybeChatTranscript();
   const placementHostId = transcript === null ? null : transcript.hostId;
-  // A list that is only loading keeps the verdict a press was made under.
-  const [verdict, setVerdict] = useState(locked);
-  if (settled && verdict !== locked) setVerdict(locked);
+  const verdict = useProposalVerdict(locked, settled);
   const committedRef = useRef<CommittedProposal | null>(null);
   const { blockId, catalogueId, dismissed } = props;
   useLayoutEffect(() => {
@@ -980,7 +1220,7 @@ function LiveCard(
     setGithub(null);
     setRefusal(null);
   }
-  const { dismissMutation, hostCanDismiss } = useProposalDismiss(
+  const { act, dismissPending, hostCanAct, hostCanAdd } = useProposalAction(
     session,
     blockId,
   );
@@ -995,22 +1235,21 @@ function LiveCard(
     namedConnection(service, environmentId, presentation.connected, access),
     props.ended !== undefined,
   );
-  const { dismissDisabled, connectDisabled } = proposalActions({
+  const { dismissDisabled, addDisabled, connectDisabled } = proposalActions({
+    reader,
     mayDismiss,
     locked,
-    dismissPending: dismissMutation.isPending,
+    dismissPending,
     connecting,
     session,
     dismiss: props.dismiss,
-    hostCanDismiss,
+    hostCanAct,
+    hostCanAdd,
     active: presentation.active,
     environmentLabel,
     view,
   });
-  if (
-    refusal !== null &&
-    (presentation.active || listDenied(connectorServices.error))
-  )
+  if (shouldClearRefusal(refusal, presentation.active, connectorServices.error))
     setRefusal(null);
 
   useConnectorServicesWatch(
@@ -1020,15 +1259,11 @@ function LiveCard(
       presentation.waitsForList,
   );
 
-  function onDismiss(): void {
-    if (dismissDisabled || session === null) return;
-    const request = proposalDismissRequest(session, props.blockId);
-    if (props.dismiss !== undefined) {
-      props.dismiss(request);
-      return;
-    }
-    dismissMutation.mutate(request);
-  }
+  const onDismiss = (): void =>
+    void act("dismiss", dismissDisabled, props.dismiss);
+  const tellReached = addDisabled
+    ? null
+    : () => act("added", addDisabled, props.dismiss);
 
   function captureConnectPress(_input: void): CapturedConnectPress {
     const committed = committedRef.current;
@@ -1057,7 +1292,9 @@ function LiveCard(
       continuation: renderedRead,
       row,
       again: view.kind === "connect" && view.forNotes,
-      githubConnected: setGithub,
+      githubConnected: (choice) => {
+        if (lifetime()) setGithub(choice);
+      },
       forBot,
       connect,
       current: () => renderedRead.accessCurrent() && lifetime(),
@@ -1091,10 +1328,30 @@ function LiveCard(
       <DismissedConnectorProposal
         kind="Connector"
         blockId={blockId}
-        name={connectorCatalogueName(catalogueId)}
+        name={dismissedProposalTitle(catalogueId, props.repository)}
         renderRequest={props.renderRequest}
       />
     ) : null;
+  }
+  const { repository, renderRequest } = props;
+  const offer = connectOffer(view, environment, services, personal !== null);
+  if (showsRepositoryCard(repository, locked, view)) {
+    return renderRepositoryProposal({
+      blockId,
+      repository,
+      renderRequest,
+      // To a teammate it is the title alone: the request isn't theirs.
+      readOnly: locked || reader !== "answer",
+      environmentId,
+      services,
+      renderedRead,
+      waiting: presentation.active,
+      connectOffer: offer,
+      listAnswered: connectorServices.isFetchedAfterMount,
+      dismissDisabled,
+      onDismiss,
+      tellReached,
+    });
   }
   return (
     <LiveCardFace
@@ -1117,17 +1374,8 @@ function LiveCard(
       connected={presentation.plainlyConnected}
       connectedBy={connectedBy}
       workspace={proposalWorkspace(service, github)}
-      connectOffer={connectOffer(
-        view,
-        environment,
-        services,
-        personal !== null,
-      )}
-      showDismiss={offersDismiss(
-        reader,
-        mayDismiss,
-        props.dismiss !== undefined || hostCanDismiss,
-      )}
+      connectOffer={offer}
+      showDismiss={offersDismiss(reader, mayDismiss, props.dismiss, hostCanAct)}
       connectDisabled={connectDisabled}
       dismissDisabled={dismissDisabled}
       onConnect={onConnect}

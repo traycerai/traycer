@@ -1,7 +1,6 @@
 import type {
   ExternalMessageNote,
   ExternalMessagePlace,
-  OutsidePlace,
   OutsidePostCount,
   TriedEvent,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
@@ -20,6 +19,8 @@ import {
   listeningWords,
 } from "@/components/task-bots/bot-channels/listening/listening-words";
 import {
+  conversationName,
+  conversationNumber,
   placeAndThread,
   placeName,
 } from "@/components/task-bots/bot-channels/listening/listening-names";
@@ -245,14 +246,16 @@ export function factsLine(facts: ReadonlyArray<string>): string {
     .join(" · ");
 }
 
+type NamedPlace = Pick<ExternalMessagePlace, "kind" | "name" | "thread">;
+
 /** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
-export function outsidePlaceLabel(
-  place: Pick<OutsidePlace, "kind" | "name">,
-  provider: string,
-): string {
+export function outsidePlaceLabel(place: NamedPlace, provider: string): string {
   return place.kind === "direct"
     ? listeningWords(provider).direct
-    : connectorHeaderLabel(place.name);
+    : conversationName(
+        connectorHeaderLabel(place.name),
+        provider === "github" ? place.thread : null,
+      );
 }
 
 /** A thread's short name where its service has one, "KAN-9"; "" otherwise. */
@@ -261,10 +264,7 @@ function threadReferenceLabel(place: ExternalMessagePlace): string {
 }
 
 /** Where a message stands: its place, and its thread where threads have names. */
-function messagePlaceLabel(
-  place: Pick<ExternalMessagePlace, "kind" | "name" | "threadTitle">,
-  provider: string,
-): string {
+function messagePlaceLabel(place: HeardPlace, provider: string): string {
   const label = outsidePlaceLabel(place, provider);
   const { threadOf } = listeningWords(provider);
   return threadOf === null
@@ -277,6 +277,20 @@ function messagePlaceLabel(
 }
 
 const GITLAB_THREAD = /^([!#]\d+)(?:#note_\d+)?$/;
+
+const NO_WRITE_ACCESS =
+  /^No (write access to (?:this repository|\S+))\.(?: |$)/;
+
+/**
+ * What a row says about the writer. GitHub has a line about everyone's access,
+ * which is for the bot: a row draws only the one that says "No write access".
+ */
+function writerDetail(sender: ExternalMessage["sender"]): string {
+  const detail = connectorHeaderLabel(sender.detail ?? "");
+  if (sender.provider !== "github") return detail;
+  const access = NO_WRITE_ACCESS.exec(detail)?.[1];
+  return access === undefined ? "" : `no ${access}`;
+}
 
 /**
  * The merge request or issue a thread in GitLab is, "!42" or "#7", also from a
@@ -318,7 +332,7 @@ export function externalHead({ sender, place }: ExternalMessage): ExternalHead {
       place === undefined || reference.length > 0 || name.length === 0
         ? null
         : threadNumber(sender.provider, place.thread),
-    detail: afterDot(connectorHeaderLabel(sender.detail ?? "")),
+    detail: afterDot(writerDetail(sender)),
   };
 }
 
@@ -471,12 +485,7 @@ function levelWords(
 }
 
 /** " in #eng", or nothing where the message names no place. */
-function inPlace(
-  place:
-    | Pick<ExternalMessagePlace, "kind" | "name" | "threadTitle">
-    | undefined,
-  provider: string,
-): string {
+function inPlace(place: HeardPlace | undefined, provider: string): string {
   if (place === undefined) return "";
   if (place.kind === "direct")
     return ` in a ${listeningWords(provider).direct}`;
@@ -511,10 +520,7 @@ export function postsIn24h(posts: OutsidePostCount): string {
   return `${count.toLocaleString()}${more ? "+" : ""} posts in 24 h`;
 }
 
-type HeardPlace = Pick<
-  ExternalMessagePlace,
-  "kind" | "name" | "thread" | "threadTitle"
->;
+type HeardPlace = NamedPlace & Pick<ExternalMessagePlace, "threadTitle">;
 
 /** The place a level is set for: the thread by its first message, else the channel. */
 export function heardPlace(
@@ -524,7 +530,12 @@ export function heardPlace(
   if (place === undefined) return placeName("", null);
   if (place.thread !== null) {
     const title = connectorHeaderLabel(place.threadTitle ?? "");
-    return `${title.length === 0 ? "a thread" : `“${title}”`}${inPlace({ ...place, threadTitle: null }, provider)}`;
+    const within = inPlace({ ...place, threadTitle: null }, provider);
+    if (title.length > 0) return `“${title}”${within}`;
+    // Its number names the conversation; another thread has no name of its own.
+    return provider !== "github" || conversationNumber(place.thread) === null
+      ? `a thread${within}`
+      : outsidePlaceLabel(place, provider);
   }
   return place.kind === "direct"
     ? `${listeningWords(provider).direct}s`

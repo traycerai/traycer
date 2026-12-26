@@ -133,6 +133,47 @@ const UNANSWERED: readonly ChatMessage[] = [
   },
 ];
 
+/** Three finished messages of one GitHub conversation, none answered there. */
+const ONE_CONVERSATION: readonly ChatMessage[] = [0, 2, 4].flatMap(
+  (index): ChatMessage[] => [
+    {
+      ...userRow(index, QUESTION, 100 + index * 10),
+      externalMessage: {
+        sender: { displayName: "Priya Shah", provider: "github" },
+        replyable: true,
+        late: false,
+        place: {
+          id: "repo:1001",
+          name: "acme/web",
+          kind: "project",
+          shared: false,
+          thread: "#42",
+          threadTitle: "Retry failed payments",
+          message: `issuecomment-${String(index)}`,
+          asked: true,
+          url: null,
+          botsInARow: null,
+        },
+        ended: true,
+      },
+    },
+    {
+      ...makeMessageAt(index + 1, "assistant", 110 + index * 10),
+      id: `assistant:turn-${String(index + 1)}`,
+      completedAt: 111 + index * 10,
+      segments: [
+        {
+          id: `words-${String(index)}`,
+          kind: "text",
+          markdown: LAST_WORDS,
+          isStreaming: false,
+          answersEvent: { messageId: `message-${String(index)}` },
+        },
+      ],
+    },
+  ],
+);
+
 const TOLD = "The plum deploy needs your sign-off.";
 
 /** The bot only heard the message, and wrote to the person about it. */
@@ -246,6 +287,13 @@ describe("finished outside exchanges in the list", () => {
 
     await press(dividerToggle());
     expect(drawn()).toEqual({ question: false, answer: false });
+  });
+
+  it("names a GitHub conversation on its divider, with how many messages it holds", async () => {
+    mount(scene(null, ONE_CONVERSATION));
+    await settle();
+
+    expect(dividerToggle().textContent).toBe("Priya Shah · acme/web #42 · 3");
   });
 
   it("folds the words nobody outside got with their message, under no Sent to", async () => {

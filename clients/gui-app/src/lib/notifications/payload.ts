@@ -22,6 +22,10 @@ import { preservedTileRecordIsLive } from "@/lib/commands/actions/history-naviga
 import { isOpenEpicChatPendingMove } from "@/lib/canvas/tile-open/open-tile";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-instances";
+import {
+  pickForConfiguration,
+  type ConfigurationId,
+} from "@/lib/settings-environment-pages";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import {
   findOpenArtifactInTab,
@@ -48,6 +52,7 @@ import {
   requestSandboxesPageConfiguration,
   sandboxSetupBuildAnchor,
 } from "@/stores/sandboxes/sandboxes-page-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { requestConnectorsPage } from "@/stores/settings/connectors-page-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
@@ -66,6 +71,7 @@ export type NotificationPayloadKind =
   | "a2aReviewQueue"
   | "taskMoveRequest"
   | "sandboxSetup"
+  | "connectorsPage"
   | "connectors";
 
 export interface SessionNotificationPayload {
@@ -181,6 +187,17 @@ export interface SandboxSetupNotificationPayload {
 }
 
 /**
+ * A configuration's Connectors page in Settings. `service` is the connector
+ * the notice is about, whose mark it wears. Like the review queue it comes
+ * from the cloud and names no host.
+ */
+export interface ConnectorsPageNotificationPayload {
+  readonly kind: "connectorsPage";
+  readonly configurationId: ConfigurationId;
+  readonly service: string;
+}
+
+/**
  * A service in an environment's Connectors, for a notice that it can now be
  * connected. It comes from the cloud and names no host.
  */
@@ -191,6 +208,10 @@ export interface ConnectorsNotificationPayload {
   /** With the choice of a bot for it open. Only a link asks for that. */
   readonly addToBot?: true;
 }
+
+type ConnectorsNoticePayload =
+  | ConnectorsPageNotificationPayload
+  | ConnectorsNotificationPayload;
 
 export interface TerminalNotificationPayload {
   readonly kind: "terminal";
@@ -272,6 +293,7 @@ export type NotificationPayload =
   | A2aReviewQueueNotificationPayload
   | TaskMoveRequestNotificationPayload
   | SandboxSetupNotificationPayload
+  | ConnectorsPageNotificationPayload
   | ConnectorsNotificationPayload;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -436,6 +458,16 @@ function parseSandboxSetupAnchor(
   return os.success
     ? sandboxSetupBuildAnchor(os.data)
     : readString(value.anchor);
+}
+
+function parseConnectorsPagePayload(
+  value: Record<string, unknown>,
+): ConnectorsPageNotificationPayload | null {
+  const configurationId = readString(value.configurationId);
+  const service = readString(value.service);
+  return configurationId === null || service === null
+    ? null
+    : { kind: "connectorsPage", configurationId, service };
 }
 
 function parseTaskMoveRequestPayload(
@@ -643,12 +675,21 @@ export function parseNotificationPayload(
       return parseFeedbackDraftPayload(value);
     case "taskMoveRequest":
       return parseTaskMoveRequestPayload(value);
+    case "connectorsPage":
+      return parseConnectorsPagePayload(value);
     default:
       return parseEnvironmentPayload(value);
   }
 }
 
 export type NotificationNavigate = UseNavigateResult<string>;
+
+/** A notice about a service in Settings' Connectors. */
+export function isConnectorsNotice(
+  payload: NotificationPayload,
+): payload is ConnectorsNoticePayload {
+  return payload.kind === "connectorsPage" || payload.kind === "connectors";
+}
 
 /**
  * Pure predicate mirroring `routeNotification`'s no-op branches, without
@@ -660,6 +701,7 @@ export type NotificationNavigate = UseNavigateResult<string>;
 export function isNotificationPayloadRoutable(
   payload: NotificationPayload,
 ): boolean {
+  if (isConnectorsNotice(payload)) return true;
   switch (payload.kind) {
     // `hostSurface` is always routable: the surface needs no ids to resolve,
     // and its focus hint is allowed to miss.
@@ -674,7 +716,6 @@ export function isNotificationPayloadRoutable(
     case "a2aReviewQueue":
     case "taskMoveRequest":
     case "sandboxSetup":
-    case "connectors":
       return true;
     case "approval":
       return payload.epicId !== undefined && payload.chatId !== undefined;
@@ -723,6 +764,10 @@ export function routeNotificationForHost(
   receivedAt: number,
   context: NotificationHostRouteContext,
 ): boolean {
+  if (isConnectorsNotice(payload)) {
+    routeConnectorsNotice(navigate, payload);
+    return true;
+  }
   const { originHostId, effectiveHostId } = context;
   switch (payload.kind) {
     case "epic":
@@ -825,8 +870,12 @@ export function routeNotificationForHost(
       });
       return true;
     case "sandboxSetup":
-    case "connectors":
-      routeSettingsPageNotification(navigate, payload);
+      requestSandboxesPageConfiguration({
+        kind: "setup",
+        environmentId: payload.environmentId,
+        anchor: payload.anchor,
+      });
+      openSettingsPage(navigate, "sandboxes");
       return true;
     case "session":
       return false;
@@ -857,10 +906,10 @@ function routeArtifactNotification(
   return true;
 }
 
-/** A notice about one row of a settings page: the page, on that row. */
-function routeSettingsPageNotification(
+/** The Connectors page the notice names, on its service where it can. */
+function routeConnectorsNotice(
   navigate: NotificationNavigate,
-  payload: SandboxSetupNotificationPayload | ConnectorsNotificationPayload,
+  payload: ConnectorsNoticePayload,
 ): void {
   if (payload.kind === "connectors") {
     requestConnectorsPage({
@@ -869,18 +918,20 @@ function routeSettingsPageNotification(
       addToBot: payload.addToBot,
     });
   } else {
-    requestSandboxesPageConfiguration({
-      kind: "setup",
-      environmentId: payload.environmentId,
-      anchor: payload.anchor,
-    });
+    useSettingsEnvironmentPickStore
+      .getState()
+      .setPick(pickForConfiguration(payload.configurationId));
   }
+  openSettingsPage(navigate, "mcp-servers");
+}
+
+function openSettingsPage(
+  navigate: NotificationNavigate,
+  subSection: "mcp-servers" | "sandboxes",
+): void {
   navigateToTabIntent(
     navigate,
-    ensureSettingsTab({
-      subSection: payload.kind === "connectors" ? "mcp-servers" : "sandboxes",
-      resetToGeneral: false,
-    }),
+    ensureSettingsTab({ subSection, resetToGeneral: false }),
     undefined,
   );
 }

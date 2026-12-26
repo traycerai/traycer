@@ -10,6 +10,7 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
+import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { providerState } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import type { HostRpcRegistry, MessengerFactory } from "@/lib/host";
 import {
@@ -303,5 +304,6 @@ createRoot(root).render(
     messengerFactory={messengerFactory}
     source={SOURCE}
     beside={null}
+    page={<EnvironmentMcpServersPage />}
   />,
 );

@@ -52,7 +52,7 @@ import { triggerFormWorld } from "./trigger-form-world";
 
 /**
  * The real Archive bot and Delete bot windows, open over their task, with a
- * stand-in for the connector server: the bot answers in Slack and GitHub, has
+ * stand-in for the connector server: the bot answers in Slack and GitLab, has
  * two Sentry triggers, one thread and one worker. `?mode=` is `archive`, `busy`
  * (its worker is working) or `delete`; `&list=long` adds sixteen webhooks, and
  * `&list=gitlab` puts the bot on GitLab under two names; `&theme=light` draws
@@ -220,7 +220,10 @@ function inUse(
 
 const IN_USE = [
   inUse("slack", null, `@${BOT_TITLE}`),
-  inUse("github", null, "GitHub"),
+  {
+    ...inUse("gitlab", "55555555-5555-4555-8555-555555555555", "GitLab"),
+    kind: "channel" as const,
+  },
   inUse("sentry", "66666666-6666-4666-8666-666666666666", "all"),
   inUse("sentry", "99999999-9999-4999-8999-999999999999", "checkout-web"),
   {
@@ -287,7 +290,7 @@ function answer(
           op: request.op,
           mentions: [
             {
-              provider: "github",
+              provider: "gitlab",
               state: "everywhere",
               scopes: [],
               names: [
@@ -301,6 +304,7 @@ function answer(
           ],
           chatMentions: null,
           waitingNames: [],
+          githubRemoved: false,
           canEdit: true,
         },
       });

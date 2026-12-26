@@ -183,7 +183,7 @@ vi.mock("@/hooks/environment/use-environment-host-read-query", () => ({
 vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { useQuery } = await import("@tanstack/react-query");
   return {
-    useEnvironmentListQuery: (enabled: boolean) =>
+    useEnvironmentListQuery: (enabled: boolean | "at-once") =>
       useQuery({
         queryKey: ["environment-list-fixture", mocks.state.teamRole],
         queryFn: () => {
@@ -199,7 +199,7 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
             ],
           };
         },
-        enabled,
+        enabled: enabled !== false,
       }),
   };
 });

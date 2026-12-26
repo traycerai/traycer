@@ -138,6 +138,7 @@ import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
+import { ConversationWords } from "@/components/chat/conversation-words";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
 import {
   hasOpenCard,
@@ -676,9 +677,7 @@ function ExternalMessageHead(props: {
   if (number === null)
     return (
       <span className="min-w-0 truncate">
-        {writer}
-        {place}
-        {detail}
+        <ConversationWords lead={writer} text={place + detail} tail={null} />
       </span>
     );
   return (

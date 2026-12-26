@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import { useGithubChannel } from "@/components/task-bots/bot-channels/github/use-github-channel";
 import { useGitlabChannel } from "@/components/task-bots/bot-channels/gitlab/use-gitlab-channel";
 import { useDiscordRows } from "@/components/task-bots/bot-channels/discord/use-discord-rows";
 import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
@@ -19,16 +20,10 @@ import {
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
+import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
+import { useHostBinding } from "@/lib/host";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
-// No computer runs here, so the bot's own is one the app cannot reach.
-vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/host/use-host-client-for-host-id")
-  >()),
-  useHostClientForHostId: () => null,
-  useHostDirectoryEntryForHostId: () => null,
-}));
 // The rows' way to a service's own page needs the host runtime, which this
 // tree does not mount.
 vi.mock(
@@ -89,9 +84,30 @@ function Harness(props: HarnessOptions): ReactNode {
     success,
   ) => {
     connectRequests.push(provider);
-    if (props.onConnect !== undefined) props.onConnect(provider, success);
-    else success();
+    if (props.onConnect === undefined) success();
+    else props.onConnect(provider, success);
   };
+  const github = useGithubChannel({
+    bot: form.bot,
+    botName: props.botName,
+    hostId: props.hostId,
+    service:
+      mentions.services.find(({ provider }) => provider === "github") ?? null,
+    canEdit: form.editsBot,
+    canChange: mentions.canEdit,
+    locked: props.saving,
+    removalsOnly: removed,
+    leave: (then) =>
+      mentions.leave(() => {
+        form.setPanel(null);
+        then();
+      }),
+    onConnect: (connected) =>
+      connect("github", () => {
+        mentions.retry();
+        connected();
+      }),
+  });
   const gitlab = useGitlabChannel({
     bot: form.bot,
     hostId: props.hostId,
@@ -119,6 +135,7 @@ function Harness(props: HarnessOptions): ReactNode {
       <BotChannelsSection
         hostId={props.hostId}
         slack={slack}
+        github={github}
         discord={discord}
         form={form}
         mentions={mentions}
@@ -129,6 +146,7 @@ function Harness(props: HarnessOptions): ReactNode {
         onRename={props.onRename}
         onConnect={connect}
       />
+      {github.windows}
       <span>{read}</span>
       <span>{`list ${form.channelList}`}</span>
       <output aria-label="Save result">{saved}</output>
@@ -150,6 +168,17 @@ function Harness(props: HarnessOptions): ReactNode {
   );
 }
 
+/** A host runtime with no host, where the test mounts none of its own. */
+function HostRuntimeWhereNone(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return useHostBinding() === null ? (
+    <HostRuntimeTestProvider>{props.children}</HostRuntimeTestProvider>
+  ) : (
+    props.children
+  );
+}
+
 /** The harness under a QueryClient and the fake server's client, as the app mounts it. */
 export function HarnessTree(props: {
   readonly queryClient: QueryClient;
@@ -159,11 +188,13 @@ export function HarnessTree(props: {
 }): ReactNode {
   return (
     <QueryClientProvider client={props.queryClient}>
-      <RunnerHostContext value={props.runnerHost}>
-        <BotConnectorSettingsClientContext value={props.server.client}>
-          <Harness {...props.options} />
-        </BotConnectorSettingsClientContext>
-      </RunnerHostContext>
+      <HostRuntimeWhereNone>
+        <RunnerHostContext value={props.runnerHost}>
+          <BotConnectorSettingsClientContext value={props.server.client}>
+            <Harness {...props.options} />
+          </BotConnectorSettingsClientContext>
+        </RunnerHostContext>
+      </HostRuntimeWhereNone>
     </QueryClientProvider>
   );
 }

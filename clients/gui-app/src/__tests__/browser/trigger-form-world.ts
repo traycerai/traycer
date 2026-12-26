@@ -1,4 +1,3 @@
-import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { ConnectorPageRunner } from "./connector-page-runner";
 import type {
@@ -173,6 +172,19 @@ function connectorAnswer(path: string): object | null {
 class TriggerRunner extends ConnectorPageRunner {
   constructor(hostId: string) {
     super({
+      environments: [
+        {
+          environmentId: ENVIRONMENT_ID,
+          ownerKind: "user",
+          ownerId: "fixture-viewer",
+          roomId: "fixture-room",
+          label: "Personal",
+          kind: "personal",
+          providerHandle: null,
+          effectiveRole: "owner",
+          hostCount: 1,
+        },
+      ],
       // The computer the bot runs on: the form asks it whose it is.
       localHost: {
         hostId,
@@ -183,33 +195,11 @@ class TriggerRunner extends ConnectorPageRunner {
         displayName: "This computer",
         availability: "available",
       },
-      environments: [],
       onRequest: ({ url }) => {
         const answer = connectorAnswer(new URL(url).pathname);
         return answer && { status: 200, text: JSON.stringify(answer) };
       },
       answerBots: () => Promise.resolve({ kind: "unavailable" }),
-    });
-  }
-
-  override listEnvironments(): Promise<EnvironmentDirectoryResult> {
-    return Promise.resolve({
-      kind: "ok",
-      list: {
-        environments: [
-          {
-            environmentId: ENVIRONMENT_ID,
-            ownerKind: "user",
-            ownerId: "fixture-viewer",
-            roomId: "fixture-room",
-            label: "Personal",
-            effectiveRole: "owner",
-            kind: "personal",
-            hostCount: 1,
-            providerHandle: null,
-          },
-        ],
-      },
     });
   }
 }

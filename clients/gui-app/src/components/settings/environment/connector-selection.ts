@@ -10,7 +10,9 @@ import {
   type EnvironmentConnectorSummary,
   type GithubConnectorAccount,
   type GithubConnectorSummary,
+  type GithubConnectTrip,
 } from "@traycer/protocol/environment/connector-installs";
+import { githubHeadView } from "@traycer/protocol/environment/github-account-view";
 import {
   canContinueToEvents,
   type ConnectorReturnResult,
@@ -27,6 +29,10 @@ import {
   listConfigurationMcpServers,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  GithubAccountToConnect,
+  GithubDirectConnect,
+} from "@/stores/settings/github-accounts-store";
 import {
   connectorApprovalEnded,
   connectorApprovalWait,
@@ -342,6 +348,57 @@ export async function createToolsRow(input: {
   return fresh;
 }
 
+/** The account in the row that a connection made without a browser is for. */
+function githubAccountFor(
+  accounts: readonly GithubConnectorAccount[],
+  { installationId, accountLogin }: GithubAccountToConnect,
+): GithubConnectorAccount | undefined {
+  return accounts.find(
+    (account) =>
+      account.installationId === installationId ||
+      (accountLogin !== null && account.accountLogin === accountLogin),
+  );
+}
+
+/** The same account once the row shows it connected. */
+export function githubConnectedFor(
+  accounts: readonly GithubConnectorAccount[],
+  connect: GithubAccountToConnect,
+): GithubConnectorAccount | null {
+  const account = githubAccountFor(accounts, connect);
+  return account?.status === "connected" ? account : null;
+}
+
+/** Which connections without a browser are for a listed account, and the rest. */
+export function githubConnectLines(
+  accounts: readonly GithubConnectorAccount[],
+  connects: readonly GithubDirectConnect[],
+): {
+  readonly listed: ReadonlyMap<string, GithubDirectConnect>;
+  readonly added: readonly GithubDirectConnect[];
+} {
+  const listed = new Map<string, GithubDirectConnect>();
+  const added: GithubDirectConnect[] = [];
+  for (const connect of connects) {
+    const account = githubAccountFor(accounts, connect);
+    if (account === undefined) added.push(connect);
+    else listed.set(account.linkId, connect);
+  }
+  return { listed, added };
+}
+
+/** GitHub's install page, for an account it names if there is one. */
+export function githubInstallTrip(
+  accountLogin: string | null,
+  linkId: string | null,
+): GithubConnectTrip {
+  return {
+    trip: "install",
+    ...(accountLogin !== null && { accountLogin }),
+    ...(linkId !== null && { linkId }),
+  };
+}
+
 export type GithubChoice = { kind: "connected" } & NonNullable<
   Extract<ConnectorReturnResult, { kind: "connected" }>["githubLink"]
 >;
@@ -360,11 +417,23 @@ export function githubChoiceMatches(
   );
 }
 
-/** `account` is the one on whose own line somebody pressed, null for any. */
+/**
+ * What Connect starts for GitHub: a trip to the browser, or null when the
+ * person's GitHub user is known and the account list can open right away.
+ */
+export function githubConnectTrip({
+  github,
+}: GithubConnectorSummary): GithubConnectTrip | null {
+  const status = github.signIn?.status;
+  if (status === "linked" || status === "known") return null;
+  const linkId = githubHeadView(github).signsInFor;
+  return linkId === null ? { trip: "connect" } : { trip: "connect", linkId };
+}
+
 export function githubSelection(
   row: GithubConnectorSummary,
   fresh: EnvironmentConnectorSummary | undefined,
-  account: Pick<GithubConnectorAccount, "linkId"> | null,
+  trip: GithubConnectTrip,
 ): ConnectorReturnSelection {
   if (!fresh || !("github" in fresh))
     throw new SetupRefusal("connector_return_unavailable", null);
@@ -380,7 +449,6 @@ export function githubSelection(
     serverId: null,
     offer: { tools: null, events: fresh.events.status },
     actionSnapshot: fresh.actionSnapshot,
-    ...(account !== null &&
-      fresh.github.connectsAccount && { githubLinkId: account.linkId }),
+    github: trip,
   };
 }

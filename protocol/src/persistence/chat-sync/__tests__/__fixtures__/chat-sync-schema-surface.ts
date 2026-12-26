@@ -3436,6 +3436,11 @@ export const chatSyncSchemaSurfaceBaseline = {
                                     ],
                                     "additionalProperties": false
                                   },
+                                  "happened": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 1000
+                                  },
                                   "ended": {
                                     "type": "boolean",
                                     "const": true
@@ -6266,6 +6271,32 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                   "required": [
                                                     "name",
                                                     "state"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                "repository": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "state": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "asked",
+                                                        "added"
+                                                      ]
+                                                    },
+                                                    "owner": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    },
+                                                    "name": {
+                                                      "type": "string",
+                                                      "minLength": 1
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "state",
+                                                    "owner",
+                                                    "name"
                                                   ],
                                                   "additionalProperties": false
                                                 }

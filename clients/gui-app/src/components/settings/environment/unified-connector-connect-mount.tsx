@@ -36,16 +36,28 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import {
+  closeAnsweredGithubLists,
+  githubInView,
+  noteGithubReturn,
+  openGithubAccountList,
+  retireGithubAccounts,
+  wantGithubPage,
+} from "@/stores/settings/github-accounts-store";
+import {
   bindUnifiedConnectorConnectRuntime,
   connectUnifiedConnectorService,
 } from "./unified-connector-connect";
+import { useWantedGithubPage } from "./use-wanted-github-page";
 import {
+  connectorKey,
   restoreConnectorReturns,
+  returnView,
   deliverConnectorReturn,
   ownedAttempts,
   refreshConnectorReturns,
   retireSignedOutConnections,
   subscribeReturns,
+  waitsForGithub,
   type ConnectorRuntime,
 } from "./connector-return-broker";
 
@@ -59,12 +71,16 @@ export function UnifiedConnectorConnectMount(): null {
   );
   const launch = useConnectorLauncher();
   const handOver = useEnvironmentHandOver();
+  useWantedGithubPage();
   const runtime = useEffectEvent((): ConnectorRuntime | null => {
     if (!runner?.connectorReturnStore || !auth || !authorized) return null;
     const chosen = auth.chosenSignIn();
     if (!chosen.userId || !chosen.sessionFamily || chosen.userId !== viewerId)
       return null;
     const scope = { userId: chosen.userId, familyId: chosen.sessionFamily };
+    const showGithub = (environmentId: string): void => {
+      if (!githubInView(environmentId)) wantGithubPage(environmentId);
+    };
     return {
       scope,
       store: runner.connectorReturnStore,
@@ -83,6 +99,12 @@ export function UnifiedConnectorConnectMount(): null {
           authorizesCloudCapability(state.status)
         );
       },
+      openGithubAccounts: (environmentId, cloud, askers) => {
+        openGithubAccountList(environmentId, cloud, askers);
+        showGithub(environmentId);
+      },
+      showGithub,
+      githubReturned: noteGithubReturn,
       refresh: async (environmentId, bots, githubChanged, fresh) => {
         if (githubChanged) {
           const grants = { queryKey: ["auth", "sandbox-grants"] };
@@ -141,6 +163,11 @@ export function UnifiedConnectorConnectMount(): null {
   return null;
 }
 
+function githubTripWaits(environmentId: string): boolean {
+  const trip = returnView(connectorKey(environmentId, "github", null));
+  return trip !== null && waitsForGithub(trip);
+}
+
 function subscribeConnectorWindow(
   runner: IRunnerHost,
   auth: AuthService | null,
@@ -181,6 +208,7 @@ function subscribeConnectorWindow(
     subscription = null;
     published = undefined;
     retireSignedOutConnections();
+    retireGithubAccounts();
     const version = ++generation;
     if (unsettled || (status === "signed-in" && !runtime())) return;
     // Mobile drains its cold delivery synchronously during subscription.
@@ -222,7 +250,10 @@ function subscribeConnectorWindow(
     });
   };
   hydrate();
-  const stop = subscribeReturns(sync);
+  const stop = subscribeReturns(() => {
+    sync();
+    closeAnsweredGithubLists(githubTripWaits);
+  });
   const unsubscribe = auth ? subscribeSignInLifetime(auth, hydrate) : null;
   window.addEventListener("focus", refreshConnectorReturns);
   const resumed = runner.onSystemResumed((event) => {

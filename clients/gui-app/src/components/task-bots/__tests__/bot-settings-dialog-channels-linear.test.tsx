@@ -2,6 +2,16 @@
  * What a press on Linear's row, tile or team list sends from the bot's
  * settings window. Over the fake connector server.
  */
+import {
+  BOT_ID,
+  dialogState,
+  EPIC_ID,
+  KEY,
+  OWNER_ID,
+  openDialog,
+  setupDialogChannelsHooks,
+  writesSettled,
+} from "./bot-settings-dialog-channels-support";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -24,16 +34,6 @@ import {
   closeBotSettings,
   openBotSettings,
 } from "@/components/task-bots/bot-settings-dialog-store";
-import {
-  BOT_ID,
-  dialogState,
-  EPIC_ID,
-  KEY,
-  OWNER_ID,
-  openDialog,
-  setupDialogChannelsHooks,
-  writesSettled,
-} from "./bot-settings-dialog-channels-support";
 
 vi.mock(
   "@/components/settings/environment/connector-settings-visit",

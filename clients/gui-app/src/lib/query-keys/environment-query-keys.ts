@@ -29,6 +29,35 @@ export const environmentQueryKeys = {
       userId,
       viewerId,
     ] as const,
+  /** Everything read with the viewer's own GitHub user in an environment. */
+  githubAccounts: (environmentId: string, viewerId: string) =>
+    ["environment", "github-accounts", environmentId, viewerId] as const,
+  githubAccountList: (environmentId: string, viewerId: string) =>
+    [
+      ...environmentQueryKeys.githubAccounts(environmentId, viewerId),
+      "list",
+    ] as const,
+  githubRepositoryReach: (
+    environmentId: string,
+    viewerId: string,
+    repository: { readonly owner: string; readonly name: string },
+  ) =>
+    [
+      ...environmentQueryKeys.githubAccounts(environmentId, viewerId),
+      "reach",
+      repository.owner,
+      repository.name,
+    ] as const,
+  githubRepositoryNames: (
+    environmentId: string,
+    viewerId: string,
+    installationId: string,
+  ) =>
+    [
+      ...environmentQueryKeys.githubAccounts(environmentId, viewerId),
+      "repositories",
+      installationId,
+    ] as const,
   /** What to send to a Discord server's admin, for one bot that waits. */
   discordAdminMessage: (viewerId: string, waiting: DiscordAdminLinkCreate) =>
     [
@@ -42,9 +71,6 @@ export const environmentQueryKeys = {
   /** The person's own Discord account in one environment. */
   discordAccount: (viewerId: string, environmentId: string | null) =>
     ["environment", "discord-account", viewerId, environmentId] as const,
-  /** The person's own GitHub link, which belongs to no environment. */
-  githubPersonLink: (viewerId: string) =>
-    ["environment", "github-person-link", viewerId] as const,
   personalForMove: (viewerId: string) =>
     ["environment", "move", "personal", viewerId] as const,
   /**

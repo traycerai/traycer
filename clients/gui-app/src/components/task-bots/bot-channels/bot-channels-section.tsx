@@ -89,6 +89,7 @@ import { SlackServiceRow } from "./slack-row";
 import { TeamsAppChannel } from "./teams-app-channel";
 import { addedTeams, teamsAppInTeams } from "./teams-row";
 import { useTelegramChannel, type TelegramChannel } from "./telegram-channel";
+import type { GithubInChannels } from "./github/use-github-channel";
 import { useKeyboardStays } from "./use-keyboard-stays";
 import { useAskedSlackAdd } from "./use-asked-slack-add";
 import type { SlackRow } from "./use-slack-row";
@@ -525,6 +526,7 @@ interface ChannelSectionProps {
   readonly hostId: string;
   /** The bot's own app in Slack. */
   readonly slack: SlackRow;
+  readonly github: GithubInChannels;
   readonly gitlab: GitlabChannel;
   /** The bot in its Discord servers. */
   readonly discord: DiscordRows;
@@ -910,7 +912,7 @@ function inAnyChat(
 }
 
 function ChannelList(props: ChannelListProps): ReactNode {
-  const { form, slack, discord, gitlab, telegram } = props;
+  const { form, slack, github, discord, gitlab, telegram } = props;
   const { channels, mentions, chatsRead, mentionsUnread } = props;
   const { panel } = form;
   const botName = props.profile ?? "";
@@ -1041,6 +1043,12 @@ function ChannelList(props: ChannelListProps): ReactNode {
       props.onConnect(provider, mentions.retry),
     );
   }
+  function githubEntry(): ListedService | AddableService | null {
+    const { row, add } = github;
+    if (row !== null) return { provider: "github", row };
+    if (add === null) return null;
+    return addable("github", props.disabled || add.held, add.press);
+  }
   function mentionRow(
     service: MentionService,
     /** Stands beside its switch. */
@@ -1048,6 +1056,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
   ): ListedService | AddableService | null {
     const { provider, choice } = service;
     if (provider === "linear") return linear;
+    if (provider === "github") return githubEntry();
     // A bot that answers through the app all bots share keeps this row. The
     // shared app isn't offered to any other bot.
     if (provider === "teams" && form.teamsApp.own && !service.answers)

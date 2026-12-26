@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { focusManager } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
@@ -19,7 +20,16 @@ import {
   type LinearPage,
 } from "./environment-connectors-linear-support";
 import { connectorNamed, rowButton } from "./connector-list-test-support";
-import { settled } from "./environment-connectors-plain-row-support";
+import { connectedEvents } from "./environment-connectors-plain-row-fixtures";
+import {
+  settled,
+  slackServiceRow,
+} from "./environment-connectors-plain-row-support";
+import {
+  githubRow,
+  EMPTY_ACTION_SNAPSHOT,
+} from "./environment-connectors-support";
+import { WAITING_ACCOUNT } from "./environment-connectors-github-test-support";
 
 const CONNECTED_LINE = "Connected · Acme";
 const NO_TEAMS_LINE = "Connected · Acme · No Linear teams yet";
@@ -137,6 +147,109 @@ describe("Linear's row when the window comes back", () => {
 
     await rowSays(CONNECTED_LINE);
   });
+
+  it.each([
+    {
+      change: "Linear connects",
+      state: LINEAR_CONNECTED,
+      reads: 1,
+      line: CONNECTED_LINE,
+      service: null,
+    },
+    {
+      change: "nothing changes",
+      state: LINEAR_ADMIN_NEEDED,
+      reads: 0,
+      line: WAITING[0].line,
+      service: null,
+    },
+    ...(["teams", "discord", "pagerduty", "slack"] as const).map((service) => ({
+      change: `${service} connects`,
+      state: LINEAR_ADMIN_NEEDED,
+      reads: 1,
+      line: WAITING[0].line,
+      service,
+    })),
+  ])(
+    "keeps tools current when GitHub starts the read and $change",
+    async ({ state, reads, line, service }) => {
+      const mounted = prepare(LINEAR_ADMIN_NEEDED);
+      const { harness, world } = mounted;
+      const github = githubRow([WAITING_ACCOUNT], true);
+      world.beside = [github];
+      if (service !== null) {
+        world.beside = [
+          github,
+          service === "slack"
+            ? slackServiceRow(null, false)
+            : {
+                catalogueId: service,
+                tools: null,
+                events: { status: "disconnected", installs: [] },
+                actionSnapshot: EMPTY_ACTION_SNAPSHOT,
+              },
+        ];
+      }
+      render(mounted.page, { wrapper: harness.Wrapper });
+      await rowSays(WAITING[0].line);
+      await settled(harness);
+      const serverReads = () =>
+        harness.cloudRequests.filter(
+          ({ method, url }) =>
+            method === "GET" &&
+            new URL(url).pathname === `${mounted.environmentPath}/mcp-servers`,
+        ).length;
+      const before = serverReads();
+      const services = serviceReads(mounted);
+      const held = holdReads(mounted);
+      world.state = state;
+      if (service !== null) {
+        world.beside = [
+          github,
+          service === "slack"
+            ? slackServiceRow(null, true)
+            : {
+                catalogueId: service,
+                tools: null,
+                ...connectedEvents(service),
+              },
+        ];
+      }
+      try {
+        await act(async () => {
+          focusManager.setFocused(false);
+          focusManager.setFocused(true);
+          await wait(0);
+        });
+        expect(serviceReads(mounted)).toBe(services + 1);
+        await act(async () => {
+          comeBack();
+          held.resolve();
+          await wait(0);
+        });
+        await settled(harness);
+        await rowSays(line);
+        await settled(harness);
+        expect(serviceReads(mounted)).toBe(services + 1);
+        expect(serverReads()).toBe(before + reads);
+        if (state === LINEAR_CONNECTED) {
+          fireEvent.keyDown(
+            screen.getByRole("button", { name: "More for Linear" }),
+            { key: "Enter" },
+          );
+          fireEvent.click(
+            screen.getByRole("menuitem", { name: "Disconnect for Acme" }),
+          );
+          await screen.findByRole("dialog", {
+            name: "Disconnect Linear for Acme?",
+          });
+        }
+      } finally {
+        held.resolve();
+        focusManager.setFocused(undefined);
+      }
+    },
+  );
 
   it("shows an approval that has ended since it was connected", async () => {
     const mounted = await draw(LINEAR_CONNECTED, CONNECTED_LINE);

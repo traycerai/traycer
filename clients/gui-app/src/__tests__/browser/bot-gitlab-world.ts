@@ -359,6 +359,7 @@ export class BotGitlabWorld {
             canEdit: true,
             mentions: [GITHUB_MENTION],
             waitingNames: [],
+            githubRemoved: false,
             chatMentions: [],
           },
         };

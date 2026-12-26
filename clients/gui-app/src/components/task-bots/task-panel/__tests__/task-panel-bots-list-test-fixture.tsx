@@ -46,6 +46,7 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-provider";
 import { openSentDraft } from "@/stores/epics/initial-chat-handoff-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -285,7 +286,9 @@ export function mountBotsList(chats: ChatProjection[]): MountedPanel {
                     )}
                     <SuspendPanel active={state === "suspended"} />
                   </Suspense>
-                  <BotSettingsDialogMount epicId={EPIC_ID} />
+                  <HostRuntimeTestProvider>
+                    <BotSettingsDialogMount epicId={EPIC_ID} />
+                  </HostRuntimeTestProvider>
                 </TooltipsSuppressedProvider>
               </TooltipProvider>
             </DndContext>

@@ -1,12 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import type { ConnectorMentionChoice } from "@traycer/protocol/environment/connector-mentions";
+import type { ListedMentionChoice } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import { JIRA_APP_COPY } from "@traycer/protocol/environment/connector-jira-app";
 import {
   ListeningRow,
-  ListeningReceiver,
+  ReceiverLine,
 } from "@/components/task-bots/bot-channels/listening/listening-row";
 import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
 import { BotServiceAudience } from "@/components/task-bots/bot-people/bot-service-audience";
@@ -147,13 +147,12 @@ function TriggerLine(props: {
     <li className={cn(LINE, "flex-wrap")}>
       <div className="min-w-0 flex-1">
         <div className="truncate text-ui-sm text-foreground">{title}</div>
-        <ListeningReceiver
+        <ReceiverLine
           bot={bot}
           receiverChatId={binding.receiverChatId}
-          thread={false}
           provider="jira"
+          cut="never"
           beside={null}
-          cutsBeside={false}
         />
       </div>
       {props.pausable && !props.locked ? (
@@ -373,16 +372,14 @@ function whereUnread(reads: {
 }
 
 /** The projects somebody ticked; none for every project. */
-function storedScopes(
-  choice: Pick<ConnectorMentionChoice, "state" | "scopes">,
-) {
+function storedScopes(choice: Pick<ListedMentionChoice, "state" | "scopes">) {
   return choice.state === "narrowed" ? choice.scopes : [];
 }
 
 /** Whether what a save sent is what is stored. */
 function isStored(
   sent: readonly string[],
-  choice: Pick<ConnectorMentionChoice, "state" | "scopes">,
+  choice: Pick<ListedMentionChoice, "state" | "scopes">,
 ): boolean {
   if (sent.includes("all")) return choice.state === "everywhere";
   const stored = storedScopes(choice).map(({ scopeKey }) => scopeKey);
@@ -505,7 +502,7 @@ function useWhereWrites(bot: ConnectorBotKey, installKey: string) {
 function whereLabel(
   picked: readonly string[],
   projects: BotTriggerScopeOptions["options"],
-  state: ConnectorMentionChoice["state"],
+  state: ListedMentionChoice["state"],
 ): string {
   if (picked.length === 0) return state === "removed" ? "None" : ALL_PROJECTS;
   const names = picked.flatMap((key) =>

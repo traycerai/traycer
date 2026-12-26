@@ -22,8 +22,6 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
 import { LazyMotion, domAnimation } from "motion/react";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
-import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   buildConnectionManifest,
   SERVES_EVERY_INSTALLED_MAJOR,
@@ -238,36 +236,20 @@ let releaseHeldRead: (() => void) | null = null;
  * The connector list's runner, with the Personal environment the page reads. No
  * team has a computer, so this one's Personal can be changed.
  */
-class PersonalConnectorRunner extends ConnectorPageRunner {
-  override listRegisteredHosts(_token: string): Promise<HostListFetchResult> {
-    return Promise.resolve({ kind: "ok", response: { hosts: [] } });
-  }
-
-  override listEnvironments(
-    _token: string,
-  ): Promise<EnvironmentDirectoryResult> {
-    return Promise.resolve({
-      kind: "ok",
-      list: {
-        environments: [
-          {
-            environmentId: ENVIRONMENT_ID,
-            ownerKind: "user",
-            ownerId: OWNER_ID,
-            roomId: "room-a",
-            label: "Personal",
-            effectiveRole: "owner",
-            kind: "personal",
-            hostCount: 1,
-            providerHandle: null,
-          },
-        ],
-      },
-    });
-  }
-}
-
-const runner = new PersonalConnectorRunner({
+const runner = new ConnectorPageRunner({
+  environments: [
+    {
+      environmentId: ENVIRONMENT_ID,
+      ownerKind: "user",
+      ownerId: OWNER_ID,
+      roomId: "room-a",
+      kind: "personal",
+      providerHandle: null,
+      effectiveRole: "owner",
+      hostCount: 1,
+      label: "Personal",
+    },
+  ],
   localHost: {
     hostId: HOST_ID,
     websocketUrl: "ws://127.0.0.1:9/rpc",
@@ -277,7 +259,6 @@ const runner = new PersonalConnectorRunner({
     displayName: "This computer",
     availability: "available",
   },
-  environments: [],
   onRequest: (request) => {
     if (!holdListRead || !request.url.endsWith("/connector-services"))
       return world.respond(request);

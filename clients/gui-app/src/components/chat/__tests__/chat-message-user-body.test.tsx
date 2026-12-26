@@ -3154,6 +3154,22 @@ describe("<UserMessageBody /> a message from a place outside", () => {
     botsInARow: null,
   };
 
+  const SLACK_PRIYA = { displayName: "Priya Shah", provider: "slack" };
+  const GITHUB_PRIYA = {
+    displayName: "Priya Shah",
+    provider: "github",
+    detail: "Admin access to acme/web.",
+  };
+  const PULL: typeof PLACE = {
+    ...PLACE,
+    id: "repo:1001",
+    name: "acme/web",
+    kind: "project",
+    thread: "#42",
+    threadTitle: "Retry failed payments",
+    message: "issuecomment-1",
+  };
+
   function outsideMessage(
     external: Partial<NonNullable<ChatMessageModel["externalMessage"]>>,
   ): ChatMessageModel {
@@ -3166,7 +3182,7 @@ describe("<UserMessageBody /> a message from a place outside", () => {
         ],
       },
       externalMessage: {
-        sender: { displayName: "Priya Shah", provider: "slack" },
+        sender: SLACK_PRIYA,
         replyable: true,
         late: false,
         place: PLACE,
@@ -3178,8 +3194,8 @@ describe("<UserMessageBody /> a message from a place outside", () => {
   /** The line beside the service's mark. */
   function headLine(message: ChatMessageModel): string | undefined {
     render(<UserMessageBody actions={null} message={message} />);
-    return screen.getByRole("img", { name: "Slack" }).nextElementSibling
-      ?.textContent;
+    return screen.getByRole("img", { name: /^(Slack|GitHub)$/ })
+      .nextElementSibling?.textContent;
   }
 
   it.each([
@@ -3212,6 +3228,48 @@ describe("<UserMessageBody /> a message from a place outside", () => {
         },
       },
       line: "Priya Shah · #eng · from Acme Inc",
+    },
+    {
+      where: "a GitHub conversation, saying nothing of a writer with access",
+      external: { sender: GITHUB_PRIYA, place: PULL },
+      line: "Priya Shah · acme/web #42",
+    },
+    {
+      where: "a GitHub writer without write access",
+      external: {
+        sender: {
+          displayName: "dan-kim",
+          provider: "github",
+          detail: "No write access to acme/web.",
+        },
+        place: PULL,
+      },
+      line: "dan-kim · acme/web #42 · no write access to acme/web",
+    },
+    {
+      where: "a review by a writer without access to a dotted repository",
+      external: {
+        sender: {
+          displayName: "dan-kim",
+          provider: "github",
+          detail:
+            "No write access to acme/web.js. GitHub doesn't say whether an app wrote this for them.",
+        },
+        place: { ...PULL, name: "acme/web.js" },
+      },
+      line: "dan-kim · acme/web.js #42 · no write access to acme/web.js",
+    },
+    {
+      where: "a repository too long for GitHub's line to name",
+      external: {
+        sender: {
+          displayName: "dan-kim",
+          provider: "github",
+          detail: "No write access to this repository.",
+        },
+        place: PULL,
+      },
+      line: "dan-kim · acme/web #42 · no write access to this repository",
     },
     {
       where: "a place the service gave no name",
@@ -3380,6 +3438,8 @@ describe("<UserMessageBody /> a message from a place outside", () => {
     readonly words: boolean;
     /** Set where the place is not `#eng`. */
     readonly place?: typeof PLACE;
+    /** Set where the writer is not in Slack. */
+    readonly sender?: typeof GITHUB_PRIYA;
   }>([
     {
       note: { kind: "paused", from: FROM, to: TO },
@@ -3494,6 +3554,34 @@ describe("<UserMessageBody /> a message from a place outside", () => {
     },
     {
       note: { kind: "edited" },
+      sender: GITHUB_PRIYA,
+      place: PULL,
+      line: "Priya Shah edited a message in acme/web #42",
+      words: true,
+    },
+    {
+      note: { kind: "level", level: "replies" },
+      sender: GITHUB_PRIYA,
+      place: PULL,
+      line: "Priya Shah set “Retry failed payments” in acme/web #42 to People’s replies",
+      words: false,
+    },
+    {
+      note: { kind: "level", level: "replies" },
+      sender: GITHUB_PRIYA,
+      place: { ...PULL, threadTitle: null },
+      line: "Priya Shah set acme/web #42 to People’s replies",
+      words: false,
+    },
+    {
+      note: { kind: "given_back", level: null },
+      sender: GITHUB_PRIYA,
+      place: { ...PULL, threadTitle: null },
+      line: "acme/web #42 is the bot’s again",
+      words: false,
+    },
+    {
+      note: { kind: "edited" },
       place: { ...PLACE, kind: "direct", name: "Priya Shah" },
       line: "Priya Shah edited a direct message",
       words: true,
@@ -3504,11 +3592,19 @@ describe("<UserMessageBody /> a message from a place outside", () => {
       line: "Priya Shah edited a message in #eng",
       words: true,
     },
-  ])("says $line", ({ note, place, line, words }) => {
-    expect(headLine(outsideMessage({ note, place: place ?? PLACE }))).toBe(
-      line,
-    );
-    const head = screen.getByRole("img", { name: "Slack" }).nextElementSibling;
+  ])("says $line", ({ note, place, sender, line, words }) => {
+    expect(
+      headLine(
+        outsideMessage({
+          note,
+          place: place ?? PLACE,
+          sender: sender ?? SLACK_PRIYA,
+        }),
+      ),
+    ).toBe(line);
+    const head = screen.getByRole("img", {
+      name: /^(Slack|GitHub)$/,
+    }).nextElementSibling;
     expect(
       screen
         .queryAllByText("New words")

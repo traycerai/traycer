@@ -32,7 +32,7 @@ function besideReceiver(
   row: ConnectorPlaceRow,
   provider: PlacesProvider,
 ): string | null {
-  // An issue's key already says which project it is in.
+  // An issue’s key already says which project it is in.
   if (provider === "jira") return null;
   const { posts } = row;
   switch (listeningWords(provider).beside) {
@@ -44,10 +44,22 @@ function besideReceiver(
         : `${posts.count.toLocaleString()}${posts.more ? "+" : ""} today`;
     case "posts": {
       const inPlace = threadPlace(row);
-      if (inPlace !== null) return `in ${inPlace}`;
+      if (inPlace !== null) {
+        if (provider === "github")
+          return [inPlace, row.thread].filter(Boolean).join(" ");
+        return listeningWords(provider).threadOf === null
+          ? `in ${inPlace}`
+          : null;
+      }
       return posts === null ? null : postsIn24h(posts);
     }
   }
+}
+
+/** The setter stands on the line of a service that has `oneLine`. */
+function besideCut(row: ConnectorPlaceRow, oneLine: boolean): BesideCut {
+  if (row.thread !== null) return "first";
+  return oneLine ? "alike" : "never";
 }
 
 /** Who set `row`'s level: "Set by Mia Chen". */
@@ -57,21 +69,22 @@ function setterOf({ setBy }: ConnectorPlaceRow, names: boolean): string | null {
   return `${setBy.how === "set" ? "Set by" : "Asked by"} ${who}`;
 }
 
+/**
+ * What gives way on a line that is too narrow: a count never does, a place
+ * does before the receiver, and a person's name does along with it.
+ */
+type BesideCut = "never" | "first" | "alike";
+
 /** Who gets the messages, by the name the task's own chat list has. */
-export function ListeningReceiver(props: {
+export function ReceiverLine(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
-  /** Null: the bot. */
+  /** Null for the bot itself. */
   readonly receiverChatId: string | null;
-  /** Said after the name. */
   readonly beside: string | null;
-  /** `beside` is a name, which may be cut, and no count. */
-  readonly cutsBeside: boolean;
-  /** Its row is a thread's, whose place is cut before the receiver. */
-  readonly thread: boolean;
+  readonly cut: BesideCut;
 }): ReactNode {
-  const { bot, provider, beside, thread } = props;
-  const { receiverThread } = listeningWords(provider);
+  const { bot, provider, beside, cut } = props;
   const chatId = props.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
   const title = useMaybeEpicStore(
@@ -83,9 +96,9 @@ export function ListeningReceiver(props: {
       {role === null ? (
         <SharedReceiver
           bot={bot}
+          provider={provider}
           chatId={chatId}
-          thread={thread}
-          threadWord={receiverThread}
+          cut={cut}
         />
       ) : (
         <>
@@ -96,11 +109,11 @@ export function ListeningReceiver(props: {
             mascotSize={14}
           />
           <ReceiverLink
-            thread={thread}
+            cut={cut}
             onOpen={() => openTaskChat(bot.taskId, chatId, null)}
           >
             {role === "thread"
-              ? receiverThread
+              ? listeningWords(provider).receiverThread
               : displayTitle(title, role === "bot" ? "bot" : "agent")}
           </ReceiverLink>
         </>
@@ -109,7 +122,7 @@ export function ListeningReceiver(props: {
         <span
           className={cn(
             "whitespace-pre",
-            thread || props.cutsBeside ? "min-w-0 truncate" : "shrink-0",
+            cut === "never" ? "shrink-0" : "min-w-0 truncate",
           )}
         >
           {` · ${beside}`}
@@ -147,11 +160,11 @@ function Title(props: {
  */
 function SharedReceiver(props: {
   readonly bot: ConnectorBotKey;
+  readonly provider: PlacesProvider;
   readonly chatId: string;
-  readonly thread: boolean;
-  readonly threadWord: string;
+  readonly cut: BesideCut;
 }): ReactNode {
-  const { bot, chatId, thread } = props;
+  const { bot, provider, chatId, cut } = props;
   const open = useOpenCloudTaskChat(bot.taskId, null);
   const chat = useTaskCloudChats(bot.taskId)?.find(
     ({ identity }) =>
@@ -170,10 +183,10 @@ function SharedReceiver(props: {
         mascotSize={14}
       />
       <ReceiverLink
-        thread={thread}
+        cut={cut}
         onOpen={() => open(chat, name, kind === "bot" ? "bots" : "side")}
       >
-        {kind === "thread" ? props.threadWord : name}
+        {kind === "thread" ? listeningWords(provider).receiverThread : name}
       </ReceiverLink>
     </>
   );
@@ -189,7 +202,7 @@ function sharedMark(
 }
 
 function ReceiverLink(props: {
-  readonly thread: boolean;
+  readonly cut: BesideCut;
   readonly onOpen: () => void;
   readonly children: ReactNode;
 }): ReactNode {
@@ -199,9 +212,8 @@ function ReceiverLink(props: {
       type="button"
       className={cn(
         "ml-1.5 min-w-0 truncate text-foreground underline decoration-foreground/35 underline-offset-3 outline-none hover:decoration-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:py-1",
-        // A count alone is never cut, and a thread's place is cut before its
-        // receiver, which leaves room for its mark alone.
-        props.thread && "max-w-[calc(100%-1.25rem)] shrink-0",
+        // Room for its mark alone.
+        props.cut === "first" && "max-w-[calc(100%-1.25rem)] shrink-0",
       )}
       onClick={(event) => leaveSettings(props.onOpen, event.currentTarget)}
     >
@@ -245,13 +257,12 @@ export function ListeningRow(props: {
           group={props.dense ? null : placeGroup(row)}
         />
         {untouched ? null : (
-          <ListeningReceiver
+          <ReceiverLine
             bot={bot}
             provider={provider}
             receiverChatId={row.receiverChatId}
             beside={besideReceiver(row, provider)}
-            cutsBeside={words.beside === "setter"}
-            thread={row.thread !== null}
+            cut={besideCut(row, words.beside === "setter")}
           />
         )}
         {setter === null ? null : (

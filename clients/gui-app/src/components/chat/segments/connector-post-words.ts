@@ -4,7 +4,11 @@ import {
   capitalized,
   threadNumber,
 } from "@/components/chat/external-sender-label";
-import { placeName } from "@/components/task-bots/bot-channels/listening/listening-names";
+import {
+  conversationName,
+  conversationNumber,
+  placeName,
+} from "@/components/task-bots/bot-channels/listening/listening-names";
 
 /**
  * Where a post went, as its line names it: the thread's short name ("KAN-9"),
@@ -14,15 +18,17 @@ import { placeName } from "@/components/task-bots/bot-channels/listening/listeni
 export function postPlaceName({
   place,
   provider,
+  thread,
   threadReference,
 }: ConnectorPostStamp): string {
-  const unnamed =
-    place.name.length === 0 ||
-    (provider === "telegram" && place.kind === "direct");
+  const name =
+    provider === "telegram" && place.kind === "direct"
+      ? ""
+      : conversationName(place.name, provider === "github" ? thread : null);
   return (
     threadReference ??
     place.threadKey ??
-    (unnamed ? connectorProviderLabel(provider) : place.name)
+    (name || connectorProviderLabel(provider))
   );
 }
 
@@ -56,8 +62,13 @@ export function postFailureText(
       return `Not in ${placeName(name, kind)}. Add ${botName} there in ${service}.`;
     case "place_archived":
       return `${name || capitalized(placeName(name, kind))} is archived`;
-    case "refused":
-      return post.reason ?? `${service} refused it`;
+    case "refused": {
+      const reason = post.reason ?? `${service} refused it`;
+      return post.provider !== "github" ||
+        conversationNumber(post.thread) === null
+        ? reason
+        : `Not sent to ${postPlaceName(post)}. ${reason}`;
+    }
     case "no_answer":
     case null:
       return post.threadReference === undefined

@@ -8,6 +8,7 @@ export function mentionsAnswer(canEdit: boolean): BotConnectorSettingsResult {
       mentions: [],
       chatMentions: null,
       waitingNames: [],
+      githubRemoved: false,
       canEdit,
     },
   };
