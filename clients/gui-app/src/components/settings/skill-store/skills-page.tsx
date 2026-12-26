@@ -51,8 +51,9 @@ import {
 import {
   shownOverList,
   goneFromLists,
-  heldAsk,
-  openOfAsk,
+  askStanding,
+  endedReads,
+  type AskedList,
   selectedWriteId,
   isListed,
   reviewPositionOf,
@@ -77,7 +78,6 @@ import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import type {
   DeletedSkill,
-  ListedSkill,
   SkillDerivation,
   SkillList,
   SkillOwner,
@@ -577,10 +577,6 @@ function ReviewBack(props: { readonly onClose: () => void }): ReactNode {
   ) : null;
 }
 
-interface SkillListState {
-  readonly data: SkillListAnswer | undefined;
-}
-
 interface PageSelection {
   readonly shown: ShownOverList | null;
   /** Where the open review stands among the changes Needs approval lists. */
@@ -600,7 +596,7 @@ interface PageSelection {
 
 function usePageSelection(input: {
   readonly environmentId: string;
-  readonly listState: SkillListState | undefined;
+  readonly listState: AskedList | undefined;
   /** What Needs approval lists, which a review steps through. */
   readonly waiting: readonly WaitingRow[] | undefined;
   readonly listStatus: SkillListsStatus;
@@ -622,7 +618,7 @@ function usePageSelection(input: {
   const list = listState?.data;
   const { clearReview } = useBellReview({
     environmentId,
-    skills: list?.skills,
+    listState,
     deletedRows,
     setTab,
     openAsked: (asked) => {
@@ -779,76 +775,72 @@ function reviewOf(
   );
 }
 
-/** What the bell or a chat's card asks this page to open, until it is opened or let go. */
+/**
+ * What the bell or a chat's card asks this page to open. It opens from the list
+ * the page holds, with the page's reads behind it, as a pressed row does. What
+ * that list does not show waits for the list to be read again: then it opens,
+ * or has gone meanwhile. A read that failed opens nothing.
+ */
 function useBellReview(input: {
   readonly environmentId: string;
-  /** The skills the page holds; undefined until its list is read, and when it was refused. */
-  readonly skills: readonly ListedSkill[] | undefined;
+  readonly listState: AskedList | undefined;
   readonly deletedRows: readonly DeletedRow[] | undefined;
   readonly setTab: (tab: SkillsPageTab) => void;
   readonly openAsked: (asked: OpenOverList) => void;
 }): { readonly clearReview: () => void } {
-  const { environmentId, skills, deletedRows, setTab, openAsked } = input;
+  const { environmentId, listState, deletedRows, setTab, openAsked } = input;
   const list = useSkillListQuery(environmentId);
   const deleted = useDeletedSkillsQuery(environmentId);
   const asked = useSkillReviewAsked(environmentId);
-  const [review, setReview] = useState<SkillReviewIntent | null>(null);
-  if (asked !== null && asked.id !== review?.id) {
-    setReview(asked);
+  const [pending, setPending] = useState<{
+    readonly ask: SkillReviewIntent;
+    readonly readsBefore: number;
+  } | null>(null);
+  const [goneAskId, setGoneAskId] = useState<number | null>(null);
+  if (asked !== null && asked.id !== pending?.ask.id) {
+    setPending({ ask: asked, readsBefore: endedReads(listState) });
     setTab(asked.review.opens.kind === "review" ? "needs-approval" : "skills");
   }
-  const askedId = asked?.id ?? null;
-  // What an ask opens is read again behind it, as for a pressed row. The page
-  // that was opened for the ask has begun both reads already.
-  const rereadBehind = useEffectEvent(() => {
-    void list.refetch({ cancelRefetch: false });
-    void deleted.refetch({ cancelRefetch: false });
+  const standing =
+    pending === null
+      ? null
+      : askStanding(
+          pending.ask.review,
+          listState,
+          deletedRows,
+          pending.readsBefore,
+        );
+  // The page that was opened for the ask has begun both reads already, and
+  // these join them. Only where they decide what opens do they begin anew: a
+  // read from before the ask may not know of it yet.
+  const reread = useEffectEvent(() => {
+    const cancelRefetch = standing?.kind !== "held";
+    void list.refetch({ cancelRefetch });
+    void deleted.refetch({ cancelRefetch });
   });
+  const askedId = asked?.id ?? null;
   useEffect(() => {
     if (askedId === null) return;
+    reread();
     acknowledgeSettingsOpenIntent(askedId);
-    rereadBehind();
   }, [askedId]);
-  // Once the store has let go of it, or the check above would take it again.
-  const pending = asked === null && skills !== undefined ? review : null;
-  const held =
-    pending === null || skills === undefined
-      ? null
-      : heldAsk(pending.review, skills, deletedRows);
-  if (pending !== null && held !== null) {
-    setReview(null);
-    if (skillReviewStillAsked(pending)) openAsked(held);
+  // Not before the store has let go of it, or the check above takes it again.
+  if (
+    asked === null &&
+    pending !== null &&
+    standing !== null &&
+    standing.kind !== "reading"
+  ) {
+    setPending(null);
+    if (skillReviewStillAsked(pending.ask)) {
+      if ("opens" in standing) openAsked(standing.opens);
+      else if (standing.kind === "gone") setGoneAskId(pending.ask.id);
+    }
   }
-  // A read from before the ask must not say that what it asks for is gone, so
-  // these begin anew. Only Deleted holds a skill removed since.
-  const readAnew = useEffectEvent((unheld: SkillReviewIntent) =>
-    Promise.all([
-      list.refetch(),
-      unheld.review.opens.kind === "history" ? deleted.refetch() : null,
-    ]),
-  );
-  const answer = useEffectEvent(
-    (unheld: SkillReviewIntent, read: readonly ListedSkill[] | undefined) => {
-      setReview(null);
-      if (!skillReviewStillAsked(unheld) || read === undefined) return;
-      const opens = openOfAsk(unheld.review, read);
-      if (opens === null) sayChangedWhileLooking();
-      else openAsked(opens);
-    },
-  );
-  const unheld = held === null ? pending : null;
   useEffect(() => {
-    if (unheld === null) return undefined;
-    let current = true;
-    void readAnew(unheld).then(([read]) => {
-      if (current)
-        answer(unheld, read.isSuccess ? read.data?.skills : undefined);
-    });
-    return () => {
-      current = false;
-    };
-  }, [unheld]);
-  return { clearReview: () => setReview(null) };
+    if (goneAskId !== null) sayChangedWhileLooking();
+  }, [goneAskId]);
+  return { clearReview: () => setPending(null) };
 }
 
 /** How many skills wait, beside the tab's name; nothing at zero, as in the sidebar. */

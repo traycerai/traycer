@@ -1,3 +1,4 @@
+import type { QueryState } from "@tanstack/react-query";
 import type {
   ListedSkill,
   SkillList,
@@ -176,14 +177,61 @@ function reviewOfRow(row: WaitingRow | undefined): ReviewSelection | null {
       };
 }
 
+/** What an ask reads of the page's list: the list, and how its reads stand. */
+export type AskedList = Pick<
+  QueryState<SkillList | null>,
+  | "data"
+  | "status"
+  | "fetchStatus"
+  | "isInvalidated"
+  | "dataUpdateCount"
+  | "errorUpdateCount"
+>;
+
+/** How many reads of the list have ended, in an answer or not. */
+export function endedReads(list: AskedList | undefined): number {
+  return list === undefined ? 0 : list.dataUpdateCount + list.errorUpdateCount;
+}
+
 /**
- * What the bell's or a chat card's ask opens over `skills`, or null when they
- * do not hold it: the skill while listed, and a review while its change still
- * waits, for an admin or a member, who sees it without Accept or Decline.
- * History is asked of a skill the list may no longer hold, one removed since,
- * so the page's reads of the list and of Deleted decide what it shows.
+ * Where an ask of the bell's or a chat card's stands. `held`: the page's reads
+ * show it already. Anything else is only said by a read that ended after the
+ * ask (`readsBefore`, the {@link endedReads} when it came), since a write that
+ * lands meanwhile drops the read on its way for one of its own: `listed` and
+ * `gone` by that list, `unread` when it failed or was refused.
  */
-export function openOfAsk(
+export type AskStanding =
+  | { readonly kind: "held" | "listed"; readonly opens: OpenOverList }
+  | { readonly kind: "reading" | "gone" | "unread" };
+
+export function askStanding(
+  asked: SkillReviewAsked,
+  list: AskedList | undefined,
+  deleted: readonly DeletedRow[] | undefined,
+  readsBefore: number,
+): AskStanding {
+  const skills = list?.data?.skills ?? null;
+  const opens = skills === null ? null : openOfAsk(asked, skills);
+  if (
+    opens !== null &&
+    shownOverList(opens, skills ?? [], [], deleted) !== null
+  )
+    return { kind: "held", opens };
+  if (list?.fetchStatus !== "idle" || endedReads(list) <= readsBefore)
+    return { kind: "reading" };
+  if (skills === null || list.status !== "success" || list.isInvalidated)
+    return { kind: "unread" };
+  return opens === null ? { kind: "gone" } : { kind: "listed", opens };
+}
+
+/**
+ * What an ask opens over `skills`, or null when they do not hold it: the skill
+ * while listed, and a review while its change still waits, for an admin or a
+ * member, who sees it without Accept or Decline. History is asked of a skill
+ * the list may no longer hold, one removed since, so the page's reads of the
+ * list and of Deleted decide what it shows.
+ */
+function openOfAsk(
   asked: SkillReviewAsked,
   skills: readonly ListedSkill[],
 ): OpenOverList | null {
@@ -196,16 +244,6 @@ export function openOfAsk(
   return skill.waiting.some((change) => change.version === opens.version)
     ? { kind: "review", skillId, version: opens.version, fromSkill: false }
     : null;
-}
-
-/** What an ask opens where the page's reads show it already, or null while they do not. */
-export function heldAsk(
-  asked: SkillReviewAsked,
-  skills: readonly ListedSkill[],
-  deleted: readonly DeletedRow[] | undefined,
-): OpenOverList | null {
-  const opens = openOfAsk(asked, skills);
-  return shownOverList(opens, skills, [], deleted) === null ? null : opens;
 }
 
 /**
