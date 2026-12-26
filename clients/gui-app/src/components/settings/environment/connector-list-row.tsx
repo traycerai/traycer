@@ -255,6 +255,7 @@ export function ConnectorStatus(props: {
 }
 
 export interface ConnectorMenuItem {
+  readonly disabled?: boolean;
   readonly label: string;
   /** What else it changes, under its label. */
   readonly detail?: string | null;
@@ -426,7 +427,7 @@ export function ConnectorMenu(props: {
                 ) : null}
                 <DropdownMenuItem
                   variant={item.destructive ? "destructive" : "default"}
-                  disabled={inert}
+                  disabled={inert || item.disabled === true}
                   onSelect={() => {
                     openedPanel.current = item.opensPanel;
                     if (trigger.current !== null)
