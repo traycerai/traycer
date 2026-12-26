@@ -38,7 +38,6 @@ import type {
   useStagedSandboxHandoff,
   useStagedSandboxSend,
 } from "@/components/composer/use-staged-sandbox-send";
-import type { SandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -190,7 +189,14 @@ vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => {
     check: () => testState.stagedNotice,
     beforeSend: () => testState.beforeStagedSend(),
   };
-  return { useStagedSendSignInCheck: () => signInCheck };
+  return {
+    useStagedSendSignInCheck: (input: {
+      readonly onOpenTerminalInstead: () => void;
+    }) => {
+      testState.openTerminalInstead = input.onOpenTerminalInstead;
+      return signInCheck;
+    },
+  };
 });
 
 interface PlacementTargetShape {
@@ -222,7 +228,7 @@ type StagedHandoffInput = Parameters<typeof useStagedSandboxHandoff>[0];
 
 const testState = vi.hoisted(() => ({
   /** What the modal hands its workspace controls to stage a sandbox with. */
-  sandboxStaging: null as SandboxStagingSurface | null,
+  openTerminalInstead: null as (() => void) | null,
   /** What the staged send's catalogue check says: `null` lets it through. */
   stagedNotice: null as ComposerHostNoticeState | null,
   beforeStagedSend: vi.fn<() => Promise<ComposerHostNoticeState | null>>(),
@@ -758,12 +764,7 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
   () => ({
-    ActiveHostWorkspaceControls: (props: {
-      readonly sandboxStaging: SandboxStagingSurface | null;
-    }) => {
-      testState.sandboxStaging = props.sandboxStaging;
-      return null;
-    },
+    ActiveHostWorkspaceControls: () => null,
   }),
 );
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
@@ -1093,7 +1094,7 @@ afterEach(() => {
   testState.stagedSendInput = null;
   testState.stagedHandoffInput = null;
   testState.stagedNotice = null;
-  testState.sandboxStaging = null;
+  testState.openTerminalInstead = null;
   testState.bodyMounts = 0;
   testState.bodyUnmounts = 0;
   testState.editorContent = null;
@@ -1367,8 +1368,8 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     act(() => {
       useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, TEAM_SANDBOX);
     });
-    const openTerminalInstead = testState.sandboxStaging?.openTerminalInstead;
-    if (openTerminalInstead === null || openTerminalInstead === undefined) {
+    const openTerminalInstead = testState.openTerminalInstead;
+    if (openTerminalInstead === null) {
       throw new Error("expected the modal to offer Open terminal instead");
     }
 
@@ -1871,8 +1872,8 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     act(() => {
       useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
     });
-    const openTerminalInstead = testState.sandboxStaging?.openTerminalInstead;
-    if (openTerminalInstead === null || openTerminalInstead === undefined) {
+    const openTerminalInstead = testState.openTerminalInstead;
+    if (openTerminalInstead === null) {
       throw new Error("expected the modal to offer Open terminal instead");
     }
 

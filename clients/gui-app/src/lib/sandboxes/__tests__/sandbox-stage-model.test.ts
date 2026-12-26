@@ -10,10 +10,8 @@ import {
 } from "@/lib/sandboxes/__tests__/sandbox-auto-sizing-fixture";
 import { describe, expect, it } from "vitest";
 import {
-  consequenceClauses,
+  shapeDisclosures,
   configurationShapeOptions,
-  type ConsequenceClause,
-  consequencesShownSubject,
   defaultStageShape,
   priceClause,
   configurationStageShape,
@@ -25,7 +23,7 @@ import {
   stageShapeDefaults,
   stageProviderForShape,
   stageSmallestShape,
-  type ConsequencesInput,
+  type StagePriceInput,
   type StageShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import {
@@ -39,7 +37,7 @@ import {
 const PERSONAL = { kind: "personal" } as const;
 const ACME = { kind: "team", teamId: "team-acme", teamName: "Acme" } as const;
 
-function input(overrides: Partial<ConsequencesInput>): ConsequencesInput {
+function input(overrides: Partial<StagePriceInput>): StagePriceInput {
   return {
     configuration: PERSONAL,
     price: {
@@ -50,25 +48,17 @@ function input(overrides: Partial<ConsequencesInput>): ConsequencesInput {
       offer: null,
     },
     needsCredits: false,
-    billingStarted: false,
     shortfallMc: 120,
-    audience: "private",
-    reachHost: null,
-    unmovedComputer: null,
     ...overrides,
   };
 }
 
-function kinds(clauses: readonly ConsequenceClause[]) {
-  return clauses.map((clause) => clause.kind);
-}
-
 describe("priceClause", () => {
   it("says the hourly price and whose credits pay", () => {
-    expect(priceClause(input({})).text).toBe(
+    expect(priceClause(input({}))).toBe(
       "$0.12 an hour while awake · uses your credits",
     );
-    const team = priceClause(input({ configuration: ACME })).text;
+    const team = priceClause(input({ configuration: ACME }));
     expect(team).toBe("$0.12 an hour while awake · uses Acme's credits");
     expect(team).not.toContain("your Acme");
   });
@@ -85,12 +75,12 @@ describe("priceClause", () => {
             offer: null,
           },
         }),
-      ).text,
+      ),
     ).toBe("from $0.12 an hour while awake · uses your credits");
   });
 
   it("asks for credits at a zero or short balance", () => {
-    expect(priceClause(input({ needsCredits: true })).text).toBe(
+    expect(priceClause(input({ needsCredits: true }))).toBe(
       "Not enough credits. $0.12 more starts this sandbox for an hour.",
     );
   });
@@ -113,7 +103,7 @@ describe("priceClause", () => {
         needsCredits: true,
         shortfallMc: 210,
       }),
-    ).text;
+    );
     expect(team).toBe(
       "pool-e2e-fixture's credits are short $0.21. $0.21 more starts this sandbox for an hour.",
     );
@@ -131,129 +121,31 @@ describe("priceClause", () => {
           needsCredits: true,
           shortfallMc: 210,
         }),
-      ).text,
+      ),
     ).toBe("Not enough credits. $0.21 more starts this sandbox for an hour.");
   });
 
   it("says what it bills by when the server prices no shape", () => {
-    expect(priceClause(input({ price: null })).text).toBe(
+    expect(priceClause(input({ price: null }))).toBe(
       "Billed by the hour while awake · uses your credits",
     );
   });
-
-  it("retains shortfall wording without a known shortfall amount, honors billingStarted, and handles unpriced team wakes", () => {
-    expect(
-      priceClause(
-        input({
-          configuration: ACME,
-          wakingName: "e2e-sbx-t1",
-          needsCredits: true,
-          shortfallMc: null,
-        }),
-      ).text,
-    ).toBe(
-      "Acme's credits don't cover an hour of this sandbox. $0.12 an hour while awake.",
-    );
-    expect(
-      priceClause(
-        input({
-          configuration: ACME,
-          wakingName: "e2e-sbx-t1",
-          needsCredits: true,
-          shortfallMc: 120,
-          price: null,
-        }),
-      ).text,
-    ).toBe(
-      "Acme's credits are short $0.12. $0.12 more starts this sandbox for an hour. Billed by the hour while awake.",
-    );
-    expect(
-      priceClause(
-        input({
-          configuration: ACME,
-          wakingName: "e2e-sbx-t1",
-          needsCredits: true,
-          billingStarted: true,
-          shortfallMc: 120,
-        }),
-      ).text,
-    ).toBe("Waking e2e-sbx-t1 uses Acme's credits. $0.12 an hour while awake.");
-  });
 });
 
-describe("consequenceClauses", () => {
-  it("is the price alone for a private personal task with nothing to reach or move", () => {
-    expect(kinds(consequenceClauses(input({})))).toEqual(["price"]);
-  });
-
-  it("adds the audience clause only when the task is shared", () => {
-    expect(kinds(consequenceClauses(input({ audience: "shared" })))).toEqual([
-      "price",
-      "audience",
-    ]);
-  });
-
-  it("adds the reach clause when the task holds a host of another configuration, naming it", () => {
-    const clauses = consequenceClauses(input({ reachHost: "Build box" }));
-    expect(kinds(clauses)).toEqual(["price", "reach"]);
-    expect(clauses[1].text).toContain("Build box");
-  });
-
-  it("adds the team and resting-storage clauses on a team", () => {
-    const clauses = consequenceClauses(input({ configuration: ACME }));
-    expect(kinds(clauses)).toEqual(["price", "team", "resting-storage"]);
-    expect(clauses[1].text).toBe(
-      "Everyone in Acme can use it; another member's agent can read what yours can.",
-    );
-  });
-
-  it("adds the move clause when a computer's settings have not moved, naming it", () => {
-    const clauses = consequenceClauses(input({ unmovedComputer: "MacBook" }));
-    expect(kinds(clauses)).toEqual(["price", "move"]);
-    expect(clauses[1].text).toBe(
-      "Starts with Personal's settings. MacBook's are not in Personal yet.",
-    );
-  });
-
-  it("keeps the spec's order when every clause applies", () => {
+describe("shapeDisclosures", () => {
+  it("keeps team access before shared task visibility and reach", () => {
     expect(
-      kinds(
-        consequenceClauses(
-          input({
-            configuration: ACME,
-            audience: "shared",
-            reachHost: "Build box",
-            unmovedComputer: "MacBook",
-          }),
-        ),
-      ),
+      shapeDisclosures(ACME, { audience: "shared", reachHost: "Build box" }),
     ).toEqual([
-      "price",
-      "audience",
-      "reach",
-      "team",
-      "resting-storage",
-      "move",
+      "Everyone in Acme can use it; another member's agent can read what yours can.",
+      expect.stringContaining("visible"),
+      expect.stringContaining("Build box"),
     ]);
   });
-
-  it("puts the add-credits price first, ahead of the rest", () => {
-    const clauses = consequenceClauses(
-      input({ configuration: ACME, needsCredits: true }),
-    );
-    expect(clauses[0].text).toMatch(/^Acme's credits are short/);
-    expect(clauses[0].text).not.toContain("allowance");
-    expect(clauses).toHaveLength(3);
-  });
-});
-
-describe("consequencesShownSubject", () => {
-  it("differs by configuration, audience and wording version, and is stable otherwise", () => {
-    const base = consequencesShownSubject(PERSONAL, "private", 1);
-    expect(consequencesShownSubject(PERSONAL, "private", 1)).toBe(base);
-    expect(consequencesShownSubject(ACME, "private", 1)).not.toBe(base);
-    expect(consequencesShownSubject(PERSONAL, "shared", 1)).not.toBe(base);
-    expect(consequencesShownSubject(PERSONAL, "private", 2)).not.toBe(base);
+  it("has no disclosures for a private personal task with no other hosts", () => {
+    expect(
+      shapeDisclosures(PERSONAL, { audience: "private", reachHost: null }),
+    ).toEqual([]);
   });
 });
 

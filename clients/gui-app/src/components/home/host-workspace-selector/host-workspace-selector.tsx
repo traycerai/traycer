@@ -176,8 +176,6 @@ import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-bu
 import { useRecentWorkspaces } from "./use-recent-workspaces";
 import { RecentWorkspacesSection } from "./recent-workspaces-section";
 
-import { ConsequencesBlock } from "@/components/composer/consequences-block";
-import { useOpenLandingStagedTerminal } from "@/components/composer/use-staged-sandbox-send";
 import {
   useSandboxStaging,
   type SandboxStaging,
@@ -404,11 +402,10 @@ function HomeSurface(props: HomeSurfaceProps) {
     props.draftId,
     namedHostId,
   );
-  const openTerminalInstead = useOpenLandingStagedTerminal(surfaceKey);
   // The landing composer creates the task, so there is none yet.
   const sandboxStaging = useMemo<SandboxStagingSurface>(
-    () => ({ surfaceKey, task: null, openTerminalInstead }),
-    [openTerminalInstead, surfaceKey],
+    () => ({ surfaceKey, task: null, stageAction: "send" }),
+    [surfaceKey],
   );
   const stagingKey = useMemo<WorktreeStagingKey>(
     () => ({
@@ -479,12 +476,8 @@ type ActiveHostWorkspaceControlsProps = {
   readonly layout: HostWorkspaceControlsLayout;
   readonly hostScope: HostWorkspaceControlsHostScope;
   readonly disabled: boolean;
-  /**
-   * A composer's sandbox staging (the sandboxes redesign): the picker offers
-   * New sandbox rows, a pick only stages, and the consequences block renders
-   * under the row. `null` for a surface that does not create work on a new
-   * host (the fork dialog).
-   */
+  /** A pick only stages a sandbox on surfaces that support it. */
+
   readonly sandboxStaging: SandboxStagingSurface | null;
   /** The chat starts with no folders, so only the computer is offered. */
   readonly folderless: boolean;
@@ -668,7 +661,7 @@ export function ActiveHostWorkspaceControls(
           // rows identically; only `view` differs.)
           intent="pin"
         />
-        <SandboxStagingExtras staging={staging} disabled={disabled} />
+        {staging?.sheet}
         {foldersHidden ? null : (
           <section
             aria-label="Folders"
@@ -739,7 +732,7 @@ export function ActiveHostWorkspaceControls(
         disabled={disabled}
         disabledReason={disabledReason}
       />
-      <SandboxStagingExtras staging={staging} disabled={disabled} />
+      {staging?.sheet}
     </>
   );
 }
@@ -958,32 +951,6 @@ function stagingComposer(
  */
 function sandboxIsStaged(staging: SandboxStaging | null): boolean {
   return staging !== null && staging.stage !== null;
-}
-
-/** The consequences block under the staged host, and the shape sheet. */
-function SandboxStagingExtras(props: {
-  readonly staging: SandboxStaging | null;
-  readonly disabled: boolean;
-}): ReactNode {
-  if (props.staging === null) return null;
-  return (
-    <>
-      {props.staging.consequences === null ? null : (
-        <ConsequencesBlock
-          input={props.staging.consequences}
-          onMoveFirst={null}
-          onOpenTerminalInstead={
-            props.disabled ? null : props.staging.openTerminalInstead
-          }
-          onChooseAnotherHost={
-            props.disabled ? null : props.staging.chooseAnotherHost
-          }
-          chooseAnotherHostLabel={props.staging.chooseAnotherHostLabel}
-        />
-      )}
-      {props.staging.sheet}
-    </>
-  );
 }
 
 function HomeWorkspaceRows(props: {

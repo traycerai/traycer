@@ -170,6 +170,7 @@ function OpeningChatBody(
           />
         </div>
       }
+      notices={null}
       computer={computer}
       nextMessage={nextMessage}
       stillGoesOut={useStillGoesOut(sendId)}

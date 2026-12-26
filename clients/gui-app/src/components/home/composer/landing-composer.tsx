@@ -1,3 +1,4 @@
+import type { SentStartPage } from "@/hooks/sandboxes/use-start-page-opening";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { PROFILE_DISABLED_HINT } from "@/components/providers/provider-profile-model";
 import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
@@ -324,14 +325,19 @@ function useSendFailureNotice(
   runtime: DraftRuntime | null,
   isSubmitting: boolean,
   {
+    chat,
+    line,
     notice: hostNotice,
     dismiss: dismissHostNotice,
   }: {
+    readonly chat: SentStartPage | null;
+    readonly line: ReactNode;
     readonly notice: ComposerHostNoticeState | null;
     readonly dismiss: () => void;
   },
 ): {
   readonly shown: ComposerHostNoticeState | null;
+  readonly line: ReactNode;
   readonly dismiss: () => void;
 } {
   const failure = usePendingTaskFailure(runtime?.pendingTask ?? null);
@@ -347,29 +353,44 @@ function useSendFailureNotice(
       isSubmitting &&
       actions.retryingActionId !== opening.clientActionId
     )
-      return { shown: hostNotice, dismiss: dismissHostNotice };
-    if (opening) {
       return {
-        shown: {
-          kind: "refused",
-          pending: actions.isPending,
-          message:
-            failure?.message ??
-            "Couldn’t confirm task creation. Retry to check.",
-          action: {
-            label: "Retry",
-            onAction: () => {
-              void actions.retryOpening(opening);
-            },
+        shown: hostNotice,
+        line,
+        dismiss: dismissHostNotice,
+      };
+    if (opening) {
+      const retry: ComposerHostNoticeState = {
+        kind: "refused",
+        pending: actions.isPending,
+        message:
+          failure?.message ?? "Couldn’t confirm task creation. Retry to check.",
+        action: {
+          label: "Retry",
+          onAction: () => {
+            void actions.retryOpening(opening);
           },
         },
+      };
+      const inTranscript = chat?.phase.kind === "unanswered";
+      return {
+        shown: inTranscript ? hostNotice : retry,
+        line: inTranscript ? (
+          <ComposerHostNotice notice={retry} onDismiss={dismissHostNotice} />
+        ) : (
+          line
+        ),
         dismiss: dismissHostNotice,
       };
     }
     if (failure === null || runtime === null)
-      return { shown: hostNotice, dismiss: dismissHostNotice };
+      return {
+        shown: hostNotice,
+        line,
+        dismiss: dismissHostNotice,
+      };
     const task = runtime.pendingTask;
     return {
+      line,
       shown: {
         kind: "refused",
         message: failure.message,
@@ -385,6 +406,8 @@ function useSendFailureNotice(
       },
     };
   }, [
+    chat,
+    line,
     dismissHostNotice,
     failure,
     hostNotice,
@@ -1882,12 +1905,11 @@ function ComputerLandingComposer(
     preparation: stagedSend.preparation,
   });
 
-  const notice = useSendFailureNotice(
-    actions,
-    runtime,
-    isSubmitting,
-    hostNotice,
-  );
+  const notice = useSendFailureNotice(actions, runtime, isSubmitting, {
+    ...hostNotice,
+    chat: startPage.opening,
+    line: stagedSend.line,
+  });
   // The staged worktree and branch choices name paths and refs of the machine
   // they were picked on, so a move this composer makes by itself lets go of
   // them there, and says so only if there were any. A pick keeps them. The
@@ -3094,7 +3116,7 @@ function ComputerLandingComposer(
         opening={startPage.opening}
         surfaceKey={composerSurfaceKey}
         isActive={activityEnabled}
-        line={stagedSend.line}
+        line={notice.line}
         notices={notices}
       >
         <SurfaceActivityProvider active={!startPage.waiting}>

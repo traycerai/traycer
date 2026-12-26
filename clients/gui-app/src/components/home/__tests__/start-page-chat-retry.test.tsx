@@ -44,10 +44,22 @@ describe("Retry on a Start page whose window moved to another computer", () => {
       expect(send.hasAttribute("disabled")).toBe(false);
     }, WAIT);
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await screen.findByTestId("start-page-chat", {}, WAIT);
+    const chat = await screen.findByTestId("start-page-chat", {}, WAIT);
+    const message = chat.querySelector("[data-user-message-display]");
+    if (message === null) throw new Error("Missing first message");
+    const status = await screen.findByTestId("sandbox-setup-line", {}, WAIT);
+    expect(
+      status.compareDocumentPosition(message) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(status.closest('[data-testid="chat-lower-dock"]')).toBeNull();
     await harness.sandboxReady();
     const retry = await screen.findByRole("button", { name: "Retry" }, WAIT);
 
+    expect(
+      retry.compareDocumentPosition(message) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(retry.closest('[data-testid="chat-lower-dock"]')).toBeNull();
     await harness.otherComputerListed();
     act(() => {
       useSurfaceHostSelectionStore

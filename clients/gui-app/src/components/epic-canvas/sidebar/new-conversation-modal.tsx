@@ -1810,7 +1810,7 @@ function ComputerNewConversationModalBody(
     epicId,
     newConversationSurfaceKey(epicId),
     hostId,
-    openTerminalInstead,
+    "send",
   );
   useNewConversationReturnedSandbox(epicId, hostId);
   const { hosts } = useHostOptions();

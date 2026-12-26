@@ -6011,7 +6011,6 @@ function PendingStopLine(props: {
   readonly name: string;
   readonly sandboxId: string;
   readonly configuration: StageConfiguration;
-  readonly costLine: string;
   readonly pending: boolean;
   readonly failed: boolean;
   readonly canWithdraw: boolean;
@@ -6061,7 +6060,6 @@ function PendingStopLine(props: {
       {props.place === "chat" && props.pending ? null : (
         // muted-fill-ok: the line renders on the chat canvas, not a raised surface
         <div className="mx-auto flex w-full min-w-0 flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3 text-ui-xs text-muted-foreground wrap-anywhere">
-          <p className="m-0">{props.costLine}</p>
           {failure !== null ? (
             <SandboxOperationFailure
               sandboxId={props.sandboxId}
@@ -6430,7 +6428,6 @@ function PendingStagedSendItem(props: {
         name={name}
         sandboxId={sandboxId}
         configuration={stage.target.configuration}
-        costLine={facts.costLine}
         {...stopProgress({
           asking: verb.isPending || activeVerbs > 0,
           failed: verb.error !== null || isStopFailure(stage.failure),

@@ -60,7 +60,6 @@ import {
   stagePrice,
   stageProviderForShape,
   stageSmallestShape,
-  type StagePrice,
 } from "@/lib/sandboxes/sandbox-stage-model";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
@@ -369,8 +368,8 @@ function shouldAnchorLandingTerminalToDraft(
 }
 
 /**
- * A terminal asked for on the landing composer's stage: the panel's `+` and
- * the staged block's `Open terminal instead`. The stage takes it as its first
+ * A terminal requested from the landing panel or an agent refusal.
+ * The stage takes it as its first
  * action, and the start page's terminal panel opens it on the sandbox once it
  * is awake (`handOff`); a sandbox that is up already opens it there now. The
  * same credit checks as a send, and no agent sign-in.
@@ -406,7 +405,7 @@ export function openLandingStagedTerminal(
   return ask;
 }
 
-/** {@link openLandingStagedTerminal} for the landing composer's staged block. */
+/** Open a terminal when the selected agent cannot run. */
 export function useOpenLandingStagedTerminal(surfaceKey: string): () => void {
   const runner = useStagedSandboxRunner();
   const windowSurfaceKey = useComposerSurfaceHostKey();
@@ -660,7 +659,7 @@ export function useStagedSandboxSend(input: {
   return {
     intercept,
     line,
-    preparation: facts?.canPrepare ? { run, costLine: facts.costLine } : null,
+    preparation: facts?.costLine ? { run, costLine: facts.costLine } : null,
   };
 }
 
@@ -747,14 +746,14 @@ function stagedTerminalOnly(
 }
 
 /**
- * The facts the setup line reads beyond its stage: the cost line, and for the
+ * The cost for an eligible early start and the facts the setup line needs. For the
  * shape refusal the region, the shape and whether a smaller one is affordable.
  * `terminalOnly` is the surface's to say. `null` while there is no stage.
  */
 export function useSetupLineFacts(
   stage: StagedSandbox | null,
   terminalOnly: boolean,
-): (SandboxSetupLineFacts & { readonly canPrepare: boolean }) | null {
+): (SandboxSetupLineFacts & { readonly costLine: string | null }) | null {
   const user = useAuthUser().data ?? null;
   const teamBalanceMc = useTeamBundleBalances();
   const catalogue = useSandboxCatalogue(stage !== null).data ?? null;
@@ -787,35 +786,11 @@ export function useSetupLineFacts(
     sandboxList.dataUpdatedAt,
     operation,
   );
-  // A resting sandbox of the person's costs what its row says.
-  const existingPrice = useMemo<StagePrice | null>(() => {
-    if (stage === null || stage.target.kind !== "existing") return null;
-    const sandboxId = stage.target.sandboxId;
-    const row = sandboxes?.find((candidate) => candidate.id === sandboxId);
-    return row === undefined || row.priceMcPerHour === null
-      ? null
-      : {
-          awakeMcPerHour: row.priceMcPerHour.awakeMc,
-          suspendedMcPerHour: row.priceMcPerHour.suspendedMc,
-          stoppedMcPerHour: row.priceMcPerHour.stoppedMc,
-          exact: true,
-          offer: row.priceMcPerHour.offer ?? null,
-        };
-  }, [sandboxes, stage]);
   return useMemo(() => {
     if (stage === null) return null;
     if (stage.target.kind === "existing" || catalogue === null) {
       return {
-        canPrepare: false,
-        costLine: priceClause({
-          configuration: stage.target.configuration,
-          price: existingPrice,
-          needsCredits: false,
-          billingStarted: false,
-          audience: "private",
-          reachHost: null,
-          unmovedComputer: null,
-        }).text,
+        costLine: null,
         regionLabel: "",
         shapeLabel: "",
         smallerShapeAffordable: false,
@@ -835,26 +810,25 @@ export function useSetupLineFacts(
       stageProviderForShape(catalogue, shape)?.regions.find(
         (candidate) => candidate.id === shape.region,
       ) ?? null;
-    return {
-      canPrepare:
-        (configuration.kind === "personal" ||
-          user?.teamSubscriptions.some(
-            ({ team }) => team.id === configuration.teamId,
-          ) === true) &&
-        price !== null &&
-        !stageNeedsCredits(
-          stageBalanceMc(user, configuration, teamBalanceMc),
-          price,
-        ),
-      costLine: priceClause({
-        configuration,
+    const canPrepare =
+      (configuration.kind === "personal" ||
+        user?.teamSubscriptions.some(
+          ({ team }) => team.id === configuration.teamId,
+        ) === true) &&
+      price !== null &&
+      !stageNeedsCredits(
+        stageBalanceMc(user, configuration, teamBalanceMc),
         price,
-        needsCredits: false,
-        billingStarted: false,
-        audience: "private",
-        reachHost: null,
-        unmovedComputer: null,
-      }).text,
+      );
+    return {
+      costLine: canPrepare
+        ? priceClause({
+            configuration,
+            price,
+            needsCredits: false,
+            shortfallMc: null,
+          })
+        : null,
       readinessLine,
       // A region the catalogue does not name is left unsaid, never its id.
       regionLabel: region === null ? "" : region.label,
@@ -879,7 +853,6 @@ export function useSetupLineFacts(
   }, [
     catalogue,
     readinessLine,
-    existingPrice,
     sandboxAwake,
     setupHeld,
     sandboxResting,

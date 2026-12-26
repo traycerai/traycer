@@ -794,8 +794,7 @@ function pickerWakeCheck(
  * outcome once, from the call that started it. On any answer the directory
  * and the host list are refreshed, after a wake until they show it, so a
  * woken host dials the moment it is listed `awake`. The wake's payer is said
- * before it, where the action that wakes it is offered (the consequences
- * block's payer clause), so it asks nothing here.
+ * in the picker.
  *
  * Imperative (a `MutationObserver` per call) because a picker learns the host
  * at pick time, while a hook's mutation key is fixed when it mounts. The

@@ -292,6 +292,33 @@ describe("rows that leave a Focused index", () => {
 });
 
 describe("telling the tile the rows are on the page", () => {
+  it("shows the first message header only when the start of the chat is loaded", async () => {
+    const prompt = userRow(0, "Ship it", DAY);
+    const reply = send(1, "assistant:reply", "All checks passed.", false);
+    const rows = [prompt, reply];
+    const skeleton = rows.map(entryFor);
+    const list = mount({
+      ...scene(null, [reply]),
+      transcriptWindow: focusedWindow(rows, [reply], skeleton),
+      firstMessageHeader: <span>Sandbox ready</span>,
+    });
+    await settle();
+    expect(screen.getByText("All checks passed.")).toBeTruthy();
+    expect(screen.queryByText("Sandbox ready")).toBeNull();
+
+    list.update({
+      messages: rows,
+      transcriptWindow: focusedWindow(rows, rows, skeleton),
+    });
+    await settle();
+    expect(
+      screen
+        .getByText("Sandbox ready")
+        .compareDocumentPosition(screen.getByText("Ship it")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   it("says so once the first row is drawn", async () => {
     let rowOnPage: boolean | null = null;
     mount({
