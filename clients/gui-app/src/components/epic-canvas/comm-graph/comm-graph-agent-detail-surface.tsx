@@ -12,7 +12,7 @@ import type {
   CommGraphAgentNode,
   CommGraphForeignEndOf,
 } from "@/lib/comm-graph/comm-graph-model";
-import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { commGraphEventTouchesAgent } from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphAgentDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-panel";
 import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
@@ -30,7 +30,7 @@ export interface CommGraphAgentDetailSurfaceProps {
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly epicId: string;
   readonly foreignEndOf: CommGraphForeignEndOf;
-  readonly held: Pick<CommGraphHeldFeed, "older" | "state">;
+  readonly held: CommGraphShownFeed;
   readonly initialHistoryCaughtUp: boolean;
   readonly canOpenAgentForEvent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: (event: CommGraphEvent) => boolean;

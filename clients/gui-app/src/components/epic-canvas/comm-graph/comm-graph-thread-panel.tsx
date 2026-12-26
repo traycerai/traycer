@@ -19,7 +19,7 @@ import type {
   CommGraphForeignEndOf,
   CommGraphPairRows,
 } from "@/lib/comm-graph/comm-graph-model";
-import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
 import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
@@ -30,7 +30,7 @@ export interface CommGraphThreadPanelProps {
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly foreignEndOf: CommGraphForeignEndOf;
-  readonly held: Pick<CommGraphHeldFeed, "state">;
+  readonly held: CommGraphShownFeed;
   readonly initialHistoryCaughtUp: boolean;
   readonly canOpenAgentForEvent: CommGraphJump["canOpenAgentForEvent"];
   readonly canJump: (event: CommGraphEvent) => boolean;
@@ -82,7 +82,7 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
       epicId={epicId}
       agentNames={agentNames}
       foreignEndOf={foreignEndOf}
-      heldState={held.state}
+      held={held}
       emptyLabel="No messages on this pair yet."
       olderNote={null}
       canOpenAgentForEvent={canOpenAgentForEvent}

@@ -24,12 +24,15 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphForeignEndOf } from "@/lib/comm-graph/comm-graph-model";
-import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import {
   commGraphCursorForEvent,
   commGraphEventKey,
   commGraphUpperBoundIndex,
 } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  commGraphIsShown,
+  type CommGraphShownFeed,
+} from "@/lib/comm-graph/comm-graph-transport";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
 import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
 import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
@@ -44,7 +47,10 @@ import {
   useCommGraphPanelStore,
   useCommGraphPanelWidthPx,
 } from "@/stores/epics/comm-graph-panel-store";
-import { useCommGraphJumps } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  useCommGraphCursor,
+  useCommGraphJumps,
+} from "@/stores/epics/comm-graph-timeline-store";
 import { cn } from "@/lib/utils";
 
 export interface CommGraphDetailPanelProps {
@@ -59,8 +65,8 @@ export interface CommGraphDetailPanelProps {
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly foreignEndOf: CommGraphForeignEndOf;
-  /** Where the position asked for stands: `events` are drawn at the shown one. */
-  readonly heldState: CommGraphHeldFeed["state"];
+  /** Tells whether `events` are the ones of the position asked for yet. */
+  readonly held: CommGraphShownFeed;
   readonly emptyLabel: string;
   /**
    * What stands before the oldest row, and in the place of `emptyLabel`; `null`
@@ -229,7 +235,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
     epicId,
     events,
     foreignEndOf,
-    heldState,
+    held,
     initialHistoryCaughtUp,
     olderNote,
     onClose,
@@ -243,16 +249,17 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   const panelWidthPx = useCommGraphPanelWidthPx();
   const eventListRef = useRef<HTMLDivElement | null>(null);
   const jumps = useCommGraphJumps(epicId);
-  const [held, setHeld] = useState(NOTHING_DRAWN);
+  const isShown = commGraphIsShown(held, useCommGraphCursor(epicId));
+  const [lastDrawn, setLastDrawn] = useState(NOTHING_DRAWN);
   // A move counts when it is made, and its rows can take longer to come. Until
   // they do, whatever changes here is the feed's doing.
   const drawn = nextDrawnRows(
-    held,
+    lastDrawn,
     events,
     initialHistoryCaughtUp,
-    heldState === "ready" ? jumps : held.jumps,
+    isShown ? jumps : lastDrawn.jumps,
   );
-  if (drawn !== held) setHeld(drawn);
+  if (drawn !== lastDrawn) setLastDrawn(drawn);
 
   // One step more at each end the reader is within a view's height of.
   const drawMore = (scroll: UIEvent<HTMLDivElement>) => {
@@ -267,7 +274,7 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
         ? drawn.end
         : Math.min(drawn.events.length, drawn.end + DRAWN_ROWS_STEP);
     if (start === drawn.start && end === drawn.end) return;
-    setHeld({ ...drawn, start, end });
+    setLastDrawn({ ...drawn, start, end });
   };
 
   // Chronology reads down the panel (oldest first), but the useful opening

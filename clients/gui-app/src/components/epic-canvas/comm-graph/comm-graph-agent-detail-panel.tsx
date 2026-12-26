@@ -24,7 +24,7 @@ import {
   type CommGraphAgentNode,
   type CommGraphForeignEndOf,
 } from "@/lib/comm-graph/comm-graph-model";
-import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
@@ -37,7 +37,7 @@ export interface CommGraphAgentDetailPanelProps {
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly foreignEndOf: CommGraphForeignEndOf;
-  readonly held: Pick<CommGraphHeldFeed, "older" | "state">;
+  readonly held: CommGraphShownFeed;
   /** Already filtered to this agent, in merged-array order. */
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly initialHistoryCaughtUp: boolean;
@@ -147,7 +147,7 @@ export function CommGraphAgentDetailPanel(
       epicId={epicId}
       agentNames={agentNames}
       foreignEndOf={foreignEndOf}
-      heldState={held.state}
+      held={held}
       emptyLabel={`No captured activity for this ${noun} yet. The graph records messages between agents and broker notices.`}
       olderNote={
         held.older === "more" ? "Earlier messages are not loaded" : null

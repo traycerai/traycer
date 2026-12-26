@@ -401,15 +401,18 @@ export function commGraphIsLogEmpty(
   );
 }
 
+/** What tells the position a feed draws from the one asked for. */
+export type CommGraphShownFeed = Pick<
+  CommGraphHeldFeed,
+  "events" | "older" | "opened" | "position" | "state"
+>;
+
 /**
  * Whether what is drawn is the position asked for. The feed's own `ready` is
  * about the position it last heard of, and `asked` can already be another one.
  */
 export function commGraphIsShown(
-  held: Pick<
-    CommGraphHeldFeed,
-    "events" | "older" | "opened" | "position" | "state"
-  >,
+  held: CommGraphShownFeed,
   asked: CommGraphTimeCursor | null,
 ): boolean {
   if (held.state !== "ready") return false;

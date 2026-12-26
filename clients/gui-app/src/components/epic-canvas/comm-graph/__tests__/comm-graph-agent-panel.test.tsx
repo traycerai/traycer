@@ -32,7 +32,13 @@ vi.mock(
 );
 
 import type { ReactNode } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommGraphAgentDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-panel";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -67,6 +73,8 @@ import {
   tileNavigation,
 } from "./comm-graph-jump-world";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
+import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
+import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 
 const EPIC_ID = "epic-graph-agent-panel";
 const NOTE = "Earlier messages are not loaded";
@@ -96,6 +104,9 @@ interface PanelInput {
   readonly agent: CommGraphAgentNode;
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly older: CommGraphHeldFeed["older"];
+  /** The position the feed's rows stand at, and whether it says they are in. */
+  readonly position: CommGraphHeldFeed["position"];
+  readonly state: CommGraphHeldFeed["state"];
   readonly foreignEndOf: CommGraphForeignEndOf;
   /** The hook that gives the header's button what it does. */
   readonly useOpener: () => (agent: CommGraphAgentNode) => void;
@@ -109,6 +120,8 @@ const EMPTY_PANEL: PanelInput = {
   agent: AGENT,
   events: [],
   older: "end",
+  position: null,
+  state: "ready",
   foreignEndOf: commGraphForeignEndAmong(new Set()),
   useOpener: useNoOpener,
 };
@@ -144,7 +157,11 @@ function renderPanel(input: PanelInput): {
         epicId={EPIC_ID}
         agentNames={names}
         foreignEndOf={current.foreignEndOf}
-        held={heldFeedOf({ older: current.older })}
+        held={heldFeedOf({
+          older: current.older,
+          position: current.position,
+          state: current.state,
+        })}
         events={current.events}
         initialHistoryCaughtUp
         canOpenAgentForEvent={all}
@@ -235,6 +252,33 @@ describe("the note on messages older than the ones held", () => {
     expect(screen.getByTestId("comm-graph-agent-panel-empty").textContent).toBe(
       text,
     );
+  });
+});
+
+describe("a position whose rows have not come yet", () => {
+  afterEach(() => {
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  it("opens at the newest of them once they come, though the feed still said ready", () => {
+    const old: PanelInput = { ...EMPTY_PANEL, events: numbered(1, 250) };
+    const { redraw } = renderPanel(old);
+    const asked = commGraphCursorForEvent(commGraphMessageOf({ id: 1300 }));
+
+    act(() => {
+      useCommGraphTimelineStore.getState().jumpToCursor(EPIC_ID, asked);
+    });
+    redraw({ ...old });
+    redraw({ ...old, state: "loading" });
+
+    expect(drawnRowCount()).toBe(100);
+    expect(row(151)).toBeDefined();
+
+    redraw({ ...old, events: numbered(1001, 1300), position: asked });
+
+    expect(drawnRowCount()).toBe(100);
+    expect(row(1201)).toBeDefined();
+    expect(row(1300)).toBeDefined();
   });
 });
 

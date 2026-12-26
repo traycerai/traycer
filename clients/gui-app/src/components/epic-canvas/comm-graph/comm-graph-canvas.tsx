@@ -48,7 +48,7 @@ import {
   type CommGraphForeignEndOf,
   type CommGraphPeerTaskStub,
 } from "@/lib/comm-graph/comm-graph-model";
-import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import {
   COMM_GRAPH_NODE_HEIGHT,
   COMM_GRAPH_NODE_WIDTH,
@@ -174,7 +174,7 @@ export interface CommGraphCanvasProps {
   readonly asOfEvents: ReadonlyArray<CommGraphEvent>;
   readonly foreignEndOf: CommGraphForeignEndOf;
   /** How far the held rows reach, and whether they are the ones asked for. */
-  readonly held: Pick<CommGraphHeldFeed, "older" | "state">;
+  readonly held: CommGraphShownFeed;
   readonly hosts: ReadonlyArray<CommGraphHostState>;
   /** Every source has delivered its initial bounded history. */
   readonly initialHistoryCaughtUp: boolean;

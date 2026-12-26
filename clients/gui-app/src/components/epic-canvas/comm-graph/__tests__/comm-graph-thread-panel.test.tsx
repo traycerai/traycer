@@ -888,6 +888,11 @@ function longPanel(
   );
 }
 
+/** A ready feed whose rows stand at `position`. */
+function heldAt(position: CommGraphTimeCursor | null) {
+  return heldFeedOf({ position });
+}
+
 /** The panel on the rows up to the epic's play position, as the tile cuts them. */
 function ReplayedPanel(props: {
   readonly events: ReadonlyArray<CommGraphEvent>;
@@ -897,7 +902,7 @@ function ReplayedPanel(props: {
     <LongPanel
       events={commGraphEventsAsOfCursor(props.events, cursor)}
       initialHistoryCaughtUp
-      held={HELD}
+      held={heldAt(cursor)}
     />
   );
 }
@@ -1460,7 +1465,7 @@ describe("CommGraphThreadPanel positions still loading", () => {
     expectDrawn(151, 250);
     expect(eventList().scrollTop).toBe(scrollTop);
 
-    rerender(panel(numberedEvents(1, 660), HELD));
+    rerender(panel(numberedEvents(1, 660), heldAt(cursorOn(660))));
 
     expectDrawn(561, 660);
     expect(eventList().scrollTop).toBe(bottomScrollTop());
@@ -1496,12 +1501,61 @@ describe("CommGraphThreadPanel positions still loading", () => {
     ({ from, shown, readerOn, asked, page }) => {
       jumpTo(from);
       const old = numberedEvents(...shown);
-      const { rerender } = render(panel(old, HELD));
+      const { rerender } = render(panel(old, heldAt(from)));
       readAt(readerOn);
 
       rerender(panel(old, HELD_LOADING));
       jumpTo(asked);
-      rerender(panel(numberedEvents(...page), HELD));
+      rerender(panel(numberedEvents(...page), heldAt(asked)));
+
+      expectDrawn(page[1] - 99, page[1]);
+      expect(eventList().scrollTop).toBe(bottomScrollTop());
+    },
+  );
+
+  it.each<{
+    readonly way: string;
+    readonly from: CommGraphTimeCursor | null;
+    readonly shown: readonly [number, number];
+    readonly readerOn: number;
+    readonly asked: CommGraphTimeCursor | null;
+    readonly page: readonly [number, number];
+  }>([
+    {
+      way: "on to a later page",
+      from: cursorOn(250),
+      shown: [1, 250],
+      readerOn: 180,
+      asked: cursorOn(1300),
+      page: [1001, 1300],
+    },
+    {
+      way: "back to an earlier page",
+      from: cursorOn(1300),
+      shown: [1001, 1300],
+      readerOn: 1250,
+      asked: cursorOn(250),
+      page: [1, 250],
+    },
+  ])(
+    "waits for the rows asked for while the feed still says ready, going $way",
+    ({ from, shown, readerOn, asked, page }) => {
+      jumpTo(from);
+      const old = numberedEvents(...shown);
+      const { rerender } = render(panel(old, heldAt(from)));
+      readAt(readerOn);
+      const drawn = messageRows().map((row) => row.dataset.testid);
+      const scrollTop = eventList().scrollTop;
+
+      // The position moves before the feed has heard of it.
+      jumpTo(asked);
+      rerender(panel(old, heldAt(from)));
+      rerender(panel(old, heldFeedOf({ state: "loading", position: from })));
+
+      expect(messageRows().map((row) => row.dataset.testid)).toEqual(drawn);
+      expect(eventList().scrollTop).toBe(scrollTop);
+
+      rerender(panel(numberedEvents(...page), heldAt(asked)));
 
       expectDrawn(page[1] - 99, page[1]);
       expect(eventList().scrollTop).toBe(bottomScrollTop());
@@ -1530,8 +1584,8 @@ describe("CommGraphThreadPanel positions still loading", () => {
 
     rerender(panel(SHOWN, HELD_LOADING));
     jumpTo(cursorOn(250));
-    rerender(panel(SHOWN, HELD));
-    rerender(panel(numberedEvents(1, 351), HELD));
+    rerender(panel(SHOWN, heldAt(cursorOn(250))));
+    rerender(panel(numberedEvents(1, 351), heldAt(cursorOn(250))));
 
     expectDrawn(151, 350);
     expect(placeOf(180)).toBe(0);
