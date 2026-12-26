@@ -2,9 +2,10 @@ import type { Element, Root, Text } from "hast";
 import { SKIP, visit } from "unist-util-visit";
 import { artifactEpicIdFromLinkPath } from "../links/artifact-link-path";
 import { classifyHref } from "../links/classify-href";
-import type { TrailingArtifactPathKind } from "../unfinished-artifact-tail";
 import { extractTextContent } from "./hast-utils";
 import { TRAYCER_ARTIFACT_PATH_TAG } from "./const";
+
+export type TrailingArtifactPathKind = "bare" | "code";
 
 const STRUCTURAL_WHITESPACE_PARENTS: ReadonlySet<string> = new Set([
   "blockquote",
@@ -41,7 +42,12 @@ export function rehypeTraycerArtifactReferences() {
       parent.children.splice(index, 1, ...parts);
       return index + parts.length;
     });
-    markTrailingArtifactReference(tree, trailingOrigins);
+    const trailing = findTrailingArtifactReference(tree, trailingOrigins);
+    if (trailing !== null) {
+      trailing.element.properties["data-trailing-path"] = trailing.kind;
+      trailing.element.properties["data-trailing-block"] =
+        trailingBlockSignature(tree);
+    }
   };
 }
 
@@ -110,15 +116,18 @@ function splitArtifactPaths(
 }
 
 /**
- * Stamps `data-trailing-path` on the single `<traycer-artifact-path>` sitting
- * at the very end of the block (allowing a bare trailing `.` sibling that may
- * still grow into a file extension while streaming). Every earlier reference in
- * the block is already terminated and never subscribes to streaming tail state.
+ * Finds the single `<traycer-artifact-path>` sitting at the deepest trailing
+ * leaf of the block (with only closing table/list/paragraph structure, or a
+ * lone trailing `.` that may still grow into a file extension while streaming,
+ * after it). Every earlier reference in the block is already terminated.
  */
-function markTrailingArtifactReference(
+function findTrailingArtifactReference(
   parent: Root | Element,
   trailingOrigins: WeakMap<Element, TrailingArtifactPathKind>,
-): void {
+): {
+  readonly element: Element;
+  readonly kind: TrailingArtifactPathKind;
+} | null {
   const ignoresInterTagWhitespace =
     parent.type === "root" || STRUCTURAL_WHITESPACE_PARENTS.has(parent.tagName);
   for (let index = parent.children.length - 1; index >= 0; index -= 1) {
@@ -134,20 +143,31 @@ function markTrailingArtifactReference(
           previous.tagName === TRAYCER_ARTIFACT_PATH_TAG &&
           trailingOrigins.get(previous) === "bare"
         ) {
-          previous.properties["data-trailing-path"] = "bare";
+          return { element: previous, kind: "bare" };
         }
       }
-      return;
+      return null;
     }
-    if (child.type !== "element") return;
+    if (child.type !== "element") return null;
     if (child.tagName === TRAYCER_ARTIFACT_PATH_TAG) {
       const kind = trailingOrigins.get(child);
-      if (kind !== undefined) {
-        child.properties["data-trailing-path"] = kind;
-      }
-      return;
+      return kind === undefined ? null : { element: child, kind };
     }
-    markTrailingArtifactReference(child, trailingOrigins);
-    return;
+    return findTrailingArtifactReference(child, trailingOrigins);
   }
+  return null;
+}
+
+function trailingBlockSignature(tree: Root): string {
+  const elements = tree.children.filter(
+    (child): child is Element => child.type === "element",
+  );
+  const rootTags = elements.map((child) => child.tagName).join(",");
+  const input = `${rootTags}:${extractTextContent(elements)}`;
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16);
 }

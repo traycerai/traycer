@@ -40,6 +40,7 @@ const TRAYCER_TAG_ATTRIBUTES: Schema["attributes"] = {
     "data-line",
     "data-col",
     "data-trailing-path",
+    "data-trailing-block",
   ],
   [TRAYCER_CHAT_TAG]: ["data-epic-id", "data-chat-id", "data-title"],
   [TRAYCER_AGENT_TAG]: ["data-agent-id", "data-display"],

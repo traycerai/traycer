@@ -16,7 +16,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import { AgentReferenceMarkdown } from "@/components/chat/segments/agent-reference-markdown";
-import { ChatRowStreamingContext } from "@/components/chat/chat-row-turn-context";
 import {
   MarkdownLinkContext,
   type MarkdownLinkPolicy,
@@ -39,17 +38,15 @@ function renderWithPolicy(
   isStreaming: boolean,
 ) {
   return render(
-    <ChatRowStreamingContext.Provider value={isStreaming}>
-      <MarkdownLinkContext.Provider value={policy}>
-        <AgentReferenceMarkdown
-          isStreaming={isStreaming}
-          markdown={markdown}
-          proseSize="compact"
-          quotable={false}
-          components={null}
-        />
-      </MarkdownLinkContext.Provider>
-    </ChatRowStreamingContext.Provider>,
+    <MarkdownLinkContext.Provider value={policy}>
+      <AgentReferenceMarkdown
+        isStreaming={isStreaming}
+        markdown={markdown}
+        proseSize="compact"
+        quotable={false}
+        components={null}
+      />
+    </MarkdownLinkContext.Provider>,
   );
 }
 
@@ -81,27 +78,25 @@ describe("a bare artifact path in agent-reference markdown", () => {
       .fn<MarkdownLinkPolicy["openFileLink"]>()
       .mockReturnValue(true);
     const base = `/Users/tgill/.traycer/epics/${EPIC_ID}/artifacts/plan-`;
-    const { rerender } = renderWithPolicy(
+    const { container, rerender } = renderWithPolicy(
       `See ${base}`,
       stubPolicy(openFileLink),
       true,
     );
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByText(EPIC_ID)).toBeNull();
-    expect(screen.getByText(`See ${base}`)).toBeTruthy();
+    expect(container.textContent).toContain(`See ${base}`);
 
     rerender(
-      <ChatRowStreamingContext.Provider value>
-        <MarkdownLinkContext.Provider value={stubPolicy(openFileLink)}>
-          <AgentReferenceMarkdown
-            isStreaming
-            markdown={`See ${base}1234 `}
-            proseSize="compact"
-            quotable={false}
-            components={null}
-          />
-        </MarkdownLinkContext.Provider>
-      </ChatRowStreamingContext.Provider>,
+      <MarkdownLinkContext.Provider value={stubPolicy(openFileLink)}>
+        <AgentReferenceMarkdown
+          isStreaming
+          markdown={`See ${base}1234 `}
+          proseSize="compact"
+          quotable={false}
+          components={null}
+        />
+      </MarkdownLinkContext.Provider>,
     );
     const button = screen.getByRole("button", { name: "plan-1234" });
     fireEvent.click(button);
@@ -255,6 +250,149 @@ describe("a bare artifact path in agent-reference markdown", () => {
         </QueryClientProvider>,
       );
       expect(screen.getByRole("button", { name: "plan-1234" })).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it("keeps transformed open tails plain and opens their complete paths", () => {
+    const prefix = `/Users/tgill/.traycer/epics/${EPIC_ID}/artifacts/plan-`;
+    const cases = [
+      {
+        open: `|A|B|\n|--|--|\n|text|${prefix}`,
+        closed: `|A|B|\n|--|--|\n|text|${prefix}1234|`,
+        path: `${prefix}1234`,
+      },
+      {
+        open: `See \`\`${prefix}`,
+        closed: `See \`\`${prefix}1234\`\``,
+        path: `${prefix}1234`,
+      },
+      {
+        open: `See \`${prefix}`,
+        closed: `See \`${prefix}1234\``,
+        path: `${prefix}1234`,
+      },
+      {
+        open: "Use \\` for code and read " + prefix,
+        closed: "Use \\` for code and read " + prefix + "1234 ",
+        path: `${prefix}1234`,
+      },
+      {
+        open: `See ${prefix}chapter\\_1`,
+        closed: `See ${prefix}chapter\\_1 `,
+        path: `${prefix}chapter_1`,
+      },
+      {
+        open: `See ${prefix}A&amp;B`,
+        closed: `See ${prefix}A&amp;B `,
+        path: `${prefix}A&B`,
+      },
+      { open: `See ${prefix}~`, closed: `See ${prefix}~ `, path: `${prefix}~` },
+    ];
+    for (const sample of cases) {
+      const openFileLink = vi
+        .fn<MarkdownLinkPolicy["openFileLink"]>()
+        .mockReturnValue(true);
+      const view = renderWithPolicy(
+        sample.open,
+        stubPolicy(openFileLink),
+        true,
+      );
+      expect(
+        view.container.querySelectorAll('[data-traycer-ref="artifact"]'),
+      ).toHaveLength(0);
+      view.rerender(
+        <MarkdownLinkContext.Provider value={stubPolicy(openFileLink)}>
+          <AgentReferenceMarkdown
+            isStreaming
+            markdown={sample.closed}
+            proseSize="compact"
+            quotable={false}
+            components={null}
+          />
+        </MarkdownLinkContext.Provider>,
+      );
+      const button = view.container.querySelector<HTMLButtonElement>(
+        '[data-traycer-ref="artifact"]',
+      );
+      expect(button?.textContent).toBe(sample.path.split("/").at(-1));
+      if (button !== null) fireEvent.click(button);
+      expect(openFileLink).toHaveBeenCalledWith({
+        path: sample.path,
+        line: null,
+        col: null,
+        isDirectory: false,
+        mustExist: false,
+      });
+      view.unmount();
+    }
+  });
+
+  it("suppresses only repeated open tail occurrences across paragraphs", () => {
+    const p1 = `/Users/tgill/.traycer/epics/${EPIC_ID}/artifacts/plan-1234`;
+    const p2 = `${p1}234`;
+    const scenarios = [
+      {
+        first: `First ${p1}`,
+        streaming: `First ${p1}\n\nSecond ${p1}`,
+        finished: `First ${p1}\n\nSecond ${p2}`,
+      },
+      {
+        first: `First \`${p1}\``,
+        streaming: `First \`${p1}\`\n\nSecond \`${p1}`,
+        finished: `First \`${p1}\`\n\nSecond \`${p2}\``,
+      },
+      { first: p1, streaming: `${p1}\n\n${p1}`, finished: `${p1}\n\n${p2}` },
+    ];
+    for (const scenario of scenarios) {
+      const openFileLink = vi
+        .fn<MarkdownLinkPolicy["openFileLink"]>()
+        .mockReturnValue(true);
+      const policy = stubPolicy(openFileLink);
+      const view = renderWithPolicy(scenario.first, policy, true);
+      view.rerender(
+        <MarkdownLinkContext.Provider value={policy}>
+          <AgentReferenceMarkdown
+            isStreaming
+            markdown={scenario.streaming}
+            proseSize="compact"
+            quotable={false}
+            components={null}
+          />
+        </MarkdownLinkContext.Provider>,
+      );
+      let buttons = view.container.querySelectorAll<HTMLButtonElement>(
+        '[data-traycer-ref="artifact"]',
+      );
+      expect(buttons, scenario.first).toHaveLength(1);
+      fireEvent.click(buttons[0]);
+      expect(openFileLink).toHaveBeenLastCalledWith({
+        path: p1,
+        line: null,
+        col: null,
+        isDirectory: false,
+        mustExist: false,
+      });
+      view.rerender(
+        <MarkdownLinkContext.Provider value={policy}>
+          <AgentReferenceMarkdown
+            isStreaming={false}
+            markdown={scenario.finished}
+            proseSize="compact"
+            quotable={false}
+            components={null}
+          />
+        </MarkdownLinkContext.Provider>,
+      );
+      buttons = view.container.querySelectorAll<HTMLButtonElement>(
+        '[data-traycer-ref="artifact"]',
+      );
+      expect(buttons).toHaveLength(2);
+      fireEvent.click(buttons[0]);
+      fireEvent.click(buttons[1]);
+      expect(
+        openFileLink.mock.calls.slice(-2).map(([request]) => request.path),
+      ).toEqual([p1, p2]);
       view.unmount();
     }
   });
