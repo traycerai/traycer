@@ -16,7 +16,10 @@ import type {
   EnvironmentStatusResponseV14,
 } from "@traycer/protocol/host/environment-schemas";
 import { localRowCohort } from "@/components/settings/environment/local-row-cohort";
-import { useRegisteredHostEnvironmentStatuses } from "@/hooks/environment/use-registered-host-environment-statuses";
+import {
+  useRegisteredHostEnvironmentAnswers,
+  useRegisteredHostEnvironmentStatuses,
+} from "@/hooks/environment/use-registered-host-environment-statuses";
 import {
   buildEnvironmentClient,
   environmentStatusFixture,
@@ -90,6 +93,85 @@ it("re-enables a failed status observer when the route returns", async () => {
   );
   expect(hook.result.current.failedHostIds.size).toBe(0);
   expect(reads).toBe(2);
+});
+
+it("keeps the answers reader still while a failed computer is asked again", async () => {
+  const hostId = "failing-host";
+  let reads = 0;
+  let failSecondRead: () => void = () => undefined;
+  const answer = environmentStatusFixture({});
+  binding.client = buildEnvironmentClient({
+    hostId,
+    handlers: {
+      "environment.status": () => {
+        reads += 1;
+        if (reads === 1) throw new Error("status unavailable");
+        if (reads === 2) {
+          return new Promise<EnvironmentStatusResponseV14>(
+            (_resolve, reject) => {
+              failSecondRead = () => reject(new Error("status unavailable"));
+            },
+          );
+        }
+        return answer;
+      },
+    },
+  }).client;
+  recordNegotiatedHostManifest(hostId, {
+    "environment.status": { major: 1, minor: 2 },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const queryKey = queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+    hostId,
+    "environment.status",
+    {},
+  );
+  const wrapper = ({ children }: { readonly children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  const hosts = [{ hostId, connectable: true }];
+  let answerRenders = 0;
+  const answers = renderHook(
+    () => {
+      answerRenders += 1;
+      return useRegisteredHostEnvironmentAnswers(hosts);
+    },
+    { wrapper },
+  );
+  const statuses = renderHook(
+    () => useRegisteredHostEnvironmentStatuses(hosts),
+    { wrapper },
+  );
+  await waitFor(() =>
+    expect(statuses.result.current.failedHostIds.has(hostId)).toBe(true),
+  );
+  const held = answers.result.current;
+  const rendersBefore = answerRenders;
+
+  let asked: Promise<void> = Promise.resolve();
+  act(() => {
+    asked = queryClient.refetchQueries({ queryKey });
+  });
+  await waitFor(() =>
+    expect(statuses.result.current.failedHostIds.has(hostId)).toBe(false),
+  );
+  await act(async () => {
+    failSecondRead();
+    await asked;
+  });
+  await waitFor(() =>
+    expect(statuses.result.current.failedHostIds.has(hostId)).toBe(true),
+  );
+  expect(answerRenders).toBe(rendersBefore);
+  expect(answers.result.current).toBe(held);
+
+  await act(() => queryClient.refetchQueries({ queryKey }));
+  await waitFor(() =>
+    expect(answers.result.current.get(hostId)).toEqual(answer),
+  );
+  expect(answers.result.current).not.toBe(held);
 });
 
 describe("status polling while a computer's move runs", () => {

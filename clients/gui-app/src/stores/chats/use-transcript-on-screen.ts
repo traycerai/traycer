@@ -61,6 +61,13 @@ interface WantedOpening {
 
 /** What the transcript's list reads live: the session its rows come from. */
 export interface ChatTranscriptReader {
+  /** The peer and open pool subscription whose records this view reads. */
+  readonly servingHostId?: string;
+  readonly poolStream?: {
+    readonly tileInstanceId: string;
+    readonly subscriptionId: string | null;
+    readonly readCurrent: () => string | null;
+  };
   readonly store: StoreApi<ChatSessionState>;
 }
 

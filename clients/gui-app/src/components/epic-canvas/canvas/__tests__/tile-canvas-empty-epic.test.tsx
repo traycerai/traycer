@@ -14,7 +14,11 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentType } from "react";
 import type { SplitPaneComponentProps } from "@/components/epic-canvas/canvas/split-container";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  tagRecordedChatTile,
+  useEpicCanvasStore,
+} from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   MESSAGE_CONTENT,
@@ -165,6 +169,68 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearOpeningSends();
+});
+
+describe("<TileCanvas /> on a saved layout", () => {
+  const copy = makePublishedChatTileRef({
+    taskId: EPIC_ID,
+    chatId: "their-bot",
+    ownerUserId: "teammate",
+    ownerHostId: "their-host",
+    name: "Their bot",
+    hostId: "host-test",
+  });
+
+  it("closes a published copy once the chat beside it learns its owner", () => {
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, copy);
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, {
+      id: "their-bot",
+      instanceId: "their-bot-tab",
+      type: "chat",
+      name: "Their bot",
+      hostId: "their-host",
+    });
+    render(<TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />);
+    const savedPane = () =>
+      useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.root;
+    expect(savedPane()).toMatchObject({
+      tabInstanceIds: [copy.instanceId, "their-bot-tab"],
+    });
+
+    act(() => {
+      tagRecordedChatTile({
+        address: {
+          epicId: EPIC_ID,
+          chatId: "their-bot",
+          hostId: "their-host",
+        },
+        instanceId: "their-bot-tab",
+        ownerUserId: "teammate",
+      });
+    });
+
+    expect(savedPane()).toMatchObject({ tabInstanceIds: ["their-bot-tab"] });
+  });
+
+  it("closes a published copy beside its chat and leaves the chat selected", () => {
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, copy);
+    useEpicCanvasStore.getState().openTileInTab(TAB_ID, {
+      id: "their-bot",
+      instanceId: "their-bot-tab",
+      type: "chat",
+      name: "Their bot",
+      hostId: "their-host",
+      ownerUserId: "teammate",
+    });
+
+    render(<TileCanvas epicId={EPIC_ID} tabId={TAB_ID} />);
+
+    const root = useEpicCanvasStore.getState().canvasByTabId[TAB_ID]?.root;
+    expect(root).toMatchObject({
+      tabInstanceIds: ["their-bot-tab"],
+      activeTabId: "their-bot-tab",
+    });
+  });
 });
 
 describe("<TileCanvas /> with no layout", () => {

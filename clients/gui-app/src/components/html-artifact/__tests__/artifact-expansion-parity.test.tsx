@@ -98,12 +98,20 @@ import { CanvasCommentAction } from "@/components/canvas-artifact/canvas-comment
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import { COMMENT_OPENER_ATTRIBUTE } from "@/lib/comments/comment-opener";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 import { HtmlArtifactFrame } from "../html-artifact-frame";
 import { HtmlArtifactVersionPicker } from "../html-artifact-version-picker";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
+
+const route = vi.hoisted(() => vi.fn());
+// Where a call's Return goes; here only whether it was let through.
+vi.mock("@/lib/notifications", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/notifications")>()),
+  routeNotificationForHost: route,
+}));
 
 /**
  * Expanding an html artifact raises the instance the tile rendered. These
@@ -1104,6 +1112,37 @@ describe("a first comment whose stamp moves the artifact past the page on show",
     expect(stampTid).toHaveBeenCalledTimes(1);
     expect(pendingSaves).toHaveLength(1);
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toBeUndefined();
+  });
+});
+
+describe("a running call over an expanded artifact's typed draft", () => {
+  afterEach(() => {
+    route.mockReset();
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+  });
+
+  it("lowers the artifact on Return, asking nothing and keeping the words", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    startDraft();
+    const dialog = expand();
+    openDraft();
+    typeIntoEditor(composerEditorAt(0), "unsent words");
+    act(() => {
+      useVoiceSessionStore
+        .getState()
+        .sessionConnecting(
+          { epicId: "epic-1", chatId: "chat-1", hostId: "host-1" },
+          "CI bot",
+        );
+    });
+
+    await user.click(within(dialog).getByTestId("header-call-return"));
+
+    expect(route).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog", { name: "Site" })).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(composerEditorAt(0).getText()).toBe("unsent words");
   });
 });
 

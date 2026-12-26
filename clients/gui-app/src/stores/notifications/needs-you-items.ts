@@ -160,7 +160,8 @@ const needsYouItem = weakMapMemoize(function needsYouItem(
  * "Untitled agent". An agent's name that only repeats its task's is dropped:
  * the task already says it. A row that says who it is from names its chat as
  * the row's body does: the bot, the thread with its bot, or the worker, with
- * "Bot", "Thread" or "Worker" for one with no name of its own.
+ * "Bot", "Thread" or "Worker" for one with no name of its own. A bot keeps a
+ * name that repeats its task's: "Bot" in its place would name nobody.
  */
 export function withLiveTitles(
   item: NeedsYouItem,
@@ -197,7 +198,11 @@ function itemChatName(
   taskTitle: string,
 ): string | null {
   if (sender !== null) {
-    return hostNotificationSenderContext(sender, name, taskTitle);
+    return hostNotificationSenderContext(
+      sender,
+      name,
+      sender.chatKind === "bot" ? null : taskTitle,
+    );
   }
   // The line sits right under its task's title: it never repeats the task.
   return name === taskTitle ? null : name;

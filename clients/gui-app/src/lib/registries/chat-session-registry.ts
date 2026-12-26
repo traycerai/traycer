@@ -13,6 +13,7 @@ import { useChatPeer, type ChatPeerState } from "@/lib/chats/chat-peer-state";
 import { usePublishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import { taskRefusesAccess } from "@/stores/epics/open-epic/task-access";
 import {
   clearChatOwnerRetry,
@@ -263,6 +264,9 @@ export function getChatSessionRegistry(): ChatSessionRegistry {
   return registry;
 }
 
+/** The mounted `useFollowedChatSessionHandle`s, each a hold on its epic. */
+const follows = new Set<{ readonly epicId: string }>();
+
 // The cross-plane wiring for a park verdict, both halves anchored HERE because
 // this module is downstream of both: it already imports `epic-parking`, which
 // imports the open-epic registry, so it can reach either without closing a
@@ -274,7 +278,11 @@ export function getChatSessionRegistry(): ChatSessionRegistry {
 // registry's signal, which an epic with no session entry never emits, so
 // without this the refusal is permanent for exactly the epics whose chats
 // caused it.
-setEpicChatWorkProbe((epicId) => registry.unsettledWorkForEpic(epicId));
+setEpicChatWorkProbe((epicId) => {
+  const chats = registry.unsettledWorkForEpic(epicId);
+  const followed = [...follows].some((follow) => follow.epicId === epicId);
+  return { ...chats, unsettled: chats.unsettled || followed };
+});
 
 /**
  * Evicts any cached `CHAT_NOT_VISIBLE` session for `(epicId, chatId, hostId)`
@@ -791,13 +799,11 @@ function dropTileSessionAddresses(
 function watchCanvasForTileSessions(): void {
   if (canvasWatchInstalled) return;
   canvasWatchInstalled = true;
-  useEpicCanvasStore.subscribe((state) => {
+  useEpicCanvasStore.subscribe(() => {
     if (tileSessionAddresses.size === 0) return;
-    const onCanvas = (instanceId: string): boolean =>
-      Object.values(state.canvasByTabId).some(
-        (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
-      );
-    dropTileSessionAddresses((instanceId) => !onCanvas(instanceId));
+    dropTileSessionAddresses(
+      (instanceId) => !isEpicCanvasTileInstanceLive(instanceId),
+    );
   });
 }
 
@@ -1045,12 +1051,7 @@ function useRememberChatReader(
     const scope = { epicId, chatId, hostId, instanceId, ownerUserId };
     if (usePool) {
       // A standalone renderer has no canvas eviction to end the hold.
-      const canvases = useEpicCanvasStore.getState().canvasByTabId;
-      if (
-        Object.values(canvases).some(
-          (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
-        )
-      ) {
+      if (isEpicCanvasTileInstanceLive(instanceId)) {
         recordPoolReader(scope, viewer, true);
       }
       return;
@@ -1516,6 +1517,38 @@ export function useChatSessionHandleForContainer(
   );
 }
 
+/**
+ * The chat's session as the registry holds it now, kept open for as long as
+ * the caller is mounted: until then its epic is not parked, however quiet the
+ * chat is. It moves to the session that takes an ended one's place, and is
+ * `null` while there is none.
+ */
+export function useFollowedChatSessionHandle(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+): ChatSessionStoreHandle | null {
+  const runtime = useChatSessionRuntime();
+  const { binding, reacquire } = usePrimaryChatSessionBinding(
+    { epicId, chatId, hostId, enabled: true, fatalCloseNotification: "silent" },
+    runtime,
+  );
+  const leased = binding?.handle ?? null;
+  const current = useExistingChatSessionHandle(epicId, chatId, hostId);
+  useEffect(() => {
+    if (leased !== null && current !== null && leased !== current) reacquire();
+  }, [current, leased, reacquire]);
+  useEffect(() => {
+    const follow = { epicId };
+    follows.add(follow);
+    return () => {
+      follows.delete(follow);
+      retryDeferredEpicParks();
+    };
+  }, [epicId]);
+  return current;
+}
+
 export interface AcquiredChatSessionBinding {
   readonly handle: ChatSessionStoreHandle;
   readonly servingHostId: string;
@@ -1950,6 +1983,8 @@ function useChatSessionBinding(
           result.client.queuedSteerRestartConfirmationSupported(),
         steerWithOtherSettingsEndsTurn: () =>
           result.client.steerWithOtherSettingsEndsTurn(),
+        spokenSendProtocolSupported: () =>
+          result.client.spokenSendProtocolSupported(),
         queuedWorktreeIntentProtocolSupported: () =>
           result.client.queuedWorktreeIntentProtocolSupported(),
         accessPublicationProtocolSupported: () =>

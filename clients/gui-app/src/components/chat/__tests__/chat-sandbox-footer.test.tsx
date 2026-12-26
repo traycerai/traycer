@@ -97,6 +97,7 @@ function lineOf(state: ChatSandboxState): ChatSandboxLine | null {
 function unreachable(lastContactMinutes: number | null): ChatSandboxState {
   return {
     kind: "unreachable",
+    configuration: null,
     sandbox: sandboxSummaryFixture({
       id: "sbx-u",
       displayName: "e2e-sbx-live",
@@ -130,7 +131,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
 
     expect(line?.place).toBe("slot");
     expect(line?.text).toBe("e2e-sbx-rest is suspended");
-    render(<ChatSandboxFooter line={line} typingStarts />);
+    render(<ChatSandboxFooter line={line} typingStarts changeHost={null} />);
     expect(screen.queryByRole("button", { name: "Add credits ↗" })).toBeNull();
     expect(screen.queryByText(/uses your credits/)).toBeNull();
   });
@@ -151,12 +152,18 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
     (state, typing, noBox) => {
       const line = lineOf(resting(state, { team: false }));
       const { unmount } = render(
-        <ChatSandboxFooter line={line} typingStarts />,
+        <ChatSandboxFooter line={line} typingStarts changeHost={null} />,
       );
 
       expect(screen.getByRole("paragraph").textContent).toBe(typing);
       unmount();
-      render(<ChatSandboxFooter line={line} typingStarts={false} />);
+      render(
+        <ChatSandboxFooter
+          line={line}
+          typingStarts={false}
+          changeHost={null}
+        />,
+      );
       expect(screen.getByRole("paragraph").textContent).toBe(noBox);
     },
   );
@@ -183,6 +190,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
         <ChatSandboxFooter
           line={lineOf({ ...base, sandbox: growing })}
           typingStarts
+          changeHost={null}
         />,
       );
 
@@ -198,6 +206,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
         <ChatSandboxFooter
           line={lineOf({ ...team, sandbox: { ...team.sandbox, ...growing } })}
           typingStarts
+          changeHost={null}
         />,
       );
       expect(document.body.textContent).toContain(
@@ -216,6 +225,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
           }),
         )}
         typingStarts
+        changeHost={null}
       />,
     );
     expect(document.body.textContent).toContain("uses Acme's credits");
@@ -227,6 +237,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
       <ChatSandboxFooter
         line={lineOf(resting("suspended", { team: true, wakePayer: null }))}
         typingStarts
+        changeHost={null}
       />,
     );
     expect(document.body.textContent).toContain("uses Acme's credits");
@@ -244,6 +255,7 @@ describe("<ChatSandboxFooter /> a resting sandbox", () => {
         <ChatSandboxFooter
           line={lineOf(resting(state, { team: false }))}
           typingStarts
+          changeHost={null}
         />,
       );
 
@@ -272,7 +284,13 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
   }
 
   it("says the personal sandbox is frozen out of credits instead of promising that typing starts it, and offers Add credits", () => {
-    render(<ChatSandboxFooter line={lineOf(frozen(false))} typingStarts />);
+    render(
+      <ChatSandboxFooter
+        line={lineOf(frozen(false))}
+        typingStarts
+        changeHost={null}
+      />,
+    );
 
     const text = document.body.textContent;
     const stateLine = `${hostSandboxStateWord("suspended")} · ${HOST_FROZEN_WORD}`;
@@ -301,6 +319,7 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
           sandbox: { ...base.sandbox, frozen: true, frozenAt: null },
         })}
         typingStarts
+        changeHost={null}
       />,
     );
 
@@ -327,7 +346,9 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
         wakePayer: { userId: "priya", displayName: "Priya" },
       },
     };
-    render(<ChatSandboxFooter line={lineOf(state)} typingStarts />);
+    render(
+      <ChatSandboxFooter line={lineOf(state)} typingStarts changeHost={null} />,
+    );
 
     const payerLine = sandboxFrozenCause({
       kind: "team",
@@ -350,7 +371,13 @@ describe("<ChatSandboxFooter /> a frozen sandbox", () => {
 
 describe("<ChatSandboxFooter /> an awake sandbox that cannot be reached", () => {
   it("says it is running but not connected, with the last contact, and offers Stop and Details", async () => {
-    render(<ChatSandboxFooter line={lineOf(unreachable(7))} typingStarts />);
+    render(
+      <ChatSandboxFooter
+        line={lineOf(unreachable(7))}
+        typingStarts
+        changeHost={null}
+      />,
+    );
 
     expect(document.body.textContent).toContain(
       "e2e-sbx-live is running, but Traycer can’t connect · last contact 7 min ago",
@@ -370,7 +397,13 @@ describe("<ChatSandboxFooter /> an awake sandbox that cannot be reached", () => 
   });
 
   it("leaves the last contact out when none is known", () => {
-    render(<ChatSandboxFooter line={lineOf(unreachable(null))} typingStarts />);
+    render(
+      <ChatSandboxFooter
+        line={lineOf(unreachable(null))}
+        typingStarts
+        changeHost={null}
+      />,
+    );
 
     const text = document.body.textContent;
     expect(text).toContain(
@@ -379,6 +412,59 @@ describe("<ChatSandboxFooter /> an awake sandbox that cannot be reached", () => 
     expect(text).not.toContain("last contact");
     expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
   });
+});
+
+describe("<ChatSandboxFooter /> under a chat that can change host", () => {
+  const CHANGE_HOST = <button type="button">Change host</button>;
+  const frozen = resting("suspended", { team: true });
+
+  it.each([
+    [
+      "suspended",
+      resting("suspended", { team: false }),
+      ["Resume", "Change host", "Details"],
+      "sbx-r",
+    ],
+    [
+      "stopped",
+      resting("stopped", { team: false }),
+      ["Start", "Change host", "Details"],
+      "sbx-r",
+    ],
+    [
+      "frozen",
+      frozen.kind === "resting"
+        ? { ...frozen, sandbox: { ...frozen.sandbox, frozen: true } }
+        : frozen,
+      ["Resume", "Change host", "Details"],
+      "sbx-r",
+    ],
+    [
+      "running but not connected",
+      unreachable(null),
+      ["Stop", "Change host", "Details"],
+      "sbx-u",
+    ],
+  ] as const)(
+    "offers every way on over a %s sandbox, and Details opens that sandbox",
+    async (_case, state, labels, sandboxId) => {
+      render(
+        <ChatSandboxFooter
+          line={lineOf(state)}
+          typingStarts
+          changeHost={CHANGE_HOST}
+        />,
+      );
+
+      expect(
+        screen.getAllByRole("button").map((button) => button.textContent),
+      ).toEqual(labels);
+      await userEvent.click(screen.getByRole("button", { name: "Details" }));
+      expect(useSandboxPageRequestStore.getState().request?.sandboxId).toBe(
+        sandboxId,
+      );
+    },
+  );
 });
 
 describe("<ChatSandboxFooter /> no footer line", () => {
@@ -395,7 +481,7 @@ describe("<ChatSandboxFooter /> no footer line", () => {
     ],
   ] as const)("renders nothing for %s", (_case, state) => {
     const { container } = render(
-      <ChatSandboxFooter line={lineOf(state)} typingStarts />,
+      <ChatSandboxFooter line={lineOf(state)} typingStarts changeHost={null} />,
     );
 
     expect(container.textContent).toBe("");

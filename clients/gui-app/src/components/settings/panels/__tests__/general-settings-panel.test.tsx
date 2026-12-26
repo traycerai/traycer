@@ -87,6 +87,13 @@ interface CapturedHostMutationArgs {
 }
 
 interface HostQueryMocks {
+  /** What `useHostBinding` answers: none unless a test signs one in. */
+  binding: {
+    readonly hostId: string;
+    readonly auth: {
+      readonly getVoiceAvailability: () => Promise<unknown>;
+    };
+  } | null;
   queryResult: {
     data: { readonly bytes: number } | undefined;
     isPending: boolean;
@@ -159,6 +166,7 @@ const hostQueryMocks = vi.hoisted((): HostQueryMocks => ({
   getActiveHostId: vi.fn(() => "host-test"),
   activeHostId: "host-test",
   lastTransientTarget: null,
+  binding: null,
   directoryEntries: [
     {
       hostId: "host-test",
@@ -179,7 +187,7 @@ vi.mock("@/lib/host", () => ({
   useHostClient: () => ({
     getActiveHostId: hostQueryMocks.getActiveHostId,
   }),
-  useHostBinding: () => null,
+  useHostBinding: () => hostQueryMocks.binding,
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
@@ -262,6 +270,7 @@ describe("GeneralSettingsPanel", () => {
     hostQueryMocks.activeHostId = "host-test";
     hostQueryMocks.lastTransientTarget = null;
     hostQueryMocks.getActiveHostId.mockReturnValue("host-test");
+    hostQueryMocks.binding = null;
     hostQueryMocks.directoryEntries = [
       {
         hostId: "host-test",
@@ -372,6 +381,32 @@ describe("GeneralSettingsPanel", () => {
       mounted.unmount();
       coolAllEpics();
     }
+  });
+
+  it("offers the voice for calls where the server offers voices", async () => {
+    hostQueryMocks.binding = {
+      hostId: "host-test",
+      auth: {
+        getVoiceAvailability: () =>
+          Promise.resolve({
+            kind: "ok",
+            available: true,
+            voiceSelection: {
+              version: 1,
+              defaultVoice: "marin",
+              voices: ["cedar", "marin"],
+              exactVoiceRenewal: true,
+            },
+          }),
+      },
+    };
+    renderPanel();
+
+    const control = await screen.findByRole("combobox", {
+      name: "Voice for calls",
+    });
+
+    expect(control.textContent).toBe("Default (Marin)");
   });
 
   afterEach(() => {

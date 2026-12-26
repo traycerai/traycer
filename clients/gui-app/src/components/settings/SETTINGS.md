@@ -402,7 +402,8 @@ different answers:
   only once a terminal has printed a local URL; the start page's Wallpaper
   effect, Effect strength and Tint rows, which render only once a wallpaper is
   chosen, and Tint only for the effect it adjusts; Layout's per-provider rows,
-  which exist only for providers the watched host has reported) —
+  which exist only for providers the watched host has reported; Voice for
+  calls, which renders only while the server offers voices for calls) —
   `contributesTo: "page"`, or the row that stands in for the set. No shell can
   promise the row, so no shell offers it. "Detected dev origins" shipped as a
   result that navigated to General and lit nothing.
@@ -577,7 +578,8 @@ to join.
 
 - **Voice input** (`voice-settings-section.tsx`) - hidden only where the app
   has no recognizer of its own (`IRunnerHost.deviceDictation`), where the
-  build refuses dictation.
+  build refuses dictation. **Voice for calls** beside it does not follow it: a
+  phone that cannot dictate still takes calls.
 - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`) - the
   setting's only consumer, `PreventSleepController`, holds an OS power-save
   blocker through the desktop power bridge, and `resolveDesktopPowerBridge`
@@ -2203,16 +2205,20 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   settled the current shape. Groups are ordered by frequency and risk
   (most-touched first, destructive last), not alphabetized; row internals,
   controls, and confirmation flows are unchanged from before either reorg.
-  - **Chat & composer**: Voice input (`voice-settings-section.tsx`), Quote
-    reply on text selection, Steer with Cmd/Ctrl+Enter (toggles the fixed
-    chord's mid-turn-steering semantics - stays out of Keybindings, which is
-    for rebinding). `Pin context usage breakdown` used to sit here and now
+  - **Chat & composer**: Voice input and Voice for calls
+    (`voice-settings-section.tsx`), Quote reply on text selection, Steer with
+    Cmd/Ctrl+Enter (toggles the fixed chord's mid-turn-steering semantics -
+    stays out of Keybindings, which is for rebinding). `Pin context usage breakdown` used to sit here and now
     lives in **Customization › Layout › Conversation** - it places a panel rather than changing what
     the composer does.
     - **Default permission mode** is no longer here: the row moved to
       Permissions ▸ Modes; its search vocabulary moved with it. General keeps
       no alias for it (nothing stores an anchor token, so there is nothing an
       alias would redirect).
+    - **Voice for calls** lists the voices the server offers now, after a
+      choice to follow the server's default (stored as `null`). A chosen voice
+      the server stops offering stays the choice: the row says which voice
+      speaks meanwhile, and so does the call.
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
     Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
     Agent feedback and Archive idle agents automatically. These were four groups of one setting each (Running
@@ -7890,8 +7896,32 @@ level`, `Host log level` and the host's log tails described the selected host.
   host resolver's cloud-unavailable path is a plain `RPC_ERROR` on this
   transport, so `isTransientHostRpcFailure` cannot classify it - the card
   offers Retry unconditionally instead).
+  - **Two panes under one top bar: Models and Sandboxes.** Model cost is an
+    estimate at list prices and a sandbox charge is billed, so no figure on
+    the page adds the two. The top bar holds what both panes obey: the
+    "Usage for" picker, the window picker and the date-range label, which
+    names the days the open pane's own read covers. The host filter and the
+    image actions are drawn on Models only; a picked host is kept while
+    Sandboxes is open, which ignores it, because charges are per account and
+    not per host. Models opens first and the choice is not saved. The tabs
+    are drawn only while Sandboxes can be read, that is with a resolved owner
+    and off the `local-only` plane; otherwise the page is the Models content
+    alone.
+    - **Models** is everything the bullets below describe.
+    - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) leads with
+      "Sandbox charges", then lists the sandboxes of the account's one
+      `host.usage.sandboxSummary` read, largest charge first, ten at a time.
+      A row's name selects that sandbox and draws its `ResourceCharts` under
+      the list, with `HistoricalSandboxDetails` for a destroyed one. The
+      owner-wide `host.usage.sandboxResources` read is kept for its roster,
+      which names the destroyed sandboxes; its totals are never drawn. When
+      it fails, the rows it would have named stay, with a Retry under the
+      list. The installed mobile app draws no resource charts, so its rows
+      select nothing.
   - **Ticket 11 dashboard build-out (t3code shape).** Window picker
-    (7/30/90 days) + a date-range label beside it + cost/token toggle;
+    (7/30/90 days) + a date-range label beside it; a cost/token/turns toggle
+    in the daily chart's header row, beside its Harness/Model toggle, which
+    the activity calendar follows too;
     per-harness cost split under the headline (share bar, % of cost, token
     total - colors keyed off the same series scale as the chart's legend);
     a per-day stacked chart (harness breakdown, custom SVG/CSS per the
@@ -7914,8 +7944,9 @@ level`, `Host log level` and the host's log tails described the selected host.
   - **Ticket 12 removed the ambient epic-canvas cost badge** (this panel's
     former `UsageSummaryPanel` reuse target,
     `epic-canvas/panels/epic-cost-badge.tsx`) per the user ruling that no
-    dollar figure belongs ambient anywhere. The task's menu now carries a
-    numberless Usage entry (`EpicUsageMenuItem`) instead, opening
+    dollar figure belongs ambient anywhere. A task's
+    usage is the Usage tab of its Dashboard. On a computer without one, the
+    task's menu carries a numberless Usage entry (`EpicUsageMenuItem`), opening
     `EpicUsageDialog` (headline, small trend chart, by-chat/agent breakdown,
     window options including "entire epic") on click - see that panel's own
     doc comments, not this file, since it is not a Settings surface.

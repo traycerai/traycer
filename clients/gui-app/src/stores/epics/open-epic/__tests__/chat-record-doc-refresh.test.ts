@@ -64,6 +64,7 @@ function record(overrides: Partial<ListedRow>): ListedRow {
 function freshTable() {
   return createChatRecordTable({
     getCurrentUserId: () => null,
+    servingHostId: () => "host-serving",
     onBeforePublish: () => undefined,
     now: () => 0,
   });

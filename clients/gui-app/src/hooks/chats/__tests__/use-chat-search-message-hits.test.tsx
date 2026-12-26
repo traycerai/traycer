@@ -16,8 +16,13 @@ import type {
 import type { ChatSearchMergedResults } from "@/lib/chat-search/chat-search-results";
 
 const methodSupport = vi.hoisted(() => ({ current: true as boolean | null }));
+const searchMinor = vi.hoisted(() => ({ current: 1 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => methodSupport.current,
+  useHostMethodSchemaVersion: () => ({
+    major: 1,
+    minor: searchMinor.current,
+  }),
 }));
 
 const readiness = vi.hoisted(() => ({
@@ -145,6 +150,7 @@ const VALID_SCOPE: ChatSearchSurfaceScope = {
 afterEach(() => {
   cleanup();
   useChatSearchResultsMock.mockReset();
+  searchMinor.current = 1;
   setReachable(true);
 });
 
@@ -282,7 +288,26 @@ describe("useChatSearchMessageHits: ready shape", () => {
 });
 
 describe("useChatSearchMessageHits: fixed request fields", () => {
-  it("sends a ranked, unfiltered request with the trimmed query and the forwarded scope", () => {
+  it.each([
+    { minor: 1, tiers: ["user", "reply"], roleFilter: "person" },
+    { minor: 0, tiers: ["user"], roleFilter: "human" },
+  ])(
+    "asks a chat.search@1.$minor host for $tiers as $roleFilter",
+    ({ minor, tiers, roleFilter }) => {
+      searchMinor.current = minor;
+      serveStatus({ kind: "idle" });
+
+      renderMessageHits({
+        hostId: "host-1",
+        query: "hello world",
+        scope: VALID_SCOPE,
+      });
+
+      expect(latestCall().base).toMatchObject({ tiers, roleFilter });
+    },
+  );
+
+  it("sends a ranked, undated request with the trimmed query and the forwarded scope", () => {
     serveStatus({ kind: "idle" });
 
     renderMessageHits({
@@ -296,8 +321,6 @@ describe("useChatSearchMessageHits: fixed request fields", () => {
       throw new Error("expected a request to have been sent");
     }
     expect(base.mode).toBe("ranked");
-    expect(base.tiers).toBeNull();
-    expect(base.roleFilter).toBe("any");
     expect(base.dateRange).toBeNull();
     expect(base.harness).toBeNull();
     expect(base.query).toBe("hello world");

@@ -1,4 +1,8 @@
-import { SIDE_STRIP_DEFAULT_WIDTH_PX } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import {
+  SIDE_STRIP_DEFAULT_WIDTH_PX,
+  SIDE_STRIP_MAX_WIDTH_PX,
+  SIDE_STRIP_MIN_WIDTH_PX,
+} from "@/components/layout/tabs/side-strip/side-strip-tokens";
 
 /**
  * The one width rule of the phone shell: what level 1 (the tasks and Tracy)
@@ -27,7 +31,11 @@ const MOBILE_COLUMN_MIN_WIDTH_PX = 220;
 /** Chosen: narrower than this, the shell draws phone portrait's form. */
 const MOBILE_SIDEBAR_FORMS_MIN_WIDTH_PX = 444;
 
-/** The desktop strip expanded, at its default width. */
+/**
+ * The desktop strip expanded, at its default width. Whether the sidebar fits is
+ * decided at this width whatever width the person gave it, so a resize never
+ * moves the sidebar off screen or brings it back.
+ */
 const MOBILE_SIDEBAR_WIDTH_PX = SIDE_STRIP_DEFAULT_WIDTH_PX;
 
 /**
@@ -66,12 +74,19 @@ export interface MobileLayoutFormInput {
   readonly sidebarOpen: boolean;
   /** How many tiles the person has open; `tiles` answers how many of them show. */
   readonly openTiles: MobileTileCount;
+  /** The width the person gave the sidebar. */
+  readonly sidebarWidth: number;
 }
 
 export interface MobileLayoutForm {
   readonly level1: MobileLevel1Form;
   readonly level2: MobileLevel2Form;
   readonly tiles: MobileTileCount;
+  /**
+   * The width the sidebar draws at where it shows: beside the content, the
+   * person's width as far as every shown tile keeps its minimum.
+   */
+  readonly sidebarWidth: number;
 }
 
 /**
@@ -109,13 +124,29 @@ export function mobileSidebarFits(input: {
   );
 }
 
-const LEVEL1_WIDTH_PX: Record<Exclude<MobileLevel1Form, "drawer">, number> = {
-  expanded: MOBILE_SIDEBAR_WIDTH_PX,
-  hidden: 0,
-};
+/**
+ * The widest the sidebar draws beside `tiles` tiles: what leaves each its
+ * minimum, never under the width the sidebar was let in at.
+ */
+export function mobileSidebarMaxWidth(
+  contentWidth: number,
+  tiles: MobileTileCount,
+): number {
+  return Math.min(
+    SIDE_STRIP_MAX_WIDTH_PX,
+    Math.max(
+      MOBILE_SIDEBAR_WIDTH_PX,
+      contentWidth - tiles * MOBILE_PANE_MIN_WIDTH_PX,
+    ),
+  );
+}
+
+function sidebarWidthWithin(width: number, maxWidth: number): number {
+  return Math.min(maxWidth, Math.max(SIDE_STRIP_MIN_WIDTH_PX, width));
+}
 
 /** Level 2 beside one tile: the widest column that leaves the pane its minimum. */
-function level2BesideOneTile(
+export function mobileLevel2BesideOneTile(
   contentWidth: number,
   level1Width: number,
 ): MobileLevel2Form {
@@ -144,22 +175,45 @@ export function resolveMobileLayoutForm(
   input: MobileLayoutFormInput,
 ): MobileLayoutForm {
   const { contentWidth, phonePortrait, portrait, openTiles } = input;
+  const overWidth = sidebarWidthWithin(
+    input.sidebarWidth,
+    SIDE_STRIP_MAX_WIDTH_PX,
+  );
   if (phonePortrait || contentWidth < MOBILE_SIDEBAR_FORMS_MIN_WIDTH_PX) {
-    return { level1: "drawer", level2: "bar", tiles: 1 };
+    return {
+      level1: "drawer",
+      level2: "bar",
+      tiles: 1,
+      sidebarWidth: overWidth,
+    };
   }
-  const level1 =
-    input.sidebarOpen && mobileSidebarFits(input) ? "expanded" : "hidden";
-  const level1Width = LEVEL1_WIDTH_PX[level1];
-  if (
+  const docked = input.sidebarOpen && mobileSidebarFits(input);
+  const tiles: MobileTileCount =
     openTiles === 2 &&
     !portrait &&
-    contentWidth >= level1Width + 2 * MOBILE_PANE_MIN_WIDTH_PX
-  ) {
-    return { level1, level2: "menu", tiles: 2 };
+    contentWidth >=
+      (docked ? MOBILE_SIDEBAR_WIDTH_PX : 0) + 2 * MOBILE_PANE_MIN_WIDTH_PX
+      ? 2
+      : 1;
+  if (!docked) {
+    return {
+      level1: "hidden",
+      level2: tiles === 2 ? "menu" : mobileLevel2BesideOneTile(contentWidth, 0),
+      tiles,
+      sidebarWidth: overWidth,
+    };
   }
+  const sidebarWidth = sidebarWidthWithin(
+    input.sidebarWidth,
+    mobileSidebarMaxWidth(contentWidth, tiles),
+  );
   return {
-    level1,
-    level2: level2BesideOneTile(contentWidth, level1Width),
-    tiles: 1,
+    level1: "expanded",
+    level2:
+      tiles === 2
+        ? "menu"
+        : mobileLevel2BesideOneTile(contentWidth, sidebarWidth),
+    tiles,
+    sidebarWidth,
   };
 }

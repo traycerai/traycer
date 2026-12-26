@@ -23,10 +23,11 @@ import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
-  isMobileViewport,
-  useIsMobileViewport,
-} from "@/hooks/ui/use-mobile-viewport";
+  useFocusedTabInTopLevelSplit,
+  usesModalTaskPanel,
+} from "@/stores/tabs/tab-split-mode";
 import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import type { EpicCanvasSidebarNodeDragData } from "@/components/epic-canvas/dnd/dnd";
 import { displayTitle } from "@/lib/display-title";
@@ -122,9 +123,9 @@ export function draggedTaskChatTileRef(
  *
  * `null`, and the layout is left alone, when the chat is not the dragged one
  * any more ({@link draggedTaskChatTileRef}) or no longer opens as it did at
- * drag start: being moved, or for a task panel row archived, set aside, or no
- * longer a bot or thread of the task, all of which can change while the
- * pointer is down.
+ * drag start: being moved, or for a task panel row set aside, or no longer a
+ * bot or thread of the task, all of which can change while the pointer is
+ * down.
  */
 export function droppedTaskChatTileRef(
   dragged: DraggedTaskChat,
@@ -153,16 +154,15 @@ function chatTitleIn(role: TaskChatRole, title: string): string {
 
 /**
  * Whether a task panel row's chat opens, with the powers its row reads: not
- * archived, not still being converted by its host (`pendingMove`, which
- * cannot be opened until the host is done), and not set aside.
+ * still being converted by its host (`pendingMove`, which cannot be opened
+ * until the host is done), and not set aside. An archived chat opens: it is
+ * read as it is, and a message sent to it unarchives it.
  */
 export function taskRowChatOpens(
-  chat: { readonly archivedAt: number | null; readonly pendingMove: boolean },
+  chat: { readonly pendingMove: boolean },
   powers: ChatPowers,
 ): boolean {
-  return (
-    chat.archivedAt === null && !chat.pendingMove && powers !== "set-aside"
-  );
+  return !chat.pendingMove && powers !== "set-aside";
 }
 
 interface LiveDraggedChat {
@@ -250,8 +250,9 @@ export function showTaskPanel(
   if (threadFilter !== null) {
     useTaskPanelStore.getState().setThreadFilter(tabId, threadFilter);
   }
-  // A phone draws no column: the panel is a drawer over the task.
-  if (isMobileViewport()) {
+  // Mobile and side-by-side tasks draw no inline column: the panel is a modal
+  // drawer in front of the task.
+  if (usesModalTaskPanel(tabId)) {
     useLeftPanelStore
       .getState()
       .setActivePanelId(tabId, drawerPanelForTaskPanelView(view));
@@ -285,9 +286,11 @@ export function showTaskPanelThreads(taskId: string): void {
  */
 export function useTaskPanelViewReachable(view: TaskPanelView): boolean {
   const phone = useIsMobileViewport();
+  const inSideBySide = useFocusedTabInTopLevelSplit();
   const overrides = usePanelVisibilityOverrides();
   return (
     phone ||
+    inSideBySide ||
     railPanelForTaskPanelView(
       view,
       (panelId) => overrides[panelId] === false,

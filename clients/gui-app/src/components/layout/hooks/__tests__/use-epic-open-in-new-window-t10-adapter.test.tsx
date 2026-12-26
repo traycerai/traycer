@@ -88,6 +88,7 @@ import {
   useAnchoredDraftStore,
   type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
+import { tileModalView } from "@/stores/epics/canvas/tile-modal";
 import { STILL_BEING_SENT_QUESTION } from "@/components/comments/__tests__/comment-submit-test-support";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
@@ -637,6 +638,28 @@ describe("T10: grouped-move adapter (use-epic-open-in-new-window-flow)", () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(windows.openInNewWindowCalls).toHaveLength(1);
     expect(movingTaskDraft()?.content).toEqual(WORDS);
+  });
+
+  it("asks about a comment in the moving tab's modal, and drops it on OK", async () => {
+    const { windows, press } = await renderMovingTask();
+    act(() => {
+      useEpicCanvasStore
+        .getState()
+        .placeTileInModalFromSource(MOVING.id, SPEC_B, "direct_ui", undefined);
+    });
+    const view = tileModalView(
+      useEpicCanvasStore.getState().modalCanvasByTabId[MOVING.id],
+    );
+    if (view === null) throw new Error("expected an open modal");
+    writeComment(view.tile.instanceId, {});
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+
+    press();
+    await flush();
+
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(windows.openInNewWindowCalls).toHaveLength(1);
+    expect(movingTaskDraft()).toBeUndefined();
   });
 
   it("keeps the unsynced edits when the question about the words is cancelled after Discard and move", async () => {

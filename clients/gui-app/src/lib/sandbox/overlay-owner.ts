@@ -86,13 +86,16 @@ export function holdTranscriptRow(key: string): () => void {
   };
 }
 
-/** An open dialog that `surface` does not contain. `contains` counts itself. */
+/**
+ * An open dialog that neither is in `surface` nor holds it: a surface in a
+ * dialog's own content expands over that dialog. `contains` counts itself.
+ */
 function dialogOpenOutside(surface: HTMLElement | null): boolean {
   if (surface === null) {
     return document.querySelector(OPEN_DIALOG_SELECTOR) !== null;
   }
   return Array.from(document.querySelectorAll(OPEN_DIALOG_SELECTOR)).some(
-    (dialog) => !surface.contains(dialog),
+    (dialog) => !surface.contains(dialog) && !dialog.contains(surface),
   );
 }
 
@@ -223,6 +226,23 @@ function subscribe(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/**
+ * Runs `run` once no surface is raised: at once, or when the one up now
+ * lowers, unless the returned stop ran first.
+ */
+export function onceNothingRaised(run: () => void): () => void {
+  if (current === null) {
+    run();
+    return () => undefined;
+  }
+  const stop = subscribe(() => {
+    if (current !== null) return;
+    stop();
+    run();
+  });
+  return stop;
 }
 
 function getPinnedRowKeys(): readonly string[] {

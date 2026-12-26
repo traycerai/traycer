@@ -97,7 +97,6 @@ import {
   EpicSessionHostClientContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -1272,6 +1271,11 @@ describe("PublishedChatTile - an unlisted owner's name", () => {
  * answered the footer must not name a collaborator.
  */
 describe("PublishedChatTile - footer ownership", () => {
+  const TEAM_NODE: PublishedChatTileRef = {
+    ...NODE,
+    id: "published:task-1:env_team:chat-1",
+    ownerUserId: "env_team",
+  };
   const TEAM_ENVIRONMENTS: EnvironmentListResponse = {
     environments: [
       {
@@ -1318,12 +1322,12 @@ describe("PublishedChatTile - footer ownership", () => {
     });
   }
 
-  function renderFooter(): string | null {
+  function renderFooter(node: PublishedChatTileRef): string | null {
     mockUseCloudChatTranscript.mockReturnValue(refusedUnpublished());
     mockUseChatReplicaRead.mockReturnValue(replicaOk());
     render(
       <PublishedChatTile
-        node={NODE}
+        node={node}
         viewTabId="tab-1"
         tileId="pane-1"
         isActive
@@ -1333,21 +1337,75 @@ describe("PublishedChatTile - footer ownership", () => {
     return screen.getByTestId("chat-tile-session-view").textContent;
   }
 
-  it("keeps the own-chat sentence, never a collaborator's, while the environment list has not answered", () => {
+  /** The copy of a chat a team may own, over a row its creator, another member, published. */
+  async function renderTeamCopy(): Promise<void> {
+    const state = await readyStateWithCreator("another-member");
+    if (state.kind !== "ready" || state.read.chat === null) {
+      throw new Error("expected a published row");
+    }
+    mockUseCloudChatTranscript.mockReturnValue({
+      ...state,
+      read: {
+        ...state.read,
+        chat: {
+          ...state.read.chat,
+          identity: {
+            taskId: TEAM_NODE.taskId,
+            chatId: TEAM_NODE.chatId,
+            ownerUserId: TEAM_NODE.ownerUserId,
+          },
+          ownerHostId: TEAM_NODE.ownerHostId,
+        },
+      },
+    });
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+    render(
+      <PublishedChatTile
+        node={TEAM_NODE}
+        viewTabId="tab-1"
+        tileId="pane-1"
+        isActive
+        epicId="epic-1"
+      />,
+    );
+    await screen.findByTestId("chat-tile-session-view");
+  }
+
+  it("keeps the own-chat sentence, never a collaborator's, while the environment list has not answered for a team's id", () => {
     signInAsAnotherUser();
     environments.list = undefined;
 
-    const footer = renderFooter();
+    const footer = renderFooter(TEAM_NODE);
 
     expect(footer).toContain("This agent lives on Ada's Mac, which is offline");
     expect(footer).not.toContain("belongs to another collaborator");
   });
 
-  it("names another collaborator once the list has answered without the owner", () => {
+  it("keeps the banner over a team's copy, in step with its footer, while the environment list has not answered", async () => {
     signInAsAnotherUser();
-    environments.list = PERSONAL_ONLY_ENVIRONMENTS;
+    environments.list = undefined;
 
-    expect(renderFooter()).toContain("belongs to another collaborator");
+    await renderTeamCopy();
+
+    expect(screen.getByTestId("published-chat-dead-tile-chat-1")).toBeTruthy();
+    expect(footerText()).toContain(
+      "This agent lives on Ada's Mac, which is offline",
+    );
+    expect(footerText()).not.toContain("belongs to");
+  });
+
+  it.each([
+    { when: "before the list has answered", list: undefined },
+    {
+      when: "once it has answered without the owner",
+      list: PERSONAL_ONLY_ENVIRONMENTS,
+    },
+  ])("names another collaborator $when", ({ list }) => {
+    signInAsAnotherUser();
+    environments.list = list;
+
+    expect(renderFooter(NODE)).toContain("belongs to another collaborator");
+    expectNoBanner();
   });
 
   function collaboratorRow(
@@ -1408,11 +1466,11 @@ describe("PublishedChatTile - footer ownership", () => {
     return screen.getByTestId("chat-tile-session-view").textContent;
   }
 
-  function bannerText(): string | null {
-    return screen.getByTestId("published-chat-dead-tile-chat-1").textContent;
+  function expectNoBanner(): void {
+    expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
   }
 
-  it("names the collaborator in the published footer and the banner once the list names them", async () => {
+  it("names the collaborator in the published footer alone, with no banner, once the list names them", async () => {
     await renderCollaboratorTile(
       [collaboratorRow("user-1", { displayName: "Ada Lovelace", email: "" })],
       "published",
@@ -1425,9 +1483,7 @@ describe("PublishedChatTile - footer ownership", () => {
       /^This agent belongs to Ada Lovelace — showing the last published copy\. Published [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M\./u,
     );
     expect(footerText()).not.toContain("It isn't available live from here.");
-    expect(bannerText()).toContain(
-      "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the connected computer.",
-    );
+    expectNoBanner();
   });
 
   it("names the collaborator in the synced-copy footer", async () => {
@@ -1443,13 +1499,17 @@ describe("PublishedChatTile - footer ownership", () => {
     });
   });
 
-  it("says the teammate notice with the owner's name, from the task's cloud list, for a chat its computer has not labelled", async () => {
+  /** The published copy of Ada's chat, beside the row the task's list holds. */
+  async function withListedChat(
+    stated: Pick<CloudChatSummaryV13, "chatKind">,
+    check: () => Promise<void>,
+  ): Promise<void> {
     signInAsAnotherUser();
     environments.list = PERSONAL_ONLY_ENVIRONMENTS;
     collaboratorList.entries = [
       collaboratorRow("user-1", { displayName: "Ada Lovelace", email: "" }),
     ];
-    const unlabelledRow: CloudChatSummaryV13 = {
+    const listedRow: CloudChatSummaryV13 = {
       identity: {
         taskId: "epic-1",
         chatId: NODE.chatId,
@@ -1468,8 +1528,9 @@ describe("PublishedChatTile - footer ownership", () => {
       publishedAt: null,
       throughRecordSeq: null,
       isOwnedByViewer: false,
+      ...stated,
     };
-    cloudChatList.rows = [unlabelledRow];
+    cloudChatList.rows = [listedRow];
     recordNegotiatedHostManifest(
       "host-1",
       manifestOf(["epic.listCollaborators", "epic.listCloudChats"], {
@@ -1502,15 +1563,77 @@ describe("PublishedChatTile - footer ownership", () => {
         </EpicSessionContext>,
       );
 
+      await check();
+    } finally {
+      coolAllEpics();
+    }
+  }
+
+  it("says the teammate notice with the owner's name, from the task's cloud list, for a chat its computer has not labelled", async () => {
+    await withListedChat({}, async () => {
       await waitFor(() => {
         expect(footerText()).toContain(
           "This chat is Ada Lovelace's and hasn't been updated to bots yet. Ask them to update Traycer on their computer and open this task there. Until then you can read it here.",
         );
       });
       expect(footerText()).not.toContain("belongs to");
-    } finally {
-      coolAllEpics();
+    });
+  });
+
+  it("calls a collaborator's bot a bot, as the task's cloud list states it", async () => {
+    await withListedChat({ chatKind: "bot" }, async () => {
+      await waitFor(() => {
+        expect(footerText()).toContain(
+          "This bot belongs to Ada Lovelace — showing the last published copy.",
+        );
+      });
+    });
+  });
+
+  it("calls it a bot by its own published row while the task's cloud list has not answered, also while a newer copy is read", async () => {
+    signInAsAnotherUser();
+    environments.list = PERSONAL_ONLY_ENVIRONMENTS;
+    const state = await readyState([FIRST_COHORT]);
+    if (state.kind !== "ready" || state.read.chat === null) {
+      throw new Error("expected a published row");
     }
+    mockUseCloudChatTranscript.mockReturnValue({
+      ...state,
+      read: {
+        ...state.read,
+        chat: {
+          ...state.read.chat,
+          identity: {
+            taskId: NODE.taskId,
+            chatId: NODE.chatId,
+            ownerUserId: NODE.ownerUserId,
+          },
+          ownerHostId: NODE.ownerHostId,
+          chatKind: "bot",
+        },
+      },
+    });
+    mockUseChatReplicaRead.mockReturnValue(replicaNotFetched());
+    const copyTile = (): ReactNode => (
+      <PublishedChatTile
+        node={NODE}
+        viewTabId="tab-1"
+        tileId="pane-1"
+        isActive
+        epicId="epic-1"
+      />
+    );
+    const { rerender } = render(copyTile());
+
+    await waitFor(() => {
+      expect(footerText()).toContain("This bot belongs to");
+    });
+
+    mockUseCloudChatTranscript.mockReturnValue({ kind: "loading" });
+    rerender(copyTile());
+
+    expect(footerText()).toContain("This bot belongs to");
+    expect(footerText()).toContain("A newer copy is being fetched.");
   });
 
   it("falls back to the email when the profile has no display name", async () => {
@@ -1550,27 +1673,7 @@ describe("PublishedChatTile - footer ownership", () => {
       /^This agent belongs to another collaborator — showing the last published copy\./u,
     );
     expect(footerText()).not.toContain("user-1");
-    expect(bannerText()).toContain(
-      "This agent belongs to another collaborator and",
-    );
-    expect(bannerText()).not.toContain("user-1");
-  });
-
-  it("names the host a clone lands on when the connected computer has a name", async () => {
-    useSelectionAuthorityStore.setState({
-      effectiveHostId: "host-1",
-      servingPeer: { kind: "computer", hostId: "host-1" },
-    });
-    await renderCollaboratorTile(
-      [collaboratorRow("user-1", { displayName: "Ada Lovelace", email: "" })],
-      "published",
-    );
-
-    await waitFor(() => {
-      expect(bannerText()).toContain(
-        "belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on Ada's Mac.",
-      );
-    });
+    expectNoBanner();
   });
 
   it("says the sandbox is out when the owner host's row is a team sandbox, before the list answers", () => {
@@ -1578,7 +1681,7 @@ describe("PublishedChatTile - footer ownership", () => {
     environments.list = undefined;
     seedOwnerHostRow(remoteEntry("owner-host-1", sandboxFacts("team-1")));
 
-    const footer = renderFooter();
+    const footer = renderFooter(NODE);
 
     expect(footer).toContain("This agent's host isn't available");
     expect(footer).not.toContain("belongs to another collaborator");
@@ -1588,7 +1691,7 @@ describe("PublishedChatTile - footer ownership", () => {
     signInAsAnotherUser();
     environments.list = TEAM_ENVIRONMENTS;
 
-    expect(renderFooter()).toContain("This agent's host isn't available");
+    expect(renderFooter(NODE)).toContain("This agent's host isn't available");
   });
 });
 
@@ -2044,10 +2147,11 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
   });
 
-  it("shows no host banner for a sandbox that is awake but cannot be reached; its footer says so", () => {
+  it("shows no host banner for a sandbox that is awake but cannot be reached; its footer says so, under a box that waits for it", () => {
     sandboxSurface.state = {
       kind: "unreachable",
       sandbox: ROW,
+      configuration: { kind: "personal" },
       lastSeenAt: null,
     };
     signInAsOwner();
@@ -2055,6 +2159,10 @@ describe("PublishedChatTile - the sandbox's own state", () => {
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
     expect(screen.getByText(/running, but Traycer can’t connect/)).toBeTruthy();
+    expect(chatTileSessionViewCalls.at(-1)?.restingSandbox).toMatchObject({
+      kind: "waiting",
+      until: "connected",
+    });
   });
 });
 
@@ -2237,10 +2345,16 @@ describe("PublishedChatTile - a sandbox chat's state, by precedence", () => {
   });
 
   it.each([
-    ["suspended", "e2e-sbx-p1 is suspended"],
-    ["stopped", "e2e-sbx-p1 is stopped"],
+    [
+      "suspended",
+      "e2e-sbx-p1 is suspended. Checking whose credits it uses before it can resume.",
+    ],
+    [
+      "stopped",
+      "e2e-sbx-p1 is stopped. Checking whose credits it uses before it can start.",
+    ],
   ] as const)(
-    "says a listed %s team sandbox's state alone, read-only with no wake, before its configuration resolves",
+    "says a listed %s team sandbox's state and what its wake waits for, with no box, before its configuration resolves",
     (state, line) => {
       sandboxSurface.sources = {
         taskHosts: { kind: "none" },

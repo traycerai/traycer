@@ -1,8 +1,10 @@
+import { closeTileModal } from "@/lib/canvas/close-tile-modal";
 import { mayCloseTaskTab, mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { cssEscape } from "@/lib/dom/css-escape";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
+import { isAssistantTab } from "@/lib/bots-in-tasks/assistant-screen";
 import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
@@ -24,7 +26,12 @@ import { openActiveDraftsControl } from "@/lib/commands/active-drafts-control-re
 import { focusActiveComposer } from "@/lib/composer/composer-focus-registry";
 import { closeLayoutEditorForCloseTabChord } from "@/lib/layout/editor-session";
 import { tabMatchesPath, tabResolveIntent } from "@/stores/tabs/registry";
+import {
+  flattenMobileTiles,
+  selectMobileTile,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
+import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import { useTabsStore } from "@/stores/tabs/store";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import type { TabActivationIntent } from "@/lib/tab-navigation/intents";
@@ -311,7 +318,9 @@ export function registerBaseLeaderScope(router: KeybindingRouter): () => void {
     actions: [
       {
         actionId: "tab.switch.byDigit",
-        isActive: () => getActiveTab(router) !== null,
+        isActive: () =>
+          getActiveTab(router) !== null &&
+          activeAssistantTabId(router) === null,
         dispatch: (digit) =>
           switchActivePaneTabByIndex(router, singleDigitToTabIndex(digit)),
         dispatchSequence: null,
@@ -458,6 +467,47 @@ const STATIC_HANDLERS: Readonly<Partial<Record<ActionId, StaticHandler>>> = {
   "composer.drafts": () => openActiveDraftsControl("shortcut"),
 };
 
+/**
+ * What acts on a task's sidebar, panes and their tabs. The assistant's screen
+ * is one chat with none of them, so there each does nothing, but that
+ * `tab.close` closes the modal over the chat. It leaves the chat itself alone:
+ * the screen would be empty without it, and `epic.close` closes the whole tab.
+ */
+const PANE_ACTIONS: ReadonlySet<ActionId> = new Set([
+  "app.sidebar.toggle",
+  "tab.new",
+  "tab.close",
+  "tab.close-others",
+  "tab.close-right",
+  "tab.close-all",
+  "tab.next",
+  "tab.prev",
+  "group.split.horizontal",
+  "group.split.vertical",
+  "group.split-right",
+  "group.focus.up",
+  "group.focus.down",
+  "group.focus.left",
+  "group.focus.right",
+]);
+
+/** Whether `id` has nothing to act on in the header tab `tabId`. */
+export function isInertOnTab(id: ActionId, tabId: string): boolean {
+  return PANE_ACTIONS.has(id) && isAssistantTab(tabId);
+}
+
+function activeAssistantTabId(router: KeybindingRouter): string | null {
+  const tabId = getActiveEpicTabId(router);
+  return tabId !== null && isAssistantTab(tabId) ? tabId : null;
+}
+
+function closeOpenTileModal(tabId: string): boolean {
+  const { modalCanvasByTabId } = useEpicCanvasStore.getState();
+  if (modalCanvasByTabId[tabId] === undefined) return false;
+  closeTileModal(tabId);
+  return true;
+}
+
 export function openDrafts(entryPoint: "palette"): boolean {
   if (openActiveDraftsControl(entryPoint)) return true;
   useDesktopDialogStore.getState().openDrafts(entryPoint);
@@ -473,6 +523,12 @@ export function dispatchAction(
     closeLayoutEditorForCloseTabChord()
   )
     return true;
+  const oneChatTabId = PANE_ACTIONS.has(id)
+    ? activeAssistantTabId(router)
+    : null;
+  if (oneChatTabId !== null) {
+    return id === "tab.close" && closeOpenTileModal(oneChatTabId);
+  }
   const dynamic = dynamicHandlerRegistry.get(id);
   if (dynamic !== undefined) {
     dynamic();
@@ -638,7 +694,8 @@ function getActiveGroupAndTab(tabId: string): {
   tabId: string | null;
   tabInstanceIds: readonly string[];
 } | null {
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const state = useEpicCanvasStore.getState();
+  const canvas = state.modalCanvasByTabId[tabId] ?? state.canvasByTabId[tabId];
   if (canvas === undefined) return null;
   if (canvas.activePaneId === null) return null;
   const group = findPaneById(canvas.root, canvas.activePaneId);
@@ -671,9 +728,24 @@ function closeActiveTab(router: KeybindingRouter): boolean {
   const tab = getActiveTab(router);
   if (tab === null) return false;
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tab.tabId];
-  if (canvas === undefined || canvas.activePaneId === null) return false;
+  if (canvas === undefined || canvas.root === null) return false;
+  if (readEpicTabInTopLevelSplit(tab.tabId)) {
+    const selected = selectMobileTile(canvas);
+    if (selected === null) return false;
+    if (!mayCloseTiles(tab.tabId, [selected.ref.instanceId])) return true;
+    runNestedFocus(router, tab, () =>
+      useEpicCanvasStore
+        .getState()
+        .prepareCloseCanvasTabFocusTarget(
+          tab.tabId,
+          selected.paneId,
+          selected.ref.instanceId,
+        ),
+    );
+    return true;
+  }
+  if (canvas.activePaneId === null) return false;
   const root = canvas.root;
-  if (root === null) return false;
   const target = findPaneById(root, canvas.activePaneId);
   if (target === null) return false;
   if (target.activeTabId === null) {
@@ -699,6 +771,23 @@ function closeActiveTab(router: KeybindingRouter): boolean {
 function closeOtherTabsInActive(router: KeybindingRouter): boolean {
   const tab = getActiveTab(router);
   if (tab === null) return false;
+  if (readEpicTabInTopLevelSplit(tab.tabId)) {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tab.tabId];
+    if (canvas === undefined) return false;
+    const selected = selectMobileTile(canvas);
+    if (selected === null) return false;
+    const otherIds = flattenMobileTiles(canvas)
+      .filter((entry) => entry.instanceId !== selected.ref.instanceId)
+      .map((entry) => entry.instanceId);
+    if (otherIds.length === 0) return false;
+    if (!mayCloseTiles(tab.tabId, otherIds)) return true;
+    runNestedFocus(router, tab, () =>
+      useEpicCanvasStore
+        .getState()
+        .prepareCloseCanvasTabsFocusTarget(tab.tabId, otherIds),
+    );
+    return true;
+  }
   const target = getActiveGroupAndTab(tab.tabId);
   if (target === null || target.tabId === null) return false;
   const targetTabId = target.tabId;
@@ -719,6 +808,25 @@ function closeOtherTabsInActive(router: KeybindingRouter): boolean {
 function closeRightTabsInActive(router: KeybindingRouter): boolean {
   const tab = getActiveTab(router);
   if (tab === null) return false;
+  if (readEpicTabInTopLevelSplit(tab.tabId)) {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tab.tabId];
+    if (canvas === undefined) return false;
+    const selected = selectMobileTile(canvas);
+    if (selected === null) return false;
+    const all = flattenMobileTiles(canvas);
+    const index = all.findIndex(
+      (entry) => entry.instanceId === selected.ref.instanceId,
+    );
+    if (index === -1 || index >= all.length - 1) return false;
+    const rightIds = all.slice(index + 1).map((entry) => entry.instanceId);
+    if (!mayCloseTiles(tab.tabId, rightIds)) return true;
+    runNestedFocus(router, tab, () =>
+      useEpicCanvasStore
+        .getState()
+        .prepareCloseCanvasTabsFocusTarget(tab.tabId, rightIds),
+    );
+    return true;
+  }
   const target = getActiveGroupAndTab(tab.tabId);
   if (target === null || target.tabId === null) return false;
   const targetTabId = target.tabId;
@@ -741,6 +849,19 @@ function closeRightTabsInActive(router: KeybindingRouter): boolean {
 function closeAllTabsInActive(router: KeybindingRouter): boolean {
   const tab = getActiveTab(router);
   if (tab === null) return false;
+  if (readEpicTabInTopLevelSplit(tab.tabId)) {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tab.tabId];
+    if (canvas === undefined) return false;
+    const allIds = flattenMobileTiles(canvas).map((entry) => entry.instanceId);
+    if (allIds.length === 0) return false;
+    if (!mayCloseTiles(tab.tabId, allIds)) return true;
+    runNestedFocus(router, tab, () =>
+      useEpicCanvasStore
+        .getState()
+        .prepareCloseCanvasTabsFocusTarget(tab.tabId, allIds),
+    );
+    return true;
+  }
   const target = getActiveGroupAndTab(tab.tabId);
   if (target === null) return false;
   if (!mayCloseTiles(tab.tabId, target.tabInstanceIds)) return true;
@@ -756,7 +877,32 @@ function moveTabFocus(router: KeybindingRouter, delta: number): boolean {
   const tab = getActiveTab(router);
   if (tab === null) return false;
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tab.tabId];
-  if (canvas === undefined || canvas.activePaneId === null) return false;
+  if (canvas === undefined) return false;
+  if (readEpicTabInTopLevelSplit(tab.tabId)) {
+    const all = flattenMobileTiles(canvas);
+    if (all.length === 0) return false;
+    const selected = selectMobileTile(canvas);
+    const currentIndex =
+      selected === null
+        ? 0
+        : all.findIndex(
+            (entry) => entry.instanceId === selected.ref.instanceId,
+          );
+    if (currentIndex === -1) return false;
+    const next = all[(currentIndex + delta + all.length) % all.length];
+    notePersonTileOpening(next.instanceId);
+    runNestedFocus(router, tab, () =>
+      useEpicCanvasStore
+        .getState()
+        .prepareSetActiveTileTabFocusTarget(
+          tab.tabId,
+          next.paneId,
+          next.instanceId,
+        ),
+    );
+    return true;
+  }
+  if (canvas.activePaneId === null) return false;
   const pane = findPaneById(canvas.root, canvas.activePaneId);
   if (pane === null || pane.tabInstanceIds.length === 0) return false;
   const idx =
@@ -782,7 +928,24 @@ function switchActivePaneTabByIndex(
   const tab = getActiveTab(router);
   if (tab === null) return false;
   const canvas = useEpicCanvasStore.getState().canvasByTabId[tab.tabId];
-  if (canvas === undefined || canvas.activePaneId === null) return false;
+  if (canvas === undefined) return false;
+  if (readEpicTabInTopLevelSplit(tab.tabId)) {
+    const all = flattenMobileTiles(canvas);
+    if (index < 0 || index >= all.length) return false;
+    const next = all[index];
+    notePersonTileOpening(next.instanceId);
+    runNestedFocus(router, tab, () =>
+      useEpicCanvasStore
+        .getState()
+        .prepareSetActiveTileTabFocusTarget(
+          tab.tabId,
+          next.paneId,
+          next.instanceId,
+        ),
+    );
+    return true;
+  }
+  if (canvas.activePaneId === null) return false;
   const pane = findPaneById(canvas.root, canvas.activePaneId);
   if (pane === null) return false;
   if (index < 0 || index >= pane.tabInstanceIds.length) return false;
@@ -817,7 +980,7 @@ function splitActiveGroup(
   axis: "horizontal" | "vertical",
 ): boolean {
   const tab = getActiveTab(router);
-  if (tab === null) return false;
+  if (tab === null || readEpicTabInTopLevelSplit(tab.tabId)) return false;
   const groupId = getActiveGroupId(tab.tabId);
   if (groupId === null) return false;
   // The new empty pane self-renders the inline opener (PaneOpener); no trigger.
@@ -831,7 +994,7 @@ function splitActiveGroup(
 
 function splitActiveGroupRight(router: KeybindingRouter): boolean {
   const tab = getActiveTab(router);
-  if (tab === null) return false;
+  if (tab === null || readEpicTabInTopLevelSplit(tab.tabId)) return false;
   const groupId = getActiveGroupId(tab.tabId);
   if (groupId === null) return false;
   runNestedFocus(router, tab, () =>
@@ -847,7 +1010,7 @@ function focusGroupInDirection(
   dir: FocusDirection,
 ): boolean {
   const tab = getActiveTab(router);
-  if (tab === null) return false;
+  if (tab === null || readEpicTabInTopLevelSplit(tab.tabId)) return false;
   const groupId = getActiveGroupId(tab.tabId);
   if (groupId === null) return false;
   if (typeof document === "undefined") return false;

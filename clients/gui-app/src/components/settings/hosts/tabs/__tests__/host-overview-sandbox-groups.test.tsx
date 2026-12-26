@@ -1,3 +1,4 @@
+import { BACKGROUND_ACTIVITY_TITLE } from "@/components/notifications/notification-indicator-icon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
@@ -707,6 +708,37 @@ describe("Running on the Overview", () => {
     expect(document.activeElement).toBe(
       within(group).getAllByRole("listitem")[3],
     );
+  });
+
+  it("lists a working agent first, each agent under its own state's glyph", () => {
+    renderWithProviders(
+      overview(null, {
+        agents: [
+          agentSessionFixture({ sessionId: "c1", name: "Planner" }),
+          agentSessionFixture({ sessionId: "c2", name: "Builder" }),
+          agentSessionFixture({ sessionId: "c3", name: "Reviewer" }),
+          agentSessionFixture({
+            sessionId: "c4",
+            name: "Tester",
+            working: true,
+          }),
+        ],
+        terminals: [],
+      }),
+    );
+    const group = screen.getByTestId("host-overview-running");
+    expect(
+      within(group)
+        .getAllByRole("listitem")
+        .map((item) => [
+          within(item).getByRole("img").getAttribute("aria-label"),
+          within(item).getByRole("button").textContent,
+        ]),
+    ).toEqual([
+      ["Working", "Tester"],
+      [BACKGROUND_ACTIVITY_TITLE, "Planner"],
+      [BACKGROUND_ACTIVITY_TITLE, "Builder"],
+    ]);
   });
 
   it.each([

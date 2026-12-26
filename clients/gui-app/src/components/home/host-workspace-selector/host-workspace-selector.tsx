@@ -28,6 +28,7 @@ import {
 
 import { workspaceMutationKeys } from "@/lib/query-keys";
 import { DropdownMenuLabel } from "@/components/ui/dropdown-menu";
+import { ChatHostPicker } from "./chat-host-picker";
 import { HostSection, WorkspaceHostSwitcher } from "./host-section";
 import {
   useHostOptions,
@@ -44,7 +45,6 @@ import type { HostHealthState } from "@/components/settings/host-scope/host-heal
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
-import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
 import type { PreparedWorkspaceFolder } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
   RepoBranchPrefixState,
@@ -179,7 +179,6 @@ import { RecentWorkspacesSection } from "./recent-workspaces-section";
 import { ConsequencesBlock } from "@/components/composer/consequences-block";
 import { useOpenLandingStagedTerminal } from "@/components/composer/use-staged-sandbox-send";
 import {
-  useInTaskSandboxStagingSurface,
   useSandboxStaging,
   type SandboxStaging,
   type SandboxStagingSurface,
@@ -2143,27 +2142,6 @@ interface InEpicSurfaceProps {
 // eslint-disable-next-line complexity
 function InEpicSurface(props: InEpicSurfaceProps) {
   const { surface } = props;
-  const hostOptions = useHostOptions();
-  const chatStagingSurface = useInTaskSandboxStagingSurface(
-    surface.epicId,
-    `chat-transfer:${surface.ownerId}`,
-    null,
-    null,
-  );
-  const chatStaging = useSandboxStaging({
-    surface: surface.onMoveToHost !== null ? chatStagingSurface : null,
-    memoryHostId: props.activeHostId,
-    hosts: hostOptions.hosts,
-    transfer: true,
-  });
-  const pickerHosts =
-    props.activeHostId === null ||
-    findHostOption(hostOptions.hosts, props.activeHostId) !== null
-      ? hostOptions.hosts
-      : [
-          unavailableHostOption(props.activeHostId, props.hostLabel),
-          ...hostOptions.hosts,
-        ];
   // The folder a removal disclosure hides until the person decides.
   const [pendingRemovedPath, setPendingRemovedPath] = useState<string | null>(
     null,
@@ -2676,10 +2654,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     stagedKey,
     queueEditItemId,
   ]);
-
-  const handleSelectHostForChat = (hostId: string): void => {
-    if (hostId !== props.activeHostId) surface.onMoveToHost?.(hostId);
-  };
 
   // While a queued message is edited the picker changes only where, and on
   // which branch, the folders already there run. Adding, removing or locating
@@ -3280,23 +3254,6 @@ function InEpicSurface(props: InEpicSurfaceProps) {
     surface.queueEdit?.carriesWorktreeIntent === false
       ? QUEUE_EDIT_FOLDERS_READ_ONLY_NOTE
       : undefined;
-  const hostSwitcher = (
-    <WorkspaceHostSwitcher
-      hosts={pickerHosts}
-      readHosts={hostOptions.readHosts}
-      activeHostId={props.activeHostId}
-      onSelect={handleSelectHostForChat}
-      intent="pin"
-      refusalByHostId={NO_HOST_OPTION_REFUSALS}
-      inertExceptHostId={null}
-      disabled={surface.onMoveToHost === null}
-      isLoading={hostOptions.isLoading}
-      listsFailed={hostOptions.listsFailed}
-      onRetryLists={hostOptions.retryLists}
-      composer={stagingComposer(chatStaging)}
-      surface="inline"
-    />
-  );
   const hostSwitcherSlot = surface.readOnly ? (
     // Plain text, at the tone of the folder beside it: a disabled picker is
     // the faintest thing in the row and offers a choice there is none of.
@@ -3304,10 +3261,13 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       {props.hostLabel}
     </span>
   ) : (
-    <span className="flex w-full min-w-0">
-      {hostSwitcher}
-      {chatStaging === null ? null : chatStaging.sheet}
-    </span>
+    <ChatHostPicker
+      epicId={surface.epicId}
+      chatId={surface.ownerId}
+      hostId={surface.hostId}
+      hostLabel={props.hostLabel}
+      onMoveToHost={surface.onMoveToHost}
+    />
   );
 
   return (

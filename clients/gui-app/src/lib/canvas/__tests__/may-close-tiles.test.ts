@@ -11,6 +11,7 @@ import {
   vi,
 } from "vitest";
 import { STILL_BEING_SENT_QUESTION } from "@/components/comments/__tests__/comment-submit-test-support";
+import { mayCloseTaskTab } from "@/lib/canvas/may-close-tiles";
 import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   dispatchAction,
@@ -22,6 +23,7 @@ import {
   type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tileModalView } from "@/stores/epics/canvas/tile-modal";
 import type { EpicNodeRef } from "@/stores/epics/canvas/types";
 import {
   resetTabsStoreForTest,
@@ -176,6 +178,29 @@ describe("a close shortcut over a tile with a comment half written in it", () =>
       expect(openTiles(tabId)).toEqual(left);
     },
   );
+});
+
+describe("closing a task's tab", () => {
+  it("asks about a comment in a tile of the tab's modal", () => {
+    const tabId = seedTab(MIDDLE);
+    useEpicCanvasStore
+      .getState()
+      .placeTileInModalFromSource(
+        tabId,
+        artifactTile("over"),
+        "direct_ui",
+        undefined,
+      );
+    const view = tileModalView(
+      useEpicCanvasStore.getState().modalCanvasByTabId[tabId],
+    );
+    if (view === null) throw new Error("expected an open modal");
+    writeOnPage(view.tile.instanceId, {});
+    const confirm = answerDiscardQuestion(false);
+
+    expect(mayCloseTaskTab(tabId)).toBe(false);
+    expect(confirm).toHaveBeenCalledOnce();
+  });
 });
 
 describe("the phone's close of a tile", () => {

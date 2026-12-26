@@ -26,3 +26,25 @@ export function spriteSheetDraftOf(path: string): SpriteSheetDraft | null {
   const grid = spriteSheetGridOf(fileName);
   return grid === null ? null : { fileName, title: grid.title };
 }
+
+/** A preview owns one sheet beside index.html in sprite-sheets/<title>/. */
+export function spriteSheetPreviewDraft(
+  treePath: string,
+  files: Readonly<Record<string, unknown>>,
+): SpriteSheetDraft | null {
+  if (
+    !treePath.startsWith(`${SPRITE_SHEET_DRAFT_FOLDER}/`) ||
+    !Object.hasOwn(files, "index.html")
+  )
+    return null;
+  const title = treePath.slice(SPRITE_SHEET_DRAFT_FOLDER.length + 1);
+  let draft: SpriteSheetDraft | null = null;
+  for (const fileName of Object.keys(files)) {
+    if (/[/\\]/u.test(fileName)) continue;
+    const grid = spriteSheetGridOf(fileName);
+    if (grid === null) continue;
+    if (draft !== null || grid.title !== title) return null;
+    draft = { fileName, title };
+  }
+  return draft;
+}

@@ -288,6 +288,9 @@ export class BrowserDebugSession {
    */
   private deviceMetricsRecordAfter = 0;
   private readonly renewedListeners = new Set<(attached: boolean) => void>();
+  private readonly documentsGoneListeners = new Set<
+    (sessionId: string | undefined, contextId: number | null) => void
+  >();
 
   constructor(options: BrowserDebugSessionOptions) {
     this.webContents = options.webContents;
@@ -372,10 +375,16 @@ export class BrowserDebugSession {
       sendCommand: (method, params, sessionId) =>
         this.refusalWhileChanging(method, sessionId) ??
         (method === "Input.dispatchTouchEvent"
-          ? this.touchFrames.sendTapStep(params, sessionId)
+          ? this.touchFrames.sendTapStep(
+              params,
+              sessionId,
+              this.frameRoutes.pageOf(sessionId),
+            )
           : this.sendCommand(method, params, sessionId)),
       readPageScale: () => this.readPageScale(),
       readDensityScale: () => this.currentViewportDensityScale(),
+      pictureWidth: () => this.viewportDensityOverride?.width ?? 0,
+      embedZoom: () => this.embedZoom(),
       triggerContextMenuClick: async (clientX, clientY, issuedAt, refusal) => {
         if (this.contextMenuDispatcher !== null) {
           await this.contextMenuDispatcher(clientX, clientY, issuedAt, refusal);
@@ -408,6 +417,12 @@ export class BrowserDebugSession {
         );
       },
       onBindingCalled: (listener) => this.onBindingCalled(listener),
+      onDocumentsGone: (listener) => {
+        this.documentsGoneListeners.add(listener);
+        return () => {
+          this.documentsGoneListeners.delete(listener);
+        };
+      },
       onRenewed: (listener) => this.onRenewed(listener),
       now: () => Date.now(),
     });
@@ -1634,9 +1649,13 @@ export class BrowserDebugSession {
               plan.numbers,
               command.timestamp,
               this.viewportDensityOverride?.scale ?? 1,
-              // Until the app takes their pinch, two fingers scroll an
-              // embedded page, and by their true places farther.
-              plan.sessionId === undefined ? guestScale : 1,
+              // An embedded page's places are its own, before the density
+              // and the page's scale.
+              plan.sessionId === undefined
+                ? guestScale
+                : guestScale *
+                    (this.viewportDensityOverride?.scale ?? 1) *
+                    plan.pageScale,
               this.touchZoom.tabPinch(
                 touchInput,
                 plan,
@@ -2808,6 +2827,7 @@ export class BrowserDebugSession {
       }
     }
     this.bindingCalledListeners.clear();
+    this.documentsGoneListeners.clear();
     this.renewedListeners.clear();
   }
 
@@ -2824,6 +2844,7 @@ export class BrowserDebugSession {
         return;
       }
       if (typeof detached === "string") {
+        this.noteDocumentsGone(detached, null);
         this.touchFrames.invalidateSession(detached);
         this.endDocument(detached);
       }
@@ -2844,6 +2865,13 @@ export class BrowserDebugSession {
     }
     if (event.sessionId !== undefined)
       this.touchFrames.noteWorld(event.method, event.sessionId, event.params);
+    if (event.method === "Runtime.executionContextsCleared")
+      this.noteDocumentsGone(event.sessionId, null);
+    if (event.method === "Runtime.executionContextDestroyed") {
+      const contextId = event.params["executionContextId"];
+      if (typeof contextId === "number")
+        this.noteDocumentsGone(event.sessionId, contextId);
+    }
     if (event.method === "Runtime.bindingCalled") {
       if (event.sessionId !== undefined)
         this.touchFrames.noteBindingCalled(event.sessionId, event.params);
@@ -2851,6 +2879,14 @@ export class BrowserDebugSession {
         listener(event.params, event.sessionId);
       }
     }
+  }
+
+  private noteDocumentsGone(
+    sessionId: string | undefined,
+    contextId: number | null,
+  ): void {
+    for (const listener of this.documentsGoneListeners)
+      listener(sessionId, contextId);
   }
 
   private handleDebuggerDetach(args: readonly unknown[]): void {

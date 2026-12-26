@@ -26,7 +26,8 @@
  * The time sits over the copy only where `CourierStampedBubble` found the copy
  * drawn on the bubble's last line (`data-courier-stamp-inline`). An ending
  * these rules do not reach, however deep or of whatever kind, has no copy, and
- * the time keeps its own line under it.
+ * the time keeps its own line under it. It tells that from the elements, so
+ * an ending added or dropped here is added or dropped there (`takesCopy`).
  */
 
 [data-courier-stamp-frame]

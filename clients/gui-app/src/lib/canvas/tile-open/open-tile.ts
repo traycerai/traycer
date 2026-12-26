@@ -10,9 +10,15 @@
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
+  tileChatId,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { assistantChatRole } from "@/lib/bots-in-tasks/assistant-screen";
+import { closeTileModal } from "@/lib/canvas/close-tile-modal";
 import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { isMobileApp } from "@/lib/mobile-app";
+import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import type {
   NavigateNestedFocus,
   NestedFocusProvenance,
@@ -30,7 +36,10 @@ import {
   TILE_NOT_PLACED,
   type TilePlacement,
 } from "@/stores/epics/canvas/actions";
-import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
+  tilePlacementForCategory,
+  useSettingsStore,
+} from "@/stores/settings/settings-store";
 import {
   releasePipForCanvas,
   type PipOrigin,
@@ -43,16 +52,23 @@ import {
 import {
   isBrowserSessionTileRef,
   type EpicCanvasState,
+  type EpicCanvasTileRef,
 } from "@/stores/epics/canvas/types";
 import type {
   MobileTileOpenSlots,
+  OneChatOpen,
   TileOpenIntent,
   TileOpenPlan,
 } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
+import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { dedupeStaleMovedChatBeforeOpen } from "@/lib/chats/chat-tab-ownership";
 import { queryClient } from "@/lib/query-client";
-import { openTileHit, resolveTileOpen } from "./resolve-tile-open";
+import {
+  addressHeldByOtherOwner,
+  openTileHit,
+  resolveTileOpen,
+} from "./resolve-tile-open";
 import { markTileOpenRequested } from "./tile-open-provenance";
 
 /**
@@ -199,10 +215,59 @@ export function openTileExistingInstanceId(
   if (tabId === null) return null;
   const state = useEpicCanvasStore.getState();
   if (!state.openTabOrder.includes(tabId)) return null;
-  const canvas = state.canvasByTabId[tabId];
-  return canvas === undefined
-    ? null
-    : (openTileHit(intent, canvas)?.instanceId ?? null);
+  const { canvas } = openScreen(tabId, intent, true);
+  return openTileHit(intent, canvas)?.instanceId ?? null;
+}
+
+/**
+ * The canvas an open is decided on, and what the open is on a screen of one
+ * chat (`null` for every task but the assistant's).
+ */
+function openScreen(
+  tabId: string,
+  intent: TileOpenIntent,
+  byPerson: boolean,
+): { readonly canvas: EpicCanvasState; readonly oneChat: OneChatOpen | null } {
+  const state = useEpicCanvasStore.getState();
+  const canvas = state.canvasByTabId[tabId] ?? createEmptyCanvas();
+  const epicId = state.tabsById[tabId]?.epicId;
+  if (epicId === undefined || epicId !== readAssistantTaskId()) {
+    return { canvas, oneChat: null };
+  }
+  const oneChat = oneChatOpen(epicId, intent.node, byPerson);
+  return {
+    canvas:
+      oneChat === "modal"
+        ? (state.modalCanvasByTabId[tabId] ?? createEmptyCanvas())
+        : canvas,
+    oneChat,
+  };
+}
+
+function oneChatOpen(
+  epicId: string,
+  node: EpicCanvasTileRef,
+  byPerson: boolean,
+): OneChatOpen {
+  const chatId = tileChatId(node);
+  if (chatId !== null && assistantChatRole(epicId, chatId) === "own") {
+    return "chat";
+  }
+  // The installed mobile app draws a computer's browser itself. Anywhere else
+  // the live page is painted under the app's dialogs, so a modal cannot hold it.
+  if (isBrowserSessionTileRef(node) && !isMobileApp()) {
+    const floats =
+      byPerson ||
+      tilePlacementForCategory(
+        useSettingsStore.getState().tilePlacement,
+        "browser",
+      ) === "pip";
+    return floats ? "float" : "nothing";
+  }
+  if (!byPerson || node.type === "blank" || node.type === "chat-draft") {
+    return "nothing";
+  }
+  return "modal";
 }
 
 function maybeDedupeStaleMovedChat(
@@ -224,6 +289,14 @@ function maybeDedupeStaleMovedChat(
     tabId,
     node: intent.node,
   });
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  // The resolver refuses this open, so it must not take over a copy either.
+  if (canvas !== undefined && addressHeldByOtherOwner(intent, canvas)) return;
+  replacePublishedCopyTabs(tabId, intent.node);
+}
+
+function isSingleTileCanvas(tabId: string): boolean {
+  return isMobileViewport() || readEpicTabInTopLevelSplit(tabId);
 }
 
 function openTileThrough(
@@ -252,20 +325,32 @@ function openTileThrough(
   const epicId = store.tabsById[tabId]?.epicId ?? null;
   // When opening a moved chat on its current host, swap any remaining stale
   // tab for the same bot on an old host in place so one bot never has two open
-  // tabs on different hosts.
+  // tabs on different hosts, and a saved published copy of the chat likewise.
   maybeDedupeStaleMovedChat(epicId, tabId, intent);
   const latestStore = useEpicCanvasStore.getState();
-  const canvas = latestStore.canvasByTabId[tabId] ?? createEmptyCanvas();
+  const byPerson = options.provenance === "user" || intent.followed === true;
+  const { canvas, oneChat } = openScreen(tabId, intent, byPerson);
   const plan = resolveTileOpen({
     intent,
     settings: useSettingsStore.getState().tilePlacement,
     canvas,
     resolveTargetTabForEpic: () => tabId,
     // Imperative reads: a placement decision is command-time, so it must not
-    // pin this call to a viewport snapshot.
-    singleTileViewport: isMobileViewport(),
+    // pin this call to a viewport snapshot. Side-by-side tasks merge all tabs
+    // into a single pane, so opens never create intra-task splits there either.
+    singleTileViewport: isSingleTileCanvas(tabId),
     mobileSlots: mobileSlotsForOpen(canvas, tabId, options.mobileTarget),
+    oneChat,
   });
+  // A float is painted under the app's dialogs, so the modal it was opened
+  // from makes way for it too.
+  if (
+    (oneChat === "chat" || oneChat === "float") &&
+    byPerson &&
+    !closeTileModal(tabId)
+  ) {
+    return null;
+  }
   if (intent.addressAuthority === undefined) markExistingOpenRequested(plan);
   releaseFloatClaimedByCanvas(intent, epicId);
   const target = execute({

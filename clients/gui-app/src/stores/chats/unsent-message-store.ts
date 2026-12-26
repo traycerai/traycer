@@ -45,7 +45,9 @@ export interface UnsentMessage {
   readonly chatId: string;
   /** What the host was given, which is what a retry sends. */
   readonly content: JsonContent;
-  /** The composer's own document, which is what Edit opens. */
+  /** Its words were said on a call, and a retry says so again. */
+  readonly spoken?: true;
+  /** What Edit opens: the composer's own document, or the words said. */
   readonly restoreContent: JsonContent;
   readonly browserAnnotations: ReadonlyArray<BrowserAnnotationRecord>;
   readonly sender: UserMessageSender;

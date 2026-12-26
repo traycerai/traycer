@@ -38,6 +38,7 @@ function resetSettingsStore(): void {
     defaultEditor: "vscode",
     agentOfficeDefaultView: DEFAULT_AGENT_OFFICE_VIEW,
     quoteReplyEnabled: true,
+    callVoice: null,
     linkOpen: DEFAULT_LINK_OPEN_SETTINGS,
     browserDevOrigins: [],
     tilePlacement: DEFAULT_TILE_PLACEMENT_SETTINGS,
@@ -86,6 +87,27 @@ describe("useSettingsStore", () => {
     expect(useSettingsStore.getState().defaultPermission).toBe("full_access");
     expect(useSettingsStore.getState().defaultPermissionWasRemoved).toBe(false);
   });
+
+  it("keeps the voice chosen for calls across a reload", async () => {
+    useSettingsStore.getState().setCallVoice("cedar");
+    const persisted = window.localStorage.getItem("traycer-gui-app:settings");
+    if (persisted === null) throw new Error("expected persisted settings");
+
+    useSettingsStore.setState({ callVoice: null });
+    window.localStorage.setItem("traycer-gui-app:settings", persisted);
+    await useSettingsStore.persist.rehydrate();
+
+    expect(useSettingsStore.getState().callVoice).toBe("cedar");
+  });
+
+  it.each([["Not A Voice"], [""], [7]])(
+    "rehydrates the saved call voice %j, which no voice can be named, as the default",
+    async (saved) => {
+      await rehydrateFrom({ callVoice: saved });
+
+      expect(useSettingsStore.getState().callVoice).toBeNull();
+    },
+  );
 
   it("persists and rehydrates notification chimes by event type", async () => {
     useSettingsStore
