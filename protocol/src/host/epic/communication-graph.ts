@@ -773,12 +773,15 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  * - Of the messages a read judged, the newest one the caller may read is in the
  *   page whatever its size. Two or more never exceed `maxBytes`.
  * - Every page returns `resumeCursor`, a position in the live feed's order and
- *   never one to page from. It is of the snapshot the page was read in. Open
- *   `host.communicationGraph.subscribe` with the FIRST page's as `sinceCursor`:
- *   the feed then delivers exactly the events ingested after that page was
- *   read. A later page's is past messages that may have been uploaded into a
- *   stretch already read. Null when the feed has no events yet: open it from
- *   the start.
+ *   never one to page from. It is of the snapshot in which the page's messages
+ *   were picked, not of the moment the answer is sent. Opening
+ *   `host.communicationGraph.subscribe` with the FIRST page's as `sinceCursor`
+ *   delivers, each once, exactly the rows of the task ingested after that
+ *   snapshot that the caller may read and the stream's negotiated version can
+ *   represent. A message ingested before it is not delivered there, also when
+ *   it was uploaded after the page was asked for. A later page's is past
+ *   messages that may have been uploaded into a stretch already read. Null
+ *   when the feed had no events in the snapshot: open it from the start.
  * - It takes no idempotency key: a kept answer would hide the messages that
  *   arrived since. A peer refuses a call with one.
  * - A view reads this method only through `readCommunicationGraphPairPage`
@@ -795,11 +798,12 @@ export const hostCommunicationGraphCloudFeedSubscribeV11 =
  *
  * - `index-missing`: the index the read goes by is not deployed yet.
  * - `too-many-pairs`: the sides name more directed pairs than one read serves.
- * - `server-unsupported`: the cloud predates the read. A peer answers it for
- *   exactly two cloud replies: the read's own `unavailable/upgrade-required`
- *   (the cloud does not speak the wire version the peer sent) and the
- *   enveloped 404 `ROUTE_NOT_FOUND` of a cloud without the route. Any other
- *   404, a denial, and a transient failure stay errors.
+ * - `upgrade-required`: the cloud has the read and does not speak the version
+ *   the peer asked in.
+ * - `server-unsupported`: the cloud does not have the read. A peer answers it
+ *   for one cloud reply alone, the enveloped 404 `ROUTE_NOT_FOUND`. The three
+ *   others are the cloud's own answer, handed on as they are. Any other 404, a
+ *   denial, and a transient failure stay errors.
  */
 
 /**
@@ -878,7 +882,12 @@ export const hostCommunicationGraphPairPageResponseSchemaV10 = lazySchema(() =>
     }),
     z.object({
       result: z.literal("unavailable"),
-      reason: z.enum(["index-missing", "server-unsupported", "too-many-pairs"]),
+      reason: z.enum([
+        "index-missing",
+        "server-unsupported",
+        "too-many-pairs",
+        "upgrade-required",
+      ]),
     }),
   ]),
 );

@@ -26,10 +26,7 @@ import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environmen
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { createCommGraphCloudSubscriptionOpener } from "@/lib/comm-graph/comm-graph-cloud-stream-opener";
 import { normalizeCloudEvent } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import {
-  compareCommGraphEvents,
-  type CommGraphEvent,
-} from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { getCommGraphCloudSubscriptionOpenerOverride } from "@/lib/comm-graph/comm-graph-opener-override";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 import {
@@ -53,6 +50,7 @@ import type { AgentConversationTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import {
   agentConversation,
+  compareBySentTime,
   isConversationMessage,
   type AgentConversation,
   type AgentConversationSides,
@@ -275,11 +273,16 @@ function PairConversationBody(props: {
   // Whether the list's first row is in view, as the list last said.
   const [startVisible, setStartVisible] = useState(false);
   // Read back while something older is wanted: a message the tab was opened
-  // at, the place the reader left it, or the top the reader is looking at.
+  // at, the place the reader left it, the top the reader is looking at, or a
+  // first message to show, since a page can be empty before the start.
   // Asked again whenever the read can be (its relay back, a page landed), so
   // a reader resting at the top is not left waiting for a scroll.
   const { loadOlder, loadingOlder, reachedStart } = pair;
-  const wantsOlder = landing.pending || restorePending || startVisible;
+  const wantsOlder =
+    landing.pending ||
+    restorePending ||
+    startVisible ||
+    conversation.rows.length === 0;
   useEffect(() => {
     if (wantsOlder && !loadingOlder && !reachedStart) loadOlder();
   }, [loadOlder, loadingOlder, reachedStart, wantsOlder]);
@@ -399,8 +402,8 @@ function pairArmMessages(
 }
 
 /**
- * The pair's own rows with its arms' messages, each event once, in display
- * order. With no arm message it is the pair's rows as they are.
+ * The pair's own rows with its arms' messages, each event once, by when they
+ * were sent. With no arm message it is the pair's rows as they are.
  */
 function mergedPairEvents(
   pair: ReadonlyArray<CommGraphEvent>,
@@ -410,7 +413,7 @@ function mergedPairEvents(
   const seen = new Set(pair.map((event) => event.eventId));
   const added = arm.filter((event) => !seen.has(event.eventId));
   if (added.length === 0) return pair;
-  return [...pair, ...added].sort(compareCommGraphEvents);
+  return [...pair, ...added].sort(compareBySentTime);
 }
 
 /**

@@ -237,6 +237,41 @@ describe("usePairConversation", () => {
     expect(tail.calls[0]?.readSinceCursor()).toEqual(INITIAL_CURSOR);
   });
 
+  it("orders a same-time tie across two pages by event id", async () => {
+    const higher = {
+      ...event(2, "bot-a", "bot-b"),
+      originHostId: "host-a",
+      originSequence: 1,
+      capturedAt: 5_000,
+    };
+    const lower = {
+      ...event(1, "bot-b", "bot-a"),
+      originHostId: "host-z",
+      originSequence: 2,
+      capturedAt: 5_000,
+    };
+    const fake = createClient((request) =>
+      request.before === null
+        ? page(
+            [higher],
+            { capturedAt: higher.capturedAt, eventId: higher.eventId },
+            INITIAL_CURSOR,
+          )
+        : page([lower], null, null),
+    );
+    const { result } = renderHook(() =>
+      usePair(fake.client, () => ({ close: vi.fn() }), true, SIDES),
+    );
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+
+    act(() => result.current.loadOlder());
+    await waitFor(() => expect(result.current.reachedStart).toBe(true));
+    expect(result.current.events).toEqual([
+      normalizeCloudEvent(lower),
+      normalizeCloudEvent(higher),
+    ]);
+  });
+
   it("asks from next after an empty page that has one", async () => {
     const fake = createClient((request) =>
       request.before === null

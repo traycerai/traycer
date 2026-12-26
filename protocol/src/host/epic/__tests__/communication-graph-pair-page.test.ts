@@ -324,11 +324,12 @@ describe(METHOD, () => {
     ).toBe(true);
   });
 
-  it("accepts only the three unavailable reasons and known result variants", () => {
+  it("accepts only the four unavailable reasons and known result variants", () => {
     for (const reason of [
       "index-missing",
       "server-unsupported",
       "too-many-pairs",
+      "upgrade-required",
     ]) {
       expect(
         hostCommunicationGraphPairPageResponseSchemaV10.safeParse({

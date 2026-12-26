@@ -8,6 +8,7 @@ import type {
 } from "@traycer/protocol/host/epic/communication-graph";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
+  compareBySentTime,
   isConversationMessage,
   type AgentConversationSides,
 } from "@/components/agent-conversation/agent-conversation-rows";
@@ -16,10 +17,9 @@ import {
   type CommGraphCloudSubscriptionHandle,
   type CommGraphCloudSubscriptionOpener,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
-import {
-  compareCommGraphEvents,
-  type CommGraphEvent,
-  type CommGraphHostStatus,
+import type {
+  CommGraphEvent,
+  CommGraphHostStatus,
 } from "@/lib/comm-graph/comm-graph-events";
 
 const METHOD = "host.communicationGraph.readPairPage";
@@ -333,7 +333,7 @@ export function usePairConversation(args: {
   }, [epicId, fallBack, opener, ready, relayHostId, sides, visible]);
 
   const events = useMemo(
-    () => [...state.events.values()].sort(compareCommGraphEvents),
+    () => [...state.events.values()].sort(compareBySentTime),
     [state.events],
   );
   return {

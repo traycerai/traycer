@@ -77,6 +77,11 @@ const feedConfiguration = vi.hoisted(
     openerThrows: false,
   }),
 );
+const armFixture = vi.hoisted(
+  (): { events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent> } => ({
+    events: [],
+  }),
+);
 const openerCalls = vi.hoisted(
   (): { calls: CommGraphCloudSubscriptionRequest[] } => ({ calls: [] }),
 );
@@ -91,33 +96,44 @@ const chatMessagesFixture = vi.hoisted(
     onListStartVisibleChange: null,
   }),
 );
+interface PairReadPositionFixture {
+  readonly capturedAt: number;
+  readonly eventId: string;
+}
 interface PairReadPageFixture {
   readonly result: "page";
   readonly events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>;
-  readonly before: HostCommunicationGraphCloudFeedCursor | null;
+  readonly next: PairReadPositionFixture | null;
   readonly resumeCursor: HostCommunicationGraphCloudFeedCursor | null;
 }
 interface PairReadRequestFixture {
-  readonly before: HostCommunicationGraphCloudFeedCursor | null;
+  readonly before: PairReadPositionFixture | null;
+}
+interface PairReadOptionsFixture {
+  readonly signal: AbortSignal | undefined;
 }
 const pairReadFixture = vi.hoisted(() => {
   const fixture: {
     pages: Array<PairReadPageFixture | Promise<PairReadPageFixture>>;
     requests: PairReadRequestFixture[];
+    signals: Array<AbortSignal | undefined>;
     clientAvailable: boolean;
     client: {
-      requestWithSignal: (
+      requestWithOptions: (
         method: string,
         params: PairReadRequestFixture,
+        options: PairReadOptionsFixture,
       ) => Promise<PairReadPageFixture>;
     };
   } = {
     pages: [],
     requests: [],
+    signals: [],
     clientAvailable: true,
     client: {
-      requestWithSignal: (_method, params) => {
+      requestWithOptions: (_method, params, options) => {
         fixture.requests.push(params);
+        fixture.signals.push(options.signal);
         const response = fixture.pages.shift();
         return response === undefined
           ? Promise.reject(new Error("pair read unavailable"))
@@ -165,7 +181,7 @@ vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
 }));
 vi.mock("@/hooks/environment/use-environment-arms", () => ({
   useEnvironmentArmGraphEvents: () => ({
-    events: EMPTY_ARM_EVENTS,
+    events: armFixture.events,
     historySettled: true,
   }),
   useEnvironmentArmChats: () => [],
@@ -241,6 +257,38 @@ function pairCursor(id: number): HostCommunicationGraphCloudFeedCursor {
     ingestVersion: id,
     eventId: `018f2e34-1234-7abc-8def-${id.toString(16).padStart(12, "0")}`,
   };
+}
+function pairPosition(id: number): PairReadPositionFixture {
+  return { capturedAt: id * 1000, eventId: pairCursor(id).eventId };
+}
+/** A page with no messages in it, with something older behind `next`. */
+function emptyPage(next: PairReadPositionFixture | null): PairReadPageFixture {
+  return {
+    result: "page",
+    events: [],
+    next,
+    resumeCursor: pairCursor(104),
+  };
+}
+/** The last page: one message, and nothing older. */
+function lastPage(messageText: string): PairReadPageFixture {
+  return {
+    result: "page",
+    events: [
+      pairEvent({
+        id: 49,
+        from: CHAT_B,
+        to: CHAT_A,
+        messageText,
+        originRefId: "receipt-behind-empty",
+      }),
+    ],
+    next: null,
+    resumeCursor: null,
+  };
+}
+function askedBefore(): ReadonlyArray<PairReadPositionFixture | null> {
+  return pairReadFixture.requests.map((request) => request.before);
 }
 function deferred<T>(): {
   readonly promise: Promise<T>;
@@ -373,11 +421,27 @@ function expectBubble(text: string): void {
   expect(bubble.textContent).toContain(text);
 }
 
+/** The bubbles as laid out: the list's DOM order is not its screen order. */
+function bubblesTopToBottom(): ReadonlyArray<string> {
+  return Array.from(
+    document.querySelectorAll("[data-courier-bubble]"),
+    (bubble) => {
+      const row = bubble.closest('[style*="position: absolute"]');
+      if (!(row instanceof HTMLElement)) throw new Error("expected a list row");
+      return { top: parseFloat(row.style.top), text: bubble.textContent };
+    },
+  )
+    .sort((a, b) => a.top - b.top)
+    .map((bubble) => bubble.text);
+}
+
 beforeEach(() => {
   evictChatTabState([SAVED_POSITION_IDENTITY.tileInstanceId]);
   openerCalls.calls = [];
+  armFixture.events = EMPTY_ARM_EVENTS;
   pairReadFixture.pages = [];
   pairReadFixture.requests = [];
+  pairReadFixture.signals = [];
   pairReadFixture.clientAvailable = true;
   chatMessagesFixture.captureCallbacks = false;
   chatMessagesFixture.readerMoved = null;
@@ -422,7 +486,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-pair",
           }),
         ],
-        before: null,
+        next: null,
         resumeCursor: pairCursor(101),
       },
     ];
@@ -431,6 +495,169 @@ describe("agent conversation history states", () => {
     await waitFor(() => expectBubble("Pair page row"));
     expectNotice("");
     expect(screen.queryByText("Loading this task's messages…")).toBeNull();
+  });
+
+  it("reads past an empty first page that has older messages", async () => {
+    pairReadFixture.pages = [
+      emptyPage(pairPosition(100)),
+      lastPage("Row behind an empty page"),
+    ];
+    setup(true, true);
+
+    await waitFor(() => expectBubble("Row behind an empty page"));
+    expect(screen.queryByText("Loading this task's messages…")).toBeNull();
+    expect(askedBefore()).toEqual([null, pairPosition(100)]);
+  });
+
+  it("says there are no messages once empty pages reach the start", async () => {
+    pairReadFixture.pages = [emptyPage(pairPosition(100)), emptyPage(null)];
+    setup(true, true);
+
+    await waitFor(() => expectNotice("No messages between them yet."));
+    expect(askedBefore()).toEqual([null, pairPosition(100)]);
+  });
+
+  it("asks for nothing older after an empty first page with no next", async () => {
+    pairReadFixture.pages = [emptyPage(null)];
+    setup(true, true);
+
+    await waitFor(() => expectNotice("No messages between them yet."));
+    expect(askedBefore()).toEqual([null]);
+  });
+
+  it("reads one older page at a time past empty pages", async () => {
+    const second = deferred<PairReadPageFixture>();
+    pairReadFixture.pages = [
+      emptyPage(pairPosition(100)),
+      second.promise,
+      lastPage("Row behind two empty pages"),
+    ];
+    setup(true, true);
+
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+    await act(async () => {});
+    expect(pairReadFixture.requests).toHaveLength(2);
+
+    await act(async () => {
+      second.resolve(emptyPage(pairPosition(50)));
+      await second.promise;
+    });
+    await waitFor(() => expectBubble("Row behind two empty pages"));
+    expect(askedBefore()).toEqual([null, pairPosition(100), pairPosition(50)]);
+  });
+
+  it("aborts an older read of an empty conversation when the tab closes", async () => {
+    const second = deferred<PairReadPageFixture>();
+    pairReadFixture.pages = [emptyPage(pairPosition(100)), second.promise];
+    const { view } = setup(true, true);
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+    expect(pairReadFixture.signals[1]?.aborted).toBe(false);
+
+    view.unmount();
+    expect(pairReadFixture.signals[1]?.aborted).toBe(true);
+    await act(async () => {
+      second.resolve(emptyPage(pairPosition(50)));
+      await second.promise;
+    });
+    expect(pairReadFixture.requests).toHaveLength(2);
+  });
+
+  it("aborts that read and starts again when a side gains a thread", async () => {
+    const second = deferred<PairReadPageFixture>();
+    pairReadFixture.pages = [
+      emptyPage(pairPosition(100)),
+      second.promise,
+      emptyPage(null),
+    ];
+    const { handle } = setup(true, true);
+    await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
+
+    const { chats } = handle.store.getState();
+    const thread = chatProjection("changelog-thread", {
+      title: "Feed history",
+      chatKind: "thread",
+      threadOf: CHAT_B,
+      hostId: "host-a",
+    });
+    act(() =>
+      handle.store.setState({
+        chats: {
+          allIds: [...chats.allIds, thread.id],
+          byId: { ...chats.byId, [thread.id]: thread },
+        },
+      }),
+    );
+    expect(pairReadFixture.signals[1]?.aborted).toBe(true);
+    await act(async () => {
+      second.resolve(emptyPage(pairPosition(50)));
+      await second.promise;
+    });
+    await waitFor(() => expectNotice("No messages between them yet."));
+    expect(askedBefore()).toEqual([null, pairPosition(100), null]);
+  });
+
+  it("hands a failed older read of an empty conversation to the whole feed", async () => {
+    // No second page: that read fails.
+    pairReadFixture.pages = [emptyPage(pairPosition(100))];
+    setup(true, true);
+
+    // The whole feed is read from its start, not from the pair page's cursor.
+    await waitFor(() =>
+      expect(openerCalls.calls.at(-1)?.readSinceCursor()).toBeNull(),
+    );
+    const req = openerCalls.calls.at(-1);
+    if (req === undefined) throw new Error("cloud feed was not opened");
+    act(() => req.handlers.onAvailability("available"));
+    deliver(req, [feedEvent(1, CHAT_A, CHAT_B, "Whole feed row")], true);
+    await publishWindow();
+    await settleLegendList();
+    expectBubble("Whole feed row");
+    expect(askedBefore()).toEqual([null, pairPosition(100)]);
+  });
+
+  it("orders a same-time tie with an arm's message by event id", async () => {
+    const pairRow = {
+      ...pairEvent({
+        id: 2,
+        from: CHAT_A,
+        to: CHAT_B,
+        messageText: "Higher event id",
+        originRefId: "receipt-tie-pair",
+      }),
+      originHostId: "host-a",
+      originSequence: 1,
+      capturedAt: 5_000,
+    };
+    armFixture.events = [
+      {
+        ...pairEvent({
+          id: 1,
+          from: CHAT_B,
+          to: CHAT_A,
+          messageText: "Lower event id",
+          originRefId: "receipt-tie-arm",
+        }),
+        originHostId: "host-z",
+        originSequence: 2,
+        capturedAt: 5_000,
+      },
+    ];
+    pairReadFixture.pages = [
+      {
+        result: "page",
+        events: [pairRow],
+        next: null,
+        resumeCursor: pairCursor(2),
+      },
+    ];
+    setup(true, true);
+
+    await waitFor(() =>
+      expect(bubblesTopToBottom()).toEqual([
+        expect.stringContaining("Lower event id"),
+        expect.stringContaining("Higher event id"),
+      ]),
+    );
   });
 
   it("keeps the feed body's loading, unavailable and empty notices after pair fallback", async () => {
@@ -458,7 +685,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-newest",
           }),
         ],
-        before: pairCursor(100),
+        next: pairPosition(100),
         resumeCursor: pairCursor(104),
       },
       {
@@ -472,7 +699,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-target",
           }),
         ],
-        before: null,
+        next: null,
         resumeCursor: null,
       },
     ];
@@ -484,7 +711,7 @@ describe("agent conversation history states", () => {
     );
     expect(pairReadFixture.requests.map((request) => request.before)).toEqual([
       null,
-      pairCursor(100),
+      pairPosition(100),
     ]);
   });
 
@@ -510,7 +737,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-newest-saved",
           }),
         ],
-        before: pairCursor(100),
+        next: pairPosition(100),
         resumeCursor: pairCursor(104),
       },
       {
@@ -527,7 +754,7 @@ describe("agent conversation history states", () => {
               id === 99 ? "receipt-saved-target" : `receipt-${String(id)}`,
           });
         }),
-        before: pairCursor(50),
+        next: pairPosition(50),
         resumeCursor: null,
       },
     ];
@@ -538,7 +765,7 @@ describe("agent conversation history states", () => {
     );
     expect(pairReadFixture.requests.map((request) => request.before)).toEqual([
       null,
-      pairCursor(100),
+      pairPosition(100),
     ]);
     expect(pairReadFixture.requests).toHaveLength(2);
   });
@@ -564,7 +791,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-following-newest",
           }),
         ],
-        before: pairCursor(100),
+        next: pairPosition(100),
         resumeCursor: pairCursor(104),
       },
     ];
@@ -590,7 +817,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-pair-first",
           }),
         ],
-        before: null,
+        next: null,
         resumeCursor: pairCursor(101),
       },
     ];
@@ -624,7 +851,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-authorized-pair",
           }),
         ],
-        before: null,
+        next: null,
         resumeCursor: pairCursor(101),
       },
     ];
@@ -650,7 +877,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-directory-resolved-pair",
           }),
         ],
-        before: null,
+        next: null,
         resumeCursor: pairCursor(101),
       },
     ];
@@ -692,7 +919,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-saved-move-newest",
           }),
         ],
-        before: pairCursor(100),
+        next: pairPosition(100),
         resumeCursor: pairCursor(104),
       },
       olderPage.promise,
@@ -707,7 +934,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-saved-page-three",
           }),
         ],
-        before: null,
+        next: null,
         resumeCursor: null,
       },
     ];
@@ -732,14 +959,14 @@ describe("agent conversation history states", () => {
             originRefId: `receipt-page-two-${String(id)}`,
           });
         }),
-        before: pairCursor(50),
+        next: pairPosition(50),
         resumeCursor: null,
       });
       await olderPage.promise;
     });
 
     expect(pairReadFixture.requests).toHaveLength(2);
-    expect(pairReadFixture.requests[1]?.before).toEqual(pairCursor(100));
+    expect(pairReadFixture.requests[1]?.before).toEqual(pairPosition(100));
   });
 
   it("requests older history when the top stays visible until the relay client returns", async () => {
@@ -755,7 +982,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-top-visible-newest",
           }),
         ],
-        before: pairCursor(100),
+        next: pairPosition(100),
         resumeCursor: pairCursor(104),
       },
       {
@@ -769,7 +996,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-top-visible-older",
           }),
         ],
-        before: null,
+        next: null,
         resumeCursor: null,
       },
     ];
@@ -788,7 +1015,7 @@ describe("agent conversation history states", () => {
     pairReadFixture.clientAvailable = true;
     view.rerender(tile(handle));
     await waitFor(() => expect(pairReadFixture.requests).toHaveLength(2));
-    expect(pairReadFixture.requests[1]?.before).toEqual(pairCursor(100));
+    expect(pairReadFixture.requests[1]?.before).toEqual(pairPosition(100));
   });
 
   it("retries a pending landing when its relay returns after the directory was pending", async () => {
@@ -807,7 +1034,7 @@ describe("agent conversation history states", () => {
             originRefId: `receipt-${String(id)}`,
           });
         }),
-        before: pairCursor(50),
+        next: pairPosition(50),
         resumeCursor: pairCursor(100),
       },
       intermediatePage.promise,
@@ -822,7 +1049,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-pending-target",
           }),
         ],
-        before: null,
+        next: null,
         resumeCursor: null,
       },
     ];
@@ -848,7 +1075,7 @@ describe("agent conversation history states", () => {
             originRefId: "receipt-intermediate-pending",
           }),
         ],
-        before: pairCursor(25),
+        next: pairPosition(25),
         resumeCursor: null,
       });
       await intermediatePage.promise;
@@ -863,7 +1090,7 @@ describe("agent conversation history states", () => {
     view.rerender(tile(handle));
 
     await waitFor(() => expect(pairReadFixture.requests).toHaveLength(3));
-    expect(pairReadFixture.requests[2]?.before).toEqual(pairCursor(25));
+    expect(pairReadFixture.requests[2]?.before).toEqual(pairPosition(25));
     await waitFor(() =>
       expect(screen.queryByTestId("agent-conversation-older")).toBeNull(),
     );
