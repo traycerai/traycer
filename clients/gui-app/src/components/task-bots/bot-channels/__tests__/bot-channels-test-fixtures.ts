@@ -1092,6 +1092,8 @@ function answerCommon(
       return answerRead(state, request);
     case "channels.update":
       return answerChannelUpdate(state, request.write);
+    case "descriptors.list":
+      return answerDescriptors(state);
     default:
       return undefined;
   }
@@ -1629,7 +1631,6 @@ function answerSettings(
   }
   if (isGitlabRequest(request)) return answerGitlab(state, request);
   if (UNSERVED.has(request.op)) return { kind: "not_found" };
-  if (request.op === "descriptors.list") return answerDescriptors(state);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
   if (isWhoCanMessageRequest(request))
     return answerWhoCanMessage(state, request);
