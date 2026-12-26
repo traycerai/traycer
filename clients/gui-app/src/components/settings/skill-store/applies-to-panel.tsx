@@ -106,7 +106,8 @@ export function AppliesToPopover({
       {places[0].kind === "bot" ? (
         <PlaceMark environment={props.environment} place={places[0]} />
       ) : null}
-      <span id={wordsId} className="min-w-0 truncate">
+      {/* The button's own baseline, also after a mark. */}
+      <span id={wordsId} className="min-w-0 self-baseline truncate">
         {words.text}
       </span>
     </>

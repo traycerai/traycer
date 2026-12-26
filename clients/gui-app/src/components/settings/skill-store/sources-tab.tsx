@@ -128,7 +128,7 @@ function AgentsSwitch(props: {
   return (
     <div className="flex items-center justify-between gap-4 text-ui-sm">
       {/* Both take the same place, so what is under them stays where it is also where the longer one wraps. */}
-      <p role="status" className="grid min-w-0 *:[grid-area:1/1]">
+      <p role="status" className="grid min-w-0 items-center *:[grid-area:1/1]">
         <span
           aria-hidden={!on}
           className={cn("font-medium", !on && "invisible")}

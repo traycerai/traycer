@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -42,7 +42,12 @@ export function NewSkillsFolderDialog(props: {
   const [typed, setTyped] = useState(openedWith);
   const folder = typed.trim().replace(/^\/+|\/+$/g, "");
   const change = useNewSkillsStartChange(props.environmentId);
-  const { isPending } = change;
+  const { isPending, isError } = change;
+  const field = useRef<HTMLInputElement>(null);
+  // Apply is off while its press is on the way, which takes the keyboard from it.
+  useEffect(() => {
+    if (isError) field.current?.focus();
+  }, [isError]);
   const refused =
     change.error instanceof NewSkillsFolderRefusedError
       ? `${newSkillsPath(repository, change.error.folder)} can't hold skills. Choose another folder.`
@@ -94,6 +99,7 @@ export function NewSkillsFolderDialog(props: {
                 </span>
               </InputGroupAddon>
               <InputGroupInput
+                ref={field}
                 font="mono"
                 aria-label={TITLE}
                 aria-invalid={refused !== null}

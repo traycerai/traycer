@@ -22,7 +22,7 @@ export interface Choice<Value extends string> {
 }
 
 /** What holds a picker that is a `word` of running text: on the line of the words around it. */
-export const WORD_BOX = "relative top-px -mx-1 align-baseline";
+export const WORD_BOX = "-mx-1 align-baseline";
 
 /** A picker for one of a few choices, each with what it means: a `word` of running text, or a `field` of a form. */
 export function ChoiceSelect<Value extends string>(props: {
@@ -65,7 +65,10 @@ export function ChoiceSelect<Value extends string>(props: {
               {look === "word" ? (
                 <span className="truncate">{picked?.inText}</span>
               ) : (
-                <PickedLabel label={picked?.label ?? ""} look="quiet" />
+                // Two lines hold the longest of them.
+                <span className="line-clamp-2 text-left leading-[1.15] whitespace-normal">
+                  <PickedLabel label={picked?.label ?? ""} look="quiet" />
+                </span>
               )}
             </SelectValue>
           </SelectTrigger>

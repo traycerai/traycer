@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   LabelledControl,
   TaskMoveDialogContent,
@@ -38,6 +38,11 @@ export function StopFollowingDialog(props: {
     sourceId: repository.sourceId,
     name,
   });
+  const button = useRef<HTMLButtonElement>(null);
+  // The button is off while its press is on the way, which takes the keyboard from it.
+  useEffect(() => {
+    if (stop.isError) button.current?.focus();
+  }, [stop.isError]);
   return (
     <Dialog
       open
@@ -109,6 +114,7 @@ export function StopFollowingDialog(props: {
             Cancel
           </Button>
           <Button
+            ref={button}
             type="button"
             variant={then === "delete" ? "destructive" : "default"}
             disabled={stop.isPending}

@@ -180,7 +180,7 @@ export function AddSkillDialog(props: {
         layout="banded"
         showCloseButton={!busy}
         aria-describedby={undefined}
-        className="sm:max-w-lg"
+        className="flex max-h-[min(85dvh,48rem)] flex-col overflow-hidden sm:max-w-xl"
       >
         <DialogHeader>
           <div className="flex min-w-0 items-baseline gap-2">
@@ -240,7 +240,7 @@ export function AddSkillDialog(props: {
           />
         )}
         {skill === null && found === null ? (
-          <div className="flex flex-col gap-4 px-5 py-4">
+          <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4">
             <DropArea notASkill={drop?.label ?? null} onRead={show} />
             <div className="flex items-center gap-3 text-ui-xs text-muted-foreground">
               <div className="h-px flex-1 bg-border/60" />
@@ -818,7 +818,7 @@ function ReadSkillForm(props: {
   const nameRefused = pending ? null : whyNameRefused(skill.name, list);
   return (
     <>
-      <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
+      <div className="flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto px-5 py-4">
         <GivenLine
           icon={Folder}
           label={skill.label}
@@ -836,7 +836,7 @@ function ReadSkillForm(props: {
             {nameRefused}
           </p>
         )}
-        <div className="max-h-[30dvh] overflow-y-auto rounded-md border border-border/60 p-3">
+        <div className="max-h-[30dvh] shrink-0 overflow-y-auto rounded-md border border-border/60 p-3">
           <SkillFilePreview path={SKILL_ENTRY_FILE} text={entryText(skill)} />
         </div>
         <Fields>

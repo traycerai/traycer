@@ -60,7 +60,7 @@ export function SourceRow(props: {
         className={cn(
           "col-start-2 row-start-1 flex justify-end",
           props.newSkills === null
-            ? "@xl/skills:col-span-2"
+            ? "@xl/skills:col-end-4"
             : "@xl/skills:col-start-3",
         )}
       >
@@ -70,18 +70,30 @@ export function SourceRow(props: {
   );
 }
 
-/** One thing known of a source. The dot between two hangs before the second. */
-export function Fact(props: {
-  /** It comes and goes, and a screen reader says it as it comes. */
-  readonly live?: true;
-  readonly children: ReactNode;
+/** The dot between two facts hangs before the second. */
+const FACT =
+  "relative flex min-w-0 items-center ps-3 before:absolute before:start-0 before:w-3 before:text-center before:content-['·'] first:before:content-none empty:before:content-none";
+
+/** One thing known of a source. */
+export function Fact(props: { readonly children: ReactNode }): ReactNode {
+  return <span className={FACT}>{props.children}</span>;
+}
+
+/**
+ * What is said of a source for a moment, after its facts; null for nothing. It
+ * takes the room they leave on their line, so the row stays as high as it is.
+ */
+export function FactForNow(props: {
+  readonly words: string | null;
 }): ReactNode {
   return (
-    <span
-      role={props.live === undefined ? undefined : "status"}
-      className="relative flex min-w-0 items-center gap-x-1 ps-3 before:absolute before:start-0 before:w-3 before:text-center before:content-['·'] first:before:content-none empty:before:content-none"
-    >
-      {props.children}
+    <span role="status" className={cn(FACT, "flex-1 basis-0")}>
+      {props.words === null ? null : (
+        <TruncatedTextWithTooltip
+          text={props.words}
+          className="block min-w-0 truncate text-foreground"
+        />
+      )}
     </span>
   );
 }

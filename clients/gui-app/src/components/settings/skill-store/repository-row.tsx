@@ -25,10 +25,7 @@ import type {
   SkillRepository,
   SkillRepositoryChecked,
 } from "@/lib/skill-store/skill-store-answers";
-import {
-  formatNaturalList,
-  WHO_GETS_IT,
-} from "@/lib/skill-store/skill-store-words";
+import { WHO_GETS_IT } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { AdminOnly } from "./admin-only";
 import { NewSkillAppliesTo } from "./applies-to-panel";
@@ -44,7 +41,13 @@ import {
 } from "./skill-repository";
 import { followedStarts, LATER_SKILLS_ON_OR_OFF } from "./skill-starts";
 import { skillCount } from "./skill-count";
-import { Fact, SkillsFrom, SourceMark, SourceRow } from "./source-row";
+import {
+  Fact,
+  FactForNow,
+  SkillsFrom,
+  SourceMark,
+  SourceRow,
+} from "./source-row";
 import { StopFollowingDialog } from "./stop-following-dialog";
 
 /** What a check found stands long enough to read it and to press the count beside it. */
@@ -99,12 +102,7 @@ export function RepositoryRow(props: {
             onShow={props.onShow}
           />
           <WhatIsWrong repository={repository} />
-          <Fact live>
-            {check.isPending ? "Checking…" : null}
-            {check.data === undefined ? null : (
-              <span className="text-foreground">{cameWords(check.data)}</span>
-            )}
-          </Fact>
+          <FactForNow words={checkWords(check.isPending, check.data)} />
         </>
       }
       newSkills={
@@ -168,22 +166,25 @@ function skillsWords(
     : `${String(here)} of ${skillCount(skillsHeld)} imported`;
 }
 
-/** What a check brought, for the row to say. */
-function cameWords({
-  added,
-  updated,
-  removed,
-  waiting,
-}: SkillRepositoryChecked): string {
+/** That a check is on its way, or what it brought: more shortly where that is several things. */
+function checkWords(
+  checking: boolean,
+  checked: SkillRepositoryChecked | undefined,
+): string | null {
+  if (checking) return "Checking…";
+  if (checked === undefined) return null;
+  const { added, updated, removed, waiting } = checked;
   const came = [
-    { count: added, one: "new skill added", many: "new skills added" },
-    { count: updated, one: "update applied", many: "updates applied" },
-    { count: removed, one: "skill deleted", many: "skills deleted" },
-    { count: waiting, one: "update to approve", many: "updates to approve" },
-  ].flatMap(({ count, one, many }) =>
-    count === 0 ? [] : [`${String(count)} ${count === 1 ? one : many}`],
-  );
-  return came.length === 0 ? "Nothing new" : formatNaturalList(came);
+    { count: added, what: "new skill", then: "added" },
+    { count: updated, what: "update", then: "applied" },
+    { count: removed, what: "skill", then: "deleted" },
+    { count: waiting, what: "update", then: "to approve" },
+  ].filter(({ count }) => count > 0);
+  if (came.length === 0) return "Nothing new";
+  if (came.length > 1)
+    return came.map(({ count, then }) => `${String(count)} ${then}`).join(", ");
+  const [{ count, what, then }] = came;
+  return `${String(count)} ${what}${count === 1 ? "" : "s"} ${then}`;
 }
 
 /** Why its last check failed, or what it could not take. */
@@ -241,7 +242,7 @@ function LaterSkills(props: {
       />
       {start === "off" ? null : (
         <>
-          {" and go to "}
+          {" and reach "}
           <span id={whoId} hidden>
             {WHO_GETS_IT}, new skills from {name}
           </span>

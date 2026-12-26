@@ -121,7 +121,7 @@ export function FoundRepositoryForm(props: {
   const shared = { skills, disabled: pending };
   return (
     <>
-      <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
+      <div className="flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto px-5 py-4">
         <div className="flex min-w-0 flex-col gap-1.5">
           <FoundLine
             source={source}
@@ -329,7 +329,7 @@ export function FollowedRepositoryView(props: {
   );
   return (
     <>
-      <div className="flex min-w-0 flex-col gap-4 px-5 py-4">
+      <div className="flex min-h-0 min-w-0 flex-col gap-4 overflow-y-auto px-5 py-4">
         <FoundLine
           source={found.source}
           disabled={false}
@@ -600,7 +600,7 @@ function SkillsList(props: {
   const none = props.skills.length === 0;
   if (none && props.unreadable.length === 0) return null;
   return (
-    <div className="flex flex-col divide-y divide-border/60 overflow-hidden rounded-lg border border-border/60">
+    <div className="flex shrink-0 flex-col divide-y divide-border/60 overflow-hidden rounded-lg border border-border/60">
       {none ? null : props.children}
       {props.unreadable.length === 0 ? null : (
         <ul className="max-h-[15dvh] overflow-y-auto">
