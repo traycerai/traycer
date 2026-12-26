@@ -1036,7 +1036,7 @@ jobs:
             /^protocol\/src\/(auth|config|framework)\// ||
             /^protocol\/src\/common\/_internal\/schemas\.ts$/ ||
             /^protocol\/src\/common\/(opencode-line|registry|schemas|workspace-association)\.ts$/ ||
-            /^protocol\/src\/environment\/(connector-bindings|connector-bot-settings|connector-catalogue|connector-provider-labels|connector-trigger-descriptors|connector-webhooks)\.ts$/ ||
+            /^protocol\/src\/environment\/(connector-bindings|connector-bot-settings|connector-catalogue|connector-installs|connector-provider-labels|connector-trigger-descriptors|connector-webhooks)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-sync\/(json|version)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/(event-metadata|interview-answerability|locate-row|provider-auth-failure|row-context|row-skeleton|setup-interruption)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||
