@@ -140,6 +140,24 @@ for (const view of ["bots", "detailed"]) {
   });
 }
 
+test("a press lands on the closed issue over the first unread reply, then New follows the reply when opened", async ({
+  page,
+}) => {
+  await open(page, TALL + "&foldFirstUnread=1");
+  await expect(chip(page)).toHaveText("5 new");
+  await chip(page).click();
+  await expectLandedOnNewLine(page);
+  const header = page.locator('[data-row-key="issue-2"]');
+  await expect(header.locator("[data-unread-divider]")).toBeVisible();
+  await header.getByTestId("outside-fold").getByRole("button").click();
+  await expect(
+    page.locator(
+      '[data-row-key="assistant:turn-bot-send-3"] [data-unread-divider]',
+    ),
+  ).toBeVisible();
+  await expect(page.locator("[data-unread-divider]")).toHaveCount(1);
+});
+
 test("new replies that fit on one screen leave the view at the end", async ({
   page,
 }) => {

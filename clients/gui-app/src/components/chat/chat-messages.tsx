@@ -345,6 +345,7 @@ import {
 } from "@/components/courier/courier-transcript-projection";
 import { waitingOutsideEvents } from "@/components/courier/courier-outside-folds";
 import { outsideTurnEvents } from "@/components/courier/outside-events";
+import { loadedUnreadKey } from "@/components/courier/unread-reply";
 import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
 import {
   linesHeightFrom,
@@ -893,16 +894,15 @@ interface PendingScrollRequestLanding {
 function requestTargetKey(
   request: PendingScrollRequestLanding,
   rows: readonly TranscriptListRow[],
+  closedOver: ReadonlyMap<string, string>,
 ): string | null {
   if (request.waitingForUnread) return null;
   if (!request.unread) return request.messageId;
-  const row = rows.find((candidate) => candidate.key === request.messageId);
-  if (row?.kind !== "hydrated") return null;
-  return chatTimelineRowKeyForBlock(
-    [row.model],
-    row.model.id,
+  return loadedUnreadKey(
+    request.messageId,
     request.unread.blockId,
-    row.part !== null,
+    rows,
+    closedOver,
   );
 }
 
@@ -958,7 +958,8 @@ function unreadLanding(
     state: "pending",
   };
   if (line.pending) return { ...base, waitingForUnread: line.showing };
-  const row = rows.find((candidate) => candidate.key === id);
+  // Keep the host identity on the request, even when New is on the fold.
+  const row = rows.find((candidate) => candidate.key === line.rowKey);
   const blockId = line.target?.firstBlockId;
   if (!blockId) return row?.kind === "hydrated" ? base : null;
   const unread = { blockId, showing: line.showing };
@@ -7091,7 +7092,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const landScrollRequestRow = useCallback(
     (request: PendingScrollRequestLanding): boolean => {
       const { requestId } = request;
-      const target = requestTargetKey(request, chatRowsRef.current);
+      const target = requestTargetKey(
+        request,
+        chatRowsRef.current,
+        closedOutsideRowsRef.current,
+      );
       if (target === null) return false;
       const { messageId, blockId } = drawnChatBlock(
         renderedMessagesRef.current,
@@ -9868,14 +9873,17 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       (unreadReport?.pending || transcriptWindow?.invalidated)
     )
       return;
-    // A row that loaded under a closed fold lands once the fold's rows are listed.
-    const rowKey = chatTimelineRowKeyForBlock(
-      renderedMessagesRef.current,
-      pending.messageId,
-      pending.blockId,
-      splitLongTurns,
-    );
-    if (openOutsideFoldOver(rowKey)) return;
+    // Explicit message jumps reveal their target. New stays on the closed
+    // divider until the reader opens it, including after a cold read.
+    if (pending.source === "owner") {
+      const rowKey = chatTimelineRowKeyForBlock(
+        renderedMessagesRef.current,
+        pending.messageId,
+        pending.blockId,
+        splitLongTurns,
+      );
+      if (openOutsideFoldOver(rowKey)) return;
+    }
     if (landScrollRequestRow(pending)) {
       scrollRequestLandingIssuedRef.current = pending.requestId;
     }
@@ -10092,6 +10100,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 >
                   {courierSkin ? (
                     <CourierThreadProvider
+                      closedOver={closedOutsideRows}
                       rows={chatRows}
                       chatId={taskId}
                       onUnreadLineChange={setUnreadReport}
@@ -10105,6 +10114,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                       value={unreadLine?.rowKey ?? null}
                     >
                       <DetailedUnreadReport
+                        closedOver={closedOutsideRows}
                         rows={chatRows}
                         project={projectForBotView}
                         onUnreadLineChange={setUnreadReport}
