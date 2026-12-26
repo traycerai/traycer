@@ -1,14 +1,6 @@
 import { useId, useState, type ReactNode, type RefObject } from "react";
 import type { UseInfiniteQueryResult } from "@tanstack/react-query";
-import {
-  Bot,
-  ChevronDown,
-  Layers,
-  Search,
-  User,
-  Users,
-  type LucideIcon,
-} from "lucide-react";
+import { ChevronDown, Search } from "lucide-react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -24,6 +16,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Separator } from "@/components/ui/separator";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
@@ -34,16 +27,16 @@ import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import {
   consequenceLine,
   isOpenable,
-  isTicked,
-  openablePart,
+  isTaskOf,
+  onlyOf,
+  pickedAfterPress,
+  pickedAtFirst,
   placesByTask,
   placesOf,
+  reaches,
   taskOrBotKey,
   taskOrBotOf,
-  tick,
   type AppliesTo,
-  type AppliesToBox,
-  type PlacesOfTask,
 } from "@/lib/skill-store/skill-applies-to";
 import {
   WHO_GETS_IT,
@@ -52,8 +45,8 @@ import {
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { cn } from "@/lib/utils";
-import { InfoTip } from "./info-tip";
 import { placeValue } from "./skill-table-model";
+import { SkillValueMark } from "./skill-value-mark";
 import { unavailableAria } from "./unavailable-aria";
 
 /** Each search goes to the server, so typing sends one once the person pauses. */
@@ -93,7 +86,8 @@ export function AppliesToPopover({
 }): ReactNode {
   const wordsId = useId();
   const { place } = props;
-  const words = reachWords(placesOf(props.appliesTo), props.environment.name);
+  const places = placesOf(props.appliesTo);
+  const words = reachWords(places, props.environment.name);
   const off = props.disabled || props.unavailable !== null;
   return (
     <span className="flex max-w-full min-w-0 items-center gap-1.5">
@@ -129,6 +123,9 @@ export function AppliesToPopover({
                   {WHO_GETS_IT}
                 </span>
               ) : null}
+              {places[0].kind === "bot" ? (
+                <PlaceMark environment={props.environment} place={places[0]} />
+              ) : null}
               <span id={wordsId} className="min-w-0 truncate">
                 {words.text}
               </span>
@@ -143,7 +140,7 @@ export function AppliesToPopover({
         <PopoverContent
           align="start"
           aria-label={WHO_GETS_IT}
-          className="w-[min(90vw,22.5rem)]"
+          className="w-[min(90vw,24rem)]"
         >
           <AppliesToPanel
             environment={props.environment}
@@ -190,12 +187,10 @@ export function NewSkillAppliesTo(props: {
 
 /**
  * Mounted only while the popover is open, so each opening starts from where
- * the skill applies, with nothing searched, and reads nothing while closed.
- * Those tasks and bots stand on top until it closes, since the list may load
- * them only pages later. One this person cannot open keeps the skill whatever
- * is applied, so its box is off. Apply is not turned off while the choice is
- * written: the panel is closing then, and Apply still holds the focus the
- * button is to get back.
+ * the skill applies. The tasks and bots that are ticked stay so while a wide
+ * choice is looked at. Apply is not turned off while the choice is written: the
+ * panel is closing then, and Apply still holds the focus the button is to get
+ * back.
  */
 function AppliesToPanel(props: {
   readonly environment: SkillsPickEnvironment;
@@ -204,70 +199,78 @@ function AppliesToPanel(props: {
   readonly onCancel: () => void;
   readonly onApply: (appliesTo: AppliesTo) => void;
 }): ReactNode {
-  const { environment } = props;
-  const [selection, setSelection] = useState<AppliesTo | null>(() =>
-    openablePart(props.start),
-  );
-  const [onTop] = useState(() => placesByTask(props.start));
-  const [search, setSearch] = useState("");
-  const typed = search.trim();
-  const query = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
+  const { environment, start } = props;
+  const [kind, setKind] = useState(start.kind);
+  const [picked, setPicked] = useState(() => pickedAtFirst(start));
+  const choice = kind === "only" ? onlyOf(picked) : { kind };
   const line =
-    selection === null || props.appliesNow === null
+    choice === null || props.appliesNow === null
       ? null
-      : consequenceLine(props.appliesNow, selection, environment.name);
-  const onTick = (box: AppliesToBox, ticked: boolean): void =>
-    setSelection((current) => tick(current, box, ticked));
+      : consequenceLine(props.appliesNow, choice, environment.name);
   return (
     <>
-      <PopoverTitle className="ms-2">{WHO_GETS_IT}</PopoverTitle>
-      <div className="flex flex-col gap-px">
-        <WideBox
-          box={{ kind: "environment" }}
-          icon={environment.personal ? User : Users}
-          environment={environment}
-          selection={selection}
-          onTick={onTick}
-        />
-        {environment.personal ? null : (
-          <WideBox
-            box={{ kind: "all_users" }}
-            icon={Users}
+      {/* Scrolls in a window too low for all of it, up to the edges of the
+          panel, and leaves the line and the buttons in view. */}
+      <div className="-mx-2.5 -mt-2.5 flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain px-2.5 pt-2.5">
+        <PopoverTitle className="ms-2">{WHO_GETS_IT}</PopoverTitle>
+        <RadioGroup
+          aria-label={WHO_GETS_IT}
+          value={kind}
+          onValueChange={(value) => {
+            if (
+              value === "environment" ||
+              value === "all_users" ||
+              value === "only"
+            )
+              setKind(value);
+          }}
+        >
+          <div className="flex flex-col gap-px">
+            <Choice
+              kind="environment"
+              label={
+                reachWords([{ kind: "environment" }], environment.name).text
+              }
+              who={`Every agent in ${environment.name}.`}
+            />
+            {environment.personal ? null : (
+              <Choice
+                kind="all_users"
+                label={
+                  reachWords([{ kind: "all_users" }], environment.name).text
+                }
+                who="Also every agent in each member's own Personal."
+              />
+            )}
+            <Choice
+              kind="only"
+              label="Only some tasks and bots"
+              who="Pick a whole task, or single bots."
+            />
+          </div>
+        </RadioGroup>
+        {kind === "only" ? (
+          <TasksAndBots
             environment={environment}
-            selection={selection}
-            onTick={onTick}
+            start={start}
+            picked={picked}
+            onPress={(place) =>
+              setPicked((current) => pickedAfterPress(current, place))
+            }
           />
-        )}
+        ) : null}
       </div>
-      <Separator />
-      <InputGroup variant="search">
-        <InputGroupAddon align="inline-start">
-          <Search className="size-3.5" aria-hidden />
-        </InputGroupAddon>
-        <InputGroupInput
-          type="search"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search for specific bots and tasks"
-          aria-label="Search for specific bots and tasks"
-          autoComplete="off"
-          spellCheck={false}
-        />
-      </InputGroup>
-      <TaskAndBotBoxes
-        environment={environment}
-        typed={typed}
-        query={query}
-        onTop={onTop}
-        selection={selection}
-        onTick={onTick}
-      />
       {line === null ? null : (
         <p className="rounded-md border border-warning/30 bg-warning/10 px-2 py-1.5 text-ui-xs text-warning-foreground">
           {line}
         </p>
       )}
-      <div className="flex justify-end gap-2">
+      <div className="flex items-center justify-end gap-2">
+        {kind === "only" ? (
+          <span className="me-auto ps-2 text-ui-xs text-muted-foreground tabular-nums">
+            {picked.length} chosen
+          </span>
+        ) : null}
         <Button
           type="button"
           variant="ghost"
@@ -279,9 +282,9 @@ function AppliesToPanel(props: {
         <Button
           type="button"
           size="sm"
-          disabled={selection === null}
+          disabled={choice === null}
           onClick={() => {
-            if (selection !== null) props.onApply(selection);
+            if (choice !== null) props.onApply(choice);
           }}
         >
           Apply
@@ -291,51 +294,103 @@ function AppliesToPanel(props: {
   );
 }
 
-/** "All of …" or "… and Personal": a box, its words, and an information mark saying who that is. */
-function WideBox(props: {
-  readonly box: Extract<
-    AppliesTo,
-    { readonly kind: "environment" | "all_users" }
-  >;
-  readonly icon: LucideIcon;
-  readonly environment: SkillsPickEnvironment;
-  readonly selection: AppliesTo | null;
-  readonly onTick: (box: AppliesToBox, ticked: boolean) => void;
+/** One of the choices of who gets the skill, over a line saying who that is. */
+function Choice(props: {
+  readonly kind: AppliesTo["kind"];
+  readonly label: string;
+  readonly who: string;
 }): ReactNode {
-  const words = reachWords(placesOf(props.box), props.environment.name);
-  const Icon = props.icon;
+  const id = useId();
+  const whoId = useId();
   return (
-    <div className="flex min-w-0 items-center gap-2 pe-2">
-      <label className="flex h-9 min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2 hover:bg-foreground/5">
-        <Checkbox
-          checked={isTicked(props.selection, props.box)}
-          onCheckedChange={(checked) =>
-            props.onTick(props.box, checked === true)
-          }
-        />
-        <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate">{words.text}</span>
-      </label>
-      <InfoTip label={words.tooltip} mark="info" side="top" />
-    </div>
+    <label
+      htmlFor={id}
+      className="flex min-w-0 cursor-pointer items-start gap-2.5 rounded-md px-2 py-1.5 hover:bg-foreground/5 has-data-[state=checked]:bg-foreground/5"
+    >
+      <RadioGroupItem
+        id={id}
+        value={props.kind}
+        aria-label={props.label}
+        aria-describedby={whoId}
+        className="mt-0.5"
+      />
+      <span className="flex min-w-0 flex-1 flex-col wrap-anywhere">
+        <span>{props.label}</span>
+        <span id={whoId} className="text-ui-xs text-muted-foreground">
+          {props.who}
+        </span>
+      </span>
+    </label>
   );
 }
 
 /**
- * The environment's tasks and bots this person can open, whose name holds what
- * is searched, a page at a time as the list is scrolled; with nothing searched,
- * `onTop` before them. Until what is typed is answered, the rows of the search
- * before stay in sight and cannot be used. The search answers the environment's
- * own row too, which is not a box here.
+ * The search for tasks and bots, and its list. What is ticked when the list
+ * opens stands on top until it closes, since the search may answer it only
+ * pages later, and with it what this person cannot open of `start`, which
+ * keeps the skill whatever is applied.
+ */
+function TasksAndBots(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly start: AppliesTo;
+  readonly picked: readonly TaskOrBotPlace[];
+  readonly onPress: (place: TaskOrBotPlace) => void;
+}): ReactNode {
+  const { start } = props;
+  const [onTop] = useState(() => [
+    ...props.picked,
+    ...(start.kind === "only"
+      ? start.places.filter((place) => !isOpenable(place))
+      : []),
+  ]);
+  const [search, setSearch] = useState("");
+  const typed = search.trim();
+  const query = useDebouncedValue(typed, SEARCH_DEBOUNCE_MS);
+  return (
+    <>
+      <Separator />
+      <InputGroup variant="search">
+        <InputGroupAddon align="inline-start">
+          <Search className="size-3.5" aria-hidden />
+        </InputGroupAddon>
+        <InputGroupInput
+          type="search"
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          placeholder="Search tasks and bots"
+          aria-label="Search tasks and bots"
+          autoComplete="off"
+          spellCheck={false}
+        />
+      </InputGroup>
+      <TaskAndBotBoxes
+        environment={props.environment}
+        typed={typed}
+        query={query}
+        onTop={onTop}
+        picked={props.picked}
+        onPress={props.onPress}
+      />
+    </>
+  );
+}
+
+/**
+ * The environment's tasks, each with its bots under it, that this person can
+ * open and whose name holds what is searched, a page at a time as the list is
+ * scrolled; with nothing searched, the tasks of `onTop` before the others.
+ * Until what is typed is answered, the rows of the search before stay in sight
+ * and cannot be used. The search answers the environment's own row too, which
+ * is not a box here.
  */
 function TaskAndBotBoxes(props: {
   readonly environment: SkillsPickEnvironment;
   /** What the search box holds, which `query` follows once typing pauses. */
   readonly typed: string;
   readonly query: string;
-  readonly onTop: readonly PlacesOfTask[];
-  readonly selection: AppliesTo | null;
-  readonly onTick: (box: AppliesToBox, ticked: boolean) => void;
+  readonly onTop: readonly TaskOrBotPlace[];
+  readonly picked: readonly TaskOrBotPlace[];
+  readonly onPress: (place: TaskOrBotPlace) => void;
 }): ReactNode {
   const { environment } = props;
   const list = useSkillPlacesQuery({
@@ -344,35 +399,28 @@ function TaskAndBotBoxes(props: {
     environmentId: environment.environmentId,
     taskId: null,
   });
+  // `onTop` waits for the first page, whose bots go under its tasks and would
+  // push its later rows down.
+  if (list.isPending) return <Loading />;
   /** The search whose rows these are. */
   const query = list.data?.pages[0].query ?? props.query;
   const waits = query !== props.typed;
   const onTop = query === "" ? props.onTop : [];
-  const keysOnTop = new Set(
-    onTop.flatMap(({ places }) => places.map(taskOrBotKey)),
-  );
-  const others = list.data?.pages
+  const keysOnTop = new Set(onTop.map(taskOrBotKey));
+  const found = (list.data?.pages ?? [])
     .flatMap((page) => page.rows)
     .flatMap((row) => taskOrBotOf(row) ?? [])
     .filter((place) => !keysOnTop.has(taskOrBotKey(place)));
-  if (others?.length === 0 && onTop.length === 0) {
+  const tasks = placesByTask([...onTop, ...found]);
+  if (list.isSuccess && tasks.length === 0) {
     // The search before had no rows to keep, and says nothing of this one.
     if (list.isPlaceholderData) return <Loading />;
-    return query === "" ? null : (
+    return (
       <p role="status" className="px-2 text-muted-foreground">
-        No matches
+        {query === "" ? "No tasks or bots" : "No matches"}
       </p>
     );
   }
-  const box = (place: TaskOrBotPlace) => (
-    <PlaceBox
-      key={taskOrBotKey(place)}
-      place={place}
-      label={placeValue(environment, place).label}
-      selection={props.selection}
-      onTick={props.onTick}
-    />
-  );
   return (
     <>
       <div
@@ -390,28 +438,30 @@ function TaskAndBotBoxes(props: {
           if (left <= NEXT_PAGE_MARGIN_PX)
             void list.fetchNextPage({ cancelRefetch: false });
         }}
-        className="max-h-60 min-h-0 overflow-y-auto overscroll-contain"
+        className="flex max-h-56 min-h-24 flex-col gap-px overflow-y-auto"
       >
-        {onTop.map(({ under, places }) => (
-          // Apart, or a task with its own box reads as one of the task above.
+        {tasks.map(({ under, places }) => (
           <ul
-            key={taskOrBotKey(places[0])}
-            className="flex flex-col gap-px not-first:mt-2"
+            key={places[0].taskId}
+            aria-label={under ?? placeValue(environment, places[0]).label}
+            className="flex flex-col gap-px"
           >
             {under === null ? null : (
-              <li className="truncate px-2 pt-1 text-ui-xs text-muted-foreground">
-                {under}
+              <li className="flex h-8 items-center px-2 text-ui-xs text-muted-foreground">
+                <span className="truncate">{under}</span>
               </li>
             )}
-            {places.map(box)}
+            {places.map((place) => (
+              <PlaceBox
+                key={taskOrBotKey(place)}
+                environment={environment}
+                place={place}
+                picked={props.picked}
+                onPress={props.onPress}
+              />
+            ))}
           </ul>
         ))}
-        {onTop.length > 0 && others?.length !== 0 ? (
-          <Separator className="my-1" />
-        ) : null}
-        {others === undefined ? null : (
-          <ul className="flex flex-col gap-px">{others.map(box)}</ul>
-        )}
         <ListEnd list={list} />
       </div>
       {waits ? (
@@ -429,7 +479,7 @@ function ListEnd(props: {
   readonly list: UseInfiniteQueryResult<SkillPlacesPages>;
 }): ReactNode {
   const { list } = props;
-  if (list.isPending || list.isFetchingNextPage) return <Loading />;
+  if (list.isFetchingNextPage) return <Loading />;
   if (list.isLoadingError)
     return <LoadFailed onRetry={() => void list.refetch()} />;
   return list.isFetchNextPageError ? (
@@ -437,41 +487,56 @@ function ListEnd(props: {
   ) : null;
 }
 
+/**
+ * A task or bot to tick. A bot of a ticked task has the skill through it, and
+ * what this person cannot open keeps it, so both are ticked and locked.
+ */
 function PlaceBox(props: {
+  readonly environment: SkillsPickEnvironment;
   readonly place: TaskOrBotPlace;
-  readonly label: string;
-  readonly selection: AppliesTo | null;
-  readonly onTick: (box: AppliesToBox, ticked: boolean) => void;
+  readonly picked: readonly TaskOrBotPlace[];
+  readonly onPress: (place: TaskOrBotPlace) => void;
 }): ReactNode {
-  const { place } = props;
-  const canOpen = isOpenable(place);
+  const { environment, place, picked } = props;
+  const { label } = placeValue(environment, place);
+  const hidden = !isOpenable(place);
+  const ticked = hidden || reaches(picked, place);
+  const locked = hidden || picked.some((task) => isTaskOf(task, place));
   return (
     <li>
       <label
         className={cn(
-          "flex h-9 min-w-0 items-center gap-2.5 rounded-md px-2",
-          canOpen && "cursor-pointer hover:bg-foreground/5",
+          "flex h-8 min-w-0 items-center gap-2.5 rounded-md pe-2",
+          place.kind === "bot" ? "ps-8" : "ps-2",
+          locked
+            ? "text-muted-foreground"
+            : "cursor-pointer hover:bg-foreground/5",
         )}
       >
         <Checkbox
-          disabled={!canOpen}
-          checked={isTicked(props.selection, place)}
-          onCheckedChange={(checked) => props.onTick(place, checked === true)}
+          aria-label={label}
+          disabled={locked}
+          checked={ticked}
+          onCheckedChange={() => props.onPress(place)}
         />
-        <PlaceIcon kind={place.kind} />
-        <span className="min-w-0 flex-1 truncate">{props.label}</span>
+        <PlaceMark environment={environment} place={place} />
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        {hidden || (ticked && place.kind === "factory") ? (
+          <span className="shrink-0 text-ui-xs text-muted-foreground">
+            {hidden ? "You can't open it" : "Whole task"}
+          </span>
+        ) : null}
       </label>
     </li>
   );
 }
 
-function PlaceIcon(props: { readonly kind: "factory" | "bot" }): ReactNode {
-  const className = "size-4 shrink-0 text-muted-foreground";
-  return props.kind === "bot" ? (
-    <Bot aria-hidden className={className} />
-  ) : (
-    <Layers aria-hidden className={className} />
-  );
+function PlaceMark(props: {
+  readonly environment: SkillsPickEnvironment;
+  readonly place: TaskOrBotPlace;
+}): ReactNode {
+  const { mark } = placeValue(props.environment, props.place);
+  return mark === null ? null : <SkillValueMark mark={mark} />;
 }
 
 function Loading(): ReactNode {
