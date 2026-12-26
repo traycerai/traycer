@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import {
+  chatOpenPlace,
   chatOpensPublishedCopy,
   makeChatOpenTileRef,
 } from "@/lib/chats/chat-open-tile-ref";
@@ -202,6 +203,55 @@ describe("makeChatOpenTileRef", () => {
     expect(ref).toMatchObject({
       type: "chat",
       hostId: "host-owner",
+    });
+  });
+});
+
+describe("chatOpenPlace", () => {
+  it.each(["offline", "connecting"] as const)(
+    "reads an away owner's chat from the pool while its tile stays on the owner, the pool %s",
+    (ownerPoolState) => {
+      build.pool = true;
+
+      expect(
+        chatOpenPlace({
+          ...BASE_INPUT,
+          ownerIsUnreachable: true,
+          ownerPoolState,
+        }),
+      ).toEqual({
+        hostId: "host-owner",
+        readingHostId: poolEntry.hostId,
+        copyOf: null,
+      });
+    },
+  );
+
+  it("reads the copy on the session host when the owner refuses the store", () => {
+    expect(
+      chatOpenPlace({
+        ...BASE_INPUT,
+        ownerIsUnreachable: false,
+        ownerRefusesStore: true,
+      }),
+    ).toEqual({
+      hostId: "host-session",
+      readingHostId: "host-session",
+      copyOf: { ownerHostId: "host-owner", ownerUserId: "user-owner" },
+    });
+  });
+
+  it("reads a chat without an owner host on the session host", () => {
+    expect(
+      chatOpenPlace({
+        ...BASE_INPUT,
+        ownerHostId: null,
+        ownerIsUnreachable: true,
+      }),
+    ).toEqual({
+      hostId: "host-session",
+      readingHostId: "host-session",
+      copyOf: null,
     });
   });
 });

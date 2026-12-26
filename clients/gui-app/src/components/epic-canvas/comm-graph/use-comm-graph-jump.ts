@@ -25,41 +25,21 @@
  * to open, so the row simply carries no jump affordance.
  */
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { v4 as uuidv4 } from "uuid";
-import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import { readHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
-import {
-  cloudChatOpensLive,
-  makeChatOpenTileRef,
-  type ChatOpenTileInput,
-} from "@/lib/chats/chat-open-tile-ref";
-import {
-  readChatOwnerPoolState,
-  type ChatOwnerPoolState,
-} from "@/lib/chats/chat-owner-pool-state";
-import { publishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { useHostDirectory } from "@/lib/host";
-import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 import { dialableHostEndpointFor } from "@/lib/host/transport-key";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
-  makeOpenableNodeRef,
-  type EpicArtifactRef,
-  type PublishedChatTileRef,
-} from "@/stores/epics/canvas/types";
-import {
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpTarget,
 } from "@/stores/chats/chat-transcript-jump-store";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   commGraphAgentAt,
   type CommGraphEnd,
@@ -71,6 +51,12 @@ import {
   commGraphJumpTarget,
   type CommGraphJumpTarget,
 } from "@/lib/comm-graph/comm-graph-jump";
+import {
+  openableRefForAgent,
+  readingHostIdOf,
+  useReadingHosts,
+  type CommGraphRouteTask,
+} from "./comm-graph-chat-route";
 
 export interface CommGraphJump {
   /** Whether the agent at `end` opens somewhere that can show its chat now. */
@@ -111,108 +97,6 @@ export interface CommGraphJump {
   readonly openAgent: (agent: CommGraphAgentNode) => void;
 }
 
-/** What opening an agent reads outside the graph. */
-interface CommGraphJumpTask {
-  readonly epicId: string;
-  readonly sessionHostId: string;
-  readonly directory: HostDirectoryService;
-  readonly session: OpenEpicStoreHandle | null;
-}
-
-/** Who owns a chat, by its card or its record, and where its copy stands. */
-function chatOwnerOf(
-  agent: CommGraphAgentNode,
-  hostId: string,
-  task: CommGraphJumpTask,
-): {
-  readonly ownerUserId: string | null;
-  readonly ownerPoolState: ChatOwnerPoolState;
-} {
-  const poolState = () => readChatOwnerPoolState(hostId, task.directory);
-  if (agent.card !== undefined) {
-    return {
-      ownerUserId: agent.card.ownerUserId,
-      ownerPoolState: poolState(),
-    };
-  }
-  const records = task.session?.store.getState();
-  if (records === undefined || !Object.hasOwn(records.chats.byId, agent.id)) {
-    return { ownerUserId: null, ownerPoolState: "legacy" };
-  }
-  const { userId } = records.chats.byId[agent.id];
-  const copyOwner = publishedChatOwner(records, task.sessionHostId, {
-    chatId: agent.id,
-    hostId,
-    userId,
-  });
-  return {
-    ownerUserId: userId,
-    ownerPoolState: copyOwner === null ? "legacy" : poolState(),
-  };
-}
-
-function chatOpenInput(
-  agent: CommGraphAgentNode,
-  hostId: string,
-  task: CommGraphJumpTask,
-): ChatOpenTileInput {
-  return {
-    taskId: task.epicId,
-    chatId: agent.id,
-    name: agent.name,
-    ownerHostId: hostId,
-    ownerIsUnreachable: !cloudChatOpensLive(readHostDirectoryEntry(hostId)),
-    ownerRefusesStore: readHostRefusesEpicStore(hostId, task.epicId),
-    sessionHostId: task.sessionHostId,
-    ...chatOwnerOf(agent, hostId, task),
-  };
-}
-
-/**
- * The computer an agent's chat is read from once its tab is open: its own, or
- * the one that serves its copy while its own can't show it. `null` for a chat
- * whose record names no computer.
- */
-function readingHostIdOf(
-  agent: CommGraphAgentNode,
-  task: CommGraphJumpTask,
-): string | null {
-  if (agent.hostId === null) return null;
-  const input = chatOpenInput(agent, agent.hostId, task);
-  return input.ownerPoolState === "offline" ||
-    input.ownerPoolState === "connecting"
-    ? POOL_HOST_ID
-    : makeChatOpenTileRef(input).hostId;
-}
-
-/**
- * The tab of an agent the app holds a record of finds the chat's owner in that
- * record, and shows the chat's copy itself. With only a card the tab is given
- * the owner, or it could not show the chat's copy in Traycer cloud while the
- * chat's computer is away.
- *
- * A LEGACY chat record that predates `Chat.hostId` has no host to bind to. It
- * opens against the same placeholder the tile itself uses rather than borrowing
- * the app's active host - guessing would silently point the tab at whichever
- * host happened to be selected.
- */
-function openableRefForAgent(
-  agent: CommGraphAgentNode,
-  task: CommGraphJumpTask,
-): EpicArtifactRef | PublishedChatTileRef {
-  const { card, hostId } = agent;
-  if (card !== undefined && hostId !== null) {
-    return makeChatOpenTileRef(chatOpenInput(agent, hostId, task));
-  }
-  return makeOpenableNodeRef({
-    id: agent.id,
-    instanceId: uuidv4(),
-    type: agent.kind,
-    name: agent.name,
-    hostId: hostId ?? UNKNOWN_HOST_PLACEHOLDER,
-  });
-}
-
 /** The place in its chat a target names, or `null` for the chat as it opens. */
 function placeOfTarget(
   target: CommGraphJumpTarget,
@@ -236,7 +120,7 @@ export function useCommGraphJump(
   const session = useMaybeOpenEpicHandle();
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
   const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
-  const task = useMemo<CommGraphJumpTask>(
+  const task = useMemo<CommGraphRouteTask>(
     () => ({ epicId, sessionHostId, directory, session }),
     [directory, epicId, session, sessionHostId],
   );
@@ -292,26 +176,26 @@ export function useCommGraphJump(
     [availableHostStamp],
   );
 
+  const readingHostOf = useReadingHosts(relevantHostIds, task);
+
   const canOpenAgentForEvent = useCallback(
     (event: CommGraphEvent, end: CommGraphEnd): boolean => {
       const agentId = commGraphAgentAt(event, end);
       const agent = agentId === null ? undefined : agentById.get(agentId);
       if (agent === undefined) return false;
       // The task's own computer shows a chat that names none.
-      return availableHostIds.has(
-        readingHostIdOf(agent, task) ?? sessionHostId,
-      );
+      return availableHostIds.has(readingHostOf(agent) ?? sessionHostId);
     },
-    [agentById, availableHostIds, sessionHostId, task],
+    [agentById, availableHostIds, readingHostOf, sessionHostId],
   );
   /** Whether an agent's tab can be sent to a place in its chat. */
   const canScrollTabOf = useCallback(
     (agent: CommGraphAgentNode | undefined): boolean => {
       if (agent === undefined) return false;
-      const readingHostId = readingHostIdOf(agent, task);
+      const readingHostId = readingHostOf(agent);
       return readingHostId !== null && availableHostIds.has(readingHostId);
     },
-    [availableHostIds, task],
+    [availableHostIds, readingHostOf],
   );
 
   /** Opens an agent, and with a `place` sends the tab it opened there. */
@@ -328,7 +212,14 @@ export function useCommGraphJump(
         tileIntent(node, { epicId }, "explicit", "direct_ui"),
         "user",
       );
-      if (place === null || !canScrollTabOf(agent)) return;
+      const readingHostId = readingHostIdOf(agent, task);
+      if (
+        place === null ||
+        readingHostId === null ||
+        !availableHostIds.has(readingHostId)
+      ) {
+        return;
+      }
       if (
         placement.kind !== "created" &&
         placement.kind !== "focused-existing"
@@ -337,7 +228,13 @@ export function useCommGraphJump(
       }
       requestTileJump(placement.instanceId, place);
     },
-    [canScrollTabOf, epicId, openTileReportingPlacement, requestTileJump, task],
+    [
+      availableHostIds,
+      epicId,
+      openTileReportingPlacement,
+      requestTileJump,
+      task,
+    ],
   );
 
   const openAgent = useCallback(

@@ -7,8 +7,33 @@ import {
   screen,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  poolEntry,
+  remoteEntry,
+  sandboxFacts,
+} from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { fleetHost } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { EFFECTIVE_HOST_POST_SESSION_CEILING_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import { v4 } from "uuid";
+import { chatOpenPlace } from "@/lib/chats/chat-open-tile-ref";
+import {
+  clearHostOlderThanDataRefusal,
+  recordHostOlderThanDataRefusal,
+} from "@/lib/chats/host-older-than-data-refusals";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  forgetListedSandboxStates,
+  useListedSandboxStatesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
@@ -40,6 +65,18 @@ vi.mock("@/lib/host", async (importOriginal) => {
     ...(await importOriginal<typeof import("@/lib/host")>()),
     useHostDirectory: () => hostDirectory,
   };
+});
+
+// Counted, and otherwise itself.
+vi.mock("uuid", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("uuid")>();
+  return { ...actual, v4: vi.fn(actual.v4) };
+});
+
+vi.mock("@/lib/chats/chat-open-tile-ref", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/chats/chat-open-tile-ref")>();
+  return { ...actual, chatOpenPlace: vi.fn(actual.chatOpenPlace) };
 });
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", async () => {
@@ -702,4 +739,235 @@ describe("a chat and its fork on one computer", () => {
       });
     },
   );
+});
+
+const SCROLL_LINK = "Open Moved and scroll to this message";
+
+function scrollLink() {
+  return screen.queryByRole("button", { name: SCROLL_LINK });
+}
+
+/** The pool's build, with the pool in reach. */
+function reachPool(): void {
+  build.pool = true;
+  hostDirectory.entries.set(poolEntry.hostId, poolEntry);
+}
+
+/** A published copy of the moved chat, as the task's record heads name it. */
+function headOf(hostId: string) {
+  return {
+    [chatRecordKey("user-1", hostId, MOVED_ID)]: {
+      headSha256: "a".repeat(64),
+      throughRecordSeq: 3,
+      publishedAt: 1_000,
+    },
+  };
+}
+
+/** The moved chat's row, its record held by the task, on `hostId`. */
+function renderRecordedRow(hostId: string) {
+  const store = renderRow({ ...MOVED_LISTED, hostId }, WAYS[1].event);
+  act(() => {
+    store.getState().applyChatRecords([recordOf(MOVED_ID, hostId)], null);
+  });
+  return store;
+}
+
+describe("a link follows the route with nothing else moving", () => {
+  beforeEach(() => {
+    followDirectoryInRegistry();
+  });
+
+  it("comes with the chat's published head, and goes with it", () => {
+    reachPool();
+    const store = renderRecordedRow(AGENT_HOST_ID);
+    expect(scrollLink()).toBe(null);
+
+    act(() => store.setState({ chatRecordHeads: headOf(AGENT_HOST_ID) }));
+    expect(scrollLink()).not.toBe(null);
+
+    act(() => store.setState({ chatRecordHeads: {} }));
+    expect(scrollLink()).toBe(null);
+  });
+
+  it("comes when the session's computer sets the chat aside, and goes when it takes it back", () => {
+    reachPool();
+    const store = renderRecordedRow(SESSION_HOST_ID);
+    expect(scrollLink()).toBe(null);
+
+    act(() => store.setState({ evictedChatIds: new Set([MOVED_ID]) }));
+    expect(scrollLink()).not.toBe(null);
+
+    act(() => store.setState({ evictedChatIds: new Set() }));
+    expect(scrollLink()).toBe(null);
+  });
+
+  it("comes when the owner's computer is found dead, and goes when it is ready again", () => {
+    reachPool();
+    reach(AGENT_HOST_ID, "not-dialable");
+    const authority = mountTestSelectionAuthority({
+      hosts: [fleetHost(AGENT_HOST_ID, "remote")],
+      readyComputers: [AGENT_HOST_ID],
+      pool: "ready",
+    });
+    renderRow(MOVED_CARD, WAYS[1].event);
+    expect(scrollLink()).toBe(null);
+
+    act(() => {
+      authority.loseSession(AGENT_HOST_ID);
+      authority.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
+    });
+    expect(scrollLink()).not.toBe(null);
+
+    act(() => {
+      authority.connectComputer(AGENT_HOST_ID);
+    });
+    expect(scrollLink()).toBe(null);
+  });
+
+  it("comes when the owner's sandbox is listed asleep, and goes when it is awake", () => {
+    reachPool();
+    hostDirectory.entries.set(AGENT_HOST_ID, {
+      ...remoteEntry(AGENT_HOST_ID, sandboxFacts(null)),
+      // Nothing to dial, so only the copy could be read.
+      websocketUrl: null,
+    });
+    const listed = (state: "awake" | "suspended"): void => {
+      act(() => {
+        useListedSandboxStatesStore.setState({
+          byHostId: { [AGENT_HOST_ID]: state },
+        });
+      });
+    };
+    onTestFinished(() => forgetListedSandboxStates());
+    listed("awake");
+    renderRow(MOVED_CARD, WAYS[1].event);
+    expect(scrollLink()).toBe(null);
+
+    listed("suspended");
+    expect(scrollLink()).not.toBe(null);
+
+    listed("awake");
+    expect(scrollLink()).toBe(null);
+  });
+
+  it("goes while the owner's computer refuses the task's store, and comes back", () => {
+    reach(AGENT_HOST_ID, "dialable");
+    const refusal = { hostId: AGENT_HOST_ID, epicId: "epic-1" };
+    onTestFinished(() => clearHostOlderThanDataRefusal(refusal));
+    renderRow(MOVED_CARD, WAYS[1].event);
+    expect(scrollLink()).not.toBe(null);
+
+    act(() =>
+      recordHostOlderThanDataRefusal({
+        ...refusal,
+        hostVersion: "2.0.0",
+        now: Date.now(),
+      }),
+    );
+    expect(scrollLink()).toBe(null);
+
+    act(() => clearHostOlderThanDataRefusal(refusal));
+    expect(scrollLink()).not.toBe(null);
+  });
+});
+
+describe("a click", () => {
+  beforeEach(() => {
+    followDirectoryInRegistry();
+  });
+
+  it("decides the route anew, though nobody was told of a change", () => {
+    reach(AGENT_HOST_ID, "dialable");
+    renderRow(MOVED_CARD, WAYS[1].event);
+    reach(AGENT_HOST_ID, "not-dialable");
+
+    click(SCROLL_LINK);
+
+    expect(onlyTile()).toMatchObject({ type: "published-chat" });
+    expect(parked()).toEqual({});
+    expect(useChatTranscriptJumpStore.getState().requestsByChatId).toEqual({});
+  });
+});
+
+/** `count` messages from the first agent to the moved chat, each with a place. */
+function manyRows(count: number): ReadonlyArray<CommGraphEvent> {
+  return Array.from({ length: count }, (_unused, index) => ({
+    ...WAYS[1].event,
+    id: index + 1,
+    timestamp: index + 1,
+  }));
+}
+
+describe("what looking at the links costs", () => {
+  beforeEach(() => {
+    followDirectoryInRegistry();
+    reach(MESSAGE_HOST_ID, "dialable");
+    reach(AGENT_HOST_ID, "dialable");
+  });
+
+  const AGENTS_WITH_MOVED = [...AGENTS, MOVED_CARD];
+  const panel = (rows: number) => (
+    <JumpSurface
+      agents={AGENTS_WITH_MOVED}
+      events={manyRows(rows)}
+      agentId={MOVED_ID}
+    />
+  );
+
+  it("makes no id until a link is clicked", () => {
+    vi.mocked(v4).mockClear();
+
+    const view = render(panel(30), { wrapper: taskSession().wrapper });
+    view.rerender(panel(31));
+
+    expect(screen.getAllByRole("button", { name: SCROLL_LINK })).toHaveLength(
+      31,
+    );
+    expect(v4).not.toHaveBeenCalled();
+
+    act(() => {
+      fireEvent.click(screen.getAllByRole("button", { name: SCROLL_LINK })[0]);
+    });
+    expect(v4).toHaveBeenCalled();
+  });
+
+  it("decides each agent's route once for all its rows", () => {
+    vi.mocked(chatOpenPlace).mockClear();
+    const asked = () => vi.mocked(chatOpenPlace).mock.calls.length;
+
+    const view = render(panel(30), { wrapper: taskSession().wrapper });
+
+    // Each of the two agents is decided, then read once more as the hook
+    // begins to listen.
+    expect(asked()).toBeLessThanOrEqual(4);
+    const onceMounted = asked();
+
+    view.rerender(panel(60));
+
+    expect(screen.getAllByRole("button", { name: SCROLL_LINK })).toHaveLength(
+      60,
+    );
+    expect(asked()).toBe(onceMounted);
+  });
+
+  it("keeps the same answers through a change that alters none", () => {
+    const task = taskSession();
+    const { result } = renderHook(
+      () => useCommGraphJump("epic-1", AGENTS_WITH_MOVED),
+      { wrapper: task.wrapper },
+    );
+    const { canJump, canOpenAgentForEvent } = result.current;
+    expect(canJump(WAYS[1].event)).toBe(true);
+    expect(canOpenAgentForEvent(WAYS[1].event, "receiver")).toBe(true);
+
+    act(() => {
+      task.store
+        .getState()
+        .applyChatRecords([recordOf("unrelated", AGENT_HOST_ID)], null);
+    });
+
+    expect(result.current.canJump).toBe(canJump);
+    expect(result.current.canOpenAgentForEvent).toBe(canOpenAgentForEvent);
+  });
 });

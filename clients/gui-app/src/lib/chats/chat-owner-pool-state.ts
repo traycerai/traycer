@@ -97,6 +97,25 @@ function discoverySucceeded(directory: HostDirectoryService | null): boolean {
   );
 }
 
+/** Calls `listener` on a change to what {@link readChatOwnerPoolState} reads. */
+export function subscribeChatOwnerPoolState(
+  directory: HostDirectoryService | null,
+  listener: () => void,
+): () => void {
+  const stopListeningToAuthority =
+    useSelectionAuthorityStore.subscribe(listener);
+  const stopListeningToSessions = subscribeRemoteSessionReadiness(listener);
+  const stopListeningToSandboxes =
+    useListedSandboxStatesStore.subscribe(listener);
+  const directorySubscription = directory?.onChange(listener);
+  return () => {
+    directorySubscription?.dispose();
+    stopListeningToSandboxes();
+    stopListeningToSessions();
+    stopListeningToAuthority();
+  };
+}
+
 /**
  * The owner's lease, and the state of a host the server starts and stops, can
  * move a published chat without a witness update.
@@ -107,21 +126,10 @@ export function useChatOwnerPoolState(
   const eligible = eligibleOwnerHost(hostId);
   const directory = useHostBinding()?.directory ?? null;
   const subscribe = useCallback(
-    (listener: () => void) => {
-      if (eligible === null) return () => undefined;
-      const stopListeningToAuthority =
-        useSelectionAuthorityStore.subscribe(listener);
-      const stopListeningToSessions = subscribeRemoteSessionReadiness(listener);
-      const stopListeningToSandboxes =
-        useListedSandboxStatesStore.subscribe(listener);
-      const directorySubscription = directory?.onChange(listener);
-      return () => {
-        directorySubscription?.dispose();
-        stopListeningToSandboxes();
-        stopListeningToSessions();
-        stopListeningToAuthority();
-      };
-    },
+    (listener: () => void) =>
+      eligible === null
+        ? () => undefined
+        : subscribeChatOwnerPoolState(directory, listener),
     [eligible, directory],
   );
   const read = () => readChatOwnerPoolState(eligible, directory);

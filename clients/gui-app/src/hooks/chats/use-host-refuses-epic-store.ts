@@ -49,19 +49,10 @@ export function useHostRefusesEpicStore(
   epicId: string,
 ): boolean {
   const subscribe = useCallback(
-    (listener: () => void) => {
-      if (hostId === null) return () => undefined;
-      const unsubscribeRefusal = subscribeHostOlderThanDataRefusal(
-        hostId,
-        epicId,
-        listener,
-      );
-      const unsubscribeRow = subscribeHostRowChanged(hostId, listener);
-      return () => {
-        unsubscribeRefusal();
-        unsubscribeRow();
-      };
-    },
+    (listener: () => void) =>
+      hostId === null
+        ? () => undefined
+        : subscribeHostRefusesEpicStore(hostId, epicId, listener),
     [hostId, epicId],
   );
   const getSnapshot = useCallback(
@@ -69,6 +60,24 @@ export function useHostRefusesEpicStore(
     [hostId, epicId],
   );
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** Calls `listener` on a change to `hostId`'s row or to its refusal of `epicId`. */
+export function subscribeHostRefusesEpicStore(
+  hostId: string,
+  epicId: string,
+  listener: () => void,
+): () => void {
+  const unsubscribeRefusal = subscribeHostOlderThanDataRefusal(
+    hostId,
+    epicId,
+    listener,
+  );
+  const unsubscribeRow = subscribeHostRowChanged(hostId, listener);
+  return () => {
+    unsubscribeRefusal();
+    unsubscribeRow();
+  };
 }
 
 /**
