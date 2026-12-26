@@ -3,6 +3,12 @@ import { artifactCollaborationRebindKey } from "@/editor-core/artifact-collabora
 import { registerCollaborationAnchor } from "@/editor-core/translate-collaboration-anchor";
 import { useEditorOverlayAttachment } from "@/editor-core/editor-overlay-scope";
 import { EditorOverlayPortal } from "@/editor-core/editor-overlay-portal";
+import {
+  bindCommentOrigin,
+  captureCommentOrigin,
+} from "@/lib/comments/comment-write-origin";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import type { EditorView } from "@tiptap/pm/view";
 import {
@@ -41,6 +47,7 @@ import {
   type DraftRange,
   useDraftRange,
 } from "@/stores/comments/comment-threads-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
@@ -84,6 +91,18 @@ function draftSubmission<T>(
   request: T,
 ): T | NonNullable<NonNullable<DraftRange["composer"]>["submission"]> {
   return draft.composer?.submission ?? request;
+}
+
+/** The submission keeps its write key while each press owns its origin. */
+function bindFloatingCommentPress(
+  submission: { readonly epicId: string },
+  session: OpenEpicStoreHandle | null,
+): void {
+  const { epicId } = submission;
+  bindCommentOrigin(
+    submission,
+    captureCommentOrigin(session ?? getOpenEpicRegistry().peek(epicId), epicId),
+  );
 }
 
 export interface FloatingDraftPopoverProps {
@@ -139,6 +158,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       : null;
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
   const createThread = useCreateCommentThreadForClient(hostClient);
+  const session = useMaybeOpenEpicHandle();
   const floatingRef = useRef<HTMLDialogElement | null>(null);
   const composer = useRef<CommentComposerHandle | null>(null);
   const attachment = useEditorOverlayAttachment(editor);
@@ -449,6 +469,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
         content,
         quotedText: current.quotedText,
       });
+      bindFloatingCommentPress(submission, session);
       updateDraftComposer(epicId, current.draftId, { submission });
       const data = await createThread.mutateAsync(submission).finally(() => {
         editor.off("transaction", mapSubmittedRange);
@@ -481,6 +502,7 @@ export function FloatingDraftPopover(props: FloatingDraftPopoverProps) {
       canUseServer,
       canSubmit,
       createThread,
+      session,
       epicId,
       artifactType,
       artifactId,

@@ -420,4 +420,49 @@ describe("the floating box of a comment on a document", () => {
       notify.mockRestore();
     }
   });
+  it("posts the unchanged draft when pressed again after a refused save and an authority change", async () => {
+    const notify = vi.spyOn(toast, "error").mockReturnValue("");
+    try {
+      await openFloatingBox(host.client);
+      act(() => {
+        commentButton().click();
+        hold();
+      });
+      await waitFor(() => {
+        expect(notify.mock.calls.map(([message]) => message)).toEqual([
+          "Couldn't post comment.",
+        ]);
+        expect(commentButton().disabled).toBe(false);
+      });
+      expect(sent()).toEqual([]);
+      expect(composerEditorAt(0).getText()).toBe(TEXT);
+
+      act(() => {
+        rig.lane.changeAuthorityEpoch("epoch-2");
+        rig.lane.upsert([
+          entryOf("doc", { kind: "spec", title: "Design doc" }),
+        ]);
+        rig.serveCurrentEpoch();
+        rig.lane.setIndexConfirmed(true);
+      });
+      await waitFor(() =>
+        expect(
+          getEpicSessionController()
+            .readArtifactIndexSession(EPIC_ID)
+            ?.store.getState().authorityEpoch,
+        ).toBe("epoch-2"),
+      );
+
+      fireEvent.click(commentButton());
+      await waitFor(() => {
+        expect(sent()).toEqual(["create"]);
+        expect(
+          useCommentThreadsStore.getState().draftByEpicId[EPIC_ID],
+        ).toBeFalsy();
+      });
+      expect(notify).toHaveBeenCalledOnce();
+    } finally {
+      notify.mockRestore();
+    }
+  });
 });
