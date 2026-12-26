@@ -1,6 +1,7 @@
 import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useFocusedLocate } from "@/hooks/chats/use-chat-locate-row";
 import type {
@@ -568,7 +569,16 @@ const BOT_TURN_SENDS = Number(params.get("botTurnSends") ?? 1);
 // page can join a lone skill to the run on the previous page.
 const MIXED_SENDS = params.has("mixedSends");
 
+// In the recount cases the loaded tail consists of sends made after opening.
+// Put those sends beyond the opening clock too. A lagging list alone does
+// not imply a send arrived after the reader.
+const laterSends = Date.now() + DAY_MS;
 function botSendAt(index: number): number {
+  if (
+    params.has("unreadThrough") &&
+    index > Number(params.get("unreadThrough"))
+  )
+    return laterSends + index * 10;
   const days = MIXED_SENDS ? Math.floor(index / 16) : 0;
   return 1_000_000 + index * 10 + days * DAY_MS;
 }
@@ -581,7 +591,13 @@ const BOT_SEND_READING =
         // Later sends can fill the entire loaded tail without belonging
         // to the unread interval captured on opening.
         updatedAt:
-          botSendAt(Number(params.get("unreadThrough") ?? BOT_SENDS - 1)) + 5,
+          botSendAt(
+            Number(
+              params.get("listThrough") ??
+                params.get("unreadThrough") ??
+                BOT_SENDS - 1,
+            ),
+          ) + 5,
       };
 
 function botSendBlocks(
@@ -2098,25 +2114,6 @@ if (exactUnread)
   });
 
 const unreadAnswers: Array<(offset: number) => void> = [];
-if (exactUnread) {
-  Object.assign(window, {
-    __unreadProbe: {
-      holdFinalChunk: () => host.holdFinalChunk(),
-      pendingFinalChunk: () => host.hasPendingFinalChunk(),
-      finishIndex: () => host.finishPassiveFollowRestream(),
-      reconnect: () => host.dropAndResume(200),
-      queued: () => unreadAnswers.length,
-      answer: (offset: number) => {
-        const resolve = unreadAnswers.shift();
-        if (!resolve) throw new Error("No unread request");
-        resolve(offset);
-      },
-      held: () => handle.store.getState().heldReadOrdinals,
-      unavailable: () =>
-        handle.store.getState().transcriptWindow.unavailableRowIds,
-    },
-  });
-}
 
 async function firstUnread(
   request: ChatUnreadRepliesRequest,
@@ -2141,6 +2138,41 @@ async function firstUnread(
 }
 
 function UnreadFixture({ children }: { readonly children: ReactNode }) {
+  const { store } = useOpenEpicHandle();
+  useLayoutEffect(() => {
+    Object.assign(window, {
+      __unreadProbe: {
+        holdFinalChunk: () => host.holdFinalChunk(),
+        pendingFinalChunk: () => host.hasPendingFinalChunk(),
+        finishIndex: () => host.finishPassiveFollowRestream(),
+        reconnect: () => host.dropAndResume(200),
+        queued: () => unreadAnswers.length,
+        answer: (offset: number) => {
+          const resolve = unreadAnswers.shift();
+          if (!resolve) throw new Error("No unread request");
+          resolve(offset);
+        },
+        held: () => handle.store.getState().heldReadOrdinals,
+        unavailable: () =>
+          handle.store.getState().transcriptWindow.unavailableRowIds,
+        finishList() {
+          store.setState(({ chats }) => ({
+            chatRecordListAuthoritative: true,
+            chats: {
+              ...chats,
+              byId: {
+                ...chats.byId,
+                [TASK_ID]: {
+                  ...chats.byId[TASK_ID],
+                  updatedAt: botSendAt(BOT_SENDS - 1) + 5,
+                },
+              },
+            },
+          }));
+        },
+      },
+    });
+  }, [store]);
   const binding = useHostBinding();
   useLayoutEffect(() => {
     binding?.hostClient.setRequestContext(
