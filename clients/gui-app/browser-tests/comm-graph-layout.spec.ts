@@ -16,6 +16,7 @@ import {
   menuFaults,
   notReachedByTab,
 } from "./support/comm-graph-reach.ts";
+import { barFaultsAt, wordsFrom } from "./support/comm-graph-bar.ts";
 import { boxOf, fixture } from "./support/fixtures.ts";
 
 /**
@@ -208,11 +209,11 @@ async function rowFaults(
       if (natural <= drawn + 0.5) return null;
       const letters = Array.from(name.textContent);
       const needed =
-        letters.length <= 2
+        letters.length <= 4
           ? natural
-          : widthOf(`${letters.slice(0, 2).join("")}\u2026`);
+          : widthOf(`${letters.slice(0, 4).join("")}\u2026`);
       if (drawn >= Math.floor(needed)) return null;
-      return `${String(Math.floor(drawn))}px for its first two letters, which take ${String(Math.ceil(needed))}px`;
+      return `${String(Math.floor(drawn))}px for its first four letters, which take ${String(Math.ceil(needed))}px: "${name.textContent}"`;
     };
     /** The element of an end that holds the text of its name. */
     const nameOf = (end: Element): Element | null =>
@@ -239,6 +240,15 @@ async function rowFaults(
       const fault = nameFault(name);
       const found = fault === null ? [] : [fault];
       if (end.tagName !== "BUTTON") return found;
+      const arrow = end.querySelector("svg");
+      if (
+        arrow !== null &&
+        (outside(arrow) ||
+          drawnWidth(arrow) <
+            Number.parseFloat(getComputedStyle(arrow).height) - 0.5)
+      ) {
+        found.push("arrow glyph not whole");
+      }
       end.scrollIntoView({ block: "center" });
       const box = end.getBoundingClientRect();
       const hit = document.elementFromPoint(
@@ -358,7 +368,8 @@ async function groupFaults(page: Page, mode: Mode): Promise<string[]> {
 
 /**
  * What is wrong with the expanded request: its first, middle and last line can
- * each be scrolled wholly into view, and are what stands at their own place.
+ * each be scrolled wholly into view, as far below a heading as the list goes,
+ * and are what stands at their own place.
  */
 async function requestFaults(page: Page): Promise<string[]> {
   return page.getByTestId("tile").evaluate((tile) => {
@@ -392,8 +403,7 @@ async function requestFaults(page: Page): Promise<string[]> {
     ] as const) {
       const unscrolled = lines()[index].box;
       const view = list.getBoundingClientRect();
-      list.scrollTop +=
-        unscrolled.top + unscrolled.height / 2 - (view.top + view.height / 2);
+      list.scrollTop += unscrolled.bottom - (view.bottom - 2);
       const { box, of } = lines()[index];
       const around = list.getBoundingClientRect();
       const hit = document.elementFromPoint(
@@ -539,7 +549,7 @@ interface Setup {
 async function load(
   page: Page,
   { family, mode, text }: Setup,
-  names: "pair" | "long-pair",
+  names: "pair" | "long-pair" | "wide-pair",
   around: Around,
 ): Promise<void> {
   // A control that cannot be acted on fails its cell at once, not the test.
@@ -570,7 +580,7 @@ async function load(
     await page.mouse.move(0, 700);
     await expect(
       page.getByRole("slider", { name: "Event timeline" }),
-    ).toHaveAttribute("aria-valuetext", /^Event \d+, \d\d:\d\d:\d\d$/);
+    ).toHaveAttribute("aria-valuetext", /^Event \d+, \d\d\D+\d\d\D+\d\d/);
     await expect(
       page.getByTestId("comm-graph-transport-cursor-time"),
     ).toBeVisible();
@@ -608,6 +618,122 @@ async function walk(
   return faults;
 }
 
+/** The cells a quarter pixel below and above where Live gives up its words. */
+async function walkSwitch(
+  page: Page,
+  { family, mode, text }: Setup,
+): Promise<Record<string, string[]>> {
+  const faults: Record<string, string[]> = {};
+  const height = 500;
+  const from = await wordsFrom(page, height);
+  for (const { side, form } of [
+    { side: -0.25, form: "icon" },
+    { side: 0.25, form: "words" },
+  ] as const) {
+    const size = { width: from + side, height };
+    const found = [
+      ...(await barFaultsAt(page, size, form)),
+      ...(await cellFaults(page, {
+        mode,
+        text,
+        around: "replay",
+        kind: "closed",
+        size,
+      })),
+    ];
+    if (found.length === 0) continue;
+    faults[
+      `${mode} bar ${String(size.width)}x${String(height)} ${String(text)}px ${family}`
+    ] = found;
+  }
+  return faults;
+}
+
+/**
+ * What is wrong with the open request's heading: its two ends have a line each
+ * where `isApart`, and it stays at the list's top only where they share one.
+ */
+async function headingFaults(page: Page, isApart: boolean): Promise<string[]> {
+  return page.getByTestId("tile").evaluate((tile, isApart) => {
+    const list = tile.querySelector(
+      '[data-comm-graph-detail-panel] [data-testid$="-events"]',
+    );
+    const sender = list?.querySelector('[data-testid$="-host-a-7-sender"]');
+    const receiver = list?.querySelector('[data-testid$="-host-a-7-receiver"]');
+    const row = sender?.closest("[data-kind][data-collapsible]");
+    if (!list || !sender || !receiver || !row) return ["no open request"];
+    const faults: string[] = [];
+    const [first, second] = [
+      sender.getBoundingClientRect(),
+      receiver.getBoundingClientRect(),
+    ];
+    const areApart = second.top >= first.bottom - 1;
+    if (isApart && !areApart) faults.push("the two ends share a line");
+    // Past the row's start by more than the room above its names.
+    const scrolled = list.scrollTop;
+    list.scrollTop +=
+      row.getBoundingClientRect().top - list.getBoundingClientRect().top + 20;
+    const stays =
+      sender.getBoundingClientRect().top >=
+      list.getBoundingClientRect().top - 0.5;
+    list.scrollTop = scrolled;
+    if (stays === areApart) {
+      faults.push(
+        stays ? "a heading of several lines stays" : "the heading scrolls away",
+      );
+    }
+    return faults;
+  }, isApart);
+}
+
+/**
+ * The messages' panel at its narrowest beside the canvas and just high enough
+ * for its header, with the request open between two names that start wide.
+ */
+async function walkLeast(
+  page: Page,
+  setup: Setup,
+): Promise<Record<string, string[]>> {
+  const { family, mode, text } = setup;
+  // The least tile that puts the panel beside, and a panel 8.75rem high: the
+  // tile has the bar under it as well.
+  const width = Math.max(560, 35 * text);
+  const least = 8.75 * text;
+  await load(page, setup, "wide-pair", "replay");
+  await openRequest(page);
+  await resize(page, { width, height: 500 });
+  const under = 500 - (await boxOf(panel(page))).height;
+  const size = { width, height: least + under };
+  await resize(page, size);
+  const found = await cellFaults(page, {
+    mode,
+    text,
+    around: "replay",
+    kind: "expanded",
+    size,
+  });
+  // These letters are no wider than others in the wide font, and at 15px the
+  // narrowest panel is wider than 17.5rem: the two ends share a line there.
+  found.push(...(await headingFaults(page, family === "default" && text > 15)));
+  const { height } = await boxOf(panel(page));
+  if (Math.abs(height - least) > 0.5) {
+    found.push(`the panel is ${String(height)}px high`);
+  }
+  if (found.length === 0) return {};
+  return {
+    [`${mode} least panel ${String(width)}x${String(size.height)} ${String(text)}px ${family}`]:
+      found,
+  };
+}
+
+/** Opens the panel of the two agents' messages, and the request in it. */
+async function openRequest(page: Page): Promise<void> {
+  await openFrom(page, page.locator(".react-flow__edge"));
+  await page.getByTestId("comm-graph-detail-toggle-host-a-7").focus();
+  await page.keyboard.press("Enter");
+  await leave(page);
+}
+
 /** Every panel of one setup in the surroundings of `around`. */
 async function walkPanels(
   page: Page,
@@ -632,10 +758,7 @@ async function walkPanels(
   await openFrom(page, edge);
   const ofMessages = await walk(page, setup, "message", around);
   await load(page, setup, "long-pair", around);
-  await openFrom(page, edge);
-  await page.getByTestId("comm-graph-detail-toggle-host-a-7").focus();
-  await page.keyboard.press("Enter");
-  await leave(page);
+  await openRequest(page);
   const ofRequest = await walk(page, setup, "expanded", around);
   return { ...closed, ...ofAgent, ...ofMessages, ...ofRequest };
 }
@@ -647,8 +770,11 @@ for (const mode of ["office", "graph"] as const) {
         page,
       }) => {
         const setup = { mode, text, family };
+        const replay = await walkPanels(page, setup, "replay");
+        await load(page, setup, "pair", "replay");
         const faults = {
-          ...(await walkPanels(page, setup, "replay")),
+          ...replay,
+          ...(await walkSwitch(page, setup)),
           ...(await walkPanels(page, setup, "bare")),
         };
 
@@ -657,3 +783,19 @@ for (const mode of ["office", "graph"] as const) {
     }
   }
 }
+
+test.describe("with the longest times", () => {
+  test.use({ locale: "fr-CA" });
+
+  for (const text of TEXT_SIZES) {
+    for (const family of ["default", "mono"] as const) {
+      test(`the least panel beside the graph with ${String(text)}px text in the ${family} font reads an open request`, async ({
+        page,
+      }) => {
+        expect(await walkLeast(page, { mode: "graph", text, family })).toEqual(
+          {},
+        );
+      });
+    }
+  }
+});
