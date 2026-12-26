@@ -188,9 +188,7 @@ export function TeamsAccess(props: TeamsAccessProps) {
           onMove={() => {
             props.onMoveTeam(row);
           }}
-          onRevoke={() => {
-            props.onRevokeRequest(row);
-          }}
+          onRevoke={props.onRevokeRequest}
         />
       ))}
     </ul>
@@ -261,13 +259,24 @@ interface OwnerTeamAccessProps {
  */
 function OwnerTeamAccessRow(props: OwnerTeamAccessProps) {
   if (props.row.memberCount === null || props.row.name === null)
-    return <OwnerFromDirectory {...props} />;
+    return (
+      <TeamFromDirectory row={props.row}>
+        {(display) => (
+          <OwnerTeamDetails {...props} row={{ ...props.row, ...display }} />
+        )}
+      </TeamFromDirectory>
+    );
   return <OwnerTeamDetails {...props} />;
 }
 
 /** A team computer has no access to people's profiles. Read the same
  * viewer-scoped pages as Members and only count a complete answer. */
-function OwnerFromDirectory(props: OwnerTeamAccessProps) {
+function TeamFromDirectory(props: {
+  readonly row: Pick<OwnerTeamRow, "teamId" | "name" | "memberCount">;
+  readonly children: (
+    display: Pick<OwnerTeamRow, "name" | "memberCount">,
+  ) => ReactNode;
+}) {
   const directory = useEnvironmentListQuery(true);
   const team = directory.isError
     ? undefined
@@ -291,17 +300,13 @@ function OwnerFromDirectory(props: OwnerTeamAccessProps) {
   const label = team?.label.trim();
   const name =
     props.row.name ?? (label && label !== props.row.teamId ? label : null);
-  return (
-    <OwnerTeamDetails
-      row={{ ...props.row, name, memberCount }}
-      onMove={props.onMove}
-    />
-  );
+  return props.children({ name, memberCount });
 }
 
 function OwnerTeamDetails(props: OwnerTeamAccessProps) {
   const { row } = props;
   const name = row.name ?? "Team";
+  const memberLabel = buildMemberLabel(row.memberCount);
   return (
     <li
       className="flex flex-wrap items-center gap-3 py-2.5 first:pt-0 last:pb-0"
@@ -319,9 +324,7 @@ function OwnerTeamDetails(props: OwnerTeamAccessProps) {
           {name}
         </p>
         <p className="truncate text-ui-xs text-muted-foreground">
-          {row.memberCount === null
-            ? "Owner"
-            : `Owner · ${buildMemberLabel(row.memberCount)}`}
+          {memberLabel === null ? "Owner" : `Owner · ${memberLabel}`}
         </p>
       </div>
       <span
@@ -340,6 +343,7 @@ function OwnerTeamDetails(props: OwnerTeamAccessProps) {
             type="button"
             variant="plain-link"
             size="inline"
+            className="min-w-0 max-w-full shrink text-left whitespace-normal wrap-anywhere"
             onClick={props.onMove}
           >
             Make it {name}’s task
@@ -440,7 +444,7 @@ function CollaboratorRow(props: {
   );
 }
 
-function TeamAccessRow(props: {
+interface TeamAccessProps {
   row: TeamRow;
   isOwner: boolean;
   canShare: boolean;
@@ -449,13 +453,33 @@ function TeamAccessRow(props: {
   isRevokePending: boolean;
   canMove: boolean;
   onShare: () => void;
-  onRevoke: () => void;
+  onRevoke: (row: TeamRow) => void;
   onMove: () => void;
-}) {
+}
+
+function TeamAccessRow(props: TeamAccessProps) {
+  const { row } = props;
+  if (
+    row.kind === "shared" &&
+    (row.name === null || row.memberCount === null)
+  ) {
+    return (
+      <TeamFromDirectory row={row}>
+        {(display) => (
+          <TeamAccessDetails {...props} row={{ ...row, ...display }} />
+        )}
+      </TeamFromDirectory>
+    );
+  }
+  return <TeamAccessDetails {...props} />;
+}
+
+function TeamAccessDetails(props: TeamAccessProps) {
   const { row, isOwner, isPending, isSharePending, isRevokePending } = props;
-  const initials = row.name.slice(0, 1).toUpperCase();
+  const name = row.name ?? "Team";
+  const initials = name.slice(0, 1).toUpperCase();
   const memberLabel =
-    row.kind === "shared" ? buildMemberLabel(row.members.length) : "Not shared";
+    row.kind === "unshared" ? "Not shared" : buildMemberLabel(row.memberCount);
 
   return (
     <li
@@ -470,11 +494,13 @@ function TeamAccessRow(props: {
       </Avatar>
       <div className="min-w-0 flex-1">
         <p className="truncate text-ui-sm font-medium text-foreground">
-          {row.name}
+          {name}
         </p>
-        <p className="truncate text-ui-xs text-muted-foreground">
-          {memberLabel}
-        </p>
+        {memberLabel !== null ? (
+          <p className="truncate text-ui-xs text-muted-foreground">
+            {memberLabel}
+          </p>
+        ) : null}
       </div>
       {row.kind === "shared" ? (
         <>
@@ -489,9 +515,9 @@ function TeamAccessRow(props: {
               type="button"
               variant="muted-destructive"
               size="icon-xs"
-              onClick={props.onRevoke}
+              onClick={() => props.onRevoke(row)}
               disabled={isPending}
-              aria-label={`Remove ${row.name}`}
+              aria-label={`Remove ${name}`}
               className="disabled:opacity-30"
               data-testid="team-revoke-button"
             >
@@ -592,7 +618,8 @@ function CollaboratorRoleControl(props: {
   );
 }
 
-function buildMemberLabel(count: number): string {
+function buildMemberLabel(count: number | null): string | null {
+  if (count === null) return null;
   if (count === 0) return "No active members listed";
   if (count === 1) return "1 active member";
   return `${count} active members`;

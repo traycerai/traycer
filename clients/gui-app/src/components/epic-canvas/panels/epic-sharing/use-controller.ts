@@ -447,7 +447,7 @@ export function useEpicSharingPanelController(
             team: {
               key: team.key,
               teamId: team.teamId,
-              teamName: team.name,
+              teamName: team.name ?? "Team",
               role: team.role,
               members: team.members,
             },
@@ -519,6 +519,19 @@ function useTeamAccessRows(
   return { ownerTeam, teamRows, sharedTeamCount: teams.length };
 }
 
+// A legacy empty list can mean a skipped or failed lookup, even when the
+// separate name lookup succeeded. Only an explicit answer confirms zero.
+function teamDisplay(team: EpicTeamCollaboratorView) {
+  const name = team.teamName.trim();
+  return {
+    name: name && name !== team.teamId ? name : null,
+    memberCount:
+      (team.teamMembersAvailable ?? team.members.length > 0)
+        ? team.members.length
+        : null,
+  };
+}
+
 function buildOwnerTeamRow(
   team: EpicTeamCollaboratorView | null,
   shareableTeams: ReadonlyArray<EpicShareableTeam>,
@@ -527,16 +540,10 @@ function buildOwnerTeamRow(
   const shareable = shareableTeams.find(
     (candidate) => candidate.teamId === team.teamId,
   );
-  const hasName = team.teamName.trim() !== "" && team.teamName !== team.teamId;
   return {
     teamId: team.teamId,
-    name: hasName ? team.teamName : null,
+    ...teamDisplay(team),
     avatarUrl: shareable?.avatarUrl ?? null,
-    // Older hosts pass the organization ID and [] for an unenriched row.
-    memberCount:
-      (team.teamMembersAvailable ?? (hasName || team.members.length > 0))
-        ? team.members.length
-        : null,
     lent: team.role !== "owner",
   };
 }
@@ -609,7 +616,7 @@ function buildTeamRows(
         kind: "shared",
         key: team.key,
         teamId: team.teamId,
-        name: team.teamName,
+        ...teamDisplay(team),
         avatarUrl: shareable?.avatarUrl ?? null,
         role: team.role,
         members: team.members,

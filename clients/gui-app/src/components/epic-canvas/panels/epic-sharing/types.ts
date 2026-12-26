@@ -37,7 +37,8 @@ export type TeamRow =
       readonly kind: "shared";
       readonly key: string;
       readonly teamId: string;
-      readonly name: string;
+      readonly name: string | null;
+      readonly memberCount: number | null;
       readonly avatarUrl: string | null;
       readonly role: PermissionRole;
       readonly members: ReadonlyArray<EpicCollaboratorView>;
