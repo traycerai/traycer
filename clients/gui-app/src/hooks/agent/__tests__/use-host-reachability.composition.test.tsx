@@ -124,6 +124,9 @@ function makeDirectory(entries: readonly HostDirectoryEntry[]) {
   const listeners = new Set<DirectoryListener>();
   return {
     directory: {
+      awaitsFirstListing: () => false,
+      findById: (hostId: string) =>
+        entries.find((entry) => entry.hostId === hostId) ?? null,
       list: () => Promise.resolve(entries),
       onChange: (listener: DirectoryListener) => {
         listeners.add(listener);
