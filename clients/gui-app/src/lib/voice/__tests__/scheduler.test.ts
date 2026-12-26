@@ -146,19 +146,111 @@ describe("when an item is appended", () => {
 });
 
 describe("delivery confirmation", () => {
-  function numericAnswer(text: string): { delivered: () => number } {
+  interface Answer {
+    readonly delivered: () => number;
+    /** The `heard` of each time it was given up on. */
+    readonly givenUp: () => ReadonlyArray<boolean>;
+  }
+
+  function answerOf(botTitle: string | null, text: string): Answer {
     let delivered = 0;
-    const words = confirmationWords({
-      botTitle: null,
-      threadTitle: null,
-      text,
-    });
+    const givenUp: boolean[] = [];
     scheduler.enqueue(
-      item("a", { text, confirmWords: words, onDelivered: () => delivered++ }),
+      item("a", {
+        text,
+        confirmWords: confirmationWords({ botTitle, threadTitle: null, text }),
+        onDelivered: () => delivered++,
+        onGivenUp: (heard) => givenUp.push(heard),
+      }),
     );
     expect(appended).toHaveLength(1);
-    return { delivered: () => delivered };
+    return { delivered: () => delivered, givenUp: () => givenUp };
   }
+
+  function numericAnswer(text: string): Answer {
+    return answerOf(null, text);
+  }
+
+  it.each([
+    { botTitle: null, reply: "-1000", pieces: ["1000."] },
+    { botTitle: null, reply: "2026-10-31", pieces: ["2026."] },
+    { botTitle: null, reply: "2026-10-31", pieces: ["2026-11-01."] },
+    { botTitle: null, reply: "2026-10-31", pieces: ["2026-10-31", "T12:30Z."] },
+    {
+      botTitle: null,
+      reply: "2026-10-31 at 12:30",
+      pieces: ["I'm looking at that now."],
+    },
+    { botTitle: null, reply: "v1.2.3", pieces: ["v1.2.4."] },
+    { botTitle: null, reply: "v1.2.3", pieces: ["1.2.3."] },
+    { botTitle: null, reply: "-1,000", pieces: ["1000."] },
+    {
+      botTitle: null,
+      reply: "42",
+      pieces: ["Give me two seconds.", " Forty, roughly."],
+    },
+    { botTitle: null, reply: "42", pieces: ["42", ",000"] },
+    { botTitle: null, reply: "42", pieces: ["forty two", " thousand."] },
+    { botTitle: null, reply: "42", pieces: ["42%"] },
+    { botTitle: null, reply: "42", pieces: ["forty-two%."] },
+    { botTitle: null, reply: "-5", pieces: ["Five."] },
+    { botTitle: null, reply: "-5", pieces: ["5"] },
+    { botTitle: null, reply: "3.5", pieces: ["Three."] },
+    { botTitle: null, reply: "5", pieces: ["Minus five."] },
+    { botTitle: null, reply: "5", pieces: ["Minus 5."] },
+    // Speaking as herself, the bot's name is proof the voice never says.
+    { botTitle: "Tracy", reply: "Yes.", pieces: ["Yes, give me a moment."] },
+    { botTitle: null, reply: "Yes.", pieces: ["Yes", ", one moment."] },
+    { botTitle: null, reply: "Yes.", pieces: ["Yes. Right."] },
+  ])(
+    "gives the answer $reply up once the voice is quiet after $pieces, and does not say it again",
+    ({ botTitle, reply, pieces }) => {
+      const answer = answerOf(botTitle, reply);
+      for (const [index, piece] of pieces.entries()) {
+        if (index > 0) clock.advance(OUTPUT_HANGOVER_MS - 1);
+        scheduler.noteOutputTranscript(piece);
+      }
+      expect(answer.givenUp()).toEqual([]);
+
+      clock.advance(CONFIRM_WINDOW_MS);
+
+      expect(answer.givenUp()).toEqual([true]);
+      expect(answer.delivered()).toBe(0);
+      expect(appended).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    { botTitle: null, reply: "-1000", said: "It is -1,000." },
+    { botTitle: null, reply: "2026-10-31", said: "2026-10-31." },
+    {
+      botTitle: null,
+      reply: "2026-10-31 at 12:30",
+      said: "2026-10-31 at 12:30.",
+    },
+    { botTitle: null, reply: "v1.2.3", said: "v1.2.3." },
+    { botTitle: null, reply: "-1,000", said: "-1000." },
+    { botTitle: null, reply: "42", said: "It is 42." },
+    { botTitle: null, reply: "-5", said: "Minus five." },
+    { botTitle: null, reply: "-5", said: "Minus 5." },
+    { botTitle: null, reply: "-5", said: "-5." },
+    { botTitle: null, reply: "3.5", said: "Three point five." },
+    { botTitle: null, reply: "5", said: "Just 5." },
+    { botTitle: "Tracy", reply: "Yes.", said: "Yes." },
+    { botTitle: null, reply: "Yes.", said: "Yes. Yes!" },
+  ])(
+    "confirms the answer $reply by $said, at the quiet",
+    ({ botTitle, reply, said }) => {
+      const answer = answerOf(botTitle, reply);
+      scheduler.noteOutputTranscript(said);
+      expect(answer.delivered()).toBe(0);
+
+      clock.advance(READING_PAUSE_MS);
+
+      expect(answer.delivered()).toBe(1);
+      expect(answer.givenUp()).toEqual([]);
+    },
+  );
 
   it("confirms a short numeric answer by its complete value, spelled or written, once", () => {
     const answer = numericAnswer("42");
@@ -174,34 +266,6 @@ describe("delivery confirmation", () => {
     expect(answer.delivered()).toBe(1);
     expect(appended).toHaveLength(1);
     expect(scheduler.pendingCount()).toBe(0);
-  });
-
-  it("never takes a numeric token from the word splitter as proof: 1000 is not -1000, which its numeral and nothing else confirms", () => {
-    expect(
-      confirmationWords({
-        botTitle: "Tracy",
-        threadTitle: null,
-        text: "-1000",
-      }),
-    ).toEqual(["tracy", "-1000"]);
-    expect(
-      confirmationWords({
-        botTitle: null,
-        threadTitle: null,
-        text: "Deploy v1000 on 2026-10-31.",
-      }),
-    ).toEqual(["deploy"]);
-
-    const answer = numericAnswer("-1000");
-    scheduler.noteOutputTranscript("1000.");
-    clock.advance(READING_PAUSE_MS);
-    expect(answer.delivered()).toBe(0);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
-
-    scheduler.noteOutputTranscript("It is -1,000.");
-    clock.advance(READING_PAUSE_MS);
-    expect(answer.delivered()).toBe(1);
   });
 
   it("confirms an ordinary sentence by its words, a year in it being neither proof nor a bar", () => {
@@ -220,55 +284,6 @@ describe("delivery confirmation", () => {
     scheduler.noteOutputTranscript("The release");
     clock.advance(READING_PAUSE_MS);
     expect(delivered).toBe(1);
-  });
-
-  it("proves a date-only reply by itself whole, never by a number cut from it", () => {
-    expect(
-      confirmationWords({
-        botTitle: null,
-        threadTitle: null,
-        text: "2026-10-31",
-      }),
-    ).toEqual(["2026-10-31"]);
-    const date = numericAnswer("2026-10-31");
-    scheduler.noteOutputTranscript("2026.");
-    clock.advance(READING_PAUSE_MS);
-    scheduler.noteOutputTranscript(" 2026-11-01.");
-    clock.advance(READING_PAUSE_MS);
-    expect(date.delivered()).toBe(0);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
-
-    // The date is a streamed prefix of a longer token: nothing until the
-    // utterance is complete, and then it is not the reply.
-    scheduler.noteOutputTranscript("2026-10-31");
-    expect(date.delivered()).toBe(0);
-    scheduler.noteOutputTranscript("T12:30Z.");
-    clock.advance(READING_PAUSE_MS);
-    expect(date.delivered()).toBe(0);
-    expect(appended).toHaveLength(3);
-
-    scheduler.noteOutputTranscript("2026-10-31.");
-    expect(date.delivered()).toBe(0);
-    clock.advance(READING_PAUSE_MS);
-    expect(date.delivered()).toBe(1);
-  });
-
-  it("proves a reply whose only letters are short connectives by itself whole, not by those connectives", () => {
-    const text = "2026-10-31 at 12:30";
-    expect(
-      confirmationWords({ botTitle: null, threadTitle: null, text }),
-    ).toEqual(["2026-10-31 at 12:30"]);
-    const when = numericAnswer(text);
-    scheduler.noteOutputTranscript("I'm looking at that now.");
-    clock.advance(READING_PAUSE_MS);
-    expect(when.delivered()).toBe(0);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
-
-    scheduler.noteOutputTranscript("2026-10-31 at 12:30.");
-    clock.advance(READING_PAUSE_MS);
-    expect(when.delivered()).toBe(1);
   });
 
   it("takes a comma between repetitions of the reply as a separator: Yes, yes. confirms Yes.", () => {
@@ -304,43 +319,11 @@ describe("delivery confirmation", () => {
     expect(grouped.delivered()).toBe(1);
   });
 
-  it("proves a version-only reply by itself whole, its dots kept", () => {
-    expect(
-      confirmationWords({
-        botTitle: "Tracy",
-        threadTitle: null,
-        text: "v1.2.3",
-      }),
-    ).toEqual(["tracy", "v1.2.3"]);
-    const version = numericAnswer("v1.2.3");
-    scheduler.noteOutputTranscript("v1.2.4.");
-    clock.advance(READING_PAUSE_MS);
-    scheduler.noteOutputTranscript(" 1.2.3.");
-    clock.advance(READING_PAUSE_MS);
-    expect(version.delivered()).toBe(0);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
-
-    scheduler.noteOutputTranscript("v1.2.3.");
-    clock.advance(READING_PAUSE_MS);
-    expect(version.delivered()).toBe(1);
-  });
-
   it("proves a two-part version by itself whole, its internal dot splitting nothing", () => {
     const short = numericAnswer("v1.2");
     scheduler.noteOutputTranscript("v1.2.");
     clock.advance(READING_PAUSE_MS);
     expect(short.delivered()).toBe(1);
-  });
-
-  it("still proves a grouped signed number by its value: -1,000 by -1000., not by 1000.", () => {
-    const answer = numericAnswer("-1,000");
-    scheduler.noteOutputTranscript("1000.");
-    clock.advance(READING_PAUSE_MS);
-    expect(answer.delivered()).toBe(0);
-    scheduler.noteOutputTranscript(" -1000.");
-    clock.advance(READING_PAUSE_MS);
-    expect(answer.delivered()).toBe(1);
   });
 
   it("never takes a spoken number on a delta: two then hundred. is not 2, forty-two then percent. is not 42, zero then point five. is not 0", () => {
@@ -355,8 +338,6 @@ describe("delivery confirmation", () => {
       scheduler.noteOutputTranscript(rest);
       clock.advance(READING_PAUSE_MS);
       expect(answer.delivered()).toBe(0);
-      // The item is given up on with its budget spent; the next reply starts fresh.
-      clock.advance(CONFIRM_WINDOW_MS * MAX_DELIVERY_ATTEMPTS);
       expect(scheduler.pendingCount()).toBe(0);
       appended.length = 0;
     }
@@ -368,141 +349,6 @@ describe("delivery confirmation", () => {
     expect(answer.delivered()).toBe(0);
     clock.advance(READING_PAUSE_MS);
     expect(answer.delivered()).toBe(1);
-  });
-
-  it("takes no part of the number, nor filler that happens to hold one, as proof", () => {
-    const answer = numericAnswer("42");
-
-    scheduler.noteOutputTranscript("Give me two seconds.");
-    scheduler.noteOutputTranscript(" Forty, roughly.");
-    expect(answer.delivered()).toBe(0);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
-
-    scheduler.noteOutputTranscript("It is 42.");
-    clock.advance(READING_PAUSE_MS);
-    expect(answer.delivered()).toBe(1);
-  });
-
-  it("judges a number only once the utterance is complete: 42 then ,000 confirms nothing at either delta, nor at the quiet", () => {
-    const answer = numericAnswer("42");
-    scheduler.noteOutputTranscript("42");
-    expect(answer.delivered()).toBe(0);
-    scheduler.noteOutputTranscript(",000");
-    clock.advance(READING_PAUSE_MS);
-    expect(answer.delivered()).toBe(0);
-
-    scheduler.noteOutputTranscript(" forty two");
-    scheduler.noteOutputTranscript(" thousand.");
-    clock.advance(READING_PAUSE_MS);
-    expect(answer.delivered()).toBe(0);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
-  });
-
-  it("is not 42 when a symbol makes it another value: 42% and forty-two%", () => {
-    const answer = numericAnswer("42");
-    scheduler.noteOutputTranscript("42%");
-    clock.advance(READING_PAUSE_MS);
-    scheduler.noteOutputTranscript(" or forty-two%.");
-    clock.advance(READING_PAUSE_MS);
-    expect(answer.delivered()).toBe(0);
-
-    scheduler.noteOutputTranscript(" So 42.");
-    clock.advance(READING_PAUSE_MS);
-    expect(answer.delivered()).toBe(1);
-  });
-
-  it.each([" Minus five.", " Minus 5."])(
-    "keeps the sign: %s confirms -5, five alone does not",
-    (said) => {
-      const negative = numericAnswer("-5");
-      expect(
-        confirmationWords({ botTitle: null, threadTitle: null, text: "-5" }),
-      ).toEqual(["-5", "minus five", "negative five"]);
-      scheduler.noteOutputTranscript("Five.");
-      clock.advance(READING_PAUSE_MS);
-      expect(negative.delivered()).toBe(0);
-      scheduler.noteOutputTranscript(said);
-      clock.advance(READING_PAUSE_MS);
-      expect(negative.delivered()).toBe(1);
-    },
-  );
-
-  it("does not take the unsigned digit for a negative answer, even as the whole utterance: 5 is not -5, -5. is", () => {
-    const negative = numericAnswer("-5");
-    scheduler.noteOutputTranscript("5");
-    clock.advance(READING_PAUSE_MS);
-    expect(negative.delivered()).toBe(0);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
-
-    scheduler.noteOutputTranscript("-5.");
-    clock.advance(READING_PAUSE_MS);
-    expect(negative.delivered()).toBe(1);
-    expect(scheduler.pendingCount()).toBe(0);
-  });
-
-  it("keeps the decimal: three point five confirms 3.5, three alone does not", () => {
-    const decimal = numericAnswer("3.5");
-    scheduler.noteOutputTranscript("Three.");
-    clock.advance(READING_PAUSE_MS);
-    expect(decimal.delivered()).toBe(0);
-    scheduler.noteOutputTranscript(" Three point five.");
-    clock.advance(READING_PAUSE_MS);
-    expect(decimal.delivered()).toBe(1);
-  });
-
-  it("confirms a reply that is acknowledgement vocabulary by an output that is exactly it, never by one that merely holds it", () => {
-    let delivered = 0;
-    // Tracy speaking as herself: her name is proof the voice never says.
-    const words = confirmationWords({
-      botTitle: "Tracy",
-      threadTitle: null,
-      text: "Yes.",
-    });
-    expect(words).toEqual(["tracy", "yes"]);
-    scheduler.enqueue(
-      item("a", {
-        text: "Yes.",
-        confirmWords: words,
-        onDelivered: () => delivered++,
-      }),
-    );
-    expect(appended).toHaveLength(1);
-
-    scheduler.noteOutputTranscript("Yes, give me a moment.");
-    expect(delivered).toBe(0);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
-
-    scheduler.noteOutputTranscript("Yes.");
-    clock.advance(READING_PAUSE_MS);
-    expect(delivered).toBe(1);
-    expect(scheduler.pendingCount()).toBe(0);
-  });
-
-  it("reads the whole utterance before taking it as exactly the reply: Yes, one moment. streamed in two deltas confirms nothing", () => {
-    let delivered = 0;
-    scheduler.enqueue(
-      item("a", {
-        text: "Yes.",
-        confirmWords: confirmationWords({
-          botTitle: null,
-          threadTitle: null,
-          text: "Yes.",
-        }),
-        onDelivered: () => delivered++,
-      }),
-    );
-
-    scheduler.noteOutputTranscript("Yes");
-    clock.advance(OUTPUT_HANGOVER_MS - 1);
-    scheduler.noteOutputTranscript(", one moment.");
-    clock.advance(READING_PAUSE_MS);
-    expect(delivered).toBe(0);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
   });
 
   it("confirms OK. by Okay., the spelling the transcriber chooses", () => {
@@ -564,19 +410,6 @@ describe("delivery confirmation", () => {
     clock.advance(READING_PAUSE_MS);
     expect(answer.delivered()).toBe(1);
   });
-
-  it.each(["Minus five.", "Minus 5."])(
-    "does not take a signed number for the unsigned one: %s is not 5",
-    (said) => {
-      const five = numericAnswer("5");
-      scheduler.noteOutputTranscript(said);
-      clock.advance(READING_PAUSE_MS);
-      expect(five.delivered()).toBe(0);
-      scheduler.noteOutputTranscript(" Just 5.");
-      clock.advance(READING_PAUSE_MS);
-      expect(five.delivered()).toBe(1);
-    },
-  );
 
   it("waits for trusted playback to stop before taking an output as complete: One under speech is not the answer until quiet, and moment. before quiet rejects it", () => {
     const first = numericAnswer("1");
@@ -641,35 +474,6 @@ describe("delivery confirmation", () => {
     expect(scheduler.pendingCount()).toBe(0);
   });
 
-  it("takes repetitions of the whole reply as the reply, and nothing else beside them: Yes. Yes. confirms Yes., Yes. Right. does not", () => {
-    const yes = (): { delivered: () => number } => {
-      let delivered = 0;
-      scheduler.enqueue(
-        item("a", {
-          text: "Yes.",
-          confirmWords: confirmationWords({
-            botTitle: null,
-            threadTitle: null,
-            text: "Yes.",
-          }),
-          onDelivered: () => delivered++,
-        }),
-      );
-      return { delivered: () => delivered };
-    };
-    const first = yes();
-    scheduler.noteOutputTranscript("Yes. Right.");
-    clock.advance(READING_PAUSE_MS);
-    expect(first.delivered()).toBe(0);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
-
-    scheduler.noteOutputTranscript("Yes. Yes!");
-    clock.advance(READING_PAUSE_MS);
-    expect(first.delivered()).toBe(1);
-    expect(scheduler.pendingCount()).toBe(0);
-  });
-
   it("runs onDelivered once when the transcript holds a confirm word", () => {
     let delivered = 0;
     scheduler.enqueue(item("a", { onDelivered: () => delivered++ }));
@@ -724,46 +528,42 @@ describe("giving up", () => {
 
   const OTHER = "Let me think about something else.";
 
-  it.each([
-    {
-      said: "other words after each append",
-      after: [OTHER, OTHER, OTHER],
-      heard: true,
-    },
-    {
-      said: "other words after the first append only",
-      after: [OTHER, "", ""],
-      heard: true,
-    },
-    {
-      said: "only a backchannel after each append",
-      after: ["Mm-hmm.", "Mm-hmm.", "Mm-hmm."],
-      heard: false,
-    },
-  ])("tells onGivenUp $heard for $said", ({ after, heard }) => {
+  it("tells onGivenUp true for other words, and does not say the item again", () => {
     const onGivenUp = vi.fn();
     scheduler.enqueue(item("a", { onGivenUp }));
 
-    for (const words of after) {
-      if (words !== "") scheduler.noteOutputTranscript(words);
+    scheduler.noteOutputTranscript(OTHER);
+    clock.advance(CONFIRM_WINDOW_MS);
+
+    expect(appended).toHaveLength(1);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("tells onGivenUp false for only a backchannel after each append", () => {
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { onGivenUp }));
+
+    for (let i = 0; i < MAX_DELIVERY_ATTEMPTS; i++) {
+      scheduler.noteOutputTranscript("Mm-hmm.");
       clock.advance(CONFIRM_WINDOW_MS);
     }
 
     expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
-    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(heard);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(false);
   });
 
-  it("tells onGivenUp true when words came after the first append and the next two are refused", () => {
+  it("tells onGivenUp true when words came before a handoff and every append after it is refused", () => {
     const onGivenUp = vi.fn();
     scheduler.enqueue(item("a", { onGivenUp }));
     scheduler.noteOutputTranscript(OTHER);
-    clock.advance(CONFIRM_WINDOW_MS);
-    expect(appended).toHaveLength(2);
+    scheduler.handoff();
+    scheduler.setReady(true);
 
-    scheduler.noteAppendRefused("append-2");
-    scheduler.noteAppendRefused("append-3");
+    for (let i = 0; i < MAX_DELIVERY_ATTEMPTS; i++) {
+      scheduler.noteAppendRefused(`append-${appended.length}`);
+    }
 
-    expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS);
+    expect(appended).toHaveLength(1 + MAX_DELIVERY_ATTEMPTS);
     expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
   });
 });
@@ -1337,8 +1137,13 @@ describe("a handoff during a reading", () => {
     scheduler.noteOutputTranscript(first);
 
     replaceEngine();
+    readLast();
 
-    expect(appended.map((entry) => entry.text)).toEqual([first, second]);
+    expect(appended.map((entry) => entry.text)).toEqual([
+      first,
+      second,
+      "reply b",
+    ]);
   });
 
   it("does not take up a text the person had cut short", () => {
@@ -1433,17 +1238,6 @@ describe("words that come slowly or late", () => {
     clock.advance(READING_PAUSE_MS);
 
     expect(appended.map((entry) => entry.text)).toEqual([JAPANESE, "reply b"]);
-    expect(onDelivered).toHaveBeenCalledTimes(1);
-  });
-
-  it("hands a Japanese sentence over again when the voice only asked for a moment", () => {
-    const onDelivered = vi.fn();
-    japaneseThenShort(onDelivered);
-    scheduler.noteOutputTranscript("はい、少々お待ちください。");
-
-    clock.advance(estimateSpeechMs(JAPANESE));
-
-    expect(appended.map((entry) => entry.text)).toEqual([JAPANESE, JAPANESE]);
     expect(onDelivered).not.toHaveBeenCalled();
   });
 });
@@ -1468,6 +1262,220 @@ function readLast(): void {
   scheduler.noteOutputTranscript(appended[appended.length - 1].text);
   clock.advance(OUTPUT_HANGOVER_MS);
 }
+
+/** A second reply, waiting behind what the case is about. */
+function replyWaiting(): void {
+  scheduler.enqueue(item("b", {}));
+}
+
+/** The waiting reply went next, is read, and nothing more is ever handed over. */
+function expectOnlyTheReplyAfter(...before: ReadonlyArray<string>): void {
+  const all = [...before, "reply b"];
+  expect(appended.map((entry) => entry.text)).toEqual(all);
+  readLast();
+  clock.advance(CONFIRM_WINDOW_MS * MAX_DELIVERY_ATTEMPTS);
+  expect(appended.map((entry) => entry.text)).toEqual(all);
+  expect(scheduler.pendingCount()).toBe(0);
+}
+
+describe("a text the voice spoke for", () => {
+  function words(said: string): () => void {
+    return () => scheduler.noteOutputTranscript(said);
+  }
+
+  it.each([
+    {
+      form: "a number read in words",
+      text: "100",
+      voice: words("One hundred."),
+    },
+    { form: "a symbol read as its name", text: "&", voice: words("And.") },
+    {
+      form: "a version read out",
+      text: "v2.4.1",
+      voice: words("Version two point four point one."),
+    },
+    {
+      form: "a name transcribed another way",
+      text: "Siobhán",
+      voice: words("Shivawn."),
+    },
+    {
+      form: "sound and no transcript",
+      text: "The invoice migration is ready.",
+      voice: () => {
+        scheduler.noteOutputLevel(true);
+        clock.advance(2_000);
+        scheduler.noteOutputLevel(false);
+      },
+    },
+    {
+      form: "a transcript that stops while the sound goes on",
+      text: "The invoice migration is ready.",
+      voice: () => {
+        scheduler.noteOutputLevel(true);
+        scheduler.noteOutputTranscript("The");
+        clock.advance(2_000);
+        scheduler.noteOutputLevel(false);
+      },
+    },
+    {
+      form: "the voice's own line and then sound without words",
+      text: "The invoice migration is ready.",
+      voice: () => {
+        scheduler.noteOutputLevel(true);
+        scheduler.noteOutputTranscript("Okay.");
+        clock.advance(READING_PAUSE_MS + 1);
+        scheduler.noteOutputLevel(false);
+      },
+    },
+    {
+      form: "a text that is the voice's own line, read as it is",
+      text: "Okay, got it.",
+      voice: words("Okay, got it."),
+    },
+  ])("is handed over once and given up as heard: $form", ({ text, voice }) => {
+    const onDelivered = vi.fn();
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(
+      item("a", {
+        text,
+        confirmWords: confirmationWords({
+          botTitle: null,
+          threadTitle: null,
+          text,
+        }),
+        onDelivered,
+        onGivenUp,
+      }),
+    );
+    replyWaiting();
+
+    voice();
+    clock.advance(READING_PAUSE_MS);
+
+    expectOnlyTheReplyAfter(text);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+    expect(onDelivered).not.toHaveBeenCalled();
+  });
+
+  it("holds the next reply while a number is still being read another way", () => {
+    const text = "The release code is 123. One two three.";
+    scheduler.enqueue(
+      item("a", {
+        text,
+        confirmWords: confirmationWords({
+          botTitle: null,
+          threadTitle: null,
+          text,
+        }),
+      }),
+    );
+    replyWaiting();
+
+    scheduler.noteOutputTranscript("The release code is one two three");
+    clock.advance(2_000);
+    expect(appended).toHaveLength(1);
+
+    scheduler.noteOutputTranscript(". One two three.");
+    clock.advance(READING_PAUSE_MS - 1);
+    expect(appended).toHaveLength(1);
+    clock.advance(1);
+
+    expectOnlyTheReplyAfter(text);
+  });
+
+  it("is not handed over again by a handoff inside the quiet after it was read through", () => {
+    const onDelivered = vi.fn();
+    scheduler.enqueue(
+      item("a", {
+        text: "42",
+        confirmWords: confirmationWords({
+          botTitle: null,
+          threadTitle: null,
+          text: "42",
+        }),
+        onDelivered,
+      }),
+    );
+    replyWaiting();
+    scheduler.noteOutputTranscript("Forty-two.");
+    clock.advance(200);
+
+    scheduler.handoff();
+    scheduler.setReady(true);
+
+    expectOnlyTheReplyAfter("42");
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the person speaking over a text", () => {
+  it("ends it, and only the reply that came after is said", () => {
+    const text = "I will go and look at it. Then I will write to you.";
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { text, onGivenUp }));
+    scheduler.noteOutputTranscript("I will go");
+    scheduler.noteInputTranscript();
+    replyWaiting();
+
+    clock.advance(READING_PAUSE_MS);
+
+    expectOnlyTheReplyAfter(text);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("ends the rest of its item, though the voice reads that text to its end", () => {
+    const first = sentences("alpha");
+    scheduler.enqueue(item("a", { text: `${first} ${sentences("bravo")}` }));
+    replyWaiting();
+    scheduler.noteOutputTranscript("alpha ".repeat(190));
+    scheduler.noteInputTranscript();
+    scheduler.noteOutputTranscript(`${"alpha ".repeat(9)}alpha.`);
+
+    clock.advance(INPUT_ACTIVE_WINDOW_MS);
+
+    expectOnlyTheReplyAfter(first);
+  });
+});
+
+describe("an item put first", () => {
+  it("is said before a waiting ask and a waiting focused reply", () => {
+    scheduler.noteOutputLevel(true);
+    scheduler.enqueue(item("ask", { priority: "ask" }));
+    scheduler.enqueue(item("a", {}));
+    scheduler.enqueueFirst(item("line", { priority: "briefing" }));
+
+    scheduler.noteOutputLevel(false);
+    readLast();
+    readLast();
+    readLast();
+
+    expect(appended.map((entry) => entry.text)).toEqual([
+      "reply line",
+      "reply ask",
+      "reply a",
+    ]);
+  });
+
+  it("goes between a reply given up on and the one waiting behind it", () => {
+    scheduler.enqueue(
+      item("a", {
+        onGivenUp: (heard) => {
+          if (!heard) scheduler.enqueueFirst(item("line", {}));
+        },
+      }),
+    );
+    replyWaiting();
+
+    for (let i = 0; i < MAX_DELIVERY_ATTEMPTS; i++) {
+      scheduler.noteAppendRefused(`append-${appended.length}`);
+    }
+    readLast();
+
+    expectOnlyTheReplyAfter("reply a", "reply a", "reply a", "reply line");
+  });
+});
 
 describe("a refused text", () => {
   it("is handed over again at once in smaller texts, one at a time, and delivered", () => {
@@ -1671,6 +1679,31 @@ describe("chunkText beyond basic Latin", () => {
 });
 
 describe("confirmationWords", () => {
+  it.each([
+    { botTitle: "Tracy", text: "-1000", words: ["tracy", "-1000"] },
+    {
+      botTitle: null,
+      text: "-5",
+      words: ["-5", "minus five", "negative five"],
+    },
+    { botTitle: null, text: "Deploy v1000 on 2026-10-31.", words: ["deploy"] },
+    { botTitle: null, text: "2026-10-31", words: ["2026-10-31"] },
+    {
+      botTitle: null,
+      text: "2026-10-31 at 12:30",
+      words: ["2026-10-31 at 12:30"],
+    },
+    { botTitle: "Tracy", text: "v1.2.3", words: ["tracy", "v1.2.3"] },
+    { botTitle: "Tracy", text: "Yes.", words: ["tracy", "yes"] },
+  ])(
+    "keeps a short answer's whole value as proof of $text",
+    ({ botTitle, text, words }) => {
+      expect(confirmationWords({ botTitle, threadTitle: null, text })).toEqual(
+        words,
+      );
+    },
+  );
+
   it("keeps the bot and thread names and content words, not filler", () => {
     const words = confirmationWords({
       botTitle: "Tracy",

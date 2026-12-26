@@ -3,6 +3,11 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import {
+  pendingSandboxSendActionId,
+  pendingSandboxSendChatId,
+  pendingSandboxSendMessageId,
+} from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import {
   UNDELIVERED_SEND_STORE_NAMES,
@@ -48,7 +53,7 @@ import {
   type PendingLandingReturnIpcEvent,
 } from "../pending-landing-return-ipc";
 import { PendingLandingReturnMain } from "../pending-landing-return-main";
-import { stage } from "./marked-driver-fixtures";
+import { dispatch, stage } from "./marked-driver-fixtures";
 
 const ACCOUNT = "alice";
 const WRITER = "writer";
@@ -104,6 +109,31 @@ const returningRaw = JSON.stringify({
 });
 const movedRaw = JSON.stringify({ ...unconfirmed, createdAt: 1_001 });
 const stageRaw = JSON.stringify({ ...stage, userId: ACCOUNT });
+/** The confirmed send's create, claimed by its driver and not yet answered. */
+const claim = {
+  ...dispatch,
+  input: {
+    ...dispatch.input,
+    chatId: pendingSandboxSendChatId(PENDING_ID),
+    initialMessage: {
+      ...dispatch.input.initialMessage,
+      messageId: pendingSandboxSendMessageId(PENDING_ID),
+      clientActionId: pendingSandboxSendActionId(PENDING_ID),
+      sender: { type: "user", userId: ACCOUNT },
+    },
+  },
+  delivery: {
+    ...dispatch.delivery,
+    chatId: pendingSandboxSendChatId(PENDING_ID),
+  },
+};
+const claimed = {
+  ...unconfirmed,
+  epicConfirmed: true,
+  dispatch: claim,
+  observationRequestedAt: 9_000,
+};
+const claimedRaw = JSON.stringify(claimed);
 
 class ProofDocument extends EventEmitter {
   readonly id = 1;
@@ -129,6 +159,10 @@ interface World {
   /** The renderer's sync recheck right after main retired the source. */
   recheck(): unknown;
   confirm(token: string): unknown;
+  /** The claimed send's driver asking main to prove its exact record. */
+  prepareDriver(): unknown;
+  /** The driver recording the receipt of its accepted create. */
+  recordReceipt(token: string): unknown;
   /** The renderer releasing its active source token. */
   cancel(token: string): unknown;
   /** The renderer asking whether the unclaimed source is absent, with the same record. */
@@ -350,6 +384,18 @@ async function openWorld(): Promise<World> {
         token,
         ...guarded(),
       }),
+    prepareDriver: () =>
+      send(syncs, RunnerHostSync.pendingLandingReturn, {
+        kind: "prepare-driver",
+        ...guarded(),
+        expectedRaw: claimedRaw,
+      }),
+    recordReceipt: (token: string) =>
+      send(syncs, RunnerHostSync.pendingLandingReturn, {
+        kind: "record-driver-receipt",
+        pendingId: PENDING_ID,
+        token,
+      }),
     cancel: (token: string) =>
       send(syncs, RunnerHostSync.pendingLandingReturn, {
         kind: "cancel",
@@ -564,5 +610,49 @@ describe("source retirement recheck through the real main process", () => {
       expect(w.confirm(token)).toBe("held");
       expect(w.served(pendingKey)).toBe(unconfirmedRaw);
     }),
+  );
+});
+
+/** The token of a driver proof main granted. */
+function driverToken(answer: unknown): string {
+  expect(answer).toEqual({
+    kind: "driver-ready",
+    token: expect.any(String),
+    state: "claimed",
+  });
+  if (
+    typeof answer !== "object" ||
+    answer === null ||
+    !("token" in answer) ||
+    typeof answer.token !== "string"
+  )
+    throw new Error("main did not prove the claimed record");
+  return answer.token;
+}
+
+describe("an accepted create's receipt while another window saves", () => {
+  it.each(["queued", "running"] as const)(
+    "is proved and recorded with that save %s",
+    async (save) => {
+      await withWorld(async (w) => {
+        // The landing released its source token before the driver claimed.
+        expect(w.cancel(await w.retire())).toBe("cancelled");
+        w.put(pendingKey, claimedRaw, unconfirmedRaw);
+
+        const queued = w.unrelated();
+        // A flush starts the write synchronously: the file is in flight.
+        const saving = save === "running" ? w.store.flush() : null;
+        expect(w.store.durableWindowSnapshots()).toBeNull();
+        const token = driverToken(w.prepareDriver());
+        expect(w.recordReceipt(token)).toBe("recorded");
+        expect(JSON.parse(w.served(pendingKey) ?? "null")).toEqual({
+          ...claimed,
+          dispatch: null,
+          delivery: claim.delivery,
+        });
+        await saving;
+        await queued;
+      })();
+    },
   );
 });

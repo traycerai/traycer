@@ -1,38 +1,40 @@
+import { spokenInteger } from "./spoken-numbers";
+
 /**
  * How far the voice has read a text it was handed, told from its transcript:
- * to the place in the text whose words, from its start, are the fewest words
- * apart from what was said. Words count in their order, so an ending that also
- * stands earlier in the text proves nothing there, and one the voice spells out
- * ("dash" for "-") moves the place nowhere.
+ * the place, which goes through the text one word after the next. Only the word
+ * at the place moves it on. What the voice says beside the text ("dash" for "-")
+ * is passed over, but no word of the text is: one read or transcribed another
+ * way keeps the place before it, so the place is never past what was not said.
  */
 export interface TextReading {
   /** Hears the next piece of the transcript, which may end inside a word. */
   readonly hear: (piece: string) => void;
-  /** How many of its words the place read to has before it: 0 for a text not begun. */
-  readonly place: () => number;
-  /** Whether the text was read through: more than half its words, and its last. */
+  /** Whether the text was read through, to its last word. */
   readonly isOver: () => boolean;
+}
+
+/** The words read before it, and those of the number at it that were said. */
+interface Place {
+  readonly read: number;
+  readonly ofNumber: number;
 }
 
 export function createTextReading(text: string): TextReading {
   const words = spokenWords(text);
-  /** For each length of the text's start, how many words apart it is from what was said. */
-  let apart: ReadonlyArray<number> = [0, ...words.map((_, index) => index + 1)];
+  let place: Place = { read: 0, ofNumber: 0 };
   /** The word the transcript ends in, which its next piece may go on with. */
   let unfinished = "";
 
-  const afterWord = (said: string): ReadonlyArray<number> => {
-    const next = [apart[0] + 1];
-    words.forEach((word, index) => {
-      const without = Math.min(apart[index + 1], next[index]) + 1;
-      next.push(word === said ? Math.min(apart[index], without) : without);
-    });
-    return next;
-  };
-
-  const place = (): number => {
-    const now = unfinished === "" ? apart : afterWord(unfinished);
-    return now.indexOf(Math.min(...now));
+  const after = ({ read, ofNumber }: Place, said: string): Place => {
+    if (read === words.length) return { read, ofNumber };
+    const next: Place = { read: read + 1, ofNumber: 0 };
+    if (said === words[read]) return next;
+    const number = numberWords(words[read]);
+    if (said !== number[ofNumber]) return { read, ofNumber: 0 };
+    return ofNumber + 1 === number.length
+      ? next
+      : { read, ofNumber: ofNumber + 1 };
   };
 
   return {
@@ -42,32 +44,41 @@ export function createTextReading(text: string): TextReading {
       unfinished = /[\p{L}\p{M}\p{N}'’]$/u.test(heard)
         ? (said.pop() ?? "")
         : "";
-      for (const word of said) apart = afterWord(word);
+      place = said.reduce(after, place);
     },
-    place,
-    isOver: () => place() === words.length,
+    isOver: () =>
+      // A text of no words has nothing to follow.
+      words.length > 0 && after(place, unfinished).read === words.length,
   };
+}
+
+/** The words a number of one or two digits is read in; none for anything else. */
+function numberWords(word: string): ReadonlyArray<string> {
+  return /^\d{1,2}$/u.test(word)
+    ? spokenInteger(Number(word))[0].split("-")
+    : [];
 }
 
 /** The scripts written without spaces: each of their characters is a word here. */
 const UNSPACED =
   "\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Thai}\\p{sc=Lao}\\p{sc=Khmer}\\p{sc=Myanmar}";
-const UNSPACED_RE = new RegExp(`[${UNSPACED}]`, "u");
 const SPOKEN_WORD_RE = new RegExp(
   `[${UNSPACED}]\\p{M}*|(?:(?![${UNSPACED}])[\\p{L}\\p{M}\\p{N}])+`,
   "gu",
 );
 
-export function isUnspaced(text: string): boolean {
-  return UNSPACED_RE.test(text);
+/** Spellings the transcriber chooses between for one word. */
+const WORD_ALIASES: ReadonlyMap<string, string> = new Map([["ok", "okay"]]);
+
+export function canonicalWord(word: string): string {
+  return WORD_ALIASES.get(word) ?? word;
 }
 
 /** A text's words as they are compared: lowercased, with no apostrophe or dash. */
 function spokenWords(text: string): string[] {
-  return (
-    text
-      .toLowerCase()
-      .replace(/['’]/gu, "")
-      .match(SPOKEN_WORD_RE) ?? []
-  );
+  const words = text
+    .toLowerCase()
+    .replace(/['’]/gu, "")
+    .match(SPOKEN_WORD_RE);
+  return (words ?? []).map(canonicalWord);
 }

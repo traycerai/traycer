@@ -808,12 +808,16 @@ function identityFetch(input: unknown, init: RequestInit): Promise<Response> {
 }
 
 export function okMint(id: string): VoiceSessionMintFetchResult {
+  return mintExpiringIn(id, 7_200_000);
+}
+
+function mintExpiringIn(id: string, ms: number): VoiceSessionMintFetchResult {
   return {
     kind: "ok",
     session: {
       voiceSessionId: id,
       answerSdp: "answer",
-      expiresAt: Date.now() + 7_200_000,
+      expiresAt: Date.now() + ms,
       acknowledgementLines: [...LINES],
       voiceSelection: { kind: "absent" },
     },
@@ -993,6 +997,17 @@ export async function dial(target: CallTarget): Promise<void> {
 export async function dialLive(target: CallTarget): Promise<void> {
   await dial(target);
   expect(useVoiceSessionStore.getState().phase).toBe("live");
+}
+
+/** {@link dialLive}, on a session that expires `ms` from now. */
+export async function dialLiveExpiringIn(
+  target: CallTarget,
+  ms: number,
+): Promise<void> {
+  world().mint.mockImplementationOnce(() =>
+    Promise.resolve(mintExpiringIn("vs-expiring", ms)),
+  );
+  await dialLive(target);
 }
 
 export async function endCall(): Promise<void> {

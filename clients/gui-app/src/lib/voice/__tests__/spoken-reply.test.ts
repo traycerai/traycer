@@ -32,7 +32,13 @@ describe("spokenReply", () => {
     expect(spokenReply(CODE)).toBe(MORE_ON_SCREEN_LINE);
   });
 
-  it("says the line for a reply with nothing to read aloud", () => {
-    expect(spokenReply("<div>chart</div>")).toBe(MORE_ON_SCREEN_LINE);
-  });
+  it.each([
+    ["only HTML", "<div>chart</div>"],
+    ["only an encoded space", "&#32;"],
+  ])(
+    "says the line for a reply with nothing to read aloud: %s",
+    (_name, md) => {
+      expect(spokenReply(md)).toBe(MORE_ON_SCREEN_LINE);
+    },
+  );
 });

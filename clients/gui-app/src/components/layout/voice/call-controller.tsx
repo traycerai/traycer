@@ -42,6 +42,7 @@ import {
   CALL_HOLD_LINE,
   CALL_UNREAD_REPLY_LINE,
   MAX_SHORT_SESSIONS,
+  REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS,
   REMINT_BEFORE_EXPIRY_MS,
   REMINT_CONTEXT_USAGE_RATIO,
   NO_OUTPUT_SENTENCE,
@@ -69,6 +70,7 @@ import { createBrowserGptLiveEngine } from "@/lib/voice/gpt-live-engine";
 import {
   confirmationWords,
   createSpeechScheduler,
+  type SpeechItem,
   type SpeechScheduler,
 } from "@/lib/voice/scheduler";
 import { spokenReply } from "@/lib/voice/spoken-reply";
@@ -279,7 +281,8 @@ export function CallController(): ReactNode {
     (kind: string, text: string, onSettled: (() => void) | null): string => {
       lineSerialRef.current += 1;
       const id = `${kind}:${lineSerialRef.current}`;
-      ensureSpeech().enqueue({
+      const speech = ensureSpeech();
+      const line: SpeechItem = {
         id,
         priority: "focused",
         text,
@@ -293,7 +296,11 @@ export function CallController(): ReactNode {
         }),
         onDelivered: onSettled,
         onGivenUp: onSettled,
-      });
+      };
+      // What is said of a reply that was not read stands in the reply's place:
+      // after the next one it would be about that.
+      if (kind === "unread") speech.enqueueFirst(line);
+      else speech.enqueue(line);
       return id;
     },
     [ensureSpeech],
@@ -1025,10 +1032,7 @@ export function CallController(): ReactNode {
               // a fresh one carries the call on. A session the server closed
               // for credits refuses the re-mint with 402, which ends the call
               // with the reason said.
-              if (
-                reason !== "app" &&
-                Date.now() < attempt.expiresAt - REMINT_BEFORE_EXPIRY_MS
-              ) {
+              if (reason !== "app" && Date.now() < attempt.expiresAt) {
                 void remintRef.current(attempt);
                 return;
               }
@@ -1065,15 +1069,21 @@ export function CallController(): ReactNode {
       conversationRef.current?.begin();
       setShellVoiceLive(true);
       clearTimers();
-      const untilRemint =
-        attempt.expiresAt - REMINT_BEFORE_EXPIRY_MS - Date.now();
-      expiryTimerRef.current = window.setTimeout(
-        () => {
-          expiryTimerRef.current = null;
-          if (owns()) void remintRef.current(attempt);
-        },
-        Math.max(0, untilRemint),
-      );
+      const beforeExpiry = (ms: number, run: () => void): void => {
+        expiryTimerRef.current = window.setTimeout(
+          () => {
+            expiryTimerRef.current = null;
+            if (owns()) run();
+          },
+          Math.max(0, attempt.expiresAt - ms - Date.now()),
+        );
+      };
+      beforeExpiry(REMINT_BEFORE_EXPIRY_MS, () => {
+        beforeExpiry(REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS, () => {
+          void remintRef.current(attempt);
+        });
+        requestRemintWhenClearRef.current();
+      });
       return true;
     },
     [

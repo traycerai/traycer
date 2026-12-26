@@ -201,8 +201,14 @@ function spokenLetters(text: string): string {
  */
 export const REMINT_CONTEXT_USAGE_RATIO = 0.8;
 
-/** The latest a re-mint happens before the session's expiry, whatever the usage says. */
-export const REMINT_BEFORE_EXPIRY_MS = 60_000;
+/**
+ * How long before the session's expiry a re-mint is due, whatever the usage
+ * says. It waits for the voice to be done with the text it is saying, and the
+ * longest text the voice is handed fits in the wait.
+ */
+export const REMINT_BEFORE_EXPIRY_MS = 150_000;
+/** The latest a re-mint that is due happens, even during a reading. */
+export const REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS = 15_000;
 
 /**
  * A started session that ends within this is short-lived: it did not outlive
