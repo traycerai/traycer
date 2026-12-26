@@ -7,15 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  onTestFinished,
-  vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   editingUserActions,
   INLINE_EDIT_INITIAL_CONTENT,
@@ -24,8 +16,6 @@ import {
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
 import { queryClient } from "@/lib/query-client";
 import { queryKeys } from "@/lib/query-keys";
-import { epicHoldsUnsavedDraft } from "@/lib/epics/epic-draft-guard";
-import type { VoiceDictationState } from "@/hooks/composer/use-voice-dictation";
 import { HarnessModelPicker } from "@/components/home/pickers/harness-model-picker";
 import {
   getActiveModelPicker,
@@ -64,27 +54,6 @@ vi.mock("sonner", async (importOriginal) => {
     toast: Object.assign(vi.fn(), actual.toast, toasts),
   };
 });
-
-const voice = vi.hoisted(
-  (): { state: VoiceDictationState; sessionOpen: boolean } => ({
-    state: "idle",
-    sessionOpen: false,
-  }),
-);
-// The recorder alone: it needs a microphone.
-vi.mock("@/hooks/composer/use-voice-dictation", () => ({
-  useVoiceDictation: () => ({
-    ...voice,
-    errorMessage: null,
-    failureClass: null,
-    permissionDenied: false,
-    start: vi.fn(),
-    stop: vi.fn(),
-    toggle: vi.fn(),
-    cancel: vi.fn(),
-    getStream: () => null,
-  }),
-}));
 
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
   ...(await importOriginal<
@@ -433,47 +402,6 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     ]);
   });
 
-  it("holds its task while a picked provider's models load, and lets it go once the pick is settled", async () => {
-    const chats = renderKeptChats([FIRST, SECOND, THIRD], FIRST);
-    await chatsSettled();
-    const answerModels = keptChatsHost.holdModels();
-    act(() => getFocusedComposerControls()?.controls.switchHarness("codex"));
-    expect(epicHoldsUnsavedDraft(FIRST.epicId)).toBe(true);
-
-    chats.show(SECOND);
-    chats.show(THIRD);
-    expect(epicHoldsUnsavedDraft(FIRST.epicId)).toBe(true);
-    expect(epicHoldsUnsavedDraft(SECOND.epicId)).toBe(false);
-
-    answerModels();
-    await waitFor(() =>
-      expect(epicHoldsUnsavedDraft(FIRST.epicId)).toBe(false),
-    );
-    chats.show(FIRST);
-    expect(getFocusedComposerControls()?.catalogSelection.harnessId).toBe(
-      "codex",
-    );
-  });
-
-  it.each([
-    { state: "requesting", sessionOpen: false, held: true },
-    { state: "recording", sessionOpen: false, held: true },
-    { state: "transcribing", sessionOpen: false, held: true },
-    { state: "idle", sessionOpen: true, held: true },
-    { state: "error", sessionOpen: false, held: false },
-  ] as const)(
-    "holds its task for speech not written yet: $state, open $sessionOpen",
-    async ({ state, sessionOpen, held }) => {
-      onTestFinished(() => {
-        Object.assign(voice, { state: "idle", sessionOpen: false });
-      });
-      Object.assign(voice, { state, sessionOpen });
-      renderKeptChats([FIRST], FIRST);
-      await chatsSettled();
-      expect(epicHoldsUnsavedDraft(FIRST.epicId)).toBe(held);
-    },
-  );
-
   it("closes its model picker when it leaves, and comes back with it closed", async () => {
     const chats = renderKeptChats([FIRST, SECOND], FIRST);
     await chatsSettled();
@@ -505,6 +433,85 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     chats.show(edited);
     await chatsSettled();
     expect(document.activeElement).toBe(box);
+  });
+
+  describe("initial focus of a sent message opened for editing", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function nextFrame(): void {
+      act(() => {
+        vi.advanceTimersToNextFrame();
+      });
+    }
+
+    async function readyToEdit() {
+      const edited = { ...FIRST, topSlot: <EditableMessage /> };
+      const chats = renderKeptChats([edited, SECOND], edited);
+      await chatsSettled();
+      // Host reads can finish before the inline editor's next focus attempt.
+      vi.useFakeTimers({
+        toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+      });
+      return { chats, edited };
+    }
+
+    it.each(["before", "after"])(
+      "leaves the caret in the message box when the next frame runs %s the return",
+      async (frame) => {
+        const { chats, edited } = await readyToEdit();
+        fireEvent.click(chat("first").getByRole("button", { name: "Edit" }));
+        const [edit, box] = editors("first");
+        expect(document.activeElement).toBe(edit);
+
+        chats.show(SECOND);
+        expect(document.activeElement).toBe(editors("second")[0]);
+        if (frame === "before") nextFrame();
+
+        chats.show(edited);
+        expect(document.activeElement).toBe(box);
+        nextFrame();
+        expect(document.activeElement).toBe(box);
+      },
+    );
+
+    it("respects a click into the edit box after returning", async () => {
+      const { chats, edited } = await readyToEdit();
+      fireEvent.click(chat("first").getByRole("button", { name: "Edit" }));
+      const [edit, box] = editors("first");
+      chats.show(SECOND);
+      chats.show(edited);
+      expect(document.activeElement).toBe(box);
+
+      // jsdom does not place the caret on click.
+      const text = within(edit).getByText("Edit this message").firstChild;
+      act(() => {
+        edit.focus();
+        document.getSelection()?.collapse(text, 2);
+      });
+      fireEvent.click(edit);
+      nextFrame();
+      expect(document.activeElement).toBe(edit);
+      expect(document.getSelection()?.anchorNode).toBe(text);
+      expect(document.getSelection()?.anchorOffset).toBe(2);
+    });
+
+    it("still focuses an edit that cannot take focus on its first frame", async () => {
+      await readyToEdit();
+      const blocked = vi
+        .spyOn(HTMLElement.prototype, "focus")
+        .mockImplementation(() => undefined);
+      try {
+        fireEvent.click(chat("first").getByRole("button", { name: "Edit" }));
+        nextFrame();
+        expect(document.activeElement).not.toBe(editors("first")[0]);
+      } finally {
+        blocked.mockRestore();
+      }
+      nextFrame();
+      expect(document.activeElement).toBe(editors("first")[0]);
+    });
   });
 
   it("gives the model picker's shortcut and the palette's picks to the chat on screen", async () => {

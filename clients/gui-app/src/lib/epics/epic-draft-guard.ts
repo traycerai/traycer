@@ -21,20 +21,12 @@
  *    anywhere until Submit fires the host RPC, and the composer remounts with
  *    `initialContent: null`.
  *  - `components/epic-canvas/renderers/chat-tile.tsx` - an inline message
- *    edit, whose `currentContent` lives in `chatTileUiReducer`'s state, and a
- *    queued message's edit, which sets the person's own unsent draft aside in
- *    `use-chat-queue-actions.ts`.
- *  - every form whose typed text is component state: a denial's note, a secret
- *    or key being entered, a Codex goal, invitations not sent yet, a note to
- *    an agent. A new one declares itself with `useOpenEpicDraftGuard`.
+ *    edit, whose `currentContent` lives in `chatTileUiReducer`'s state.
  *
  * None of those touch the epic store, so `canPark`'s data-loss gate reads a
  * perfectly clean epic and the park destroys the text.
  *
- * A running image paste also holds its task until the bytes are saved, and so
- * do speech a composer has not written yet and a settings pick it cannot write
- * yet: a provider whose models are still loading, or the first edit of a blank
- * chat whose accounts are.
+ * A running image paste also holds its task until the bytes are saved.
  *
  * ## Why a registry rather than a store projection
  *
@@ -52,13 +44,14 @@
  *
  * ## What this reaches, and the one place it must NOT
  *
- * It protects text in a MOUNTED editor. Two other paths can unmount the same
- * subtree and lose the same text:
+ * It protects text in a MOUNTED editor. Two other paths unmount the same
+ * subtree and lose the same text, and the difference between them is not
+ * scope, it is what a veto would cost:
  *
  *  - `TopLevelTabHost`'s `retainedTopLevelSurfaces` cap unmounts a hidden
- *    surface. It reads this registry and keeps up to
- *    `maxDraftRetainedSurfaces` already-mounted surfaces that hold a draft
- *    past the cap (`stores/tabs/top-level-surface-retention.ts`).
+ *    surface past the fifth. No park is involved, and by the time the question
+ *    could be asked the editor is already gone - so there is nothing here to
+ *    reach, by construction rather than by omission.
  *  - The `maxLiveEpics` prune evicts a warm session; the provider publishes
  *    null, the gate closes, and the subtree goes with it. This one COULD be
  *    vetoed - `eligibilityKeyFor` is one term away - and deliberately is not.

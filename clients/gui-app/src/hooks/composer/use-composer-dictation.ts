@@ -8,7 +8,6 @@ import {
 } from "@/hooks/composer/use-dictation-availability";
 import { useDictationHotkey } from "@/hooks/composer/use-dictation-hotkey";
 import { useVoiceDictation } from "@/hooks/composer/use-voice-dictation";
-import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
@@ -136,11 +135,6 @@ export function useComposerDictation(
       cancelDictationRef.current();
     }
   }, [dictationActive, dictationState]);
-  // Speech not written into the editor yet ends with this composer.
-  useOpenEpicDraftGuard(
-    dictation.sessionOpen ||
-      (dictationState !== "idle" && dictationState !== "error"),
-  );
 
   const dictationControl = useMemo<ComposerDictationControl | null>(
     () =>

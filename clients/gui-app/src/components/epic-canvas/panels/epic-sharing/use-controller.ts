@@ -51,7 +51,6 @@ import {
 } from "@/lib/epic-invites";
 import { toast } from "sonner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
-import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -199,11 +198,6 @@ export function useEpicSharingPanelController(
     teamOnly,
     moving,
   });
-  useEpicDraftGuard(
-    epicId,
-    canInvitePeople &&
-      (state.inviteInput !== "" || state.queuedInvites.length > 0),
-  );
   const directUsers = collaborators?.directUsers ?? EMPTY_DIRECT_USERS;
   const move = useTaskMoveEntry(epicId, isOwner, collaborators);
   const { ownerTeam, teamRows, sharedTeamCount } = useTeamAccessRows(

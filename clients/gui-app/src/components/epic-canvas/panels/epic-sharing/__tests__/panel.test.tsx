@@ -247,10 +247,6 @@ vi.mock("@/lib/chats/chat-sharing-inflight", async (importOriginal) => {
 
 import { SharingPanel } from "../panel";
 import { parseInviteIdentifier, validateInviteInput } from "@/lib/epic-invites";
-import {
-  __resetEpicDraftGuardForTests,
-  epicHoldsUnsavedDraft,
-} from "@/lib/epics/epic-draft-guard";
 
 const DIRECT_USER: EpicCollaboratorView = {
   accessSource: "direct-user",
@@ -440,7 +436,6 @@ describe("<SharingPanel />", () => {
 
   afterEach(() => {
     cleanup();
-    __resetEpicDraftGuardForTests();
     useSelectionAuthorityStore.getState().reset();
     vi.unstubAllGlobals();
     // Zustand stores are module scope, so an auth status staged here outlives
@@ -521,85 +516,6 @@ describe("<SharingPanel />", () => {
         }),
       );
     });
-  });
-
-  it("holds the task's draft guard while typing or queuing invites and releases when cleared, removed, or sent", async () => {
-    const invite = {
-      identifier: "sharm@gmail.com",
-      identifierType: "email" as const,
-      role: "editor" as const,
-    };
-    testState.sendInvites.mutateAsync.mockResolvedValue({
-      succeededInviteKeys: new Set(["email:sharm@gmail.com"]),
-      succeededNewInvites: [invite],
-      succeededReInvites: [],
-      failedInvites: [],
-    });
-    renderSharingPanel();
-
-    const input = screen.getByTestId("invite-identifier-input");
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-
-    fireEvent.change(input, { target: { value: "sharm@gmail.com" } });
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-
-    fireEvent.change(input, { target: { value: "" } });
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-
-    fireEvent.change(input, { target: { value: "sharm@gmail.com" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(input).toHaveProperty("value", "");
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-
-    fireEvent.click(screen.getByTestId("invite-queue-remove"));
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-
-    fireEvent.change(input, { target: { value: "sharm@gmail.com" } });
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-
-    fireEvent.click(screen.getByTestId("invite-send-button"));
-    await waitFor(() => {
-      expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-    });
-  });
-
-  it("releases the task's draft guard when the viewer can no longer invite while the panel stays open", () => {
-    const { rerender } = render(
-      <TooltipProvider>
-        <SharingPanel epicId="epic-1" />
-      </TooltipProvider>,
-    );
-
-    const input = screen.getByTestId("invite-identifier-input");
-    fireEvent.change(input, { target: { value: "sharm@gmail.com" } });
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-
-    act(() => {
-      useAuthStore.setState({ status: "signed-out" });
-    });
-    expect(screen.queryByTestId("invite-card")).toBeNull();
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-
-    act(() => {
-      useAuthStore.setState({ status: "signed-in" });
-    });
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-
-    fireEvent.keyDown(screen.getByTestId("invite-identifier-input"), {
-      key: "Enter",
-    });
-    expect(screen.getAllByTestId("invite-queue-item")).toHaveLength(1);
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-
-    testState.role = null;
-    rerender(
-      <TooltipProvider>
-        <SharingPanel epicId="epic-1" />
-      </TooltipProvider>,
-    );
-    expect(screen.queryByTestId("invite-card")).toBeNull();
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
   });
 
   it("reads the collaborator list on the EPIC SESSION's client, not the app-wide one", () => {

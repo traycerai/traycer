@@ -35,7 +35,6 @@ import { Input } from "@/components/ui/input";
 import type { SecretEnvironment } from "@/hooks/environment/team/use-requested-secret";
 import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import { cn } from "@/lib/utils";
-import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 
 /**
  * A secret the agent asked the person to save, drawn where its tool call
@@ -322,8 +321,6 @@ function SecretValueForm(props: {
   readonly onSubmit: () => void;
 }): ReactNode {
   const { value, disabled, readOnly } = props;
-  // Here and not on the card: a card that stops taking a value drops this form.
-  useOpenEpicDraftGuard(value !== "");
   const [shown, setShown] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   return (

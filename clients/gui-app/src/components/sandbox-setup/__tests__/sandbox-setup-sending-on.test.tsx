@@ -1,11 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
-import {
-  __resetEpicDraftGuardForTests,
-  epicHoldsUnsavedDraft,
-} from "@/lib/epics/epic-draft-guard";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   act,
   cleanup,
@@ -293,11 +286,7 @@ beforeEach(() => {
   };
 });
 
-afterEach(() => {
-  cleanup();
-  __resetEpicDraftGuardForTests();
-  coolAllEpics();
-});
+afterEach(() => cleanup());
 
 describe("the sender's card", () => {
   beforeEach(() => {
@@ -403,44 +392,6 @@ describe("the sender's card", () => {
     expect(screen.getByRole<HTMLTextAreaElement>("textbox").value).toBe(
       "Needs gcloud ",
     );
-  });
-
-  it("holds the open task's draft guard while typing a note and releases it on clear, cancel, or send", async () => {
-    const EPIC_ID = "epic-setup-form";
-    const handle = warmTask(EPIC_ID, []);
-    serve("send", 200, { versionId, state: "sent" });
-    renderWithClient(
-      <EpicSessionContext.Provider value={handle}>
-        <StampedSandboxSetupProposal
-          stamp={sandboxSetupProposalStamp}
-          nextStepActions={null}
-          findUnitId="proposal-unit"
-        />
-      </EpicSessionContext.Provider>,
-    );
-
-    await pressButton("Send for saving");
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
-
-    type("Needs gcloud");
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
-
-    type("");
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
-
-    type("Needs gcloud");
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
-    await pressButton("Cancel");
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
-
-    await pressButton("Send for saving");
-    type("Needs gcloud");
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
-    serveVersion(sent());
-    await pressButton("Send");
-
-    await lineElement("Setup v4 · sent for saving");
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
   });
 });
 

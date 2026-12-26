@@ -22,11 +22,10 @@
  *
  * This module used to be driven by `EpicSurface` mounting and unmounting, and
  * that key silently exempted the population it most needed to reach.
- * `TopLevelTabHost` keeps at most `retainedTopLevelSurfaces` surfaces
- * mounted (plus any bounded draft-protected surfaces); a hidden tab past that
- * is UNMOUNTED, its provider's `releaseMounted` drops demand to zero, and its
- * session goes WARM with `epic.subscribe` still open - up to `maxLiveEpics`
- * (5 on desktop) such sessions. That stream is a visible lease
+ * `TopLevelTabHost` keeps at most `retainedTopLevelSurfaces` (5) surfaces
+ * mounted; a hidden tab past that is UNMOUNTED, its provider's `releaseMounted`
+ * drops demand to zero, and its session goes WARM with `epic.subscribe` still
+ * open - up to `maxLiveEpics` (5) such sessions. That stream is a visible lease
  * the host's own idle sweep can never reach, and a decider keyed on a mounted
  * provider had no entry for it at all. It is also the wrong key on its face: a
  * tab whose surface was unmounted for lack of retention is hidden BY

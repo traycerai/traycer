@@ -1,14 +1,6 @@
-import { createElement, type ReactNode } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAddressDraft } from "@/components/epic-canvas/renderers/use-address-draft";
-import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
-import {
-  __resetEpicDraftGuardForTests,
-  epicHoldsUnsavedDraft,
-} from "@/lib/epics/epic-draft-guard";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
 const URL_A = "https://example.com/a";
 const URL_B = "https://example.com/b";
@@ -16,8 +8,6 @@ const TYPED = "https://typed.example/path";
 
 afterEach(() => {
   cleanup();
-  __resetEpicDraftGuardForTests();
-  coolAllEpics();
 });
 
 describe("useAddressDraft", () => {
@@ -112,52 +102,5 @@ describe("useAddressDraft", () => {
     expect(input.selectionEnd).toBe(URL_A.length);
 
     input.remove();
-  });
-
-  it("holds the open task's draft guard only for typed unsubmitted text different from the page address, and re-holds if refused", () => {
-    const EPIC_ID = "epic-address-draft";
-    const handle = warmTask(EPIC_ID, []);
-    const wrapper = ({ children }: { readonly children: ReactNode }) =>
-      createElement(EpicSessionContext.Provider, { value: handle }, children);
-
-    const { result } = renderHook(() => useAddressDraft(URL_A, 0), {
-      wrapper,
-    });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
-
-    act(() => {
-      result.current.onAddressChange(URL_A);
-    });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
-
-    act(() => {
-      result.current.onAddressChange("");
-    });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
-
-    act(() => {
-      result.current.onAddressChange(TYPED);
-    });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
-
-    act(() => {
-      result.current.onAddressRevert?.();
-    });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
-
-    act(() => {
-      result.current.onAddressChange(TYPED);
-    });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
-
-    act(() => {
-      result.current.onAddressSubmitted(TYPED);
-    });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
-
-    act(() => {
-      result.current.onAddressRefused(TYPED);
-    });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
   });
 });

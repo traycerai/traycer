@@ -35,7 +35,6 @@ import {
 } from "@/stores/tabs/use-header-tabs";
 import { useDraftTaskReservations } from "@/stores/home/pending-task";
 import { useTabsStore } from "@/stores/tabs/store";
-import { subscribeEpicDraftGuard } from "@/lib/epics/epic-draft-guard";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { homeHeaderTab } from "@/stores/tabs/kinds/home";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
@@ -88,7 +87,6 @@ import {
 } from "./top-level-surface-activation-context";
 import {
   advanceTopLevelSurfaceRecency,
-  draftHoldingSurfaceKeys,
   retainedTopLevelSurfaceKeys,
 } from "@/stores/tabs/top-level-surface-retention";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
@@ -181,16 +179,9 @@ export function TopLevelTabHost() {
     getEvictedSurfaceHold,
     getEvictedSurfaceHold,
   );
-  // Joined, so the snapshot is equal while the same tabs hold a draft.
-  const draftSignature = useSyncExternalStore(
-    subscribeEpicDraftGuard,
-    () => draftHoldingSurfaceKeys(headerTabs).join(REF_KEY_SEPARATOR),
-    () => "",
-  );
   const mountedRefKeys = useMountedSurfaceKeys(
     availableRefKeys,
     activeRefKeys,
-    draftSignature,
     evictionHold,
   );
   useLayoutEffect(() => registerEvictedSurfaceRenderer(), []);
@@ -597,8 +588,6 @@ function useHomeTabDisabledFallback(
   }, [activeItemId, enabled, navigate]);
 }
 
-const REF_KEY_SEPARATOR = "\u001f";
-
 /**
  * The MRU keep-alive set, and the one surface deliberately left out of it.
  *
@@ -614,10 +603,9 @@ const REF_KEY_SEPARATOR = "\u001f";
 function useMountedSurfaceKeys(
   availableRefKeys: ReadonlyArray<string>,
   activeRefKeys: ReadonlyArray<string>,
-  draftSignature: string,
   evictionHold: EvictedSurfaceHold,
 ): ReadonlyArray<string> {
-  const activeSignature = activeRefKeys.join(REF_KEY_SEPARATOR);
+  const activeSignature = activeRefKeys.join("\u001f");
   const [seenActiveSignature, setSeenActiveSignature] =
     useState(activeSignature);
   const [recency, setRecency] = useState<ReadonlyArray<string>>(activeRefKeys);
@@ -629,30 +617,10 @@ function useMountedSurfaceKeys(
     );
   }
 
-  const [previousRetained, setPreviousRetained] = useState<ReadonlySet<string>>(
-    () => new Set<string>(),
-  );
   const retained = useMemo(
-    () =>
-      retainedTopLevelSurfaceKeys(availableRefKeys, activeRefKeys, recency, {
-        draftKeys:
-          draftSignature === "" ? [] : draftSignature.split(REF_KEY_SEPARATOR),
-        mountedKeys: previousRetained,
-      }),
-    [
-      activeRefKeys,
-      availableRefKeys,
-      draftSignature,
-      previousRetained,
-      recency,
-    ],
+    () => retainedTopLevelSurfaceKeys(availableRefKeys, activeRefKeys, recency),
+    [activeRefKeys, availableRefKeys, recency],
   );
-  if (
-    retained.length !== previousRetained.size ||
-    retained.some((key) => !previousRetained.has(key))
-  ) {
-    setPreviousRetained(new Set(retained));
-  }
   // A tab the cap has just evicted stays mounted, hidden as it already was,
   // while its unmount is held (`stores/tabs/evicted-surface-hold.ts`). Only a
   // surface that is mounted now can be kept: a hold never mounts one. The

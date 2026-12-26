@@ -50,9 +50,12 @@ import {
   type EpicRecordMutationContext,
 } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useHostBinding } from "@/lib/host";
+import { isSandboxEnded } from "@/lib/sandboxes/sandbox-host-away";
 import {
   recordOwnerHostLabel,
-  toastRequestedRecordWrite,
+  toastRequestedArchive,
+  toastRequestedRemoval,
+  type ArchiveNotices,
 } from "@/lib/epics/record-write-outcome-toast";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useBotRenameStore } from "@/stores/task-bots/bot-rename-store";
@@ -62,6 +65,7 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
+  isSilentHostError,
   toastFromHostError,
   toastFromHostErrorWithDetail,
 } from "@/lib/host-error-toast";
@@ -262,7 +266,10 @@ interface ChatMutationTarget {
 }
 
 export type ArchiveChatMutationInput = SetChatArchivedRequest &
-  ChatMutationTarget;
+  ChatMutationTarget & {
+    /** Where one of several records leaves its notices; absent, it toasts. */
+    readonly notices?: ArchiveNotices;
+  };
 export type DeleteChatMutationInput = DeleteChatRequest & ChatMutationTarget;
 export type RenameChatMutationInput = RenameChatRequest & ChatMutationTarget;
 
@@ -1056,6 +1063,36 @@ function useEpicArchiveChatMutation(
   const sessionClient = useEpicSessionHostClient();
   const binding = useHostBinding();
   const queryClient = useQueryClient();
+  const noticeRequested = (
+    { archived, chatId, notices }: ArchiveChatMutationInput,
+    ownerHostId: string | null,
+  ): void => {
+    if (ownerHostId === null) return;
+    if (notices !== undefined) {
+      notices.requestedOwnerHostIds.push(ownerHostId);
+      return;
+    }
+    toastRequestedArchive({
+      write: archived ? "archive" : "unarchive",
+      ownerHostId,
+      gestureKey: failurePresentation === "individual" ? chatId : null,
+      binding,
+    });
+  };
+  // The write succeeded; only its immediate display refresh failed.
+  const noticeRefreshFailed = (
+    { notices }: ArchiveChatMutationInput,
+    error: HostRpcError,
+  ): void => {
+    if (notices === undefined) {
+      toastFromHostError(
+        error,
+        "Agent updated, but couldn't refresh its status.",
+      );
+    } else if (!isSilentHostError(error)) {
+      notices.refreshFailed = true;
+    }
+  };
   // A post-write read of the archive bit the owner actually committed.
   const readOwnerRecords = useHostMutation<
     HostRpcRegistry,
@@ -1115,13 +1152,7 @@ function useEpicArchiveChatMutation(
         if (data.outcome === "requested") {
           // The owner did not enact it: there is no owner record to read back,
           // and viewers already see the cloud's value.
-          if (ownerHostId !== null) {
-            toastRequestedRecordWrite({
-              write: variables.archived ? "archive" : "unarchive",
-              ownerHostId,
-              hostLabel: recordOwnerHostLabel(binding, ownerHostId),
-            });
-          }
+          noticeRequested(variables, ownerHostId);
           return;
         }
         if (
@@ -1173,10 +1204,9 @@ function useEpicArchiveChatMutation(
             });
           }
         } catch (error) {
-          // The write succeeded; only its immediate display refresh failed.
-          toastFromHostError(
+          noticeRefreshFailed(
+            variables,
             toHostRpcError(error, "epic.listChatRecords"),
-            "Agent updated, but couldn't refresh its status.",
           );
         }
       },
@@ -1197,7 +1227,12 @@ function useEpicArchiveChatMutation(
           }
         }
         if (failurePresentation === "individual") {
-          toastFromOwnerHostWriteError(error, "Couldn't archive agent.");
+          toastFromOwnerHostWriteError(
+            error,
+            variables.archived
+              ? "Couldn't archive agent."
+              : "Couldn't unarchive agent.",
+          );
         }
       },
     },
@@ -1224,7 +1259,11 @@ export interface ArchiveChatsTarget extends ChatMutationTarget {
 export interface ArchiveChatsMutationInput {
   readonly epicId: string;
   readonly chats: readonly ArchiveChatsTarget[];
-  readonly archived: boolean;
+  /**
+   * Collects what the records have to tell, for a caller that gives one toast
+   * for a gesture of several batches. Absent, each record gives its own.
+   */
+  readonly notices?: ArchiveNotices;
 }
 
 const ARCHIVE_BATCH_COPY: OwnerHostBatchWriteCopy = {
@@ -1235,16 +1274,6 @@ const ARCHIVE_BATCH_COPY: OwnerHostBatchWriteCopy = {
     `Couldn't archive any of the ${attempted} selected agents.`,
   unconfirmed: (attempted) =>
     `Couldn't confirm all ${attempted} selected agents were archived. Check them and archive any that weren't.`,
-};
-
-const UNARCHIVE_BATCH_COPY: OwnerHostBatchWriteCopy = {
-  single: "Couldn't unarchive agent.",
-  partial: (applied, failed) =>
-    `Unarchived ${applied} of ${applied + failed} selected agents. ${failed} couldn't be unarchived.`,
-  none: (attempted) =>
-    `Couldn't unarchive any of the ${attempted} selected agents.`,
-  unconfirmed: (attempted) =>
-    `Couldn't confirm all ${attempted} selected agents were unarchived. Check them and unarchive any that weren't.`,
 };
 
 export type ArchiveChatsMutationResult =
@@ -1277,7 +1306,8 @@ export function useEpicArchiveChats(): UseMutationResult<
             epicId: variables.epicId,
             chatId: chat.chatId,
             hostId: chat.hostId,
-            archived: variables.archived,
+            archived: true,
+            notices: variables.notices,
           }),
         ),
       ),
@@ -1322,7 +1352,7 @@ export function useEpicArchiveChats(): UseMutationResult<
       toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
         outcomes,
         { beforeDispatch: unconfirmedRows, afterDispatch: 0 },
-        variables.archived ? ARCHIVE_BATCH_COPY : UNARCHIVE_BATCH_COPY,
+        ARCHIVE_BATCH_COPY,
       );
     },
   });
@@ -1590,9 +1620,13 @@ function useEpicDeleteChatMutation(
           ctx,
           ownerHostId,
         );
-        if (data.outcome === "requested" && ownerHostId !== null) {
-          toastRequestedRecordWrite({
-            write: "remove",
+        // A destroyed sandbox left no files to speak of.
+        if (
+          data.outcome === "requested" &&
+          ownerHostId !== null &&
+          !isSandboxEnded(ownerHostId)
+        ) {
+          toastRequestedRemoval({
             ownerHostId,
             hostLabel: recordOwnerHostLabel(binding, ownerHostId),
           });

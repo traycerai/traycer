@@ -17,10 +17,6 @@ import {
 } from "@/components/factory-dashboard/__tests__/dashboard-work-page";
 import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
 import {
-  __resetEpicDraftGuardForTests,
-  epicHoldsUnsavedDraft,
-} from "@/lib/epics/epic-draft-guard";
-import {
   REQUEST_ANSWER_GRACE_MS,
   REQUEST_UNKNOWN_RUN_MS,
 } from "@/lib/factory-dashboard/dashboard-request-state";
@@ -34,10 +30,7 @@ import {
 import { holdChatSession } from "@/stores/chats/test-support/held-chat-session";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 
-afterEach(() => {
-  resetWork();
-  __resetEpicDraftGuardForTests();
-});
+afterEach(resetWork);
 
 it("a request in the queue of an agent that does nothing reads as waiting until its message leaves", async () => {
   const chat = holdChatSession({
@@ -542,39 +535,5 @@ describe("a layout copied here from another task", () => {
 
     expect(await screen.findByRole("tab", { name: "Usage" })).toBeDefined();
     expect(task.writes()).toEqual(["undo"]);
-  });
-
-  it("holds the open task's draft guard while typing a dashboard note and releases on clear, cancel, or submit", async () => {
-    const { page } = await openWork(DASHBOARD_METHODS, () => undefined);
-    expect(epicHoldsUnsavedDraft(DASHBOARD_EPIC_ID)).toBe(false);
-
-    await page.user.click(
-      screen.getByRole("button", { name: "Change dashboard" }),
-    );
-    expect(epicHoldsUnsavedDraft(DASHBOARD_EPIC_ID)).toBe(false);
-
-    const field = screen.getByRole("textbox", { name: "What should change" });
-    await page.user.type(field, "Count reviews");
-    expect(epicHoldsUnsavedDraft(DASHBOARD_EPIC_ID)).toBe(true);
-
-    await page.user.clear(field);
-    expect(epicHoldsUnsavedDraft(DASHBOARD_EPIC_ID)).toBe(false);
-
-    await page.user.type(field, "Count reviews");
-    expect(epicHoldsUnsavedDraft(DASHBOARD_EPIC_ID)).toBe(true);
-    await page.user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect(epicHoldsUnsavedDraft(DASHBOARD_EPIC_ID)).toBe(false);
-
-    await page.user.click(
-      screen.getByRole("button", { name: "Change dashboard" }),
-    );
-    expect(epicHoldsUnsavedDraft(DASHBOARD_EPIC_ID)).toBe(true);
-    await page.user.click(
-      screen.getByRole("button", { name: "Continue in chat" }),
-    );
-    await waitFor(() =>
-      expect(screen.queryByTestId("dashboard-change-form")).toBeNull(),
-    );
-    expect(epicHoldsUnsavedDraft(DASHBOARD_EPIC_ID)).toBe(false);
   });
 });

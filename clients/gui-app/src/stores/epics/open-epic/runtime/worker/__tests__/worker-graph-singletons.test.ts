@@ -470,7 +470,7 @@ describe("the code a task's worker loads", () => {
   it("finds that list where a module does import it", () => {
     const importer = path.join(
       CLIENTS_DIR,
-      "shared/host-transport/task-state-selection.ts",
+      "shared/host-transport/served-stream-majors.ts",
     );
     expect(loadedWith(importer).get(HOST_REGISTRY)).toBe(importer);
   });

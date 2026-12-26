@@ -22,13 +22,6 @@ import type {
 import type { SimulatorPlatform } from "@traycer/protocol/host/simulator/schemas";
 import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { SimulatorSettingsDrawer } from "@/components/simulator-tile/simulator-settings-drawer";
-import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
-import {
-  __resetEpicDraftGuardForTests,
-  epicHoldsUnsavedDraft,
-} from "@/lib/epics/epic-draft-guard";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
 /**
  * The live tile's settings drawer: every control is one `simulator.action`
@@ -152,8 +145,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  __resetEpicDraftGuardForTests();
-  coolAllEpics();
   vi.clearAllMocks();
 });
 
@@ -294,110 +285,5 @@ describe("SimulatorSettingsDrawer", () => {
         .getByTestId("simulator-toggle-reduceMotion")
         .hasAttribute("disabled"),
     ).toBe(true);
-  });
-
-  it("holds the open task's draft guard for unsent location, URL, app id, or push text and releases after sending", () => {
-    const handle = warmTask(EPIC, []);
-    render(
-      <EpicSessionContext.Provider value={handle}>
-        <SimulatorSettingsDrawer
-          client={null}
-          hostId={HOST}
-          epicId={EPIC}
-          simulatorId={UDID}
-          platform="ios"
-          onClose={vi.fn()}
-        />
-      </EpicSessionContext.Provider>,
-    );
-
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
-
-    typeInto("Latitude", "37.33");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-    typeInto("Longitude", "-122.03");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-
-    fireEvent.click(screen.getByRole("button", { name: "Set location" }));
-    expectSent({ type: "setLocation", latitude: 37.33, longitude: -122.03 });
-    expect(screen.getByRole("textbox", { name: "Latitude" })).toHaveProperty(
-      "value",
-      "37.33",
-    );
-    expect(screen.getByRole("textbox", { name: "Longitude" })).toHaveProperty(
-      "value",
-      "-122.03",
-    );
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
-
-    typeInto("Latitude", "38.00");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-    fakes.mutate.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Set location" }));
-    expectSent({ type: "setLocation", latitude: 38, longitude: -122.03 });
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
-
-    typeInto("URL", "https://example.com");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-    fakes.mutate.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Open" }));
-    expectSent({ type: "openUrl", url: "https://example.com" });
-    expect(screen.getByRole("textbox", { name: "URL" })).toHaveProperty(
-      "value",
-      "https://example.com",
-    );
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
-
-    typeInto("URL", "https://other.example");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-    typeInto("URL", "");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
-
-    typeInto("Bundle ID", "com.example.app");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-    fakes.mutate.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Launch" }));
-    expectSent({ type: "launchApp", appId: "com.example.app" });
-    expect(screen.getByRole("textbox", { name: "Bundle ID" })).toHaveProperty(
-      "value",
-      "com.example.app",
-    );
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
-
-    typeInto("Bundle ID", "com.other.app");
-    typeInto("Push message", "Hello");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-    fakes.mutate.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Launch" }));
-    expectSent({ type: "launchApp", appId: "com.other.app" });
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-
-    fakes.mutate.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expectSent({
-      type: "sendPush",
-      appId: "com.other.app",
-      payload: "Hello",
-    });
-    expect(screen.getByRole("textbox", { name: "Bundle ID" })).toHaveProperty(
-      "value",
-      "com.other.app",
-    );
-    expect(
-      screen.getByRole("textbox", { name: "Push message" }),
-    ).toHaveProperty("value", "Hello");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
-
-    typeInto("Push message", "World");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-    typeInto("Push message", "Hello");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
-
-    typeInto("Bundle ID", "com.third.app");
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(true);
-    fakes.mutate.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: "Terminate" }));
-    expectSent({ type: "terminateApp", appId: "com.third.app" });
-    expect(epicHoldsUnsavedDraft(EPIC)).toBe(false);
   });
 });

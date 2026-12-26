@@ -39,15 +39,12 @@ describe("RetentionProfile", () => {
     );
   });
 
-  it("the mobile profile is no larger than desktop, and smaller in what it can shed", () => {
+  it("the mobile profile is strictly smaller than desktop in every field", () => {
     expect(MOBILE_RETENTION_PROFILE.maxLiveEpics).toBeLessThan(
       DESKTOP_RETENTION_PROFILE.maxLiveEpics,
     );
-    expect(
-      MOBILE_RETENTION_PROFILE.retainedTopLevelSurfaces,
-    ).toBeLessThanOrEqual(DESKTOP_RETENTION_PROFILE.retainedTopLevelSurfaces);
-    expect(MOBILE_RETENTION_PROFILE.maxDraftRetainedSurfaces).toBeLessThan(
-      DESKTOP_RETENTION_PROFILE.maxDraftRetainedSurfaces,
+    expect(MOBILE_RETENTION_PROFILE.retainedTopLevelSurfaces).toBeLessThan(
+      DESKTOP_RETENTION_PROFILE.retainedTopLevelSurfaces,
     );
     expect(MOBILE_RETENTION_PROFILE.maxWarmChatSessions).toBeLessThan(
       DESKTOP_RETENTION_PROFILE.maxWarmChatSessions,
@@ -91,32 +88,6 @@ describe("RetentionProfile", () => {
     );
   });
 
-  it("adds base window and draft allowance to maxLiveEpics on desktop so any draft in the last maxLiveEpics tabs keeps its screen", () => {
-    expect(
-      DESKTOP_RETENTION_PROFILE.retainedTopLevelSurfaces +
-        DESKTOP_RETENTION_PROFILE.maxDraftRetainedSurfaces,
-    ).toBe(DESKTOP_RETENTION_PROFILE.maxLiveEpics);
-
-    const lastMaxLive = Array.from(
-      { length: DESKTOP_RETENTION_PROFILE.maxLiveEpics },
-      (_, index) => `tab-${String(index)}`,
-    );
-    const active = lastMaxLive.slice(-1);
-    const recency = lastMaxLive.slice(0, -1).reverse();
-    const oldestNonBase = lastMaxLive.slice(
-      0,
-      DESKTOP_RETENTION_PROFILE.maxLiveEpics -
-        DESKTOP_RETENTION_PROFILE.retainedTopLevelSurfaces,
-    );
-
-    const retained = retainedTopLevelSurfaceKeys(lastMaxLive, active, recency, {
-      draftKeys: oldestNonBase,
-      mountedKeys: new Set(lastMaxLive),
-    });
-
-    expect(retained).toEqual(lastMaxLive);
-  });
-
   it("owns the unknown-activity cap grace in each shell profile", () => {
     expect(DESKTOP_RETENTION_PROFILE.unknownActivityCapGraceMs).toBe(60_000);
     expect(MOBILE_RETENTION_PROFILE.unknownActivityCapGraceMs).toBeGreaterThan(
@@ -134,18 +105,28 @@ describe("RetentionProfile", () => {
 });
 
 describe("retainedTopLevelSurfaceKeys honours the active profile", () => {
-  it("keeps a mounted draft tab past the cap on desktop and not on mobile", () => {
-    const available = ["0", "1", "2"];
-    const recency = ["2", "1", "0"];
-    const retain = (): ReadonlyArray<string> =>
-      retainedTopLevelSurfaceKeys(available, ["2"], recency, {
-        draftKeys: ["0"],
-        mountedKeys: new Set(available),
-      });
+  it("retains fewer keys once the mobile profile is active, and restores the desktop count when reset", () => {
+    const available = ["0", "1", "2", "3", "4", "5"];
+    const recency = ["5", "4", "3", "2", "1", "0"];
 
-    expect(retain()).toEqual(["0", "1", "2"]);
+    const desktopRetained = retainedTopLevelSurfaceKeys(available, [], recency);
+    expect(desktopRetained.length).toBe(
+      DESKTOP_RETENTION_PROFILE.retainedTopLevelSurfaces,
+    );
 
     setRetentionProfile(MOBILE_RETENTION_PROFILE);
-    expect(retain()).toEqual(["1", "2"]);
+    const mobileRetained = retainedTopLevelSurfaceKeys(available, [], recency);
+    expect(mobileRetained.length).toBe(
+      MOBILE_RETENTION_PROFILE.retainedTopLevelSurfaces,
+    );
+    expect(mobileRetained.length).toBeLessThan(desktopRetained.length);
+
+    setRetentionProfile(DESKTOP_RETENTION_PROFILE);
+    const restoredRetained = retainedTopLevelSurfaceKeys(
+      available,
+      [],
+      recency,
+    );
+    expect(restoredRetained.length).toBe(desktopRetained.length);
   });
 });

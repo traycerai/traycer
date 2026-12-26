@@ -113,7 +113,6 @@ import {
 import { HowTraycerHandlesThis } from "@/components/settings/members/how-traycer-handles-this";
 import { dataHandlingNoticeText } from "@/components/settings/members/data-handling-notice-text";
 import { envNamePlaceholder } from "@/components/settings/panels/provider-env-name-placeholder";
-import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 
 function noop(): void {}
 
@@ -781,10 +780,6 @@ function OAuthReauthForm({
     // `failed` state renders inline below instead.
     onFailed: noop,
   });
-  // The sign-in, and a code typed for it, end with this form.
-  useOpenEpicDraftGuard(
-    flow.state.kind === "starting" || flow.state.kind === "waiting",
-  );
 
   const onAuthenticate = (): void => {
     flow.start({ label: null, shareSkillsAndPlugins: false });
@@ -1247,7 +1242,6 @@ function TokenReauthForm({
 }) {
   const inputId = useId();
   const [draft, setDraft] = useState("");
-  useOpenEpicDraftGuard(draft !== "");
   const [pickedVar, setPickedVar] = useState("");
   const [probing, setProbing] = useState(false);
   const [tokenError, setTokenError] = useState<string | null>(null);

@@ -38,7 +38,6 @@ import {
   type SelectionOnList,
 } from "@/stores/composer/composer-toolbar-store";
 import { commitSelection } from "@/stores/composer/commit-selection";
-import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
   useGuiHarnessesQueryForClient,
@@ -314,8 +313,6 @@ export function useComposerToolbarStore(
   useEffect(() => {
     store.getState().setOnSettingsChange(recordingOnSettingsChange);
   }, [store, recordingOnSettingsChange]);
-  // A pick that waits for its provider's models is written nowhere else yet.
-  useOpenEpicDraftGuard(useStore(store, (s) => s.pendingSettingsEmit));
   // Re-seed when the seed identity changes (applySeed no-ops on a matching
   // key, so default-value churn never clobbers user edits). A LAYOUT effect,
   // not a passive one: the transition-window gap - a seed account the list

@@ -1,8 +1,11 @@
 import { useMemo } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { collaboratorReference } from "@/lib/chats/collaborator-reference";
+import type { ChatTitleKind } from "./chat-title-kind";
+import { useChatTitleKind } from "./use-chat-title-kind";
 
 /**
  * Whether a cloud row is a chat its own computer has not labelled yet: it
@@ -13,15 +16,15 @@ export function isUnlabelledCloudChat(chat: CloudChatSummaryV13): boolean {
 }
 
 /**
- * Whether the open task's cloud list holds the chat `chatId` of
- * `ownerUserId` with no label, from the list the task panel and side list
- * read (one cached read). `false` while that list has not answered.
+ * The row the open task's cloud list holds for the chat `chatId` of
+ * `ownerUserId`, from the list the task panel and side list read (one cached
+ * read). `null` while that list has not answered, and for a chat not in it.
  */
-export function useUnlabelledCloudChat(input: {
+export function useListedCloudChat(input: {
   readonly epicId: string;
   readonly ownerUserId: string | null;
   readonly chatId: string;
-}): boolean {
+}): CloudChatSummaryV13 | null {
   const { epicId, ownerUserId, chatId } = input;
   const client = useEpicSessionHostClient();
   const list = useCloudChatList({
@@ -31,14 +34,41 @@ export function useUnlabelledCloudChat(input: {
   });
   const rows = list.data?.chats;
   return useMemo(() => {
-    if (rows === undefined || ownerUserId === null) return false;
-    const row = rows.find(
-      (chat) =>
-        chat.identity.chatId === chatId &&
-        chat.identity.ownerUserId === ownerUserId,
+    if (rows === undefined || ownerUserId === null) return null;
+    return (
+      rows.find(
+        (chat) =>
+          chat.identity.chatId === chatId &&
+          chat.identity.ownerUserId === ownerUserId,
+      ) ?? null
     );
-    return row !== undefined && isUnlabelledCloudChat(row);
   }, [chatId, ownerUserId, rows]);
+}
+
+/**
+ * The kind a chat on screen is named by when it may be a teammate's: its
+ * owner's record in the task, else the kind Traycer cloud states for it
+ * (`stated`), else a record of that id on the same host. Another person's chat on
+ * another computer can share the id, and its record says nothing here.
+ */
+export function useListedChatTitleKind(
+  chat: {
+    readonly chatId: string;
+    readonly ownerUserId: string | null;
+    readonly ownerHostId: string;
+  },
+  stated: ChatTitleKind,
+): ChatTitleKind {
+  const { chatId, ownerUserId, ownerHostId } = chat;
+  const record = useMaybeEpicStore<"owner" | "host" | null>((state) => {
+    if (!Object.hasOwn(state.chats.byId, chatId)) return null;
+    const { userId, hostId } = state.chats.byId[chatId];
+    if (userId === ownerUserId) return "owner";
+    return hostId === ownerHostId ? "host" : null;
+  }, null);
+  const held = useChatTitleKind(record === null ? null : chatId);
+  if (record === "owner" && held !== "chat") return held;
+  return stated === "chat" ? held : stated;
 }
 
 /** A panel row's line for a chat its own computer has not labelled yet. */

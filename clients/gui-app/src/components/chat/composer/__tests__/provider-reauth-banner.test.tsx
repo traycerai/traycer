@@ -614,13 +614,6 @@ vi.mock("@/lib/reportable-error-toast", () => ({
 
 import { ProviderReauthBanner } from "../provider-reauth-banner";
 import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
-import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
-import {
-  __resetEpicDraftGuardForTests,
-  epicHoldsUnsavedDraft,
-} from "@/lib/epics/epic-draft-guard";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
 // TokenReauthForm reads/writes the TanStack Query cache (useQueryClient +
 // useTabRefreshProviders), so every banner render needs a QueryClient in scope.
@@ -633,8 +626,6 @@ const realKeyChangeRigs: Array<{
 
 afterEach(() => {
   cleanup();
-  __resetEpicDraftGuardForTests();
-  coolAllEpics();
   vi.useRealTimers();
   __resetAppLocalNotificationsStoreForTests();
   for (const client of renderedClients) client.clear();
@@ -3436,129 +3427,6 @@ describe("<ProviderReauthBanner />", () => {
       hasSingleProviderKeyHttpSet() &&
         mocks.reportableErrorToast.mock.calls.length === 0,
     ).toBe(true);
-  });
-
-  it("holds the open task's draft guard while a token is typed and releases it on clear or save", async () => {
-    await makeRealKeyChangeRig("installed");
-    const handle = warmTask("epic-1", []);
-    render(
-      <EpicSessionContext.Provider value={handle}>
-        <ProviderReauthBanner
-          epicId="epic-1"
-          viewTabId={null}
-          providerId="cursor"
-          state={cursorState()}
-          reason="provider_unauthenticated"
-          profileId={null}
-          profileLabel={null}
-          onContinueOnAmbient={null}
-        />
-      </EpicSessionContext.Provider>,
-    );
-
-    const keyInput = screen.getByPlaceholderText("Paste your API key");
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-
-    fireEvent.change(keyInput, {
-      target: { value: "synthetic-provider-key" },
-    });
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-
-    fireEvent.change(keyInput, { target: { value: "" } });
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-
-    fireEvent.change(keyInput, {
-      target: { value: "synthetic-provider-key" },
-    });
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-
-    await waitFor(() => {
-      expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-    });
-  });
-
-  it("holds the open task's draft guard while browser sign-in is starting or waiting, and releases when cancelled or failed", async () => {
-    let calls = 0;
-    mocks.startLoginMutate.mockImplementation(
-      (
-        _vars: { readonly providerId: string },
-        opts: {
-          readonly onSuccess: (data: {
-            readonly url: string | null;
-            readonly started: boolean;
-            readonly profileId: string | null;
-            readonly pending: "starting" | null;
-          }) => void;
-        },
-      ) => {
-        calls += 1;
-        if (calls === 1) {
-          opts.onSuccess({
-            url: null,
-            started: false,
-            profileId: null,
-            pending: "starting",
-          });
-        }
-      },
-    );
-    const handle = warmTask("epic-1", []);
-    render(
-      <EpicSessionContext.Provider value={handle}>
-        <ProviderReauthBanner
-          epicId="epic-1"
-          viewTabId={null}
-          providerId="claude-code"
-          state={claudeState(CLAUDE_CAP)}
-          reason="provider_unauthenticated"
-          profileId={null}
-          profileLabel={null}
-          onContinueOnAmbient={null}
-        />
-      </EpicSessionContext.Provider>,
-    );
-
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-    await clickAuthenticate();
-    expect(screen.getByText("Starting Claude Code…")).toBeDefined();
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await Promise.resolve();
-    });
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-
-    mockStartLoginAlwaysSucceeds();
-    await clickAuthenticate();
-    expect(screen.getByText(/Approve sign-in in your browser/)).toBeDefined();
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
-      await Promise.resolve();
-    });
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-
-    await clickAuthenticate();
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(true);
-    const [, awaitOptions] = latestAwaitLoginCall();
-    act(() => {
-      awaitOptions.onError();
-    });
-    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
-
-    mocks.startLoginMutate.mockImplementation(
-      (_vars: unknown, opts: { readonly onError: (error: Error) => void }) => {
-        opts.onError(new Error("host refused"));
-      },
-    );
-    await clickAuthenticate();
-    expect(screen.getByText("Sign-in did not start. Try again.")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
-    expect(epicHoldsUnsavedDraft("epic-1")).toBe(false);
   });
 
   describe("profile-specific reasons", () => {

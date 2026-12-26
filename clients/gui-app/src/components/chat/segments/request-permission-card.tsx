@@ -85,7 +85,6 @@ import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { useCardFind } from "@/stores/chats/chat-find-force-store-context";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import { cn } from "@/lib/utils";
-import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 
 type PermissionRequest = Extract<ChatRequest, { kind: "permission" }>;
 type PermissionApproval = PermissionRequest["payload"]["approval"];
@@ -631,7 +630,6 @@ function PermissionActions(props: {
     "choose",
   );
   const [note, setNote] = useState("");
-  useOpenEpicDraftGuard(step === "denyNote" && note !== "");
   const [pressed, setPressed] = useState<RequestDecision | null>(null);
   const noteId = useId();
   const savesRules = useHostSavesAllowRules();

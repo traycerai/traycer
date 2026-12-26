@@ -1,5 +1,5 @@
 /**
- * What opening one tab more than the retention cap does to the tab it evicts. The press
+ * What opening a sixth tab does to the tab the retention cap evicts. The press
  * that opens the new task decides the eviction, but the evicted tab's teardown
  * (its surface, its hosted chat) must not run inside that press: it follows the
  * first frame after the press is committed. Everything that could observe the
@@ -28,10 +28,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import {
-  MAX_RETAINED_TOP_LEVEL_SURFACES,
-  TopLevelTabHost,
-} from "@/components/layout/top-level-tab-host";
+import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
 import {
   registerNewTaskTarget,
   startNewTask,
@@ -272,15 +269,12 @@ vi.mock("@/components/chat/composer/chat-composer", () => ({
 const PANE_ID = "p1";
 const PARKING_OFF_MS = 5 * 60 * 1000;
 
-/** As many tabs as the cap keeps, visited oldest first, then one never visited. */
-const VISITED: ReadonlyArray<TabRef> = Array.from(
-  { length: MAX_RETAINED_TOP_LEVEL_SURFACES },
-  (_v, i) => ({ kind: "epic" as const, id: `e${i}` }),
-);
-const UNVISITED: TabRef = {
-  kind: "epic",
-  id: `e${MAX_RETAINED_TOP_LEVEL_SURFACES}`,
-};
+/** Five tabs visited oldest first, then one never visited. */
+const VISITED: ReadonlyArray<TabRef> = Array.from({ length: 5 }, (_v, i) => ({
+  kind: "epic" as const,
+  id: `e${i}`,
+}));
+const UNVISITED: TabRef = { kind: "epic", id: "e5" };
 const OLDEST = VISITED[0];
 const SECOND_OLDEST = VISITED[1];
 
@@ -427,8 +421,8 @@ function resetEverything(): void {
 }
 
 /**
- * One more open tab than the cap: `VISITED` visited in that order (the last is
- * in front, the first least recently used) and `UNVISITED`. `parkAfterMs` is how long a hidden epic
+ * Six open tabs: e0..e4 visited in that order (e4 is in front, e0 least
+ * recently used) and e5 never visited. `parkAfterMs` is how long a hidden epic
  * waits before it parks. Time does not move while this runs.
  */
 interface WindowOptions {
@@ -559,7 +553,7 @@ const TIMINGS = [
   { name: "after the frame and task", elapsed: true },
 ] as const;
 
-describe("opening a tab past the cap evicts the least recently used one", () => {
+describe("opening a sixth tab evicts the least recently used one", () => {
   beforeAll(async () => {
     await Promise.all([
       import("@/components/home/landing-draft-surface"),
@@ -833,10 +827,7 @@ describe("opening a tab past the cap evicts the least recently used one", () => 
       const SENT: TabRef = { kind: "draft", id: "draft-sent" };
       const SENT_CONTENT = textDocument("hello");
 
-      /**
-       * Draft `SENT` first, then the rest of `VISITED`, with `UNVISITED` never
-       * visited; returns the draft's task.
-       */
+      /** Draft `SENT` first, then e1..e4, with e5 unvisited; returns its task. */
       function openWindowWithSentDraft(): {
         readonly task: TabRef;
         readonly pending: PendingTask;
@@ -913,7 +904,7 @@ describe("opening a tab past the cap evicts the least recently used one", () => 
         expect(record).not.toBeNull();
         expect(surfaceOf(SENT)).not.toBeNull();
 
-        // One tab past the cap evicts the draft, the least recently used.
+        // The sixth tab evicts the draft, which is the least recently used.
         pressActivate(UNVISITED);
         whenEventHappens(() => pressActivate(SENT));
 

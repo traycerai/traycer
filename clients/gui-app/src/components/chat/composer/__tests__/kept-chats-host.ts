@@ -52,9 +52,8 @@ function ambientProfile(authenticated: boolean): ProviderProfile {
 let reads: ListRead[] = [];
 let signedIn = true;
 let usageUpdatedAt: number | null = null;
+let missingFolders: ReadonlyArray<string> = [];
 let requestCounter = 0;
-/** Holds the answers of `agent.gui.listModels` until it resolves. */
-let modelsHeld: Promise<void> | null = null;
 
 function read(method: string, names: string | null): void {
   reads.push({ method, names });
@@ -70,9 +69,8 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
         harnesses: [harnessRow("claude", {}), harnessRow("codex", {})],
       };
     },
-    "agent.gui.listModels": async ({ harnessId }) => {
+    "agent.gui.listModels": ({ harnessId }) => {
       read("agent.gui.listModels", harnessId);
-      if (modelsHeld !== null) await modelsHeld;
       return { harnessId, models: [model("default", "Default")] };
     },
     "agent.gui.listCommands": ({ harnessId, workingDirectories }) => {
@@ -90,6 +88,10 @@ const messenger = new MockHostMessenger<HostRpcRegistry>({
         ],
         native: null,
       };
+    },
+    "worktree.getBinding": () => {
+      read("worktree.getBinding", null);
+      return { binding: null, missingWorktreePaths: [...missingFolders] };
     },
     "providers.readModelRoutes": ({ profileIds, workingDirectory }) => {
       read("providers.readModelRoutes", workingDirectory);
@@ -125,15 +127,13 @@ export const keptChatsHost = {
     reads = [];
     return taken;
   },
-  /** Model lists asked for from now on wait for the returned call. */
-  holdModels: (): (() => void) => {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    modelsHeld = promise;
-    return resolve;
-  },
   /** What `providers.list` says from now on. */
   setSignedIn: (next: boolean): void => {
     signedIn = next;
+  },
+  /** The folders of a chat that are not on the disk. */
+  setMissingFolders: (next: ReadonlyArray<string>): void => {
+    missingFolders = next;
   },
   /** A turn of the account has ended: its usage was read at that time. */
   endTurn: (at: number): void => {
@@ -151,9 +151,9 @@ export const keptChatsHost = {
   },
   reset: (): void => {
     reads = [];
+    missingFolders = [];
     signedIn = true;
     usageUpdatedAt = null;
-    modelsHeld = null;
     queryClient.clear();
     recordNegotiatedHostManifest(ENTRY.hostId, {
       "providers.list": { major: 1, minor: 0 },

@@ -12,6 +12,8 @@ import {
   useChatComposerPrestart,
 } from "@/components/chat/composer/use-chat-composer-prestart";
 import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
+import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
+import type { CallTarget } from "@/stores/voice/voice-session-store";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import {
   memo,
@@ -34,7 +36,6 @@ import {
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { useStore } from "zustand";
-import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import type { ProviderTerminalLoginSurface } from "@/lib/providers/provider-terminal-login-surface";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { replaceEqualDeep } from "@tanstack/react-query";
@@ -689,7 +690,6 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   const { onSettingsChange } = input;
   const accountReady = useRef(input.defaultsSignedOutAccount !== true);
   const deferredEdit = useRef(false);
-  const [editDeferred, setEditDeferred] = useState(false);
   const handleSettingsChange = useCallback(
     (
       settings: ChatRunSettings,
@@ -698,11 +698,9 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     ) => {
       if (!accountReady.current && !accountChosen) {
         deferredEdit.current = true;
-        setEditDeferred(true);
         return;
       }
       deferredEdit.current = false;
-      setEditDeferred(false);
       onSettingsChange?.(settings, accountChosen, fallbackSettings);
     },
     [onSettingsChange],
@@ -733,15 +731,6 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
     input.defaultsSignedOutAccount === true && state.selectionCatalogConfirmed
       ? state.selection
       : null,
-  );
-  // The first edit of a blank chat is kept here alone until it can be written.
-  const editWritable = defaultAccountReady && confirmedSelection !== null;
-  useOpenEpicDraftGuard(
-    [
-      editDeferred,
-      input.defaultsSignedOutAccount === true,
-      !editWritable,
-    ].every(Boolean),
   );
   const seedKey = useStore(toolbarStore, (state) => state.seedKey);
   // A newly confirmed seed is applied in a layout effect. Suppress notices
@@ -777,7 +766,7 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
       deferredEdit.current = false;
       return;
     }
-    if (!editWritable) return;
+    if (!defaultAccountReady || confirmedSelection === null) return;
     if (!toolbar.selectionCatalogConfirmed || toolbar.accountChosen) return;
     deferredEdit.current = false;
     toolbar.onSettingsChange?.(
@@ -786,7 +775,6 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
   }, [
     confirmedSelection,
     defaultAccountReady,
-    editWritable,
     input.defaultsSignedOutAccount,
     seedKey,
     toolbarStore,
@@ -1097,6 +1085,16 @@ function ChatComposerImpl(
       },
     }),
     [applyPendingDraft, restoredDraft, signedInUserId, startupTile],
+  );
+
+  // A box still waiting for its chat has none to call into.
+  const callable = restoredDraft === undefined;
+  const callTarget = useMemo<CallTarget | null>(
+    () =>
+      callable
+        ? { epicId: currentEpicId, chatId: taskId, hostId: tabHostId }
+        : null,
+    [callable, currentEpicId, tabHostId, taskId],
   );
 
   const { dictationControl, dictationPreparing } = useComposerDictation({
@@ -1803,29 +1801,31 @@ function ChatComposerImpl(
                   }
                   toolbar={
                     <ComposerSendNoticeContext value={sendNotice}>
-                      <ChatComposerToolbarSlot
-                        sendOnly={drawsSendOnly(restoredDraft)}
-                        store={toolbarStore}
-                        onAttachImages={attachImageFiles}
-                        onAttachFiles={attachFiles}
-                        canSubmit={canSubmit}
-                        attachmentPending={holdsSend}
-                        onSubmit={handleSubmitFromButton}
-                        activeTurnStatus={activeTurnStatus}
-                        stopDisabled={stopDisabled}
-                        onStopTurn={onStopTurn}
-                        composerDisabledHint={sendBlockedHint}
-                        dictation={dictationControl}
-                        dictationPreparing={dictationPreparing}
-                        settingsLocked={false}
-                        settingsPending={settingsPending}
-                        createProfileHostId={tabHostId}
-                        runTargetHostId={tabHostId}
-                        terminalLoginSurface={terminalLoginSurface}
-                        autoPermissionModeProtocolSupported={
-                          autoPermissionModeProtocolSupported
-                        }
-                      />
+                      <ComposerCallContext value={callTarget}>
+                        <ChatComposerToolbarSlot
+                          sendOnly={drawsSendOnly(restoredDraft)}
+                          store={toolbarStore}
+                          onAttachImages={attachImageFiles}
+                          onAttachFiles={attachFiles}
+                          canSubmit={canSubmit}
+                          attachmentPending={holdsSend}
+                          onSubmit={handleSubmitFromButton}
+                          activeTurnStatus={activeTurnStatus}
+                          stopDisabled={stopDisabled}
+                          onStopTurn={onStopTurn}
+                          composerDisabledHint={sendBlockedHint}
+                          dictation={dictationControl}
+                          dictationPreparing={dictationPreparing}
+                          settingsLocked={false}
+                          settingsPending={settingsPending}
+                          createProfileHostId={tabHostId}
+                          runTargetHostId={tabHostId}
+                          terminalLoginSurface={terminalLoginSurface}
+                          autoPermissionModeProtocolSupported={
+                            autoPermissionModeProtocolSupported
+                          }
+                        />
+                      </ComposerCallContext>
                     </ComposerSendNoticeContext>
                   }
                 />

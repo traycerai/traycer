@@ -6,7 +6,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { useOpenEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
 import { SANDBOX_SETUP_MESSAGE_MAX_LENGTH } from "./sandbox-setup-account";
 import { SandboxSetupWorking } from "./sandbox-setup-version-card";
 
@@ -23,7 +22,6 @@ export function SandboxSetupMessageForm(props: {
 }) {
   const { hint, working } = props;
   const [text, setText] = useState("");
-  useOpenEpicDraftGuard(text !== "");
   const id = useId();
   const message = text.trim();
   return (

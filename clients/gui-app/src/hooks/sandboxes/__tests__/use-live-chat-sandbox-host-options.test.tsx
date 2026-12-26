@@ -189,7 +189,7 @@ function ChatHostStatus(): ReactNode {
         composer={null}
         environmentLabelForHost={null}
       />
-      <ChatSandboxFooter line={view.line} typingStarts />
+      <ChatSandboxFooter line={view.line} typingStarts changeHost={null} />
     </>
   );
 }
@@ -429,7 +429,7 @@ it.each(["forward", "reverse"])(
       return (
         <>
           <output data-testid={id}>{live.state.kind}</output>
-          <ChatSandboxFooter line={view.line} typingStarts />
+          <ChatSandboxFooter line={view.line} typingStarts changeHost={null} />
         </>
       );
     }

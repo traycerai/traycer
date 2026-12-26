@@ -26,17 +26,10 @@ import {
 } from "@/components/factory-dashboard/task-dashboard-dialog";
 import { contentWithRequests } from "@/lib/factory-dashboard/__tests__/dashboard-request-content";
 import { draftedRequests } from "@/lib/factory-dashboard/drafted-requests";
-import {
-  __resetEpicDraftGuardForTests,
-  epicHoldsUnsavedDraft,
-} from "@/lib/epics/epic-draft-guard";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { makeDashboardTileRef } from "@/stores/epics/canvas/tile-schema/dashboard-tile";
 
-afterEach(() => {
-  resetWork();
-  __resetEpicDraftGuardForTests();
-});
+afterEach(resetWork);
 
 const WORK_TILE = makeDashboardTileRef({
   epicId: DASHBOARD_EPIC_ID,
@@ -205,34 +198,6 @@ it.each(["dialog", "tile"] as const)(
     expect(draftedRequests(DASHBOARD_EPIC_ID)).toEqual([]);
   },
 );
-
-it("closing the dialog without Cancel releases the open task's draft guard", async () => {
-  const task = createDashboardChangesHost({
-    tabs: BUILT_IN_TABS,
-    overrides: {},
-  });
-  const { user } = await openDashboard({
-    surface: {
-      kind: "elements",
-      elements: <ClosableDashboard as="dialog" task={task} />,
-    },
-    overrides: task.handlers,
-  });
-  await user.click(
-    await screen.findByRole("button", { name: "Change dashboard" }),
-  );
-  await user.type(
-    screen.getByRole("textbox", { name: "What should change" }),
-    "Count reviews",
-  );
-  expect(epicHoldsUnsavedDraft(DASHBOARD_EPIC_ID)).toBe(true);
-
-  await user.click(screen.getByRole("button", { name: "Close" }));
-  await waitFor(() =>
-    expect(screen.queryByTestId("task-dashboard-dialog")).toBeNull(),
-  );
-  expect(epicHoldsUnsavedDraft(DASHBOARD_EPIC_ID)).toBe(false);
-});
 
 describe("Escape in a field beside the open form", () => {
   const surfaces = [

@@ -37,6 +37,24 @@ import {
 
 const POOL_PLAN = createHostRpcTierPlan(poolEntry);
 
+it.each([poolEntry, personalRemoteEntry])(
+  "sends Find to the peer serving the open chat ($hostId)",
+  (peer) => {
+    expect(
+      decideHostRpcDispatch(
+        "chat.find",
+        HOST_UNARY_RPC_ROUTES["chat.find"],
+        peer,
+        null,
+        POOL_PLAN,
+        null,
+        NO_SERVING_PEER_DECISION,
+        null,
+      ),
+    ).toEqual({ kind: "dispatch", entry: peer });
+  },
+);
+
 describe("ROUTES_THE_POOL_NEVER_SERVES", () => {
   // Every route, keyed so that a new route fails to compile until it is placed.
   const ROUTES: Record<HostRpcRoute, HostRpcRoute> = {

@@ -302,7 +302,7 @@ function useDebouncedSurfaceVisible(
 
 /**
  * Owns every open task's move lifecycle observer independently from
- * `TopLevelTabHost`'s surface LRU and renderer parking so freeze guards,
+ * `TopLevelTabHost`'s five-surface LRU and renderer parking so freeze guards,
  * request bars, completion toasts, setup snapshots, and tab swaps survive both
  * surface eviction and idle parking.
  */

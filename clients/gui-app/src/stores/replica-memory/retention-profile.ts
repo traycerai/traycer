@@ -6,13 +6,12 @@ import { EPIC_REPLICAS_MAX_LIVE } from "./budget-limits";
  * once per shell.
  *
  * All four used to be bare module constants with no platform branch, so the
- * phone ran the old desktop numbers (five mounted top-level surfaces, five
- * live epic runtimes, six warm chats, six lingering terminals). A desktop
- * renderer has a 4 GB ceiling for that; iOS kills the WebContent process at
- * 2 GB, and the 2026-09-03 field report reached it by opening tasks one after
- * another (lag by six, kill by eight). Both shells mount two top-level surfaces,
- * since each holds its whole DOM and React tree; the desktop's warm session
- * pools stay larger.
+ * phone ran the desktop numbers: five hidden-but-mounted top-level surfaces
+ * (each a full React tree, DOM, editors and chat tiles), five live epic
+ * runtimes (each a dedicated worker), six warm chats, six lingering
+ * terminals. A desktop renderer has a 4 GB ceiling for that; iOS kills the
+ * WebContent process at 2 GB, and the 2026-09-03 field report reached it by
+ * opening tasks one after another (lag by six, kill by eight).
  *
  * The retained-surface count is the heavier lever and is lowered furthest.
  * The live-epic cap stays ABOVE it on purpose: a surface past the retention
@@ -32,19 +31,8 @@ export interface RetentionProfile {
   readonly maxLiveEpics: number;
   /** How long unknown agent activity may defer epic cap eviction. */
   readonly unknownActivityCapGraceMs: number;
-  /**
-   * Top-level tabs kept mounted, the visible one included (`TopLevelTabHost`):
-   * the tab on screen and the one before it.
-   */
+  /** Hidden top-level tabs kept mounted (`TopLevelTabHost`). */
   readonly retainedTopLevelSurfaces: number;
-  /**
-   * Extra already-mounted top-level tabs allowed past
-   * {@link retainedTopLevelSurfaces} while they hold an unsaved editor draft.
-   * With the base window it adds up to `maxLiveEpics` on desktop, so any draft
-   * within the last `maxLiveEpics` tabs keeps its screen; 0 on mobile, where
-   * iOS jetsam bounds total mounted surfaces.
-   */
-  readonly maxDraftRetainedSurfaces: number;
   /** Lease-free warm chat sessions (`ChatSessionRegistry`). */
   readonly maxWarmChatSessions: number;
   /** Lingering plain terminals (`TerminalSessionRegistry`). */
@@ -95,8 +83,7 @@ export const DESKTOP_RETENTION_PROFILE: RetentionProfile = Object.freeze({
   maxManagedDataBytes: 160 * 1024 * 1024,
   maxLiveEpics: EPIC_REPLICAS_MAX_LIVE,
   unknownActivityCapGraceMs: 60_000,
-  retainedTopLevelSurfaces: 2,
-  maxDraftRetainedSurfaces: 3,
+  retainedTopLevelSurfaces: 5,
   maxWarmChatSessions: 6,
   maxLingeringPlainTerminals: 6,
   visibleDraftImagePrefetchBytes: 16 * 1024 * 1024,
@@ -111,7 +98,6 @@ export const MOBILE_RETENTION_PROFILE: RetentionProfile = Object.freeze({
   maxLiveEpics: 3,
   unknownActivityCapGraceMs: 60_000,
   retainedTopLevelSurfaces: 2,
-  maxDraftRetainedSurfaces: 0,
   maxWarmChatSessions: 3,
   maxLingeringPlainTerminals: 3,
   visibleDraftImagePrefetchBytes: 8 * 1024 * 1024,

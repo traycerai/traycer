@@ -49,13 +49,6 @@ import {
 import { isMac } from "@/lib/keybindings/platform";
 import { setMobileApp } from "@/lib/mobile-app";
 import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
-import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { warmTask } from "@/components/task-bots/__tests__/chat-mark-fixture";
-import {
-  __resetEpicDraftGuardForTests,
-  epicHoldsUnsavedDraft,
-} from "@/lib/epics/epic-draft-guard";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -662,8 +655,6 @@ describe("BrowserPeekTile", () => {
 
   afterEach(() => {
     cleanup();
-    __resetEpicDraftGuardForTests();
-    coolAllEpics();
     vi.useRealTimers();
     vi.restoreAllMocks();
     clearPeekFrameCache();
@@ -1423,45 +1414,6 @@ describe("BrowserPeekTile", () => {
     const promptText = latestPromptText(stream);
     expect(promptText.length).toBe(BROWSER_DIALOG_MESSAGE_MAX_CHARS);
     expect(promptText).toBe(answer.slice(0, BROWSER_DIALOG_MESSAGE_MAX_CHARS));
-  });
-
-  it("holds the open task's draft guard only when a prompt answer differs from its default, and releases when answered", () => {
-    const EPIC_ID = "epic-1";
-    const handle = warmTask(EPIC_ID, []);
-    renderPeekTile(
-      <EpicSessionContext.Provider value={handle}>
-        {peekTileElement()}
-      </EpicSessionContext.Provider>,
-    );
-    const stream = liveStream();
-    armPeekTile(stream);
-    act(() => {
-      stream.emit(
-        {
-          kind: "dialogOpened",
-          hasBinaryPayload: false,
-          generation: 13,
-          type: "prompt",
-          message: "Prompt message",
-          defaultValue: "initial value",
-        },
-        null,
-      );
-    });
-    const prompt = promptResponseInput();
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
-
-    fireEvent.change(prompt, { target: { value: "typed value" } });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
-
-    fireEvent.change(prompt, { target: { value: "initial value" } });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
-
-    fireEvent.change(prompt, { target: { value: "typed value" } });
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(true);
-
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
-    expect(epicHoldsUnsavedDraft(EPIC_ID)).toBe(false);
   });
 
   it("sends a full prompt answer when the peeked tab's boundWindowId is null", () => {

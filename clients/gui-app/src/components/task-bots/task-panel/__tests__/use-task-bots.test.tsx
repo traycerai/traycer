@@ -1418,23 +1418,12 @@ describe("what goes with a bot when it is archived", () => {
       botId: "bot",
       chats,
       uncheckedChatIds: [],
-      archived: false,
     });
     expect(ids(group.threads)).toEqual(["thread"]);
     expect(ids(group.agents)).toEqual(["of-bot", "of-thread", "nested"]);
   });
 
-  it("brings back only its archived agents on Restore", () => {
-    const group = botGroup({
-      botId: "bot",
-      chats,
-      uncheckedChatIds: [],
-      archived: true,
-    });
-    expect(ids(group.agents)).toEqual(["put-away"]);
-  });
-
-  it("keeps live and archived thread and agent membership in input order and reports archive presence", () => {
+  it("keeps live thread and agent membership in input order, and lists an archived bot with its archived threads", () => {
     const mixed: ReadonlyArray<TaskChatRow> = [
       row("bot", { parentId: null, threadOf: null, chatKind: "bot" }, null),
       row(
@@ -1530,13 +1519,6 @@ describe("what goes with a bot when it is archived", () => {
       botId: "bot",
       chats: mixed,
       uncheckedChatIds: [],
-      archived: false,
-    });
-    const archived = botGroup({
-      botId: "bot",
-      chats: mixed,
-      uncheckedChatIds: [],
-      archived: true,
     });
     const archivedBots = archivedTaskBots({
       chats: mixed,
@@ -1549,32 +1531,12 @@ describe("what goes with a bot when it is archived", () => {
       "live-thread-agent",
       "live-archived-thread-agent",
     ]);
-    expect(ids(archived.threads)).toEqual(["thread-archived"]);
-    expect(ids(archived.agents)).toEqual([
-      "archived-direct",
-      "archived-thread-agent",
-      "archived-archived-thread-agent",
-    ]);
-    expect(
-      archivedBots.map((bot) => [
-        bot.chat.id,
-        [...bot.threadIds],
-        ids(bot.agents),
-      ]),
-    ).toEqual([
-      [
-        "archived-bot",
-        ["archived-thread-of-archived-bot"],
-        [
-          "archived-grandchild-of-live-agent",
-          "archived-child-of-archived-bot",
-          "archived-bot-thread-agent",
-        ],
-      ],
+    expect(archivedBots.map((bot) => [bot.chat.id, ids(bot.threads)])).toEqual([
+      ["archived-bot", ["archived-thread-of-archived-bot"]],
     ]);
   });
   // A terminal agent the host is still converting arrives as an ordinary,
-  // parentless row; archived, it is no bot to count or restore until the
+  // parentless row; archived, it is no bot to count or list until the
   // host reports the move done. Its id still makes a chat under it an agent.
   it("lists an archived terminal agent being converted only once its move is done", () => {
     const moving = {

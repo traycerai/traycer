@@ -8,14 +8,25 @@ import {
   connectorGuestAction,
   guestVisibleUrl,
 } from "@traycer/protocol/host/browser/connector-guest-policy";
+import { resolveClosedRoot } from "@traycer/protocol/host/browser/cdp-dispatch";
 import { browserFieldRectSchema } from "@traycer/protocol/host/browser/field-reader";
 import type { NativeCaptureTouchGestureReport } from "@traycer/protocol/host/browser/native-capture";
+import {
+  boxOutOfFrame,
+  caretOutOfFrame,
+  frameViewSchema,
+  intoFrame,
+  outOfFrame,
+  viewThrough,
+  type FrameView,
+} from "@traycer/protocol/host/browser/touch-frame-view";
 import { config } from "../../../config";
 import { recordValue } from "../guards";
 import {
   mapTouchPointsForDispatch,
   type DesktopTouchInput,
   type DesktopTouchPlan,
+  type DesktopTouchPoint,
 } from "./desktop-touch-frames";
 
 const TOUCH_GESTURE_WORLD = "traycerTouchGesture";
@@ -26,10 +37,26 @@ const TOUCH_SELECTION_FRAME_MS = 16;
 const OPEN_LINK_AIMS = 2;
 export const LONG_PRESS_DELAY_MS = 500;
 export const LONG_PRESS_SLOP_DIP = 12;
+/** A finger down this long is likely held: well before the long press. */
+const HELD_FINGER_MS = 250;
+/** A finger this soon after a lift may end a double tap. */
+const DOUBLE_TAP_MS = 500;
 /** The viewer lets a held finger go this far before it counts as moving. */
 const HELD_TEXT_SLOP_DIP = 8;
 /** How far beside the box of the marked text its finger can have landed. */
 const HELD_TEXT_ROOM_DIP = 8;
+/**
+ * What a finger held in an embed has to come out this close to it. Farther off,
+ * it is not known where the page shows that embed.
+ */
+const HELD_PLACE_DIP = 24;
+/** An embed's menu whose place takes longer to find is not shown any more. */
+const EMBED_PLACE_MS = 1_000;
+const MAX_EMBED_DEPTH = 8;
+/** How often a link in an embed is looked for: another process scrolls late. */
+const EMBEDDED_LINK_TRIES = 4;
+/** How long an embed scrolled back into view has to draw itself there. */
+const SCROLLED_INTO_VIEW_MS = 300;
 
 export type DesktopTouchHandlePhase = "start" | "move" | "end";
 
@@ -65,6 +92,8 @@ export interface DesktopTouchGesturesPort {
   ) => Promise<unknown>;
   readonly readPageScale: () => Promise<number>;
   readonly readDensityScale: () => number;
+  /** What one px of an embedded page of another process takes in the tab's own. */
+  readonly embedZoom: () => number;
   readonly triggerContextMenuClick: (
     clientX: number,
     clientY: number,
@@ -76,6 +105,10 @@ export interface DesktopTouchGesturesPort {
       params: Record<string, unknown>,
       sessionId: string | undefined,
     ) => void,
+  ) => () => void;
+  /** The document of a context has ended, or with null all of the session. */
+  readonly onDocumentsGone: (
+    listener: (sessionId: string | undefined, contextId: number | null) => void,
   ) => () => void;
   readonly onRenewed: (listener: (attached: boolean) => void) => () => void;
   readonly now: () => number;
@@ -113,6 +146,48 @@ interface TouchedDocument {
   readonly contextId: number;
 }
 
+/** An embed of another origin, in the document that shows it. */
+interface ShownEmbed {
+  readonly document: TouchedDocument;
+  /** That document's number for it. */
+  readonly number: number;
+  /** What one px of the embedded page takes there, beside its box's own scale. */
+  readonly zoom: number;
+  view: FrameView | null;
+}
+
+/** The document of an embed that raised the last menu, in place of the page's. */
+interface EmbedSpeaker {
+  readonly document: TouchedDocument;
+  /** The embeds it is in, the outermost first. */
+  within: readonly ShownEmbed[];
+  /** Its selection as last told, in its own px. */
+  told: ToldSelection;
+}
+
+/** Where the first finger went. */
+interface TouchLanding {
+  readonly plan: Pick<
+    DesktopTouchPlan,
+    "sessionId" | "rootFrameId" | "outerFrames"
+  >;
+  readonly at: TilePoint;
+  readonly heard: PromiseWithResolvers<void>;
+  /**
+   * The document there, once it says so. A busy page can first tell of the
+   * finger before, so the last one to say it counts.
+   */
+  document: TouchedDocument | null;
+  /** The embeds around it, asked for once it has a menu. */
+  within: Promise<readonly ShownEmbed[] | null> | null;
+}
+
+/** The tap that a menu's "Open" makes. */
+interface LinkTap {
+  readonly touchPoints: readonly DesktopTouchPoint[];
+  readonly sessionId: string | undefined;
+}
+
 interface TilePoint {
   readonly x: number;
   readonly y: number;
@@ -135,10 +210,11 @@ function desktopTouchGestureSource(): string {
   if (globalThis.traycerTouchGesture) return;
   const report = globalThis.${TOUCH_GESTURE_BINDING};
   if (typeof report !== "function") return;
-  // An embed counts from its own corner: it tells only that the finger landed in it.
+  // What an embed tells is in its own px: only the documents around it know
+  // where it is shown.
   const isEmbed = window !== window.top;
   const post = (message) => {
-    if (isEmbed && message.type !== "contact") return;
+    if (isEmbed && ["ready", "glide"].includes(message.type)) return;
     try { report(JSON.stringify(message)); } catch {}
   };
   const view = () => {
@@ -153,11 +229,100 @@ function desktopTouchGestureSource(): string {
     const viewport = view();
     return { x: x / viewport.scale + viewport.x, y: y / viewport.scale + viewport.y };
   };
+  // What a frame shows, in the px of the document it stands in: its corner, its
+  // size, and how many of them one of its own takes. Null for one that is
+  // turned, squeezed or not drawn. Its offset sizes are whole px. The host's
+  // script for its own tabs has the same.
+  const frameBox = (frame) => {
+    const { left, top, width, height } = frame.getBoundingClientRect(), { offsetWidth, offsetHeight } = frame;
+    const scale = width / offsetWidth;
+    if (!(scale > 0 && Math.abs(height / offsetHeight / scale - 1) <= 0.02 + 0.5 / offsetWidth + 0.5 / offsetHeight)) return null;
+    const style = getComputedStyle(frame);
+    const [padLeft, padTop, padRight, padBottom] = [style.paddingLeft, style.paddingTop, style.paddingRight, style.paddingBottom].map((side) => parseFloat(side) || 0);
+    return {
+      x: left + (frame.clientLeft + padLeft) * scale,
+      y: top + (frame.clientTop + padTop) * scale,
+      width: (frame.clientWidth - padLeft - padRight) * scale,
+      height: (frame.clientHeight - padTop - padBottom) * scale,
+      scale,
+    };
+  };
+  // How the px of \`win\`'s document are shown, or those of \`frame\` in it:
+  // through each frame around them that this script can reach, out to the tile
+  // for the page's own origin. The app knows the frames around the last one.
+  const viewOf = (win, frame) => {
+    let x = 0, y = 0, scale = 1, clip = null;
+    const show = (left, top, by) => {
+      x = left + x * by;
+      y = top + y * by;
+      scale *= by;
+      if (clip) clip = { left: left + clip.left * by, top: top + clip.top * by, right: left + clip.right * by, bottom: top + clip.bottom * by };
+    };
+    for (let element = frame ?? win.frameElement; element; element = win.frameElement) {
+      const box = frameBox(element);
+      if (!box) return null;
+      show(box.x, box.y, box.scale);
+      clip = {
+        left: Math.max(clip?.left ?? -Infinity, box.x),
+        top: Math.max(clip?.top ?? -Infinity, box.y),
+        right: Math.min(clip?.right ?? Infinity, box.x + box.width),
+        bottom: Math.min(clip?.bottom ?? Infinity, box.y + box.height),
+      };
+      win = element.ownerDocument.defaultView;
+    }
+    const { scale: zoom, offsetLeft, offsetTop } = win.visualViewport;
+    show(-offsetLeft * zoom, -offsetTop * zoom, zoom);
+    return { x, y, scale, zoom, clip };
+  };
+  // The shadow roots a finger has been in, the closed ones once they were
+  // opened to this script. Chrome tells where a selection in one of them is
+  // only to who names it.
+  const knownRoots = new Set();
+  const learnRoots = (nodes) => { for (const node of nodes) if (node.nodeType === 11 && node.host) knownRoots.add(node); };
+  const connectedRoots = () => {
+    for (const root of knownRoots) if (!root.isConnected) knownRoots.delete(root);
+    return [...knownRoots];
+  };
+  const rootOf = (element) => element.shadowRoot || connectedRoots().find((root) => root.host === element) || null;
   const deepActive = () => {
     let element = document.activeElement;
-    while (element && element.shadowRoot && element.shadowRoot.activeElement) element = element.shadowRoot.activeElement;
+    for (let root; element && (root = rootOf(element)) && root.activeElement; ) element = root.activeElement;
     return element;
   };
+  // The page's selection, also one inside a component. One with its ends in two
+  // of them is told as the page tells it.
+  const marked = () => {
+    const selection = getSelection();
+    if (!selection || selection.rangeCount === 0) return null;
+    const roots = connectedRoots();
+    const told = roots.length > 0 ? selection.getComposedRanges({ shadowRoots: roots })[0] : null;
+    const root = told && told.startContainer.getRootNode();
+    if (!told || root === document || root !== told.endContainer.getRootNode()) {
+      const range = selection.getRangeAt(0);
+      return {
+        range,
+        collapsed: selection.isCollapsed,
+        start: { node: range.startContainer, offset: range.startOffset },
+        end: { node: range.endContainer, offset: range.endOffset },
+        anchor: { node: selection.anchorNode, offset: selection.anchorOffset },
+        focus: { node: selection.focusNode, offset: selection.focusOffset },
+      };
+    }
+    const start = { node: told.startContainer, offset: told.startOffset }, end = { node: told.endContainer, offset: told.endOffset };
+    const range = document.createRange(), backward = selection.direction === "backward";
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    return {
+      range,
+      collapsed: told.collapsed,
+      start,
+      end,
+      anchor: backward ? end : start,
+      focus: backward ? start : end,
+    };
+  };
+  const samePlace = (one, other) => one.node === other.node && one.offset === other.offset;
+  const sameMarks = (one, other) => samePlace(one.start, other.start) && samePlace(one.end, other.end);
   const TEXT_TYPES = new Set(["text", "search", "url", "tel", "email", "password"]);
   const MAX_CLIPBOARD = ${BROWSER_CLIPBOARD_TEXT_MAX_LENGTH};
   const textControl = (element) => !!element && element.nodeType === 1 && (element.localName === "textarea" || (element.localName === "input" && TEXT_TYPES.has(element.type)));
@@ -192,8 +357,8 @@ function desktopTouchGestureSource(): string {
         direction: current.selectionDirection,
       };
     }
-    const sel = getSelection();
-    if (!sel || sel.rangeCount === 0) {
+    const marks = marked();
+    if (!marks) {
       if (requireNonCollapsed) return null;
       if (current && current !== document.body && current.isContentEditable && current.isConnected) {
         const host = editableElement(current);
@@ -209,16 +374,15 @@ function desktopTouchGestureSource(): string {
       }
       return null;
     }
-    if (requireNonCollapsed && sel.isCollapsed) return null;
-    const range = sel.getRangeAt(0);
-    const anchorHost = editableElement(sel.anchorNode);
-    const focusHost = editableElement(sel.focusNode);
-    const ancestorHost = editableElement(range.commonAncestorContainer);
+    if (requireNonCollapsed && marks.collapsed) return null;
+    const anchorHost = editableElement(marks.anchor.node);
+    const focusHost = editableElement(marks.focus.node);
+    const ancestorHost = editableElement(marks.range.commonAncestorContainer);
     const designHost = document.designMode === "on" ? document.body : null;
     const host = (anchorHost && focusHost && ancestorHost) ? ancestorHost : designHost;
     if (!host) return null;
-    const node = sel.anchorNode || range.commonAncestorContainer;
-    const target = (node && node.nodeType === 1 ? node : node && node.parentElement) || host;
+    const { node } = marks.anchor;
+    const target = (node.nodeType === 1 ? node : node.parentElement) || host;
     return {
       kind: "range",
       target,
@@ -226,12 +390,8 @@ function desktopTouchGestureSource(): string {
       anchorHost,
       focusHost,
       active: current,
-      collapsed: sel.isCollapsed,
-      startContainer: range.startContainer,
-      startOffset: range.startOffset,
-      endContainer: range.endContainer,
-      endOffset: range.endOffset,
-      text: String(sel),
+      marks,
+      text: String(getSelection()),
     };
   };
   const matchesEditableSnapshot = (snap) => {
@@ -258,29 +418,41 @@ function desktopTouchGestureSource(): string {
       document.designMode === "on" ||
       (snap.host.isConnected && !!editableElement(snap.host) && (!snap.anchorHost || (snap.anchorHost.isConnected && !!editableElement(snap.anchorHost))) && (!snap.focusHost || (snap.focusHost.isConnected && !!editableElement(snap.focusHost))));
     if (!stillEditable || current !== snap.active) return false;
-    const sel = getSelection();
-    if (!sel || sel.rangeCount === 0 || sel.isCollapsed !== snap.collapsed) return false;
-    const range = sel.getRangeAt(0);
+    const marks = marked();
     return (
-      range.startContainer === snap.startContainer &&
-      range.startOffset === snap.startOffset &&
-      range.endContainer === snap.endContainer &&
-      range.endOffset === snap.endOffset &&
-      range.startContainer.isConnected &&
-      range.endContainer.isConnected &&
-      String(sel) === snap.text
+      !!marks &&
+      marks.collapsed === snap.marks.collapsed &&
+      sameMarks(marks, snap.marks) &&
+      marks.start.node.isConnected &&
+      marks.end.node.isConnected &&
+      String(getSelection()) === snap.text
     );
   };
   const deepElementFromPoint = (x, y) => {
     let root = document;
     let hit = root.elementFromPoint(x, y);
-    while (hit && hit.shadowRoot && hit.shadowRoot !== root) {
-      root = hit.shadowRoot;
+    for (let inside; hit && (inside = rootOf(hit)) && inside !== root; ) {
+      root = inside;
       const inner = root.elementFromPoint(x, y);
       if (!inner || inner === hit) break;
       hit = inner;
     }
     return hit;
+  };
+  const pathFrom = (element) => {
+    const path = [];
+    for (let node = element; node; node = node.assignedSlot || node.parentNode || node.host || null) path.push(node);
+    return path;
+  };
+  // What may hold a closed shadow root, which only the debugger can open. Around
+  // the finger's own element, only a custom element is worth the question.
+  const mayHoldRoot = (node, innermost) => node.nodeType === 1 && !node.shadowRoot
+    && (node.localName.includes("-") || innermost && /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(node.localName));
+  // What the event is on, also inside the closed components that were opened to
+  // this script: the event itself ends at the outermost of them.
+  const pathOf = (event) => {
+    const path = event.composedPath();
+    return path[0].shadowRoot || !rootOf(path[0]) ? path : pathFrom(deepElementFromPoint(event.clientX, event.clientY));
   };
   const openShadowRootsAt = (x, y, extraNode) => {
     const roots = [];
@@ -583,7 +755,7 @@ function desktopTouchGestureSource(): string {
     answer.isLastDrawn = !!last;
     return { first: first || answer.first, last: last || answer.last };
   };
-  const readSelection = () => {
+  const ownSelection = () => {
     const active = deepActive();
     if (textControl(active)) {
       const start = active.selectionStart, end = active.selectionEnd;
@@ -591,12 +763,18 @@ function desktopTouchGestureSource(): string {
       const { first, last } = readControlSelection(active, start, end);
       return first && last ? { start: toTile(first), end: toTile(last), editable: writableControl(active) } : null;
     }
-    const selection = getSelection();
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
-    const range = selection.getRangeAt(0);
-    const first = caretBox(range, true), last = caretBox(range, false);
+    const marks = marked();
+    if (!marks || marks.collapsed) return null;
+    const first = caretBox(marks.range, true), last = caretBox(marks.range, false);
     if (!first || !last) return null;
-    return { start: toTile(first), end: toTile(last), editable: !!editableElement(range.commonAncestorContainer) };
+    return { start: toTile(first), end: toTile(last), editable: !!editableElement(marks.range.commonAncestorContainer) };
+  };
+  // An embed's comes with how it is shown, and not at all if that is unknown.
+  const readSelection = () => {
+    const selection = ownSelection();
+    if (!selection || !isEmbed) return selection;
+    const view = viewOf(window, null);
+    return view && { ...selection, view };
   };
   let reported = "null";
   const reportSelection = () => {
@@ -608,28 +786,69 @@ function desktopTouchGestureSource(): string {
     post({ type: "selection", selection });
   };
   const trusted = (listener) => (event) => { if (event.isTrusted) listener(event); };
+  // The frames of another origin the app was told of, by number.
+  const embeds = new Map();
+  let lastEmbed = 0;
+  const numberOf = (embed) => {
+    for (const [number, known] of embeds) {
+      if (known === embed) return number;
+      if (!known.isConnected) embeds.delete(number);
+    }
+    embeds.set(++lastEmbed, embed);
+    return lastEmbed;
+  };
   let watching = false;
+  // The one of them whose own document has the selection, and how it was last
+  // told to be shown.
+  let watchedEmbed = null;
+  let toldView = null;
+  const embedView = (number) => {
+    const embed = embeds.get(number);
+    return embed?.isConnected ? viewOf(window, embed) : null;
+  };
+  const reportEmbed = () => {
+    const view = embedView(watchedEmbed), json = JSON.stringify(view);
+    if (json === toldView) return;
+    toldView = json;
+    post({ type: "frameMoved", frame: watchedEmbed, view });
+  };
   let frame = 0;
+  const watched = () => {
+    if (watching) reportSelection();
+    if (watchedEmbed !== null) reportEmbed();
+  };
   const tick = () => {
     frame = 0;
-    if (!watching) return;
-    reportSelection();
+    if (!watching && watchedEmbed === null) return;
+    watched();
     frame = requestAnimationFrame(tick);
   };
-  const watched = () => { if (watching) reportSelection(); };
   document.addEventListener("selectionchange", trusted(watched), true);
   addEventListener("scroll", trusted(watched), true);
   if (window.visualViewport) {
     window.visualViewport.addEventListener("scroll", trusted(watched));
     window.visualViewport.addEventListener("resize", trusted(watched));
   }
+  addEventListener("blur", trusted(() => { if (watching) post({ type: "unfocused" }); }));
   // A font that arrives late changes the widths measured and nothing in the key.
   if (document.fonts) document.fonts.addEventListener("loadingdone", trusted(() => { controlSelection = null; }));
   let touching = false;
   let fingerAt = { x: 0, y: 0 };
   const noteFinger = ({ clientX, clientY }) => { fingerAt = { x: clientX, y: clientY }; };
   let singleTouchPrevented = false;
+  // What was asked about a closed root in this contact, and how that began.
+  let asked = { contact: 0, nodes: new Set(), event: null };
+  let liftedAt = -Infinity;
   let openGuard = null;
+  // From here a click is a person's again, also in the documents around.
+  const endOpenGuard = () => {
+    if (!openGuard) return;
+    openGuard.over = true;
+    if (openGuard.around) openGuard.around.over = true;
+    openGuard = null;
+  };
+  // Nobody can reach the guards around it once this document is gone.
+  addEventListener("pagehide", endOpenGuard);
   let motion = "idle";
   let expiry = null;
   const resetMotion = () => {
@@ -681,13 +900,21 @@ function desktopTouchGestureSource(): string {
       }, 0);
     }
     touching = true;
-    ++contact;
+    const held = ++contact;
     post({ type: "contact" });
-    if (openGuard && ++openGuard.touches > 1) openGuard = null;
+    learnRoots(event.composedPath());
+    // What a hold or a double tap marks in a closed component is only known
+    // once that is open to this script. A tap or a flick doesn't wait for it.
+    if (event.touches.length === 1 && event.composedPath().some((node, index) => mayHoldRoot(node, index === 0))) {
+      asked = { contact: held, nodes: new Set(), event };
+      setTimeout(() => { if (contact === held && touching) post({ type: "held" }); }, Date.now() - liftedAt < ${DOUBLE_TAP_MS} ? 0 : ${HELD_FINGER_MS});
+    }
+    if (openGuard && ++openGuard.touches > 1) endOpenGuard();
   }), true);
   for (const type of ["touchend", "touchcancel"]) addEventListener(type, trusted((event) => {
     if (event.touches.length !== 0) return;
     touching = false;
+    liftedAt = Date.now();
     if (type === "touchend" && motion === "moving") {
       motion = "released";
       expireIfStill();
@@ -700,7 +927,7 @@ function desktopTouchGestureSource(): string {
   // unless they cancelled it or wanted() says no by then.
   const raiseMenu = (event, link, image, wanted) => {
     const pressedContact = contact;
-    const path = event.composedPath();
+    const path = pathOf(event);
     const element = path.find((node) => node.nodeType === 1);
     const field = editableElement(path[0]);
     setTimeout(() => {
@@ -712,11 +939,13 @@ function desktopTouchGestureSource(): string {
         menuLinks.set(id, link);
         for (const old of menuLinks.keys()) if (menuLinks.size > 4) menuLinks.delete(old);
       }
+      const view = isEmbed ? viewOf(window, null) : null;
+      if (isEmbed && !view) return;
       const target = image ? "image" : link ? "link" : field ? "editable" : "text";
       const pressed = image || link || field || element || document.documentElement;
       let box = pressed.getBoundingClientRect();
-      const selection = getSelection();
-      if (target === "text" && selection && selection.rangeCount > 0 && !selection.isCollapsed) box = selection.getRangeAt(0).getBoundingClientRect();
+      const marks = target === "text" ? marked() : null;
+      if (marks && !marks.collapsed) box = marks.range.getBoundingClientRect();
       post({
         type: "menu",
         id,
@@ -725,6 +954,7 @@ function desktopTouchGestureSource(): string {
         linkText: link ? (link.innerText || link.textContent || "").trim().slice(0, ${MAX_LINK_TEXT_LENGTH}) : null,
         src: image ? url(image.currentSrc || image.src) : null,
         rect: toTile(box),
+        ...(isEmbed ? { view, at: { x: event.clientX, y: event.clientY } } : {}),
       });
       // The reader may have dropped the last report since, so an unchanged
       // selection is reported again for a new menu.
@@ -739,7 +969,7 @@ function desktopTouchGestureSource(): string {
       if (secondPress) secondPress.menu = event;
       return;
     }
-    const elements = event.composedPath().filter((node) => node.nodeType === 1);
+    const elements = pathOf(event).filter((node) => node.nodeType === 1);
     const link = elements.find((element) => (element.localName === "a" || element.localName === "area") && element.hasAttribute("href"));
     const image = elements.find((element) => element.localName === "img");
     raiseMenu(event, link, image, () => true);
@@ -824,26 +1054,35 @@ function desktopTouchGestureSource(): string {
     }
     return point.y;
   };
+  const within = (node, root) => {
+    for (let cur = node; cur; cur = parentOf(cur)) if (cur === root) return true;
+    return false;
+  };
+  // Returns 1 when the mark moved, -1 when it left its component, 0 otherwise.
   const markTo = (current, target) => {
     const { anchor } = current;
     target.y = besideBar(target, anchor.control || anchor.node);
     const shadowRoots = openShadowRootsAt(target.x, target.y, anchor.control || anchor.node);
+    learnRoots(shadowRoots);
     const position = shadowRoots.length > 0
       ? document.caretPositionFromPoint(target.x, target.y, { shadowRoots })
       : document.caretPositionFromPoint(target.x, target.y);
-    if (!position) return false;
+    if (!position) return !anchor.control && anchor.node.getRootNode().host ? -1 : 0;
     if (anchor.control) {
       const control = anchor.control;
-      if (position.offsetNode !== control || deepActive() !== control) return false;
+      if (position.offsetNode !== control || deepActive() !== control) return 0;
       const fixed = anchor.offset, moved = position.offset;
-      if (moved === fixed) return false;
+      if (moved === fixed) return 0;
       control.setSelectionRange(Math.min(fixed, moved), Math.max(fixed, moved), moved < fixed ? "backward" : "forward");
-      return true;
+      return 1;
     }
-    if (!anchor.node.isConnected) return false;
-    if (position.offsetNode === anchor.node && position.offset === anchor.offset) return false;
+    if (!anchor.node.isConnected) return 0;
+    // Of text marked in two components, Chrome would copy only what is in one.
+    const root = anchor.node.getRootNode();
+    if (root.host && position.offsetNode.getRootNode() !== root) return within(position.offsetNode, root) ? 0 : -1;
+    if (position.offsetNode === anchor.node && position.offset === anchor.offset) return 0;
     getSelection().setBaseAndExtent(anchor.node, anchor.offset, position.offsetNode, position.offset);
-    return true;
+    return 1;
   };
   const boxOf = (scroller) => visiblePart(scroller === document.scrollingElement ? null : scroller.getBoundingClientRect());
   // Where a finger marks that can lie outside of what it scrolls.
@@ -861,6 +1100,7 @@ function desktopTouchGestureSource(): string {
     // Only toward the edge the finger went to: it can have landed at one.
     if (Math.abs(current.y - current.from) < EDGE_TRAVEL) return;
     const down = current.y > current.from, inside = current.anchor.control || current.anchor.node;
+    const root = !current.anchor.control && inside.getRootNode();
     const finger = fromTile(current.x, current.y), edge = EDGE / view().scale;
     if (current.scrollers === null) current.scrollers = scrollersAround(inside);
     for (const around of current.scrollers) {
@@ -880,7 +1120,12 @@ function desktopTouchGestureSource(): string {
           current.scrollers = current.scrollers.filter((other) => other !== around);
           continue;
         }
-        markTo(current, targetIn(current, box));
+        // Once the scroll leaves the component, stop instead of scrolling on with nothing marked.
+        if (markTo(current, targetIn(current, box)) < 0 && root && root.host && !within(scroller, root)) {
+          scroller.scrollBy({ top: before - scrolledTo(scroller), behavior: "instant" });
+          current.at = current.scrolling = null;
+          return;
+        }
       }
       current.scrolling = scroller;
       current.owed = owed - step;
@@ -902,16 +1147,38 @@ function desktopTouchGestureSource(): string {
     }
     return null;
   };
+  // The documents around a link in an embed share a guard with no link: any
+  // click there is wrong. They hear nothing of a tap that lands right: the
+  // link's own guard ends theirs, and the app ends those in other processes.
   addEventListener("click", trusted((event) => {
     const guard = openGuard;
-    if (!guard || event.pointerType !== "touch") return;
-    openGuard = null;
-    const target = event.composedPath()[0];
-    if (target && target.nodeType === 1 && (target === guard.link || guard.link.contains(target))) return;
+    if (!guard || guard.over || event.pointerType !== "touch") return;
+    endOpenGuard();
+    const [target] = pathOf(event);
+    if (guard.link && target && target.nodeType === 1 && (target === guard.link || guard.link.contains(target))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    post({ type: "openMissed", id: guard.id });
+    post({ type: "openMissed", id: guard.id, ...(guard.link ? {} : { around: true }) });
   }), true);
+  // Guards \`win\`'s document and each around it that this script can reach.
+  const guardAround = (win, id) => {
+    const guard = { id, link: null, touches: 0, over: false };
+    for (; win; win = win.frameElement && win.parent) win.traycerTouchGesture?.guardWith(guard);
+    return guard;
+  };
+  const outermost = () => {
+    let win = window;
+    while (win.frameElement) win = win.parent;
+    return win;
+  };
+  // What is drawn there, also in the frames this script can reach.
+  const elementAt = (x, y) => {
+    const hit = deepElementFromPoint(x, y);
+    const box = hit?.localName === "iframe" ? frameBox(hit) : null;
+    let inner = null;
+    try { inner = box && hit.contentWindow.traycerTouchGesture; } catch {}
+    return inner ? inner.elementAt((x - box.x) / box.scale, (y - box.y) / box.scale) : hit;
+  };
 
   const findLinkOrImage = (node) => {
     for (let cur = node; cur; cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null) {
@@ -929,15 +1196,13 @@ function desktopTouchGestureSource(): string {
   const restoreSelectionBeforeLinkPress = () => {
     const before = selectionBeforeLinkPress;
     selectionBeforeLinkPress = null;
+    if (!before) return;
+    const { marks } = before, now = marked();
+    if (marks && now && samePlace(now.anchor, marks.anchor) && samePlace(now.focus, marks.focus)) return;
     const sel = getSelection();
-    if (!before || !sel) return;
-    if (
-      sel.anchorNode === before.anchorNode && sel.anchorOffset === before.anchorOffset &&
-      sel.focusNode === before.focusNode && sel.focusOffset === before.focusOffset
-    ) return;
-    if (before.anchorNode && before.focusNode && before.anchorNode.isConnected && before.focusNode.isConnected) {
+    if (marks && marks.anchor.node.isConnected && marks.focus.node.isConnected) {
       try {
-        sel.setBaseAndExtent(before.anchorNode, before.anchorOffset, before.focusNode, before.focusOffset);
+        sel.setBaseAndExtent(marks.anchor.node, marks.anchor.offset, marks.focus.node, marks.focus.offset);
         return;
       } catch {}
     }
@@ -995,10 +1260,7 @@ function desktopTouchGestureSource(): string {
       const hit = deepElementFromPoint(pt.x, pt.y) || document.documentElement;
       selectionBeforeLinkPress = null;
       if (findLinkOrImage(hit)) {
-        const sel = getSelection();
-        selectionBeforeLinkPress = sel
-          ? { anchorNode: sel.anchorNode, anchorOffset: sel.anchorOffset, focusNode: sel.focusNode, focusOffset: sel.focusOffset }
-          : null;
+        selectionBeforeLinkPress = { marks: marked() };
         return { allowed: true, clientX: visualX, clientY: visualY, hadFocus: false };
       }
       const editable = editableElement(hit);
@@ -1014,13 +1276,14 @@ function desktopTouchGestureSource(): string {
       const userSelect = (getComputedStyle(hit).userSelect || "auto").toLowerCase();
       if (userSelect !== "none" || editable) {
         const sel = getSelection();
-        const shadowRoots = openShadowRootsAt(pt.x, pt.y, hit);
+        learnRoots(openShadowRootsAt(pt.x, pt.y, hit));
+        const shadowRoots = connectedRoots(), marks = marked();
         const pos = shadowRoots.length > 0
           ? document.caretPositionFromPoint(pt.x, pt.y, { shadowRoots })
           : document.caretPositionFromPoint(pt.x, pt.y);
         let alreadyCovers = false;
-        if (sel && pos && sel.rangeCount > 0 && !sel.isCollapsed) {
-          const range = sel.getRangeAt(0), rect = range.getBoundingClientRect();
+        if (pos && marks && !marks.collapsed) {
+          const { range } = marks, rect = range.getBoundingClientRect();
           // The box around a selection of more rows than one has other text too.
           alreadyCovers =
             pt.x >= rect.left - 8 && pt.x <= rect.right + 8 && pt.y >= rect.top - 8 && pt.y <= rect.bottom + 8 &&
@@ -1043,6 +1306,18 @@ function desktopTouchGestureSource(): string {
       }
       return { allowed: true, clientX: visualX, clientY: visualY, hadFocus };
     },
+    // Each is asked about once in a contact, from the inside out.
+    closedHost: () => {
+      if (asked.contact !== contact) return null;
+      const { clientX, clientY } = asked.event.touches[0];
+      const host = pathFrom(deepElementFromPoint(clientX, clientY)).find((node, index) => !asked.nodes.has(node) && mayHoldRoot(node, index === 0));
+      asked.nodes.add(host);
+      return host ?? null;
+    },
+    enterClosedRoot: (root) => {
+      learnRoots([root]);
+      watched();
+    },
     read: readSelection,
     watch: (on) => {
       watching = on;
@@ -1058,10 +1333,59 @@ function desktopTouchGestureSource(): string {
         menuLink.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
         point = linkPoint(menuLink);
       }
-      if (point) openGuard = { id, link: menuLink, touches: 0 };
+      if (point) openGuard = { id, link: menuLink, touches: 0, over: false };
       return point;
     },
-    dropOpenGuard: (id) => { if (openGuard && openGuard.id === id) openGuard = null; },
+    // The same in an embed, in its own px and with how it is shown. Null too
+    // when a document around it shows something else there: \`scrolls\` brings
+    // it into view in all of them, which another process does a little later.
+    embeddedLinkPoint: (id, scrolls) => {
+      const menuLink = menuLinks.get(id);
+      if (!menuLink?.isConnected) { menuLinks.delete(id); return null; }
+      if (scrolls) menuLink.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      const point = linkPoint(menuLink), view = viewOf(window, null);
+      if (!point || !view) return null;
+      const outer = outermost();
+      let around = null;
+      if (outer !== window) {
+        const { offsetLeft, offsetTop } = outer.visualViewport;
+        const x = (view.x + point.x * view.scale) / view.zoom + offsetLeft, y = (view.y + point.y * view.scale) / view.zoom + offsetTop;
+        if (!pathFrom(outer.traycerTouchGesture?.elementAt(x, y)).includes(menuLink)) return null;
+        around = guardAround(window.parent, id);
+      }
+      openGuard = { id, link: menuLink, touches: 0, over: false, around };
+      return { ...point, view };
+    },
+    dropOpenGuard: (id) => {
+      if (openGuard && openGuard.id === id) endOpenGuard();
+    },
+    guardWith: (guard) => { openGuard = guard; },
+    elementAt,
+    // Of the outermost document this script can reach; null when that is the page.
+    outermostElement: () => {
+      const outer = outermost();
+      return outer === window.top ? null : outer.document.documentElement;
+    },
+    embedOf: (element) => {
+      const number = numberOf(element);
+      return { number, view: embedView(number) };
+    },
+    embedView,
+    watchEmbed: (number) => {
+      watchedEmbed = number;
+      toldView = null;
+      if (number === null) return;
+      reportEmbed();
+      if (!frame) frame = requestAnimationFrame(tick);
+    },
+    // Whether a tap at this point of the tile lands in that frame, for the
+    // "Open" of menu \`id\` in it.
+    facesEmbed: (number, x, y, id) => {
+      const embed = embeds.get(number), at = fromTile(x, y);
+      if (!embed || elementAt(at.x, at.y) !== embed) return false;
+      guardAround(embed.ownerDocument.defaultView, id);
+      return true;
+    },
     selectAll: () => {
       document.execCommand("selectAll");
       return readSelection();
@@ -1076,8 +1400,8 @@ function desktopTouchGestureSource(): string {
         let anchor;
         if (textControl(active)) anchor = { control: active, offset: which === "start" ? active.selectionEnd : active.selectionStart };
         else {
-          const range = getSelection().getRangeAt(0);
-          anchor = which === "start" ? { node: range.endContainer, offset: range.endOffset } : { node: range.startContainer, offset: range.startOffset };
+          const marks = marked();
+          anchor = which === "start" ? marks.end : marks.start;
         }
         drag = { which, dx: x - box.x, dy: y - (box.y + box.height / 2), anchor, from: y, x, y, at: null, owed: 0, scrollers: null, scrolling: null };
         return false;
@@ -1088,7 +1412,7 @@ function desktopTouchGestureSource(): string {
       current.y = y;
       if (phase === "end") drag = null;
       else if (!edgeFrame) edgeFrame = requestAnimationFrame(markAtEdge);
-      return markTo(current, targetIn(current, current.scrolling && boxOf(current.scrolling)));
+      return markTo(current, targetIn(current, current.scrolling && boxOf(current.scrolling))) > 0;
     },
     dropHandle: () => { drag = null; },
     edit: (action) => {
@@ -1099,8 +1423,8 @@ function desktopTouchGestureSource(): string {
           if (focus !== null) try { active.setSelectionRange(focus, focus); } catch {}
           return;
         }
-        const selection = getSelection();
-        if (selection && selection.rangeCount > 0 && selection.focusNode) selection.collapse(selection.focusNode, selection.focusOffset);
+        const marks = marked();
+        if (marks && marks.focus.node) getSelection().collapse(marks.focus.node, marks.focus.offset);
       };
       if (action === "clearSelection") { drag = null; collapseToFocus(); return null; }
       const dispatchClipboard = (type, target, initialText) => {
@@ -1121,8 +1445,7 @@ function desktopTouchGestureSource(): string {
       if (action === "copy") {
         const current = deepActive();
         const inControl = textControl(current);
-        const sel = inControl ? null : getSelection();
-        const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+        const marks = inControl ? null : marked();
         const copySnap = inControl
           ? {
               kind: "control",
@@ -1131,18 +1454,9 @@ function desktopTouchGestureSource(): string {
               start: current.selectionStart,
               end: current.selectionEnd,
             }
-          : range
-            ? {
-                kind: "range",
-                active: current,
-                startContainer: range.startContainer,
-                startOffset: range.startOffset,
-                endContainer: range.endContainer,
-                endOffset: range.endOffset,
-              }
-            : { kind: "none", active: current };
+          : { kind: marks ? "range" : "none", active: current };
         const before = selectedText();
-        const node = sel && sel.rangeCount > 0 ? (sel.anchorNode || range.commonAncestorContainer) : null;
+        const node = marks && marks.anchor.node;
         const target = inControl
           ? current
           : ((node && node.nodeType === 1 ? node : node && node.parentElement) || current || document.body || document.documentElement);
@@ -1157,9 +1471,8 @@ function desktopTouchGestureSource(): string {
           const c = copySnap.control;
           if (deepActive() !== c || !c.isConnected || c.value !== copySnap.value || c.selectionStart !== copySnap.start || c.selectionEnd !== copySnap.end) return null;
         } else if (copySnap.kind === "range") {
-          const afterSel = getSelection();
-          const afterRange = afterSel && afterSel.rangeCount > 0 ? afterSel.getRangeAt(0) : null;
-          if (!afterRange || textControl(deepActive()) || afterRange.startContainer !== copySnap.startContainer || afterRange.startOffset !== copySnap.startOffset || afterRange.endContainer !== copySnap.endContainer || afterRange.endOffset !== copySnap.endOffset || String(afterSel) !== before) return null;
+          const after = marked();
+          if (!after || textControl(deepActive()) || !sameMarks(after, marks) || String(getSelection()) !== before) return null;
         } else {
           return null;
         }
@@ -1182,8 +1495,8 @@ function desktopTouchGestureSource(): string {
         const c = snap.control;
         if (c.value === snap.value && c.selectionStart === snap.start && c.selectionEnd === snap.end) return null;
       } else {
-        const afterSel = getSelection();
-        if (afterSel && afterSel.rangeCount > 0 && !afterSel.isCollapsed && selectedText() === before) return null;
+        const after = marked();
+        if (after && !after.collapsed && selectedText() === before) return null;
       }
       return before;
     },
@@ -1212,18 +1525,25 @@ function desktopTouchGestureSource(): string {
 })();`;
 }
 
+const pointSchema = z.object({ x: z.number(), y: z.number() }).strict();
+
+// `view`: an embed's report is in its own px, and says how the embed is shown.
 const selectionSchema = z
   .object({
     start: browserFieldRectSchema,
     end: browserFieldRectSchema,
     editable: z.boolean(),
+    view: frameViewSchema.optional(),
   })
   .strict()
   .nullable();
+type ToldSelection = z.infer<typeof selectionSchema>;
 
 const reportSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ready") }).strict(),
   z.object({ type: z.literal("contact") }).strict(),
+  // The finger rests on what may be a closed component, or may end a double tap there.
+  z.object({ type: z.literal("held") }).strict(),
   z.object({ type: z.literal("glide"), active: z.boolean() }).strict(),
   z
     .object({
@@ -1234,15 +1554,34 @@ const reportSchema = z.discriminatedUnion("type", [
       linkText: z.string().max(MAX_LINK_TEXT_LENGTH).nullable(),
       src: z.string().max(MAX_URL_LENGTH).nullable(),
       rect: browserFieldRectSchema,
+      view: frameViewSchema.optional(),
+      // Where an embed's was pressed.
+      at: pointSchema.optional(),
     })
     .strict(),
   z
     .object({ type: z.literal("selection"), selection: selectionSchema })
     .strict(),
+  // `around`: in a document around the embed whose menu it is.
   z
-    .object({ type: z.literal("openMissed"), id: z.number().int().positive() })
+    .object({
+      type: z.literal("openMissed"),
+      id: z.number().int().positive(),
+      around: z.literal(true).optional(),
+    })
+    .strict(),
+  // The focus left a document whose selection is watched.
+  z.object({ type: z.literal("unfocused") }).strict(),
+  // A watched embed is shown in another way, or no longer.
+  z
+    .object({
+      type: z.literal("frameMoved"),
+      frame: z.number().int().positive(),
+      view: frameViewSchema.nullable(),
+    })
     .strict(),
 ]);
+type TouchReport = z.infer<typeof reportSchema>;
 
 const prepareLongPressResultSchema = z.object({
   result: z.object({
@@ -1258,6 +1597,10 @@ const prepareLongPressResultSchema = z.object({
   }),
 });
 
+const objectResultSchema = z.object({
+  result: z.object({ objectId: z.string() }),
+});
+
 type PreparedLongPress = z.infer<
   typeof prepareLongPressResultSchema
 >["result"]["value"];
@@ -1267,10 +1610,43 @@ const booleanResultSchema = z.object({
 });
 
 const pointResultSchema = z.object({
+  result: z.object({ value: pointSchema.nullable() }),
+});
+
+const embeddedPointResultSchema = z.object({
   result: z.object({
-    value: z.object({ x: z.number(), y: z.number() }).strict().nullable(),
+    value: z.object({ ...pointSchema.shape, view: frameViewSchema }).strict(),
   }),
 });
+
+const viewResultSchema = z.object({
+  result: z.object({ value: frameViewSchema.nullable() }),
+});
+
+const embedResultSchema = z.object({
+  result: z.object({
+    value: z
+      .object({
+        number: z.number().int().positive(),
+        view: frameViewSchema.nullable(),
+      })
+      .strict(),
+  }),
+});
+
+const nullResultSchema = z.object({
+  result: z.object({ value: z.null() }),
+});
+
+const frameNodeSchema = z.object({ node: z.object({ frameId: z.string() }) });
+
+const frameOwnerSchema = z.object({ backendNodeId: z.number().int() });
+
+const resolvedNodeSchema = z.object({
+  object: z.object({ objectId: z.string() }),
+});
+
+const worldSchema = z.object({ executionContextId: z.number().int() });
 
 const selectionResultSchema = z.object({
   result: z.object({ value: selectionSchema }),
@@ -1286,6 +1662,29 @@ function clipboardOutcome(text: string | null): BrowserTouchMenuOutcome | null {
     text.length > BROWSER_CLIPBOARD_TEXT_MAX_LENGTH
     ? null
     : { kind: "clipboard", text };
+}
+
+/** The documents around an embed's, from the outside in, and its own. */
+function documentsOf({
+  document,
+  within,
+}: EmbedSpeaker): readonly TouchedDocument[] {
+  return [...within.map((embed) => embed.document), document];
+}
+
+function zoomedView(view: FrameView | null, zoom: number): FrameView | null {
+  return view && { ...view, scale: view.scale * zoom };
+}
+
+function isSameDocument(
+  one: TouchedDocument | null,
+  other: TouchedDocument | null,
+): boolean {
+  return (
+    one !== null &&
+    one.sessionId === other?.sessionId &&
+    one.contextId === other?.contextId
+  );
 }
 
 function safeGuestUrl(raw: string | null): string | null {
@@ -1307,7 +1706,10 @@ export class DesktopTouchGestures {
   private readonly sinks = new Set<DesktopTouchGesturesObserverSink>();
   private unlistenBinding: (() => void) | null = null;
   private unlistenRenewed: (() => void) | null = null;
+  private unlistenDocumentsGone: (() => void) | null = null;
   private contextId: number | null = null;
+  /** The closed components under a finger that rests are open to the script. */
+  private closedRootsOpen: Promise<void> = Promise.resolve();
   /**
    * Whose glide reports count. The page glides on until the next one
    * commits, while everything asked of its world ends at the start.
@@ -1337,6 +1739,8 @@ export class DesktopTouchGestures {
   private selectionViewGeneration = 0;
   private opening: {
     readonly menuId: number;
+    /** Whose menu it was; null for the page's own. */
+    readonly speaker: EmbedSpeaker | null;
     aims: number;
     readonly stillValid: () => boolean;
   } | null = null;
@@ -1350,15 +1754,12 @@ export class DesktopTouchGestures {
   private owedTimer: NodeJS.Timeout | null = null;
   /** The embedded pages of other processes that have the script. */
   private readonly embeds = new Set<string>();
+  private landing: TouchLanding | null = null;
   /**
-   * Where the first finger went, and the document there once it says so. A busy
-   * page can first tell of the finger before, so the last one to say it counts.
+   * The embed whose menu was raised last: what the viewer sends of its menu and
+   * its handles goes there. Null is the page's own document.
    */
-  private landing: {
-    readonly sessionId: string | undefined;
-    readonly heard: PromiseWithResolvers<void>;
-    document: TouchedDocument | null;
-  } | null = null;
+  private speaker: EmbedSpeaker | null = null;
   private holdToken = 0;
   private contact: TouchContact | null = null;
   private activeHold: ActiveLongPressHold | null = null;
@@ -1384,6 +1785,11 @@ export class DesktopTouchGestures {
     this.unlistenBinding = port.onBindingCalled((params, sessionId) => {
       this.handleBindingCalled(params, sessionId);
     });
+    this.unlistenDocumentsGone = port.onDocumentsGone(
+      (sessionId, contextId) => {
+        this.documentsGone(sessionId, contextId);
+      },
+    );
     this.unlistenRenewed = port.onRenewed((attached) => {
       this.resetAttachment();
       if (attached && this.sinks.size > 0) {
@@ -1415,9 +1821,15 @@ export class DesktopTouchGestures {
     this.contact = null;
     this.longPressConsumedHold = false;
     this.dismissMenu();
-    this.opening = null;
+    this.endOpening();
     this.invalidatePendingSelection();
     this.hideHandles();
+    this.leaveEmbed();
+  }
+
+  private leaveEmbed(): void {
+    this.speaker = null;
+    this.landing = null;
   }
 
   /** The page that could still glide is gone. */
@@ -1442,24 +1854,27 @@ export class DesktopTouchGestures {
     this.longPressConsumedHold = false;
     this.setGliding(false);
     this.dismissMenu();
-    this.opening = null;
+    this.endOpening();
     this.dropHandleDrag();
     this.invalidatePendingSelection();
     this.hideHandles();
+    this.leaveEmbed();
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.dropHandleDrag();
+    this.endOpening();
     this.disposed = true;
     this.cancelLongPressHold();
     this.clearOwedSelection();
-    this.opening = null;
     this.sinks.clear();
     this.unlistenBinding?.();
     this.unlistenBinding = null;
     this.unlistenRenewed?.();
     this.unlistenRenewed = null;
+    this.unlistenDocumentsGone?.();
+    this.unlistenDocumentsGone = null;
     if (this.scriptId !== null && this.port.isReady()) {
       const id = this.scriptId;
       this.scriptId = null;
@@ -1770,11 +2185,19 @@ export class DesktopTouchGestures {
       }
       if (plan.previousContactCount === 0) {
         this.awaitingContact = true;
-        this.landing = {
-          sessionId,
-          heard: Promise.withResolvers(),
-          document: null,
-        };
+        // The page's own guard ends by itself at the next finger.
+        if ((this.opening?.speaker ?? null) !== null) this.endOpening();
+        const [at] = input.touchPoints;
+        this.landing =
+          at === undefined
+            ? null
+            : {
+                plan,
+                at,
+                heard: Promise.withResolvers(),
+                document: null,
+                within: null,
+              };
         this.dismissMenu();
         this.longPressConsumedHold = false;
       }
@@ -1792,12 +2215,13 @@ export class DesktopTouchGestures {
       input.type === "touchMove" &&
       contact !== null &&
       this.leavesMenu(input, contact, timestampSeconds);
-    // An embed has no menu here that its finger could leave: it scrolls on, and
-    // glides from its own lift.
+    // Without a menu there is none that a finger in an embed could leave: it
+    // scrolls on, and glides from its own lift.
     if (
       input.type === "touchMove" &&
       contact !== null &&
       contact.travel * this.heldScale > LONG_PRESS_SLOP_DIP &&
+      this.menu === null &&
       !this.isOwnPage(this.landing?.document ?? null)
     )
       this.longPressConsumedHold = false;
@@ -1934,16 +2358,14 @@ export class DesktopTouchGestures {
     this.handleDropGeneration += 1;
     // The page would scroll on for a finger that rested at its edge.
     if (isDragging && this.contextId !== null)
-      void this.port
-        .sendCommand(
-          "Runtime.evaluate",
-          {
-            contextId: this.contextId,
-            expression: "globalThis.traycerTouchGesture?.dropHandle()",
-          },
-          undefined,
-        )
-        .catch(() => undefined);
+      void this.evaluateIn(
+        this.speaker?.document ?? {
+          sessionId: undefined,
+          contextId: this.contextId,
+        },
+        "globalThis.traycerTouchGesture?.dropHandle()",
+        false,
+      ).catch(() => undefined);
   }
 
   refreshSelection(): Promise<void> {
@@ -2034,6 +2456,7 @@ export class DesktopTouchGestures {
         if (this.menu === menu) this.menu = null;
         this.opening = {
           menuId: menu.id,
+          speaker: this.speaker,
           aims: OPEN_LINK_AIMS,
           stillValid,
         };
@@ -2066,38 +2489,31 @@ export class DesktopTouchGestures {
       return;
     }
     if (!opening.stillValid()) {
-      this.opening = null;
+      this.endOpening();
       return;
     }
     opening.aims -= 1;
-    const point = await this.evaluateOpenLinkPoint(menuId);
-    if (point === null || !opening.stillValid()) {
-      this.opening = null;
-      if (point !== null) await this.dropOpenGuard(menuId);
-      return;
-    }
-    const pageScale = await this.port.readPageScale();
-    if (this.opening !== opening || !opening.stillValid()) {
+    const { speaker } = opening;
+    const tap =
+      speaker === null
+        ? await this.ownLinkTap(menuId)
+        : await this.embeddedLinkTap(speaker, menuId);
+    if (tap === null || this.opening !== opening || !opening.stillValid()) {
       if (this.opening === opening) this.opening = null;
-      await this.dropOpenGuard(menuId);
+      if (tap !== null) await this.dropOpenGuard(menuId, speaker);
       return;
     }
-    const mapped = mapTouchPointsForDispatch(
-      [{ id: 0, x: point.x, y: point.y }],
-      null,
-      pageScale,
-      this.port.readDensityScale(),
-    );
+    const { touchPoints, sessionId } = tap;
     const ts = this.port.now() / 1_000;
     try {
       await this.port.sendCommand(
         "Input.dispatchTouchEvent",
         {
           type: "touchStart",
-          touchPoints: mapped,
+          touchPoints,
           timestamp: ts,
         },
-        undefined,
+        sessionId,
       );
       await this.port.sendCommand(
         "Input.dispatchTouchEvent",
@@ -2106,20 +2522,155 @@ export class DesktopTouchGestures {
           touchPoints: [],
           timestamp: ts + 0.02,
         },
-        undefined,
+        sessionId,
       );
     } catch {
       if (this.opening === opening) this.opening = null;
-      await this.dropOpenGuard(menuId).catch(() => undefined);
+      await this.dropOpenGuard(menuId, speaker).catch(() => undefined);
     }
   }
 
+  private async ownLinkTap(menuId: number): Promise<LinkTap | null> {
+    const point = await this.evaluateOpenLinkPoint(menuId);
+    if (point === null) return null;
+    const pageScale = await this.port.readPageScale();
+    return this.tapOnPage(point, pageScale);
+  }
+
+  private tapOnPage(point: TilePoint, pageScale: number): LinkTap {
+    return {
+      touchPoints: mapTouchPointsForDispatch(
+        [{ id: 0, x: point.x, y: point.y }],
+        null,
+        pageScale,
+        this.port.readDensityScale(),
+      ),
+      sessionId: undefined,
+    };
+  }
+
+  /**
+   * Where a tap lands on that link in an embed now. Every document around it
+   * has to show the embed there, which is asked last: a tap sent to another
+   * process's page goes past what the page around it shows on top.
+   */
+  private async embeddedLinkTap(
+    speaker: EmbedSpeaker,
+    menuId: number,
+  ): Promise<LinkTap | null> {
+    const { landing } = this;
+    const { document } = speaker;
+    const pageScale = await this.port.readPageScale();
+    for (let attempt = 0; attempt < EMBEDDED_LINK_TRIES; attempt += 1) {
+      if (attempt > 1) await this.shownAsScrolled(speaker);
+      const answer = embeddedPointResultSchema.safeParse(
+        await this.evaluateIn(
+          document,
+          `globalThis.traycerTouchGesture?.embeddedLinkPoint(${menuId}, ${attempt === 1}) ?? null`,
+          false,
+        ),
+      );
+      if (!answer.success || attempt === 1) continue;
+      await this.readViews(speaker);
+      const { view: own, ...point } = answer.data.result.value;
+      const views = speaker.within.map(({ view }) => view);
+      const view = viewThrough([...views, own]);
+      if (view === null) continue;
+      const tile = outOfFrame(view, point);
+      if (!(await this.facesEmbeds(speaker, tile, menuId))) continue;
+      // A finger that landed meanwhile has its own click to keep.
+      if (this.landing !== landing) break;
+      if (document.sessionId === undefined)
+        return this.tapOnPage(
+          { x: tile.x / view.zoom, y: tile.y / view.zoom },
+          pageScale,
+        );
+      // From here to the outermost page of its own process.
+      const inProcess = viewThrough([
+        ...views.filter(
+          (_view, index) =>
+            speaker.within[index]?.document.sessionId === document.sessionId,
+        ),
+        own,
+      ]);
+      if (inProcess === null) continue;
+      const local = { id: 0, ...outOfFrame(inProcess, point) };
+      return {
+        touchPoints: mapTouchPointsForDispatch([local], [local], pageScale, 1),
+        sessionId: document.sessionId,
+      };
+    }
+    await this.dropOpenGuard(menuId, speaker);
+    return null;
+  }
+
+  /** Whether a tap at `tile` goes through every embed down to `speaker`. */
+  private async facesEmbeds(
+    { within }: EmbedSpeaker,
+    tile: TilePoint,
+    menuId: number,
+  ): Promise<boolean> {
+    let at = tile;
+    for (const { document, number, view } of within) {
+      const faces = booleanResultSchema.safeParse(
+        await this.evaluateIn(
+          document,
+          `globalThis.traycerTouchGesture?.facesEmbed(${number}, ${at.x}, ${at.y}, ${menuId}) ?? false`,
+          false,
+        ),
+      );
+      if (view === null || !faces.success || !faces.data.result.value)
+        return false;
+      at = intoFrame(view, at);
+    }
+    return true;
+  }
+
+  /**
+   * Settles once `speaker` and the documents around it are drawn where they
+   * have scrolled to, from the outside in.
+   */
+  private async shownAsScrolled(speaker: EmbedSpeaker): Promise<void> {
+    for (const { contextId, sessionId } of documentsOf(speaker))
+      await this.port
+        .sendCommand(
+          "Runtime.evaluate",
+          {
+            contextId,
+            expression: `new Promise((done) => { setTimeout(done, ${SCROLLED_INTO_VIEW_MS}, 0); requestAnimationFrame(() => requestAnimationFrame(() => done(0))); })`,
+            awaitPromise: true,
+          },
+          sessionId,
+        )
+        .catch(() => null);
+  }
+
   /** No tap follows, and the page would take the next one for it. */
-  private async dropOpenGuard(menuId: number): Promise<void> {
-    await this.evaluate(
-      `globalThis.traycerTouchGesture?.dropOpenGuard(${menuId})`,
-      false,
-    );
+  private async dropOpenGuard(
+    menuId: number,
+    speaker: EmbedSpeaker | null,
+  ): Promise<void> {
+    const expression = `globalThis.traycerTouchGesture?.dropOpenGuard(${menuId})`;
+    if (speaker === null) await this.evaluateInPage(expression, false);
+    else
+      await Promise.all(
+        documentsOf(speaker).map((document) =>
+          this.evaluateIn(document, expression, false),
+        ),
+      );
+  }
+
+  /**
+   * No click of "Open" is awaited any more. The documents around an embed
+   * would take a person's next one for it.
+   */
+  private endOpening(): void {
+    const { opening } = this;
+    this.opening = null;
+    if (opening !== null && opening.speaker !== null)
+      void this.dropOpenGuard(opening.menuId, opening.speaker).catch(
+        () => undefined,
+      );
   }
 
   private armLongPressHold(
@@ -2181,6 +2732,7 @@ export class DesktopTouchGestures {
     }
     this.activeHold = null;
     const { contact } = hold;
+    await this.closedRootsOpen;
     const prepared = await this.prepareLongPress(hold);
     if (
       prepared === null ||
@@ -2195,6 +2747,10 @@ export class DesktopTouchGestures {
     this.longPressConsumedHold = true;
     this.heldScale = hold.tileScale;
     this.heldFocusedField = prepared.hadFocus;
+    // The click doesn't wait for it, only a menu that comes of it.
+    const { landing } = this;
+    if (landing !== null && !this.isOwnPage(landing.document))
+      void this.embedsAround(landing);
     // The click can wait its turn among other input.
     const { resetGeneration, documentGeneration } = this;
     const refusal = (): string | null => {
@@ -2397,10 +2953,365 @@ export class DesktopTouchGestures {
     this.dropHandleDrag();
     this.invalidatePendingSelection();
     this.hideHandles();
+    this.leaveEmbed();
   }
 
   private async sendWatch(on: boolean): Promise<void> {
-    await this.evaluate(`globalThis.traycerTouchGesture?.watch(${on})`, false);
+    await Promise.all([
+      this.evaluate(`globalThis.traycerTouchGesture?.watch(${on})`, false),
+      ...(this.speaker?.within ?? []).map(({ document, number }) =>
+        this.evaluateIn(
+          document,
+          `globalThis.traycerTouchGesture?.watchEmbed(${on ? number : null})`,
+          false,
+        ),
+      ),
+    ]);
+  }
+
+  private async sendCommandTo(
+    { sessionId }: Pick<TouchedDocument, "sessionId">,
+    method: string,
+    params: Record<string, unknown>,
+  ): Promise<unknown> {
+    return await this.port
+      .sendCommand(method, params, sessionId)
+      .catch(() => null);
+  }
+
+  private embedsAround(
+    landing: TouchLanding,
+  ): Promise<readonly ShownEmbed[] | null> {
+    return (landing.within ??= this.findEmbedsAround(landing));
+  }
+
+  /**
+   * The embeds of another origin around the document under the finger, from the
+   * inside out. Its script reaches the documents of its own origin by itself.
+   */
+  private async findEmbedsAround({
+    document,
+    plan,
+  }: TouchLanding): Promise<readonly ShownEmbed[] | null> {
+    const within: ShownEmbed[] = [];
+    const outerFrames = [...plan.outerFrames];
+    let { rootFrameId } = plan;
+    let inner = document;
+    while (inner !== null && within.length < MAX_EMBED_DEPTH) {
+      const { sessionId } = inner;
+      const outermost = await this.evaluateObject(
+        inner,
+        "globalThis.traycerTouchGesture?.outermostElement()",
+      );
+      if (nullResultSchema.safeParse(outermost).success) return within;
+      const element = objectResultSchema.safeParse(outermost);
+      if (!element.success) return null;
+      const frameId = await this.frameOf(inner, element.data.result.objectId);
+      if (frameId === null) return null;
+      let shown: ShownEmbed | null = null;
+      if (frameId === rootFrameId) {
+        const outer = outerFrames.shift();
+        if (outer === undefined) return null;
+        ({ rootFrameId } = outer);
+        shown = await this.embedIn(
+          outer.sessionId,
+          outer.ownerNodeId,
+          outer.sessionId === undefined ? this.port.embedZoom() : 1,
+        );
+      } else {
+        const owner = frameOwnerSchema.safeParse(
+          await this.sendCommandTo(inner, "DOM.getFrameOwner", { frameId }),
+        );
+        if (owner.success)
+          shown = await this.embedIn(sessionId, owner.data.backendNodeId, 1);
+      }
+      if (shown === null) return null;
+      within.unshift(shown);
+      inner = shown.document;
+    }
+    return null;
+  }
+
+  /** The embed of that element, as the document it stands in shows it. */
+  private async embedIn(
+    sessionId: string | undefined,
+    backendNodeId: number,
+    zoom: number,
+  ): Promise<ShownEmbed | null> {
+    const session = { sessionId };
+    if (sessionId !== undefined) this.installInEmbed(sessionId);
+    const element = resolvedNodeSchema.safeParse(
+      await this.sendCommandTo(session, "DOM.resolveNode", { backendNodeId }),
+    );
+    if (!element.success) return null;
+    const { objectId } = element.data.object;
+    const root = objectResultSchema.safeParse(
+      await this.sendCommandTo(session, "Runtime.callFunctionOn", {
+        objectId,
+        functionDeclaration:
+          "function () { return this.ownerDocument.documentElement; }",
+      }),
+    );
+    this.release(session, objectId);
+    if (!root.success) return null;
+    const frameId = await this.frameOf(session, root.data.result.objectId);
+    if (frameId === null) return null;
+    const world = worldSchema.safeParse(
+      await this.sendCommandTo(session, "Page.createIsolatedWorld", {
+        frameId,
+        worldName: TOUCH_GESTURE_WORLD,
+      }),
+    );
+    if (!world.success) return null;
+    const document = { sessionId, contextId: world.data.executionContextId };
+    const own = resolvedNodeSchema.safeParse(
+      await this.sendCommandTo(session, "DOM.resolveNode", {
+        backendNodeId,
+        executionContextId: document.contextId,
+      }),
+    );
+    if (!own.success) return null;
+    const embed = embedResultSchema.safeParse(
+      await this.sendCommandTo(session, "Runtime.callFunctionOn", {
+        objectId: own.data.object.objectId,
+        functionDeclaration:
+          "function () { return globalThis.traycerTouchGesture?.embedOf(this); }",
+        returnByValue: true,
+      }),
+    );
+    this.release(session, own.data.object.objectId);
+    if (!embed.success) return null;
+    const { number, view } = embed.data.result.value;
+    return { document, number, zoom, view: zoomedView(view, zoom) };
+  }
+
+  /** The frame of a document, by its root element, which is let go. */
+  private async frameOf(
+    session: Pick<TouchedDocument, "sessionId">,
+    objectId: string,
+  ): Promise<string | null> {
+    const described = frameNodeSchema.safeParse(
+      await this.sendCommandTo(session, "DOM.describeNode", { objectId }),
+    );
+    this.release(session, objectId);
+    return described.success ? described.data.node.frameId : null;
+  }
+
+  private release(
+    session: Pick<TouchedDocument, "sessionId">,
+    objectId: string,
+  ): void {
+    void this.sendCommandTo(session, "Runtime.releaseObject", { objectId });
+  }
+
+  private evaluateObject(
+    { contextId, sessionId }: TouchedDocument,
+    expression: string,
+  ): Promise<unknown> {
+    return this.sendCommandTo({ sessionId }, "Runtime.evaluate", {
+      contextId,
+      expression,
+    });
+  }
+
+  /** What the document of an embed told. */
+  private embedTold(document: TouchedDocument, report: TouchReport): void {
+    const { landing } = this;
+    switch (report.type) {
+      case "held":
+        this.closedRootsOpen = this.openClosedRoots(document);
+        return;
+      case "menu": {
+        if (landing === null || !isSameDocument(document, landing.document))
+          return;
+        const toldAt = this.port.now();
+        // A lift ends nothing: the tab's own menu can come after it as well.
+        // Another finger, another page and a hand-back put another landing here.
+        void this.embedsAround(landing).then((within) => {
+          if (
+            within !== null &&
+            !this.disposed &&
+            this.landing === landing &&
+            this.port.now() - toldAt <= EMBED_PLACE_MS
+          )
+            this.embedMenuShown(landing, document, within, report);
+        });
+        return;
+      }
+      case "selection": {
+        const tell = (): void => {
+          const { speaker } = this;
+          if (speaker === null || !isSameDocument(document, speaker.document))
+            return;
+          this.selectionViewGeneration = this.viewGeneration;
+          this.setSelection(this.selectionOf(speaker, report.selection));
+        };
+        // Not before the menu it came with.
+        const within = landing?.within ?? null;
+        if (within === null) tell();
+        else void within.then(tell);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /** Shows an embed's menu where the page shows the embed, if that is known. */
+  private embedMenuShown(
+    { at: finger }: TouchLanding,
+    document: TouchedDocument,
+    within: readonly ShownEmbed[],
+    {
+      type: _type,
+      id,
+      view: own,
+      at,
+      ...menu
+    }: Extract<TouchReport, { readonly type: "menu" }>,
+  ): void {
+    const view = viewThrough([
+      ...within.map((embed) => embed.view),
+      own ?? null,
+    ]);
+    if (view === null || at === undefined) return;
+    const held = outOfFrame(view, at);
+    const { contact } = this;
+    if (
+      Math.hypot(held.x - finger.x * view.zoom, held.y - finger.y * view.zoom) >
+        HELD_PLACE_DIP ||
+      // It scrolls the embed already.
+      (contact !== null && contact.travel * view.zoom > LONG_PRESS_SLOP_DIP)
+    )
+      return;
+    this.speakFrom({ document, within, told: null });
+    this.menuShown({ ...menu, rect: boxOutOfFrame(view, menu.rect) }, id);
+  }
+
+  /** From here on `next` gets what the viewer sends; the last one's handles go. */
+  private speakFrom(next: EmbedSpeaker | null): void {
+    const { speaker } = this;
+    if (
+      speaker === null
+        ? next === null
+        : isSameDocument(speaker.document, next?.document ?? null)
+    ) {
+      if (speaker !== null && next !== null) speaker.within = next.within;
+      return;
+    }
+    this.hideHandles();
+    this.speaker = next;
+    this.selection = null;
+  }
+
+  private documentsGone(
+    sessionId: string | undefined,
+    contextId: number | null,
+  ): void {
+    const isGone = (document: TouchedDocument | null): boolean =>
+      document !== null &&
+      document.sessionId === sessionId &&
+      (contextId === null || document.contextId === contextId);
+    if (isGone(this.landing?.document ?? null)) this.landing = null;
+    const { speaker } = this;
+    const opened = this.opening?.speaker ?? null;
+    if (opened !== null && documentsOf(opened).some(isGone)) this.endOpening();
+    if (speaker === null || !documentsOf(speaker).some(isGone)) return;
+    this.dismissMenu();
+    this.hideHandles();
+    this.speaker = null;
+    this.selection = null;
+  }
+
+  /**
+   * The document with the selection lost the focus. A finger that landed in
+   * another one took it, as a tap elsewhere ends a selection on a phone;
+   * anything else that takes it, such as a player that starts, ends nothing.
+   */
+  private focusLeft(document: TouchedDocument): void {
+    const { landing } = this;
+    void landing?.heard.promise.then(() => {
+      const { contact } = this;
+      if (
+        this.landing !== landing ||
+        isSameDocument(document, landing.document) ||
+        !this.handlesShown ||
+        !(this.speaker === null
+          ? this.isOwnPage(document)
+          : isSameDocument(document, this.speaker.document)) ||
+        (contact !== null && contact.travel > LONG_PRESS_SLOP_DIP)
+      )
+        return;
+      void this.evaluateIn(
+        document,
+        'globalThis.traycerTouchGesture?.edit("clearSelection")',
+        false,
+      );
+      this.setSelection(null);
+      this.hideHandles();
+    });
+  }
+
+  private embedMoved(
+    document: TouchedDocument,
+    number: number,
+    view: FrameView | null,
+  ): void {
+    const { speaker } = this;
+    const embed = speaker?.within.find(
+      (shown) =>
+        shown.number === number && isSameDocument(shown.document, document),
+    );
+    if (speaker === null || embed === undefined) return;
+    embed.view = zoomedView(view, embed.zoom);
+    this.setSelection(this.selectionOf(speaker, speaker.told));
+  }
+
+  private viewOf(
+    { within }: EmbedSpeaker,
+    told: ToldSelection,
+  ): FrameView | null {
+    return viewThrough([
+      ...within.map((embed) => embed.view),
+      told?.view ?? null,
+    ]);
+  }
+
+  /** Notes what `speaker` told of its selection, and answers it in the tile's px. */
+  private selectionOf(
+    speaker: EmbedSpeaker | null,
+    told: ToldSelection,
+  ): TouchSelectionReport {
+    if (speaker !== null) speaker.told = told;
+    if (told === null) return null;
+    const { start, end, editable } = told;
+    if (speaker === null) return { start, end, editable };
+    const view = this.viewOf(speaker, told);
+    return (
+      view && {
+        start: caretOutOfFrame(view, start),
+        end: caretOutOfFrame(view, end),
+        editable,
+      }
+    );
+  }
+
+  /** Asks anew how the embeds around `speaker` are shown. */
+  private async readViews(speaker: EmbedSpeaker | null): Promise<void> {
+    await Promise.all(
+      (speaker?.within ?? []).map(async (embed) => {
+        const answer = viewResultSchema.safeParse(
+          await this.evaluateIn(
+            embed.document,
+            `globalThis.traycerTouchGesture?.embedView(${embed.number}) ?? null`,
+            false,
+          ),
+        );
+        embed.view = answer.success
+          ? zoomedView(answer.data.result.value, embed.zoom)
+          : null;
+      }),
+    );
   }
 
   private isOwnPage(document: TouchedDocument | null): boolean {
@@ -2454,14 +3365,56 @@ export class DesktopTouchGestures {
         };
   }
 
+  /** Opens the closed components under the finger to the page's script. */
+  private async openClosedRoots({
+    sessionId,
+    contextId,
+  }: TouchedDocument): Promise<void> {
+    const send = (method: string, params: Record<string, unknown>) =>
+      this.port.sendCommand(method, params, sessionId);
+    const kept: string[] = [];
+    try {
+      for (;;) {
+        const host = objectResultSchema.safeParse(
+          await send("Runtime.evaluate", {
+            contextId,
+            expression: "globalThis.traycerTouchGesture?.closedHost() ?? null",
+          }),
+        );
+        if (!host.success) return;
+        const { objectId } = host.data.result;
+        kept.push(objectId);
+        const root = await resolveClosedRoot(send, objectId, contextId);
+        if (root === null) continue;
+        kept.push(root);
+        await send("Runtime.callFunctionOn", {
+          objectId: root,
+          functionDeclaration:
+            "function () { globalThis.traycerTouchGesture?.enterClosedRoot(this); }",
+        });
+      }
+    } catch {
+      // The page moved on: there is nothing left to open.
+    } finally {
+      for (const objectId of kept)
+        void send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+    }
+  }
+
   private async evaluateMoveHandle(
     which: "start" | "end",
     phase: DesktopTouchHandlePhase,
     x: number,
     y: number,
   ): Promise<boolean> {
+    const { speaker } = this;
+    // While it moves, the documents around an embed tell of each change.
+    if (phase === "start") await this.readViews(speaker);
+    const view = speaker && this.viewOf(speaker, speaker.told);
+    if (speaker !== null && view === null) return false;
+    const at = view === null ? { x, y } : intoFrame(view, { x, y });
     const raw = await this.evaluate(
-      `globalThis.traycerTouchGesture?.moveHandle(${JSON.stringify(which)}, ${JSON.stringify(phase)}, ${x}, ${y}) ?? false`,
+      `globalThis.traycerTouchGesture?.moveHandle(${JSON.stringify(which)}, ${JSON.stringify(phase)}, ${at.x}, ${at.y}) ?? false`,
       false,
     );
     const parsed = booleanResultSchema.safeParse(raw);
@@ -2469,29 +3422,34 @@ export class DesktopTouchGestures {
   }
 
   private async evaluateReadSelection(): Promise<TouchSelectionReport> {
-    const raw = await this.evaluate(
-      "globalThis.traycerTouchGesture?.read() ?? null",
-      false,
-    );
+    const { speaker } = this;
+    const [raw] = await Promise.all([
+      this.evaluate("globalThis.traycerTouchGesture?.read() ?? null", false),
+      this.readViews(speaker),
+    ]);
+    if (this.speaker !== speaker) return this.selection;
     const parsed = selectionResultSchema.safeParse(raw);
     if (!parsed.success) return null;
-    this.selection = parsed.data.result.value;
-    return parsed.data.result.value;
+    this.selection = this.selectionOf(speaker, parsed.data.result.value);
+    return this.selection;
   }
 
   private async evaluateSelectAll(): Promise<TouchSelectionReport> {
+    const { speaker } = this;
     const raw = await this.evaluate(
       "globalThis.traycerTouchGesture?.selectAll() ?? null",
       false,
     );
     const parsed = selectionResultSchema.safeParse(raw);
-    return parsed.success ? parsed.data.result.value : null;
+    return parsed.success
+      ? this.selectionOf(speaker, parsed.data.result.value)
+      : null;
   }
 
   private async evaluateOpenLinkPoint(
     menuId: number,
   ): Promise<{ readonly x: number; readonly y: number } | null> {
-    const raw = await this.evaluate(
+    const raw = await this.evaluateInPage(
       `globalThis.traycerTouchGesture?.openLinkPoint(${menuId}) ?? null`,
       false,
     );
@@ -2517,7 +3475,28 @@ export class DesktopTouchGestures {
     );
   }
 
-  private async evaluate(
+  /** Asks the document whose menu or selection the viewer has. */
+  private evaluate(expression: string, userGesture: boolean): Promise<unknown> {
+    const { speaker } = this;
+    return speaker === null
+      ? this.evaluateInPage(expression, userGesture)
+      : this.evaluateIn(speaker.document, expression, userGesture);
+  }
+
+  private evaluateIn(
+    document: TouchedDocument,
+    expression: string,
+    userGesture: boolean,
+  ): Promise<unknown> {
+    return this.sendCommandTo(document, "Runtime.evaluate", {
+      contextId: document.contextId,
+      expression,
+      returnByValue: true,
+      ...(userGesture ? { userGesture: true } : {}),
+    });
+  }
+
+  private async evaluateInPage(
     expression: string,
     userGesture: boolean,
   ): Promise<unknown> {
@@ -2533,18 +3512,11 @@ export class DesktopTouchGestures {
       this.resetGeneration !== resetGeneration
     )
       return null;
-    return await this.port
-      .sendCommand(
-        "Runtime.evaluate",
-        {
-          contextId,
-          expression,
-          returnByValue: true,
-          ...(userGesture ? { userGesture: true } : {}),
-        },
-        undefined,
-      )
-      .catch(() => null);
+    return await this.evaluateIn(
+      { sessionId: undefined, contextId },
+      expression,
+      userGesture,
+    );
   }
 
   private async installWorld(): Promise<void> {
@@ -2668,15 +3640,40 @@ export class DesktopTouchGestures {
     const parsed = reportSchema.safeParse(decoded);
     if (!parsed.success) return;
     const executionContextId = params["executionContextId"];
+    const document = { sessionId, contextId: executionContextId };
+    const { landing, opening } = this;
     if (
       parsed.data.type === "contact" &&
-      this.landing !== null &&
-      this.landing.sessionId === sessionId
+      landing !== null &&
+      landing.plan.sessionId === sessionId
     ) {
-      this.landing.document = { sessionId, contextId: executionContextId };
-      this.landing.heard.resolve();
+      if (!isSameDocument(landing.document, document)) landing.within = null;
+      landing.document = document;
+      landing.heard.resolve();
     }
-    if (sessionId !== undefined) return;
+    if (parsed.data.type === "frameMoved") {
+      this.embedMoved(document, parsed.data.frame, parsed.data.view);
+      return;
+    }
+    if (parsed.data.type === "unfocused") {
+      this.focusLeft(document);
+      return;
+    }
+    if (parsed.data.type === "openMissed") {
+      const { id: missedId, around } = parsed.data;
+      const speaker = opening?.speaker ?? null;
+      if (
+        speaker === null
+          ? this.isOwnPage(document) && around !== true
+          : around === true || isSameDocument(document, speaker.document)
+      )
+        void this.run(() => this.aimOpenLink(missedId));
+      return;
+    }
+    if (sessionId !== undefined) {
+      this.embedTold(document, parsed.data);
+      return;
+    }
     if (parsed.data.type === "ready") {
       this.adoptContext(executionContextId);
       return;
@@ -2686,24 +3683,28 @@ export class DesktopTouchGestures {
         this.setGliding(parsed.data.active);
       return;
     }
-    if (executionContextId !== this.contextId) return;
+    if (executionContextId !== this.contextId) {
+      this.embedTold(document, parsed.data);
+      return;
+    }
     if (parsed.data.type === "contact") {
       this.awaitingContact = false;
       this.dismissMenu();
       return;
     }
+    if (parsed.data.type === "held") {
+      this.closedRootsOpen = this.openClosedRoots(document);
+      return;
+    }
     if (parsed.data.type === "menu") {
       if (this.awaitingContact) return;
-      const { type: _type, id, ...menu } = parsed.data;
+      const { type: _type, id, view: _view, at: _at, ...menu } = parsed.data;
+      this.speakFrom(null);
       this.menuShown(menu, id);
       return;
     }
-    if (parsed.data.type === "openMissed") {
-      const missedId = parsed.data.id;
-      void this.run(() => this.aimOpenLink(missedId));
-      return;
-    }
+    if (this.speaker !== null) return;
     this.selectionViewGeneration = this.viewGeneration;
-    this.setSelection(parsed.data.selection);
+    this.setSelection(this.selectionOf(null, parsed.data.selection));
   }
 }
