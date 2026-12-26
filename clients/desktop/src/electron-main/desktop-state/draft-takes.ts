@@ -138,6 +138,42 @@ export function prepareDraftTake(
   };
 }
 
+/** An edit made on a draft whose save has already reached main. */
+export function behindComposerSave(
+  row: Readonly<Record<string, unknown>>,
+  held: Readonly<Record<string, unknown>>,
+): boolean {
+  return (
+    row.generation !== row.syncedGeneration &&
+    typeof held.hostRevision === "number" &&
+    typeof row.hostRevision === "number" &&
+    held.hostRevision > row.hostRevision &&
+    (row.ownerHostId == null || held.ownerHostId === row.ownerHostId) &&
+    (row.hostRevision === 0 || held.numberedBy === row.numberedBy)
+  );
+}
+
+// Typing can overtake the notice of a save of the very edit it builds on.
+function withComposerBase(
+  row: Readonly<Record<string, unknown>>,
+  current: DraftTakeSlot | null,
+) {
+  if (!current?.editId || current.editId !== row.draftEditId) return row;
+  const held = parseMirroredDraftRow(current.row);
+  if (!held || !behindComposerSave(row, held)) return row;
+  return {
+    ...row,
+    ownerHostId: held.ownerHostId,
+    origin: held.origin,
+    numberedBy: held.numberedBy,
+    hostRevision: held.hostRevision,
+    desktopEditBase:
+      held.generation === held.syncedGeneration
+        ? held.content
+        : held.desktopEditBase,
+  };
+}
+
 /** Resolve an explicit edit onto the current slot after a take. */
 export function admitAuthoredDraftEdit(
   edit: AuthoredDraftEdit,
@@ -146,6 +182,10 @@ export function admitAuthoredDraftEdit(
   const row = parseMirroredDraftRow(edit.row);
   if (row === null) return null;
   const draftId = current?.draftId ?? edit.draftId;
+  const payload =
+    edit.address.kind === "chat-composer" && draftId === edit.draftId
+      ? withComposerBase(row, current)
+      : row;
   return {
     draftId,
     editId: authoredDraftEditId(edit),
@@ -153,7 +193,7 @@ export function admitAuthoredDraftEdit(
     leased: current?.leased === true,
     row:
       draftId === edit.draftId
-        ? JSON.stringify({ ...row, draftId })
+        ? JSON.stringify({ ...payload, draftId })
         : moveDraftPayload(row, draftId, edit.address.kind),
   };
 }

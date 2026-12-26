@@ -69,6 +69,7 @@ export async function openTwoWindows(before: JsonContent | null) {
     );
   return {
     saved,
+    computer,
     main,
     connect,
     openThird: () => harness.openRenderer(main, ledger, "w3"),
@@ -89,6 +90,7 @@ export async function openTwoWindows(before: JsonContent | null) {
         renderer: await harness.openRenderer(next, nextLedger, "w3"),
       };
     },
+    first,
     second,
     one,
     two,

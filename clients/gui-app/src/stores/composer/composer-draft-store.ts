@@ -2864,14 +2864,24 @@ function continuesComposerLine(
 
 function editAfterSync(
   current: DraftState,
+  sync: ComposerDraftSync,
   sameLine: boolean,
-  revision: number,
-  savedContent: JsonContent | undefined,
 ) {
-  return savedContent === undefined ||
-    (sameLine && current.hostRevision > revision)
-    ? {}
-    : editFrom(savedContent);
+  const { savedContent, savedEditId, hostRevision, collectedGeneration } = sync;
+  if (!acknowledgesComposerEdit(current, savedContent, savedEditId)) {
+    // An earlier save can establish a newer base. It cannot settle the
+    // visible edit or tell us what its writer saw when they began typing.
+    if (!sameLine || current.hostRevision >= hostRevision) return null;
+    return { clearDirty: false, edit: { [EDIT_BASE]: savedContent } };
+  }
+  if (collectedGeneration >= current.generation)
+    return { clearDirty: true, edit: editFrom(undefined) };
+  const edit =
+    savedContent === undefined ||
+    (sameLine && current.hostRevision > hostRevision)
+      ? {}
+      : editFrom(savedContent);
+  return { clearDirty: false, edit };
 }
 
 // A projection from another window starts its local generation at one.
@@ -2892,18 +2902,10 @@ function acknowledgesComposerEdit(
 
 function draftsWithSync(
   drafts: Partial<Record<string, DraftState>>,
-  {
-    draftId,
-    hostRevision,
-    collectedGeneration,
-    ownerHostId,
-    confirmedOwn,
-    savedContent,
-    savedEditId,
-    numberedBy,
-  }: ComposerDraftSync,
+  sync: ComposerDraftSync,
   installedAt: string | undefined,
 ): Partial<Record<string, DraftState>> {
+  const { draftId, hostRevision, ownerHostId, confirmedOwn, numberedBy } = sync;
   const found = installedAt ?? rowKeyIndex.find(drafts, draftId);
   if (found === undefined) return drafts;
   const current = drafts[found];
@@ -2919,21 +2921,19 @@ function draftsWithSync(
     current.generation > current.syncedGeneration
   )
     return drafts;
-  const clearDirty =
-    collectedGeneration >= current.generation &&
-    acknowledgesComposerEdit(current, savedContent, savedEditId);
   // The lookup above matched on `draftId`, so this row is the same draft
   // line the ACK names; clamping is safe within it and only within it. A
   // different owner is a different numbering and replaces rather than
   // clamps, exactly as landing does, and a null on either side is
   // "not known to be different" - which clamps, the safe half. So is the
   // cloud's count against the computer's own.
-  const sameLine = continuesComposerLine(current, { numberedBy, ownerHostId });
+  const sameLine = continuesComposerLine(current, sync);
+  const settled = editAfterSync(current, sync, sameLine);
+  if (!settled) return drafts;
+  const { clearDirty, edit } = settled;
   return withRowAt(drafts, found, {
     ...current,
-    ...(clearDirty
-      ? editFrom(undefined)
-      : editAfterSync(current, sameLine, hostRevision, savedContent)),
+    ...edit,
     origin: syncedOrigin(
       current,
       hostRevision,

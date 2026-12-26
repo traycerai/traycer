@@ -11,6 +11,7 @@ import {
 } from "@traycer-clients/shared/draft-take-operations";
 import {
   admitAuthoredDraftEdit,
+  behindComposerSave,
   draftRestoreVerdict,
   moveDraftPayload,
   prepareDraftTake,
@@ -310,7 +311,11 @@ interface WriteStreak {
 
 /** What an edit makes of the live record. */
 type RecordEditResult =
-  | { readonly kind: "set"; readonly value: DesktopStateRecordValue }
+  | {
+      readonly kind: "set";
+      readonly value: DesktopStateRecordValue;
+      readonly draftProjection?: true;
+    }
   | { readonly kind: "unchanged" }
   | { readonly kind: "refused"; readonly refusal: string };
 
@@ -1125,7 +1130,7 @@ export class DesktopStateService {
             }
           }
           return edit !== undefined
-            ? recordEditResult(this.editOutcome(unit, record, edit))
+            ? this.preferenceChange(unit, record, edit)
             : value === undefined
               ? { kind: "unchanged" as const }
               : { kind: "set" as const, value };
@@ -1134,6 +1139,45 @@ export class DesktopStateService {
         () => admit(request.id),
       );
     });
+  }
+
+  private preferenceChange(
+    unit: RecordUnit,
+    before: DesktopStateRecordValue | null,
+    edit: PreferenceEdit,
+  ): RecordEditResult {
+    const result = recordEditResult(this.editOutcome(unit, before, edit));
+    if (result.kind !== "set" || unit.route.file !== "composer-drafts-by-task")
+      return result;
+    // A save goes through preference storage, unlike a keystroke. Project
+    // the accepted row too, so the next writer starts on the saved text.
+    const previous = asRecordValue(
+      asRecordValue(before?.state ?? null)?.drafts ?? null,
+    );
+    const next = asRecordValue(
+      asRecordValue(result.value.state ?? null)?.drafts ?? null,
+    );
+    for (const { path } of edit.fields) {
+      const [map, key] = path;
+      if (
+        map !== "drafts" ||
+        key === undefined ||
+        previous?.[key] === next?.[key]
+      )
+        continue;
+      const old = parseMirroredDraftRow(previous?.[key]);
+      const row = parseMirroredDraftRow(next?.[key]);
+      if (
+        old?.draftEditId &&
+        row?.draftEditId === old.draftEditId &&
+        row.draftId === old.draftId &&
+        old.generation !== old.syncedGeneration &&
+        (row.generation === row.syncedGeneration ||
+          row.hostRevision !== old.hostRevision)
+      )
+        return { ...result, draftProjection: true };
+    }
+    return result;
   }
 
   private mayReleaseLandingSlot(unit: RecordUnit, slot: string): boolean {
@@ -4002,7 +4046,12 @@ export class DesktopStateService {
         applied = { outcome: "refused", refusal: result.refusal };
         break;
     }
-    const published = this.publishRecord(requestId, unit, applied, false);
+    const published = this.publishRecord(
+      requestId,
+      unit,
+      applied,
+      result.kind === "set" && result.draftProjection === true,
+    );
     return { applied, published };
   }
 
@@ -4996,6 +5045,18 @@ export class DesktopStateService {
               ? "chat-composer"
               : null;
         if (kind === null) return true;
+        // The preference copy of an authored edit can follow its slot
+        // write. Do not undo the newer base main carried into that edit.
+        if (
+          kind === "chat-composer" &&
+          current?.draftEditId &&
+          current.draftEditId === row?.draftEditId &&
+          current.draftId === row.draftId &&
+          behindComposerSave(row, current) &&
+          !jsonValuesEqual(current.desktopEditBase, row.desktopEditBase) &&
+          jsonValuesEqual(current.content, row.content)
+        )
+          return false;
         const slot = this.draftTakeSlots.get(draftTakeSlotKey({ kind, key }));
         if (slot === undefined) return true;
         // A send leaves its box an id for the next text typed there. Until an
