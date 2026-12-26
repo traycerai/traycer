@@ -145,13 +145,39 @@ async function selectRecords(
   return records;
 }
 
-/** Opens a records stream on the line `pair` selects. */
+/** Opens a records stream on the line `pair` selects and declares it. */
 function openCurrent(
   records: RecordedSession,
   pair: "state1" | "state2Index1" | null,
 ): void {
-  if (pair === "state2Index1") openOn(records, 2, 0);
-  else openOn(records, 1, 7);
+  declareRecords(records, pair === "state2Index1" ? 2 : 1);
+}
+
+/**
+ * Opens a selected records stream and sends the one declaration it is licensed
+ * for, asserting the line it was pinned to. Returns the params declared.
+ */
+function declareRecords(records: RecordedSession, major: 1 | 2): unknown {
+  expect(records.requiredVersion?.major).toBe(major);
+  openOn(records, major, major === 1 ? 7 : 0);
+  const declared = records.declare();
+  expect(declared).not.toBeNull();
+  return declared;
+}
+
+/**
+ * A fresh reconnect asks a spent stream to declare again. The transport ends it
+ * and the worker takes the selection on a new stream, returned unopened.
+ */
+async function redeclareRecords(
+  rig: RecordsWorker,
+  spent: RecordedSession,
+): Promise<RecordedSession> {
+  expect(spent.declare()).toBeNull();
+  await rig.settle();
+  const next = rig.latest(RECORDS);
+  expect(next).not.toBe(spent);
+  return next;
 }
 
 describe("the runtime worker host in a worker realm", () => {
@@ -343,7 +369,7 @@ describe("artifact record modes in the worker", () => {
       await rig.settle();
       const v2 = rig.latest(RECORDS);
       expect(v2).not.toBe(v1);
-      expect(v2.readParams()).toEqual({
+      expect(declareRecords(v2, 2)).toEqual({
         epicId: "worker-records-task",
         resume: null,
       });
@@ -354,7 +380,6 @@ describe("artifact record modes in the worker", () => {
       expect(rig.view().deletedArtifacts?.allIds).toEqual(["retired"]);
       expect(rig.view().artifactRecordMode).toBeNull();
 
-      openOn(v2, 2, 0);
       v1.emitFrame(
         { ...stateSnapshot(EPOCH, "Late records"), ...LEGACY_ROWS },
         null,
@@ -376,7 +401,7 @@ describe("artifact record modes in the worker", () => {
       const awaitingState1 = rig.latest(RECORDS);
       openOn(awaitingState1, 2, 0);
       // The stream's open read refuses a line the task did not select.
-      expect(() => awaitingState1.readParams()).toThrow(
+      expect(() => awaitingState1.declare()).toThrow(
         "The transport changed the task's selected state line",
       );
       awaitingState1.emitFrame(stateSnapshot(back, "Wrong major"), null);
@@ -387,9 +412,9 @@ describe("artifact record modes in the worker", () => {
       rig.recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
       awaitingState1.emitStatus("reconnecting", null);
       await rig.settle();
-      openOn(awaitingState1, 1, 7);
-      expect(awaitingState1.readParams()).toMatchObject({ resume: null });
-      awaitingState1.emitFrame(
+      const state1Again = await redeclareRecords(rig, awaitingState1);
+      expect(declareRecords(state1Again, 1)).toMatchObject({ resume: null });
+      state1Again.emitFrame(
         { ...stateSnapshot(back, "Whole tree again"), ...LEGACY_ROWS },
         null,
       );
@@ -427,10 +452,10 @@ describe("artifact record modes in the worker", () => {
 
       records.emitStatus("reconnecting", null);
       await rig.settle();
-      expect(records.readParams()).toMatchObject({
+      const redeclared = await redeclareRecords(rig, records);
+      expect(declareRecords(redeclared, 2)).toMatchObject({
         resume: projectedPosition(EPOCH, 4),
       });
-      openOn(records, 2, 0);
       rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
       await rig.settle();
       expect(rig.view().artifactRecordMode).toBeNull();
@@ -451,7 +476,7 @@ describe("artifact record modes in the worker", () => {
       await rig.settle();
       expect(rig.writes).toEqual([]);
 
-      resumeState(records, EPOCH, 4);
+      resumeState(redeclared, EPOCH, 4);
       await rig.settle();
       expect(rig.view().artifactRecordMode).toMatchObject({
         pair: "state2Index1",
@@ -498,12 +523,11 @@ describe("artifact record modes in the worker", () => {
       await rig.settle();
       const replay = rig.latest(RECORDS);
       expect(replay).not.toBe(records);
-      expect(replay.readParams()).toMatchObject({
+      expect(declareRecords(replay, 2)).toMatchObject({
         resume: projectedPosition(EPOCH, 4),
       });
       expect(rig.view().epic?.title).toBe("Before gap");
       expect(rig.view().artifactRecordMode).toBeNull();
-      openOn(replay, 2, 0);
       resumeState(replay, EPOCH, 4);
       sendDelta(replay, 5, "Replayed");
       await rig.settle();
@@ -556,10 +580,10 @@ describe("fresh status and records on an open task", () => {
       // This re-declare starts while status is still current for EPOCH.
       initial.emitStatus("reconnecting", null);
       await rig.settle();
-      initial.readParams();
+      const racing = await redeclareRecords(rig, initial);
+      declareRecords(racing, 2);
       rig.status.emitStatus("reconnecting", null);
-      openOn(initial, 2, 0);
-      initial.emitFrame(stateSnapshot(EPOCH, "Early records"), null);
+      racing.emitFrame(stateSnapshot(EPOCH, "Early records"), null);
       await rig.settle();
       expect(rig.view().artifactRecordMode).toBeNull();
       expect(rig.view().epic?.title).toBe("Initial metadata");
@@ -568,7 +592,7 @@ describe("fresh status and records on an open task", () => {
       rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
       await rig.settle();
       const retried = rig.latest(RECORDS);
-      expect(retried).not.toBe(initial);
+      expect(retried).not.toBe(racing);
       openOn(retried, 2, 0);
       retried.emitFrame(
         {
@@ -659,16 +683,17 @@ describe("fresh status and records on an open task", () => {
           records.emitStatus("reconnecting", null);
         }
         await rig.settle();
-        records.readParams();
-        refuseRecords(records);
+        const redeclared = await redeclareRecords(rig, records);
+        declareRecords(redeclared, 2);
+        refuseRecords(redeclared);
         rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
         await rig.settle();
-        expect(rig.sessions(RECORDS)).toHaveLength(1);
+        expect(rig.sessions(RECORDS)).toHaveLength(2);
         expect(rig.view().snapshotFetchError).toBeNull();
 
         rig.status.emitFrame(statusSnapshot(OTHER, "state2Index1"), null);
         await rig.settle();
-        expect(rig.sessions(RECORDS)).toHaveLength(2);
+        expect(rig.sessions(RECORDS)).toHaveLength(3);
       } finally {
         rig.handle.dispose();
       }
@@ -801,13 +826,13 @@ describe("fresh status and records on an open task", () => {
 
         records.emitStatus("reconnecting", null);
         await rig.settle();
-        expect(records.readParams()).toMatchObject({
+        const redeclared = await redeclareRecords(rig, records);
+        expect(declareRecords(redeclared, major)).toMatchObject({
           resume:
             major === 1
               ? { authorityEpoch: EPOCH, position: 4 }
               : projectedPosition(EPOCH, 4),
         });
-        openOn(records, major, major === 1 ? 7 : 0);
         await expect(
           rig.handle.port.call(
             "command/adopt-replacement",
@@ -846,13 +871,12 @@ describe("fresh status and records on an open task", () => {
           ),
         ).resolves.toEqual({ accepted: true });
 
-        resumeState(records, EPOCH, 4);
+        resumeState(redeclared, EPOCH, 4);
         await rig.settle();
         expect(rig.writes).toEqual([]);
         const full = rig.latest(RECORDS);
-        expect(full).not.toBe(records);
-        expect(full.readParams()).toMatchObject({ resume: null });
-        openOn(full, major, major === 1 ? 7 : 0);
+        expect(full).not.toBe(redeclared);
+        expect(declareRecords(full, major)).toMatchObject({ resume: null });
         const peer = laterStateSnapshot(EPOCH, "Peer title");
         full.emitFrame(major === 1 ? { ...peer, ...LEGACY_ROWS } : peer, null);
         await rig.settle();
@@ -900,8 +924,7 @@ it("waits for a whole records lead when a paired task re-declares to an older pe
     await rig.settle();
     const whole = rig.latest(RECORDS);
     expect(whole).not.toBe(records);
-    expect(whole.readParams()).toMatchObject({ resume: null });
-    openOn(whole, 1, 7);
+    expect(declareRecords(whole, 1)).toMatchObject({ resume: null });
     await rig.settle();
     expect(rig.view().artifactRecordMode).toBeNull();
     expect(rig.writes).toEqual([]);
@@ -919,10 +942,10 @@ it("waits for a whole records lead when a paired task re-declares to an older pe
 
     whole.emitStatus("reconnecting", null);
     await rig.settle();
-    expect(whole.readParams()).toMatchObject({
+    const resumed = await redeclareRecords(rig, whole);
+    expect(declareRecords(resumed, 1)).toMatchObject({
       resume: { authorityEpoch: EPOCH, position: 4 },
     });
-    openOn(whole, 1, 7);
     await expect(
       rig.handle.port.call(
         "command/enqueue",
@@ -938,7 +961,7 @@ it("waits for a whole records lead when a paired task re-declares to an older pe
     ).resolves.toMatchObject({ outcome: "enqueued" });
     await rig.settle();
     expect(rig.writes).toHaveLength(1);
-    resumeState(whole, EPOCH, 4);
+    resumeState(resumed, EPOCH, 4);
     await rig.settle();
     expect(
       rig.writes,
@@ -1009,8 +1032,7 @@ it.each(["records first", "status first"] as const)(
       await rig.settle();
       const current = rig.latest(RECORDS);
       expect(current).not.toBe(records);
-      expect(current.readParams()).toMatchObject({ resume: null });
-      openOn(current, 1, 7);
+      expect(declareRecords(current, 1)).toMatchObject({ resume: null });
       current.emitFrame(snapshot, null);
       await rig.settle();
       expect(rig.view().epic?.title).toBe("New whole task");
@@ -1047,8 +1069,7 @@ it("keeps the downgraded lanes on an editor to owner grant and drains after reco
     await rig.settle();
     const whole = rig.latest(RECORDS);
     expect(whole).not.toBe(records);
-    expect(whole.readParams()).toMatchObject({ resume: null });
-    openOn(whole, 1, 7);
+    expect(declareRecords(whole, 1)).toMatchObject({ resume: null });
     whole.emitFrame(
       { ...stateSnapshot(EPOCH, "Task title"), ...LEGACY_ROWS },
       null,
@@ -1100,13 +1121,14 @@ it("opens a legacy records subscription after a modern refusal when the status e
 
     records.emitStatus("reconnecting", null);
     await rig.settle();
-    expect(records.readParams()).toMatchObject({
+    const redeclared = await redeclareRecords(rig, records);
+    expect(declareRecords(redeclared, 2)).toMatchObject({
       resume: projectedPosition(EPOCH, 4),
     });
-    refuseRecords(records);
+    refuseRecords(redeclared);
     rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
     await rig.settle();
-    expect(rig.sessions(RECORDS)).toHaveLength(1);
+    expect(rig.sessions(RECORDS)).toHaveLength(2);
 
     rig.recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
     rig.status.emitStatus("reconnecting", null);
@@ -1114,9 +1136,8 @@ it("opens a legacy records subscription after a modern refusal when the status e
     rig.status.emitFrame(statusSnapshot(OTHER, null), null);
     await rig.settle();
     const legacy = rig.latest(RECORDS);
-    expect(legacy).not.toBe(records);
-    expect(legacy.readParams()).toMatchObject({ resume: null });
-    openOn(legacy, 1, 7);
+    expect(legacy).not.toBe(redeclared);
+    expect(declareRecords(legacy, 1)).toMatchObject({ resume: null });
     legacy.emitFrame(
       { ...stateSnapshot(OTHER, "Legacy task"), ...LEGACY_ROWS },
       null,
