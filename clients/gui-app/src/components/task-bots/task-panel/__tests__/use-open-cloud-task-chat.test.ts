@@ -127,4 +127,25 @@ describe("useOpenCloudTaskChat", () => {
     ]);
     expect(selectedInstanceIds(tabId)).toEqual(["pre-head"]);
   });
+
+  it("does not give up the bot's copy for a tab another owner holds at its address", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(TASK_ID, "Task");
+    store.openBotsPaneTileInTab(tabId, SAVED_COPY);
+    store.openBotsPaneTileInTab(tabId, {
+      id: "their-bot",
+      instanceId: "other-owner",
+      type: "chat",
+      name: "Another owner's",
+      hostId: "their-host",
+      ownerUserId: "someone-else",
+    });
+
+    pressRow(UNPUBLISHED_BOT);
+
+    expect(tilesOf(tabId)).toMatchObject([
+      { type: "published-chat", ownerUserId: "teammate" },
+      { instanceId: "other-owner", ownerUserId: "someone-else" },
+    ]);
+  });
 });

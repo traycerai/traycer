@@ -128,6 +128,7 @@ import {
   TILE_NOT_PLACED,
   type PlacedCanvas,
   type TilePlacement,
+  findAddressTile,
   findPaneTabForRef,
   findPaneTabForRefExcept,
   promotePreview,
@@ -175,6 +176,7 @@ import {
   isChatOpeningTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
+  isPublishedChatTileRef,
   makeOpenableNodeRef,
   type ChatTabTileRef,
   type EdgeDropPosition,
@@ -987,7 +989,8 @@ export interface EpicCanvasStore {
    * Back/Forward entry that resurrected the stale copy over the live chat
    * would recreate the trap this replaces. No-op when the instance is not a
    * tab of that pane (the canvas renders a copy over a live ref without the
-   * copy ever being in the store).
+   * copy ever being in the store), and when only another person's chat could
+   * take the copy's place.
    */
   replacePublishedChatTileInTab: (
     tabId: string,
@@ -1662,7 +1665,8 @@ function updateTabCanvas(
 /**
  * The phone's second slots once `removedInstanceId` has given way to
  * `liveRef` on `canvas`: a slot that named it names the tile that took over,
- * so the split stays.
+ * so the split stays. A tile already on the canvas was asked for, so it is not
+ * the slot's own preview.
  */
 function secondaryTilesAfterReplace(
   state: EpicCanvasStore,
@@ -1683,10 +1687,38 @@ function secondaryTilesAfterReplace(
     return slots;
   const survivor = findPaneTabForRef(canvas, replaced.liveRef);
   if (survivor === null) return slots;
+  const { instanceId } = survivor;
+  const wasOpen =
+    state.canvasByTabId[replaced.tabId]?.tilesByInstanceId[instanceId] !==
+    undefined;
   return {
     ...slots,
-    [replaced.tabId]: { ...held, instanceId: survivor.instanceId },
+    [replaced.tabId]: {
+      instanceId,
+      transient: held.transient && !wasOpen,
+    },
   };
+}
+
+/**
+ * Whether the published copy `copyInstanceId` would give way to another
+ * person's chat: a `liveRef` that names no owner matches every tab at its
+ * address, whoever's that is.
+ */
+function copyYieldsToOtherOwner(
+  canvas: EpicCanvasState | undefined,
+  copyInstanceId: string,
+  liveRef: EpicCanvasTileRef,
+): boolean {
+  const copy = canvas?.tilesByInstanceId[copyInstanceId];
+  return (
+    canvas !== undefined &&
+    copy !== undefined &&
+    isPublishedChatTileRef(copy) &&
+    liveRef.type === "chat" &&
+    liveRef.ownerUserId === undefined &&
+    findAddressTile(canvas, liveRef, copy.ownerUserId).foreign
+  );
 }
 
 /**
@@ -3948,7 +3980,12 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           publishedInstanceId,
           liveRef,
         ) => {
-          if (isModalPane(get(), tabId, paneId)) {
+          const inModal = isModalPane(get(), tabId, paneId);
+          const { canvasByTabId, modalCanvasByTabId } = get();
+          const holder = (inModal ? modalCanvasByTabId : canvasByTabId)[tabId];
+          if (copyYieldsToOtherOwner(holder, publishedInstanceId, liveRef))
+            return;
+          if (inModal) {
             set((state) =>
               updateModalCanvas(state, tabId, (canvas) =>
                 replaceTab(canvas, paneId, publishedInstanceId, liveRef),

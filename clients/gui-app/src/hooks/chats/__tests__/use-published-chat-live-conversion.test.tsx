@@ -135,6 +135,52 @@ describe("usePublishedChatLiveConversion while the owner's computer is away", ()
     ).toMatchObject({ type: "chat", id: COPY.chatId });
   });
 
+  it("does not make the chat's own tab the phone's preview when the copy there gives way to it", () => {
+    const tabId = openTaskWithCopy();
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(
+      tabId,
+      makeOpenableNodeRef({
+        id: COPY.chatId,
+        instanceId: "kept-tab",
+        type: "chat",
+        name: "Their bot",
+        hostId: COPY.ownerHostId,
+      }),
+    );
+    store.openTileInTab(
+      tabId,
+      makeOpenableNodeRef({
+        id: "my-bot",
+        instanceId: "my-bot-tab",
+        type: "chat",
+        name: "My bot",
+        hostId: "my-host",
+      }),
+    );
+    store.setMobileSecondaryTile(tabId, {
+      instanceId: COPY.instanceId,
+      transient: true,
+    });
+
+    tabsAfterRender(tabId, {
+      poolState: "offline",
+      isTeammateCloudCopy: true,
+      ownerRefusesStore: false,
+    });
+    expect(
+      useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId],
+    ).toEqual({ instanceId: "kept-tab", transient: false });
+
+    store.setMobileSecondaryTile(tabId, null);
+    expect(
+      Object.keys(
+        useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
+          {},
+      ).toSorted(),
+    ).toEqual(["kept-tab", "my-bot-tab"]);
+  });
+
   it("gives way to the chat's own tab when that was opened before the copy existed", () => {
     const tabId = openTaskWithCopy();
     const store = useEpicCanvasStore.getState();

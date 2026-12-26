@@ -120,4 +120,29 @@ describe("openTileWithNavigation onto a chat open as its published copy", () => 
       "published-chat:Their bot",
     ]);
   });
+
+  it("keeps the copy when the open is refused for another owner's tab at the address", () => {
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(EPIC_ID, "Task");
+    store.openTileInTab(tabId, savedCopy(OWNER_ID, OWNER_HOST_ID));
+    store.openTileInTab(tabId, {
+      ...THEIR_CHAT,
+      instanceId: "instance-other-owner",
+      name: "Another owner's",
+      ownerUserId: "someone-else",
+    });
+    const before = tabKinds(tabId);
+
+    openTileWithNavigation(
+      {
+        ...tileIntent(THEIR_CHAT, { epicId: EPIC_ID }, "explicit", "direct_ui"),
+        addressOwnerUserId: OWNER_ID,
+      },
+      (_epicId, _tabId, prepare) => prepare(),
+      { ...MANUAL_TILE_OPEN, provenance: "user" },
+    );
+
+    expect(before).toHaveLength(2);
+    expect(tabKinds(tabId)).toEqual(before);
+  });
 });
