@@ -92,6 +92,7 @@ import {
   listEpicCollaboratorsRequestSchema,
   listEpicCollaboratorsResponseSchema,
   listEpicCollaboratorsResponseSchemaPre11,
+  listEpicCollaboratorsResponseSchemaPre12,
   getTaskContextsRequestSchema,
   getTaskContextsResponseSchema,
   getTaskContextsResponseSchemaPre16,
@@ -718,7 +719,7 @@ export const epicListCollaboratorsV11 = defineRpcContract({
   method: "epic.listCollaborators",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: listEpicCollaboratorsRequestSchema,
-  responseSchema: listEpicCollaboratorsResponseSchema,
+  responseSchema: listEpicCollaboratorsResponseSchemaPre12,
 });
 
 /**
@@ -745,6 +746,23 @@ export const epicListCollaboratorsUpgradeV10ToV11 = defineUpgradePath<
   to: epicListCollaboratorsV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: upgradeCollaboratorListV10ToV11,
+});
+
+export const epicListCollaboratorsV12 = defineRpcContract({
+  method: "epic.listCollaborators",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: listEpicCollaboratorsRequestSchema,
+  responseSchema: listEpicCollaboratorsResponseSchema,
+});
+
+export const epicListCollaboratorsUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicListCollaboratorsV11,
+  typeof epicListCollaboratorsV12
+>({
+  from: epicListCollaboratorsV11.schemaVersion,
+  to: epicListCollaboratorsV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 // Artifact mutations - resolver bodies added in subsequent tickets.
@@ -1170,7 +1188,7 @@ export const epicGrantAccessV11 = defineRpcContract({
   method: "epic.grantAccess",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: grantEpicAccessRequestSchema,
-  responseSchema: grantEpicAccessResponseSchema,
+  responseSchema: listEpicCollaboratorsResponseSchemaPre12,
 });
 
 export const epicGrantAccessUpgradeV10ToV11 = defineUpgradePath<
@@ -1181,6 +1199,23 @@ export const epicGrantAccessUpgradeV10ToV11 = defineUpgradePath<
   to: epicGrantAccessV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: upgradeCollaboratorListV10ToV11,
+});
+
+export const epicGrantAccessV12 = defineRpcContract({
+  method: "epic.grantAccess",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: grantEpicAccessRequestSchema,
+  responseSchema: grantEpicAccessResponseSchema,
+});
+
+export const epicGrantAccessUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicGrantAccessV11,
+  typeof epicGrantAccessV12
+>({
+  from: epicGrantAccessV11.schemaVersion,
+  to: epicGrantAccessV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicBatchUpdateRolesV10 = defineRpcContract({
@@ -1194,7 +1229,7 @@ export const epicBatchUpdateRolesV11 = defineRpcContract({
   method: "epic.batchUpdateRoles",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: batchUpdateEpicRolesRequestSchema,
-  responseSchema: batchUpdateEpicRolesResponseSchema,
+  responseSchema: listEpicCollaboratorsResponseSchemaPre12,
 });
 
 export const epicBatchUpdateRolesUpgradeV10ToV11 = defineUpgradePath<
@@ -1205,6 +1240,23 @@ export const epicBatchUpdateRolesUpgradeV10ToV11 = defineUpgradePath<
   to: epicBatchUpdateRolesV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: upgradeCollaboratorListV10ToV11,
+});
+
+export const epicBatchUpdateRolesV12 = defineRpcContract({
+  method: "epic.batchUpdateRoles",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: batchUpdateEpicRolesRequestSchema,
+  responseSchema: batchUpdateEpicRolesResponseSchema,
+});
+
+export const epicBatchUpdateRolesUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicBatchUpdateRolesV11,
+  typeof epicBatchUpdateRolesV12
+>({
+  from: epicBatchUpdateRolesV11.schemaVersion,
+  to: epicBatchUpdateRolesV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const epicRevokeCollaboratorV10 = defineRpcContract({
@@ -1218,7 +1270,7 @@ export const epicRevokeCollaboratorV11 = defineRpcContract({
   method: "epic.revokeCollaborator",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: revokeEpicCollaboratorRequestSchema,
-  responseSchema: revokeEpicCollaboratorResponseSchema,
+  responseSchema: listEpicCollaboratorsResponseSchemaPre12,
 });
 
 export const epicRevokeCollaboratorUpgradeV10ToV11 = defineUpgradePath<
@@ -1229,6 +1281,23 @@ export const epicRevokeCollaboratorUpgradeV10ToV11 = defineUpgradePath<
   to: epicRevokeCollaboratorV11.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: upgradeCollaboratorListV10ToV11,
+});
+
+export const epicRevokeCollaboratorV12 = defineRpcContract({
+  method: "epic.revokeCollaborator",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: revokeEpicCollaboratorRequestSchema,
+  responseSchema: revokeEpicCollaboratorResponseSchema,
+});
+
+export const epicRevokeCollaboratorUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicRevokeCollaboratorV11,
+  typeof epicRevokeCollaboratorV12
+>({
+  from: epicRevokeCollaboratorV11.schemaVersion,
+  to: epicRevokeCollaboratorV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 /**

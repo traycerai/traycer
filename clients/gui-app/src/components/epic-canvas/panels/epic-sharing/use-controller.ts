@@ -527,11 +527,16 @@ function buildOwnerTeamRow(
   const shareable = shareableTeams.find(
     (candidate) => candidate.teamId === team.teamId,
   );
+  const hasName = team.teamName.trim() !== "" && team.teamName !== team.teamId;
   return {
     teamId: team.teamId,
-    name: team.teamName,
+    name: hasName ? team.teamName : null,
     avatarUrl: shareable?.avatarUrl ?? null,
-    memberCount: team.members.length,
+    // Older hosts pass the organization ID and [] for an unenriched row.
+    memberCount:
+      (team.teamMembersAvailable ?? (hasName || team.members.length > 0))
+        ? team.members.length
+        : null,
     lent: team.role !== "owner",
   };
 }
