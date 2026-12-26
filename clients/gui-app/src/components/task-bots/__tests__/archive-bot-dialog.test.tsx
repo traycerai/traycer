@@ -32,6 +32,10 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  forgetEndedSandboxes,
+  recordEndedSandboxes,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
+import {
   disposeAllOpenEpicSessions,
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -148,6 +152,7 @@ afterEach(() => {
   disposeAllOpenEpicSessions();
   __setAgentActivityStateForTests({}, "local", null);
   onArchived.mockClear();
+  forgetEndedSandboxes();
   requestedOwners.clear();
   chatHosts.clear();
   refusedChats.clear();
@@ -286,6 +291,33 @@ describe("<ArchiveBotDialog /> still-working rows", () => {
     expect(
       within(workingRow("Release helper")).queryByTestId("thread-mark"),
     ).toBeNull();
+  });
+});
+
+describe("<ArchiveBotDialog /> for a bot whose sandbox is destroyed", () => {
+  it("drops a stale working mark once the end is read, and archives with nothing to stop", async () => {
+    mountDialog([BOT_ID]);
+    expect(workingRow("Release helper")).not.toBeNull();
+
+    act(() =>
+      recordEndedSandboxes([
+        {
+          hostId: HOST_ID,
+          sandboxEnd: {
+            state: "destroyed",
+            destroyedAt: 1,
+            cause: "verb",
+            actor: "you",
+            idleMinutes: null,
+          },
+        },
+      ]),
+    );
+
+    expect(screen.queryByTestId("archive-bot-working")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+
+    await waitFor(() => expect(onArchived).toHaveBeenCalledOnce());
   });
 });
 

@@ -36,7 +36,7 @@ import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport
 
 const taskSelection = vi.hoisted(() => ({ supported: false }));
 
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
+vi.mock("@traycer-clients/shared/host-transport/served-stream-majors", () => ({
   get TASK_STATE_SELECTION_SUPPORTED() {
     return taskSelection.supported;
   },

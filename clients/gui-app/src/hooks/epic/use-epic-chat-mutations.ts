@@ -50,6 +50,7 @@ import {
   type EpicRecordMutationContext,
 } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useHostBinding } from "@/lib/host";
+import { isSandboxEnded } from "@/lib/sandboxes/sandbox-host-away";
 import {
   recordOwnerHostLabel,
   toastRequestedArchive,
@@ -1226,7 +1227,12 @@ function useEpicArchiveChatMutation(
           }
         }
         if (failurePresentation === "individual") {
-          toastFromOwnerHostWriteError(error, "Couldn't archive agent.");
+          toastFromOwnerHostWriteError(
+            error,
+            variables.archived
+              ? "Couldn't archive agent."
+              : "Couldn't unarchive agent.",
+          );
         }
       },
     },
@@ -1253,7 +1259,6 @@ export interface ArchiveChatsTarget extends ChatMutationTarget {
 export interface ArchiveChatsMutationInput {
   readonly epicId: string;
   readonly chats: readonly ArchiveChatsTarget[];
-  readonly archived: boolean;
   /**
    * Collects what the records have to tell, for a caller that gives one toast
    * for a gesture of several batches. Absent, each record gives its own.
@@ -1269,16 +1274,6 @@ const ARCHIVE_BATCH_COPY: OwnerHostBatchWriteCopy = {
     `Couldn't archive any of the ${attempted} selected agents.`,
   unconfirmed: (attempted) =>
     `Couldn't confirm all ${attempted} selected agents were archived. Check them and archive any that weren't.`,
-};
-
-const UNARCHIVE_BATCH_COPY: OwnerHostBatchWriteCopy = {
-  single: "Couldn't unarchive agent.",
-  partial: (applied, failed) =>
-    `Unarchived ${applied} of ${applied + failed} selected agents. ${failed} couldn't be unarchived.`,
-  none: (attempted) =>
-    `Couldn't unarchive any of the ${attempted} selected agents.`,
-  unconfirmed: (attempted) =>
-    `Couldn't confirm all ${attempted} selected agents were unarchived. Check them and unarchive any that weren't.`,
 };
 
 export type ArchiveChatsMutationResult =
@@ -1311,7 +1306,7 @@ export function useEpicArchiveChats(): UseMutationResult<
             epicId: variables.epicId,
             chatId: chat.chatId,
             hostId: chat.hostId,
-            archived: variables.archived,
+            archived: true,
             notices: variables.notices,
           }),
         ),
@@ -1357,7 +1352,7 @@ export function useEpicArchiveChats(): UseMutationResult<
       toastFromOwnerHostBatchWriteFailuresWithUnconfirmed(
         outcomes,
         { beforeDispatch: unconfirmedRows, afterDispatch: 0 },
-        variables.archived ? ARCHIVE_BATCH_COPY : UNARCHIVE_BATCH_COPY,
+        ARCHIVE_BATCH_COPY,
       );
     },
   });
@@ -1625,7 +1620,12 @@ function useEpicDeleteChatMutation(
           ctx,
           ownerHostId,
         );
-        if (data.outcome === "requested" && ownerHostId !== null) {
+        // A destroyed sandbox left no files to speak of.
+        if (
+          data.outcome === "requested" &&
+          ownerHostId !== null &&
+          !isSandboxEnded(ownerHostId)
+        ) {
           toastRequestedRemoval({
             ownerHostId,
             hostLabel: recordOwnerHostLabel(binding, ownerHostId),

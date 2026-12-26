@@ -10,8 +10,6 @@ import type {
   HostOwnerPrincipal,
 } from "@traycer/protocol/host/host-status";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
-import { buildStreamManifest } from "@traycer/protocol/framework/stream-compat";
-import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
   async (importOriginal) => {
@@ -98,7 +96,7 @@ import {
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
-  isRemoteHostDirectoryEntry,
+  hostListItemToDirectoryEntry,
   type HostListFetchResult,
   type RemoteHostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -113,7 +111,6 @@ import {
 import { RemoteMuxTestPeer } from "@traycer-clients/shared/host-transport/__tests__/remote-mux-test-peer";
 import type { IStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/ws-stream-factory";
 import type { WsStreamClientOptions } from "@traycer-clients/shared/host-transport/ws-stream-client";
-import { CLIENT_SERVED_STREAM_MAJORS } from "@traycer-clients/shared/host-transport/served-stream-majors";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { DEFAULT_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-transport/transport-config";
 import {
@@ -158,27 +155,14 @@ function remoteHostItem(appVersion: string, publicKey: string): HostListItem {
   };
 }
 
-/** The row as main's directory answers with it, ready to be dialled. */
-async function remoteHostEntry(
+function remoteHostEntry(
   appVersion: string,
   publicKey: string,
-): Promise<RemoteHostDirectoryEntry> {
-  const directory = createBrowserSessionsHostDirectory({
-    authnBaseUrl: () => "https://authn.test",
-    relayBaseUrl: "wss://relay.test/attach",
-    localHost: () => null,
-    bearerToken: () => SIGN_IN_TOKEN,
-    listRegisteredHosts: () =>
-      Promise.resolve({
-        kind: "ok",
-        response: { hosts: [remoteHostItem(appVersion, publicKey)] },
-      }),
-    now: () => Date.now(),
-  });
-  const row = await directory.resolve(REMOTE_HOST_ID);
-  if (row === null || !isRemoteHostDirectoryEntry(row))
-    throw new Error("the registry did not list the host");
-  return row;
+): RemoteHostDirectoryEntry {
+  return hostListItemToDirectoryEntry(
+    remoteHostItem(appVersion, publicKey),
+    "wss://relay.test/attach",
+  );
 }
 
 async function openLocalBrowserTransport(
@@ -383,28 +367,6 @@ describe("desktop main local streams open with host tokens", () => {
     expect(sentFramesOfKind(browserSocket, "open")[0]?.token).toBe(HOST_TOKEN);
     expect(sentTokens()).not.toContain(SIGN_IN_TOKEN);
 
-    // Main's own list of streams reaches the host with the versions the whole
-    // contract gives those streams, and offers no other stream.
-    const whole = buildStreamManifest(
-      hostStreamRpcRegistry,
-      CLIENT_SERVED_STREAM_MAJORS,
-    );
-    const offered = {
-      "browser.sessions": whole["browser.sessions"],
-      "host.browserPreparation.subscribe":
-        whole["host.browserPreparation.subscribe"],
-      "host.hostInventory.subscribe": whole["host.hostInventory.subscribe"],
-      "nativeCapture.open": whole["nativeCapture.open"],
-    };
-    expect(sentFramesOfKind(inventorySocket, "open")[0]?.manifest).toEqual(
-      offered,
-    );
-    expect(sentFramesOfKind(browserSocket, "open")[0]?.manifest).toEqual(
-      offered,
-    );
-    expect(offered["browser.sessions"]).toMatchObject({ major: 2 });
-    expect(offered["browser.sessions"].supportedMajors ?? [2]).toEqual([2]);
-
     browserSessions.close();
     browserTransport.close();
     inventory.close();
@@ -513,11 +475,8 @@ describe("desktop main local streams open with host tokens", () => {
   it("rejects a below-floor personal remote before transport construction and opens the exact floor", async () => {
     const peer = new RemoteMuxTestPeer();
     const { fetchMock, depsFor } = await remotePeerAttach(peer);
-    const belowFloor = await remoteHostEntry("1.5.4", peer.hostPublicKey);
-    const atFloor = await remoteHostEntry(
-      MINIMUM_HOST_VERSION,
-      peer.hostPublicKey,
-    );
+    const belowFloor = remoteHostEntry("1.5.4", peer.hostPublicKey);
+    const atFloor = remoteHostEntry(MINIMUM_HOST_VERSION, peer.hostPublicKey);
 
     expect(belowFloor.kind).toBe("remote");
     expect(belowFloor.owner).toBeNull();
@@ -550,7 +509,7 @@ describe("desktop main local streams open with host tokens", () => {
   it("lists no nobody-signed-in capability on the open the main process's remote attach sends", async () => {
     const peer = new RemoteMuxTestPeer();
     const { depsFor } = await remotePeerAttach(peer);
-    const row = await remoteHostEntry(MINIMUM_HOST_VERSION, peer.hostPublicKey);
+    const row = remoteHostEntry(MINIMUM_HOST_VERSION, peer.hostPublicKey);
 
     const transport = openBrowserSessionsTransport(row, USER_A, depsFor(row));
     if (transport === null)

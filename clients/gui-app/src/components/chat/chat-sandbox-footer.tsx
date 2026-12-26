@@ -39,13 +39,19 @@ export function ChatSandboxFooter(props: {
   readonly line: ChatSandboxLine | null;
   /** Whether a message box stands over the line, whose first edit starts the sandbox. */
   readonly typingStarts: boolean;
+  /** Change host for the chat over the line; `null` where no chat is. */
+  readonly changeHost: ReactNode;
 }): ReactNode {
   if (props.line?.place !== "footer") return null;
   const state = props.line.state;
   if (state.kind === "unreachable")
-    return <UnreachableSandboxFooter state={state} />;
+    return (
+      <UnreachableSandboxFooter state={state} changeHost={props.changeHost} />
+    );
   if (state.kind === "connecting" && state.late)
-    return <UnreachableSandboxFooter state={state} />;
+    return (
+      <UnreachableSandboxFooter state={state} changeHost={props.changeHost} />
+    );
   if (state.kind === "moving" || state.kind === "connecting")
     return (
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground">
@@ -55,7 +61,8 @@ export function ChatSandboxFooter(props: {
         )}
       </div>
     );
-  if (state.sandbox.frozen) return <FrozenSandboxFooter state={state} />;
+  if (state.sandbox.frozen)
+    return <FrozenSandboxFooter state={state} changeHost={props.changeHost} />;
   const { sandbox } = state;
   const stopped = sandbox.state === "stopped";
   const wake = stopped
@@ -80,14 +87,40 @@ export function ChatSandboxFooter(props: {
         summary={sandbox}
         verb={stopped ? "start" : "resume"}
         label={stopped ? "Start" : "Resume"}
-        variant="ghost"
+        variant="outline"
+      />
+      <RestingChatActions
+        sandboxId={sandbox.id}
+        changeHost={props.changeHost}
       />
     </div>
   );
 }
 
+/** Change host and Details, beside a resting sandbox's own way to wake. */
+function RestingChatActions(props: {
+  readonly sandboxId: string;
+  readonly changeHost: ReactNode;
+}): ReactNode {
+  if (props.changeHost === null) return null;
+  return (
+    <>
+      {props.changeHost}
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        onClick={() => requestSandboxPage(props.sandboxId, null)}
+      >
+        Details
+      </Button>
+    </>
+  );
+}
+
 function FrozenSandboxFooter(props: {
   readonly state: RestingChatSandbox;
+  readonly changeHost: ReactNode;
 }): ReactNode {
   const { sandbox, configuration } = props.state;
   const verb = useSandboxVerb(sandbox);
@@ -120,33 +153,39 @@ function FrozenSandboxFooter(props: {
       {removal === null ? null : (
         <p className="min-w-0 w-full wrap-anywhere">{removal}</p>
       )}
-      {configuration.kind === "team" ? (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          disabled={pending}
-          onClick={() => verb.mutate(wakeVerb)}
-        >
-          {showPending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-          Resume
-        </Button>
-      ) : (
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          onClick={() => void openLink(billingUrl, "account", null)}
-        >
-          Add credits ↗
-        </Button>
-      )}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {configuration.kind === "team" ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={pending}
+            onClick={() => verb.mutate(wakeVerb)}
+          >
+            {showPending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+            Resume
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => void openLink(billingUrl, "account", null)}
+          >
+            Add credits ↗
+          </Button>
+        )}
+        <RestingChatActions
+          sandboxId={sandbox.id}
+          changeHost={props.changeHost}
+        />
+      </div>
       <SandboxOperationFailure
         sandboxId={sandbox.id}
         name={sandbox.displayName}
@@ -165,6 +204,7 @@ function UnreachableSandboxFooter(props: {
     Extract<ChatSandboxState, { readonly kind: "unreachable" }>,
     "sandbox" | "lastSeenAt"
   >;
+  readonly changeHost: ReactNode;
 }): ReactNode {
   const { sandbox, lastSeenAt } = props.state;
   const now = useSampledNow();
@@ -204,6 +244,7 @@ function UnreachableSandboxFooter(props: {
         ) : null}
         Stop
       </Button>
+      {props.changeHost}
       <Button
         type="button"
         size="sm"

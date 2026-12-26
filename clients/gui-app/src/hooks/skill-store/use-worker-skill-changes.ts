@@ -57,6 +57,14 @@ export function useWorkerSkillChanges(input: {
   return read;
 }
 
+/** The last answer {@link useWorkerSkillChanges} got; it asks for none itself. */
+export function useKnownWorkerSkillChanges(
+  chat: BotChat,
+): readonly WorkerSkillChange[] | undefined {
+  return useQuery(workerSkillChangesOptions(useSkillStoreViewer(), chat, false))
+    .data;
+}
+
 /**
  * When the chat's {@link useWorkerSkillChanges} last came to an end, with an
  * answer or without one; 0 for not yet. It only looks: the tile reads them.

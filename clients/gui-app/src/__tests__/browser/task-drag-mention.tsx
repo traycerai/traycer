@@ -1125,7 +1125,6 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
             backgroundItems={state.backgroundItems}
             scrollRequest={null}
             onScrollRequestSettled={sampleNoop}
-            surfaceVisible
             systemOverlayActive={false}
             getMessageActions={() => null}
             nextStepActions={{ canSend: false, onSend: () => false }}

@@ -830,6 +830,10 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.clearReveal();
     this.cancelScheduledPaint();
     this.activeMatchDismissed = false;
+    this.dropIndexWork();
+  }
+
+  private dropIndexWork(): void {
     this.pendingIndexJump = null;
     this.awaitingOlderPage = null;
     this.cancelRead();
@@ -849,6 +853,11 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   }
 
   setIndexAnswer(answer: ChatFindIndexAnswer): void {
+    if (
+      this.indexAnswer.poolWalk !== undefined &&
+      this.indexAnswer.poolWalk !== answer.poolWalk
+    )
+      this.dropIndexWork();
     this.indexAnswer = answer;
     if (this.snapshot.query.length === 0) return;
     // Against the rows, caveat and placement the loaded scan read: they
@@ -1363,10 +1372,22 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   private publishedStatus(
     search: ChatFindSearch,
   ): TileFindStateSnapshot["status"] {
-    if (this.coverage === null || this.stops.length > 0) return "ready";
-    if (this.awaitingIndex(search)) return "searching";
     const answer = this.indexAnswer;
-    if (answer.kind !== "ready" || this.unreadHits() > 0) return "partial";
+    // Keep provisional hits navigable without reporting the loaded count as
+    // final while the pool is still searching the rest of the chat.
+    if (
+      this.coverage === null ||
+      (answer.poolWalk === undefined && this.stops.length > 0)
+    )
+      return "ready";
+    if (this.awaitingIndex(search)) return "searching";
+    if (answer.kind !== "ready") return "partial";
+    if (
+      answer.poolWalk !== undefined &&
+      (answer.loadingMore || this.pendingRead !== null)
+    )
+      return "searching";
+    if (this.unreadHits() > 0) return "partial";
     if (answer.loadingMore) return "searching";
     // Over an index still arriving, a hit can be in a row not named yet.
     return answer.more || !this.placement.complete ? "partial" : "ready";

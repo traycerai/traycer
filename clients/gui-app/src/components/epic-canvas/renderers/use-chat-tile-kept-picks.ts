@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { toSelectablePermissionMode } from "@traycer/protocol/persistence/epic/foundation";
+import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import type { HarnessOption } from "@/components/home/data/landing-options";
 import {
   messageOnItsWay,
@@ -22,6 +23,8 @@ import {
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 
+const NO_HARNESSES: ReadonlyArray<HarnessOption> = [];
+
 interface ChatTileKeptPicks {
   readonly chat: KeptPicksChat;
   readonly kept: KeptPicks | null;
@@ -37,6 +40,8 @@ interface ChatTileKeptPicks {
   readonly repick: KeptAgent | null;
   /** The kept agent's model is not yet resolved by the catalog. */
   readonly agentModelUnresolved: boolean;
+  /** The catalog a kept pick is judged by: empty while the chat is hidden. */
+  readonly harnesses: ReadonlyArray<HarnessOption>;
 }
 
 /** What a person picked over the cloud's copy, laid over the chat's values. */
@@ -47,8 +52,13 @@ export function useChatTileKeptPicks(input: {
   readonly autoLate: boolean;
   readonly harnesses: ReadonlyArray<HarnessOption>;
 }): ChatTileKeptPicks {
-  const { own, keeps, autoLate, harnesses } = input;
+  const { own, keeps, autoLate } = input;
   const { chat, kept } = useKeptPicks(input.chat);
+  // The catalog's row for a kept agent is what writes the pick to the chat, and
+  // a chat nobody sees must not write.
+  const harnesses = useTileBodyVisibleWhile(kept !== null)
+    ? input.harnesses
+    : NO_HARNESSES;
   const waitsForParked = useKeptPicksStore(
     () => kept !== null && messageParked(chat),
   );
@@ -97,6 +107,7 @@ export function useChatTileKeptPicks(input: {
     withoutPress: picks.withoutPress,
     repick: keeps || waitsForParked || waitsForSent ? null : picks.agent,
     agentModelUnresolved: picks.agentModelUnresolved,
+    harnesses,
   };
 }
 
@@ -139,7 +150,6 @@ export function useKeptPicksSettingsChange(input: {
   readonly picks: ChatTileKeptPicks;
   readonly own: ChatRunSettings;
   readonly overCopy: boolean;
-  readonly harnesses: ReadonlyArray<HarnessOption>;
   /** The app's own memory of the last used settings. */
   readonly remember: (settings: ChatRunSettings) => void;
   readonly writeLive: (
@@ -147,8 +157,8 @@ export function useKeptPicksSettingsChange(input: {
     settingsForHistory: ChatRunSettings,
   ) => void;
 }): (settings: ChatRunSettings, settingsForHistory: ChatRunSettings) => void {
-  const { own, overCopy, harnesses, remember, writeLive } = input;
-  const { chat, kept, keeps, inBox } = input.picks;
+  const { own, overCopy, remember, writeLive } = input;
+  const { chat, kept, keeps, inBox, harnesses } = input.picks;
   return useCallback(
     (settings, settingsForHistory) => {
       const { keep, end } = useKeptPicksStore.getState();
