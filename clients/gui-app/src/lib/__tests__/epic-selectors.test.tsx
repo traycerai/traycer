@@ -17,12 +17,14 @@ import {
   epicNodeRefForNodeId,
   liveAgentIdsSnapshot,
   useEpicArtifactRecords,
+  useEpicBotAndThreadRecords,
   useEpicChatRecords,
   useEpicChatBackupHasNoCloudTask,
   useEpicAgentReference,
   useEpicCommentsHaveNoUsableRoom,
   useEpicFileArtifactViewer,
   useEpicSyncPillState,
+  useHeldChatRecords,
   useRegisteredEpicFileArtifactViewer,
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
@@ -205,6 +207,93 @@ describe("useRegisteredEpicLiveAgents", () => {
       "bot",
       "agent",
     ]);
+  });
+});
+
+/** A session holding `chats`, and the wrapper that reads it. */
+function sessionHolding(chats: ReadonlyArray<ChatProjection>) {
+  const handle = openStoreForTest({
+    epicId: "epic-held-chats",
+    userId: null,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  handles.push(handle);
+  const hold = (next: ReadonlyArray<ChatProjection>): void => {
+    handle.store.setState({
+      chats: {
+        allIds: next.map((entry) => entry.id),
+        byId: Object.fromEntries(next.map((entry) => [entry.id, entry])),
+      },
+    });
+  };
+  hold(chats);
+  return {
+    hold,
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <EpicSessionContext.Provider value={handle}>
+        {props.children}
+      </EpicSessionContext.Provider>
+    ),
+  };
+}
+
+const ofKind = (
+  id: string,
+  chatKind: ChatProjection["chatKind"],
+): ChatProjection => ({ ...chat(id, null), chatKind });
+
+describe("useEpicBotAndThreadRecords", () => {
+  const bot = ofKind("bot", "bot");
+  const thread = ofKind("thread", "thread");
+  const unstated = chat("unstated", null);
+  const worker = ofKind("worker", "agent");
+
+  it("leaves out workers, and only workers", () => {
+    const session = sessionHolding([bot, thread, unstated, worker]);
+    const { result } = renderHook(() => useEpicBotAndThreadRecords(), {
+      wrapper: session.wrapper,
+    });
+
+    expect(result.current.map((entry) => entry.id)).toEqual([
+      "bot",
+      "thread",
+      "unstated",
+    ]);
+  });
+
+  it("keeps the same list when only a worker's record changes", () => {
+    const session = sessionHolding([bot, worker]);
+    const { result } = renderHook(() => useEpicBotAndThreadRecords(), {
+      wrapper: session.wrapper,
+    });
+    const before = result.current;
+
+    act(() => {
+      session.hold([bot, { ...worker, title: "Renamed" }]);
+    });
+
+    expect(result.current).toBe(before);
+  });
+});
+
+describe("useHeldChatRecords", () => {
+  it("gives the asked chats the session holds, the same list while they stay as they are", () => {
+    const asked = chat("asked", null);
+    const other = chat("other", null);
+    const session = sessionHolding([asked, other]);
+    const ids: ReadonlySet<string> = new Set(["asked", "not-held"]);
+    const { result } = renderHook(() => useHeldChatRecords(ids), {
+      wrapper: session.wrapper,
+    });
+    const before = result.current;
+    expect(before).toEqual([asked]);
+
+    act(() => {
+      session.hold([asked, { ...other, title: "Renamed" }]);
+    });
+
+    expect(result.current).toBe(before);
   });
 });
 

@@ -43,7 +43,19 @@ import {
 import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import { useEpicUpdateChatRunSettings } from "@/hooks/epic/use-epic-chat-mutations";
-import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  useCommGraphAgents,
+  useCommGraphKnownAgents,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  commGraphMessageOf,
+  heldChatsOf,
+  heldFeedOf,
+  stretchCardOf,
+} from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import { useAgentsOfChatList } from "@/components/epic-canvas/comm-graph/__tests__/use-agents-of-chat-list";
 import { streamedChatRecord } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -339,7 +351,7 @@ function wrapper(props: { readonly children: ReactNode }) {
 }
 
 function render(readsModels: boolean) {
-  return renderHook(() => useCommGraphAgents(readsModels), { wrapper });
+  return renderHook(() => useAgentsOfChatList(readsModels), { wrapper });
 }
 
 function nodeOf(nodes: ReadonlyArray<CommGraphAgentNode>, id: string) {
@@ -1241,7 +1253,7 @@ describe("useCommGraphAgents model read", () => {
     vi.useFakeTimers();
     const { result, rerender } = renderHook(
       (props: { readonly readsModels: boolean }) =>
-        useCommGraphAgents(props.readsModels),
+        useAgentsOfChatList(props.readsModels),
       { wrapper, initialProps: { readsModels: false } },
     );
     await settle();
@@ -1265,7 +1277,7 @@ describe("useCommGraphAgents model read", () => {
     vi.useFakeTimers();
     const { rerender } = renderHook(
       (props: { readonly readsModels: boolean }) =>
-        useCommGraphAgents(props.readsModels),
+        useAgentsOfChatList(props.readsModels),
       { wrapper, initialProps: { readsModels: true } },
     );
     await settle();
@@ -1291,5 +1303,119 @@ describe("useCommGraphAgents model read", () => {
     await settle();
 
     expect(host.asked).toHaveLength(2);
+  });
+});
+
+describe("useCommGraphKnownAgents model read of workers", () => {
+  /** A held feed with a message from the bot to each of `receivers`. */
+  function naming(receivers: ReadonlyArray<string>) {
+    return heldFeedOf({
+      events: receivers.map((receiverAgentId, index) =>
+        commGraphMessageOf({
+          id: index + 1,
+          senderAgentId: "bot",
+          receiverAgentId,
+        }),
+      ),
+    });
+  }
+
+  function worker(chatId: string, hostId: string): CompatibleChatRecordSummary {
+    return {
+      ...listedRow(chatId, "claude", VIEWER, hostId),
+      chatKind: "agent",
+    };
+  }
+
+  function renderKnown(
+    held: CommGraphHeldFeed,
+    placedEvents: ReadonlyArray<CommGraphEvent>,
+  ) {
+    return renderHook(
+      () => {
+        const listed = useCommGraphAgents();
+        const known = useCommGraphKnownAgents(listed, held, {
+          placedEvents,
+          readsModels: true,
+        });
+        return { ...known, hostIds: listed.hostIds };
+      },
+      { wrapper },
+    );
+  }
+
+  it("draws and asks for the bot, the thread and the workers its messages name alone", async () => {
+    const host = addHost(
+      HOST_A,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    const other = addHost(
+      HOST_B,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    installBinding();
+    await listRows([
+      { ...listedRow("bot", "claude", VIEWER, HOST_A), chatKind: "bot" },
+      { ...listedRow("thread", "claude", VIEWER, HOST_A), chatKind: "thread" },
+      worker("worker-placed", HOST_A),
+      worker("worker-older", HOST_A),
+      worker("worker-silent", HOST_B),
+    ]);
+    const held = naming(["worker-placed", "worker-older"]);
+
+    const { result } = renderKnown(held, held.events.slice(0, 1));
+
+    await vi.waitFor(() => {
+      expect(host.asked).not.toEqual([]);
+    });
+    expect(result.current.nodes.map((node) => node.id).sort()).toEqual([
+      "bot",
+      "thread",
+      "worker-older",
+      "worker-placed",
+    ]);
+    expect(result.current.hostIds).toEqual([HOST_A]);
+    expect(host.asked.flat().sort()).toEqual([
+      "bot",
+      "thread",
+      "worker-placed",
+    ]);
+    expect(other.asked).toEqual([]);
+  });
+
+  it("gives a worker known by its card a model while the session holds its record", async () => {
+    addHost(
+      HOST_A,
+      answering(() => settingsOf(OPUS, "claude")),
+    );
+    installBinding();
+    const held: CommGraphHeldFeed = {
+      ...naming(["worker-1"]),
+      ...heldChatsOf(
+        EPIC_ID,
+        [
+          stretchCardOf({
+            chatId: "worker-1",
+            taskId: EPIC_ID,
+            kind: "agent",
+            hostId: HOST_A,
+            harnessId: "claude",
+          }),
+        ],
+        () => null,
+      ),
+    };
+    const { result } = renderKnown(held, held.events);
+    const model = () => nodeOf(result.current.nodes, "worker-1")?.model;
+    expect(model()).toBeNull();
+
+    await listRows([worker("worker-1", HOST_A)]);
+    await vi.waitFor(() => {
+      expect(model()).toBe(OPUS);
+    });
+
+    await listRows([]);
+    expect(nodeOf(result.current.nodes, "worker-1")?.card?.kind).toBe("agent");
+    expect(model()).toBeNull();
   });
 });

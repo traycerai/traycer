@@ -125,6 +125,7 @@ import {
   advanceLegendListTime,
   installLegendListTestClock,
 } from "@/components/chat/__tests__/legend-list-test-environment";
+import { uiQueryKeys } from "@/lib/query-keys";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import * as commGraphCanvasModule from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import * as officeCanvasModule from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
@@ -736,6 +737,8 @@ afterEach(() => {
   // for no assertion left to see it.
   cleanup();
   __setCommGraphCloudSubscriptionOpenerForTests(null);
+  // The task's feed keeps its rows, which the next case would read.
+  __resetCommGraphCloudRegistryForTests();
   useAuthStore.getState().setSignedOut();
   harness.teardown();
   queryClient.clear();
@@ -993,10 +996,10 @@ function lastFrameAndBounds(
  * what the original probe does to rule that out.
  */
 function LoadedTileGate(props: { readonly show: boolean }) {
-  const { nodes } = useCommGraphAgents(false);
+  const { chats } = useCommGraphAgents();
   return (
     <>
-      <div data-testid="loaded-agent-count">{nodes.length}</div>
+      <div data-testid="loaded-agent-count">{chats.length}</div>
       {props.show ? <TileFromStore /> : null}
     </>
   );
@@ -3158,6 +3161,14 @@ describe("CommGraphTile where nobody has a place", () => {
     ...SEED,
     chats: SEED.chats.map((chat) => ({ ...chat, chatKind: "agent" })),
   };
+
+  beforeEach(() => {
+    // The graph reads no worker's computer from the chat list, so one that the
+    // directory lists relays the messages.
+    queryClient.setQueryData(uiQueryKeys.hostPickerMissing(), [
+      { ...hostDirectoryMock.findById(HOST_A), version: "2.0.0" },
+    ]);
+  });
 
   /** A message between two agents the task has no record of. */
   const UNNAMING: EpicCommunicationGraphEvent = {

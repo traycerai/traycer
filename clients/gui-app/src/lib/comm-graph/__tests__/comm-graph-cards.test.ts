@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   commGraphCardAgents,
   commGraphForeignEnds,
-  type CommGraphListedChats,
+  commGraphLocalCards,
 } from "@/lib/comm-graph/comm-graph-cards";
 import {
   commGraphAgentAt,
@@ -23,6 +23,17 @@ const PEER = "epic-peer";
 /** A message between `a` and `b` of which one is in the task `PEER`. */
 const CROSS = commGraphMessageOf({ id: 1, peerEpicId: PEER });
 
+/** An `endOf` that tells what `told` says of each end, and holds no entry. */
+function toldEnds(
+  sender: boolean | null,
+  receiver: boolean | null,
+): CommGraphHeldFeed["endOf"] {
+  return (_event, end) => ({
+    isInOtherTask: end === "sender" ? sender : receiver,
+    chat: null,
+  });
+}
+
 /**
  * The `endOf` and `chatOf` of a feed holding `entries`, one to an id, whose
  * messages do not say which end is in another task.
@@ -41,17 +52,6 @@ function untoldEnds(
         ) ?? null,
     }),
   };
-}
-
-/** An `endOf` that tells what `told` says of each end, and holds no entry. */
-function toldEnds(
-  sender: boolean | null,
-  receiver: boolean | null,
-): CommGraphHeldFeed["endOf"] {
-  return (_event, end) => ({
-    isInOtherTask: end === "sender" ? sender : receiver,
-    chat: null,
-  });
 }
 
 function card(chatId: string, taskId: string): StretchChat {
@@ -172,6 +172,18 @@ describe("commGraphForeignEnds", () => {
     },
   );
 
+  it("believes a told end over the entries' tasks, though the sender is local by id", () => {
+    const foreignEndOf = commGraphForeignEnds(
+      (_event, end) =>
+        end === "sender"
+          ? { isInOtherTask: true, chat: null }
+          : { isInOtherTask: null, chat: card("b", PEER) },
+      new Set(["a"]),
+    );
+
+    expect(foreignEndOf(CROSS)).toBe("sender");
+  });
+
   it("finds no foreign end on a message that names no other task", () => {
     const foreignEndOf = commGraphForeignEnds(
       toldEnds(true, false),
@@ -182,17 +194,30 @@ describe("commGraphForeignEnds", () => {
   });
 });
 
-const NONE_LISTED: CommGraphListedChats = {
+/** What the app holds records of. */
+interface Recorded {
+  readonly agentIds: ReadonlySet<string>;
+  /** The bot of each thread, by the thread's id. */
+  readonly botIdByThreadId: ReadonlyMap<string, string>;
+}
+
+const NONE_LISTED: Recorded = {
   agentIds: new Set(),
   botIdByThreadId: new Map(),
 };
 
+/** The agents of the cards `events` name, over a feed holding `entries`. */
 function cardAgents(
   entries: ReadonlyArray<StretchChat>,
   events: ReadonlyArray<CommGraphEvent>,
-  listed: CommGraphListedChats,
+  listed: Recorded,
 ) {
-  return commGraphCardAgents({ ...untoldEnds(entries), events }, listed);
+  const { chatOf, endOf } = untoldEnds(entries);
+  return commGraphCardAgents(
+    commGraphLocalCards(events, endOf, listed.agentIds),
+    chatOf,
+    listed.botIdByThreadId,
+  );
 }
 
 /** A message from `senderAgentId` to the listed agent `listed`. */
@@ -234,7 +259,7 @@ describe("commGraphCardAgents", () => {
       botIdByThreadId: new Map(),
     });
 
-    expect(agents.map(({ id }) => id)).toEqual([
+    expect(agents.map(({ id }) => id).sort()).toEqual([
       "card-receiver",
       "card-sender",
     ]);
@@ -268,28 +293,6 @@ describe("commGraphCardAgents", () => {
 
     expect(agents.map(({ id }) => id)).toEqual(["sender"]);
   });
-
-  it.each([
-    ["one order", ["b", "c", "a"]],
-    ["the other", ["a", "c", "b"]],
-  ])(
-    "orders agents by creation, then id, with the messages in %s",
-    (_order, senders) => {
-      const entries = [
-        stretchCardOf({ chatId: "a", taskId: TASK, createdAt: 2 }),
-        stretchCardOf({ chatId: "b", taskId: TASK, createdAt: 2 }),
-        stretchCardOf({ chatId: "c", taskId: TASK, createdAt: 1 }),
-      ];
-
-      const agents = cardAgents(
-        entries,
-        senders.map((sender, index) => toListed(index + 1, sender)),
-        NONE_LISTED,
-      );
-
-      expect(agents.map(({ id }) => id)).toEqual(["c", "a", "b"]);
-    },
-  );
 
   it("takes the agent's facts from its card", () => {
     const entries = [
@@ -349,7 +352,7 @@ describe("commGraphCardAgents", () => {
     ]);
   });
 
-  const LISTED_THREAD: CommGraphListedChats = {
+  const LISTED_THREAD: Recorded = {
     agentIds: new Set(["listed", "listed-thread"]),
     botIdByThreadId: new Map([["listed-thread", "bot"]]),
   };
@@ -426,11 +429,31 @@ describe("commGraphCardAgents", () => {
     };
 
     const agents = commGraphCardAgents(
-      { ...held, chatOf, events: [toListed(1, "child")] },
-      LISTED_THREAD,
+      commGraphLocalCards(
+        [toListed(1, "child")],
+        held.endOf,
+        LISTED_THREAD.agentIds,
+      ),
+      chatOf,
+      LISTED_THREAD.botIdByThreadId,
     );
 
     expect(asked).toEqual(["other", "child"]);
     expect(agents.map((agent) => agent.parentId)).toEqual(["other"]);
+  });
+});
+
+describe("commGraphLocalCards", () => {
+  it("never takes a card of the other task, though the message calls its end local", () => {
+    const cards = commGraphLocalCards(
+      [CROSS],
+      (_event, end) =>
+        end === "sender"
+          ? { isInOtherTask: false, chat: card("a", PEER) }
+          : { isInOtherTask: null, chat: null },
+      new Set(),
+    );
+
+    expect([...cards.keys()]).toEqual([]);
   });
 });

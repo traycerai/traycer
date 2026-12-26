@@ -1,18 +1,22 @@
 /**
- * What the held messages bring about the chats they name: the agents the task's
- * chat list does not hold, and which end of a message is in another task.
+ * What the held messages bring about the chats they name: this task's agents
+ * the app holds no record of, and which end of a message is in another task.
  */
 import { knownHarnessId } from "@/lib/chat/sender-display";
-import type {
-  CommGraphEnd,
-  CommGraphEvent,
+import {
+  commGraphAgentAt,
+  type CommGraphEnd,
+  type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphForeignEndAmong,
   type CommGraphAgentNode,
   type CommGraphForeignEndOf,
 } from "@/lib/comm-graph/comm-graph-model";
-import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import type {
+  CommGraphHeldEnd,
+  CommGraphHeldFeed,
+} from "@/lib/comm-graph/held-feed";
 import type { StretchChat } from "@/lib/comm-graph/held-stretch";
 import { displayTitle } from "@/lib/display-title";
 
@@ -21,45 +25,102 @@ type StretchCard = Extract<StretchChat, { readonly result: "card" }>;
 const ENDS: ReadonlyArray<CommGraphEnd> = ["sender", "receiver"];
 
 /**
- * Whether the chat at `end` is in the message's other task: as the message says
- * it, or by the task its entry is of. `null` where neither does.
+ * The end in the other task, by one kind of evidence on both. Exactly one end
+ * is, so one answer gives the other, and two equal ones settle nothing.
  */
-function isInOtherTask(
+function foreignEndBy(
+  senderIsForeign: boolean | null,
+  receiverIsForeign: boolean | null,
+): CommGraphEnd | null {
+  if (senderIsForeign === receiverIsForeign) return null;
+  return senderIsForeign === true || receiverIsForeign === false
+    ? "sender"
+    : "receiver";
+}
+
+/**
+ * The end a message says is in its other task, or else the one its entries say
+ * by the task each is of. `null` where neither does.
+ */
+function toldForeignEnd(
   event: CommGraphEvent,
-  end: CommGraphEnd,
   endOf: CommGraphHeldFeed["endOf"],
-): boolean | null {
-  const told = endOf(event, end);
-  if (told.isInOtherTask !== null) return told.isInOtherTask;
-  const taskId = told.chat?.taskId ?? null;
-  return taskId === null ? null : taskId === event.peerEpicId;
+): CommGraphEnd | null {
+  const { peerEpicId } = event;
+  if (peerEpicId === null) return null;
+  const sender = endOf(event, "sender");
+  const receiver = endOf(event, "receiver");
+  const isPeers = ({ chat }: CommGraphHeldEnd): boolean | null => {
+    const taskId = chat?.taskId ?? null;
+    return taskId === null ? null : taskId === peerEpicId;
+  };
+  return (
+    foreignEndBy(sender.isInOtherTask, receiver.isInOtherTask) ??
+    foreignEndBy(isPeers(sender), isPeers(receiver))
+  );
 }
 
 /**
  * Which end of a message is in its other task. Where neither the message nor
- * its entries say, `listedIds` settle it. Agents known only by a card do not
- * count there, or the answer would depend on which other messages are held.
+ * its entries say, `localIds` settle it: the agents known to be this task's.
+ * They must be the same however the position was reached, so an agent known
+ * only by a card counts there by the messages of the picture alone.
  */
 export function commGraphForeignEnds(
   endOf: CommGraphHeldFeed["endOf"],
-  listedIds: ReadonlySet<string>,
+  localIds: ReadonlySet<string>,
 ): CommGraphForeignEndOf {
-  const amongListed = commGraphForeignEndAmong(listedIds);
+  const amongLocal = commGraphForeignEndAmong(localIds);
+  // Asked of the same rows by everything drawn, at every step.
+  const answers = new WeakMap<CommGraphEvent, CommGraphEnd | null>();
   return (event) => {
     if (event.peerEpicId === null) return null;
-    const sender = isInOtherTask(event, "sender", endOf);
-    const receiver = isInOtherTask(event, "receiver", endOf);
-    // Exactly one end is, so one answer gives the other. Two equal ones do not.
-    if (sender === receiver) return amongListed(event);
-    return sender === true || receiver === false ? "sender" : "receiver";
+    const held = answers.get(event);
+    if (held !== undefined) return held;
+    const answer = toldForeignEnd(event, endOf) ?? amongLocal(event);
+    answers.set(event, answer);
+    return answer;
   };
 }
 
-/** What the task's chat list says of the chats it holds. */
-export interface CommGraphListedChats {
-  readonly agentIds: ReadonlySet<string>;
-  /** The bot of each thread, by the thread's id. */
-  readonly botIdByThreadId: ReadonlyMap<string, string>;
+/** Every id a message names that is not told to be in another task. */
+export function commGraphLocalIds(
+  events: ReadonlyArray<CommGraphEvent>,
+  endOf: CommGraphHeldFeed["endOf"],
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const event of events) {
+    const foreignEnd = toldForeignEnd(event, endOf);
+    for (const end of ENDS) {
+      const id = commGraphAgentAt(event, end);
+      if (id !== null && end !== foreignEnd) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+/**
+ * The cards of this task's agents that `events` name and the app holds no
+ * record of. A card of the message's other task is never one, whatever the
+ * message says of its end.
+ */
+export function commGraphLocalCards(
+  events: ReadonlyArray<CommGraphEvent>,
+  endOf: CommGraphHeldFeed["endOf"],
+  recordedIds: ReadonlySet<string>,
+): ReadonlyMap<string, StretchCard> {
+  const cards = new Map<string, StretchCard>();
+  for (const event of events) {
+    const foreignEnd = toldForeignEnd(event, endOf);
+    for (const end of ENDS) {
+      const { chat } = endOf(event, end);
+      if (chat?.result !== "card") continue;
+      if (end === foreignEnd || chat.taskId === event.peerEpicId) continue;
+      if (recordedIds.has(chat.chatId) || cards.has(chat.chatId)) continue;
+      cards.set(chat.chatId, chat);
+    }
+  }
+  return cards;
 }
 
 /**
@@ -104,29 +165,13 @@ function agentOfCard(
   };
 }
 
-/**
- * This task's agents that the held messages name and `listed` lacks, by
- * creation. Their order must not say which messages are held.
- */
+/** The agents `cards` are of, in no order. */
 export function commGraphCardAgents(
-  held: Pick<CommGraphHeldFeed, "chatOf" | "endOf" | "events">,
-  listed: CommGraphListedChats,
+  cards: ReadonlyMap<string, StretchCard>,
+  chatOf: CommGraphHeldFeed["chatOf"],
+  botIdByThreadId: ReadonlyMap<string, string>,
 ): ReadonlyArray<CommGraphAgentNode> {
-  const { chatOf, endOf, events } = held;
-  const cards = new Map<string, StretchCard>();
-  for (const event of events) {
-    for (const end of ENDS) {
-      const { chat } = endOf(event, end);
-      if (chat?.result !== "card") continue;
-      if (listed.agentIds.has(chat.chatId) || cards.has(chat.chatId)) continue;
-      if (isInOtherTask(event, end, endOf) !== false) continue;
-      cards.set(chat.chatId, chat);
-    }
-  }
   return Array.from(cards.values(), (card) =>
-    agentOfCard(card, parentIdOfCard(card, chatOf, listed.botIdByThreadId)),
-  ).sort(
-    (left, right) =>
-      left.createdAt - right.createdAt || (left.id < right.id ? -1 : 1),
+    agentOfCard(card, parentIdOfCard(card, chatOf, botIdByThreadId)),
   );
 }

@@ -34,6 +34,7 @@ import type {
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import { CommGraphOfficeCanvas } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OFFICE_VIEWS } from "@/lib/comm-graph/office/views/office-view";
+import { useEpicHasChats } from "@/lib/epic-selectors";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-types";
 import { officeBenchOverride } from "@/components/epic-canvas/comm-graph/office/office-bench";
 import { OfficeViewPicker } from "@/components/epic-canvas/comm-graph/office/office-view-picker";
@@ -295,15 +296,19 @@ function EmptyCommGraph(props: {
 
 export function CommGraphTile(props: CommGraphTileProps) {
   const { node, viewTabId } = props;
-  // Only the office draws a model; the node graph asks no host for one.
-  const listed = useCommGraphAgents(node.view.mode === "office");
+  const listed = useCommGraphAgents();
+  const hasChats = useEpicHasChats();
   // The Epic SESSION's host - the machine this epic tab rides. NOT
   // `useTabHostId()`: this tile's own binding is the inert placeholder.
   const tabHostId = useEpicSessionHostId();
   const held = useCommGraphHeldFeed(node.epicId, listed.hostIds, tabHostId);
   useCommGraphPlayback(node.epicId, held);
   const rows = useCommGraphPictureRows(held);
-  const known = useCommGraphKnownAgents(listed, held);
+  const known = useCommGraphKnownAgents(listed, held, {
+    placedEvents: rows.placedEvents,
+    // Only the office draws a model; the node graph asks no host for one.
+    readsModels: node.view.mode === "office",
+  });
   // THE DEV BENCH, substituted as far upstream as there is: everything below -
   // the timeline projection, the visible set, the partition, the plan - runs on
   // whatever this is, so a benched office is the office. `null` in production,
@@ -564,7 +569,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
   const notice = <CommGraphNotice epicId={node.epicId} held={held} />;
   // Not `agents`: where nobody has a place, the bar still leads to a position
   // that shows somebody.
-  if (epicAgents.length === 0 && held.events.length === 0) {
+  if (epicAgents.length === 0 && !hasChats && held.events.length === 0) {
     return <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />;
   }
 

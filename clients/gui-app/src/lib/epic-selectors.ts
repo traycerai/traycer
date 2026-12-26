@@ -1553,7 +1553,7 @@ function retainRows<T>(
   return previous;
 }
 
-function makeChatReader() {
+function makeChatReader(reads: (chat: ChatProjection) => boolean) {
   let previous: OpenEpicState["chats"] | undefined;
   let records: readonly ChatProjection[] = EMPTY_CHAT_PROJECTIONS;
   // The immutable slice determines every row. The optional session can
@@ -1565,7 +1565,9 @@ function makeChatReader() {
           ? EMPTY_CHAT_PROJECTIONS
           : retainRows(
               records,
-              chats.allIds.map((id) => chats.byId[id]),
+              chats.allIds
+                .filter((id) => reads(chats.byId[id]))
+                .map((id) => chats.byId[id]),
             );
       previous = chats;
     }
@@ -1578,8 +1580,39 @@ function makeChatReader() {
  * adoption check. Single source of truth: the epic Y.Doc projection.
  */
 export function useEpicChatRecords(): ReadonlyArray<ChatProjection> {
-  const [select] = useState(makeChatReader);
+  const [select] = useState(() => makeChatReader(() => true));
   return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
+}
+
+/** Whether the epic lists any chat, whatever it is. */
+export function useEpicHasChats(): boolean {
+  return useMaybeEpicStore(({ chats }) => chats.allIds.length > 0, false);
+}
+
+/**
+ * {@link useEpicChatRecords} without the workers, of which a task can hold
+ * thousands. A chat whose record does not say what it is, which older ones do
+ * not, is here.
+ */
+export function useEpicBotAndThreadRecords(): ReadonlyArray<ChatProjection> {
+  const [select] = useState(() =>
+    makeChatReader((chat) => chat.chatKind !== "agent"),
+  );
+  return useMaybeEpicStore(select, EMPTY_CHAT_PROJECTIONS);
+}
+
+/** The records this session holds of `chatIds`. It asks no host for one. */
+export function useHeldChatRecords(
+  chatIds: ReadonlySet<string>,
+): ReadonlyArray<ChatProjection> {
+  return useMaybeEpicStore(
+    useShallow(({ chats }: OpenEpicState): ReadonlyArray<ChatProjection> =>
+      Array.from(chatIds)
+        .filter((id) => Object.hasOwn(chats.byId, id))
+        .map((id) => chats.byId[id]),
+    ),
+    EMPTY_CHAT_PROJECTIONS,
+  );
 }
 
 /**
