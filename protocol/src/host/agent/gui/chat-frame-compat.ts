@@ -7,6 +7,7 @@ import {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
@@ -21,6 +22,7 @@ export {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
@@ -2045,6 +2047,16 @@ export function chatSubscribeSupportsFocusedIndex(
   );
 }
 
+export function chatSubscribeSupportsIndexSuffix(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR
+  );
+}
+
 /**
  * Whether the negotiated line's schema carries reactions' fields (the bot's
  * stamp and the skeleton flag). Not the gate for offering a person's
@@ -2592,6 +2604,15 @@ function projectFocusedIndexFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "indexSuffix" in frame.snapshot &&
+    !chatSubscribeSupportsIndexSuffix(negotiated)
+  ) {
+    const { indexSuffix: _indexSuffix, ...snapshot } = frame.snapshot;
+    frame = { ...frame, snapshot };
+  }
   if (chatSubscribeSupportsFocusedIndex(negotiated)) return frame;
   if (
     frame.kind === "snapshot" &&

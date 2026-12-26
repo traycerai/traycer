@@ -2328,7 +2328,7 @@ describe("chat.subscribe@1.6 (image generation)", () => {
 });
 
 describe("chat.subscribe registry membership", () => {
-  it("registers chat.subscribe major 1 with latestMinor 57", () => {
+  it("registers the latest windowed chat.subscribe minor", () => {
     const entry = hostStreamRpcRegistry["chat.subscribe"];
     expect(entry).toBeDefined();
     // Registering `8` was the switch to the windowed line: a stream minor
@@ -2433,7 +2433,7 @@ describe("chat.subscribe registry membership", () => {
     // next steps, stripped for every `<=1.58` peer, `60` held records,
     // stripped for every `<=1.59` peer, and `61` a host-written card's skill
     // change, stripped for every `<=1.60` peer.
-    expect(entry[1].latestMinor).toBe(72);
+    expect(entry[1].latestMinor).toBe(73);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);

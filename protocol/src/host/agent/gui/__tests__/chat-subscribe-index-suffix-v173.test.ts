@@ -1,0 +1,164 @@
+import { describe, expect, it } from "vitest";
+import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
+import {
+  chatSubscribeV172,
+  chatSubscribeV173,
+  chatSubscribeWindowedServerFrameSchema,
+  openChatSubscribeWindowedServerFrameSchema,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
+  projectChatServerFrameForVersion,
+} from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+
+/**
+ * `chat.subscribe@1.73`: `snapshot.indexSuffix`, the tail of the index on the
+ * snapshot. `1.72` and below never see it.
+ */
+
+const line = hostStreamRpcRegistry["chat.subscribe"][1];
+
+const entry = {
+  rowId: "t:turn-1:0",
+  createdAt: 10,
+  role: "assistant",
+  byteLength: 120,
+  bodyDigest: "digest-1",
+  focusedClass: "exchange",
+  focusedExchangeAgentIds: ["bot-1"],
+} as const;
+
+const bridge = {
+  base: { epoch: 4, indexRevision: 7 },
+  indexRevision: 2,
+  fromOrdinal: 2,
+  entries: [entry],
+} as const;
+const priming = { ...bridge, base: null };
+
+function snapshotFrame(indexSuffix: unknown, indexRevision: number | null) {
+  return {
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: "epic-1",
+    chatId: "chat-1",
+    snapshot: {
+      chat: {
+        parentId: null,
+        id: "chat-1",
+        userId: "user-1",
+        hostId: "host-1",
+        title: "Chat",
+        createdAt: 1000,
+        updatedAt: 1000,
+        isTitleEditedByUser: false,
+      },
+      access: { role: "owner", ownerUserId: "user-1", canAct: true },
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+      queue: { status: "idle", items: [] },
+      runStatus: "idle",
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      worktreeBinding: null,
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChangeCount: 0,
+      transcriptEpoch: 5,
+      rowCount: 3,
+      indexRevision,
+      tail: { fromOrdinal: 2, messages: [], events: [] },
+      derived: {
+        latestAssistantUsage: null,
+        pinnedTodo: null,
+        pinnedTaskTodoItems: [],
+        latestForkableAssistantMessageId: null,
+        restorableSetupInterruption: null,
+        interviewAnswerability: [],
+        latestAssistantAuthFailureTurnKey: null,
+        setupCardWindows: [],
+      },
+      indexSuffix,
+    },
+  } as const;
+}
+
+const live = [
+  ["1.73", chatSubscribeV173.serverFrameSchema],
+  ["live open", openChatSubscribeWindowedServerFrameSchema],
+  ["live windowed", chatSubscribeWindowedServerFrameSchema],
+] as const;
+
+describe("chat.subscribe@1.73", () => {
+  it("is the newest line, with 1.72's open and client frames", () => {
+    expect(CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR).toBe(73);
+    expect(line.latestMinor).toBe(73);
+    expect(line.versions[73].contract).toBe(chatSubscribeV173);
+    expect(line.versions[72].contract).toBe(chatSubscribeV172);
+    expect(chatSubscribeV173.openRequestSchema).toBe(
+      chatSubscribeV172.openRequestSchema,
+    );
+    expect(chatSubscribeV173.clientFrameSchema).toBe(
+      chatSubscribeV172.clientFrameSchema,
+    );
+  });
+
+  it.each(live)("%s keeps a bridge and a priming suffix", (_, schema) => {
+    for (const frame of [
+      snapshotFrame(bridge, 2),
+      snapshotFrame(priming, null),
+    ]) {
+      expect(schema.parse(frame)).toMatchObject({
+        snapshot: { indexSuffix: frame.snapshot.indexSuffix },
+      });
+    }
+  });
+
+  it.each(live)(
+    "%s refuses a suffix that does not say where it lands",
+    (_, schema) => {
+      for (const missing of [
+        "base",
+        "indexRevision",
+        "fromOrdinal",
+        "entries",
+      ]) {
+        const partial = Object.fromEntries(
+          Object.entries(bridge).filter(([key]) => key !== missing),
+        );
+        expect(
+          schema.safeParse(snapshotFrame(partial, 2)).success,
+          missing,
+        ).toBe(false);
+      }
+    },
+  );
+
+  it("1.72's frozen schema has no field for it", () => {
+    const parsed = chatSubscribeV172.serverFrameSchema.parse(
+      snapshotFrame(bridge, 2),
+    );
+    expect(parsed).toHaveProperty("snapshot");
+    expect(parsed).not.toHaveProperty("snapshot.indexSuffix");
+  });
+});
+
+describe("projectChatServerFrameForVersion", () => {
+  it("sends the suffix from 1.73", () => {
+    const frame = snapshotFrame(bridge, 2);
+    expect(
+      projectChatServerFrameForVersion(frame, { major: 1, minor: 73 }),
+    ).toEqual(frame);
+  });
+
+  it.each([72, 71])("strips it for 1.%i", (minor) => {
+    const projected = projectChatServerFrameForVersion(
+      snapshotFrame(bridge, 2),
+      { major: 1, minor },
+    );
+    expect(projected).toHaveProperty("snapshot.rowCount", 3);
+    expect(projected).not.toHaveProperty("snapshot.indexSuffix");
+  });
+});
