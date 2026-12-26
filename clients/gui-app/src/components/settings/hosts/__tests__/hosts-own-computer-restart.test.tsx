@@ -1,5 +1,20 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  MAC_NAME,
+  findSettingsElement,
+  machine,
+  mountShell,
+  showsMac,
+} from "./hosts-moved-computer-fixture";
 import {
   FAILOVER_CANDIDATE_STABILITY_MS,
   RETURN_TO_TARGET_STABILITY_MS,
@@ -12,14 +27,15 @@ import {
   type SelectionAuthorityFixture,
 } from "@/lib/host/test-support/selection-authority-fixture";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
-import { teamHostBoundary } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useHostScopeFor } from "@/components/settings/host-scope/use-host-scope";
+import { buildHostScopeOptions } from "@/components/settings/host-scope/host-scope-model";
 import {
-  MAC_NAME,
-  findSettingsElement,
-  machine,
-  mountShell,
-  showsMac,
-} from "./hosts-moved-computer-fixture";
+  hostSwitcherChoices,
+  liveSwitcherHost,
+} from "@/components/settings/host-scope/host-switcher-choices";
+import { teamHostBoundary } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   AWAY_HOST_ID,
   DEVELOPMENT_MANIFEST,
@@ -30,6 +46,7 @@ import {
   recordRegionManifests,
   setAccountComputers,
   WINDOW_HOST_ID,
+  mountWindowHost,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import { world } from "@/components/settings/personal/__tests__/local-pick-computer-away-mocks";
 import {
@@ -247,6 +264,16 @@ async function openOwnLocalUpdates() {
     ),
   );
   return authority;
+}
+
+function withHostScopeHarness(harness: TeamPageHarness) {
+  return ({ children }: { readonly children: ReactNode }) => (
+    <harness.Wrapper>
+      <RunnerHostProvider runnerHost={harness.runnerHost}>
+        {children}
+      </RunnerHostProvider>
+    </harness.Wrapper>
+  );
 }
 
 describe("Settings keeps the window's own computer through host restart", () => {
@@ -1156,5 +1183,185 @@ describe("Settings does not infer another computer's environment from failover",
       expect(state.registeredTargetHostId).toBeNull();
     });
     expect(authority.snapshot().targetHostId).toBe(WINDOW_HOST_ID);
+  });
+
+  it("dispatches a registry-only own host pick against live host facts", async () => {
+    const harness = mountWindowHost(personalStatusHandler("moved"));
+    installThreeAccountComputers();
+    installRemoteEnvironmentClients();
+    const authority = installThreeComputerAuthority();
+    const { result, rerender } = renderHook(
+      () => {
+        const [scopedHostId, setScopedHostId] = useState<string | null>(
+          OTHER_HOST_ID,
+        );
+        const scope = useHostScopeFor({
+          scopedHostId,
+          setScopedHostId,
+          defaultsToFirstHost: false,
+        });
+        return { scope, scopedHostId };
+      },
+      { wrapper: withHostScopeHarness(harness) },
+    );
+    await waitFor(() =>
+      expect(useSelectionAuthorityStore.getState().ownTargetHostId).toBe(
+        WINDOW_HOST_ID,
+      ),
+    );
+
+    await act(async () => {
+      authority.goCold(WINDOW_HOST_ID);
+      await Promise.resolve();
+      authority.advance(0);
+      world.directory = world.directory.filter(
+        (entry) => entry.hostId !== WINDOW_HOST_ID,
+      );
+      setRegistryOffline(WINDOW_HOST_ID);
+      syncAuthorityOptions(authority);
+    });
+    await act(() => {
+      rerender();
+      return Promise.resolve();
+    });
+    await waitFor(() => expect(world.options).not.toBeNull());
+    await waitFor(() =>
+      expect(
+        result.current.scope.hosts.some(
+          (host) => host.hostId === WINDOW_HOST_ID,
+        ),
+      ).toBe(true),
+    );
+    expect(world.localHostId).toBe(NO_LOCAL_HOST_ID);
+    const builtOptions = world.options;
+    if (builtOptions === null)
+      throw new Error("Host options did not build for the registry-only row");
+    world.options = {
+      ...builtOptions,
+      readHosts: () =>
+        buildHostScopeOptions({
+          directory: world.directory,
+          registry: world.registry,
+          localHostId: world.localHostId ?? world.activeHostId,
+          activeHostId: world.activeHostId,
+          localService: undefined,
+          localPlatform: null,
+          hasLiveSession: () => false,
+          leases: world.leases,
+          authorityAttached: true,
+          localHostSettingUp: false,
+          localHostTerminalRunNote: null,
+          sandboxes: null,
+          sandboxListFailed: false,
+          nowMs: Date.now(),
+        }),
+    };
+    await act(() => {
+      authority.advance(1);
+      rerender();
+      return Promise.resolve();
+    });
+
+    const scope = result.current.scope;
+    expect(result.current.scopedHostId).toBe(OTHER_HOST_ID);
+    expect(scope.host?.hostId).toBe(OTHER_HOST_ID);
+    expect(scope.hosts.some((host) => host.hostId === WINDOW_HOST_ID)).toBe(
+      true,
+    );
+    const switcherScope = {
+      intent: "view" as const,
+      hosts: scope.hosts,
+      activeHostId: scope.activeHostId,
+      composer: null,
+      action: null,
+      refusalByHostId: new Map<string, string>(),
+      inertExceptHostId: null,
+      disabled: false,
+    };
+    const selectedId = scope.host?.hostId ?? null;
+    const choices = hostSwitcherChoices(switcherScope, selectedId);
+    const ownRow = choices.byId.get(WINDOW_HOST_ID);
+    expect(ownRow?.choice.local).toBe(true);
+    expect(ownRow?.choice.disabled).toBe(false);
+
+    const picked = liveSwitcherHost(
+      switcherScope,
+      ownRow,
+      selectedId,
+      scope.readHostAtDispatch,
+    );
+    expect(picked?.hostId).toBe(WINDOW_HOST_ID);
+    expect(picked?.isLocalMachine).toBe(true);
+    if (picked === null) throw new Error("The own host choice was rejected");
+    act(() => {
+      scope.setHostId(picked.hostId);
+    });
+    await waitFor(() =>
+      expect(result.current.scopedHostId).toBe(WINDOW_HOST_ID),
+    );
+
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "other-viewer", username: "Other" },
+        profile: {
+          userId: "other-viewer",
+          userName: "Other",
+          email: "other@example.test",
+        },
+      });
+      expect(
+        liveSwitcherHost(
+          switcherScope,
+          ownRow,
+          OTHER_HOST_ID,
+          scope.readHostAtDispatch,
+        ),
+      ).toBeNull();
+    });
+    act(() => {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: {
+          userId: "restart-test-user",
+          username: "Restart Test",
+        },
+        profile: {
+          userId: "restart-test-user",
+          userName: "Restart Test",
+          email: "restart-test@example.test",
+        },
+      });
+    });
+
+    const fleet = authority.fleetComputers();
+    act(() => {
+      authority.publishFleet(fleet, FOREIGN_HOST_ID);
+      expect(
+        liveSwitcherHost(
+          switcherScope,
+          ownRow,
+          OTHER_HOST_ID,
+          scope.readHostAtDispatch,
+        ),
+      ).toBeNull();
+    });
+    act(() => {
+      authority.publishFleet(fleet, WINDOW_HOST_ID);
+    });
+
+    act(() => {
+      world.registry = world.registry.filter(
+        (item) => item.hostId !== WINDOW_HOST_ID,
+      );
+      expect(
+        liveSwitcherHost(
+          switcherScope,
+          ownRow,
+          OTHER_HOST_ID,
+          scope.readHostAtDispatch,
+        ),
+      ).toBeNull();
+    });
   });
 });

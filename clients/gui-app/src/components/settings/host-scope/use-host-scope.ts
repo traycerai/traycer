@@ -8,6 +8,7 @@ import {
 } from "@/stores/host/selection-authority-store";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import {
+  readLiveSettingsOwnHostId,
   useSettingsDefaultHostId,
   useSettingsEnvironmentDefaultHost,
 } from "@/components/settings/settings-default-host";
@@ -167,25 +168,44 @@ export interface SettingsHostScope extends HostScope {
  * than a wait that cannot end. The wait itself, and every pick, pin and
  * entry rule, are unchanged.
  */
-function normalizeOwnComputerOptions(
-  rawOptions: HostOptions,
+function normalizeOwnComputerHosts(
+  hosts: readonly HostScopeOption[],
   ownHostId: string | null,
-): HostOptions {
-  if (ownHostId === null) return rawOptions;
-  const needsOwnLocal = rawOptions.hosts.some(
+): readonly HostScopeOption[] {
+  if (ownHostId === null) return hosts;
+  const needsOwnLocal = hosts.some(
     (host) =>
       (host.hostId === ownHostId && !host.isLocalMachine) ||
       (host.hostId !== ownHostId && host.isLocalMachine),
   );
-  if (!needsOwnLocal) return rawOptions;
+  if (!needsOwnLocal) return hosts;
+  return hosts.map((host) => {
+    const shouldBeLocal = host.hostId === ownHostId;
+    return host.isLocalMachine === shouldBeLocal
+      ? host
+      : { ...host, isLocalMachine: shouldBeLocal };
+  });
+}
+
+function normalizeOwnComputerOptions(
+  rawOptions: HostOptions,
+  ownHostId: string | null,
+  followsOwnTarget: boolean,
+): HostOptions {
   return {
     ...rawOptions,
-    hosts: rawOptions.hosts.map((host) => {
-      const shouldBeLocal = host.hostId === ownHostId;
-      return host.isLocalMachine === shouldBeLocal
-        ? host
-        : { ...host, isLocalMachine: shouldBeLocal };
-    }),
+    hosts: normalizeOwnComputerHosts(rawOptions.hosts, ownHostId),
+    readHosts: () => {
+      const liveHosts = rawOptions.readHosts();
+      if (!followsOwnTarget) return liveHosts;
+      const liveOwnHostId = readLiveSettingsOwnHostId({
+        hosts: liveHosts,
+        isLoading: rawOptions.isLoading,
+        listsFailed: rawOptions.listsFailed,
+        localHost: rawOptions.localHost,
+      });
+      return normalizeOwnComputerHosts(liveHosts, liveOwnHostId);
+    },
   };
 }
 
@@ -197,12 +217,16 @@ function useSettingsHostOptions(): {
 } {
   const rawOptions = useHostOptions();
   const servingHostId = useEffectiveHostId();
-  const { hostId: environmentHostId, isOwnComputer } =
-    useSettingsEnvironmentDefaultHost(rawOptions, servingHostId);
+  const {
+    hostId: environmentHostId,
+    isOwnComputer,
+    followsOwnTarget,
+  } = useSettingsEnvironmentDefaultHost(rawOptions, servingHostId);
   const ownHostId = isOwnComputer ? environmentHostId : null;
+  const allowOwnTarget = followsOwnTarget !== false;
   const options = useMemo(
-    () => normalizeOwnComputerOptions(rawOptions, ownHostId),
-    [ownHostId, rawOptions],
+    () => normalizeOwnComputerOptions(rawOptions, ownHostId, allowOwnTarget),
+    [allowOwnTarget, ownHostId, rawOptions],
   );
   return { options, servingHostId, environmentHostId, isOwnComputer };
 }

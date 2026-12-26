@@ -23,6 +23,7 @@ interface SettingsPageHost {
 export interface SettingsEnvironmentDefaultHost {
   readonly hostId: string | null;
   readonly isOwnComputer: boolean;
+  readonly followsOwnTarget?: boolean;
 }
 
 export interface SettingsEnvironmentHostOption {
@@ -208,6 +209,133 @@ function useSyncOwnTargetObservation(input: {
   ]);
 }
 
+interface OwnEnvironmentTargetSnapshot {
+  readonly list: SettingsEnvironmentHostList;
+  readonly viewerGeneration: number;
+  readonly authStatus: AuthStatus;
+  readonly userId: string | null;
+  readonly namedRetirementAccountId: string | null;
+  readonly targetHostId: string | null;
+  readonly leases: readonly HostLeaseSnapshot[];
+  readonly rawDepartedHostIds: readonly string[];
+  readonly snapshotViewerGeneration: number;
+  readonly retiredDepartedHostIds: readonly string[];
+  readonly targetObservationViewerKey: string | null;
+  readonly ownTargetHostId: string | null;
+  readonly registeredTargetHostId: string | null;
+}
+
+function filterActiveDepartedHostIds(input: {
+  readonly viewerChanged: boolean;
+  readonly signedOut: boolean;
+  readonly snapshotViewerGeneration: number;
+  readonly viewerGeneration: number;
+  readonly rawDepartedHostIds: readonly string[];
+  readonly retiredDepartedHostIds: readonly string[];
+}): readonly string[] {
+  if (
+    input.viewerChanged ||
+    input.signedOut ||
+    input.snapshotViewerGeneration !== input.viewerGeneration
+  ) {
+    return [];
+  }
+  if (input.retiredDepartedHostIds.length === 0) {
+    return input.rawDepartedHostIds;
+  }
+  const retiredSet = new Set(input.retiredDepartedHostIds);
+  return input.rawDepartedHostIds.filter((hostId) => !retiredSet.has(hostId));
+}
+
+function resolveOwnEnvironmentTargetHost(
+  snapshot: OwnEnvironmentTargetSnapshot,
+): {
+  readonly ownHostId: string | null;
+  readonly viewerKey: string;
+  readonly viewerChanged: boolean;
+  readonly signedOut: boolean;
+  readonly localHostTakingDown: boolean;
+} {
+  const localHostTakingDown = snapshot.list.localHost?.takingDown === true;
+  const viewerKey = readViewerObservationKey(
+    snapshot.authStatus,
+    snapshot.userId,
+    snapshot.viewerGeneration,
+  );
+  const signedOutAfterSession =
+    snapshot.authStatus === "signed-out" &&
+    (snapshot.viewerGeneration > 0 ||
+      snapshot.namedRetirementAccountId !== null);
+  const viewerChanged =
+    snapshot.targetObservationViewerKey !== null &&
+    snapshot.targetObservationViewerKey !== viewerKey;
+  const signedOutFromObservedViewer =
+    snapshot.authStatus === "signed-out" &&
+    snapshot.targetObservationViewerKey !== null &&
+    snapshot.targetObservationViewerKey.includes(":admitted:");
+  const signedOut = signedOutAfterSession || signedOutFromObservedViewer;
+  const departedHostIds = filterActiveDepartedHostIds({
+    viewerChanged,
+    signedOut,
+    snapshotViewerGeneration: snapshot.snapshotViewerGeneration,
+    viewerGeneration: snapshot.viewerGeneration,
+    rawDepartedHostIds: snapshot.rawDepartedHostIds,
+    retiredDepartedHostIds: snapshot.retiredDepartedHostIds,
+  });
+  const sameViewer = snapshot.targetObservationViewerKey === viewerKey;
+  const ownHostId =
+    !signedOut &&
+    snapshot.targetHostId !== null &&
+    isOwnEnvironmentTarget({
+      list: snapshot.list,
+      targetHostId: snapshot.targetHostId,
+      leases: snapshot.leases,
+      departedHostIds,
+      ownTargetHostId: sameViewer ? snapshot.ownTargetHostId : null,
+      registeredTargetHostId: sameViewer
+        ? snapshot.registeredTargetHostId
+        : null,
+      localHostTakingDown,
+    })
+      ? snapshot.targetHostId
+      : null;
+  return {
+    ownHostId,
+    viewerKey,
+    viewerChanged,
+    signedOut,
+    localHostTakingDown,
+  };
+}
+
+/**
+ * Live gesture-edge counterpart to {@link useSettingsEnvironmentDefaultHost}:
+ * evaluates the exact same own-computer rule against freshly read rows and
+ * current viewer/authority store state, preserving vanished-row, viewer-change,
+ * and target-change checks.
+ */
+export function readLiveSettingsOwnHostId(
+  list: SettingsEnvironmentHostList,
+): string | null {
+  const auth = useAuthStore.getState();
+  const authority = useSelectionAuthorityStore.getState();
+  return resolveOwnEnvironmentTargetHost({
+    list,
+    viewerGeneration: currentViewerGeneration(),
+    authStatus: auth.status,
+    userId: auth.contextMetadata?.userId ?? auth.profile?.userId ?? null,
+    namedRetirementAccountId: auth.namedRetirementAccountId,
+    targetHostId: authority.targetHostId,
+    leases: authority.leases,
+    rawDepartedHostIds: authority.departedHostIds,
+    snapshotViewerGeneration: authority.snapshotViewerGeneration,
+    retiredDepartedHostIds: authority.retiredDepartedHostIds,
+    targetObservationViewerKey: authority.targetObservationViewerKey,
+    ownTargetHostId: authority.ownTargetHostId,
+    registeredTargetHostId: authority.registeredTargetHostId,
+  }).ownHostId;
+}
+
 /**
  * The computer the unpicked Environment default belongs to. Once Settings
  * knows which computer is this machine's own, that identity holds across every
@@ -218,18 +346,17 @@ export function useSettingsEnvironmentDefaultHost(
   list: SettingsEnvironmentHostList,
   fallbackHostId: string | null,
 ): SettingsEnvironmentDefaultHost {
-  const localHostTakingDown = list.localHost?.takingDown === true;
   const page = useContext(SettingsDefaultHost);
   const viewerGeneration = useSyncExternalStore(
     subscribeViewerGeneration,
     currentViewerGeneration,
   );
-  const viewerKey = useAuthStore((state) =>
-    readViewerObservationKey(
-      state.status,
-      state.contextMetadata?.userId ?? state.profile?.userId ?? null,
-      viewerGeneration,
-    ),
+  const authStatus = useAuthStore((state) => state.status);
+  const userId = useAuthStore(
+    (state) => state.contextMetadata?.userId ?? state.profile?.userId ?? null,
+  );
+  const namedRetirementAccountId = useAuthStore(
+    (state) => state.namedRetirementAccountId,
   );
   const targetHostId = useSelectionAuthorityStore(
     (state) => state.targetHostId,
@@ -244,66 +371,54 @@ export function useSettingsEnvironmentDefaultHost(
   const retiredDepartedHostIds = useSelectionAuthorityStore(
     (state) => state.retiredDepartedHostIds,
   );
-  const signedOutAfterSession = useAuthStore(
-    (state) =>
-      state.status === "signed-out" &&
-      (viewerGeneration > 0 || state.namedRetirementAccountId !== null),
+  const targetObservationViewerKey = useSelectionAuthorityStore(
+    (state) => state.targetObservationViewerKey,
   );
-  const viewerChanged = useSelectionAuthorityStore(
-    (state) =>
-      state.targetObservationViewerKey !== null &&
-      state.targetObservationViewerKey !== viewerKey,
+  const rawOwnTargetHostId = useSelectionAuthorityStore(
+    (state) => state.ownTargetHostId,
   );
-  const signedOutFromObservedViewer = useSelectionAuthorityStore(
-    (state) =>
-      useAuthStore.getState().status === "signed-out" &&
-      state.targetObservationViewerKey !== null &&
-      state.targetObservationViewerKey.includes(":admitted:"),
+  const rawRegisteredTargetHostId = useSelectionAuthorityStore(
+    (state) => state.registeredTargetHostId,
   );
-  const signedOut = signedOutAfterSession || signedOutFromObservedViewer;
-  const departedHostIds = useMemo(() => {
-    if (
-      viewerChanged ||
-      signedOut ||
-      snapshotViewerGeneration !== viewerGeneration
-    ) {
-      return [];
-    }
-    if (retiredDepartedHostIds.length === 0) return rawDepartedHostIds;
-    const retiredSet = new Set(retiredDepartedHostIds);
-    return rawDepartedHostIds.filter((hostId) => !retiredSet.has(hostId));
-  }, [
-    rawDepartedHostIds,
-    retiredDepartedHostIds,
-    signedOut,
-    snapshotViewerGeneration,
+  const {
+    ownHostId,
+    viewerKey,
     viewerChanged,
-    viewerGeneration,
-  ]);
-  const ownTargetHostId = useSelectionAuthorityStore((state) =>
-    state.targetObservationViewerKey === viewerKey
-      ? state.ownTargetHostId
-      : null,
-  );
-  const registeredTargetHostId = useSelectionAuthorityStore((state) =>
-    state.targetObservationViewerKey === viewerKey
-      ? state.registeredTargetHostId
-      : null,
-  );
-  const ownHostId =
-    !signedOut &&
-    targetHostId !== null &&
-    isOwnEnvironmentTarget({
-      list,
-      targetHostId,
+    signedOut,
+    localHostTakingDown,
+  } = useMemo(
+    () =>
+      resolveOwnEnvironmentTargetHost({
+        list,
+        viewerGeneration,
+        authStatus,
+        userId,
+        namedRetirementAccountId,
+        targetHostId,
+        leases,
+        rawDepartedHostIds,
+        snapshotViewerGeneration,
+        retiredDepartedHostIds,
+        targetObservationViewerKey,
+        ownTargetHostId: rawOwnTargetHostId,
+        registeredTargetHostId: rawRegisteredTargetHostId,
+      }),
+    [
+      authStatus,
       leases,
-      departedHostIds,
-      ownTargetHostId,
-      registeredTargetHostId,
-      localHostTakingDown,
-    })
-      ? targetHostId
-      : null;
+      list,
+      namedRetirementAccountId,
+      rawDepartedHostIds,
+      rawOwnTargetHostId,
+      rawRegisteredTargetHostId,
+      retiredDepartedHostIds,
+      snapshotViewerGeneration,
+      targetHostId,
+      targetObservationViewerKey,
+      userId,
+      viewerGeneration,
+    ],
+  );
   const { observedOwnHostId, observedRegistered } = findObservedOwnTarget(
     list,
     targetHostId,
@@ -318,13 +433,22 @@ export function useSettingsEnvironmentDefaultHost(
     observedRegistered,
   });
   if (page !== null && page.followsServing !== true) {
-    return { hostId: page.hostId, isOwnComputer: false };
+    return {
+      hostId: page.hostId,
+      isOwnComputer: false,
+      followsOwnTarget: false,
+    };
   }
   if (ownHostId !== null) {
-    return { hostId: ownHostId, isOwnComputer: true };
+    return {
+      hostId: ownHostId,
+      isOwnComputer: true,
+      followsOwnTarget: true,
+    };
   }
   return {
     hostId: page === null ? fallbackHostId : page.hostId,
     isOwnComputer: false,
+    followsOwnTarget: true,
   };
 }
