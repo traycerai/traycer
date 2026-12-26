@@ -25,7 +25,6 @@ export function TaskSandboxUsage(props: {
     client: props.client,
     epicId: props.epicId,
     sandboxId,
-    owner: null,
     windowDays: props.windowDays,
     enabled: props.open && reporting.enabled,
     membershipKey: reporting.membershipKey,

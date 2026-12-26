@@ -1075,9 +1075,10 @@ Account; the rest is the app itself.
   `RETIRED_SETTINGS_SECTION_IDS`: `/settings/diagnostics` opens Hosts on its
   Diagnostics tab (`RETIRED_SECTION_REPLACEMENTS`, `RETIRED_SECTION_HOST_TABS`).
 - **Worktrees** (section id `worktrees`, route `/settings/worktrees`) sits
-  directly under Hosts, for every pick. It shows one host's worktrees and
-  names that host in its description, and on a phone in the scope line too.
-  Its header holds a host picker (`host-scope/worktrees-host-picker.tsx`) over
+  directly under Hosts, for every pick. The header names the host in the
+  picker or, when there is no picker, in the description. This keeps the
+  picker in place when the name changes. Phones also show the host in the
+  scope line. The picker (`panels/worktrees-panel-shell.tsx`) lists
   the picked environment's hosts, agent sandboxes included. The choice is the
   same host scope Hosts uses (`useHostScope`), so each page opens on the host
   the other showed. Picking a sandbox does not wake it. With no other host to
@@ -2918,8 +2919,11 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
   - **Surface rows.**
     Some rows belong to a SURFACE rather than to a region, because what they place is not a region; `regions/area-rows.ts` lists them in order with what each depends on, and `inspector/rows/surface-placement-rows.tsx` draws them.
     The Tabs card opens with **`Placement`** (`arrangement.tabStripPlacement`: Top, Left or Right; keywords "vertical tabs" and "side tabs"), and under it **`Tab overflow`** (`taskTabLayout`).
-    `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this."; its stored value is kept.
-    A side strip has no view to choose: the desktop's expanded task list is plain rows, its collapsed rail groups the tiles in sections, and the phone layout's strip lists each task's live agents.
+    Then **`Side tab view`** (`arrangement.sideTabView`: Tabs only, the default, or Tabs, bots and threads), drawn as two pictures of the list from the real rows and the sample agents.
+    `Tab overflow` is disabled while the tabs sit at a side - "Set Placement to Top to use this." - and `Side tab view` while they sit at the top - "Set Placement to Left or Right to use this."; each stored value is kept.
+    `Side tab view` is the one Tabs row the installed mobile app draws, and it is live in the phone layout whatever Placement is: that layout always lists its tasks at a side.
+    Tabs, bots and threads lists a task's live bots and threads under its row wherever a list has room: the desktop's expanded task list (every open task) and its split pairs, and the phone layout's task history (the task on screen lists them all, another open task those waiting on the person). A worker is never listed, its bot or thread shows its state.
+    The collapsed rail groups its tiles in sections and nests nothing.
     The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Worker office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Agent holds **`Highlight unread messages`** (`arrangement.highlightUnread`: All updates or Important only, All updates by default), offered on every layout: which unread messages make a task, a bot and the bot's open tab bold and put a task in To review.
@@ -7909,8 +7913,10 @@ level`, `Host log level` and the host's log tails described the selected host.
     alone.
     - **Models** is everything the bullets below describe.
     - **Sandboxes** (`SandboxUsageSummary` with `scope="account"`) leads with
-      "Sandbox charges", then lists the sandboxes of the account's one
-      `host.usage.sandboxSummary` read, largest charge first, ten at a time.
+      "Sandbox charges", which covers every sandbox charged in the period,
+      then lists them largest charge first. The list is read ten at a time
+      from `host.usage.sandboxSummary` (`useSandboxUsagePages`, which a task's
+      list uses too), and "Show more" reads the next page.
       A row's name selects that sandbox and draws its `ResourceCharts` under
       the list, with `HistoricalSandboxDetails` for a destroyed one. The
       owner-wide `host.usage.sandboxResources` read is kept for its roster,

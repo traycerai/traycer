@@ -1332,6 +1332,7 @@ import {
   browserSessionsV212,
   browserSessionsV213,
   browserSessionsV214,
+  browserSessionsV215,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -17564,7 +17565,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 14,
+      latestMinor: 15,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -17617,6 +17618,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
         12: { contract: browserSessionsV212 },
         13: { contract: browserSessionsV213 },
         14: { contract: browserSessionsV214 },
+        15: { contract: browserSessionsV215 },
       },
     },
   },

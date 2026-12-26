@@ -30,16 +30,11 @@ import {
   setEvictedTileTabSelected,
 } from "./chat-tile-evicted-send-pane-visibility-state";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
-import {
-  HeaderCallControl,
-  TileModalCallControl,
-} from "@/components/layout/voice/header-call-control";
+import { HeaderCallControl } from "@/components/layout/voice/header-call-control";
 import { captureScreenSnapshot } from "@/components/layout/shell/screen-snapshot";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { placeTileInModal } from "@/stores/epics/canvas/tile-modal";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { createEpicSessionTestHarness } from "./test-epic-session-harness";
@@ -189,42 +184,6 @@ async function openChrome(): Promise<void> {
     </TestRouterProvider>,
   );
   await screen.findByTestId("chrome");
-}
-
-/** The modal's title-row control and the header's, as they stand side by side. */
-async function openChromeWithModalRow(): Promise<void> {
-  render(
-    <TestRouterProvider>
-      <TooltipProvider>
-        <span data-testid="chrome" />
-        <TileModalCallControl />
-        <HeaderCallControl place="header" />
-      </TooltipProvider>
-    </TestRouterProvider>,
-  );
-  await screen.findByTestId("chrome");
-}
-
-const TAB_IN_USE = "tab-in-use";
-const OTHER_TAB = "tab-not-in-use";
-const PLAN_TILE: EpicCanvasTileRef = {
-  id: "plan",
-  instanceId: "inst-plan",
-  type: "spec",
-  name: "Plan",
-  hostId: CHAT_ARTIFACT.hostId,
-};
-
-/** Opens a modal showing `tile` in tab `tabId`, with `TAB_IN_USE` in use. */
-function openModal(tabId: string, tile: EpicCanvasTileRef): void {
-  act(() => {
-    useEpicCanvasStore.setState({
-      activeTabId: TAB_IN_USE,
-      modalCanvasByTabId: {
-        [tabId]: placeTileInModal(undefined, tile).canvas,
-      },
-    });
-  });
 }
 
 function headerControl(): HTMLElement | null {
@@ -683,74 +642,6 @@ describe("A swipe's picture of the screen, taken during a call", () => {
 });
 
 describe("The call in the app's chrome", () => {
-  afterEach(() => {
-    act(() => {
-      useEpicCanvasStore.setState({
-        activeTabId: null,
-        modalCanvasByTabId: {},
-      });
-    });
-  });
-
-  it("is drawn once, in the modal's title row, while a modal covers the tile's bar", async () => {
-    await openTile("bot");
-    await openChromeWithModalRow();
-    dial(TARGET);
-    connect();
-    expect(headerControl()).toBeNull();
-
-    openModal(TAB_IN_USE, PLAN_TILE);
-
-    expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
-    expect(
-      screen
-        .getAllByTestId("header-call-control")
-        .map((control) => control.getAttribute("data-place")),
-    ).toEqual(["raised"]);
-
-    act(() => useEpicCanvasStore.getState().closeTileModal(TAB_IN_USE));
-
-    expect(headerControl()).toBeNull();
-  });
-
-  it("is drawn once, in the modal's title row, while no box for the chat is mounted", async () => {
-    await openChrome();
-    const modalRow = render(
-      <TestRouterProvider>
-        <TooltipProvider>
-          <TileModalCallControl />
-        </TooltipProvider>
-      </TestRouterProvider>,
-    );
-    const places = () =>
-      screen
-        .queryAllByTestId("header-call-control")
-        .map((control) => control.getAttribute("data-place"));
-
-    dial(TARGET);
-
-    await waitFor(() => expect(places()).toEqual(["raised"]));
-
-    modalRow.unmount();
-
-    expect(places()).toEqual(["header"]);
-  });
-
-  it.each<[string, string, EpicCanvasTileRef]>([
-    ["the modal shows that very chat", TAB_IN_USE, CHAT_ARTIFACT],
-    ["the modal is of a tab not in use", OTHER_TAB, PLAN_TILE],
-  ])("is not drawn while %s", async (_name, tabId, tile) => {
-    await openTile("bot");
-    await openChromeWithModalRow();
-    dial(TARGET);
-    connect();
-
-    openModal(tabId, tile);
-
-    expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
-    expect(headerControl()).toBeNull();
-  });
-
   it("is not drawn without a call, or while the tile's bar is on screen", async () => {
     await openTile("bot");
     await openChrome();

@@ -4,6 +4,7 @@ import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   isTaskTerminalSurface,
   isWindowComposerSurfaceKey,
+  newBotTaskOfStage,
   landingDraftIdOfOwnSurfaceKey,
 } from "@/stores/host/surface-host-selection-store";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
@@ -195,6 +196,8 @@ export interface StagedSandbox {
    * server answers with the same row. `null` before the first send.
    */
   readonly clientRequestId: string | null;
+  /** A draft create predates Send. An explicit null means no task existed. */
+  readonly createTaskId?: string | null;
   /** A returned or moved draft keeps the earlier sandbox create. */
   readonly keptCreateRequestId?: string;
   /**
@@ -354,6 +357,7 @@ interface StagedSandboxStoreState {
         StagedSandbox,
         | "phase"
         | "clientRequestId"
+        | "createTaskId"
         | "keptCreateRequestId"
         | "ownerId"
         | "createdSandboxId"
@@ -411,6 +415,7 @@ interface TrackedStageCreate {
   readonly clientRequestId: string;
   readonly cleanup: StageCreateCleanup;
   observed: ObservedStageCreate | null;
+  retired?: StageCreateRetirement;
 }
 
 interface TrackedStageCreates {
@@ -425,6 +430,7 @@ const stageCreates = new WeakMap<StagedSandbox, TrackedStageCreates>();
 export interface StagedSandboxLineage {
   readonly preparation: { preparedHostId: string | null };
   retryEpoch: object;
+  draftSendChecks: number;
 }
 
 const stageLineages = new WeakMap<StagedSandbox, StagedSandboxLineage>();
@@ -467,6 +473,20 @@ function launchKeptByRename(
   return naming ? (stage.chatLaunch ?? null) : null;
 }
 
+/** A first answer fills both ids without replacing the attempt a press took. */
+function draftCreateReported(a: StagedSandbox, b: StagedSandbox): boolean {
+  return (
+    preparingDraft(a) &&
+    preparingDraft(b) &&
+    a.phase === "creating" &&
+    a.clientRequestId !== null &&
+    a.createdSandboxId === null &&
+    a.createdHostId === null &&
+    b.createdSandboxId !== null &&
+    b.createdHostId !== null
+  );
+}
+
 /** Ordinary reports keep the claim; a different selection or send does not. */
 function sameStagedSandboxLineage(a: StagedSandbox, b: StagedSandbox): boolean {
   return (
@@ -474,8 +494,10 @@ function sameStagedSandboxLineage(a: StagedSandbox, b: StagedSandbox): boolean {
     a.target === b.target &&
     a.ownerId === b.ownerId &&
     a.clientRequestId === b.clientRequestId &&
-    a.createdSandboxId === b.createdSandboxId &&
-    a.createdHostId === b.createdHostId &&
+    a.createTaskId === b.createTaskId &&
+    ((a.createdSandboxId === b.createdSandboxId &&
+      a.createdHostId === b.createdHostId) ||
+      draftCreateReported(a, b)) &&
     a.sendTaken === b.sendTaken &&
     (a.chatLaunch ?? null) === (b.chatLaunch ?? null)
   );
@@ -493,9 +515,49 @@ export function stagedSandboxLineage(
   const lineage: StagedSandboxLineage = {
     preparation: { preparedHostId: null },
     retryEpoch: {},
+    draftSendChecks: 0,
   };
   stageLineages.set(stage, lineage);
   return lineage;
+}
+
+/** A ready draft must not detach while Send is checking that same attempt. */
+export async function withDraftSendCheck<T>(
+  stage: StagedSandbox,
+  submit: () => T | Promise<T>,
+): Promise<T> {
+  if (!preparingDraft(stage) || stage.phase !== "creating") return submit();
+  const lineage = stagedSandboxLineage(stage);
+  lineage.draftSendChecks += 1;
+  try {
+    return await submit();
+  } finally {
+    lineage.draftSendChecks -= 1;
+  }
+}
+
+/** Accept progress only within the same uninterrupted pre-Send attempt. */
+export function captureStagedSend(
+  surfaceKey: string,
+  pressed: StagedSandbox,
+): () => boolean {
+  const lineage =
+    preparingDraft(pressed) &&
+    pressed.phase === "creating" &&
+    pressed.failure === null
+      ? stagedSandboxLineage(pressed)
+      : null;
+  const attempt = wakeAttempts.get(surfaceKey);
+  return () => {
+    const live = readStagedSandbox(surfaceKey);
+    return lineage === null
+      ? live === pressed
+      : live !== null &&
+          preparingDraft(live) &&
+          live.failure === null &&
+          stagedSandboxLineage(live) === lineage &&
+          wakeAttempts.get(surfaceKey) === attempt;
+  };
 }
 
 function forgetStageLineage(stage: StagedSandbox | undefined): void {
@@ -524,6 +586,13 @@ async function retireStageCreates(
     if (reason.kind !== "sign-out") creates.move.stopOnFailure = stop;
     return;
   }
+  if (
+    request?.observed === null &&
+    preparingDraft(stage) &&
+    reason.kind !== "sign-out" &&
+    stage.keptCreateRequestId !== request.clientRequestId
+  )
+    request.retired = reason;
   await stop?.();
 }
 
@@ -556,6 +625,7 @@ function withStage(
           : {
               preparation: lineage.preparation,
               retryEpoch: lineage.retryEpoch,
+              draftSendChecks: 0,
             },
       );
     }
@@ -566,6 +636,20 @@ function withStage(
     stageCreates.set(next, creates);
   }
   return { ...bySurface, [surfaceKey]: next };
+}
+
+/** Keep the original task only as long as the create key it describes. */
+function stageForCreateKey(
+  stage: StagedSandbox,
+  surfaceKey: string,
+  key: string,
+): StagedSandbox {
+  if (stage.clientRequestId === key) return stage;
+  if (preparingDraft(stage))
+    return { ...stage, createTaskId: newBotTaskOfStage(surfaceKey) };
+  if (stage.createTaskId === undefined) return stage;
+  const { createTaskId: _previous, ...rest } = stage;
+  return rest;
 }
 
 function freshStage(target: StagedSandboxTarget): StagedSandbox {
@@ -882,7 +966,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
               });
             return {
               bySurface: withStage(state.bySurface, surfaceKey, (current) => ({
-                ...current,
+                ...stageForCreateKey(current, surfaceKey, clientRequestId),
                 phase: "creating",
                 clientRequestId,
                 createdSandboxId: fresh ? null : current.createdSandboxId,
@@ -944,6 +1028,20 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
         const remembered = terminalRequestAnchors.get(surfaceKey);
         if (remembered !== undefined && !savedAnchorBacked(remembered))
           terminalRequestAnchors.delete(surfaceKey);
+        const unused = get().bySurface[surfaceKey];
+        if (
+          unused !== undefined &&
+          preparingDraft(unused) &&
+          unused.phase === "creating" &&
+          unused.keptCreateRequestId !== unused.clientRequestId &&
+          stageCreates.get(unused)?.move === undefined
+        ) {
+          // Cancel releases this unused create. A subsequent Send must not
+          // revive the key whose late answer is about to be stopped.
+          get().stage(surfaceKey, unused.target);
+          void retireStageCreates(unused, { kind: "close" });
+          return;
+        }
         set((state) => ({
           bySurface: withStage(state.bySurface, surfaceKey, (stage) => {
             forgetStageLaunch(stage);
@@ -1067,7 +1165,7 @@ export function trackStagedCreate(
   const creates: TrackedStageCreates = stageCreates.get(stage) ?? {
     ownerId: stage.ownerId,
   };
-  const request =
+  const request: TrackedStageCreate =
     creates.request?.clientRequestId === clientRequestId
       ? creates.request
       : { clientRequestId, cleanup, observed: null };
@@ -1075,6 +1173,11 @@ export function trackStagedCreate(
   stageCreates.set(stage, creates);
   return (created) => {
     request.observed = created;
+    if (request.retired !== undefined) {
+      const stop = request.cleanup(request.retired, created);
+      delete request.retired;
+      void stop?.();
+    }
   };
 }
 
@@ -1293,6 +1396,7 @@ export function handOverStagedSandbox(input: {
         ...stage,
         ...(patch.ownerId !== stage.ownerId ? { chatLaunch: null } : {}),
         ...patch,
+        ...(stage.draftStart === true ? { draftStart: false } : {}),
         userId,
       };
       const next = { ...state.bySurface, [toSurfaceKey]: handover.adopted };

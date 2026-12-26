@@ -1,72 +1,44 @@
 import type { ReactNode } from "react";
-import { NestedChatStatusDot } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
+import { BotStateMarks } from "@/components/task-bots/task-panel/bot-state-marks";
+import {
+  needsYouAsk,
+  type BotActivityParts,
+} from "@/components/task-bots/task-panel/task-thread-state";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import {
   STRIP_AGENT_ON_SCREEN_CLASS,
   STRIP_AGENT_ROW_CLASS,
-  STRIP_AGENT_TRAILING_CLASS,
   UNREAD_NAME_CLASS,
 } from "./side-strip-tokens";
-import { StripElapsedTime } from "./strip-elapsed-time";
-import { NEEDS_YOU_VERB } from "./strip-sections";
-import type { StripAgent, StripAgentStatus } from "./strip-task-agents";
+import type { StripAgent, StripAgentMarks } from "./strip-task-agents";
 
-/** Each status's name, the row's accessible name after its title. */
-const STATUS_LABEL: Readonly<Record<StripAgentStatus, string>> = {
-  waiting: "needs you",
-  failed: "failed",
-  turn: "running",
-  background: "background",
+const ACTIVITY_WORD: Readonly<Record<StripAgentMarks["activity"], string>> = {
+  working: "Working",
+  waiting: "Waiting",
+  idle: "Idle",
 };
 
-/** A waiting agent says what it asks, "Reply" or "Approve". */
-function labelOf(agent: StripAgent): string {
-  if (agent.kind === "approval") return NEEDS_YOU_VERB.approval;
-  if (agent.kind === "interview") return NEEDS_YOU_VERB.reply;
-  return STATUS_LABEL[agent.status];
+/** The activity as the Bots panel words it; a listed row's time is not said. */
+function activityOf(marks: StripAgentMarks): BotActivityParts {
+  return { word: ACTIVITY_WORD[marks.activity], detail: null };
 }
 
-function Trailing(props: { readonly agent: StripAgent }): ReactNode {
-  const { agent } = props;
-  if (agent.status === "turn") {
-    // No start time known (`since` is 0): no time, rather than an epoch's worth.
-    return agent.since > 0 ? (
-      <StripElapsedTime
-        since={agent.since}
-        className={STRIP_AGENT_TRAILING_CLASS}
-        testId={undefined}
-      />
-    ) : null;
-  }
-  const label = (
-    <span
-      className={cn(
-        STRIP_AGENT_TRAILING_CLASS,
-        agent.status === "waiting" && "text-warning-foreground",
-        agent.status === "failed" && "text-destructive",
-      )}
-    >
-      {labelOf(agent)}
-    </span>
-  );
-  // A waiting agent holds its request, so it holds the wait too.
-  if (agent.status !== "waiting" || agent.since <= 0) return label;
-  return (
-    <>
-      <StripElapsedTime
-        since={agent.since}
-        className={cn(STRIP_AGENT_TRAILING_CLASS, "text-warning-foreground/70")}
-        testId={undefined}
-      />
-      {label}
-    </>
-  );
+/** The row's marks in words, its accessible name after the title. */
+function marksLabel(marks: StripAgentMarks): string {
+  return [
+    ACTIVITY_WORD[marks.activity].toLowerCase(),
+    ...(marks.needsYou === null
+      ? []
+      : [`needs you: ${needsYouAsk(marks.needsYou)}`]),
+    ...(marks.failed ? ["failed"] : []),
+  ].join(", ");
 }
 
 /**
- * One agent nested under its task in the Activity view: its status dot, in the
- * colours of the task rows' pips, the name, and the status or elapsed time. A chat
+ * One bot or thread nested under its task, drawn as its row in the Bots panel
+ * is: its picture, the name, and its three marks (what it is doing, "Needs
+ * you", Failed), which fold to their glyphs as the row narrows. A chat
  * that is on screen, in any pane, reads in full-strength text; one that is not
  * stays muted. Presentational, so the layout editor's pictures draw this same
  * row from sample data and cannot drift from the live strip.
@@ -76,14 +48,13 @@ export function StripAgentRow(props: {
   readonly onScreen: boolean;
   readonly onClick: (() => void) | undefined;
   readonly onHoverChange: ((hovering: boolean) => void) | undefined;
-  /** The chat's mascot or mark beside the status dot, when known. */
+  /** The chat's mascot or mark before its name, when known. */
   readonly leadMark?: ReactNode;
 }): ReactNode {
   const { agent, onScreen, onHoverChange } = props;
   const name = displayTitle(agent.title ?? "", agent.titleKind);
-  const label = agent.unread
-    ? `${name}, unread, ${labelOf(agent)}`
-    : `${name}, ${labelOf(agent)}`;
+  const said = marksLabel(agent.marks);
+  const label = agent.unread ? `${name}, unread, ${said}` : `${name}, ${said}`;
   return (
     <button
       type="button"
@@ -103,18 +74,22 @@ export function StripAgentRow(props: {
         onScreen && STRIP_AGENT_ON_SCREEN_CLASS,
       )}
     >
-      <NestedChatStatusDot kind={agent.kind} />
       {props.leadMark ?? null}
-      {/* Fades at the edge, as the task's title above does. */}
+      {/* Gives way with the marks, which fold to their glyphs and then hold. */}
       <span
         className={cn(
-          "header-tab-title-text min-w-0 flex-1",
+          "min-w-0 flex-auto truncate",
           agent.unread && UNREAD_NAME_CLASS,
         )}
       >
         {name}
       </span>
-      <Trailing agent={agent} />
+      {/* The row is the button: the marks let a press through to it. */}
+      <BotStateMarks
+        state={agent.marks}
+        activity={activityOf(agent.marks)}
+        className="pointer-events-none"
+      />
     </button>
   );
 }

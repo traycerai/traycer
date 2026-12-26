@@ -287,6 +287,9 @@ import {
 } from "@/components/composer/use-draft-sandbox-start";
 import {
   ownerGoneOnUnmount,
+  captureStagedSend,
+  withDraftSendCheck,
+  preparingDraft,
   readStagedSandbox,
   useSandboxPicked,
   useStagedSandbox,
@@ -1784,19 +1787,24 @@ function ComputerNewConversationModalBody(
     const staged = readStagedSandbox(surfaceKey);
     if (staged === null) return;
     const settings = pickedRunSettings(toolbarStore.getState());
-    handStagedSandbox(surfaceKey, staged, () => {
-      const handed = handPendingSandboxSend({
-        fromSurfaceKey: surfaceKey,
-        epicId,
-        request: { kind: "terminal" },
-        content: createEmptyNewConversationContent(),
-        text: "",
-        settings,
-        epicConfirmed: true,
-        now: Date.now(),
-      });
-      if (handed !== null) onSubmitted({ kind: "terminal" });
-    });
+    void handStagedSandbox(
+      surfaceKey,
+      staged,
+      () => {
+        const handed = handPendingSandboxSend({
+          fromSurfaceKey: surfaceKey,
+          epicId,
+          request: { kind: "terminal" },
+          content: createEmptyNewConversationContent(),
+          text: "",
+          settings,
+          epicConfirmed: true,
+          now: Date.now(),
+        });
+        if (handed !== null) onSubmitted({ kind: "terminal" });
+      },
+      null,
+    );
   }, [epicId, handStagedSandbox, onSubmitted, toolbarStore]);
   const sandboxStaging = useInTaskSandboxStagingSurface(
     epicId,
@@ -1820,7 +1828,7 @@ function ComputerNewConversationModalBody(
     hasDraft: hasSubmittableContent,
     pin: composerPlacement.pin,
   });
-  const poolDefault = usePoolSandboxDefault({
+  usePoolSandboxDefault({
     hosts,
     surfaceKey: stagingSurfaceKey(sandboxStaging),
     landingDraftId: null,
@@ -1844,6 +1852,7 @@ function ComputerNewConversationModalBody(
   const workspaceGate = useStagedWorkspaceGate(
     stagingSurfaceKey(sandboxStaging),
     workspaceAvailability,
+    tabId,
   );
   const draftWorkspaceFolderCount = draftWorkspace.folders.length;
   const runnerHost = useRunnerHost();
@@ -2100,7 +2109,17 @@ function ComputerNewConversationModalBody(
     chooseAnotherHostLabel,
     onChooseModel: undefined,
   });
+  // §54 refusal copy, as on the landing composer. The G4 re-point used to
+  // share this slot; it narrates as a toast now, and only when it actually
+  // reset staged intent.
   const {
+    notice: hostNotice,
+    raise: raiseHostNotice,
+    raiseSendRefusal,
+    dismiss: dismissHostNotice,
+  } = useComposerHostNotice(resolvedHostId, sendRefusal);
+  const {
+    beforeSubmit: takeDraftStart,
     noteEdit: noteSandboxEdit,
     line: sandboxChoice,
     picker: sandboxPicker,
@@ -2108,10 +2127,13 @@ function ComputerNewConversationModalBody(
     surfaceKey: stagingSurfaceKey(sandboxStaging),
     ownerId: tabId,
     eligible: canPrepareDraftSandbox({
-      poolDefault,
-      isSubmitting,
+      active: surfaceActive,
       canMutate,
+      isSubmitting,
+      hostStarting: false,
     }),
+    signIn: stagedSignInCheck,
+    refused: raiseSendRefusal,
     hasDraft: hasSubmittableContent,
     preparation: stagedSend.preparation,
   });
@@ -2159,15 +2181,6 @@ function ComputerNewConversationModalBody(
       hostScope={workspaceHostScope}
     />
   );
-  // §54 refusal copy, as on the landing composer. The G4 re-point used to
-  // share this slot; it narrates as a toast now, and only when it actually
-  // reset staged intent.
-  const {
-    notice: hostNotice,
-    raise: raiseHostNotice,
-    raiseSendRefusal,
-    dismiss: dismissHostNotice,
-  } = useComposerHostNotice(resolvedHostId, sendRefusal);
   // The mirror line, once per task: the start host has another owner than a
   // host already working here. A refusal outranks it in the one slot; it is
   // marked seen when dismissed or when the agent starts.
@@ -2622,6 +2635,7 @@ function ComputerNewConversationModalBody(
       press: WritePress,
     ): Promise<void> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve();
+      takeDraftStart();
       const attempt = Symbol();
       const lifetime = captureAccountWriteLifetime();
       stagedSubmitAttempt.current = attempt;
@@ -2633,21 +2647,31 @@ function ComputerNewConversationModalBody(
         useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
           ?.revision ?? 0;
 
+      const stageCurrent = captureStagedSend(stagedKey, staged);
+      const startChanged = (): void => {
+        if (preparingDraft(staged) && signedInUserId() === account)
+          raiseHostNotice({
+            kind: "refused",
+            message: "Message not sent. Try again.",
+            action: null,
+          });
+      };
       // Check the selected model and credits before creating or waking the sandbox.
-      return stagedSignInCheck
-        .beforeSend(staged)
-        .then((signedOut) => {
+      const submit = () =>
+        stagedSignInCheck.beforeSend(staged).then((signedOut) => {
           if (
             writePressEnded(press) ||
             stagedSubmitAttempt.current !== attempt ||
-            readStagedSandbox(stagedKey) !== staged ||
+            !stageCurrent() ||
             signedInUserId() !== account ||
             JSON.stringify(toolbarStore.getState().values) !== settingsKey ||
             (useNewConversationModalStore.getState().draftPatchesByEpicId[
               epicId
             ]?.revision ?? 0) !== revision
-          )
+          ) {
+            startChanged();
             return;
+          }
           if (signedOut !== null) {
             raiseSendRefusal();
             return;
@@ -2660,65 +2684,87 @@ function ComputerNewConversationModalBody(
             epicId,
             submitTargetRef.current.resolvedHostId,
           );
-          handStagedSandbox(stagedKey, staged, () => {
-            const browserAnnotations = readNewConversationAnnotations(epicId);
-            const handed = handPendingSandboxSend({
-              fromSurfaceKey: stagedKey,
-              epicId,
-              // The pane this modal was opened for, as the ordinary create takes it.
-              request: {
-                kind: "chat",
-                parentId,
-                placement,
-                ...(browserAnnotations.length > 0
-                  ? { browserAnnotations }
-                  : {}),
-              },
-              content,
-              ...(browserAnnotations.length > 0
-                ? { restoreContent: captured }
-                : {}),
-              ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
-              text: composerDisplayPlainText(content),
-              settings,
-              ...(!toolbar.accountChosen
-                ? { accountFollowsDefault: true as const }
-                : {}),
-              epicConfirmed: true,
-              now: Date.now(),
-            });
-            if (handed !== null) {
-              // Sending to New replaces the previous placement. A pin set
-              // after this handoff belongs to a later pick, even if it dies.
-              if (staged.target.kind === "new") releaseNewBotHost(epicId);
-              const sent = { kind: "held", sendId: handed } as const;
-              if (delivery === null) cleanupAfterSubmit(lifetime, press, sent);
-              else {
-                const owner = signedInUserId();
-                if (
-                  owner !== null &&
-                  readNewConversationAnnotations(epicId) === browserAnnotations
-                )
-                  setNewConversationAnnotations(epicId, owner, []);
-                onSubmitted(sent);
+          return handStagedSandbox(
+            stagedKey,
+            readStagedSandbox(stagedKey) ?? staged,
+            () => {
+              if (
+                preparingDraft(staged) &&
+                (!stageCurrent() ||
+                  writePressEnded(press) ||
+                  signedInUserId() !== account ||
+                  JSON.stringify(toolbarStore.getState().values) !==
+                    settingsKey)
+              ) {
+                startChanged();
+                return;
               }
-            }
-          });
-          return;
-        })
-        .finally(() => {
-          stagedSubmitAttempt.current = null;
+              const browserAnnotations = readNewConversationAnnotations(epicId);
+              const handed = handPendingSandboxSend({
+                fromSurfaceKey: stagedKey,
+                stageCurrent,
+                epicId,
+                // The pane this modal was opened for, as the ordinary create takes it.
+                request: {
+                  kind: "chat",
+                  parentId,
+                  placement,
+                  ...(browserAnnotations.length > 0
+                    ? { browserAnnotations }
+                    : {}),
+                },
+                content,
+                ...(browserAnnotations.length > 0
+                  ? { restoreContent: captured }
+                  : {}),
+                ...(delivery === null ? {} : { draftDeliveries: [delivery] }),
+                text: composerDisplayPlainText(content),
+                settings,
+                ...(!toolbar.accountChosen
+                  ? { accountFollowsDefault: true as const }
+                  : {}),
+                epicConfirmed: true,
+                now: Date.now(),
+              });
+              if (handed === null) startChanged();
+              else {
+                // Sending to New replaces the previous placement. A pin set
+                // after this handoff belongs to a later pick, even if it dies.
+                if (staged.target.kind === "new") releaseNewBotHost(epicId);
+                const sent = { kind: "held", sendId: handed } as const;
+                if (delivery === null)
+                  cleanupAfterSubmit(lifetime, press, sent);
+                else {
+                  const owner = signedInUserId();
+                  if (
+                    owner !== null &&
+                    readNewConversationAnnotations(epicId) ===
+                      browserAnnotations
+                  )
+                    setNewConversationAnnotations(epicId, owner, []);
+                  onSubmitted(sent);
+                }
+              }
+            },
+            startChanged,
+          );
         });
+      return withDraftSendCheck(staged, submit).finally(() => {
+        if (stagedSubmitAttempt.current === attempt)
+          stagedSubmitAttempt.current = null;
+      });
     },
     [
       cleanupAfterSubmit,
       epicId,
       handStagedSandbox,
+      takeDraftStart,
       onSubmitted,
       parentId,
       pickerStore,
       placement,
       raiseSendRefusal,
+      raiseHostNotice,
       stagedSignInCheck,
       toolbarStore,
     ],
@@ -3288,7 +3334,8 @@ function useStagedTaskAttachment(input: {
     surfaceKey: string,
     staged: StagedSandbox,
     hand: () => void,
-  ) => void;
+    stale: (() => void) | null,
+  ) => Promise<void>;
 } {
   const { epicId } = input;
   const taskHostTeamId = useHostOwnerTeamId(
@@ -3304,7 +3351,12 @@ function useStagedTaskAttachment(input: {
   // A team's sandbox can serve this task only after the person's own host
   // attached it. Keep the stage and draft until that step succeeds.
   const handStagedSandbox = useCallback(
-    (surfaceKey: string, staged: StagedSandbox, hand: () => void): void => {
+    async (
+      surfaceKey: string,
+      staged: StagedSandbox,
+      hand: () => void,
+      stale: (() => void) | null,
+    ): Promise<void> => {
       if (stageAttachmentRef.current !== null) return;
       const configuration = staged.target.configuration;
       if (
@@ -3326,6 +3378,7 @@ function useStagedTaskAttachment(input: {
           useNewConversationModalStore.getState().draftPatchesByEpicId[epicId]
             ?.revision ?? 0,
       );
+      const stageCurrent = captureStagedSend(surfaceKey, staged);
       const stillCurrent = (): boolean =>
         transitionPendingSend(
           { kind: "chat", phase: "staged", blocker: "none" },
@@ -3336,20 +3389,24 @@ function useStagedTaskAttachment(input: {
             owns: true,
             epicConfirmed: true,
             accountActive: pressedSignInCurrent(operation, userId),
-            stageCurrent: readStagedSandbox(surfaceKey) === staged,
+            stageCurrent: stageCurrent(),
           },
         ).effects.includes("handoff");
       stageAttachmentRef.current = staged;
-      void attachEnvironmentAsync({
+      await attachEnvironmentAsync({
         epicId,
         teamId: configuration.teamId,
         operation,
       })
         .then(() => {
           if (stillCurrent()) hand();
+          else stale?.();
         })
         .catch((error: unknown) => {
-          if (isAttachEnvironmentUnsupported(error) && stillCurrent()) hand();
+          if (isAttachEnvironmentUnsupported(error)) {
+            if (stillCurrent()) hand();
+            else stale?.();
+          }
         })
         .finally(() => {
           if (stageAttachmentRef.current === staged) {

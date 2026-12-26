@@ -66,7 +66,16 @@ describe("host.usage.sandboxSummary@1.0", () => {
   it("carries a page or one sandbox, within the page bounds", () => {
     const paged = { ...request, page: { limit: 1, cursor: "next" } };
     const one = { ...request, page: null, sandboxId: "sandbox-1" };
+    const account = {
+      epicId: null,
+      owner: { kind: "mine" },
+      timezone: "UTC",
+      windowDays: 30,
+      page: { limit: 10, cursor: null },
+      sandboxId: null,
+    };
     expect(contract.requestSchema.parse(paged)).toEqual(paged);
+    expect(contract.requestSchema.parse(account)).toEqual(account);
     expect(contract.requestSchema.parse(one)).toEqual(one);
     const { page, ...withoutPage } = request;
     for (const refused of [

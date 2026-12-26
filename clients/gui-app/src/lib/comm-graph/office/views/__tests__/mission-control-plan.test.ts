@@ -75,7 +75,6 @@ import {
  */
 const NO_CIVIC_COUNTS = {
   occupiedByRoom: new Map<string, number>(),
-  archivedByHost: new Map<string | null, number>(),
 };
 
 /** A stopped clock with motion unreduced: no sign in these cases blinks. */
@@ -2259,26 +2258,23 @@ describe("mission control plates: fixup 5 - plates fit their own arc segment and
 });
 
 /**
- * ONE HALL FOR EVERY HOST, and three things that
+ * ONE HALL FOR EVERY HOST, and two things that
  * assumed otherwise.
  *
  * This view is the only one whose single storey serves the whole epic, and every
- * seat and room on it carries `hostId: null` because no host owns them. Three
+ * seat and room on it carries `hostId: null` because no host owns them. Two
  * separate pieces of code read that `null` as a host rather than as an absence:
  *
  * - the seat book's pool filtered every candidate on `seat.hostId !==
  *   owner.hostId`, so an agent at an attributed console could never be given a
  *   bed or a gallery chair - only unattributed agents could use the rooms, which
  *   is why the triage fixtures never caught it;
- * - the Records counter read `archivedByHost.get(room.hostId)`, which on a hall
- *   is the UNATTRIBUTED host's count - not a miss but a plausible wrong number;
  * - and the plates were a flat two tiles, so the ward's counter had 51 pixels of
  *   a frontage that spans up to sixteen tiles.
  *
  * The fix for the first is the ORDER of the rule rather than the rule: a civic
  * want reads its own storey before its building, so the hall's seats serve
- * whoever is standing in the hall. The fix for the second is that scope is
- * STATED (`hostScope`) and never inferred from `null`.
+ * whoever is standing in the hall.
  */
 describe("mission-control cold review: one hall for every host", () => {
   const HOST_A = "host-a";
@@ -2310,7 +2306,10 @@ describe("mission-control cold review: one hall for every host", () => {
     // THE SEATS ARE THE HALL'S AND THE AGENT IS HOST-A'S, which is the whole
     // finding: under a host filter these two never meet.
     for (const bed of beds) expect(bed.hostId).toBeNull();
-    expect(ward.hostId).toBeNull();
+    const hall = planned.layout.floors.find((floor) =>
+      floor.civic.some((room) => room.civicRoomId === ward.civicRoomId),
+    );
+    expect(hall?.hostId).toBeNull();
 
     const root = rootAgent(epic.agents);
     const patients = epic.agents
@@ -2577,100 +2576,6 @@ describe("mission-control cold review: one hall for every host", () => {
     if (entry === undefined) throw new Error(`no plate for ${civicRoomId}`);
     return entry.text;
   }
-
-  it("sums every host's records on the hall's one Records door", () => {
-    const epic = makeTestEpic("two-hosts", 120, 5);
-    const planned = planFresh(epic, VIEWPORT_WIDE);
-    const scene = new OfficeScene(MISSION_CONTROL_VIEW, null);
-    // THE EPIC'S OWN STATUSES, not this suite's all-`working` default: the
-    // archive counts agents whose status IS `"archived"`, so a sync that
-    // flattens every status reports an empty archive however many records the
-    // population holds.
-    scene.sync({
-      ...sceneInputFor(planned.input),
-      statusById: epic.statusById,
-    });
-    const tally = scene.civicTally();
-
-    // THE FIXTURE IS THE CASE. Records archived on BOTH hosts and the room
-    // itself unattributed: that is the shape where reading `room.hostId` gives
-    // a plausible wrong number rather than a miss, because `null` is a key in
-    // this map like any other host.
-    const onA = tally.archivedByHost.get("host-a") ?? 0;
-    const onB = tally.archivedByHost.get("host-b") ?? 0;
-    expect(onA).toBeGreaterThan(0);
-    expect(onB).toBeGreaterThan(0);
-    const total = onA + onB;
-    expect(total).toBeGreaterThan(Math.max(onA, onB));
-
-    const archive = planned.layout.floors[0].civic.find(
-      (room) => room.kind === "archive",
-    );
-    if (archive === undefined) throw new Error("the hall plans no archive");
-    expect(archive.hostId).toBeNull();
-    expect(archive.hostScope).toBe("every-host");
-
-    const drawn = drawnCivic({
-      layout: planned.layout,
-      epic,
-      tally,
-      // Wide enough for the counter rung on a four-tile plate; the word floor
-      // means a plate that cannot fit it says the room's name alone, and this
-      // case is about the number.
-      zoom: 1.6,
-      widthOverride: null,
-    });
-    expect(counterOn(textFor(drawn, archive.civicRoomId))).toBe(total);
-  });
-
-  it("counts an unattributed host's records as one more host, not as all of them", () => {
-    const fixture = makeTestEpic("two-hosts", 120, 5);
-    // A THIRD, UNATTRIBUTED HOST alongside the two named ones - records that
-    // predate host binding. `null` has to be summed WITH the others: read as
-    // "everybody" it would report this slice alone, and excluded it would lose
-    // it. Both readings are wrong by a different amount, which is why the case
-    // asserts the total rather than that it is nonzero.
-    const firstArchived = fixture.agents.find((agent) => agent.archived);
-    if (firstArchived === undefined) throw new Error("no archived agent");
-    const agents = fixture.agents.map((agent) =>
-      agent.id === firstArchived.id ? { ...agent, hostId: null } : agent,
-    );
-    const epic: OfficeTestEpic = { ...fixture, agents };
-    const planned = planFresh(epic, VIEWPORT_WIDE);
-    const scene = new OfficeScene(MISSION_CONTROL_VIEW, null);
-    scene.sync({
-      ...sceneInputFor(planned.input),
-      statusById: epic.statusById,
-    });
-    const tally = scene.civicTally();
-    const unattributed = tally.archivedByHost.get(null) ?? 0;
-    let total = 0;
-    let named = 0;
-    for (const [hostId, count] of tally.archivedByHost) {
-      total += count;
-      if (hostId !== null) named += count;
-    }
-    // BOTH SLICES NON-EMPTY, which is what makes the two wrong readings
-    // distinguishable from the right one: reading `null` as "everybody" would
-    // report `unattributed`, dropping it would report `named`, and neither
-    // equals the total while both of these are positive.
-    expect(unattributed).toBeGreaterThan(0);
-    expect(named).toBeGreaterThan(0);
-    expect(total).toBe(unattributed + named);
-
-    const archive = planned.layout.floors[0].civic.find(
-      (room) => room.kind === "archive",
-    );
-    if (archive === undefined) throw new Error("the hall plans no archive");
-    const drawn = drawnCivic({
-      layout: planned.layout,
-      epic,
-      tally,
-      zoom: 1.6,
-      widthOverride: null,
-    });
-    expect(counterOn(textFor(drawn, archive.civicRoomId))).toBe(total);
-  });
 
   it("plates the ward as wide as the ward, so its counter survives at close-up", () => {
     const epic = boundTo(makeTestEpic("one-team", 309, 2), HOST_A);
