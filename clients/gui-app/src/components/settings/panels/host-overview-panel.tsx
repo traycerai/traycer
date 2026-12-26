@@ -10,6 +10,7 @@ import { useServedByCloud } from "@/lib/host/serving-decision";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { HostRestartSessions } from "@/components/host/host-restart-sessions";
+import { HostUpdateWaitingSessions } from "@/components/host/host-update-waiting-sessions";
 import {
   SandboxHeaderActions,
   SandboxHeaderCost,
@@ -1623,6 +1624,10 @@ export function HostOverviewPanel(props: {
     (legacyFacts?.activationDebt ?? null) === null
       ? null
       : () => openRestartConfirm();
+  const reportedSessions =
+    usable && !statusQuery.isError
+      ? (statusQuery.data?.sessions ?? null)
+      : null;
   const legacyStagedForce =
     !statusLive ||
     !policyWritable ||
@@ -2131,11 +2136,7 @@ export function HostOverviewPanel(props: {
       isLocalSettingsHost={isLocalSettingsHost}
       retryInventory={retryInventory}
       sandbox={host.sandbox}
-      sessions={
-        usable && !statusQuery.isError
-          ? (statusQuery.data?.sessions ?? null)
-          : null
-      }
+      sessions={reportedSessions}
       inventoryBinding={inventoryBinding}
       about={
         registryItem === null
@@ -2570,7 +2571,15 @@ export function HostOverviewPanel(props: {
           );
         }}
         onDefer={() => setForceUpdateOffer(null)}
-      />
+      >
+        {forceUpdateOffer === null || scope.hostId === null ? null : (
+          <HostUpdateWaitingSessions
+            hostId={scope.hostId}
+            sessions={reportedSessions}
+            onNavigate={() => setForceUpdateOffer(null)}
+          />
+        )}
+      </HostBusyForceDeferDialog>
       {/* The BOUND dispatch's confirmation — the same busy/force/defer dialog
           the two above use, because the decision is the same shape a third
           time: live work stands between the person and the update, and they
@@ -2610,7 +2619,15 @@ export function HostOverviewPanel(props: {
           if (boundOffer !== null) dispatchBoundOffer(boundOffer, true);
         }}
         onDefer={() => setBoundOffer(null)}
-      />
+      >
+        {boundOffer === null || scope.hostId === null ? null : (
+          <HostUpdateWaitingSessions
+            hostId={scope.hostId}
+            sessions={reportedSessions}
+            onNavigate={() => setBoundOffer(null)}
+          />
+        )}
+      </HostBusyForceDeferDialog>
       <DoctorSheet
         open={doctorOpen}
         onOpenChange={setDoctorOpen}

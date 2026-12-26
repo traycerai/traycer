@@ -68,6 +68,8 @@ import { sandboxIdleClockRuns } from "@/lib/sandboxes/sandbox-status-row";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   tabSurfaceKey,
@@ -505,7 +507,13 @@ function HostFilesAction(props: {
         if (tabId === null) return;
         if (props.hostId !== null)
           setHost(tabSurfaceKey("file-tree", tabId), props.hostId);
-        openPanel(tabId, props.hostId === null ? "artifacts" : "file-tree");
+        const targetPanel = props.hostId === null ? "artifacts" : "file-tree";
+        if (usesModalTaskPanel(tabId)) {
+          useEpicLeftPanelStore.getState().setActivePanelId(tabId, targetPanel);
+          useMobileTaskPanelStore.getState().setOpen(tabId, true);
+        } else {
+          openPanel(tabId, targetPanel);
+        }
       }}
     >
       {props.hostId === null ? TASK_FILES : FILES}

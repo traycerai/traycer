@@ -145,6 +145,9 @@ import {
   useIsActivePane,
   usePaneTabRefs,
 } from "@/stores/epics/canvas/store";
+import { useMergedPaneTabRefs } from "@/stores/epics/canvas/canvas-selectors";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import { PaneEmphasis } from "@/components/epic-canvas/canvas/pane-emphasis";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import {
@@ -174,6 +177,7 @@ import type {
   EpicNodeRef,
   PublishedChatTileRef,
   SplitDirection,
+  TileLayoutNode,
   TilePane,
 } from "@/stores/epics/canvas/types";
 import { WORKSPACE_FILE_TAB_KIND } from "@/stores/epics/canvas/types";
@@ -182,7 +186,10 @@ import { isTileRefRecordBacked } from "@/stores/epics/canvas/tile-schema";
 import { isWorkspaceFileRef } from "@/stores/epics/canvas/types";
 import { requestFileTreeReveal } from "@/stores/file-tree/file-tree-reveal-store";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
-import { resolveActivePaneTab } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  resolveActivePaneTab,
+} from "@/stores/epics/canvas/tile-tree";
 import { surfaceOwnerFor } from "@/components/epic-canvas/surface-host/surface-owner";
 import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
 import { reportChatRemoteDeletionState } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
@@ -197,6 +204,7 @@ import {
 } from "@/stores/epics/canvas/tile-kinds";
 import {
   TabStrip,
+  type MergedTabStripState,
   type TabStripProps,
 } from "@/components/epic-canvas/canvas/tab-strip";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -529,7 +537,13 @@ export const TabGroupView = memo(function TabGroupView(
       if (sidebarNodeId !== null) {
         requestSidebarNodeReveal(tabId, sidebarNodeId);
       }
-      setActivePanelIdAndExpand(tabId, panelIdForTabType(tab.type));
+      const targetPanelId = panelIdForTabType(tab.type);
+      if (usesModalTaskPanel(tabId)) {
+        useLeftPanelStore.getState().setActivePanelId(tabId, targetPanelId);
+        useMobileTaskPanelStore.getState().setOpen(tabId, true);
+        return;
+      }
+      setActivePanelIdAndExpand(tabId, targetPanelId);
     },
     [epicHandle, setActivePanelIdAndExpand, tabId],
   );
@@ -658,11 +672,421 @@ export const TabGroupView = memo(function TabGroupView(
   );
 });
 
+function resolveMergedActiveSelection(
+  panes: ReadonlyArray<TilePane>,
+  tabs: ReadonlyArray<EpicCanvasTileRef>,
+  activePaneId: string | null,
+  paneIdByInstanceId: ReadonlyMap<string, string>,
+): { readonly pane: TilePane; readonly tab: EpicCanvasTileRef } | null {
+  if (tabs.length === 0) return null;
+  const tabsByInstanceId = new Map(tabs.map((tab) => [tab.instanceId, tab]));
+  const activePane =
+    activePaneId === null
+      ? null
+      : (panes.find((pane) => pane.id === activePaneId) ?? null);
+  const ordered =
+    activePane === null
+      ? panes
+      : [activePane, ...panes.filter((pane) => pane.id !== activePane.id)];
+  for (const candidate of ordered) {
+    const resolvedId = resolveActivePaneTab(
+      candidate.activeTabId,
+      candidate.tabInstanceIds,
+    );
+    if (resolvedId === null) continue;
+    const resolvedTab = tabsByInstanceId.get(resolvedId);
+    if (resolvedTab !== undefined) {
+      return { pane: candidate, tab: resolvedTab };
+    }
+  }
+  const fallbackTab = tabs[0];
+  const fallbackPaneId = paneIdByInstanceId.get(fallbackTab.instanceId);
+  const fallbackPane =
+    panes.find((pane) => pane.id === fallbackPaneId) ?? panes[0];
+  return { pane: fallbackPane, tab: fallbackTab };
+}
+
+interface MergedTabGroupViewProps {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly root: TileLayoutNode;
+}
+
+/**
+ * Single-pane merged view for a task in desktop side-by-side mode: flattens
+ * every open tab from every underlying pane into one tab strip and one body
+ * slot, while leaving `root` and `sizesByGroupId` untouched in the store so
+ * ungrouping restores the original multi-pane layout intact.
+ */
+export const MergedTabGroupView = memo(function MergedTabGroupView(
+  props: MergedTabGroupViewProps,
+) {
+  const { epicId, tabId, root } = props;
+  const presentation = use(EpicSessionPresentationContext);
+  const readOnly =
+    presentation?.kind === "establishing" || presentation?.kind === "failed";
+  const panes = useMemo(() => collectPanes(root), [root]);
+  const tabs = useMergedPaneTabRefs(tabId, panes);
+  const activePaneId = useEpicCanvasStore(
+    (s) => s.canvasByTabId[tabId]?.activePaneId ?? null,
+  );
+  const navigateNested = useEpicNestedFocusNavigation();
+  const prepareSetActiveTileTabFocusTarget = useEpicCanvasStore(
+    (s) => s.prepareSetActiveTileTabFocusTarget,
+  );
+  const prepareSetActiveTilePaneFocusTarget = useEpicCanvasStore(
+    (s) => s.prepareSetActiveTilePaneFocusTarget,
+  );
+  const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
+    (s) => s.prepareCloseCanvasTabFocusTarget,
+  );
+  const prepareCloseCanvasTabsFocusTarget = useEpicCanvasStore(
+    (s) => s.prepareCloseCanvasTabsFocusTarget,
+  );
+  const promotePreviewInTab = useEpicCanvasStore((s) => s.promotePreviewInTab);
+  const prepareOpenBlankTabInPaneFocusTarget = useEpicCanvasStore(
+    (s) => s.prepareOpenBlankTabInPaneFocusTarget,
+  );
+  const epicHandle = useMaybeOpenEpicHandle();
+  const renameTab = useRenameCanvasTab(epicId, tabId);
+  const permissionRole = useEpicPermissionRole();
+  const canRenameTabs = isEditableRole(permissionRole);
+
+  const { paneIdByInstanceId, indexInPaneByInstanceId, paneIds } =
+    useMemo(() => {
+      const byInstance = new Map<string, string>();
+      const indexByInstance = new Map<string, number>();
+      const ids = new Set<string>();
+      for (const pane of panes) {
+        ids.add(pane.id);
+        pane.tabInstanceIds.forEach((instanceId, index) => {
+          byInstance.set(instanceId, pane.id);
+          indexByInstance.set(instanceId, index);
+        });
+      }
+      return {
+        paneIdByInstanceId: byInstance,
+        indexInPaneByInstanceId: indexByInstance,
+        paneIds: ids,
+      };
+    }, [panes]);
+
+  const activeSelection = useMemo(
+    () =>
+      resolveMergedActiveSelection(
+        panes,
+        tabs,
+        activePaneId,
+        paneIdByInstanceId,
+      ),
+    [activePaneId, paneIdByInstanceId, panes, tabs],
+  );
+
+  const anchorPane =
+    activeSelection?.pane ??
+    panes.find((pane) => pane.id === activePaneId) ??
+    panes[0];
+  const activeTab = activeSelection?.tab ?? null;
+  const lastPane = panes[panes.length - 1];
+  const taskPane = panes.some(
+    (pane) => pane.role === "bots" || pane.role === "threads",
+  );
+
+  const handleSelectTab = useCallback(
+    (groupId: string, tileTabId: string) => {
+      notePersonTileOpening(tileTabId);
+      navigateNested(
+        epicId,
+        tabId,
+        () => prepareSetActiveTileTabFocusTarget(tabId, groupId, tileTabId),
+        "user",
+      );
+    },
+    [epicId, navigateNested, prepareSetActiveTileTabFocusTarget, tabId],
+  );
+
+  const closeTiles = useCallback(
+    (
+      closing: readonly string[],
+      prepareClose: () => NestedFocusTarget | null,
+    ) => {
+      if (mayCloseTiles(tabId, closing))
+        navigateNested(epicId, tabId, prepareClose, "user");
+    },
+    [epicId, navigateNested, tabId],
+  );
+
+  const handleCloseTab = useCallback(
+    (groupId: string, tileTabId: string) => {
+      closeTiles([tileTabId], () =>
+        prepareCloseCanvasTabFocusTarget(tabId, groupId, tileTabId),
+      );
+    },
+    [closeTiles, prepareCloseCanvasTabFocusTarget, tabId],
+  );
+
+  const handlePromotePreview = useCallback(
+    (groupId: string) => {
+      promotePreviewInTab(tabId, groupId);
+    },
+    [promotePreviewInTab, tabId],
+  );
+
+  const handleOpenBlankTab = useCallback(() => {
+    navigateNested(
+      epicId,
+      tabId,
+      () => prepareOpenBlankTabInPaneFocusTarget(tabId, anchorPane.id),
+      "user",
+    );
+    requestPaneOpenerFocus(tabId, anchorPane.id);
+  }, [
+    anchorPane.id,
+    epicId,
+    navigateNested,
+    prepareOpenBlankTabInPaneFocusTarget,
+    tabId,
+  ]);
+
+  const handleOpenTaskPanel = useCallback(() => {
+    useMobileTaskPanelStore.getState().setOpen(tabId, true);
+  }, [tabId]);
+
+  const activateAnchorPane = useCallback(() => {
+    if (activePaneId === anchorPane.id) return;
+    navigateNested(
+      epicId,
+      tabId,
+      () => prepareSetActiveTilePaneFocusTarget(tabId, anchorPane.id),
+      "user",
+    );
+  }, [
+    activePaneId,
+    anchorPane.id,
+    epicId,
+    navigateNested,
+    prepareSetActiveTilePaneFocusTarget,
+    tabId,
+  ]);
+  const paneRootRef = useRef<HTMLDivElement | null>(null);
+  const paneActivation = usePaneActivationOwnership({
+    active: true,
+    activate: activateAnchorPane,
+  });
+  const { claimFocus, claimPointerDown } = paneActivation;
+  const parentPaneFocusProbe = usePaneFocusProbe();
+  const isPaneFocused = useCallback(
+    () => parentPaneFocusProbe(),
+    [parentPaneFocusProbe],
+  );
+
+  useLayoutEffect(() => {
+    const cleanups = panes.map((pane) =>
+      registerHostedPaneActivationClaim(tabId, pane.id, {
+        claimFocus,
+        claimPointerDown,
+      }),
+    );
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  }, [claimFocus, claimPointerDown, panes, tabId]);
+
+  useEffect(() => {
+    const claimHostedFocus = (event: globalThis.FocusEvent): void => {
+      const { target } = event;
+      if (!(target instanceof Element)) return;
+      const ownership = resolveHostedTileOwnership(target);
+      if (ownership === null || !paneIds.has(ownership.paneId)) return;
+      claimFocus({
+        defaultPrevented: event.defaultPrevented,
+        scope: target.closest(HOSTED_TILE_RECORD_SELECTOR),
+        target,
+      });
+    };
+    document.addEventListener("focusin", claimHostedFocus);
+    return () => {
+      document.removeEventListener("focusin", claimHostedFocus);
+    };
+  }, [claimFocus, paneIds]);
+
+  const handleRevealInSidebar = useCallback(
+    (tab: EpicCanvasTileRef) => {
+      if (isWorkspaceFileRef(tab)) {
+        requestFileTreeReveal(tabId, {
+          hostId: tab.hostId,
+          workspacePath: tab.workspacePath,
+          filePath: tab.filePath,
+        });
+      }
+      const chatRow = revealedPanelRowOf(tab);
+      if (chatRow !== null) {
+        if (epicHandle !== null) {
+          revealChatInTaskPanel(epicHandle, tabId, chatRow);
+        }
+        return;
+      }
+      const sidebarNodeId = sidebarRevealNodeIdForTab(tab);
+      if (sidebarNodeId !== null) {
+        requestSidebarNodeReveal(tabId, sidebarNodeId);
+      }
+      useLeftPanelStore
+        .getState()
+        .setActivePanelId(tabId, panelIdForTabType(tab.type));
+      useMobileTaskPanelStore.getState().setOpen(tabId, true);
+    },
+    [epicHandle, tabId],
+  );
+
+  const menuHandlers = useMemo<TabStripProps["menuHandlers"]>(
+    () => ({
+      onClose: handleCloseTab,
+      onCloseOthers: (_gid, tid) => {
+        const otherIds = tabs
+          .filter((candidate) => candidate.instanceId !== tid)
+          .map((candidate) => candidate.instanceId);
+        if (otherIds.length === 0) return;
+        closeTiles(otherIds, () =>
+          prepareCloseCanvasTabsFocusTarget(tabId, otherIds),
+        );
+      },
+      onCloseRight: (_gid, tid) => {
+        const index = tabs.findIndex(
+          (candidate) => candidate.instanceId === tid,
+        );
+        if (index === -1 || index >= tabs.length - 1) return;
+        const rightIds = tabs
+          .slice(index + 1)
+          .map((candidate) => candidate.instanceId);
+        closeTiles(rightIds, () =>
+          prepareCloseCanvasTabsFocusTarget(tabId, rightIds),
+        );
+      },
+      onCloseAll: () => {
+        const allIds = tabs.map((candidate) => candidate.instanceId);
+        if (allIds.length === 0) return;
+        closeTiles(allIds, () =>
+          prepareCloseCanvasTabsFocusTarget(tabId, allIds),
+        );
+      },
+      onSplit: null,
+      onRevealInSidebar: handleRevealInSidebar,
+      onRename: renameTab,
+    }),
+    [
+      closeTiles,
+      handleCloseTab,
+      handleRevealInSidebar,
+      prepareCloseCanvasTabsFocusTarget,
+      renameTab,
+      tabId,
+      tabs,
+    ],
+  );
+
+  const mergedStrip = useMemo<MergedTabStripState>(
+    () => ({
+      paneIdByInstanceId,
+      indexInPaneByInstanceId,
+      activeTabId: activeTab?.instanceId ?? null,
+      endPaneId: lastPane.id,
+      endPaneTabCount: lastPane.tabInstanceIds.length,
+    }),
+    [
+      activeTab?.instanceId,
+      indexInPaneByInstanceId,
+      lastPane.id,
+      lastPane.tabInstanceIds.length,
+      paneIdByInstanceId,
+    ],
+  );
+
+  return (
+    <div className="relative h-full min-h-0 w-full bg-canvas">
+      <PaneActivationFocusIntentContext.Provider
+        value={paneActivation.focusIntent}
+      >
+        <PaneFocusProbeContext.Provider value={isPaneFocused}>
+          <div
+            ref={paneRootRef}
+            data-testid="tab-group"
+            data-merged-pane="true"
+            data-group-id={anchorPane.id}
+            data-active="true"
+            tabIndex={-1}
+            className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-canvas"
+            onFocusCapture={paneActivation.onFocusCapture}
+            onPointerDownCapture={paneActivation.onPointerDownCapture}
+            onPointerCancelCapture={paneActivation.onPointerCancelCapture}
+          >
+            <div inert={readOnly}>
+              <TabStrip
+                epicId={epicId}
+                tabId={tabId}
+                groupId={anchorPane.id}
+                tabs={tabs}
+                activeTabId={activeTab?.instanceId ?? null}
+                onSelectTab={handleSelectTab}
+                onCloseTab={handleCloseTab}
+                onPromotePreview={handlePromotePreview}
+                onSplit={null}
+                onCloseGroup={null}
+                onOpenTaskPanel={handleOpenTaskPanel}
+                onOpenBlankTab={handleOpenBlankTab}
+                canRenameTabs={canRenameTabs}
+                taskPane={taskPane}
+                merged={mergedStrip}
+                menuHandlers={menuHandlers}
+              />
+            </div>
+            <div
+              data-testid="tab-group-body"
+              className="relative flex min-h-0 flex-1 flex-col"
+            >
+              {activeTab === null ? (
+                <div inert={readOnly} className="flex min-h-0 flex-1">
+                  <PaneOpener
+                    epicId={epicId}
+                    tabId={tabId}
+                    groupId={anchorPane.id}
+                    active
+                  />
+                </div>
+              ) : null}
+              <PaneTabBodies
+                activeTab={activeTab}
+                epicId={epicId}
+                globallyActive
+                pane={anchorPane}
+                retainedPanes={panes}
+                paneIdByInstanceId={paneIdByInstanceId}
+                readOnly={readOnly}
+                tabId={tabId}
+                tabs={tabs}
+              />
+              <div inert={readOnly}>
+                <PaneDropZone
+                  paneId={anchorPane.id}
+                  viewTabId={tabId}
+                  tabCount={anchorPane.tabInstanceIds.length}
+                />
+              </div>
+            </div>
+          </div>
+          <PaneEmphasis activeInstanceId={activeTab?.instanceId ?? null} />
+        </PaneFocusProbeContext.Provider>
+      </PaneActivationFocusIntentContext.Provider>
+    </div>
+  );
+});
+
 interface PaneTabBodiesProps {
   readonly activeTab: EpicCanvasTileRef | null;
   readonly epicId: string;
   readonly globallyActive: boolean;
   readonly pane: TilePane;
+  readonly retainedPanes?: ReadonlyArray<TilePane>;
+  readonly paneIdByInstanceId?: ReadonlyMap<string, string>;
   readonly readOnly: boolean;
   readonly tabId: string;
   readonly tabs: ReadonlyArray<EpicCanvasTileRef>;
@@ -675,8 +1099,17 @@ interface PaneTabBodiesProps {
  * policy's history of recent tabs lives here.
  */
 function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
-  const { activeTab, epicId, globallyActive, pane, readOnly, tabId, tabs } =
-    props;
+  const {
+    activeTab,
+    epicId,
+    globallyActive,
+    pane,
+    retainedPanes,
+    paneIdByInstanceId,
+    readOnly,
+    tabId,
+    tabs,
+  } = props;
   // Keep-alive mounting policy: pinned terminals ∪ LRU(cap 3) of recently
   // active tabs, with the active tab as the LRU head (so at most 3
   // non-terminal bodies are mounted, INCLUDING the active one), ∪ the pane's
@@ -686,6 +1119,7 @@ function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
   const mountedTabIds = useMountedPaneTabs({
     activeTabId: activeTab?.instanceId ?? null,
     pane,
+    retainedPanes,
     tabs,
     paneVisible,
   });
@@ -696,6 +1130,9 @@ function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
   if (activeTab === null) return null;
   return mountedTabs.map((tab) => {
     const selected = activeTab.instanceId === tab.instanceId;
+    const owningPaneId = paneIdByInstanceId?.get(tab.instanceId) ?? pane.id;
+    const bodyGloballyActive =
+      paneIdByInstanceId !== undefined ? selected : globallyActive;
     // Hidden terminals, retained chats, and HTML tabs conceal
     // via `visibility` so the concealed body keeps its box -
     // xterm needs its dimensions, a chat reflowed at zero width
@@ -724,10 +1161,10 @@ function PaneTabBodies(props: PaneTabBodiesProps): ReactNode {
           <ActiveTabBody
             activeTab={tab}
             epicId={epicId}
-            groupId={pane.id}
+            groupId={owningPaneId}
             tabId={tabId}
             selected={selected}
-            globallyActive={globallyActive}
+            globallyActive={bodyGloballyActive}
             hosted
           />
         </TabBodySelectedContext.Provider>

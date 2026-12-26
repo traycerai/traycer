@@ -7,7 +7,11 @@ import {
 } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
-import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
+import {
+  ChatUnreadScope,
+  CourierThreadProvider,
+  type CourierUnreadLine,
+} from "@/components/courier/courier-thread-provider";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
@@ -62,6 +66,8 @@ const session = openStoreForTest({
   writeCommand: null,
 });
 
+const report = vi.fn<(line: CourierUnreadLine | null) => void>();
+
 function tree(messages: ReadonlyArray<ChatMessage>, shown: boolean): ReactNode {
   return (
     <EpicSessionContext value={session}>
@@ -74,6 +80,7 @@ function tree(messages: ReadonlyArray<ChatMessage>, shown: boolean): ReactNode {
             oldHistory: null,
           })}
           chatId={CHAT_ID}
+          onUnreadLineChange={report}
         >
           {CONSUMER}
         </CourierThreadProvider>
@@ -92,6 +99,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(EVENING);
   drawn.length = 0;
+  report.mockClear();
   useCourierGroupChatStore.setState({ chatIds: {} });
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   session.store.setState({
@@ -146,6 +154,64 @@ describe("the thread marks a bubble reads", () => {
 
     expect(latest().unreadFrom).not.toBeNull();
     expect(latest().unreadCount).toBe(1);
+  });
+
+  it("keeps the same showing across unloaded replies until the pane is hidden", () => {
+    useThreadReadStore.setState({
+      byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+    });
+    const showing = () => report.mock.lastCall?.[0]?.showing;
+    const messages = [asked(), answered()];
+    const view = render(tree(messages, true));
+    const first = showing();
+    expect(first).toBeDefined();
+    view.rerender(tree([asked()], true));
+    expect(report).toHaveBeenLastCalledWith(null);
+    view.rerender(tree(messages, true));
+    expect(showing()).toBe(first);
+    view.rerender(tree(messages, false));
+    view.rerender(tree(messages, true));
+    expect(showing()).toBeDefined();
+    expect(showing()).not.toBe(first);
+  });
+
+  it("keeps the transcript and its original read mark while the chat kind resolves", () => {
+    useThreadReadStore.setState({
+      byChatId: { [CHAT_ID]: { lastSeenAt: ASKED_AT } },
+    });
+    const tile = (bot: boolean) => (
+      <EpicSessionContext value={session}>
+        <ChatUnreadScope chatId={CHAT_ID} bot={bot}>
+          <div data-testid="transcript" />
+          <CourierThreadProvider
+            rows={transcriptListRows({
+              window: null,
+              rendered: [asked(), answered()],
+              splitLongTurns: true,
+              oldHistory: null,
+            })}
+            chatId={CHAT_ID}
+            onUnreadLineChange={report}
+          >
+            {CONSUMER}
+          </CourierThreadProvider>
+        </ChatUnreadScope>
+      </EpicSessionContext>
+    );
+    const view = render(tile(false));
+    const transcript = view.getByTestId("transcript");
+    expect(latest().unreadCount).toBe(0);
+    act(() => {
+      useThreadReadStore.setState({
+        byChatId: { [CHAT_ID]: { lastSeenAt: EVENING } },
+      });
+    });
+    view.rerender(tile(true));
+    expect(view.getByTestId("transcript")).toBe(transcript);
+    expect(latest().unreadCount).toBe(1);
+    view.rerender(tile(false));
+    expect(view.getByTestId("transcript")).toBe(transcript);
+    expect(latest().unreadCount).toBe(0);
   });
 
   it("redraw it when a later message changes how the bubbles group", () => {

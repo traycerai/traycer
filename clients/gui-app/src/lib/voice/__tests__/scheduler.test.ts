@@ -4,9 +4,12 @@ import {
   CHUNK_MAX_CHARS,
   CONFIRM_WINDOW_MS,
   INPUT_ACTIVE_WINDOW_MS,
+  OWED_LINE_QUIET_MS,
   MAX_DELIVERY_ATTEMPTS,
   OUTPUT_HANGOVER_MS,
   OUTPUT_HANGOVER_WITHOUT_LEVEL_MS,
+  OWN_LINE_BEGINS_WITHIN_MS,
+  OWN_LINE_ENDS_WITHIN_MS,
   READING_PAUSE_MS,
   chunkText,
   estimateSpeechMs,
@@ -16,6 +19,7 @@ import {
   type SpeechPriority,
   type SpeechScheduler,
 } from "../scheduler";
+import { SPEAKING_HANGOVER_MS } from "../audio-level";
 
 interface Timer {
   readonly handle: number;
@@ -71,10 +75,10 @@ let clock: Clock;
 let appended: Appended[];
 let scheduler: SpeechScheduler;
 
-beforeEach(() => {
-  clock = createClock();
-  appended = [];
+/** A ready scheduler on the test's clock, owing `line` after an interruption. */
+function startScheduler(line: string | null): void {
   scheduler = createSpeechScheduler({
+    owedAcknowledgement: () => line,
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
@@ -83,7 +87,32 @@ beforeEach(() => {
   });
   scheduler.setLevelDetection(true);
   scheduler.setReady(true);
+}
+
+beforeEach(() => {
+  clock = createClock();
+  appended = [];
+  startScheduler(null);
 });
+
+/**
+ * The voice says `words` as in a call: they are transcribed at speaking pace,
+ * ahead of a sound that begins a moment after the first and is still going
+ * two seconds after the last.
+ */
+function voiceReads(words: string): void {
+  const pieces = words.match(/\S+\s*/g) ?? [];
+  pieces.forEach((piece, index) => {
+    scheduler.noteOutputTranscript(piece);
+    if (index === 0) {
+      clock.advance(250);
+      scheduler.noteOutputLevel(true);
+    }
+    const letters = (estimateSpeechMs(piece) - estimateSpeechMs("")) / 60;
+    clock.advance(letters * 52);
+  });
+  if (pieces.length > 0) clock.advance(2_100);
+}
 
 function item(
   id: string,
@@ -555,7 +584,7 @@ describe("giving up", () => {
   it("tells onGivenUp true when words came before a handoff and every append after it is refused", () => {
     const onGivenUp = vi.fn();
     scheduler.enqueue(item("a", { onGivenUp }));
-    scheduler.noteOutputTranscript(OTHER);
+    voiceReads(OTHER);
     scheduler.handoff();
     scheduler.setReady(true);
 
@@ -821,7 +850,7 @@ describe("a handoff spends delivery attempts", () => {
       clock.advance(CONFIRM_WINDOW_MS);
     }
     expect(appended).toHaveLength(MAX_DELIVERY_ATTEMPTS + 1);
-    scheduler.noteOutputTranscript("Let me think about something else.");
+    voiceReads("Let me think about something else.");
 
     scheduler.handoff();
 
@@ -1112,29 +1141,223 @@ describe("a handoff during a reading", () => {
     scheduler.enqueue(item("b", {}));
   }
 
-  it("hands a text begun but not read through over again, whole and once, then its rest, then the next item", () => {
-    const onDelivered = vi.fn();
-    longThenShort(onDelivered);
-    scheduler.noteOutputTranscript("alpha");
+  const BUILT = "The build is done.";
+  const PASSED = "Every test passed on the branch.";
+  const ASKED = "I will open the request now.";
+  const REPORT = `${BUILT} ${PASSED} ${ASKED}`;
+  const NUMBERED = `Version 100 is built. ${PASSED} ${ASKED}`;
+  const JAPANESE_REPORT =
+    "ビルドが終わりました。テストはすべて通りました。次に依頼を開きます。";
+
+  it.each([
+    {
+      cut: "at the first word of the second sentence",
+      text: REPORT,
+      heard: `${BUILT} Every`,
+      again: `${PASSED} ${ASKED}`,
+    },
+    {
+      cut: "right after a sentence's last word",
+      text: REPORT,
+      heard: "The build is done. Every test passed on the branch",
+      again: `${PASSED} ${ASKED}`,
+    },
+    {
+      cut: "in the first sentence",
+      text: REPORT,
+      heard: "The build",
+      again: REPORT,
+    },
+    { cut: "before any of it", text: REPORT, heard: "", again: REPORT },
+    {
+      cut: "in Japanese, which puts no space after a sentence",
+      text: JAPANESE_REPORT,
+      heard: "ビルドが終わりました。テストは",
+      again: "テストはすべて通りました。次に依頼を開きます。",
+    },
+    {
+      cut: "in the third sentence, past a word of the first read another way",
+      text: NUMBERED,
+      heard: `Version one hundred is built. ${PASSED} I will open`,
+      again: NUMBERED,
+    },
+    {
+      cut: "after a title, whose full stop ends no sentence",
+      text: "I spoke to Dr. Patel about it. They agreed to the change.",
+      heard: "I spoke to Dr. Patel about",
+      again: "I spoke to Dr. Patel about it. They agreed to the change.",
+    },
+    {
+      cut: "after a sentence that ends in a closing quote",
+      text: 'The log says "ready to ship." I will open the request.',
+      heard: 'The log says "ready to ship." I will',
+      again: "I will open the request.",
+    },
+  ])(
+    "goes on from the sentence reached when cut $cut",
+    ({ text, heard, again }) => {
+      const onDelivered = vi.fn();
+      scheduler.enqueue(
+        item("a", {
+          text,
+          confirmWords: confirmationWords({
+            botTitle: null,
+            threadTitle: null,
+            text,
+          }),
+          onDelivered,
+        }),
+      );
+      scheduler.enqueue(item("b", {}));
+      voiceReads(heard);
+
+      replaceEngine();
+      expect(appended.map((entry) => entry.text)).toEqual([text, again]);
+      readLast();
+
+      expect(appended.map((entry) => entry.text)).toEqual([
+        text,
+        again,
+        "reply b",
+      ]);
+      expect(onDelivered).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      sound: "its words came before any of its sound",
+      watched: true,
+      play: (): void => {
+        scheduler.noteOutputTranscript(`${BUILT} Every`);
+        scheduler.noteOutputLevel(true);
+        clock.advance(1_500);
+      },
+    },
+    {
+      sound: "only the voice's own line sounded before its words",
+      watched: true,
+      play: (): void => {
+        scheduler.noteOutputTranscript("One moment.");
+        scheduler.noteOutputLevel(true);
+        clock.advance(1_100);
+        scheduler.noteOutputLevel(false);
+        scheduler.noteOutputTranscript(` ${BUILT} Every`);
+      },
+    },
+    {
+      sound: "no detector heard any of it",
+      watched: false,
+      play: (): void => {
+        scheduler.noteOutputTranscript(`${BUILT} Every`);
+        clock.advance(2_000);
+        scheduler.noteOutputTranscript(" test");
+      },
+    },
+    {
+      sound: "the detector was lost during it",
+      watched: true,
+      play: (): void => {
+        scheduler.noteOutputTranscript(`${BUILT} Every`);
+        scheduler.noteOutputLevel(true);
+        clock.advance(1_000);
+        scheduler.setLevelDetection(false);
+        clock.advance(1_000);
+        scheduler.noteOutputTranscript(" test");
+      },
+    },
+    {
+      sound: "no detector can tell that its last word was said",
+      watched: false,
+      play: (): void => {
+        scheduler.noteOutputTranscript(`${BUILT} ${PASSED}`);
+        clock.advance(2_000);
+        scheduler.noteOutputTranscript(` ${ASKED}`);
+        clock.advance(500);
+      },
+    },
+  ])("goes again from its start when $sound", ({ watched, play }) => {
+    scheduler.setLevelDetection(watched);
+    scheduler.enqueue(item("a", { text: REPORT }));
+    replyWaiting();
+    play();
+
+    replaceEngine();
+    expect(appended.map((entry) => entry.text)).toEqual([REPORT, REPORT]);
+    readLast();
+
+    expectOnlyTheReplyAfter(REPORT, REPORT);
+  });
+
+  it("goes again when it has no word that could tell how far it was said", () => {
+    const text = "& + %";
+    scheduler.enqueue(item("a", { text }));
+    scheduler.noteOutputTranscript("Amp");
+    scheduler.noteOutputLevel(true);
+    clock.advance(800);
 
     replaceEngine();
 
-    expect(appended.map((entry) => entry.text)).toEqual([first, first]);
+    expect(appended.map((entry) => entry.text)).toEqual([text, text]);
+  });
+
+  it("follows what was left of a text with the item's next chunk, then the next item", () => {
+    const sentence = (word: string): string =>
+      `${`${word} `.repeat(100).trim()}.`;
+    const opening = `${sentence("alpha")} ${sentence("delta")} ${sentence("gamma")}`;
+    const onDelivered = vi.fn();
+    expect(chunkText(`${opening} ${second}`, CHUNK_MAX_CHARS)).toEqual([
+      opening,
+      second,
+    ]);
+    scheduler.enqueue(item("a", { text: `${opening} ${second}`, onDelivered }));
+    scheduler.enqueue(item("b", {}));
+    voiceReads(`${sentence("alpha")} delta delta`);
+
+    replaceEngine();
     readLast();
     expect(onDelivered).not.toHaveBeenCalled();
     readLast();
+
     expect(appended.map((entry) => entry.text)).toEqual([
-      first,
-      first,
+      opening,
+      `${sentence("delta")} ${sentence("gamma")}`,
       second,
       "reply b",
     ]);
     expect(onDelivered).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the hand-over limit across replacements that each get a sentence further", () => {
+    const sentences = [
+      "Alpha is built.",
+      "Bravo is tested.",
+      "Delta is merged.",
+      "Gamma is shipped.",
+      "Omega is watched.",
+    ];
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { text: sentences.join(" "), onGivenUp }));
+    scheduler.enqueue(item("b", {}));
+
+    for (let cycle = 0; cycle <= MAX_DELIVERY_ATTEMPTS; cycle++) {
+      const [nextWord] = sentences[cycle + 1].split(" ");
+      voiceReads(`${sentences[cycle]} ${nextWord}`);
+      replaceEngine();
+    }
+
+    expect(appended.map((entry) => entry.text)).toEqual([
+      ...Array.from({ length: 1 + MAX_DELIVERY_ATTEMPTS }, (_, from) =>
+        sentences.slice(from).join(" "),
+      ),
+      "reply b",
+    ]);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it("does not repeat a text already read through", () => {
     longThenShort(() => {});
-    scheduler.noteOutputTranscript(first);
+    voiceReads(first);
 
     replaceEngine();
     readLast();
@@ -1149,7 +1372,7 @@ describe("a handoff during a reading", () => {
   it("does not take up a text the person had cut short", () => {
     const onDelivered = vi.fn();
     longThenShort(onDelivered);
-    scheduler.noteOutputTranscript("alpha alpha alpha");
+    voiceReads("alpha alpha alpha");
     scheduler.noteInputTranscript();
 
     replaceEngine();
@@ -1189,17 +1412,44 @@ describe("words that come slowly or late", () => {
       if (watched) scheduler.noteOutputLevel(true);
 
       for (let at = 0; at < JAPANESE.length; at += 5) {
-        clock.advance(600);
+        clock.advance(watched ? 600 : 1_050);
         scheduler.noteOutputTranscript(JAPANESE.slice(at, at + 5));
         expect(appended).toHaveLength(1);
       }
       if (watched) scheduler.noteOutputLevel(false);
-      clock.advance(OUTPUT_HANGOVER_WITHOUT_LEVEL_MS);
+      // Past the text's estimated time, which ends just after the last piece.
+      clock.advance(OUTPUT_HANGOVER_WITHOUT_LEVEL_MS + 100);
 
       expect(appended.map((entry) => entry.text)).toEqual([
         JAPANESE,
         "reply b",
       ]);
+    },
+  );
+
+  it.each([
+    { detector: "with", watched: true },
+    { detector: "without", watched: false },
+  ])(
+    "hands a Thai text over once while it is read for longer than its estimate, $detector a level detector",
+    ({ watched }) => {
+      const thai = "ภาษาไทยเขียนติดกันโดยไม่เว้นวรรค".repeat(20).slice(0, 500);
+      const starts = Array.from({ length: 50 }, (_, index) => index * 10);
+      expect(starts.length * 1_000).toBeGreaterThan(estimateSpeechMs(thai));
+      scheduler.setLevelDetection(watched);
+      scheduler.enqueue(item("a", { text: thai }));
+      replyWaiting();
+      if (watched) scheduler.noteOutputLevel(true);
+
+      for (const start of starts) {
+        clock.advance(1_000);
+        scheduler.noteOutputTranscript(thai.slice(start, start + 10));
+        expect(appended.map((entry) => entry.text)).toEqual([thai]);
+      }
+      if (watched) scheduler.noteOutputLevel(false);
+      clock.advance(OUTPUT_HANGOVER_WITHOUT_LEVEL_MS);
+
+      expect(appended.map((entry) => entry.text)).toEqual([thai, "reply b"]);
     },
   );
 
@@ -1232,8 +1482,9 @@ describe("words that come slowly or late", () => {
   it("does not start a Japanese sentence again when the person cuts in within its first clause", () => {
     const onDelivered = vi.fn();
     japaneseThenShort(onDelivered);
-    scheduler.noteOutputTranscript(JAPANESE.slice(0, 12));
+    voiceReads(JAPANESE.slice(0, 12));
     scheduler.noteInputTranscript();
+    scheduler.noteOutputLevel(false);
 
     clock.advance(READING_PAUSE_MS);
 
@@ -1385,7 +1636,7 @@ describe("a text the voice spoke for", () => {
     expectOnlyTheReplyAfter(text);
   });
 
-  it("is not handed over again by a handoff inside the quiet after it was read through", () => {
+  it("is not handed over again by a handoff once it has sounded to its end", () => {
     const onDelivered = vi.fn();
     scheduler.enqueue(
       item("a", {
@@ -1399,8 +1650,7 @@ describe("a text the voice spoke for", () => {
       }),
     );
     replyWaiting();
-    scheduler.noteOutputTranscript("Forty-two.");
-    clock.advance(200);
+    voiceReads("Forty-two.");
 
     scheduler.handoff();
     scheduler.setReady(true);
@@ -1410,13 +1660,151 @@ describe("a text the voice spoke for", () => {
   });
 });
 
+describe("sound after one of the voice's own lines", () => {
+  const TEXT = "The invoice migration is ready.";
+
+  function gotItWithAReplyWaiting(
+    onGivenUp: (heard: boolean) => void,
+    onDelivered: () => void,
+  ): void {
+    scheduler.enqueue(
+      item("a", {
+        text: TEXT,
+        confirmWords: confirmationWords({
+          botTitle: null,
+          threadTitle: null,
+          text: TEXT,
+        }),
+        onGivenUp,
+        onDelivered,
+      }),
+    );
+    replyWaiting();
+    scheduler.noteOutputTranscript("Got it.");
+  }
+
+  /** Sound with no words, the person speaking during it or not. */
+  function soundFor(ms: number, speaking: boolean): void {
+    scheduler.noteOutputLevel(true);
+    clock.advance(ms / 2);
+    if (speaking) scheduler.noteInputTranscript();
+    clock.advance(ms / 2);
+    scheduler.noteOutputLevel(false);
+  }
+
+  function aSecondSound(speaking: boolean): void {
+    soundFor(500, false);
+    clock.advance(OWN_LINE_BEGINS_WITHIN_MS);
+    soundFor(300, speaking);
+  }
+
+  function oneLongSound(speaking: boolean): void {
+    clock.advance(200);
+    soundFor(OWN_LINE_ENDS_WITHIN_MS + 100, speaking);
+  }
+
+  it.each([
+    {
+      sound: "a second sound that begins late",
+      play: aSecondSound,
+      person: "speaking",
+      speaking: true,
+    },
+    {
+      sound: "one sound that ends late",
+      play: oneLongSound,
+      person: "speaking",
+      speaking: true,
+    },
+    {
+      sound: "a second sound that begins late",
+      play: aSecondSound,
+      person: "silent",
+      speaking: false,
+    },
+    {
+      sound: "one sound that ends late",
+      play: oneLongSound,
+      person: "silent",
+      speaking: false,
+    },
+  ])("takes $sound for the reply, the person $person", ({ play, speaking }) => {
+    const onGivenUp = vi.fn();
+    const onDelivered = vi.fn();
+    gotItWithAReplyWaiting(onGivenUp, onDelivered);
+
+    play(speaking);
+    clock.advance(READING_PAUSE_MS);
+
+    expectOnlyTheReplyAfter(TEXT);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+    expect(onDelivered).not.toHaveBeenCalled();
+  });
+
+  it("keeps the reply's sound when the voice then says a line of its own", () => {
+    const onGivenUp = vi.fn();
+    gotItWithAReplyWaiting(onGivenUp, () => {});
+    aSecondSound(true);
+
+    scheduler.noteOutputTranscript("Okay.");
+    clock.advance(100);
+    soundFor(600, false);
+    clock.advance(READING_PAUSE_MS);
+
+    expectOnlyTheReplyAfter(TEXT);
+    expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it.each([
+    { person: "speaking over it", speaking: true },
+    { person: "silent", speaking: false },
+  ])(
+    "hands the reply over again after the line's own sound, the person $person",
+    ({ speaking }) => {
+      const onGivenUp = vi.fn();
+      gotItWithAReplyWaiting(onGivenUp, () => {});
+
+      clock.advance(200);
+      soundFor(1_300, speaking);
+      clock.advance(CONFIRM_WINDOW_MS);
+
+      expect(appended.map((entry) => entry.text)).toEqual([TEXT, TEXT]);
+      expect(onGivenUp).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("a word that comes in two pieces", () => {
+  it('reads "Okay" through when it arrives as "Ok" and "ay"', () => {
+    const text = "Okay, got it.";
+    scheduler.enqueue(
+      item("a", {
+        text,
+        confirmWords: confirmationWords({
+          botTitle: null,
+          threadTitle: null,
+          text,
+        }),
+      }),
+    );
+    replyWaiting();
+
+    scheduler.noteOutputTranscript("Ok");
+    scheduler.noteOutputTranscript("ay, got it.");
+    clock.advance(OUTPUT_HANGOVER_MS);
+
+    expectOnlyTheReplyAfter(text);
+  });
+});
+
 describe("the person speaking over a text", () => {
   it("ends it, and only the reply that came after is said", () => {
     const text = "I will go and look at it. Then I will write to you.";
     const onGivenUp = vi.fn();
     scheduler.enqueue(item("a", { text, onGivenUp }));
-    scheduler.noteOutputTranscript("I will go");
+    voiceReads("I will go");
     scheduler.noteInputTranscript();
+    scheduler.noteOutputLevel(false);
     replyWaiting();
 
     clock.advance(READING_PAUSE_MS);
@@ -1425,17 +1813,254 @@ describe("the person speaking over a text", () => {
     expect(onGivenUp).toHaveBeenCalledExactlyOnceWith(true);
   });
 
-  it("ends the rest of its item, though the voice reads that text to its end", () => {
-    const first = sentences("alpha");
-    scheduler.enqueue(item("a", { text: `${first} ${sentences("bravo")}` }));
-    replyWaiting();
-    scheduler.noteOutputTranscript("alpha ".repeat(190));
+  /** The person speaks a quarter into the reading, and the voice reads on to the end. */
+  function speakOverAndReadOn(opening: string): void {
+    voiceReads(`${opening} ${"alpha ".repeat(50)}`);
     scheduler.noteInputTranscript();
-    scheduler.noteOutputTranscript(`${"alpha ".repeat(9)}alpha.`);
+    voiceReads(`${"alpha ".repeat(149)}alpha.`);
+    scheduler.noteOutputLevel(false);
+  }
+
+  it("goes on with its item when the voice reads the text to its last word all the same", () => {
+    const first = sentences("alpha");
+    const second = sentences("bravo");
+    scheduler.enqueue(item("a", { text: `${first} ${second}` }));
+    replyWaiting();
+    speakOverAndReadOn("");
 
     clock.advance(INPUT_ACTIVE_WINDOW_MS);
+    readLast();
+
+    expectOnlyTheReplyAfter(first, second);
+  });
+
+  it("ends the rest of its item when the reading could not be followed to the end", () => {
+    const first = `100 ${sentences("alpha")}`;
+    scheduler.enqueue(item("a", { text: `${first} ${sentences("bravo")}` }));
+    replyWaiting();
+    speakOverAndReadOn("One hundred");
+
+    clock.advance(READING_PAUSE_MS);
 
     expectOnlyTheReplyAfter(first);
+  });
+});
+
+describe("the line owed for words said over a reading", () => {
+  const LINE = "Noted.";
+  const first = sentences("alpha");
+  const second = sentences("bravo");
+
+  beforeEach(() => {
+    startScheduler(LINE);
+  });
+
+  it("ends a chunked item cut in on while its sound was behind its transcript", () => {
+    scheduler.enqueue(item("a", { text: `${first} ${second}` }));
+    replyWaiting();
+    scheduler.noteOutputTranscript(first);
+    scheduler.noteOutputLevel(true);
+    clock.advance(2_000);
+
+    scheduler.noteInputTranscript();
+    clock.advance(500);
+    scheduler.noteOutputLevel(false);
+    clock.advance(READING_PAUSE_MS);
+    expect(appended.map((entry) => entry.text)).toEqual([first, LINE]);
+    readLast();
+
+    expectOnlyTheReplyAfter(first, LINE);
+  });
+
+  it("comes before the next chunk when the reading goes on to its end", () => {
+    scheduler.enqueue(item("a", { text: `${first} ${second}` }));
+    replyWaiting();
+    voiceReads("alpha ".repeat(50));
+    scheduler.noteInputTranscript();
+    voiceReads(`${"alpha ".repeat(149)}alpha.`);
+    scheduler.noteOutputLevel(false);
+    expect(appended.map((entry) => entry.text)).toEqual([first, LINE]);
+    readLast();
+    readLast();
+
+    expectOnlyTheReplyAfter(first, LINE, second);
+  });
+
+  it.each([
+    {
+      fate: "was never said",
+      retire: (): void => clock.advance(CONFIRM_WINDOW_MS),
+    },
+    {
+      fate: "was refused",
+      retire: (): void =>
+        scheduler.noteAppendRefused(`append-${appended.length}`),
+    },
+  ])(
+    "is asked of a new connection once, before a waiting reply, when the old one's $fate",
+    ({ retire }) => {
+      const text = "The invoice migration is ready.";
+      scheduler.enqueue(item("a", { text }));
+      voiceReads("The invoice");
+      scheduler.noteInputTranscript();
+      scheduler.noteOutputLevel(false);
+      clock.advance(READING_PAUSE_MS);
+      expect(appended.map((entry) => entry.text)).toEqual([text, LINE]);
+      retire();
+
+      scheduler.handoff();
+      scheduler.setLevelDetection(true);
+      replyWaiting();
+      scheduler.setReady(true);
+      expect(appended.map((entry) => entry.text)).toEqual([text, LINE, LINE]);
+      readLast();
+
+      expectOnlyTheReplyAfter(text, LINE, LINE);
+    },
+  );
+
+  it("is not asked for again by speech over it, only by speech over a later reading", () => {
+    /** The voice is some words into its text when the person speaks. */
+    function speakOver(opening: string): void {
+      voiceReads(opening);
+      scheduler.noteInputTranscript();
+      scheduler.noteOutputLevel(false);
+      clock.advance(READING_PAUSE_MS);
+    }
+    const text = "The invoice migration is ready.";
+    scheduler.enqueue(item("a", { text }));
+    replyWaiting();
+
+    speakOver("The invoice");
+    speakOver("Noted");
+    expect(appended.map((entry) => entry.text)).toEqual([
+      text,
+      LINE,
+      "reply b",
+    ]);
+    speakOver("reply");
+
+    expect(appended.map((entry) => entry.text)).toEqual([
+      text,
+      LINE,
+      "reply b",
+      LINE,
+    ]);
+  });
+});
+
+describe("a short opening chunk the person speaks over", () => {
+  const OPENING = "Do not.";
+  const REST = `${"Bravo ".repeat(333).trim()}.`;
+
+  it.each([
+    {
+      outcome: "ends the item when too little of it sounded to have been said",
+      soundMs: 150,
+      next: "reply b",
+    },
+    {
+      outcome: "goes on with the item when it sounded long enough",
+      soundMs: 400,
+      next: REST,
+    },
+  ])("$outcome", ({ soundMs, next }) => {
+    scheduler.enqueue(item("a", { text: `${OPENING} ${REST}` }));
+    replyWaiting();
+    scheduler.noteOutputTranscript(OPENING);
+    scheduler.noteOutputLevel(true);
+    clock.advance(150);
+    scheduler.noteInputTranscript();
+    // The detector reports the end of a sound that much late.
+    clock.advance(soundMs - 150 + SPEAKING_HANGOVER_MS);
+    scheduler.noteOutputLevel(false);
+    clock.advance(READING_PAUSE_MS);
+
+    expect(appended.map((entry) => entry.text)).toEqual([OPENING, next]);
+  });
+});
+
+describe("the estimate of a transcribed text, with no level detector", () => {
+  const TEXT = `${"The build passed on every branch we have today. ".repeat(3)}All is well here now.`;
+
+  it.each([
+    { person: "silent", speaks: false, next: "reply b" },
+    { person: "owed a line", speaks: true, next: "Noted." },
+  ])(
+    "holds what comes next until the text can have been said, the person $person",
+    ({ speaks, next }) => {
+      startScheduler("Noted.");
+      scheduler.setLevelDetection(false);
+      scheduler.enqueue(item("a", { text: TEXT }));
+      replyWaiting();
+      const half = TEXT.length / 2;
+      scheduler.noteOutputTranscript(TEXT.slice(0, half));
+      clock.advance(1_000);
+      scheduler.noteOutputTranscript(TEXT.slice(half));
+      if (speaks) scheduler.noteInputTranscript();
+
+      clock.advance(estimateSpeechMs(TEXT) - 1_000 - 1);
+      expect(appended.map((entry) => entry.text)).toEqual([TEXT]);
+      clock.advance(1);
+
+      expect(appended.map((entry) => entry.text)).toEqual([TEXT, next]);
+    },
+  );
+});
+
+describe("a connection replaced after the person cut a reading short", () => {
+  const TEXT = "The invoice migration is ready.";
+  const LINE = "Noted.";
+
+  /** The voice is some way into the text, a reply waiting, when the person speaks. */
+  function cutInOnAReading(): void {
+    startScheduler(LINE);
+    scheduler.enqueue(item("a", { text: TEXT }));
+    replyWaiting();
+    voiceReads("The invoice");
+    scheduler.noteInputTranscript();
+  }
+
+  function replaceEngine(readyAfterMs: number): void {
+    scheduler.handoff();
+    scheduler.setLevelDetection(true);
+    clock.advance(readyAfterMs);
+    scheduler.setReady(true);
+  }
+
+  it("says the line it owes once the person has been quiet long enough", () => {
+    cutInOnAReading();
+    clock.advance(1_000);
+
+    replaceEngine(0);
+    clock.advance(OWED_LINE_QUIET_MS - 1_000 - 1);
+    expect(appended.map((entry) => entry.text)).toEqual([TEXT]);
+    clock.advance(1);
+    expect(appended.map((entry) => entry.text)).toEqual([TEXT, LINE]);
+    readLast();
+
+    expectOnlyTheReplyAfter(TEXT, LINE);
+  });
+
+  it("says the line it owes at once when the new connection is ready after that", () => {
+    cutInOnAReading();
+
+    replaceEngine(OWED_LINE_QUIET_MS + 1);
+    expect(appended.map((entry) => entry.text)).toEqual([TEXT, LINE]);
+    readLast();
+
+    expectOnlyTheReplyAfter(TEXT, LINE);
+  });
+
+  it("says the line it owes although the voice had read to the last word", () => {
+    cutInOnAReading();
+    voiceReads(" migration is ready.");
+
+    replaceEngine(0);
+    clock.advance(OWED_LINE_QUIET_MS);
+    readLast();
+
+    expectOnlyTheReplyAfter(TEXT, LINE);
   });
 });
 

@@ -519,7 +519,7 @@ const ACCEPTED: readonly AcceptedWork[] = [
   { step: null, component: "TaskBotRowLine", reader: "useSampledNow" },
   // The list of computers carries a clock. Once a minute.
   ...[
-    "InEpicSurface",
+    "ChatHostPicker",
     "ActiveHostWorkspaceControls",
     "ComputerLandingComposer",
     "HomeHero",

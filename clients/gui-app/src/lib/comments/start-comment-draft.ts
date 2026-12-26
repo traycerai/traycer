@@ -6,6 +6,8 @@ import {
 } from "@/stores/comments/comment-threads-store";
 import { captureDraftRelativeRange } from "./draft-body-projection";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 
 export interface StartCommentDraftResult {
   /** True when a non-empty selection produced a draft range and the store
@@ -61,6 +63,11 @@ export function startCommentDraft(
   // Per-tab, in-memory - recomputes on full reload.
   const leftPanel = useLeftPanelStore.getState();
   leftPanel.revealCommentsPanel(target.tabId);
-  leftPanel.setActivePanelIdAndExpand(target.tabId, "comments");
+  if (usesModalTaskPanel(target.tabId)) {
+    leftPanel.setActivePanelId(target.tabId, "comments");
+    useMobileTaskPanelStore.getState().setOpen(target.tabId, true);
+  } else {
+    leftPanel.setActivePanelIdAndExpand(target.tabId, "comments");
+  }
   return { started: true, draft };
 }

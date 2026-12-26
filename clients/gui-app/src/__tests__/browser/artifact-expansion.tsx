@@ -5,6 +5,7 @@ import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
 import { useArtifactEscape } from "@/components/artifacts/artifact-expanded-context";
 import { ArtifactPagesFrame } from "@/components/html-artifact/artifact-pages-frame";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
@@ -154,4 +155,9 @@ export function ArtifactExpansionFixture(): ReactElement {
 
 const root = document.querySelector("#root");
 if (root === null) throw new Error("fixture root missing");
-createRoot(root).render(<ArtifactExpansionFixture />);
+// The surface draws a running call, whose controls have tooltips.
+createRoot(root).render(
+  <TooltipProvider>
+    <ArtifactExpansionFixture />
+  </TooltipProvider>,
+);

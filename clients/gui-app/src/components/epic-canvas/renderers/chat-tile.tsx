@@ -1,3 +1,4 @@
+import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
 import { cn } from "@/lib/utils";
@@ -821,7 +822,12 @@ import {
   publishedChatLockReason,
 } from "./published-chat-lock-reason";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
-import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
+import {
+  isUnlabelledCloudChat,
+  useListedChatTitleKind,
+  useListedCloudChat,
+} from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
@@ -861,7 +867,10 @@ import {
 } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
-import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  statedChatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
 import { ThreadStartTileScope } from "@/components/courier/thread-start-tile-scope";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -2454,6 +2463,7 @@ function useChatTileSandboxPresentation(input: {
     startAsked: start.asked,
   });
   const poolReadOnlyNotice = usePoolChatReadOnlyNotice({
+    handle,
     epicId,
     chatId: node.id,
     ownerUserId: clickedPoolOwner,
@@ -2530,7 +2540,57 @@ function useHostCopyOnScreen(
   return snapshotLoaded ? "dropped" : "none";
 }
 
+/** The kind the open stream states for its chat, `chat` until it states one. */
+function useStreamedChatTitleKind(
+  handle: ChatSessionStoreHandle | null,
+): ChatTitleKind {
+  return useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        handle === null ? () => undefined : handle.store.subscribe(listener),
+      [handle],
+    ),
+    () => {
+      if (handle === null) return "chat";
+      const { kind } = effectiveChatRole(handle.store.getState());
+      return kind === "bot" || kind === "thread" || kind === "agent"
+        ? kind
+        : "chat";
+    },
+  );
+}
+
+/** The kind the notice names the chat by: as listed, else as its stream states. */
+function useNoticeChatTitleKind(
+  chat: {
+    readonly handle: ChatSessionStoreHandle | null;
+    readonly chatId: string;
+    readonly ownerUserId: string | undefined;
+    readonly ownerHostId: string;
+  },
+  listed: CloudChatSummaryV13 | null,
+): ChatTitleKind {
+  const listedKind = useListedChatTitleKind(
+    { ...chat, ownerUserId: chat.ownerUserId ?? null },
+    listed === null ? "chat" : statedChatTitleKind(listed),
+  );
+  const streamedKind = useStreamedChatTitleKind(chat.handle);
+  return listedKind === "chat" ? streamedKind : listedKind;
+}
+
+/**
+ * Whether the notice speaks even with no computer connected. The message box
+ * offers one by itself then, but a teammate's chat has no box.
+ */
+function speaksWithNoComputer(copyFacts: {
+  readonly ownedByViewer: boolean;
+  readonly environmentOwned: boolean;
+}): boolean {
+  return !copyFacts.ownedByViewer && !copyFacts.environmentOwned;
+}
+
 function usePoolChatReadOnlyNotice(input: {
+  readonly handle: ChatSessionStoreHandle | null;
   readonly epicId: string;
   readonly chatId: string;
   readonly ownerUserId: string | undefined;
@@ -2544,7 +2604,18 @@ function usePoolChatReadOnlyNotice(input: {
 }): string | null {
   const { epicId, ownerUserId, ownerHostId, ownerReachability, copyFacts } =
     input;
-  const chatKind = useChatTitleKind(input.chatId);
+  const listed = useListedCloudChat({
+    epicId,
+    ownerUserId: ownerUserId ?? null,
+    chatId: input.chatId,
+  });
+  const chatKind = useNoticeChatTitleKind(input, listed);
+  const recordHead = useEpicChatRecordHead(
+    epicId,
+    ownerUserId ?? null,
+    ownerHostId,
+    input.chatId,
+  );
   const appHostId = useServingPeerHostId();
   const ownerName = useCollaboratorDisplayName(
     ownerUserId === undefined ? "" : epicId,
@@ -2555,11 +2626,6 @@ function usePoolChatReadOnlyNotice(input: {
     ownerUserId === undefined ? null : ownerHostId,
     epicId,
   );
-  const unlabelled = useUnlabelledCloudChat({
-    epicId,
-    ownerUserId: ownerUserId ?? null,
-    chatId: input.chatId,
-  });
   const ownerReportsCurrent = useHostReportsCurrentTraycer(ownerHostId);
   if (ownerUserId === undefined) return null;
   if (input.ownerCannotOpen)
@@ -2568,11 +2634,12 @@ function usePoolChatReadOnlyNotice(input: {
       hostLabel: ownerLabel ?? "The host",
       chatKind,
     });
-  if (appHostId === POOL_HOST_ID) return null;
+  if (appHostId === POOL_HOST_ID && !speaksWithNoComputer(copyFacts))
+    return null;
   return publishedChatLockReason({
     ...copyFacts,
     ownerName,
-    unlabelled,
+    unlabelled: listed !== null && isUnlabelledCloudChat(listed),
     ownerReportsCurrent,
     ownerLabel: ownerLabel ?? "the host",
     ownerIsReachable: ownerReachability.status === "reachable",
@@ -2580,10 +2647,24 @@ function usePoolChatReadOnlyNotice(input: {
     ownerIsThisHost: appHostId === ownerHostId,
     unreadableCount: 0,
     fidelityNotice: null,
-    publishedAt: null,
+    // Each source can be ahead: the record is pushed, the list is re-read.
+    publishedAt: latestPublication(
+      recordHead?.publishedAt,
+      listed?.publishedAt,
+    ),
     refresh: { kind: "idle" },
     chatKind,
   });
+}
+
+/** The later of two publication times, or `null` when neither is known. */
+function latestPublication(
+  left: number | null | undefined,
+  right: number | null | undefined,
+): number | null {
+  if (left === null || left === undefined) return right ?? null;
+  if (right === null || right === undefined) return left;
+  return Math.max(left, right);
 }
 
 interface ChatDeadTileBannerContainerProps extends ChatOfferSource {
@@ -4885,7 +4966,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       <ChatSurfaceAttentionContext value={view.surfaceAttention}>
         <ChatSendOffReasonContext value={view.sendOffReason}>
           <ChatHoldDetailedRowContext value={holdRowInDetailed}>
-            {tile}
+            <ChatUnreadScope chatId={view.node.id} bot={courierChat}>
+              {tile}
+            </ChatUnreadScope>
           </ChatHoldDetailedRowContext>
         </ChatSendOffReasonContext>
         <ChatReadReceipt
