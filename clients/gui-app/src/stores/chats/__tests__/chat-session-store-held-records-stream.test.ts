@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   chatLoadRangeRequestSchema,
   type ChatLoadRangeRequest,
@@ -6,6 +6,7 @@ import {
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import {
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   projectChatServerFrameForVersion,
   type ProjectedChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
@@ -15,7 +16,11 @@ import {
   createChatSessionStore,
   HYDRATION_REQUEST_TIMEOUT_MS,
 } from "@/stores/chats/chat-session-store";
-import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/chats/transcript-window";
+import {
+  isOrdinalSeated,
+  TRANSCRIPT_WINDOW_MAX_BYTES,
+  type TranscriptIndex,
+} from "@/stores/chats/transcript-window";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import {
@@ -25,6 +30,7 @@ import {
   SAVED_ROW,
   answerOldTurnAsks,
   deliverHeld,
+  hostAnswer,
   hostHeldAnswer,
   hostSkeleton,
   hostSnapshot,
@@ -40,6 +46,8 @@ import {
   type HostTranscript,
   type OldTurnDelivery,
 } from "./held-records-host-fixture";
+import { inIndex } from "./chat-transcript-views-harness";
+import { chatOf, snapshotOf } from "./focused-exchange-chat-fixtures";
 
 interface StreamHarness extends HeldRecordsPort {
   deliverRange(
@@ -315,6 +323,135 @@ function revisitAfterEviction(host: HostTranscript, minor: number) {
 }
 
 const BELOW_HELD_LINE = HELD_LINE - 1;
+
+describe("scrolling while viewport requests are pending", () => {
+  const coveringReadMs = 750;
+  const settleMs = 100;
+
+  function openChat(index: TranscriptIndex, minor: number) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const harness = createStreamHarness(minor);
+    onTestFinished(() => {
+      harness.handle.dispose();
+      vi.useRealTimers();
+    });
+    const chat = chatOf(240, () => false);
+    harness.deliverSnapshot(inIndex(index, snapshotOf(chat, 220)));
+    harness.deliverSkeleton(
+      hostSkeleton(chat, 1, { fromOrdinal: 0, toOrdinal: 240 }),
+    );
+    const state = harness.handle.store.getState;
+    expect(state().transcriptWindow.focused !== null).toBe(index === "focused");
+    return {
+      harness,
+      chat,
+      report: state().reportVisibleTranscriptRange,
+      ranges: () =>
+        harness
+          .requests()
+          .map(({ fromOrdinal, toOrdinal }) => [fromOrdinal, toOrdinal]),
+      seated: (ordinal: number) =>
+        isOrdinalSeated(state().transcriptWindow, ordinal),
+    };
+  }
+
+  it.each([
+    ["detailed", BELOW_HELD_LINE],
+    ["detailed", CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR],
+    ["focused", CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR],
+  ] as const)(
+    "requests each row once scrolling up in %s on 1.%i",
+    (index, minor) => {
+      const { harness, chat, report, ranges, seated } = openChat(index, minor);
+      report({ fromOrdinal: 174, toOrdinal: 185 });
+      report({ fromOrdinal: 171, toOrdinal: 184 });
+      report({ fromOrdinal: 169, toOrdinal: 185 });
+      vi.advanceTimersByTime(settleMs);
+      const expected = [
+        [174, 184],
+        [171, 173],
+        [169, 170],
+      ];
+      expect(ranges()).toEqual(expected);
+      for (const request of harness.requests().toReversed()) {
+        harness.deliverRange(hostAnswer(chat, request, 1));
+      }
+      for (let i = 169; i < 185; i++) expect(seated(i)).toBe(true);
+      // Focused can also prefetch the page above the viewport.
+      expect(ranges().filter(([, end]) => end >= 169)).toEqual(expected);
+    },
+  );
+
+  it("reads only the missing rows after a truncated reply", () => {
+    const { harness, chat, report, ranges, seated } = openChat(
+      "detailed",
+      HELD_LINE,
+    );
+    report({ fromOrdinal: 160, toOrdinal: 163 });
+    report({ fromOrdinal: 161, toOrdinal: 166 });
+    expect(ranges()).toEqual([
+      [160, 162],
+      [163, 165],
+    ]);
+    const [first, suffix] = harness.requests();
+    harness.deliverRange(hostAnswer(chat, suffix, 1));
+    const short = hostAnswer(chat, { ...first, toOrdinal: 160 }, 1);
+    harness.deliverRange({
+      ...short,
+      range: { ...short.range, truncatedAtOrdinal: 161 },
+    });
+    expect(ranges()).toEqual([
+      [160, 162],
+      [163, 165],
+      [161, 162],
+    ]);
+    harness.deliverRange(hostAnswer(chat, harness.requests()[2], 1));
+    for (let i = 161; i < 166; i++) expect(seated(i)).toBe(true);
+  });
+
+  it("requests both edges even if the middle lands first and the other read stalls", () => {
+    const { harness, chat, report, ranges } = openChat("detailed", HELD_LINE);
+    report({ fromOrdinal: 160, toOrdinal: 163 });
+    report({ fromOrdinal: 157, toOrdinal: 166 });
+    harness.deliverRange(hostAnswer(chat, harness.requests()[0], 1));
+    expect(ranges()).toEqual([
+      [160, 162],
+      [163, 165],
+      [157, 159],
+    ]);
+  });
+
+  it("replans the remaining overlap when only the prefix arrives", () => {
+    const { harness, chat, report, ranges } = openChat("detailed", HELD_LINE);
+    report({ fromOrdinal: 160, toOrdinal: 163 });
+    report({ fromOrdinal: 157, toOrdinal: 161 });
+    harness.deliverRange(hostAnswer(chat, harness.requests()[1], 1));
+    vi.advanceTimersByTime(coveringReadMs - 1);
+    expect(ranges()).toEqual([
+      [160, 162],
+      [157, 159],
+    ]);
+    vi.advanceTimersByTime(1);
+    expect(ranges().at(-1)).toEqual([160, 160]);
+  });
+
+  it("asks for the other edge on expiry without repeatedly requesting lost reads", () => {
+    const { report, ranges } = openChat("detailed", HELD_LINE);
+    report({ fromOrdinal: 160, toOrdinal: 163 });
+    vi.advanceTimersByTime(settleMs);
+    report({ fromOrdinal: 157, toOrdinal: 166 });
+    vi.advanceTimersByTime(coveringReadMs - settleMs - 1);
+    expect(ranges()).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(ranges()).toEqual([
+      [160, 162],
+      [163, 165],
+      [157, 162],
+    ]);
+    vi.advanceTimersByTime(4 * coveringReadMs);
+    expect(ranges()).toHaveLength(3);
+  });
+});
 
 describe("chat session store over a real chat stream", () => {
   it.each(SEQUENCES)("$name", ({ run, counts }) => {
