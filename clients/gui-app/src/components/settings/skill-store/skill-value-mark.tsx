@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Bot, GitBranch, Layers, User, Users } from "lucide-react";
+import { Bot, GitBranch, Layers, Pencil, User, Users } from "lucide-react";
 import { taskBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
@@ -84,6 +84,8 @@ function Drawn({
       ) : (
         <BotMascot {...mark.bot} size={14} />
       );
+    case "made_here":
+      return <Pencil className="size-3.5" />;
     case "repository":
       return <GitBranch className="size-3.5" />;
     case "traycer":

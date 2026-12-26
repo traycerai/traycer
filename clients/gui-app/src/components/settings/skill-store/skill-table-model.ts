@@ -162,17 +162,15 @@ export function sourceValue(
   if (!ownedHere(environment, row.owner))
     return { key, label: row.owner.name ?? "A team", mark: { kind: "team" } };
   return row.source === null
-    ? madeHere(environment)
+    ? MADE_HERE
     : { key, label: row.source.label, mark: { kind: "repository" } };
 }
 
-function madeHere({ personal }: SkillsPickEnvironment): ColumnValue {
-  return {
-    key: "here",
-    label: "Made here",
-    mark: { kind: "environment", personal },
-  };
-}
+const MADE_HERE: ColumnValue = {
+  key: "here",
+  label: "Made here",
+  mark: { kind: "made_here" },
+};
 
 const TRAYCER: ColumnValue = {
   key: TRAYCER_SOURCE,
@@ -398,12 +396,9 @@ function sourceValues(
     [...found.values()]
       .filter((value) => value.mark?.kind === kind)
       .sort((a, b) => a.label.localeCompare(b.label));
-  return [
-    madeHere(environment),
-    ...named("repository"),
-    ...named("team"),
-    TRAYCER,
-  ].map(plainValue);
+  return [MADE_HERE, ...named("repository"), ...named("team"), TRAYCER].map(
+    plainValue,
+  );
 }
 
 function keysIn(
