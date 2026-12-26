@@ -99,6 +99,8 @@ function boxOffer(form: CustomConnectorForm): BoxLine["action"] {
     : null;
 }
 
+const NOT_CHECKED_YET = "Not checked yet";
+
 export function boxLines(form: CustomConnectorForm): readonly BoxLine[] {
   const { target } = form;
   const lines: BoxLine[] = [];
@@ -118,6 +120,8 @@ export function boxLines(form: CustomConnectorForm): readonly BoxLine[] {
       busy: true,
       action: null,
     });
+  if (target?.kind === "web" && target.check.kind === "local")
+    lines.push(plainLine("muted", NOT_CHECKED_YET));
   if (target?.kind === "web" && target.check.kind === "failed")
     lines.push({
       tone: "warning",
@@ -181,32 +185,49 @@ function takesHeadersInSandbox(address: string): boolean {
   );
 }
 
-/**
- * The line under the sign-in choices: what this choice can't do. A team's key
- * and headers never reach a computer. A sandbox sends headers only to some
- * addresses, but sends the default key to any, and a browser login's headers go
- * by another way.
- */
-export function signInLine(
-  form: CustomConnectorForm,
-  team: boolean,
-): string | null {
+/** A team's key and headers never reach a computer. A sandbox sends
+ * headers only to some addresses, but sends the default key to any. */
+function signInReach(form: CustomConnectorForm, team: boolean) {
   const { target, signIn } = form;
-  if (lockedChange(form) === "signIn")
-    // The same words stand as the error once Save was pressed.
-    return form.errors.signIn === undefined ? DISCONNECT_FIRST.signIn : null;
-  if (signIn !== "key" && signIn !== "none") return null;
+  if (signIn !== "key" && signIn !== "none") return "both";
   const hasHeaders = form.headers.length > 0;
   const computers = !team || (signIn === "none" && !hasHeaders);
   const sandboxes =
     target?.kind !== "web" ||
     !(hasHeaders || (signIn === "key" && savedKeyHeader(form) !== null)) ||
     takesHeadersInSandbox(target.url);
-  if (computers)
-    return sandboxes ? null : "Works on computers, not in sandboxes";
-  return sandboxes
-    ? "Works in sandboxes, not on computers"
-    : "Won’t work with this address";
+  if (computers) return sandboxes ? "both" : "computers";
+  return sandboxes ? "sandboxes" : "neither";
+}
+
+export function signInBlocked(
+  form: CustomConnectorForm,
+  team: boolean,
+): boolean {
+  return (
+    fieldsOpen(form) &&
+    lockedChange(form) !== "signIn" &&
+    signInReach(form, team) === "neither"
+  );
+}
+
+/** The line under the sign-in choices. */
+export function signInLine(
+  form: CustomConnectorForm,
+  team: boolean,
+): string | null {
+  if (lockedChange(form) === "signIn")
+    return form.errors.signIn === undefined ? DISCONNECT_FIRST.signIn : null;
+  switch (signInReach(form, team)) {
+    case "both":
+      return null;
+    case "computers":
+      return "Works on computers, not in sandboxes";
+    case "sandboxes":
+      return "Works in sandboxes, not on computers";
+    case "neither":
+      return "Won’t work with this address";
+  }
 }
 
 /** What a header does to the sign-in, under its row. */
@@ -346,7 +367,7 @@ export function outcomeWords(
     case "not-checked":
       return {
         title: `${name} added`,
-        detail: "Not checked yet",
+        detail: NOT_CHECKED_YET,
         settled: false,
       };
   }
