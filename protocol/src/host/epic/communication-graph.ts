@@ -807,7 +807,7 @@ const hostCommunicationGraphArrivalCursorSchemaV10 = lazySchema(() =>
  */
 const hostCommunicationGraphFeedPagePositionSchemaV10 = lazySchema(() =>
   z.object({
-    capturedAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    capturedAt: z.number().int().nonnegative(),
     eventId: hostCommunicationGraphCursorEventIdSchemaV10,
   }),
 );
@@ -889,12 +889,17 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  * ## Paging
  *
  * - A cursor is a position in the page's order. It need not name a stored row.
- *   To start at a time T, ask from `capturedAt: T` with the event id
- *   `00000000-0000-7000-8000-000000000000`, which sorts before every real one,
- *   and `includeCursor: false`. `after` then gives what was sent at T or later
- *   and `before` what was sent earlier.
- * - The cursor's own row is left out, unless `includeCursor` asks for it. It
- *   is then the last row of a `before` page or the first of an `after` page.
+ * - `includeCursor` says whether the row with exactly the cursor's key belongs
+ *   to the page: the last row of a `before` page or the first of an `after`
+ *   page. It changes nothing when there is no such row, or none this read can
+ *   give. A page of one row can then hold a neighbour, so a caller looking for
+ *   one row checks the `eventId` it is given.
+ * - To read by time, use a cursor with the lowest event id there is,
+ *   `00000000-0000-7000-8000-000000000000`. A stored row can have that id, so
+ *   `includeCursor` matters:
+ *   - sent at T or later: `after`, `capturedAt: T`, `includeCursor: true`;
+ *   - sent before T: `before`, `capturedAt: T`, `includeCursor: false`;
+ *   - sent at T or before: the second form with `capturedAt: T + 1`.
  * - Go by `next`, never by the number of rows. It is the position the page
  *   covered up to, counting the rows it served and those it withheld. Send it
  *   back with `includeCursor: false` to continue the same way. Null alone
@@ -952,24 +957,33 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *   past rows that may have been uploaded into a stretch already read. A
  *   reader that begins with two pages side by side takes the one with the
  *   lower `ingestVersion`.
+ * - A page is picked from one snapshot. A live row delivered after that
+ *   snapshot and before the page returns may be missing from the page. A page
+ *   asked for after the row was delivered brings it, when the page covers the
+ *   row's position and the caller may still read it.
  * - Any number of rows can be uploaded between the page and the open. They
  *   come in the order they arrived, so a reader must hold a bounded number of
- *   them. One that has to let a row go cannot page to it. It drops what it
- *   holds and starts again from a new first page and its `resumeCursor`.
+ *   them. One it lets go can still be read by its position, as below. A reader
+ *   that did not keep the positions drops what it holds and starts again from
+ *   a new first page and its `resumeCursor`.
  * - Never open the stream with a null `sinceCursor` in its place: that
  *   delivers the whole history.
  * - A live row brings no entry for the chats it names. For one the reader does
  *   not hold, read the page of that row alone: its `capturedAt` and `eventId`
- *   as the cursor, `includeCursor: true` and `maxRows: 1`.
+ *   as the cursor, `includeCursor: true` and `maxRows: 1`. Check the `eventId`
+ *   that comes back.
  *
  * ## Refusals
  *
  * OPTIONAL (`degrade: unsupported`), with nothing to read in its place. A
  * peer without the method, a cloud without the read, and a cloud that answers
- * `unavailable` (it does not speak the peer's wire version, or the read's
- * index is not deployed yet) are all the error `E_HOST_UNSUPPORTED`. A denial
- * and a transient failure keep their usual errors, and a peer never answers
- * one of them as `E_HOST_UNSUPPORTED`.
+ * one of these are all the error `E_HOST_UNSUPPORTED`:
+ *
+ * - `unavailable/upgrade-required`: it does not speak the peer's wire version.
+ * - `unavailable/index-missing`: the read's index is not deployed yet.
+ *
+ * A denial and a transient failure keep their usual errors, and a peer never
+ * answers one of them as `E_HOST_UNSUPPORTED`.
  */
 
 export const hostCommunicationGraphFeedPageRequestSchemaV10 = lazySchema(() =>

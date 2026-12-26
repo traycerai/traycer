@@ -15,8 +15,8 @@ const arrival = {
   ingestVersion: 4,
   eventId: "018f2e34-1234-7abc-8def-0123456789a4",
 };
-/** Sorts before every real id, so a read from it starts at its time. */
-const atTime = {
+/** The lowest position of its millisecond, which a stored row can have too. */
+const startOfTime = {
   capturedAt: 123,
   eventId: "00000000-0000-7000-8000-000000000000",
 };
@@ -135,9 +135,9 @@ describe("communication graph feed page requests", () => {
     }
   });
 
-  it("accepts both directions from a null cursor, a position or the start of a time", () => {
+  it("accepts both directions from a null cursor or a position", () => {
     for (const direction of ["before", "after"]) {
-      for (const cursor of [null, position, atTime]) {
+      for (const cursor of [null, position]) {
         const parsed = hostCommunicationGraphFeedPageRequestSchemaV10.parse({
           ...request,
           direction,
@@ -148,6 +148,20 @@ describe("communication graph feed page requests", () => {
       }
     }
     refusesRequest({ ...request, direction: "around" });
+  });
+
+  it("accepts a read from the start of a time on, and one of all before it", () => {
+    for (const form of [
+      { direction: "after", cursor: startOfTime, includeCursor: true },
+      { direction: "before", cursor: startOfTime, includeCursor: false },
+    ]) {
+      expect(
+        hostCommunicationGraphFeedPageRequestSchemaV10.parse({
+          ...request,
+          ...form,
+        }),
+      ).toEqual({ ...request, ...form });
+    }
   });
 
   it("refuses an arrival cursor as the position to read from", () => {
@@ -168,10 +182,10 @@ describe("communication graph feed page requests", () => {
     }
   });
 
-  it("refuses a cursor whose id is not a UUID v7", () => {
+  it("refuses a cursor whose id is a UUID of another version", () => {
     refusesRequest({
       ...request,
-      cursor: { ...position, eventId: "event-4" },
+      cursor: { ...position, eventId: "018f2e34-1234-4abc-8def-0123456789a4" },
     });
   });
 
@@ -252,6 +266,22 @@ describe("communication graph feed page responses", () => {
 
   it("requires a resume cursor on every page", () => {
     expect(acceptsResponse({ ...page, resumeCursor: null })).toBe(false);
+    expect(
+      acceptsResponse({
+        taskId: page.taskId,
+        events: page.events,
+        next: page.next,
+        chats: page.chats,
+      }),
+    ).toBe(false);
+  });
+
+  it("parses a page that holds and ends at the lowest position of a time", () => {
+    const row = { ...event, ...startOfTime };
+    const atStart = { ...page, events: [row], next: startOfTime };
+    expect(
+      hostCommunicationGraphFeedPageResponseSchemaV10.parse(atStart),
+    ).toEqual(atStart);
   });
 
   it("parses a head page of an empty feed with a version 0 resume cursor", () => {
