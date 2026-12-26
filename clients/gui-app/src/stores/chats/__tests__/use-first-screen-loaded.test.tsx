@@ -37,6 +37,9 @@ import {
   weighing,
 } from "./focused-exchange-chat-fixtures";
 import {
+  hostTranscript,
+  oldTurnOf,
+  snapshot,
   hostAnswer,
   hostSkeleton,
   hostSnapshot,
@@ -128,6 +131,43 @@ function askedOrdinals(stream: FakeStream): readonly number[] {
 }
 
 describe("useFirstScreenLoaded", () => {
+  it("does not count a snapshot of silent work as a screen before its index arrives", () => {
+    const template = oldTurnOf(hostTranscript("none", 100));
+    if (template.role !== "assistant")
+      throw new Error("Expected assistant fixture");
+    const harness = createHarness("focused", true);
+    harnesses.push(harness);
+    const stream = streamAt(harness.session, 0);
+    const tailMessages = Array.from({ length: 20 }, (_, at) => ({
+      ...template,
+      messageId: "work-" + at,
+      turnId: "turn-" + at,
+      startedAt: 100 + at,
+      timestamp: 101 + at,
+      blocks: [
+        {
+          type: "text" as const,
+          blockId: "step-" + at,
+          text: "internal",
+          status: "completed" as const,
+          timestamp: 101 + at,
+          providerNotice: null,
+        },
+      ],
+    }));
+    const frame = snapshot({ rowCount: 60, tailFromOrdinal: 40, tailMessages });
+    const tail = {
+      ...frame.snapshot.tail,
+      rowIds: tailMessages.map((m) => "assistant:" + m.turnId),
+    };
+    answer(
+      stream,
+      inIndex("focused", { ...frame, snapshot: { ...frame.snapshot, tail } }),
+    );
+    const { result } = draw(harness, AT_THE_NEWEST);
+    expect(result.current).toBe(false);
+    expect(askedOrdinals(stream)).toContain(39);
+  });
   it("withholds a Detailed mount with only its newest reply until the screen is drawn", () => {
     const chat = chatOf(60, () => false);
     const { harness, stream } = opened("detailed", chat, 59);

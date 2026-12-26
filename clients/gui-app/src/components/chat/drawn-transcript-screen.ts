@@ -146,6 +146,24 @@ function confirmedDemand(
     : null;
 }
 
+// When the normal projection still draws the same run, leave its surrounding
+// geometry and range reports alone. A new gap outside that run may be a
+// formerly hidden turn which now contains a send to the reader.
+function stillDrawn(
+  screen: DrawnScreen,
+  rows: readonly TranscriptListRow[],
+): boolean {
+  let previous = 0;
+  for (const row of rows) {
+    const held = screen.rows[previous];
+    if (row.kind !== "hydrated" || row.key !== held.key) continue;
+    if (row.model !== held.model && row.model.content !== held.model.content)
+      return false;
+    if (++previous === screen.rows.length) return true;
+  }
+  return false;
+}
+
 /** The held picture never supplies a reader, action or hydration ordinal. */
 export function heldPresentation({
   owner,
@@ -169,6 +187,14 @@ export function heldPresentation({
   if (!screen || screen.foldEnd !== closedFoldEnd(rows)) return null;
   const complete = window.skeletonComplete && !window.invalidated;
   if (complete && sameStream(screen, window)) return null;
+  if (
+    stillDrawn(screen, rows) &&
+    (!complete ||
+      screen.seats.every(
+        (seat) => window.skeleton[seat.ordinal]?.rowId === seat.id,
+      ))
+  )
+    return null;
   const count = replacementRowCount(screen, height);
   const reader =
     movedReader?.token === screen.token

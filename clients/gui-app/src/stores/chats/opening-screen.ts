@@ -1,3 +1,5 @@
+import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ChatTabPersistenceIdentity } from "./chat-tab-persistence-key";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -17,6 +19,9 @@ import {
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
 import {
+  spanMessages,
+  spanEvents,
+  type HydratedSpan,
   EAGER_TAIL_ROW_COUNT,
   focusedIndexLeavesOut,
   skeletonOrdinalByRowId,
@@ -55,6 +60,63 @@ const DETAILED_ROW_PX = 80;
 /** The most a row counts in a Focused view that is drawn from the full index. */
 const FULL_INDEX_FOCUSED_ROW_MAX_PX = 160;
 
+// A snapshot may serve the end before its index reaches us. Count only
+// the work rows the normal Focused classifier can positively omit. Keep
+// this local to opening geometry: it grants no authority over a read.
+function omittedBeforeIndex(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+): ReadonlySet<string> {
+  const messages = spanMessages(window, span);
+  const events = spanEvents(window, span);
+  const rows = projectTranscriptRows({
+    messages,
+    events,
+    chatId: "",
+    activeTurnId: null,
+  });
+  const { classes, exchangeAgentIds } = focusedRowClasses(
+    rows,
+    messages,
+    events,
+    null,
+  );
+  const omitted = new Set<string>();
+  rows.forEach(({ rowId }, at) => {
+    if (
+      classes[at] === "none" ||
+      (classes[at] === "exchange" &&
+        !exchangeAgentIds[at]?.some((id) => window.exchangePeers.has(id)))
+    )
+      omitted.add(rowId);
+  });
+  return omitted;
+}
+
+function pendingClassifications({
+  window,
+  index,
+  opening,
+}: OpeningScreenInput) {
+  if (
+    index !== "focused" ||
+    !window.focused ||
+    window.skeletonComplete ||
+    opening.oldHistory?.state === "unfolded"
+  )
+    return null;
+  const classified = new Map<HydratedSpan, ReadonlySet<string>>();
+  return (at: number) => {
+    const span = window.spans.find(
+      (s) => s.fromOrdinal <= at && at < s.fromOrdinal + s.rowIds.length,
+    );
+    if (!span) return false;
+    const omitted = classified.get(span) ?? omittedBeforeIndex(window, span);
+    classified.set(span, omitted);
+    return omitted.has(span.rowIds[at - span.fromOrdinal]);
+  };
+}
+
 /**
  * The rows that fill the screen a view opens on, oldest first: around the row
  * the saved place opens at, and upwards from the end of the chat where that is
@@ -74,12 +136,14 @@ export function openingScreenOrdinals(
   const drawsNothing = (ordinal: number, entry: RowSkeletonEntry): boolean =>
     focusedIndexLeavesOut(entry, exchangePeers) ||
     (courierHidesUnloadedRow(entry) && ordinal !== row.needed);
+  const omitted = pendingClassifications(input);
   const ordinals: number[] = [];
   let height = 0;
   const hasRoom = (): boolean =>
     height < screenHeightPx && ordinals.length < EAGER_TAIL_ROW_COUNT;
   const place = (ordinal: number): void => {
     const entry = window.skeleton[ordinal] ?? null;
+    if (entry === null && ordinal !== row.needed && omitted?.(ordinal)) return;
     if (
       window.focused !== null &&
       entry !== null &&

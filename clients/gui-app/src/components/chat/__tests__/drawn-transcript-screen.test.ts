@@ -352,7 +352,16 @@ describe("the screen held during a replacement", () => {
     rememberDrawnScreen({
       owner,
       identity,
-      rows: all,
+      rows: transcriptListRows({
+        window: index,
+        rendered: bodies.map((row) =>
+          row === bodies.at(-1)
+            ? { ...row, content: "a tall reply ".repeat(500) }
+            : row,
+        ),
+        oldHistory: null,
+        splitLongTurns: true,
+      }),
       first: 35,
       last: 35,
       epoch: index.epoch,

@@ -244,11 +244,16 @@ describe("a bot's chat opening with only its newest row", () => {
     expect(placeholdersOnScreen()).toBe(0);
   });
 
-  it("draws the list at once in Detailed", async () => {
+  it("waits for visible bodies in Detailed and opens with no placeholders", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
 
-    await openOnNewestRow(botChat(false));
-
+    const chat = botChat(false);
+    const stream = await openOnNewestRow(chat);
+    expect(loadingState()).not.toBeNull();
+    expect(listRows()).toBe(0);
+    expect(answerWhileLoading(stream, chat)).toContain(NEWEST - 1);
+    await settleLegendList();
+    expect(placeholdersOnScreen()).toBe(0);
     expect(loadingState()).toBeNull();
     expect(mountedRow(rowId(NEWEST))).not.toBeNull();
   });
