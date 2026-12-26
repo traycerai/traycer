@@ -885,8 +885,16 @@ class WindowedHostDouble {
   private pauseFinalChunk = params.has("parkedBeforeIndex");
   private pendingFinalChunk: (() => void) | null = null;
 
-  startPassiveFollowRestream(): void {
+  holdFinalChunk(): void {
     this.pauseFinalChunk = true;
+  }
+
+  hasPendingFinalChunk(): boolean {
+    return this.pendingFinalChunk !== null;
+  }
+
+  startPassiveFollowRestream(): void {
+    this.holdFinalChunk();
     this.restream();
   }
 
@@ -2076,6 +2084,9 @@ const unreadAnswers: Array<(offset: number) => void> = [];
 if (exactUnread) {
   Object.assign(window, {
     __unreadProbe: {
+      holdFinalChunk: () => host.holdFinalChunk(),
+      pendingFinalChunk: () => host.hasPendingFinalChunk(),
+      finishIndex: () => host.finishPassiveFollowRestream(),
       reconnect: () => host.dropAndResume(200),
       queued: () => unreadAnswers.length,
       answer: (offset: number) => {
