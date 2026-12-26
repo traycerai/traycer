@@ -1060,6 +1060,22 @@ describe("Settings - Layout", () => {
       expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
     });
 
+    it("keeps Side tab view usable on the phone with Tracy off", async () => {
+      setMobileApp(true);
+      setPhoneLayoutOnly(true);
+      useSettingsStore.setState({ tracyEnabled: false });
+      const user = userEvent.setup();
+      renderPanel();
+      await goToSurfaceTab(user, "topBar");
+
+      const tabs = surface("topBar");
+      expect(tabs.querySelector('[data-sortable-id="tracyTab"]')).toBeNull();
+      await user.click(
+        within(tabs).getByRole("radio", { name: "Tabs, bots and threads" }),
+      );
+      expect(useLayoutStore.getState().arrangement.sideTabView).toBe("bots");
+    });
+
     it("withholds the desktop-only rows and the editor door in the installed mobile app", async () => {
       // The installed app is the phone layout at every width.
       setMobileApp(true);
