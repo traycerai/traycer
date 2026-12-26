@@ -1888,6 +1888,7 @@ import {
   providersListRequestSchema,
   providersListRequestSchemaV1016,
   providersListRequestSchemaV1020,
+  providersListRequestSchemaV1023,
   providersListResponseSchema,
   providersListResponseSchemaV100Preimage,
   providersListResponseSchemaV101Preimage,
@@ -1911,6 +1912,7 @@ import {
   providersListResponseSchemaV1019Preimage,
   providersListResponseSchemaV1020Preimage,
   providersListResponseSchemaV1021Preimage,
+  providersListResponseSchemaV1022Preimage,
   providersListResponseSchemaV80,
   providersListResponseSchemaV90,
   providersListResponseSchemaV91,
@@ -2810,7 +2812,7 @@ export const worktreeGetBindingV10 = defineRpcContract({
 // provider's resolved binary path + version, lets the user override the
 // binary per provider, and previews a candidate-path version without
 // committing it. Schemas live in `protocol/host/provider-schemas.ts`.
-// `providers.list` always returns every provider; v1.0 is frozen without the
+// By default `providers.list` returns every provider. v1.0 is frozen without the
 // ACP GUI harness providers, v2.0 carries them, and the v2→v1 bridge drops them
 // for v1.0 clients.
 export const providersListV10 = defineRpcContract({
@@ -3810,7 +3812,7 @@ export const providersListV1022 = defineRpcContract({
   method: "providers.list",
   schemaVersion: { major: 10, minor: 22 } as const,
   requestSchema: providersListRequestSchemaV1020,
-  responseSchema: providersListResponseSchema,
+  responseSchema: providersListResponseSchemaV1022Preimage,
 });
 export const providersListUpgradeV1021ToV1022 = defineUpgradePath<
   typeof providersListV1021,
@@ -3818,6 +3820,24 @@ export const providersListUpgradeV1021ToV1022 = defineUpgradePath<
 >({
   from: { major: 10, minor: 21 },
   to: { major: 10, minor: 22 },
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// Only a plain list read may be scoped. Older peers answer with the full
+// list, which still contains the row the caller needs.
+export const providersListV1023 = defineRpcContract({
+  method: "providers.list",
+  schemaVersion: { major: 10, minor: 23 } as const,
+  requestSchema: providersListRequestSchemaV1023,
+  responseSchema: providersListResponseSchema,
+});
+export const providersListUpgradeV1022ToV1023 = defineUpgradePath<
+  typeof providersListV1022,
+  typeof providersListV1023
+>({
+  from: { major: 10, minor: 22 },
+  to: { major: 10, minor: 23 },
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -4533,10 +4553,10 @@ export function downgradeNativeListErrorForPublishedLines(
 }
 
 export const providersListDowngradeV10ToV9 = defineDowngradePath<
-  typeof providersListV1022,
+  typeof providersListV1023,
   typeof providersListV92
 >({
-  from: { major: 10, minor: 22 },
+  from: { major: 10, minor: 23 },
   // Lands on 9.2, major 9's latest installed minor; a 9.0 or 9.1 caller's own
   // contract parse then strips the keys its minor predates.
   to: { major: 9, minor: 2 },
@@ -4559,10 +4579,10 @@ export const providersListDowngradeV10ToV9 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV8 = defineDowngradePath<
-  typeof providersListV1022,
+  typeof providersListV1023,
   typeof providersListV80
 >({
-  from: { major: 10, minor: 22 },
+  from: { major: 10, minor: 23 },
   to: { major: 8, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4582,10 +4602,10 @@ export const providersListDowngradeV10ToV8 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV7 = defineDowngradePath<
-  typeof providersListV1022,
+  typeof providersListV1023,
   typeof providersListV70
 >({
-  from: { major: 10, minor: 22 },
+  from: { major: 10, minor: 23 },
   to: { major: 7, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4605,10 +4625,10 @@ export const providersListDowngradeV10ToV7 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV6 = defineDowngradePath<
-  typeof providersListV1022,
+  typeof providersListV1023,
   typeof providersListV60
 >({
-  from: { major: 10, minor: 22 },
+  from: { major: 10, minor: 23 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4625,10 +4645,10 @@ export const providersListDowngradeV10ToV6 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV5 = defineDowngradePath<
-  typeof providersListV1022,
+  typeof providersListV1023,
   typeof providersListV50
 >({
-  from: { major: 10, minor: 22 },
+  from: { major: 10, minor: 23 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4645,10 +4665,10 @@ export const providersListDowngradeV10ToV5 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV4 = defineDowngradePath<
-  typeof providersListV1022,
+  typeof providersListV1023,
   typeof providersListV40
 >({
-  from: { major: 10, minor: 22 },
+  from: { major: 10, minor: 23 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4665,10 +4685,10 @@ export const providersListDowngradeV10ToV4 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV3 = defineDowngradePath<
-  typeof providersListV1022,
+  typeof providersListV1023,
   typeof providersListV30
 >({
-  from: { major: 10, minor: 22 },
+  from: { major: 10, minor: 23 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4685,10 +4705,10 @@ export const providersListDowngradeV10ToV3 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV2 = defineDowngradePath<
-  typeof providersListV1022,
+  typeof providersListV1023,
   typeof providersListV20
 >({
-  from: { major: 10, minor: 22 },
+  from: { major: 10, minor: 23 },
   to: { major: 2, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -4705,10 +4725,10 @@ export const providersListDowngradeV10ToV2 = defineDowngradePath<
 });
 
 export const providersListDowngradeV10ToV1 = defineDowngradePath<
-  typeof providersListV1022,
+  typeof providersListV1023,
   typeof providersListV10
 >({
-  from: { major: 10, minor: 22 },
+  from: { major: 10, minor: 23 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({
     ok: true,
@@ -15847,7 +15867,7 @@ const HOST_RPC_ID_CARRYING_REGISTRY_DEFINITION = {
  * it, so the slot keeps every exact contract and bridge.
  */
 type ProvidersListMajor10 = {
-  readonly latestMinor: 22;
+  readonly latestMinor: 23;
   readonly versions: {
     readonly 0: {
       readonly contract: typeof providersListV100;
@@ -15943,6 +15963,10 @@ type ProvidersListMajor10 = {
       readonly contract: typeof providersListV1022;
       readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1021ToV1022;
     };
+    readonly 23: {
+      readonly contract: typeof providersListV1023;
+      readonly upgradeFromPreviousVersion: typeof providersListUpgradeV1022ToV1023;
+    };
   };
   readonly downgradePathsFromLatest: {
     readonly 1: typeof providersListDowngradeV10ToV1;
@@ -15958,7 +15982,7 @@ type ProvidersListMajor10 = {
 };
 
 const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
-  latestMinor: 22,
+  latestMinor: 23,
   versions: {
     0: {
       contract: providersListV100,
@@ -16065,6 +16089,10 @@ const PROVIDERS_LIST_MAJOR_10: ProvidersListMajor10 = {
     22: {
       contract: providersListV1022,
       upgradeFromPreviousVersion: providersListUpgradeV1021ToV1022,
+    },
+    23: {
+      contract: providersListV1023,
+      upgradeFromPreviousVersion: providersListUpgradeV1022ToV1023,
     },
   },
   downgradePathsFromLatest: {

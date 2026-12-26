@@ -75,7 +75,7 @@ describe("the guarded profile writes", () => {
       major: 1,
       minor: 1,
     });
-    expect(hostRpcRegistry["providers.list"][10].latestMinor).toBe(22);
+    expect(hostRpcRegistry["providers.list"][10].latestMinor).toBe(23);
   });
 
   it.each([RENAME, REMOVE])(
