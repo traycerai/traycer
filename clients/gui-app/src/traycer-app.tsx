@@ -444,10 +444,7 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
       <HarnessCatalogPrefetcher />
       <RateLimitPollProvider />
       <HistoryPruneProvider router={props.router} />
-      <LaunchRouter
-        router={props.router}
-        launchSurface={props.launchSurface}
-      />
+      <LaunchRouter router={props.router} launchSurface={props.launchSurface} />
       {/*
         Ticket 12's chat cost line: mounted ONCE app-wide (not per-tab) since
         the tab strip's "Usage" context-menu item can target any open chat's
