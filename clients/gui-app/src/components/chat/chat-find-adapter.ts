@@ -830,6 +830,10 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.clearReveal();
     this.cancelScheduledPaint();
     this.activeMatchDismissed = false;
+    this.dropIndexWork();
+  }
+
+  private dropIndexWork(): void {
     this.pendingIndexJump = null;
     this.awaitingOlderPage = null;
     this.cancelRead();
@@ -849,6 +853,11 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   }
 
   setIndexAnswer(answer: ChatFindIndexAnswer): void {
+    if (
+      this.indexAnswer.poolWalk !== undefined &&
+      this.indexAnswer.poolWalk !== answer.poolWalk
+    )
+      this.dropIndexWork();
     this.indexAnswer = answer;
     if (this.snapshot.query.length === 0) return;
     // Against the rows, caveat and placement the loaded scan read: they
