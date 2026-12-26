@@ -39,22 +39,6 @@ export const skillStoreQueryKeys = {
       since.kind === "seen" ? "seen" : since.hours,
     ] as const,
   /**
-   * The list read that confirms one Review press (`reviewId`, the intent's
-   * id). Outside `changing`, so no write's refresh drops it.
-   */
-  reviewConfirmation: (
-    userId: string | null,
-    environmentId: string,
-    reviewId: number,
-  ) =>
-    [
-      "skillStore",
-      userId,
-      environmentId,
-      "reviewConfirmation",
-      reviewId,
-    ] as const,
-  /**
    * A version's text changes only while it waits, when a request about where
    * the skill applies is given its source's new text.
    */

@@ -14,6 +14,7 @@ import {
   type OwedBodyWork,
 } from "./owed-body-work";
 import * as Y from "yjs";
+import { MAX_ARTIFACT_PLACED_SNAPSHOT_BASE64_CHARS } from "@traycer/protocol/host/epic/artifact-subscribe";
 import type { ArtifactBodyReplaySource } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import {
   SequentialRendererCut,
@@ -92,6 +93,53 @@ function typedUpdate({
     source.rawUpdate instanceof Uint8Array
     ? source.rawUpdate
     : undefined;
+}
+
+/** A negative answer buys nothing unless the outgoing statement can cover
+ * a held deletion. Even a promising batch still needs checkedPlacing. */
+export function tryHeldDeletion<T>(
+  records: SessionRecords,
+  carries: readonly BodyCarryPlacement[],
+  replay: () => T,
+): T | null {
+  const sets: Y.Snapshot["ds"][] = [];
+  for (const carry of carries) {
+    if (records.get(carry.source.sourceDocGuid)?.length !== 0) continue;
+    const update = carry.authored?.readHeld?.()?.update;
+    if (!update) return null;
+    const { ds } = Y.decodeUpdate(update);
+    if (ds.clients.size) sets.push(ds);
+  }
+  if (sets.length === 0) return null;
+  // Only bound a backlog in one session. Other sessions have their own
+  // limits, and a single edit is cheap enough to check exactly.
+  const required = Y.mergeDeleteSets(sets);
+  if (carries.length > 1 && exceedsSnapshotLimit(required)) {
+    const {
+      work,
+      source: { sourceDocGuid },
+    } = carries[0];
+    const sameSource = carries.every(
+      (carry) =>
+        carry.work === work &&
+        carry.source.sourceDocGuid === sourceDocGuid &&
+        typedUpdate(carry) === carry.authored?.readHeld?.()?.update,
+    );
+    if (sameSource && !work.mayBridge(sourceDocGuid, required)) return null;
+  }
+  return replay();
+}
+
+/** Even the last edit can join gaps. Each remaining range costs at least
+ * two bytes (clock and length) before base64 encoding. */
+function exceedsSnapshotLimit(required: Y.Snapshot["ds"]): boolean {
+  const limit = Math.floor(MAX_ARTIFACT_PLACED_SNAPSHOT_BASE64_CHARS / 4) * 3;
+  let bytes = 0;
+  for (const ranges of required.clients.values()) {
+    bytes += 2 * ranges.length;
+    if (bytes > limit) return true;
+  }
+  return false;
 }
 
 /**

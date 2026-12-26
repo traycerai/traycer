@@ -718,6 +718,11 @@ export function fingerprintOf(text: string): string {
   return `sha-${text}`;
 }
 
+/** A file's bytes by its fingerprint: the text {@link fingerprintOf} made it of. */
+function fileBytesOf(sha256: string) {
+  return { sha256, content: btoa(sha256.replace(/^sha-/, "")) };
+}
+
 /** What the shell answers with: a status and the answer's text. */
 export interface ShellAnswer {
   readonly status: number;
@@ -775,6 +780,11 @@ export class SkillStoreShell {
   /** A skill with no entry answers History without saying what it was drafted from, as an older server does. */
   derivations = new Map<string, SkillDerivation>();
   versions = new Map<string, VersionAnswer>();
+  /**
+   * What `version` says of its `SKILL.md`'s bytes: nothing, as an older server
+   * does; the bytes; or null, where the server could not read them.
+   */
+  entryFile: "unsent" | "sent" | "unread" = "unsent";
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
   /** Fails reads of one specific `version` while other versions still answer. */
@@ -912,6 +922,20 @@ export class SkillStoreShell {
 
   callsTo(route: SkillsRoute): ShellCall[] {
     return this.calls.filter((call) => call.route === route);
+  }
+
+  /** The files asked for, by their trimmed text: each call asks for one. */
+  textsAsked(): string[] {
+    return this.callsTo("files").map((call) =>
+      String(call.body.sha256).replace("sha-", "").trim(),
+    );
+  }
+
+  private entryFileOf(version: VersionAnswer) {
+    if (this.entryFile === "unsent") return undefined;
+    const entry = version.files.find((file) => file.path === "SKILL.md");
+    if (this.entryFile === "unread" || entry === undefined) return null;
+    return fileBytesOf(entry.sha256);
   }
 
   /** The environments whose list was asked for, in the order it was asked. */
@@ -1072,16 +1096,13 @@ export class SkillStoreShell {
         const found = this.versions.get(String(body.version));
         return found === undefined
           ? { status: 404, body: { code: "skill_version_not_found" } }
-          : answered(found);
+          : answered({ ...found, entryFile: this.entryFileOf(found) });
       }
       case "files":
       case "traycer-files": {
         const wanted = Array.isArray(body.sha256) ? body.sha256 : [];
         return answered({
-          files: wanted.map((sha) => ({
-            sha256: String(sha),
-            content: btoa(String(sha).replace(/^sha-/, "")),
-          })),
+          files: wanted.map((sha) => fileBytesOf(String(sha))),
         });
       }
       case "activity": {
@@ -1637,6 +1658,17 @@ export function whenQueryState(
       if (JSON.stringify(event.query.queryKey) === serializedKey) check();
     });
     check();
+  });
+}
+
+/**
+ * Keeps the page's skill reads, as the app does. The harness drops a read the
+ * moment nothing shows it, and so a read ahead, or a text that came with its
+ * version, would be gone before anything showed it.
+ */
+export function keepSkillReads(harness: TeamPageHarness): void {
+  harness.queryClient.setQueryDefaults(["skillStore"], {
+    gcTime: Number.POSITIVE_INFINITY,
   });
 }
 

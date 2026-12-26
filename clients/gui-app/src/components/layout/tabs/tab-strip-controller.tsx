@@ -38,14 +38,12 @@ import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
 import {
   activatePreparedPairTabIntent,
-  homeTabIntent,
   navigateToTabIntent,
 } from "@/lib/tab-navigation";
 import {
   useHeaderTabIndicators,
   type HeaderTabIndicators,
 } from "./header-tab-presentation";
-import { useHomeTabDrawn } from "./use-home-tab-drawn";
 import { useTracyStrip, type TracyEntry } from "./use-tracy-entry";
 import {
   executeTabSplitCommand,
@@ -90,8 +88,6 @@ export interface TabStripController {
   readonly tracy: TracyEntry | null;
   /** The strip items Tracy's row draws, which the strip's rows leave out. */
   readonly tracyItemIds: ReadonlySet<string>;
-  readonly homeTabDrawn: boolean;
-  readonly homeIsActive: boolean;
   /** No fixed row, no tabs, on the landing route: the strip has nothing to draw. */
   readonly isEmptyLanding: boolean;
   readonly dropIndicatorIndex: number | null;
@@ -111,7 +107,6 @@ export interface TabStripController {
   readonly onTaskPinMenuOpen: (epicId: string) => void;
   readonly onSetTaskPinned: TaskPinDispatch;
   readonly onNewTab: () => void;
-  readonly onHomeTab: () => void;
   /** Returned for the presentation to render, never rendered by the hook. */
   readonly dialogs: ReactNode;
 }
@@ -124,11 +119,6 @@ export function useTabStripController(): TabStripController {
   const activeItemId = useTabsStore((state) => state.activeItemId);
   const openInNewWindowFlow = useTabOpenInNewWindowFlow();
   const closeTabFlow = useCloseTabFlow();
-  const homeTabDrawn = useHomeTabDrawn();
-  // `activeItemId === null` over a populated strip means Home holds the
-  // selection; over an empty one it means the same thing, since Home is the
-  // only surface left to hold it.
-  const homeIsActive = homeTabDrawn && activeItemId === null;
   const activePathname = useRouterState({
     select: (s) => s.location.pathname,
   });
@@ -151,10 +141,6 @@ export function useTabStripController(): TabStripController {
   const onNewTab = useCallback(() => {
     startNewTask({ replace: false });
   }, []);
-
-  const onHomeTab = useCallback(() => {
-    navigateToTabIntent(navigate, homeTabIntent(), undefined);
-  }, [navigate]);
 
   const onDuplicateTab = useCallback(
     (tab: HeaderTab) => {
@@ -202,16 +188,8 @@ export function useTabStripController(): TabStripController {
     activeItemId,
     tracy,
     tracyItemIds,
-    homeTabDrawn,
-    homeIsActive,
-    // Home and Tracy are fixed tabs, so with either drawn there is always
-    // something to render: the one control that opens it must not disappear
-    // exactly when no tab is open.
     isEmptyLanding:
-      !homeTabDrawn &&
-      tracy === null &&
-      tabs.length === 0 &&
-      activePathname === "/",
+      tracy === null && tabs.length === 0 && activePathname === "/",
     dropIndicatorIndex,
     dragSourceItemId,
     offsets,
@@ -228,7 +206,6 @@ export function useTabStripController(): TabStripController {
     onSetTaskPinned,
     onTaskPinMenuOpen,
     onNewTab,
-    onHomeTab,
     dialogs: <UnsyncedEpicMoveDialog flow={openInNewWindowFlow.epicFlow} />,
   };
 }

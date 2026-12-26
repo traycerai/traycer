@@ -622,7 +622,7 @@ describe("<TraycerApp />", () => {
     );
   });
 
-  it("keeps a status push sent while the root error screen is up for the primed reader after Return to Home", async () => {
+  it("keeps a status push sent while the root error screen is up for the primed reader after Return to Start Page", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const subscription: {
       listener: ((status: HostControllerStatus) => void) | null;
@@ -661,7 +661,9 @@ describe("<TraycerApp />", () => {
     expect(queryClient.getQueryData(key)).toEqual(staged);
 
     injectedCrash.armed = false;
-    fireEvent.click(screen.getByRole("button", { name: /return to home/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /return to start page/i }),
+    );
     await waitFor(() =>
       expect(screen.queryByTestId("app-error-screen")).toBeNull(),
     );

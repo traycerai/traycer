@@ -8,6 +8,7 @@ import {
   downloadAndStageHost,
   type HostDownloadOutcome,
 } from "../installer/download-stage";
+import { CLI_ERROR_CODES, CliError } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { hostHomeDir } from "../store/paths";
 
@@ -57,15 +58,26 @@ export function buildHostDownloadCommand(args: HostDownloadArgs): CommandFn {
         ownAttempt: null,
       });
     } catch (err) {
+      const failure = errorFacts(err);
+      // The winner may still hold the attempt lock when promotion times
+      // out. A lost capability uses the same code but carries a verdict.
+      const attemptLockBusy =
+        err instanceof CliError &&
+        err.code === CLI_ERROR_CODES.CLI_LOCK_BUSY &&
+        err.details?.reason === "host-download" &&
+        "holder" in err.details;
+      const lostRace =
+        attemptLockBusy ||
+        failure.code === CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE;
       await writeHostUpdateLastAttempt(
         home,
         {
           command: "host download",
           initiator: runByDesktop() ? "desktop" : "manual",
-          outcome: outcomeOfThrow(err, target.transferring),
+          outcome: outcomeOfThrow(err, target.transferring && !lostRace),
           targetVersion: target.version,
           attemptId: null,
-          ...errorFacts(err),
+          ...failure,
         },
         ctx.runtime.logger,
       );

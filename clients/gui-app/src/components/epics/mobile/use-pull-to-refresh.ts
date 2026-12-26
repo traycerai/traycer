@@ -5,6 +5,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { ROW_MENU_HOLD_EVENT } from "@/components/epic-canvas/sidebar/use-row-menu-press";
 import {
   classifyDirectionalIntent,
   isTextEntryFocused,
@@ -214,11 +215,14 @@ export function usePullToRefresh(args: PullToRefreshArgs): PullToRefresh {
     scroller.addEventListener("touchmove", handleTouchMove, { passive: false });
     scroller.addEventListener("touchend", handleTouchEnd, { passive: true });
     scroller.addEventListener("touchcancel", cancel, { passive: true });
+    // The finger opened a row's menu and is the menu's until it lifts.
+    scroller.addEventListener(ROW_MENU_HOLD_EVENT, cancel);
     return () => {
       scroller.removeEventListener("touchstart", handleTouchStart);
       scroller.removeEventListener("touchmove", handleTouchMove);
       scroller.removeEventListener("touchend", handleTouchEnd);
       scroller.removeEventListener("touchcancel", cancel);
+      scroller.removeEventListener(ROW_MENU_HOLD_EVENT, cancel);
       // Unmounting, or losing the gesture to `disabled`, mid-pull: the surface
       // has to come back on its own, because nothing is left to release it.
       cancel();

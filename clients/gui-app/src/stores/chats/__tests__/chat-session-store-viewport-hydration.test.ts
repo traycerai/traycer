@@ -668,6 +668,77 @@ describe("chat session viewport hydration: viewport demand under pressure", () =
 });
 
 describe("chat session viewport hydration: bot viewport read-ahead", () => {
+  it.each(["head", "middle", "end", "transient", "overlap"])(
+    "replans %s demand while a page is still pending",
+    (where) => {
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+      const harness = createViewportHarness();
+      try {
+        hydrateIndexedBot(harness, 200);
+        const report =
+          harness.handle.store.getState().reportVisibleTranscriptRange;
+        const end = { fromOrdinal: 177, toOrdinal: 180, readAheadFrom: 100 };
+        const away =
+          where === "overlap"
+            ? { fromOrdinal: 98, toOrdinal: 104 }
+            : { fromOrdinal: 58, toOrdinal: 63 };
+        const other =
+          where === "head" || where === "transient"
+            ? { fromOrdinal: 0, toOrdinal: 20 }
+            : away;
+        report(where === "end" ? other : end);
+        report(null);
+        report(where === "end" ? end : other);
+        expect(harness.rangeRequests).toHaveLength(1);
+        if (where === "transient") report(end);
+        vi.advanceTimersByTime(VIEWPORT_DEMAND_QUIET_MS);
+        if (where === "transient")
+          expect(harness.rangeRequests).toHaveLength(1);
+        else
+          expect(harness.rangeRequests[1]?.fromOrdinal).toBe(
+            where === "end" ? 100 : other.fromOrdinal,
+          );
+      } finally {
+        harness.handle.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("widens a silent tail only up to the previous seat, and retries the screen alone after truncation", () => {
+    const harness = createViewportHarness();
+    try {
+      hydrateIndexedBot(harness, 200);
+      const state = harness.handle.store.getState();
+      state.requestTranscriptOrdinal(150);
+      deliverRequestedRange(harness, harness.rangeRequests[0]);
+      const visible = { fromOrdinal: 177, toOrdinal: 180 };
+      const hint = { ...visible, readAheadFrom: 100 };
+      state.reportVisibleTranscriptRange(hint);
+      const cut = harness.rangeRequests[1];
+      expect(cut).toMatchObject({ fromOrdinal: 151, toOrdinal: 179 });
+      state.reportVisibleTranscriptRange(visible);
+      state.reportVisibleTranscriptRange(hint);
+      expect(harness.rangeRequests).toHaveLength(2);
+      const answer = rangeAnswering(cut.requestId, 151, 154);
+      harness.deliverRange({
+        ...answer,
+        range: { ...answer.range, truncatedAtOrdinal: 154 },
+      });
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 177,
+        toOrdinal: 179,
+      });
+      state.reportVisibleTranscriptRange(visible);
+      state.reportVisibleTranscriptRange(hint);
+      expect(harness.rangeRequests).toHaveLength(3);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("loads the next bot rows while protecting only the visible range", () => {
     const harness = createViewportHarness();
     try {

@@ -52,7 +52,7 @@ function captureRouteError(
  * route match (loader, `beforeLoad`, or a component render) that the route's
  * own `errorComponent` didn't handle. TanStack mounts it inside the nearest
  * route's error boundary and resets that boundary automatically on the next
- * successful navigation, so navigating home clears the error.
+ * successful navigation, so navigating to the start page clears the error.
  */
 export function RouteErrorComponent(
   props: RouteErrorComponentProps,
@@ -64,7 +64,7 @@ export function RouteErrorComponent(
       error={props.error}
       capture={capture}
       onRefresh={reloadRendererWindow}
-      onReturnHome={() => {
+      onReturnToStart={() => {
         void router.navigate({ to: "/" });
       }}
     />

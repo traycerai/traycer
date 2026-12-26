@@ -196,9 +196,13 @@ it("keeps both versions when the deletion exceeds the statement limit", async ()
       throw new Error("missing paragraph");
     const text = paragraph.get(0);
     if (!(text instanceof Y.XmlText)) throw new Error("missing text");
-    for (let i = count - 1; i >= 0; i--)
-      text.delete("published ".length + 2 * i, 1);
-    text.insert(0, "new ");
+    if (!fragment.doc) throw new Error("missing document");
+    // One edit with many deletion ranges needs just one update.
+    fragment.doc.transact(() => {
+      for (let i = count - 1; i >= 0; i--)
+        text.delete("published ".length + 2 * i, 1);
+      text.insert(0, "new ");
+    });
   });
   await moveTo(rig, POOL_VERSION, line);
   expect(rig.transportSpy.heldSinceAsked.at(-1)).toBe(POOL_VERSION);

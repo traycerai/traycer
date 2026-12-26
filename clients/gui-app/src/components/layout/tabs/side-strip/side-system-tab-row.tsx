@@ -26,8 +26,8 @@ const SYSTEM_TAB_ROW = {
 
 /**
  * The Settings or History tab the person opened from its modal ("Open as a
- * tab"), while it is open: a fixed row above the task list's header, under
- * Home, drawn as Home's row is: the icon on the row's padding, where a task
+ * tab"), while it is open: a fixed row above the task list's header.
+ * The icon on the row's padding, where a task
  * title starts, the title after it, and the close where a task row's is. It
  * is not a task: it has no drag, no environment and no group.
  */
