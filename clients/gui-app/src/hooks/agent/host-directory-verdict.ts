@@ -16,8 +16,8 @@ export function hostDirectoryVerdict(input: {
   readonly directoryLoading: boolean;
   readonly hasReadySession: boolean;
   readonly poolRestartExpected: boolean;
-  /** `HostDirectoryService.awaitsFirstListing()`. */
-  readonly awaitsFirstListing: boolean;
+  /** A host missing from `directory` says nothing (`useHostListingUnsettled`). */
+  readonly listingUnsettled: boolean;
 }): HostReachability {
   const {
     hostId,
@@ -25,7 +25,7 @@ export function hostDirectoryVerdict(input: {
     directoryLoading,
     hasReadySession,
     poolRestartExpected,
-    awaitsFirstListing,
+    listingUnsettled,
   } = input;
   if (hostId === POOL_HOST_ID) {
     return {
@@ -71,7 +71,7 @@ export function hostDirectoryVerdict(input: {
   const entry = directory.find((e) => e.hostId === hostId);
   // Nobody has said what computers this account has, so a missing one is
   // neither starting nor gone. The directory keeps asking until it knows.
-  if (awaitsFirstListing && entry === undefined) {
+  if (listingUnsettled && entry === undefined) {
     return {
       status: "checking",
       hostLabel: UNNAMED_HOST_LABEL,

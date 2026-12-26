@@ -12,7 +12,7 @@ import {
 import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { useHostLease } from "@/hooks/host/use-host-lease";
-import { useAwaitsFirstListing } from "@/hooks/host/use-host-discovery-concluded";
+import { useHostListingUnsettled } from "@/hooks/host/use-host-discovery-concluded";
 import { HOST_STARTING_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
@@ -155,7 +155,7 @@ export function useHostReachability(hostId: string): HostReachability {
     useHostDirectoryReading(true);
   const hasReadySession = useRemoteSessionPollReadiness(hostId);
   const poolRestartExpected = usePoolRestartExpected(hostId);
-  const awaitsFirstListing = useAwaitsFirstListing();
+  const listingUnsettled = useHostListingUnsettled(hostId);
   const directoryVerdict = useMemo(
     () =>
       hostDirectoryVerdict({
@@ -164,7 +164,7 @@ export function useHostReachability(hostId: string): HostReachability {
         directoryLoading,
         hasReadySession,
         poolRestartExpected,
-        awaitsFirstListing,
+        listingUnsettled,
       }),
     [
       hostId,
@@ -172,7 +172,7 @@ export function useHostReachability(hostId: string): HostReachability {
       directoryLoading,
       hasReadySession,
       poolRestartExpected,
-      awaitsFirstListing,
+      listingUnsettled,
     ],
   );
 

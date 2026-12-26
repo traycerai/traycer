@@ -75,6 +75,21 @@ export function useAwaitsFirstListing(): boolean {
   return useDirectoryFlag(binding?.directory ?? null, awaitsFirstListingOf);
 }
 
+/**
+ * Whether `hostId` missing from a caller's ROWS says nothing: the first list
+ * is still awaited, or the directory lists the computer and the rows, which
+ * reach a caller through a query, are a beat behind it.
+ */
+export function useHostListingUnsettled(hostId: string): boolean {
+  const binding = useHostBinding();
+  const read = useCallback(
+    (directory: HostDirectoryService) =>
+      directory.awaitsFirstListing() || directory.findById(hostId) !== null,
+    [hostId],
+  );
+  return useDirectoryFlag(binding?.directory ?? null, read);
+}
+
 function awaitsFirstListingOf(directory: HostDirectoryService): boolean {
   return directory.awaitsFirstListing();
 }

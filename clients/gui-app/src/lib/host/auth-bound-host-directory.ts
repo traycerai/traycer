@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { readRememberedHosts, rememberHosts } from "@/lib/host/remembered-hosts";
+import { isMobileApp } from "@/lib/mobile-app";
 
 /**
  * The production `RemoteHostFetcher` used whenever a caller does not override
@@ -111,7 +112,7 @@ export function buildDefaultRemoteFetcher(
       const entries = pinned.hosts.map((item) =>
         hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
       );
-      if (!runnerHost.hasLocalHost && era.identity !== null) {
+      if (isMobileApp() && era.identity !== null) {
         rememberHosts(era.identity, pinned.hosts);
       }
       // Asked of THIS response object, the one the person is about to see:
@@ -132,8 +133,8 @@ export function buildDefaultRemoteFetcher(
 /**
  * Puts the last launch's computers in a directory whose registry has not
  * answered yet (`remembered-hosts.ts`), through the same key pins a listing
- * passes. Only for a shell with no local host: every other shell paints from
- * its own.
+ * passes. The phone app only: a desktop's main process keeps its list, and the
+ * key pins that would check a remembered row, outside the window.
  */
 export async function seedRememberedHosts(
   auth: AuthService,
@@ -141,7 +142,7 @@ export async function seedRememberedHosts(
   directory: HostDirectoryService,
 ): Promise<void> {
   const { identity } = auth.currentAuthEra();
-  if (runnerHost.hasLocalHost || identity === null) return;
+  if (!isMobileApp() || identity === null) return;
   const remembered = readRememberedHosts(identity);
   if (remembered === null) return;
   const isCurrent = (): boolean => auth.currentAuthEra().identity === identity;

@@ -309,6 +309,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   private failedReadRetry: number | null = null;
   /** Failed reads since the last commit; picks the next retry's wait. */
   private failedReads = 0;
+  /** The rows are {@link seedRememberedRows}'s, not a listing's. */
+  private rowsAreRemembered = false;
   private stopPushVisibility: (() => void) | null = null;
   /**
    * The shell's own registry cadence, when it has one (desktop's main process
@@ -639,6 +641,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       return;
     }
     this.remoteEntries = entries;
+    this.rowsAreRemembered = true;
     this.lastCommitIdentity = identity;
     this.emitIfSnapshotChanged();
   }
@@ -723,6 +726,14 @@ export class HostDirectoryService implements IHostDirectoryService {
    */
   refreshForEra(era: AuthEra): Promise<readonly HostDirectoryEntry[]> {
     this.noteEra();
+    // Remembered rows were never listed for anyone but their own account, so
+    // they go before the next account's read, not when it answers.
+    if (
+      this.rowsAreRemembered &&
+      era.identity === this.authContextId() &&
+      this.dropForeignResidue(era)
+    )
+      this.emit();
     const inFlight = this.refreshInFlight;
     // Keyed by the WHOLE era, not just the identity: a request issued before a
     // same-user rotation is answering for a credential this caller no longer
@@ -1305,17 +1316,14 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   /**
-   * The network came back or moved under a read this window is still owed: the
-   * one in flight left on the old path, and a pending retry waits for a
-   * network that is already here. A list already held keeps its cadence.
+   * The network came back or moved while a retry was waiting: it has nothing
+   * left to wait for. A read still in flight is left to end; its failure
+   * schedules the next one. A list already held keeps its cadence.
    */
   private subscribeNetworkReturn(): () => void {
     const readAgain = (): void => {
-      if (!isDocumentVisible()) return;
-      if (this.hasObservedRemoteListing && this.failedReads === 0) return;
+      if (this.failedReadRetry === null || !isDocumentVisible()) return;
       this.cancelFailedReadRetry();
-      this.failedReads = 0;
-      this.invalidateInFlightRefresh();
       void this.refresh();
     };
     const offOnline = onWakeReconnect(readAgain);
@@ -1372,6 +1380,7 @@ export class HostDirectoryService implements IHostDirectoryService {
     }
     this.cancelFailedReadRetry();
     this.failedReads = 0;
+    this.rowsAreRemembered = false;
     this.recordCommit(era, outcome.kind === "signed-out");
     // Captured BEFORE the overwrite: this is the only place that holds both
     // sides of a membership transition.
@@ -1699,6 +1708,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       },
     );
     this.remoteEntries = [];
+    this.rowsAreRemembered = false;
     this.lastCommitIdentity = null;
     this.hasObservedRemoteListing = false;
     return true;
