@@ -11749,9 +11749,10 @@ export const chatSubscribeV172 = defineStreamRpcContract({
  * client frames are 1.71's.
  *
  * `1.72` and every older line are sent the blocks without the three keys, and
- * no webhook card (`CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR`). What else
- * 1.73 names sits on objects those lines read while dropping the keys they do
- * not know.
+ * no webhook card (`CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR`). Only those
+ * top-level stamps are stripped. Keys added inside a row or a tool call, such
+ * as `sender`, `event` and `settlement.byUserId`, are still sent to those
+ * lines, which drop them.
  */
 export const chatSubscribeV173 = defineStreamRpcContract({
   method: "chat.subscribe",

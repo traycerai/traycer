@@ -3,6 +3,7 @@ import type {
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import { shellStillRuns } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import type {
   WebhookRequestDrawing,
   WebhookStamp,
@@ -846,6 +847,32 @@ function sendCopy(receiverAgentId: string, message: string): AgentMessageSend {
     expectReply: false,
   };
   return copy;
+}
+
+/**
+ * A call that keeps a turn open for a request (`focused-outside`): still
+ * running, its shell still running, or a message it sent.
+ */
+export function openCallCopy(block: ToolCallBlock): ToolCallBlock {
+  const send = block.agentMessageSend ?? null;
+  const shell = block.managedCommand;
+  return {
+    ...neutralToolCallCopy(block),
+    error: send !== null && block.error !== null ? SEND_FAILED : null,
+    agentMessageSend: send === null ? null : sendCopy(send.receiverAgentId, ""),
+    managedCommand:
+      shell?.event === "started" && shellStillRuns(block)
+        ? {
+            event: "started",
+            commandId: shell.commandId,
+            description: "",
+            monitoring: false,
+            cwd: null,
+            lastStatus: shell.lastStatus,
+          }
+        : null,
+    answersEvent: answersEventCopy(block.answersEvent),
+  };
 }
 
 /** Where a send to another agent landed: its line opens the conversation there. */

@@ -4,7 +4,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 /**
  * What a chat records about a conversation outside Traycer: where a message
  * was written, what a post became, and the quiet lines of a bot's tools
- * (`chat.subscribe@1.72`). Every key that carries one of these is optional,
+ * (`chat.subscribe@1.73`). Every key that carries one of these is optional,
  * and one a reader cannot decode reads as absent, so a later kind of place,
  * note or line costs the row nothing but that line.
  */

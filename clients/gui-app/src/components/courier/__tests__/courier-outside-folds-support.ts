@@ -42,6 +42,7 @@ export const DAY_TWO = new Date(2026, 11, 12, 9, 30).getTime();
 const DISPLAY: RenderedMessagesDisplayContext = {
   resolveUserSenderLabel: () => "You",
   resolveUserSenderAvatarUrl: () => null,
+  resolveUserSenderId: () => null,
   resolveAgentSenderDisplay: () => ({
     senderLabel: "Reviewer",
     providerLabel: "Claude Code",

@@ -54,6 +54,7 @@ function bodyOf(blocks: Block[]): FocusedTurnBody {
   }
   const body = focusedTurnBody({
     turnKey: "t-1",
+    outside: false,
     slices: rows.flatMap((row) =>
       row.source.kind === "assistant-slice" ? [row.source] : [],
     ),

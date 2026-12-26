@@ -1,4 +1,5 @@
 import { isBotGreetingMessage } from "@traycer/protocol/host/courier/constants";
+import { isOutsideRecord } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   focusedUserRowClass,
@@ -62,6 +63,11 @@ export interface FocusedCheckedTurn {
   readonly steeredUsers: ReadonlyMap<string, UserRecord>;
   /** The events given that decorate the turn. */
   readonly events: readonly OpenChatEvent[];
+  /**
+   * A message from outside started the turn or was steered into it, so its
+   * copy keeps more (`focused-outside`).
+   */
+  readonly outside: boolean;
   readonly models: ReadonlyMap<number, FocusedSliceModel>;
 }
 
@@ -226,6 +232,16 @@ function checkedTurn(
     const event = given.lookup.eventsById.get(id);
     return event === undefined ? [] : [event];
   });
+  const startedOn = events.flatMap(({ type, messageId }) => {
+    const user =
+      type === "turn.started" && messageId !== null
+        ? given.usersById.get(messageId)
+        : undefined;
+    return user === undefined ? [] : [user];
+  });
+  const outside = [...startedOn, ...steeredUsers.values()].some(
+    isOutsideRecord,
+  );
   const records = turn.messageIds.flatMap((id) => {
     const record = given.lookup.messagesById.get(id);
     return record !== undefined && record.role === "assistant" ? [record] : [];
@@ -261,6 +277,7 @@ function checkedTurn(
     blocksById,
     steeredUsers,
     events,
+    outside,
     models,
   });
 }

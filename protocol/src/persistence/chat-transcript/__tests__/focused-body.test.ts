@@ -89,7 +89,16 @@ function turnInputOf(
       )
       .map((message) => [message.messageId, message] as const),
   );
-  return { turnKey, slices, records, steeredUsers, events, models, live };
+  return {
+    turnKey,
+    slices,
+    records,
+    steeredUsers,
+    events,
+    models,
+    live,
+    outside: false,
+  };
 }
 
 function declinedOf(

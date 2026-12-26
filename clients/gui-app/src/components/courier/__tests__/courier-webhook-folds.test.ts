@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { focusedTurnBody } from "@traycer/protocol/persistence/chat-transcript/focused-body";
+import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ManagedCommandStatus } from "@traycer/protocol/host/managed-command/unary-schemas";
-import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  ChatEvent,
+  Message,
+} from "@traycer/protocol/persistence/epic/schemas";
+import type { ToolCallBlock } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
   DAY_ONE,
   DAY_TWO,
@@ -34,6 +42,8 @@ import {
   outsideTurnEvents,
   unpostedOutsideTexts,
 } from "@/components/courier/outside-events";
+import { courierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { threadOpenerOf } from "@/components/courier/thread-starter";
 import {
   transcriptListRows,
   transcriptRowsForView,
@@ -44,13 +54,90 @@ import {
   stampOf,
 } from "@/stores/chats/__tests__/request-test-support";
 
-function draw(scene: Scene, open: ReadonlyArray<string>): Drawn {
+const PRIVATE: Partial<ToolCallBlock> = { inputSummary: "private-command" };
+const STOPPED: Partial<ToolCallBlock> = { status: "errored", stopped: true };
+
+// A copy is read as the app reads it; these fixtures' ids are not a wire's.
+const SENT_MESSAGE = z.custom<Message>();
+const SENT_EVENT = z.custom<ChatEvent>();
+
+/** `scene` as Focused view is served it: each turn reduced, or whole. */
+function served({ messages, events }: Scene): Scene {
+  const rows = projectTranscriptRows({
+    messages,
+    events,
+    activeTurnId: null,
+    chatId: "chat-1",
+  });
+  const { classes, checked } = focusedRowClasses(rows, messages, events, null);
+  let sent: Scene = { messages, events };
+  for (const [turnKey, turn] of checked) {
+    if (turn === "unknown") continue;
+    const whole = rows.some(
+      ({ source }, index) =>
+        "turnKey" in source &&
+        source.turnKey === turnKey &&
+        classes[index] === "full",
+    );
+    if (whole) continue;
+    const body = focusedTurnBody({ turnKey, ...turn, live: false });
+    if ("declined" in body) continue;
+    const records = new Map(
+      body.records.map((r) => [r.messageId, SENT_MESSAGE.parse(r)]),
+    );
+    const kept = new Map(
+      body.events.map((e) => [e.eventId, SENT_EVENT.parse(e)]),
+    );
+    const own = new Set(turn.records.map((r) => r.messageId));
+    const decorating = new Set(turn.events.map((e) => e.eventId));
+    sent = {
+      messages: sent.messages.flatMap((message) =>
+        own.has(message.messageId)
+          ? (records.get(message.messageId) ?? [])
+          : [message],
+      ),
+      events: sent.events.flatMap((e) =>
+        decorating.has(e.eventId) ? (kept.get(e.eventId) ?? []) : [e],
+      ),
+    };
+  }
+  return sent;
+}
+
+function drawFull(scene: Scene, open: ReadonlyArray<string>): Drawn {
   return drawRun(
     scene.messages,
     { events: scene.events, activeTurn: null },
     open,
     asListed,
   );
+}
+
+/** Draws `scene`, and checks that what Focused view is served draws alike. */
+function draw(scene: Scene, open: ReadonlyArray<string>): Drawn {
+  const full = drawFull(scene, open);
+  const reduced = drawFull(served(scene), open);
+  expect(shape(reduced.rows)).toEqual(shape(full.rows));
+  expect([...reduced.hiddenRowIds]).toEqual([...full.hiddenRowIds]);
+  expect(marks(reduced)).toEqual(marks(full));
+  expect(threadOpenerOf(reduced.rendered, null)).toEqual(
+    threadOpenerOf(full.rendered, null),
+  );
+  expect(unposted(served(scene))).toEqual(unposted(scene));
+  return full;
+}
+
+/** Who starts and ends a run of messages in what is drawn. */
+function marks({ rows }: Drawn) {
+  return courierThreadMarks(rows, {
+    now: DAY_ONE * 2,
+    unseen: null,
+    greetedAt: null,
+    group: true,
+    authors: null,
+    viewerUserId: null,
+    ownerUserId: null,
+  });
 }
 
 function boxes(drawn: Pick<Drawn, "rows">) {
@@ -96,7 +183,8 @@ describe("a webhook's finished request", () => {
       events: [],
     };
 
-    expect(shape(draw(scene, []).rows)).toEqual(["r1 [Alerts · Disk · 1]"]);
+    // A host's turn has its events, so this scene is not one it serves.
+    expect(shape(drawFull(scene, []).rows)).toEqual(["r1 [Alerts · Disk · 1]"]);
   });
 
   it("folds once a second attempt on it completed", () => {
@@ -287,7 +375,7 @@ const CARDS: ReadonlyArray<readonly [string, ContentBlock]> = [
   ],
 ];
 
-function sentTo(receiverAgentId: string): ContentBlock {
+function sentTo(receiverAgentId: string): ToolCallBlock {
   return {
     ...call("handed-over", AT),
     toolName: "mcp__traycer_a2a__traycer_send_message",
@@ -304,7 +392,7 @@ function sentTo(receiverAgentId: string): ContentBlock {
 function shell(
   lastStatus: ManagedCommandStatus,
   deleted: boolean,
-): ContentBlock {
+): ToolCallBlock {
   return {
     ...call("shell", AT),
     toolName: "mcp__traycer_a2a__traycer_run_shell",
@@ -524,7 +612,14 @@ describe("a webhook's request that stays in full", () => {
 });
 
 /** The ids of the words drawn although they were sent nowhere. */
-function ownWords(messages: Scene): ReadonlyArray<string> {
+/** The words nobody outside got, the same from what Focused view is served. */
+function ownWords(scene: Scene): ReadonlyArray<string> {
+  const full = unposted(scene);
+  expect(unposted(served(scene))).toEqual(full);
+  return full;
+}
+
+function unposted(messages: Scene): ReadonlyArray<string> {
   return [
     ...unpostedOutsideTexts(
       renderRows(messages.messages, {
@@ -557,6 +652,53 @@ describe("the bot's words on a webhook's request", () => {
     ];
 
     expect(ownWords({ messages, events: ran("t1", "r1", AT) })).toEqual(["w2"]);
+  });
+});
+
+describe("a second request a turn took in and left open", () => {
+  const later = alert("r2", DAY_ONE + 2, "Queue");
+
+  it.each<{ readonly holds: string; readonly block: ContentBlock }>([
+    { holds: "a running shell", block: shell(RUNNING, false) },
+    {
+      holds: "a command still running behind it",
+      block: {
+        ...call("bash", AT),
+        toolName: "Bash",
+        status: "streaming",
+        backgroundTask: true,
+      },
+    },
+    {
+      holds: "a send that reached nobody",
+      block: {
+        ...reply("lost", AT, null),
+        status: "errored",
+        error: "No app.",
+      },
+    },
+    {
+      holds: "a stopped send to an agent",
+      block: { ...sentTo("worker-9"), ...STOPPED },
+    },
+  ])("stays in full over $holds", ({ block }) => {
+    const scene: Scene = {
+      messages: [
+        requestRow(REQUEST),
+        requestRow(later),
+        turn("t1", AT + 3, [
+          steer("r2", AT + 1),
+          block,
+          words("w2", AT + 8, "r2"),
+        ]),
+      ],
+      events: PLAIN.events,
+    };
+
+    expect(shape(draw(scene, []).rows)).toEqual(
+      shape(drawFull(scene, []).rows),
+    );
+    expect(ownWords(scene)).toEqual([]);
   });
 });
 
@@ -706,4 +848,72 @@ describe("a webhook's finished request in a worker's chat", () => {
       `r1 [Alerts · ${title} · 4]`,
     ]);
   });
+});
+
+it("keeps one writer's messages one run when a turn took the second in", () => {
+  const a = DAY_ONE + 1;
+  const written = (id: string, at: number) => {
+    const row = outsideRow({ ...priya(id, at), ended: false });
+    if (row.message.kind !== "external") throw new Error("not from outside");
+    return {
+      ...row,
+      message: {
+        ...row.message,
+        sender: { ...row.message.sender, accountId: "same" },
+      },
+    };
+  };
+  const scene = {
+    messages: [
+      written("m1", a),
+      written("m2", a + 3),
+      turn("t1", a + 1, [steer("m2", a + 3), words("w2", a + 8, "m2")]),
+    ],
+    events: ran("t1", "m1", a),
+  };
+
+  expect([...marks(draw(scene, [])).authorStart]).toEqual(["m1"]);
+});
+
+it("keeps who opened the chat when the first one outside to write joins", () => {
+  const joined = outsideRow({ ...priya("m2", DAY_ONE + 4), ended: false });
+  if (joined.message.kind !== "external") throw new Error("not from outside");
+  const scene: Scene = {
+    messages: [
+      requestRow(alert("m1", DAY_ONE + 1, "Disk")),
+      {
+        ...joined,
+        message: { ...joined.message, fromCreator: true, replyable: false },
+      },
+      turn("t1", DAY_ONE + 2, [
+        steer("m2", DAY_ONE + 4),
+        words("w2", DAY_ONE + 8, "m2"),
+      ]),
+    ],
+    events: ran("t1", "m1", DAY_ONE + 2),
+  };
+
+  expect(threadOpenerOf(draw(scene, []).rendered, null)?.kind).toBe("creator");
+});
+
+it("serves none of what the bot ran or sent with the facts it keeps", () => {
+  const request = alert("r1", DAY_ONE, "Disk");
+  const scene: Scene = {
+    messages: [
+      requestRow(request),
+      turn("t1", request.at + 1, [
+        { ...shell(RUNNING, false), ...PRIVATE },
+        sentTo("worker-9"),
+        words("w1", request.at + 8, null),
+      ]),
+    ],
+    events: ran("t1", "r1", request.at + 1),
+  };
+
+  const sent = JSON.stringify(served(scene));
+
+  expect(JSON.stringify(scene)).toContain("private-command");
+  expect(sent).not.toContain("private-command");
+  expect(sent).not.toBe(JSON.stringify(scene));
+  draw(scene, []);
 });

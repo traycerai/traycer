@@ -3,6 +3,17 @@ import {
   sliceBlockIndicesHomedToCards,
   type FocusedRowClass,
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import type {
+  CommandBlock,
+  SubAgentBlock,
+  ToolCallBlock,
+} from "@traycer/protocol/persistence/epic/content-blocks";
+import {
+  isOutsideRecord,
+  lastWords,
+  lastWordsCopy,
+  leavesOpenFacts,
+} from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import {
   anchorErrorCopy,
   artifactOperationCopy,
@@ -17,6 +28,7 @@ import {
   noticeCopy,
   outsideAnswerCopy,
   openApprovalCopy,
+  openCallCopy,
   personRecordCopy,
   steerSenderCopy,
   toolCallCopy,
@@ -103,6 +115,8 @@ export interface FocusedTurnInput {
   readonly events: readonly OpenChatEvent[];
   /** The turn model's slices (`focusedTurnSlices`). */
   readonly models: ReadonlyMap<number, FocusedSliceModel>;
+  /** A message from outside started the turn or was steered into it. */
+  readonly outside: boolean;
   /**
    * Whether this is the chat's running turn: the chat's state, as the app
    * reads it (its active turn), not a guess from the turn's events.
@@ -236,6 +250,7 @@ export function focusedTurnBody(
       if (!parts.has(parent)) stubs.add(parent);
     }
   }
+  if (input.outside) keepOutsideFacts(input.slices, blocks, byId, parts);
   const shape = declinedShape(blocks, parts);
   if (shape !== null) return { declined: shape };
   const emptied = firstBlocksOfEmptiedRuns(blocks, parts, stubs);
@@ -272,7 +287,7 @@ export function focusedTurnBody(
     record === null ? [] : [record],
   );
   if (records.length !== envelopes.length) return { declined: "envelope" };
-  const events = eventCopies(input.events);
+  const events = eventCopies(input.events, input.outside);
   if (!drawsAlike(input, records, events)) return { declined: "other-order" };
 
   // What every slice of the turn shows alike, digested once: the reduced
@@ -300,6 +315,57 @@ export function focusedTurnBody(
     bytes: focusedEncodedBytes(reduced) + focusedEncodedBytes(events),
     foldedEditIds,
   };
+}
+
+/** Adds to `parts` what only a turn with a message from outside keeps. */
+function keepOutsideFacts(
+  slices: readonly FocusedTurnSlice[],
+  blocks: readonly OpenContentBlock[],
+  byId: ReadonlyMap<string, OpenContentBlock>,
+  parts: Map<string, OpenContentBlock>,
+): void {
+  for (const block of blocks) {
+    if (parts.has(block.blockId) || !leavesOpenFacts(block)) continue;
+    parts.set(block.blockId, openWorkStub(block));
+  }
+  for (const slice of slices) {
+    const words = lastWords(
+      slice.blockIds.flatMap((id) => {
+        const block = byId.get(id);
+        return block === undefined ? [] : [block];
+      }),
+    );
+    if (words !== null) parts.set(words.blockId, lastWordsCopy(words));
+  }
+}
+
+/** A block that keeps a turn open, as its status and no more. */
+function openWorkStub(
+  block: CommandBlock | SubAgentBlock | ToolCallBlock,
+): OpenContentBlock {
+  switch (block.type) {
+    case "command":
+      return {
+        blockId: block.blockId,
+        status: block.status,
+        timestamp: block.timestamp,
+        parentBlockId: null,
+        type: "command",
+        command: "",
+        cwd: null,
+        exitCode: null,
+        backgroundTask: block.backgroundTask,
+        stopped: block.stopped,
+      };
+    case "subagent": {
+      const card = cardStub(block, block.timestamp);
+      return card.type === "subagent"
+        ? { ...card, status: block.status }
+        : card;
+    }
+    case "tool_call":
+      return openCallCopy(block);
+  }
 }
 
 /**
@@ -350,16 +416,23 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
 
 /** The turn's steered records as the focused view is sent them. */
 function steeredCopies(steered: Iterable<UserRecord>): readonly OpenMessage[] {
-  return Array.from(steered, (record) => personRecordCopy(record) ?? record);
+  // A message from outside is read for more than what it shows.
+  return Array.from(steered, (record) =>
+    isOutsideRecord(record) ? record : (personRecordCopy(record) ?? record),
+  );
 }
 
 /** The turn's decorating events as the focused view is sent them. */
 function eventCopies(
   events: readonly OpenChatEvent[],
+  outside: boolean,
 ): readonly OpenChatEvent[] {
   return events.flatMap((event) => {
     const copy = focusedEventCopy(event);
-    return copy === null ? [] : [copy];
+    if (copy === null) return [];
+    return outside && event.type === "turn.started"
+      ? [{ ...copy, messageId: event.messageId }]
+      : [copy];
   });
 }
 
@@ -412,7 +485,8 @@ export function assembleFocusedTurn(
       })),
       ...steeredCopies(input.steered),
     ],
-    events: eventCopies(input.events),
+    // A running turn folds nothing, so its event names no message.
+    events: eventCopies(input.events, false),
   };
 }
 

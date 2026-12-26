@@ -1,0 +1,93 @@
+/**
+ * What the focused view keeps beyond the ordinary copy for a turn that a
+ * message from outside started or was steered into. The app decides from the
+ * whole transcript whether such a turn folds, which of the bot's words nobody
+ * got, who starts a run of messages and who opened the chat
+ * (`finishedWebhookTurns`, `unpostedOutsideTexts`, `courierThreadMarks`,
+ * `threadOpenerOf`), so these facts have to reach it:
+ *
+ * - the outside messages' own records, whole;
+ * - the message the turn started on, in its `turn.started` event;
+ * - of a command or subagent that still runs: its id and status;
+ * - of a call that still runs, whose shell still runs, or that sent a message:
+ *   its id and status, that the shell runs, that the send failed or was
+ *   stopped, and the outside message it names - never what it ran or sent;
+ * - the last words of each slice.
+ *
+ * Every other turn is reduced as ever.
+ */
+import type {
+  CommandBlock,
+  SubAgentBlock,
+  ToolCallBlock,
+} from "@traycer/protocol/persistence/epic/content-blocks";
+import type {
+  OpenContentBlock,
+  OpenMessage,
+  OpenTextBlock,
+} from "@traycer/protocol/persistence/epic/open-harness-records";
+
+type UserRecord = Extract<OpenMessage, { role: "user" }>;
+
+export function isOutsideRecord(record: UserRecord): boolean {
+  return record.message.kind === "external";
+}
+
+/**
+ * The last words among a slice's blocks, `null` for none: the bot's own, not a
+ * provider's notice and not a subagent's.
+ */
+export function lastWords(
+  blocks: readonly OpenContentBlock[],
+): OpenTextBlock | null {
+  const last = blocks.findLast(
+    (block) =>
+      block.type === "text" &&
+      block.providerNotice === null &&
+      (block.parentBlockId ?? null) === null &&
+      block.text.trim() !== "",
+  );
+  return last?.type === "text" ? last : null;
+}
+
+export function lastWordsCopy(block: OpenTextBlock): OpenTextBlock {
+  return {
+    blockId: block.blockId,
+    status: block.status,
+    timestamp: block.timestamp,
+    parentBlockId: null,
+    type: "text",
+    text: block.text,
+    providerNotice: null,
+    ...(block.answersEvent === undefined
+      ? {}
+      : { answersEvent: { messageId: block.answersEvent.messageId } }),
+  };
+}
+
+/** Whether the turn is not done with a request because of this block. */
+export function leavesOpenFacts(
+  block: OpenContentBlock,
+): block is CommandBlock | SubAgentBlock | ToolCallBlock {
+  switch (block.type) {
+    case "command":
+    case "subagent":
+      return block.status === "streaming";
+    case "tool_call":
+      return (
+        block.status === "streaming" ||
+        shellStillRuns(block) ||
+        (block.agentMessageSend ?? null) !== null
+      );
+    default:
+      return false;
+  }
+}
+
+export function shellStillRuns({ managedCommand }: ToolCallBlock): boolean {
+  return (
+    managedCommand?.event === "started" &&
+    managedCommand.deleted !== true &&
+    managedCommand.lastStatus?.state === "running"
+  );
+}

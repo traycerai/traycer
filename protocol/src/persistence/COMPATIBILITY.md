@@ -1055,18 +1055,21 @@ connector proposal `channel` (with the Discord `server` it asks for) or
 - on an external message, what a webhook's request is drawn from. The bot
   reads the message's `content`.
 
-`chat.subscribe` 1.72 carries them all, on rows in full snapshots, tails and
-ranges and on `tool_call.completed`. Every line through 1.71 keeps its frozen
+`chat.subscribe` 1.73 carries them all, on rows in full snapshots, tails and
+ranges and on `tool_call.completed`. Every line through 1.72 keeps its frozen
 tool, text and question leaves, blocks and events. For those lines outbound
 projection removes the three keys, and sends no webhook card: the host drops
-its completion and the projection drops its block from rows. The other keys
-sit on objects those lines' readers already strip unknown keys from, so
-nothing is frozen or removed for them. An outside-conversation key whose value
+its completion and the projection drops its block from rows. Only these
+top-level stamps are stripped. Keys added inside a row or a tool call, such as
+an external message's `sender` and `event` or a settlement's `byUserId`, are
+still sent to older readers, which drop them: they sit on objects those
+readers already strip unknown keys from, so nothing is frozen or removed for
+them. An outside-conversation key whose value
 a reader does not know reads as absent.
 
 An approval block may carry `connectorLine` too, for a change whose request
-was settled before the change was made. Its leaf is frozen through 1.71, the
-projection removes the key, and `connector_line.stamped` is not sent below 1.72.
+was settled before the change was made. Its leaf is frozen through 1.72, the
+projection removes the key, and `connector_line.stamped` is not sent below 1.73.
 
 No new reader floor: an older chat-sync reader keeps the raw block, which its
 preserved variant re-emits verbatim, and an external message keeps the floor
