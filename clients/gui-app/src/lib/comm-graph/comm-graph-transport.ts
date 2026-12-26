@@ -338,10 +338,13 @@ export function commGraphEventAtFraction(
   return events[Math.min(low - 1, events.length - 1)];
 }
 
-/** The held messages, and whether the task has more beyond either end. */
+/**
+ * The held messages, and whether the task has more beyond either end. Until the
+ * feed was `opened` they say nothing of the task: neither end is known.
+ */
 export type CommGraphHeldRows = Pick<
   CommGraphHeldFeed,
-  "events" | "older" | "newer"
+  "events" | "older" | "newer" | "opened"
 >;
 
 /** A move of the play position to a message's place, or to live. */
@@ -377,11 +380,11 @@ export function commGraphMoveToFraction(
  * message's own once that is held. Until then it stays the constant.
  */
 export function commGraphKnownPlace(
-  rows: Pick<CommGraphHeldFeed, "events" | "older">,
+  rows: Pick<CommGraphHeldFeed, "events" | "older" | "opened">,
   asked: CommGraphTimeCursor | null,
 ): CommGraphTimeCursor | null {
-  if (asked !== COMM_GRAPH_FIRST_POSITION || rows.older === "more")
-    return asked;
+  if (asked !== COMM_GRAPH_FIRST_POSITION) return asked;
+  if (!rows.opened || rows.older === "more") return asked;
   const first = rows.events.at(0);
   return first === undefined ? asked : commGraphCursorForEvent(first);
 }
@@ -391,7 +394,10 @@ export function commGraphKnownPlace(
  * about the position it last heard of, and `asked` can already be another one.
  */
 export function commGraphIsShown(
-  held: Pick<CommGraphHeldFeed, "events" | "older" | "position" | "state">,
+  held: Pick<
+    CommGraphHeldFeed,
+    "events" | "older" | "opened" | "position" | "state"
+  >,
   asked: CommGraphTimeCursor | null,
 ): boolean {
   if (held.state !== "ready") return false;
@@ -420,10 +426,11 @@ export function commGraphStep(
   from: CommGraphTimeCursor | null,
   step: 1 | -1,
 ): CommGraphStep {
-  const { events, newer, older } = rows;
+  const { events, newer, older, opened } = rows;
   if (from === null && step === 1) return TO_LIVE;
   const place = commGraphKnownPlace(rows, from);
   if (place === COMM_GRAPH_FIRST_POSITION) return step === 1 ? "unheld" : "end";
+  if (!opened) return "unheld";
   const { after, before } =
     place === null
       ? { after: events.length, before: events.length }

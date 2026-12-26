@@ -623,6 +623,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
     expect(openRows?.has("at")).toBe(true);
     expect(readCommGraphTimelineEpicState("epic-1")).toEqual({
       cursor: null,
+      pendingSteps: [],
       playing: false,
       returnCursor: null,
       speed: 1,

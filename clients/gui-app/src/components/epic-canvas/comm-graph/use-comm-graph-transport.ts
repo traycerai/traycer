@@ -32,7 +32,6 @@ import {
   commGraphStepsWith,
   commGraphWalk,
   NO_COMM_GRAPH_STEPS,
-  type CommGraphStepRuns,
 } from "@/lib/comm-graph/comm-graph-transport";
 import {
   readCommGraphTimelineEpicState,
@@ -85,12 +84,6 @@ export interface CommGraphTransport {
   readonly stepBackward: () => void;
 }
 
-/** Steps the person took from `from` that wait for messages. */
-interface CommGraphWaitingSteps {
-  readonly from: CommGraphTimeCursor | null;
-  readonly steps: CommGraphStepRuns;
-}
-
 export function useCommGraphTransport(
   epicId: string,
   held: CommGraphHeldFeed,
@@ -119,47 +112,39 @@ export function useCommGraphTransport(
   // it must not move a person who is standing on it. Not a move of theirs, so
   // not a jump.
   const place = commGraphKnownPlace(held, cursor);
-  const waitingRef = useRef<CommGraphWaitingSteps | null>(null);
   useEffect(() => {
-    const asked = readCommGraphTimelineEpicState(epicId).cursor;
-    if (asked !== COMM_GRAPH_FIRST_POSITION) return;
-    const known = commGraphKnownPlace(held, asked);
-    useCommGraphTimelineStore.getState().setCursor(epicId, known);
-    const waiting = waitingRef.current;
-    if (waiting?.from === asked) {
-      waitingRef.current = { ...waiting, from: known };
-    }
-  }, [cursor, epicId, held]);
+    if (place === null || place === cursor) return;
+    useCommGraphTimelineStore.getState().resolveFirstPosition(epicId, place);
+  }, [cursor, epicId, place]);
 
-  // Counted from the position they were pressed at, so that anything else which
-  // moves it cancels them: another tile, or play. A failed load drops them too:
-  // trying again must lead to the position asked for, not to one that presses
-  // added up to meanwhile.
+  // The steps that waited are taken with the new one, or alone (`null`) when
+  // messages come. A failed load drops them: trying again must lead to the
+  // position asked for, not to one that presses added up to meanwhile.
   const takeSteps = useCallback(
     (pressed: 1 | -1 | null) => {
-      const from = readCommGraphTimelineEpicState(epicId).cursor;
+      const { cursor: from, pendingSteps } =
+        readCommGraphTimelineEpicState(epicId);
       const canWait = !hasLoadFailed(heldRef.current.state);
-      const waiting = canWait ? waitingRef.current : null;
-      const earlier =
-        waiting?.from === from ? waiting.steps : NO_COMM_GRAPH_STEPS;
+      const earlier = canWait ? pendingSteps : NO_COMM_GRAPH_STEPS;
       const walk = commGraphWalk(
         heldRef.current,
         from,
         pressed === null ? earlier : commGraphStepsWith(earlier, pressed),
       );
-      if (walk.to !== from) {
-        useCommGraphTimelineStore.getState().jumpToCursor(epicId, walk.to);
-      }
-      waitingRef.current =
-        canWait && walk.waiting.length > 0
-          ? { from: walk.to, steps: walk.waiting }
-          : null;
+      useCommGraphTimelineStore
+        .getState()
+        .takeSteps(
+          epicId,
+          walk.to,
+          canWait ? walk.waiting : NO_COMM_GRAPH_STEPS,
+        );
     },
     [epicId],
   );
   useEffect(() => {
-    if (waitingRef.current !== null) takeSteps(null);
-  }, [held, takeSteps]);
+    const { pendingSteps } = readCommGraphTimelineEpicState(epicId);
+    if (pendingSteps.length > 0) takeSteps(null);
+  }, [epicId, held, takeSteps]);
 
   const cursorKey = cursor === null ? "live" : commGraphCursorKey(cursor);
   useEffect(() => {
@@ -196,7 +181,6 @@ export function useCommGraphTransport(
 
   const moveTo = useCallback(
     (next: CommGraphTimeCursor | null) => {
-      waitingRef.current = null;
       useCommGraphTimelineStore.getState().jumpToCursor(epicId, next);
     },
     [epicId],

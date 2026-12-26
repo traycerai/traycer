@@ -507,6 +507,23 @@ describe("the comm-graph first position", () => {
     expect(asked()).toEqual(at(9));
   });
 
+  it("waits for the feed to be opened, though it has later messages already", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.goToFirst());
+
+    rerender(
+      heldFeedOf({
+        events: EVENTS.slice(3, 6),
+        opened: false,
+        state: "loading",
+      }),
+    );
+    expect(asked()).toBe(COMM_GRAPH_FIRST_POSITION);
+
+    rerender(START);
+    expect(asked()).toEqual(at(1));
+  });
+
   it("keeps a person on that message when a late one sorts before it", () => {
     const { result, rerender } = mountTransport(MIDDLE);
     act(() => result.current.goToFirst());
@@ -609,6 +626,21 @@ describe("comm-graph steps that wait for messages", () => {
     rerender(NEWEST);
 
     expect(asked()).toEqual(to);
+  });
+
+  it("takes the steps pressed before the graph was unmounted, once the next one has messages", () => {
+    const first = mountTransport(MIDDLE);
+    act(() => first.result.current.moveTo(null));
+    act(() => first.result.current.stepBackward());
+    first.unmount();
+
+    const { rerender } = mountTransport(
+      heldFeedOf({ state: "loading", opened: false }),
+    );
+    expect(asked()).toBeNull();
+    rerender(NEWEST);
+
+    expect(asked()).toEqual(at(12));
   });
 
   const LOADING = { ...MIDDLE, state: "loading" as const };

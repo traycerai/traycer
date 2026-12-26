@@ -439,9 +439,9 @@ describe("commGraphPlaybackPace", () => {
 /** `events` held with nothing beyond either end, unless `ends` says so. */
 function held(
   events: ReadonlyArray<CommGraphEvent>,
-  ends: Partial<Pick<CommGraphHeldRows, "older" | "newer">>,
+  ends: Partial<Pick<CommGraphHeldRows, "older" | "newer" | "opened">>,
 ): CommGraphHeldRows {
-  return { events, older: "end", newer: "end", ...ends };
+  return { events, older: "end", newer: "end", opened: true, ...ends };
 }
 
 describe("commGraphMoveToFraction", () => {

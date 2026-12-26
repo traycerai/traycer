@@ -90,6 +90,7 @@ import {
   useAnchoredDraftStore,
 } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import { dropCommGraphPendingSteps } from "@/stores/epics/comm-graph-timeline-store";
 import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
@@ -169,6 +170,7 @@ import {
 } from "@/stores/epics/canvas/tile-tree";
 import {
   isChatOpeningTileRef,
+  isCommGraphTileRef,
   isUnsupportedEpicTerminalRef,
   isOpenableEpicNodeKind,
   isPublishedChatTileRef,
@@ -5302,6 +5304,19 @@ function resolveClosedChatIdentity(
   return null;
 }
 
+/** The tasks whose communication graph is open in some tab. */
+function openCommGraphEpicIds(
+  canvasByTabId: Readonly<Record<string, EpicCanvasState | undefined>>,
+): ReadonlySet<string> {
+  return new Set(
+    Object.values(canvasByTabId)
+      .flatMap((canvas) => Object.values(canvas?.tilesByInstanceId ?? {}))
+      .flatMap((tile) =>
+        tile !== undefined && isCommGraphTileRef(tile) ? [tile.epicId] : [],
+      ),
+  );
+}
+
 // Evict session scroll anchors for tile instanceIds removed from the canvas.
 // `useScrollRestoration` also checks tile liveness before unmount persistence,
 // so a close cannot clear an anchor here and then have the unmount cleanup
@@ -5364,6 +5379,12 @@ useEpicCanvasStore.subscribe((state) => {
     // revisited if it is later closed without remounting. This sweep is that
     // revisit.
     evictTileFindUi(removed);
+    // Unmounting a graph that is still open keeps the steps that wait in it,
+    // so only a close can drop them.
+    const openGraphs = openCommGraphEpicIds(state.canvasByTabId);
+    for (const epicId of openCommGraphEpicIds(priorCanvasByTabId ?? {})) {
+      if (!openGraphs.has(epicId)) dropCommGraphPendingSteps(epicId);
+    }
     // Logical removal also retires a draft whose editor was already unmounted.
     const comments = useCommentThreadsStore.getState();
     for (const [epicId, draft] of Object.entries(comments.draftByEpicId)) {
