@@ -153,6 +153,7 @@ export function LinearChannelRow(
           provider="linear"
           handle={handle ?? props.botName}
           actions={actions}
+          setButton={undefined}
         />
       </ServiceRow>
       {listening.panel === null ? null : (

@@ -23,9 +23,12 @@ export function placeName(
 }
 
 /** What a sentence calls a row, which is a place or a thread of one. */
-function rowName({ thread, name, kind }: ConnectorPlaceRow): string {
+function rowName(
+  { thread, name, kind }: ConnectorPlaceRow,
+  provider: string,
+): string {
   if (thread === null) return placeName(name, kind);
-  return name === "" ? "a thread" : name;
+  return name === "" ? listeningWords(provider).unnamedThread : name;
 }
 
 /** What the service lists a place under, as a channel's team. */
@@ -37,9 +40,10 @@ export function placeGroup({
 }
 
 /** A row's name with its group's before it, for where no heading has that. */
-export function fullRowName(row: ConnectorPlaceRow): string {
+export function fullRowName(row: ConnectorPlaceRow, provider: string): string {
   const group = placeGroup(row);
-  return group === null ? rowName(row) : `${group} › ${rowName(row)}`;
+  const name = rowName(row, provider);
+  return group === null ? name : `${group} › ${name}`;
 }
 
 /** "Support › Exports", or the place alone while the thread's name is unknown. */
@@ -67,9 +71,11 @@ export function namedThread(
 export function rowTitle(row: ConnectorPlaceRow, provider: string): string {
   const named = namedThread(row, provider);
   if (named !== null) return named;
-  const name = rowName(row);
+  const name = rowName(row, provider);
   if (row.name === "") return `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
-  return row.thread === null ? name : `“${name}”`;
+  return row.thread === null || !listeningWords(provider).quotesThreads
+    ? name
+    : `“${name}”`;
 }
 
 /** The place a thread is in. Null on a place. */

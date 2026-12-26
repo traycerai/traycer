@@ -27,20 +27,25 @@ import {
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 
-/**
- * What `row` shows after its receiver: what came in, or where a thread is when
- * its title doesn't say. Telegram names who set the level there instead, and
- * one line has no room for a count as well.
- */
+/** What `row` shows after its receiver (`ListeningWords.beside`). */
 function besideReceiver(
   row: ConnectorPlaceRow,
   provider: PlacesProvider,
 ): string | null {
   const { posts } = row;
-  const inPlace = threadPlace(row);
-  if (inPlace !== null)
-    return listeningWords(provider).threadOf === null ? `in ${inPlace}` : null;
-  return posts === null || provider === "telegram" ? null : postsIn24h(posts);
+  switch (listeningWords(provider).beside) {
+    case "setter":
+      return setterOf(row, true);
+    case "today":
+      return posts === null
+        ? null
+        : `${posts.count.toLocaleString()}${posts.more ? "+" : ""} today`;
+    case "posts": {
+      const inPlace = threadPlace(row);
+      if (inPlace !== null) return `in ${inPlace}`;
+      return posts === null ? null : postsIn24h(posts);
+    }
+  }
 }
 
 /** Who set `row`'s level: "Set by Mia Chen". */
@@ -51,24 +56,25 @@ function setterOf({ setBy }: ConnectorPlaceRow, names: boolean): string | null {
 }
 
 /** Who gets the messages, by the name the task's own chat list has. */
-function Receiver(props: {
+export function ListeningReceiver(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
-  readonly row: ConnectorPlaceRow;
-  /** Who set the level, where the service says it on this line. */
-  readonly setter: string | null;
+  /** Null: the bot. */
+  readonly receiverChatId: string | null;
+  /** Said after the name. */
+  readonly beside: string | null;
+  /** `beside` is a name, which may be cut, and no count. */
+  readonly cutsBeside: boolean;
+  /** Its row is a thread's, whose place is cut before the receiver. */
+  readonly thread: boolean;
 }): ReactNode {
-  const { bot, provider, row, setter } = props;
-  const chatId = row.receiverChatId ?? bot.botChatId;
+  const { bot, provider, beside, thread } = props;
+  const chatId = props.receiverChatId ?? bot.botChatId;
   const role = useMaybeEpicStore((state) => taskChatRole(state, chatId), null);
   const title = useMaybeEpicStore(
     (state) => chatRow(state.chats.byId, chatId)?.title ?? "",
     "",
   );
-  const beside = [besideReceiver(row, provider), setter]
-    .filter((part) => part !== null)
-    .join(" · ");
-  const thread = row.thread !== null;
   return (
     <div className="mt-0.5 flex min-w-0 items-center text-ui-xs text-muted-foreground">
       {role === null ? (
@@ -96,11 +102,11 @@ function Receiver(props: {
           </ReceiverLink>
         </>
       )}
-      {beside === "" ? null : (
+      {beside === null ? null : (
         <span
           className={cn(
             "whitespace-pre",
-            thread || setter !== null ? "min-w-0 truncate" : "shrink-0",
+            thread || props.cutsBeside ? "min-w-0 truncate" : "shrink-0",
           )}
         >
           {` · ${beside}`}
@@ -215,8 +221,8 @@ export function ListeningRow(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { bot, provider, row } = props;
-  const oneLine = provider === "telegram";
-  const setter = setterOf(row, oneLine);
+  const words = listeningWords(provider);
+  const setter = words.beside === "posts" ? setterOf(row, false) : null;
   const untouched =
     row.thread === null &&
     row.receiverChatId === null &&
@@ -236,14 +242,16 @@ export function ListeningRow(props: {
           group={props.dense ? null : placeGroup(row)}
         />
         {untouched ? null : (
-          <Receiver
+          <ListeningReceiver
             bot={bot}
             provider={provider}
-            row={row}
-            setter={oneLine ? setter : null}
+            receiverChatId={row.receiverChatId}
+            beside={besideReceiver(row, provider)}
+            cutsBeside={words.beside === "setter"}
+            thread={row.thread !== null}
           />
         )}
-        {setter === null || oneLine ? null : (
+        {setter === null ? null : (
           <div className="mt-0.5 truncate text-ui-xs text-muted-foreground">
             {setter}
           </div>

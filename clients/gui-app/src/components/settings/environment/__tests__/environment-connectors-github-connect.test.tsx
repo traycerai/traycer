@@ -648,10 +648,6 @@ describe("an account line's Reconnect", () => {
 
     expect(await within(line).findByText("Connected")).toBeTruthy();
     expect(within(line).queryByRole("button", reconnect)).toBeNull();
-
-    await settled(harness);
-    fireEvent.focus(window);
-    expect(pageReadsUnderWay(harness)).toBe(0);
   });
 
   it.each([

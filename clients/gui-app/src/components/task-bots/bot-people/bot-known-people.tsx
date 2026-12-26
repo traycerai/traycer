@@ -36,8 +36,9 @@ function KnownPerson(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: ConnectorBotPeopleQuery["provider"];
   readonly person: BotPerson;
+  readonly locked: boolean;
 }): ReactNode {
-  const { bot, provider, person } = props;
+  const { bot, provider, person, locked } = props;
   const remove = useBotPersonRemove(bot, provider, person);
   const slot = useWriteSlot<"remove">();
   const removing = slot.holder !== null;
@@ -62,6 +63,7 @@ function KnownPerson(props: {
         size="default-touch"
         variant="outline"
         aria-label={`Remove ${name}`}
+        disabled={locked}
         aria-disabled={removing}
         onClick={() => {
           const release = slot.take("remove");
@@ -97,8 +99,9 @@ function KnownPerson(props: {
 export function BotKnownPeople(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: ConnectorBotPeopleQuery["provider"];
+  readonly locked: boolean;
 }): ReactNode {
-  const { bot, provider } = props;
+  const { bot, provider, locked } = props;
   const read = useBotPeopleQuery(bot, provider);
   const people = read.data;
   if (people === undefined) {
@@ -126,6 +129,7 @@ export function BotKnownPeople(props: {
             bot={bot}
             provider={provider}
             person={person}
+            locked={locked}
           />
         ))}
       </ul>

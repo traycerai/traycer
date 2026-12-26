@@ -282,6 +282,26 @@ describe("credential-free combined environment connector response", () => {
     );
   });
 
+  it("only marks an unlisted tools server when the snapshot names it and tools aren't offered", () => {
+    const hidden = { ...slackConnector, tools: null, toolsServerHidden: true };
+    for (const schema of [
+      environmentConnectorsResponseSchema,
+      environmentConnectorsResponseReaderSchema,
+    ]) {
+      expect(schema.parse({ connectors: [hidden] })).toEqual({
+        connectors: [hidden],
+      });
+      for (const row of [
+        { ...hidden, tools: slackConnector.tools },
+        {
+          ...hidden,
+          actionSnapshot: { tools: null, install: installSnapshot },
+        },
+      ])
+        expect(schema.safeParse({ connectors: [row] }).success).toBe(false);
+    }
+  });
+
   it("allows hidden Slack tools to retain their canonical snapshot", () => {
     const hiddenSlackTools = { ...slackConnector, tools: null };
     for (const schema of [

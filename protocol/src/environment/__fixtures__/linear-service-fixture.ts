@@ -10,6 +10,7 @@ export interface LinearState {
   readonly wait: { readonly expiresAt: string; readonly mine: boolean } | null;
   /** Null where the bots' approval brings the tools too, so none are offered. */
   readonly tools: boolean | null;
+  readonly toolsServerHidden?: true;
 }
 
 export const LINEAR_LINK_LATER = "2099-01-01T00:00:00.000Z";
@@ -57,6 +58,13 @@ export const LINEAR_REVOKED: LinearState = {
   tools: false,
 };
 
+/** Linear signed the team out. Its tools row still guards the next action. */
+export const LINEAR_TEAM_REMOVED: LinearState = {
+  ...LINEAR_REVOKED,
+  tools: null,
+  toolsServerHidden: true,
+};
+
 /** The app is gone from the workspace; the person's own approval stands. */
 export const LINEAR_APP_REMOVED: LinearState = {
   ...LINEAR_REVOKED,
@@ -95,6 +103,7 @@ export function linearService(
     catalogueId: "linear",
     linear: { workspaceUrlKey: "acme", adminWait: wait },
     tools: toolsPart(report, tools),
+    ...(state.toolsServerHidden && { toolsServerHidden: true as const }),
     events: {
       status,
       installs: [
@@ -111,7 +120,7 @@ export function linearService(
       ],
     },
     actionSnapshot: {
-      tools: tools ? report.tools : null,
+      tools: tools || state.toolsServerHidden ? report.tools : null,
       install: report.install,
     },
   };

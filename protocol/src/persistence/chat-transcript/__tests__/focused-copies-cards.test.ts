@@ -55,6 +55,7 @@ import {
   resetBlockSeq,
 } from "./support/focused-records";
 import { STAMPS } from "../../../host/agent/gui/__tests__/outside-conversations-fixtures";
+import { TRIED_INCIDENT } from "../../../host/courier/__tests__/tried-event-fixtures";
 
 type InterviewBlock = Extract<OpenContentBlock, { readonly type: "interview" }>;
 
@@ -1163,6 +1164,67 @@ describe("focused-copies cards", () => {
 
     expect(decidedApprovalCopy(block).connectorLine).toStrictEqual(line);
     expect(openApprovalCopy(block).connectorLine).toBeUndefined();
+  });
+
+  it.each([
+    { gets: "all" as const },
+    { gets: ["Checkout API · Incident triggered · High urgency"] },
+    {},
+  ])("keeps what a receiver gets now: $gets", (received) => {
+    const line = {
+      kind: "receiver" as const,
+      provider: "pagerduty",
+      receiver: { chatId: "worker-1", name: "PagerDuty triage" },
+      ...received,
+    };
+    const block = {
+      ...parseApproval({
+        blockId: "ap-receiver",
+        connectorLine: line,
+        decision: { approved: true, reason: null },
+      }),
+      connectorLine: { ...line, later: "x" },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toEqual(line);
+  });
+
+  it("keeps the events that waited for a computer, with their known keys", () => {
+    const { provider, level: _level, ...tried } = TRIED_INCIDENT;
+    const event = { ...tried, resolvedAt: tried.at + 1_140_000 };
+    const line = {
+      kind: "waited" as const,
+      provider,
+      events: [event, { ...event, id: "Q2OPEN", resolvedAt: null }],
+    };
+    const block = {
+      ...parseApproval({
+        blockId: "ap-waited",
+        connectorLine: line,
+        decision: { approved: true, reason: null },
+      }),
+      connectorLine: {
+        ...line,
+        events: line.events.map((one) => ({ ...one, later: "x" })),
+      },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toStrictEqual(line);
+  });
+
+  it("keeps the past events a call offers, with their known keys", () => {
+    const { provider, ...event } = TRIED_INCIDENT;
+    const line = { kind: "recent" as const, provider, events: [event] };
+    const block = {
+      ...parseApproval({
+        blockId: "ap-recent",
+        connectorLine: line,
+        decision: { approved: true, reason: null },
+      }),
+      connectorLine: { ...line, events: [{ ...event, later: "x" }] },
+    };
+
+    expect(decidedApprovalCopy(block).connectorLine).toStrictEqual(line);
   });
 
   it("emits only the exact allowed top-level keys for approval, file_change, and interview copies", () => {

@@ -264,7 +264,9 @@ export function EnvironmentConnectorList(props: {
         />
       ) : null}
       <UnseenRows entries={entries} found={found} of={touched} />
-      {page.canEdit ? <DiscordPicker discord={discord} /> : null}
+      {page.canEdit ? (
+        <DiscordPicker discord={discord} held={page.held} />
+      ) : null}
     </>
   );
 }
@@ -492,10 +494,16 @@ function ownListsRead(
   );
 }
 
-function DiscordPicker(props: { readonly discord: DiscordShown }): ReactNode {
-  const { discord } = props;
+function DiscordPicker(props: {
+  readonly discord: DiscordShown;
+  readonly held: boolean;
+}): ReactNode {
+  const { discord, held } = props;
   return discord.kind === "servers" ? (
-    <DiscordBotPicker picker={discord.listing.picker} />
+    <DiscordBotPicker
+      picker={discord.listing.picker}
+      locked={held || discord.listing.busy}
+    />
   ) : null;
 }
 
