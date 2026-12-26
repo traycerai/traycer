@@ -159,15 +159,18 @@ const ASKS_NOTHING: ReadonlySet<ExternalMessageNote["kind"]> = new Set([
   "reaction",
   "level",
   "paused",
+  "missed",
 ]);
 
-/** Not a person's reaction, nor a note that only tells of something. */
+/** Not a reaction, nor a note that only tells of something. */
 function asksForSomething(
   message: Extract<OpenMessage, { role: "user" }>["message"],
 ): boolean {
   if (personReactionOfContent(message.content) !== null) return false;
-  const note = message.kind === "external" ? message.note : undefined;
-  return note === undefined || !ASKS_NOTHING.has(note.kind);
+  if (message.kind !== "external" || message.note === undefined) return true;
+  // A `told` line names a sender only where somebody acted: a vote, a payment.
+  if (message.note.kind === "told") return message.sender.displayName !== null;
+  return !ASKS_NOTHING.has(message.note.kind);
 }
 
 /**
