@@ -186,6 +186,7 @@ export function createArtifactRecordPort(
       if (
         answer === null ||
         answer.state === "live" ||
+        answer.state === "held" ||
         !state.indexConfirmed ||
         refreshedNegatives.has(answer) ||
         session.pinAnswerConfirmed(artifactId)

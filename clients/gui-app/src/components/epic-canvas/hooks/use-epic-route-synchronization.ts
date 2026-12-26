@@ -737,14 +737,11 @@ export function useEpicRouteSynchronization(
   );
   const {
     persistedFocus: rememberedForLanding,
-    awaitingRootBeforeFallback,
+    awaitingAutomaticPlacement,
+    awaitingRememberedPin,
     passRememberedFocus,
     readForPlacement,
   } = landingIndex;
-  const earlyLanding = routeLandingBeforeRecords(
-    snapshotLoaded,
-    awaitingRootBeforeFallback,
-  );
   const autoOpenKey = landingKeyOf({
     epicId,
     agentAnswer,
@@ -766,6 +763,7 @@ export function useEpicRouteSynchronization(
       asking: askingFirstOpenable,
       gates: {
         snapshotLoaded,
+        awaitingAutomaticPlacement,
         agentRequestHoldsLanding,
         suppression: {
           agentRequestAsking,
@@ -1085,10 +1083,15 @@ export function useEpicRouteSynchronization(
         offeredFirstOpenable,
       ),
     );
-    if (earlyLanding !== null) {
-      settleLanding(earlyLanding);
+    if (!snapshotLoaded) {
+      settleLanding("snapshot");
       return;
     }
+    const placement = readForPlacement({
+      confirmation: indexConfirmation,
+      answer: firstOpenable,
+    });
+    if (placement.awaitingAutomaticPlacement) return;
     // A retirement SPENT this key (below), which is what stops a late record
     // reviving a request the person left. Coming back to the request's own
     // entry is them asking for it again, so the spend is released - once per
@@ -1168,10 +1171,6 @@ export function useEpicRouteSynchronization(
     // projection carries no agent rows yields an empty map - the resolver's
     // "no recency available" input.
     const epicState = handle.store.getState();
-    const placement = readForPlacement({
-      confirmation: indexConfirmation,
-      answer: firstOpenable,
-    });
     const { candidates, chats } = landingChoices({
       epicState,
       landingRecords: placement.landingRecords,
@@ -1356,7 +1355,10 @@ export function useEpicRouteSynchronization(
     settleLanding({ placed });
   }, [
     settleLanding,
-    earlyLanding,
+    snapshotLoaded,
+    // Coverage and non-live receipts can wake placement without adding a row.
+    awaitingAutomaticPlacement,
+    awaitingRememberedPin,
     records,
     // Pin answers schedule placement. The effect reads them under current standing.
     landingRecords,
@@ -2770,17 +2772,6 @@ function readFocusRequestState(
   };
 }
 
-function routeLandingBeforeRecords(
-  snapshotLoaded: boolean,
-  awaitingRootBeforeFallback: boolean,
-) {
-  if (!snapshotLoaded) return "snapshot";
-  if (awaitingRootBeforeFallback) return AWAITING_ROOT_LANDING;
-  return null;
-}
-
-const AWAITING_ROOT_LANDING = { askFirstOpenable: false } as const;
-
 /** What decides whether the landing stands down before it resolves. */
 interface LegacyAutoOpenSuppression {
   /**
@@ -2931,6 +2922,7 @@ function landingAsksFirstOpenable(args: {
   readonly asking: boolean;
   readonly gates: {
     readonly snapshotLoaded: boolean;
+    readonly awaitingAutomaticPlacement: boolean;
     readonly agentRequestHoldsLanding: boolean;
     readonly suppression: LegacyAutoOpenSuppression;
     readonly canvasHoldsTiles: boolean;
@@ -2940,7 +2932,12 @@ function landingAsksFirstOpenable(args: {
 }): boolean {
   const { asking, gates } = args;
   if (!asking) return false;
-  if (!gates.snapshotLoaded || gates.agentRequestHoldsLanding) return false;
+  if (
+    !gates.snapshotLoaded ||
+    gates.awaitingAutomaticPlacement ||
+    gates.agentRequestHoldsLanding
+  )
+    return false;
   if (shouldSuppressLegacyAutoOpen(gates.suppression)) return false;
   const inputs = args.landing();
   // A landing with no explicit request stands down on a canvas with tiles.

@@ -1,4 +1,4 @@
-import { use, useCallback, useMemo, useState, type ReactNode } from "react";
+import { use, useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   EpicSurfaceArrivingContext,
   useEpicSurfaceActive,
@@ -18,8 +18,7 @@ import {
 } from "./first-landing-state";
 import { ChatWaitLine } from "./first-chat-wait";
 import { ScopeContext, usePanelWait } from "./first-chat-pending";
-
-const NO_PASSED_FOCUS: ReadonlySet<string> = new Set();
+import { createRememberedLandingFocus } from "./remembered-landing-focus";
 
 export function FirstLanding(props: {
   readonly epicId: string;
@@ -34,6 +33,7 @@ export function FirstLanding(props: {
   if (!firstHandle && handle) remember(handle);
   const [done, setDone] = useState(false);
   const rememberedFocus = useRememberedLandingFocus(props.epicId);
+  useEffect(() => () => rememberedFocus.stopWatching(), [rememberedFocus]);
   const [instance, setInstance] = useState<string | null>(null);
   const finish = useCallback((id: string | undefined) => {
     if (id !== undefined) setInstance(id);
@@ -65,16 +65,14 @@ export function FirstLanding(props: {
 }
 
 function useRememberedLandingFocus(epicId: string) {
-  const [focusTask, setFocusTask] = useState(epicId);
-  const [passed, setPassed] = useState(NO_PASSED_FOCUS);
-  if (focusTask !== epicId) {
-    setFocusTask(epicId);
-    setPassed(NO_PASSED_FOCUS);
-  }
-  const pass = useCallback((id: string) => {
-    setPassed((ids) => (ids.has(id) ? ids : new Set([...ids, id])));
-  }, []);
-  return useMemo(() => ({ passed, pass }), [passed, pass]);
+  const [scope, setScope] = useState(() => ({
+    epicId,
+    focus: createRememberedLandingFocus(),
+  }));
+  if (scope.epicId === epicId) return scope.focus;
+  const focus = createRememberedLandingFocus();
+  setScope({ epicId, focus });
+  return focus;
 }
 
 // Reserve the same header space as the first chat, before we know its title.

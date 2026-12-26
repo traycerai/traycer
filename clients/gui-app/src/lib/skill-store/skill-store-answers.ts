@@ -537,7 +537,14 @@ export const skillHistorySchema = z.object({
 });
 export type SkillHistory = z.infer<typeof skillHistorySchema>;
 
-/** `version`: one version's whole state, its files by path and fingerprint. */
+/** One file's bytes, base64, by fingerprint. */
+const fileContentSchema = z.object({ sha256: z.string(), content: z.string() });
+
+/**
+ * `version`: one version's whole state, its files by path and fingerprint.
+ * `entryFile` is `SKILL.md`'s bytes; null when it has none, when they could not
+ * be read, and from a server that does not send them.
+ */
 export const skillVersionSchema = z.object({
   version: z.string(),
   name: z.string(),
@@ -545,12 +552,17 @@ export const skillVersionSchema = z.object({
   /** Every place for the reviewer; those that apply here for anyone else. */
   places: z.array(placeSchema),
   files: z.array(versionFileSchema),
+  entryFile: fileContentSchema.nullable().default(null),
 });
-export type SkillVersion = z.infer<typeof skillVersionSchema>;
+/** A version as the app keeps it: its `entryFile` goes to the texts kept by fingerprint. */
+export type SkillVersion = Omit<
+  z.infer<typeof skillVersionSchema>,
+  "entryFile"
+>;
 
-/** `files` and `traycer-files`: the bytes of the files asked for, base64. */
+/** `files` and `traycer-files`: the bytes of the files asked for. */
 export const skillFilesSchema = z.object({
-  files: z.array(z.object({ sha256: z.string(), content: z.string() })),
+  files: z.array(fileContentSchema),
 });
 export type SkillFiles = z.infer<typeof skillFilesSchema>;
 

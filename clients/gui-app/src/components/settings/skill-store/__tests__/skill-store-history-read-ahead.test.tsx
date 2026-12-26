@@ -12,6 +12,7 @@ import {
   diffLines,
   findNotice,
   historyVersion,
+  keepSkillReads,
   mountSkillsPage,
   unmountSkillsPage,
 } from "./skill-store-test-support";
@@ -49,15 +50,9 @@ function shellWithVersions(texts: readonly string[]): SkillStoreShell {
   return shell;
 }
 
-/**
- * The page with its skill reads kept, as the app keeps them. The harness drops a
- * read the moment nothing shows it, and a read ahead is of what nothing shows yet.
- */
 function mountKeepingReads(shell: SkillStoreShell): TeamPageHarness {
   const { harness } = mountSkillsPage(shell, "team", "admin");
-  harness.queryClient.setQueryDefaults(["skillStore"], {
-    gcTime: Number.POSITIVE_INFINITY,
-  });
+  keepSkillReads(harness);
   return harness;
 }
 
@@ -78,13 +73,6 @@ function entry(dialog: HTMLElement, reason: string): HTMLElement {
 
 function versionsAsked(shell: SkillStoreShell): readonly string[] {
   return shell.callsTo("version").map((call) => String(call.body.version));
-}
-
-/** The files asked for, by their text: each call asks for one. */
-function textsAsked(shell: SkillStoreShell): readonly string[] {
-  return shell
-    .callsTo("files")
-    .map((call) => String(call.body.sha256).replace("sha-", "").trim());
 }
 
 function timesEach(asked: readonly string[]): Record<string, number> {
@@ -175,6 +163,19 @@ describe("History reads its newest entries before one is chosen", () => {
     // `v4`, the version in use, is read again by whatever opens on it.
     const versions = timesEach(versionsAsked(shell));
     expect([versions.v1, versions.v2, versions.v3]).toEqual([1, 1, 1]);
-    expect(timesEach(textsAsked(shell))).toEqual({ one: 1, two: 1, four: 1 });
+    expect(timesEach(shell.textsAsked())).toEqual({ one: 1, two: 1, four: 1 });
+  });
+
+  it("asks for no file at all of versions that bring their SKILL.md, before or after an older entry is chosen", async () => {
+    const shell = shellWithVersions(["one", "two", "three"]);
+    shell.entryFile = "sent";
+    const harness = mountKeepingReads(shell);
+    const user = userEvent.setup();
+    const dialog = await openDrawnHistory(user, harness);
+
+    await user.click(entry(dialog, "Change 2"));
+
+    expect(diffLines()).toEqual({ removed: ["one"], added: ["two"] });
+    expect(shell.textsAsked()).toEqual([]);
   });
 });

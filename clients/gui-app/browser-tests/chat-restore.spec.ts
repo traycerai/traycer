@@ -550,3 +550,147 @@ test("a restored folderless chat offers Add folder without a folder chip", async
     timeout: 1000,
   });
 });
+
+// Step the shared status clock while the real host and layout waits are held.
+async function openWait(page: Page, extra: string) {
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  await page.goto(
+    fixture("chat-unlabelled-closed") +
+      "?restore&typed&holdReads&known" +
+      extra,
+  );
+  await page.clock.runFor(160);
+  await page.evaluate(() => window.__mountTask?.());
+  await page.evaluate(() => document.fonts.ready);
+}
+
+async function waitFrame(page: Page, text: string) {
+  const status = page.getByRole("status").filter({ hasText: text });
+  await expect(status).toHaveCount(1);
+  expect([`- status: ${text}`, `- status:\n  - paragraph: ${text}`]).toContain(
+    await status.ariaSnapshot(),
+  );
+  return status.evaluate((line) => {
+    const spinner = line.querySelector('[aria-hidden="true"]');
+    const glyph = Array.from(spinner?.children ?? [])
+      .filter((node) =>
+        node.checkVisibility({
+          visibilityProperty: true,
+          opacityProperty: true,
+        }),
+      )
+      .map((node) => node.textContent)
+      .join("");
+    const label = line.querySelector("p") ?? line;
+    const shimmer = label.querySelector<HTMLElement>(".working-text-shimmer");
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    const rect = range.getBoundingClientRect();
+    const box = spinner?.getBoundingClientRect();
+    return {
+      glyph,
+      sweep: shimmer?.style.backgroundPosition ?? "",
+      gradient: shimmer ? getComputedStyle(shimmer).backgroundImage : "none",
+      position: [Math.round(rect.x + rect.width / 2), rect.y, box?.x, box?.y],
+    };
+  });
+}
+
+test("the first chat cover continues the saved pane's dots on the phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  await openWait(page, "&shell&arm&overflow");
+  const text = "Loading conversation…";
+  const first = await waitFrame(page, text);
+  await page.clock.runFor(240);
+  const next = await waitFrame(page, text);
+  expect(next.glyph).not.toBe(first.glyph);
+  expect(next.gradient).toContain("linear-gradient");
+  expect(next.sweep).not.toBe(first.sweep);
+  await page.evaluate(() => window.__giveHandle?.());
+  await page.evaluate(() => window.__taskReady?.());
+  await expect(page.getByTestId("first-chat-cover")).toBeVisible();
+  expect(await waitFrame(page, text)).toEqual(next);
+  await page.clock.runFor(80);
+  const after = await waitFrame(page, text);
+  expect(after.glyph).not.toBe(next.glyph);
+  expect(after.sweep).not.toBe(next.sweep);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.runFor(400);
+  expect(await waitFrame(page, text)).toEqual(after);
+});
+
+test("the dots keep moving when the transcript starts measuring", async ({
+  page,
+}) => {
+  await openWait(page, "");
+  const before = "Connecting to the host…";
+  const first = await waitFrame(page, before);
+  await page.clock.runFor(240);
+  const next = await waitFrame(page, before);
+  expect(next.glyph).not.toBe(first.glyph);
+  const resume = await holdFrames(page);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  await expect(page.getByTestId("chat-tile-preparing")).toBeVisible();
+  expect(next.gradient).toBe("none");
+  const text = "Loading conversation…";
+  const preparing = await waitFrame(page, text);
+  expect(preparing.position).toEqual(next.position);
+  expect(preparing.glyph).toBe(next.glyph);
+  expect(preparing.gradient).toContain("linear-gradient");
+  await page.clock.runFor(80);
+  const after = await waitFrame(page, text);
+  expect(after.glyph).not.toBe(next.glyph);
+  expect(after.sweep).not.toBe(preparing.sweep);
+  await resume.evaluate((play) => play());
+  await page.clock.runFor(240);
+  await expect(page.getByText("An earlier message")).toBeVisible();
+});
+
+test("the task wait keeps a single still glyph with reduced motion", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  await page.goto(fixture("task-column") + "?hold&recovery");
+  await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
+  await expect(page.getByText("Loading task…")).toBeVisible();
+  const first = await waitFrame(page, "Loading task…");
+  expect(first.glyph).toHaveLength(1);
+  expect(first.gradient).toBe("none");
+  expect(first.sweep).toBe("");
+  await page.clock.runFor(240);
+  expect(await waitFrame(page, "Loading task…")).toEqual(first);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.clock.runFor(240);
+  const normal = await waitFrame(page, "Loading task…");
+  expect(normal.glyph).not.toBe(first.glyph);
+  expect(normal.gradient).toContain("linear-gradient");
+  await page.clock.runFor(80);
+  expect((await waitFrame(page, "Loading task…")).sweep).not.toBe(normal.sweep);
+});
+
+test("split panes show one spinner each on the same frame", async ({
+  page,
+}) => {
+  await openWait(page, "&shell&arm&overflow&split");
+  const lines = page
+    .getByRole("status")
+    .filter({ hasText: "Loading conversation…" });
+  await expect(lines).toHaveCount(2);
+  await page.clock.runFor(240);
+  const glyphs = await lines.evaluateAll((nodes) =>
+    nodes.map(
+      (node) =>
+        node.querySelector<HTMLElement>('[aria-hidden="true"]')?.innerText,
+    ),
+  );
+  expect(glyphs[0]).toHaveLength(1);
+  expect(glyphs[1]).toBe(glyphs[0]);
+});

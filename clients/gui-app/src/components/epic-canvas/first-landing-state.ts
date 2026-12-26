@@ -2,6 +2,7 @@ import { createContext, use, useCallback } from "react";
 import { useStore } from "zustand";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { ScopeContext, useFirstChatHidden } from "./first-chat-pending";
+import type { RememberedLandingFocus } from "./remembered-landing-focus";
 
 // The first decision may finish without spending the auto-open key. A later
 // record can still open a tile, but cannot cover the canvas again.
@@ -11,11 +12,6 @@ export const FirstLandingContext = createContext<
 export const LandingInstance = createContext<string | null>(null);
 
 // The landing surface can outlive its active route effects.
-interface RememberedLandingFocus {
-  readonly passed: ReadonlySet<string>;
-  readonly pass: (id: string) => void;
-}
-
 export const RememberedLandingFocusContext =
   createContext<RememberedLandingFocus | null>(null);
 

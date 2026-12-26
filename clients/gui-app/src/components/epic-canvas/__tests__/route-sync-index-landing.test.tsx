@@ -1,5 +1,6 @@
 import {
   canonicalIndexLevelKey,
+  currentIndexPinAnswer,
   indexLevelOf,
   indexPinOf,
 } from "@/stores/epics/artifact-index/artifact-index-store";
@@ -15,6 +16,7 @@ import {
  * router, the cloud chat list and the record selectors are stubbed at their
  * hook boundary.
  */
+import { EPIC_INDEX_MAX_PINS } from "@traycer/protocol/host/epic/index-subscribe";
 import { useLandingFirstOpenable } from "../hooks/use-landing-index-artifacts";
 import { FirstLandingContext, useFirstLanding } from "../first-landing-state";
 import { FirstLanding, FirstLandingWait } from "../first-landing";
@@ -427,6 +429,26 @@ async function answerQueuedPin(artifactId: string): Promise<void> {
   await settle(0);
 }
 
+async function answerHeldPin(artifactId: string): Promise<void> {
+  const wire = rig.lane.session;
+  const pin = wire.sentFrames.findLast(
+    (frame) =>
+      frame.kind === "pin" &&
+      frame.pins.some((entry) => entry.artifactId === artifactId),
+  );
+  if (pin?.kind !== "pin") throw new Error("expected a sent pin");
+  act(() =>
+    wire.deliver({
+      kind: "pins",
+      hasBinaryPayload: false,
+      authorityEpoch: rig.lane.authorityEpoch,
+      generation: pin.generation,
+      answers: [{ artifactId, grade: "row", answer: { state: "held" } }],
+    }),
+  );
+  await settle(0);
+}
+
 function firstOpenableCount(): number {
   return rig.questions.requests("firstOpenable").length;
 }
@@ -563,96 +585,799 @@ describe("where a task read through the index lane lands", () => {
     expect(openIds()).toEqual(["chat-root"]);
   });
 
-  describe.each(["initial", "replacement"] as const)(
-    "the first picture on the %s subscription",
-    (subscription) => {
-      it.each([
-        "silent",
-        "live before the decision",
-        "live after the decision",
-      ] as const)("settles a remembered pin that is %s", async (answer) => {
-        const remembered = "spec-remembered";
-        rememberedFocus.id = remembered;
-        rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
-        rig.lane.mode = "queued";
-        mountFirstLanding();
-        await settle(0);
-        const wire = rig.lane.session;
-        if (subscription === "replacement") {
-          act(() => {
-            rig.lane.setIndexConfirmed(false);
-            wire.drop();
-            rig.lane.setIndexConfirmed(true);
-            wire.connect();
-          });
-          await settle(0);
-        }
-        expect(screen.getByText("Loading conversation…")).toBeDefined();
-        expect(openIds()).toEqual([]);
-        expect(wire.queued.map(({ kind }) => kind)).toEqual(["watch", "pin"]);
-        expect(wire.queued[1]).toMatchObject({
-          pins: [{ artifactId: remembered, grade: "row" }],
-        });
+  it("places the ready chat when the first standing is unconfirmed and never reopens the remembered id", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    recordsStore.set([rootChat("chat-root")]);
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    rig.lane.setIndexConfirmed(false);
+    Object.defineProperty(rig.lane, "autoConnect", { value: false });
+    mountFirstLanding();
+    await settle(0);
+    expect(openIds()).toEqual([]);
+    expect(screen.getByText("Loading conversation…")).toBeDefined();
 
-        const answered = answer === "live before the decision";
-        if (answered) {
-          await act(async () => {
-            rig.lane.flush();
-            recordsStore.set([rootChat("chat-root")]);
-            await vi.advanceTimersByTimeAsync(0);
-          });
-        } else {
-          await act(async () => {
-            const watch = wire.queued.shift();
-            if (watch?.kind !== "watch")
-              throw new Error("expected the root watch");
-            rig.lane.answer(wire, watch);
-            recordsStore.set([rootChat("chat-root")]);
-            await vi.advanceTimersByTimeAsync(0);
-          });
-        }
-        const landed = [answered ? remembered : "chat-root"];
-        expect(openIds()).toEqual(landed);
-        expect(screen.queryByText("Loading conversation…")).toBeNull();
-        expect(firstOpenableCount()).toBe(0);
+    act(() => rig.lane.session.connect());
+    await settle(0);
+    expect(openIds()).toEqual(["chat-root"]);
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
 
-        if (answer === "live after the decision") {
-          await act(async () => {
-            rig.lane.flush();
-            await vi.advanceTimersByTimeAsync(0);
-          });
-          expect(openIds()).toEqual(landed);
-          expect(screen.queryByText("Loading conversation…")).toBeNull();
-        }
-      });
-    },
-  );
+    act(() => rig.lane.setIndexConfirmed(true));
+    await settle(0);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected a confirmed index");
+    const release = session.acquirePin(remembered, "row");
+    try {
+      await settle(0);
+      expect(session.pinAnswerConfirmed(remembered)).toBe(true);
+      expect(openIds()).toEqual(["chat-root"]);
+    } finally {
+      act(release);
+    }
+  });
 
-  it("keeps the remembered pin retired when the first picture had nothing to open", async () => {
-    rememberedFocus.id = "spec-remembered";
-    rig.lane.upsert([entryOf("spec-remembered", { title: "Remembered" })]);
-    rig.questions.answer("firstOpenable", { kind: "answer", artifact: null });
+  it("waits for the root before placing a ready chat on cold acquisition without remembered focus", async () => {
+    recordsStore.set([rootChat("chat-root")]);
+    Object.defineProperty(rig.lane, "autoConnect", { value: false });
     rig.lane.mode = "queued";
     mountFirstLanding();
     await settle(0);
-    expectSidebarLandingWait(true);
-    await answerOldestQueuedFrame();
-    await settle(0);
-
-    expect(firstOpenableCount()).toBe(1);
     expect(openIds()).toEqual([]);
-    expect(screen.queryByText("Loading conversation…")).toBeNull();
-    expectSidebarLandingWait(false);
+    act(() => rig.lane.session.connect());
+    await settle(0);
+    expect(openIds()).toEqual([]);
+    await answerOldestQueuedFrame();
+    expect(openIds()).toEqual(["chat-root"]);
+  });
 
+  it("releases the first picture if the index stream ends during acquisition", async () => {
+    rememberedFocus.id = "spec-remembered";
+    recordsStore.set([rootChat("chat-root")]);
+    Object.defineProperty(rig.lane, "autoConnect", { value: false });
+    mountFirstLanding();
+    await settle(0);
+    expect(openIds()).toEqual([]);
+    expect(screen.getByText("Loading conversation…")).toBeDefined();
+
+    act(() => rig.lane.session.closeFatally());
+    await settle(0);
+    expect(openIds()).toEqual(["chat-root"]);
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+  });
+
+  it.each(["before", "with", "after"] as const)(
+    "settles a remembered pin refused %s the root reply without asking again",
+    async (order) => {
+      const remembered = "spec-remembered";
+      rememberedFocus.id = remembered;
+      recordsStore.set([rootChat("chat-root")]);
+      rig.lane.mode = "queued";
+      mountFirstLanding();
+      await settle(0);
+      const wire = rig.lane.session;
+      const pin = wire.queued.find((frame) => frame.kind === "pin");
+      if (pin?.kind !== "pin") throw new Error("expected a queued pin");
+      const countAsks = () =>
+        wire
+          .sentOfKind("pin")
+          .flatMap((frame) =>
+            frame.pins.filter(({ artifactId }) => artifactId === remembered),
+          ).length;
+      const refuse = () =>
+        wire.deliver({
+          kind: "refused",
+          hasBinaryPayload: false,
+          authorityEpoch: rig.lane.authorityEpoch,
+          refusal: {
+            target: "coverage",
+            frame: "pin",
+            generation: pin.generation,
+          },
+          reason: { reason: "budget", budget: "pins" },
+        });
+      expect(countAsks()).toBe(1);
+      expectSidebarLandingWait(true);
+      if (order === "after") await answerOldestQueuedFrame();
+      if (order === "with") {
+        const root = wire.queued.shift();
+        if (root?.kind !== "watch") throw new Error("expected the root watch");
+        act(() => {
+          refuse();
+          rig.lane.answer(wire, root);
+        });
+      } else {
+        act(refuse);
+      }
+      await settle(0);
+      if (order === "before") {
+        expect(openIds()).toEqual([]);
+        expectSidebarLandingWait(true);
+        await answerOldestQueuedFrame();
+      }
+      expect(openIds()).toEqual(["chat-root"]);
+      expect(countAsks()).toBe(1);
+      expect(screen.queryByText("Loading conversation…")).toBeNull();
+      expectSidebarLandingWait(false);
+    },
+  );
+
+  it.each([false, true])(
+    "does not re-pin a generation-rejected landing when a separate holder is %s",
+    async (holdsRemembered) => {
+      const remembered = "spec-remembered";
+      const ordinary = "spec-ordinary";
+      rememberedFocus.id = remembered;
+      recordsStore.set([rootChat("chat-root")]);
+      rig.lane.upsert([entryOf(ordinary, { title: "Ordinary" })]);
+      rig.lane.mode = "queued";
+      mountFirstLanding();
+      await settle(0);
+      const session =
+        getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+      if (session === null) throw new Error("expected the initial index");
+      const releaseOrdinary = session.acquirePin(ordinary, "row");
+      const releaseRemembered = holdsRemembered
+        ? session.acquirePin(remembered, "row")
+        : () => undefined;
+      try {
+        await settle(0);
+        const old = rig.lane.session;
+        expect(old.queued.some(({ kind }) => kind === "watch")).toBe(true);
+        const pin = old
+          .sentOfKind("pin")
+          .find((frame) =>
+            frame.pins.some(({ artifactId }) => artifactId === remembered),
+          );
+        if (pin === undefined) throw new Error("expected the remembered pin");
+        expectSidebarLandingWait(true);
+        act(() =>
+          old.deliver({
+            kind: "refused",
+            hasBinaryPayload: false,
+            authorityEpoch: rig.lane.authorityEpoch,
+            refusal: {
+              target: "coverage",
+              frame: "pin",
+              generation: pin.generation,
+            },
+            reason: { reason: "generationNotIncreasing" },
+          }),
+        );
+        await settle(0);
+        const replacement = rig.lane.session;
+        expect(replacement).not.toBe(old);
+        expect(old.closed).toBe(true);
+        const count = (id: string) =>
+          replacement
+            .sentOfKind("pin")
+            .flatMap((frame) =>
+              frame.pins.filter(({ artifactId }) => artifactId === id),
+            ).length;
+        expect(count(remembered)).toBe(holdsRemembered ? 1 : 0);
+        expect(count(ordinary)).toBe(1);
+        await answerOldestQueuedFrame();
+        expect(openIds()).toEqual(["chat-root"]);
+        expect(screen.queryByText("Loading conversation…")).toBeNull();
+        expectSidebarLandingWait(false);
+        await answerQueuedPin(ordinary);
+        expect(session.pinAnswerConfirmed(ordinary)).toBe(true);
+        expect(count(remembered)).toBe(holdsRemembered ? 1 : 0);
+        expect(count(ordinary)).toBe(1);
+      } finally {
+        act(() => {
+          releaseRemembered();
+          releaseOrdinary();
+        });
+      }
+    },
+  );
+
+  it.each([
+    { order: "refusal while standing", reason: "budget", timing: "split" },
+    {
+      order: "refusal during hold with split return",
+      reason: "budget",
+      timing: "split",
+    },
+    {
+      order: "refusal during hold with plan flush before return",
+      reason: "budget",
+      timing: "flush-before-return",
+    },
+    {
+      order: "refusal and return in one batch",
+      reason: "budget",
+      timing: "batch-return",
+    },
+    {
+      order: "loss, refusal and return in one batch",
+      reason: "budget",
+      timing: "batch-all",
+    },
+    {
+      order: "return then refusal before the plan flush",
+      reason: "budget",
+      timing: "return-before-refusal",
+    },
+    {
+      order: "generation cancellation during hold with split return",
+      reason: "generationNotIncreasing",
+      timing: "split",
+    },
+    {
+      order: "generation cancellation and return in one batch",
+      reason: "generationNotIncreasing",
+      timing: "batch-return",
+    },
+    { order: "standing loss without refusal", reason: "none", timing: "split" },
+  ] as const)(
+    "keeps the landing decision across $order",
+    async ({ order, reason, timing }) => {
+      const remembered = "spec-remembered";
+      rememberedFocus.id = remembered;
+      cloudListPending.value = true;
+      rig.lane.mode = "queued";
+      rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+      mountFirstLanding();
+      await settle(0);
+      const session =
+        getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+      if (session === null) throw new Error("expected the initial index");
+      const release = session.acquirePin(remembered, "row");
+      let released = false;
+      try {
+        const originalWire = rig.lane.session;
+        const original = originalWire
+          .sentOfKind("pin")
+          .find((frame) =>
+            frame.pins.some(({ artifactId }) => artifactId === remembered),
+          );
+        if (original === undefined)
+          throw new Error("expected the remembered pin");
+        const reject = () => {
+          const index = originalWire.queued.indexOf(original);
+          if (index < 0) throw new Error("expected the pending pin");
+          originalWire.queued.splice(index, 1);
+          originalWire.deliver({
+            kind: "refused",
+            hasBinaryPayload: false,
+            authorityEpoch: rig.lane.authorityEpoch,
+            refusal: {
+              target: "coverage",
+              frame: "pin",
+              generation: original.generation,
+            },
+            reason:
+              reason === "generationNotIncreasing"
+                ? { reason: "generationNotIncreasing" }
+                : { reason: "budget", budget: "pins" },
+          });
+        };
+        if (order === "refusal while standing") {
+          act(reject);
+          await settle(0);
+        }
+        if (timing === "batch-all") {
+          await act(async () => {
+            rig.lane.setIndexConfirmed(false);
+            reject();
+            rig.lane.setIndexConfirmed(true);
+            await vi.advanceTimersByTimeAsync(0);
+          });
+        } else {
+          act(() => rig.lane.setIndexConfirmed(false));
+          await settle(0);
+          expect(
+            getEpicSessionController().readArtifactIndexSession(EPIC_ID),
+          ).toBeNull();
+          if (timing === "batch-return") {
+            await act(async () => {
+              reject();
+              rig.lane.setIndexConfirmed(true);
+              await vi.advanceTimersByTimeAsync(0);
+            });
+          } else if (timing === "return-before-refusal") {
+            await act(async () => {
+              rig.lane.setIndexConfirmed(true);
+              reject();
+              await vi.advanceTimersByTimeAsync(0);
+            });
+          } else {
+            if (reason !== "none" && order !== "refusal while standing")
+              act(reject);
+            if (timing === "flush-before-return") await settle(0);
+            act(() => rig.lane.setIndexConfirmed(true));
+            await settle(0);
+          }
+        }
+        expect(openIds()).toEqual([]);
+        await act(async () => {
+          rig.lane.flush();
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(session.pinAnswerConfirmed(remembered)).toBe(true);
+        cloudListPending.value = false;
+        act(() => recordsStore.set([rootChat("chat-root")]));
+        await settle(0);
+        expect(openIds()).toEqual([
+          reason === "none" ? remembered : "chat-root",
+        ]);
+        expect(screen.queryByText("Loading conversation…")).toBeNull();
+        expectSidebarLandingWait(false);
+        act(release);
+        released = true;
+        await settle(0);
+        if (reason !== "none")
+          expect(indexPinOf(session.store.getState(), remembered)).toBeNull();
+      } finally {
+        if (!released) act(release);
+      }
+    },
+  );
+
+  it("releases a ready chat on a batched hold refusal while another holder is pending", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    cloudListPending.value = true;
+    rig.lane.mode = "queued";
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    mountFirstLanding();
+    await settle(0);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected the initial index");
+    const wire = rig.lane.session;
+    const root = wire
+      .sentOfKind("watch")[0]
+      ?.levels.find(({ key }) => key.position.kind === "root");
+    if (root === undefined) throw new Error("expected the root watch");
+    const rootHold = session.holdLevel(root.key);
+    const release = session.acquirePin(remembered, "row");
+    try {
+      await answerOldestQueuedFrame();
+      const original = wire
+        .sentOfKind("pin")
+        .find((frame) =>
+          frame.pins.some(({ artifactId }) => artifactId === remembered),
+        );
+      if (original === undefined)
+        throw new Error("expected the remembered pin");
+      act(() => rig.lane.setIndexConfirmed(false));
+      await settle(0);
+      const at = wire.queued.indexOf(original);
+      if (at < 0) throw new Error("expected the pending pin");
+      wire.queued.splice(at, 1);
+      await act(async () => {
+        wire.deliver({
+          kind: "refused",
+          hasBinaryPayload: false,
+          authorityEpoch: rig.lane.authorityEpoch,
+          refusal: {
+            target: "coverage",
+            frame: "pin",
+            generation: original.generation,
+          },
+          reason: { reason: "budget", budget: "pins" },
+        });
+        rig.lane.setIndexConfirmed(true);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(session.pinAnswerConfirmed(remembered)).toBe(false);
+      expect(wire.sentOfKind("pin")).toHaveLength(2);
+      cloudListPending.value = false;
+      act(() => recordsStore.set([rootChat("chat-root")]));
+      await settle(0);
+      expect(openIds()).toEqual(["chat-root"]);
+      expect(screen.queryByText("Loading conversation…")).toBeNull();
+      expectSidebarLandingWait(false);
+      await act(async () => {
+        rig.lane.flush();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(session.pinAnswerConfirmed(remembered)).toBe(true);
+      expect(openIds()).toEqual(["chat-root"]);
+    } finally {
+      act(() => {
+        release();
+        rootHold.release();
+      });
+    }
+  });
+
+  it("places a ready chat when standing alone is lost after the root answered", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    cloudListPending.value = true;
+    rig.lane.mode = "queued";
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    mountFirstLanding();
+    await settle(0);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected the initial index");
+    const rootHold = session.holdLevel({
+      position: { kind: "root" },
+      sort: { field: "updated", direction: "desc" },
+    });
+    const release = session.acquirePin(remembered, "row");
+    try {
+      await answerOldestQueuedFrame();
+      cloudListPending.value = false;
+      act(() => recordsStore.set([rootChat("chat-root")]));
+      await settle(0);
+      expect(openIds()).toEqual([]);
+      expect(screen.getByText("Loading conversation…")).toBeDefined();
+      expectSidebarLandingWait(true);
+
+      act(() => rig.lane.setIndexConfirmed(false));
+      await settle(0);
+      expect(openIds()).toEqual(["chat-root"]);
+      expect(screen.queryByText("Loading conversation…")).toBeNull();
+      expectSidebarLandingWait(false);
+      act(() => rig.lane.setIndexConfirmed(true));
+      await act(async () => {
+        rig.lane.flush();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(session.pinAnswerConfirmed(remembered)).toBe(true);
+      expect(openIds()).toEqual(["chat-root"]);
+    } finally {
+      act(() => {
+        release();
+        rootHold.release();
+      });
+    }
+  });
+
+  it("asks a remembered pin again in a new epoch if no placement has run", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    cloudListPending.value = true;
+    rig.lane.mode = "queued";
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    mountFirstLanding();
+    await settle(0);
+    const original = rig.lane.session;
+    const pin = original
+      .sentOfKind("pin")
+      .find((frame) =>
+        frame.pins.some(({ artifactId }) => artifactId === remembered),
+      );
+    if (pin === undefined) throw new Error("expected the remembered pin");
+    const at = original.queued.indexOf(pin);
+    if (at < 0) throw new Error("expected the pending pin");
+    original.queued.splice(at, 1);
+    act(() =>
+      original.deliver({
+        kind: "refused",
+        hasBinaryPayload: false,
+        authorityEpoch: rig.lane.authorityEpoch,
+        refusal: {
+          target: "coverage",
+          frame: "pin",
+          generation: pin.generation,
+        },
+        reason: { reason: "budget", budget: "pins" },
+      }),
+    );
+    await settle(0);
+    expect(openIds()).toEqual([]);
+
+    const previousAsks = original.sentOfKind("pin").length;
+    await act(async () => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await settle(0);
+    const wire = rig.lane.session;
+    expect(
+      wire
+        .sentOfKind("pin")
+        .slice(wire === original ? previousAsks : 0)
+        .some((frame) =>
+          frame.pins.some(({ artifactId }) => artifactId === remembered),
+        ),
+    ).toBe(true);
     await act(async () => {
       rig.lane.flush();
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(openIds()).toEqual([]);
-
-    act(() => recordsStore.set([rootChat("chat-arrived")]));
+    cloudListPending.value = false;
+    act(() => recordsStore.set([rootChat("chat-root")]));
     await settle(0);
-    expect(openIds()).toEqual(["chat-arrived"]);
+    expect(openIds()).toEqual([remembered]);
+  });
+
+  it("stops the landing plan when its live subscription closes before the root reply", async () => {
+    rememberedFocus.id = "spec-remembered";
+    recordsStore.set([rootChat("chat-root")]);
+    rig.lane.mode = "queued";
+    mountFirstLanding();
+    await settle(0);
+    const wire = rig.lane.session;
+    expect(wire.queued.some(({ kind }) => kind === "watch")).toBe(true);
+    expectSidebarLandingWait(true);
+    act(() => wire.closeFatally());
+    await settle(0);
+    const sentAtClose = wire.sentFrames.length;
+    expect(openIds()).toEqual(["chat-root"]);
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+    expectSidebarLandingWait(false);
+    await settle(10_000);
+    expect(wire.sentFrames).toHaveLength(sentAtClose);
+    expect(firstOpenableCount()).toBe(0);
+  });
+
+  it("places a cold remembered chat without waiting for standing or root", async () => {
+    rememberedFocus.id = "chat-root";
+    recordsStore.set([rootChat("chat-root")]);
+    Object.defineProperty(rig.lane, "autoConnect", { value: false });
+    rig.lane.mode = "queued";
+    mountFirstLanding();
+    await settle(0);
+    expect(openIds()).toEqual(["chat-root"]);
+    expect(screen.queryByText("Loading conversation…")).toBeNull();
+    act(() => rig.lane.session.connect());
+    await settle(0);
+    expect(openIds()).toEqual(["chat-root"]);
+    expect(firstOpenableCount()).toBe(0);
+  });
+
+  it("redeclares an externally held remembered pin on false and true replacement standing", async () => {
+    const remembered = "spec-remembered";
+    cloudListPending.value = true;
+    rig.lane.mode = "queued";
+    mountFirstLanding();
+    await settle(0);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected the initial index");
+    const release = session.acquirePin(remembered, "row");
+    try {
+      await answerOldestQueuedFrame();
+      const wire = rig.lane.session;
+      const countAsks = () =>
+        wire
+          .sentOfKind("pin")
+          .flatMap((frame) =>
+            frame.pins.filter(({ artifactId }) => artifactId === remembered),
+          ).length;
+      expect(countAsks()).toBe(1);
+      act(() => wire.drop());
+      act(() => {
+        rig.lane.setIndexConfirmed(false);
+        wire.connect();
+      });
+      await settle(0);
+      expect(session.store.getState().indexConfirmed).toBe(false);
+      expect(countAsks()).toBe(2);
+      act(() => rig.lane.setIndexConfirmed(true));
+      await settle(0);
+      expect(countAsks()).toBe(3);
+      rememberedFocus.id = remembered;
+      cloudListPending.value = false;
+      act(() => recordsStore.set([rootChat("chat-root")]));
+      await settle(0);
+      await act(async () => {
+        for (const watch of wire.queued.filter(({ kind }) => kind === "watch"))
+          rig.lane.answer(wire, watch);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(openIds()).toEqual([]);
+      await answerHeldPin(remembered);
+      expect(openIds()).toEqual(["chat-root"]);
+      expect(countAsks()).toBe(3);
+      expect(screen.queryByText("Loading conversation…")).toBeNull();
+      expectSidebarLandingWait(false);
+    } finally {
+      act(release);
+    }
+  });
+
+  it("passes a remembered pin that the full coverage budget leaves uncovered", async () => {
+    const remembered = "spec-remembered";
+    cloudListPending.value = true;
+    rig.lane.mode = "queued";
+    mountFirstLanding();
+    await settle(0);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected a confirmed index");
+    const releases = Array.from({ length: EPIC_INDEX_MAX_PINS }, (_, index) =>
+      session.acquirePin(`occupied-${index}`, "row"),
+    );
+    let releaseRemembered: () => void = () => undefined;
+    try {
+      await settle(0);
+      releaseRemembered = session.acquirePin(remembered, "row");
+      await settle(0);
+      rememberedFocus.id = remembered;
+      cloudListPending.value = false;
+      act(() => recordsStore.set([rootChat("chat-root")]));
+      await settle(0);
+      await answerOldestQueuedFrame();
+      await settle(0);
+      expect(indexPinOf(session.store.getState(), remembered)).toMatchObject({
+        grade: null,
+        answer: null,
+      });
+      expect(openIds()).toEqual(["chat-root"]);
+      expect(screen.queryByText("Loading conversation…")).toBeNull();
+    } finally {
+      act(() => {
+        releaseRemembered();
+        releases.forEach((release) => release());
+      });
+    }
+  });
+
+  describe.each(["initial", "replacement"] as const)(
+    "a remembered pin on the %s subscription",
+    (subscription) => {
+      it.each(["live", "held", "deleted", "unknownId"] as const)(
+        "waits for %s before placing",
+        async (answer) => {
+          const remembered = "spec-remembered";
+          rememberedFocus.id = remembered;
+          if (answer === "live" || answer === "held") {
+            rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+          } else if (answer === "deleted") {
+            rig.lane.remove([markerOf(remembered)]);
+          }
+          rig.lane.mode = "queued";
+          mountFirstLanding();
+          await settle(0);
+          const wire = rig.lane.session;
+          if (subscription === "replacement") {
+            act(() => {
+              rig.lane.setIndexConfirmed(false);
+              wire.drop();
+              rig.lane.setIndexConfirmed(true);
+              wire.connect();
+            });
+            await settle(0);
+          }
+          await answerOldestQueuedFrame();
+          act(() => recordsStore.set([rootChat("chat-root")]));
+          await settle(0);
+          expect(openIds()).toEqual([]);
+          expect(screen.getByText("Loading conversation…")).toBeDefined();
+
+          if (answer === "held") {
+            await answerHeldPin(remembered);
+          } else {
+            await answerQueuedPin(remembered);
+          }
+          expect(openIds()).toEqual([
+            answer === "live" ? remembered : "chat-root",
+          ]);
+          expect(screen.queryByText("Loading conversation…")).toBeNull();
+        },
+      );
+    },
+  );
+
+  it("takes live after held only if it arrives before placement", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    cloudListPending.value = true;
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    rig.lane.mode = "queued";
+    mountFirstLanding();
+    await settle(0);
+    await answerOldestQueuedFrame();
+    await answerHeldPin(remembered);
+    expect(openIds()).toEqual([]);
+    await answerQueuedPin(remembered);
+    expect(openIds()).toEqual([remembered]);
+  });
+
+  it("passes a pin that changes from live to held before placement", async () => {
+    const remembered = "spec-remembered";
+    const entry = entryOf(remembered, { title: "Remembered" });
+    rememberedFocus.id = remembered;
+    recordsStore.set([rootChat("chat-root")]);
+    rig.lane.upsert([entry]);
+    rig.lane.mode = "queued";
+    mountFirstLanding();
+    await settle(0);
+    await answerOldestQueuedFrame();
+    expect(openIds()).toEqual([]);
+    const wire = rig.lane.session;
+    const pin = wire.sentFrames.findLast((frame) => frame.kind === "pin");
+    if (pin?.kind !== "pin") throw new Error("expected a sent pin");
+    const envelope = {
+      kind: "pins" as const,
+      hasBinaryPayload: false as const,
+      authorityEpoch: rig.lane.authorityEpoch,
+      generation: pin.generation,
+    };
+    act(() =>
+      wire.deliverAll([
+        {
+          ...envelope,
+          answers: [
+            {
+              artifactId: remembered,
+              grade: "row",
+              answer: {
+                state: "live",
+                row: { artifact: entry.artifact, childCount: 0, ancestors: [] },
+              },
+            },
+          ],
+        },
+        {
+          ...envelope,
+          answers: [
+            { artifactId: remembered, grade: "row", answer: { state: "held" } },
+          ],
+        },
+      ]),
+    );
+    await settle(0);
+    expect(openIds()).toEqual(["chat-root"]);
+  });
+
+  it("keeps a live tile and its row when its pin becomes held", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    rig.lane.mode = "queued";
+    mountFirstLanding();
+    await settle(0);
+    await answerOldestQueuedFrame();
+    await answerQueuedPin(remembered);
+    expect(openIds()).toEqual([remembered]);
+
+    await answerHeldPin(remembered);
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    expect(Object.values(canvas?.tilesByInstanceId ?? {})).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: remembered, name: "Remembered" }),
+      ]),
+    );
+  });
+
+  it("does not reopen a passed-over held pin when its live answer arrives", async () => {
+    const remembered = "spec-remembered";
+    rememberedFocus.id = remembered;
+    rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
+    rig.questions.answer("firstOpenable", { kind: "answer", artifact: null });
+    rig.lane.mode = "queued";
+    mountFirstLanding();
+    await settle(0);
+    const session =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    if (session === null) throw new Error("expected a confirmed index");
+    const release = session.acquirePin(remembered, "row");
+    try {
+      expectSidebarLandingWait(true);
+      await answerOldestQueuedFrame();
+      await answerHeldPin(remembered);
+      expect(
+        currentIndexPinAnswer(
+          session.store.getState(),
+          indexPinOf(session.store.getState(), remembered),
+        ),
+      ).toEqual({ state: "held" });
+      expect(session.pinAnswerConfirmed(remembered)).toBe(false);
+      expect(firstOpenableCount()).toBe(1);
+      expect(openIds()).toEqual([]);
+      expect(screen.queryByText("Loading conversation…")).toBeNull();
+      expectSidebarLandingWait(false);
+
+      await answerQueuedPin(remembered);
+      expect(session.pinAnswerConfirmed(remembered)).toBe(true);
+      expect(openIds()).toEqual([]);
+      act(() => recordsStore.set([rootChat("chat-arrived")]));
+      await settle(0);
+      expect(openIds()).toEqual(["chat-arrived"]);
+    } finally {
+      act(release);
+    }
   });
 
   describe.each(["continued", "replaced"] as const)(
@@ -729,7 +1454,7 @@ describe("where a task read through the index lane lands", () => {
   );
 
   it.each([
-    { reply: "silent", surface: "retained", expected: "chat-later" },
+    { reply: "held", surface: "retained", expected: "chat-later" },
     { reply: "live", surface: "retained", expected: "chat-later" },
     { reply: "live", surface: "new", expected: "spec-remembered" },
   ] as const)(
@@ -765,6 +1490,7 @@ describe("where a task read through the index lane lands", () => {
 
       try {
         await answerOldestQueuedFrame();
+        await answerHeldPin(remembered);
         await settle(0);
         expect(firstOpenableCount()).toBe(1);
         expect(screen.queryByText("Loading conversation…")).toBeNull();
@@ -825,6 +1551,7 @@ describe("where a task read through the index lane lands", () => {
       view.rerender(landingSurfaces(false, false));
       await settle(0);
       await answerOldestQueuedFrame();
+      await answerHeldPin(remembered);
       act(() => recordsStore.set([rootChat("chat-later")]));
       expect(firstOpenableCount()).toBe(0);
       expect(openIds()).toEqual([]);
@@ -842,7 +1569,7 @@ describe("where a task read through the index lane lands", () => {
     }
   });
 
-  it.each(["silent", "live"] as const)(
+  it.each(["held", "live"] as const)(
     "places the ready record with a %s focus chosen in a second tab",
     async (reply) => {
       const remembered = "spec-remembered";
@@ -871,6 +1598,7 @@ describe("where a task read through the index lane lands", () => {
       const releaseOther = session.acquirePin(other, "row");
       try {
         await answerOldestQueuedFrame();
+        await answerHeldPin(remembered);
         await settle(100);
         expect(firstOpenableCount()).toBe(1);
         expect(screen.queryByText("Loading conversation…")).toBeNull();
@@ -906,6 +1634,7 @@ describe("where a task read through the index lane lands", () => {
             await vi.advanceTimersByTimeAsync(0);
           });
         }
+        if (reply === "held") await answerHeldPin(other);
         expect(session.pinAnswerConfirmed(other)).toBe(reply === "live");
 
         act(() => recordsStore.set([rootChat("chat-later")]));
@@ -951,6 +1680,7 @@ describe("where a task read through the index lane lands", () => {
     try {
       remember(first);
       await answerOldestQueuedFrame();
+      await answerHeldPin(first);
       await settle(100);
       expect(firstOpenableCount()).toBe(1);
       expect(screen.queryByText("Loading conversation…")).toBeNull();
@@ -958,6 +1688,7 @@ describe("where a task read through the index lane lands", () => {
 
       remember(second);
       await settle(0);
+      await answerHeldPin(second);
       expect(session.pinAnswerConfirmed(first)).toBe(false);
       expect(session.pinAnswerConfirmed(second)).toBe(false);
       await act(async () => {
@@ -1334,6 +2065,7 @@ describe("where a task read through the index lane lands", () => {
     const original = controller.readArtifactIndexSession(EPIC_ID);
     if (original === null) throw new Error("expected the original index");
     await answerOldestQueuedFrame();
+    await answerHeldPin(remembered);
     await settle(100);
     expect(firstOpenableCount()).toBe(1);
     expect(screen.queryByText("Loading conversation…")).toBeNull();
@@ -1362,11 +2094,11 @@ describe("where a task read through the index lane lands", () => {
     }
   });
 
-  it("uses the remembered record after the same handle selects a whole-list task at a new epoch", async () => {
+  it("uses the whole-list record if the task leaves paged mode during first acquisition", async () => {
     const remembered = "spec-remembered";
     rememberedFocus.id = remembered;
     rig.lane.upsert([entryOf(remembered, { title: "Remembered" })]);
-    rig.lane.mode = "queued";
+    Object.defineProperty(rig.lane, "autoConnect", { value: false });
     rig.questions.answer("firstOpenable", { kind: "answer", artifact: null });
     readRealSnapshot.enabled = true;
     const paged = installPagedIndexLane(rig.lane, "byHand");
@@ -1377,10 +2109,8 @@ describe("where a task read through the index lane lands", () => {
       if (task === undefined) throw new Error("expected the task streams");
       act(() => servePagedTask(task, "epoch-1"));
       await settle(0);
-      await answerOldestQueuedFrame();
-      await settle(0);
-      expect(firstOpenableCount()).toBe(1);
-      expect(screen.queryByText("Loading conversation…")).toBeNull();
+      expect(firstOpenableCount()).toBe(0);
+      expect(screen.getByText("Loading conversation…")).toBeDefined();
       expect(openIds()).toEqual([]);
 
       const controller = getEpicSessionController();

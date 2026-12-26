@@ -29,6 +29,7 @@ import {
 } from "../artifact-index-session";
 import {
   canonicalIndexLevelKey,
+  currentIndexPinAnswer,
   indexLevelOf,
   indexLevelRowAt,
   indexPinOf,
@@ -503,6 +504,29 @@ describe("artifact index session: pins", () => {
     r.lane.flush();
     r.settle();
     expect(r.session.pinAnswerConfirmed(id)).toBe(true);
+  });
+
+  it("requires a fresh pin answer after live was received under unconfirmed standing", () => {
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    lane.setIndexConfirmed(false);
+    const r = rig(lane, [entryOf("remembered", { title: "Remembered" })]);
+    r.session.acquirePin("remembered", "row");
+    r.settle();
+    expect(
+      indexPinOf(r.session.store.getState(), "remembered")?.answer,
+    ).toMatchObject({
+      state: "live",
+      row: { artifact: { title: "Remembered" } },
+    });
+    expect(r.session.pinAnswerConfirmed("remembered")).toBe(false);
+
+    lane.mode = "queued";
+    lane.setIndexConfirmed(true);
+    r.settle();
+    expect(r.session.pinAnswerConfirmed("remembered")).toBe(false);
+    lane.flush();
+    r.settle();
+    expect(r.session.pinAnswerConfirmed("remembered")).toBe(true);
   });
 
   it("leaves a content holder pending on a row-grade answer while a row holder is live", () => {
@@ -1514,6 +1538,66 @@ describe("artifact index session: the lane's standing and the Deleted cue", () =
     expect(r.session.pinAnswerConfirmed("a00001")).toBe(true);
   });
 
+  it.each([1, 2] as const)(
+    "redeclares answered and unanswered ids once each per standing with %i holders",
+    (holders) => {
+      const answered = "answered";
+      const unanswered = "unanswered";
+      const r = openRig([entryOf(answered, {}), entryOf(unanswered, {})]);
+      const releases = Array.from({ length: holders }, () =>
+        r.session.acquirePin(answered, "row"),
+      );
+      r.settle();
+      expect(r.session.pinAnswerConfirmed(answered)).toBe(true);
+      r.lane.mode = "queued";
+      releases.push(r.session.acquirePin(unanswered, "row"));
+      r.settle();
+      expect(r.session.pinAnswerConfirmed(unanswered)).toBe(false);
+      const wire = r.lane.session;
+      const count = (id: string) =>
+        wire
+          .sentOfKind("pin")
+          .flatMap((frame) =>
+            frame.pins.filter(({ artifactId }) => artifactId === id),
+          ).length;
+      expect([count(answered), count(unanswered)]).toEqual([1, 1]);
+
+      wire.drop();
+      r.lane.setIndexConfirmed(false);
+      wire.connect();
+      r.settle();
+      expect(r.session.store.getState().indexConfirmed).toBe(false);
+      expect([count(answered), count(unanswered)]).toEqual([2, 2]);
+      r.lane.setIndexConfirmed(true);
+      r.settle();
+      expect([count(answered), count(unanswered)]).toEqual([3, 3]);
+      for (const release of releases) release();
+    },
+  );
+
+  it.each([1, 2] as const)(
+    "declares an initial pin once under confirmed standing with %i holders",
+    (holders) => {
+      const lane = new FakeEpicIndexLane({ autoConnect: false, mode: "sync" });
+      const r = rig(lane, [entryOf("first", {})]);
+      const releases = Array.from({ length: holders }, () =>
+        r.session.acquirePin("first", "row"),
+      );
+      r.settle();
+      lane.session.connect();
+      r.settle();
+      expect(
+        lane.session
+          .sentOfKind("pin")
+          .flatMap((frame) =>
+            frame.pins.filter(({ artifactId }) => artifactId === "first"),
+          ),
+      ).toEqual([{ artifactId: "first", grade: "row" }]);
+      expect(r.session.pinAnswerConfirmed("first")).toBe(true);
+      for (const release of releases) release();
+    },
+  );
+
   describe("indexConfirmed", () => {
     it("is false before the first standing and true after it", () => {
       const lane = new FakeEpicIndexLane({ autoConnect: false, mode: "sync" });
@@ -1895,6 +1979,51 @@ describe("artifact index session: local content", () => {
     r.settle();
     return r;
   }
+
+  it("retains drawable content through held until a definite deletion", () => {
+    const original = entryOf("data", { kind: "file" });
+    const r = openRig([original]);
+    r.session.acquirePin("data", "content");
+    r.settle();
+    expect(contentOf(r, "data")).toEqual({
+      coverage: "confirmed",
+      refs: original.content,
+    });
+    expect(r.session.pinAnswerConfirmed("data")).toBe(true);
+
+    const pin = r.lane.session.sentOfKind("pin").at(-1);
+    if (pin === undefined) throw new Error("expected a sent content pin");
+    r.lane.session.deliver({
+      kind: "pins",
+      hasBinaryPayload: false,
+      authorityEpoch: r.lane.authorityEpoch,
+      generation: pin.generation,
+      answers: [
+        { artifactId: "data", grade: "content", answer: { state: "held" } },
+      ],
+    });
+    expect(
+      currentIndexPinAnswer(
+        r.session.store.getState(),
+        indexPinOf(r.session.store.getState(), "data"),
+      ),
+    ).toEqual({ state: "held" });
+    expect(r.session.pinAnswerConfirmed("data")).toBe(false);
+    expect(pendingContentOf(r, "data")).toEqual({
+      coverage: "confirmed",
+      refs: original.content,
+    });
+
+    const marker = { ...markerOf("data"), kind: "file" as const };
+    r.lane.remove([marker]);
+    expect(
+      artifactPinView(
+        indexPinOf(r.session.store.getState(), "data"),
+        "content",
+      ),
+    ).toEqual({ state: "deleted", marker });
+    expect(retainedOf(r, "data")).toBeNull();
+  });
 
   it("shows a file's content as confirmed, then local, then confirmed again, an unknown object status included", () => {
     const r = pinnedPage();

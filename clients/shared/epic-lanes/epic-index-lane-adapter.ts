@@ -190,6 +190,11 @@ export type EpicIndexLaneEvent =
       readonly reason: EpicIndexRefusalReason;
     }
   | {
+      /** A rejected generation cancelled this ask before re-declaration. */
+      readonly kind: "pin-cancelled";
+      readonly artifactId: string;
+    }
+  | {
       readonly kind: "located";
       readonly requestId: string;
       readonly answer: EpicIndexLocatedAnswer;
@@ -565,13 +570,19 @@ export function createEpicIndexLaneAdapter(
     frame: Extract<EpicIndexServerFrame, { kind: "refused" }>,
   ): void {
     const { refusal, reason } = frame;
+    const sent = sentCoverage.get(refusal.generation);
     if (reason.reason === "generationNotIncreasing") {
       // The two sides no longer agree on coverage. A reconnect may continue
       // the same subscription, so replace it.
-      resubscribe();
+      if (sent?.names === "pins") {
+        for (const artifactId of sent.artifactIds) {
+          if (pins.get(artifactId)?.generation === refusal.generation)
+            emit({ kind: "pin-cancelled", artifactId });
+        }
+      }
+      if (live()) resubscribe();
       return;
     }
-    const sent = sentCoverage.get(refusal.generation);
     sentCoverage.delete(refusal.generation);
     if (sent === undefined) return;
     if (sent.names === "levels") {

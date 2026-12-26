@@ -157,6 +157,44 @@ describe("ArtifactIndexSession.reanswerPin", () => {
     expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
   });
 
+  it("re-asks after selection returns when a replacement declared under false standing", () => {
+    const rig = openRig();
+    rig.session.acquirePin(PINNED, "row");
+    rig.settle();
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
+
+    rig.session.setTaskSelectionHeld(true);
+    rig.lane.mode = "queued";
+    rig.lane.session.drop();
+    rig.lane.setIndexConfirmed(false);
+    rig.lane.session.connect();
+    rig.settle();
+    expect(pinGradesFor(rig, PINNED)).toEqual(["row", "row"]);
+    expect(
+      rig.lane.session.queued.filter(({ kind }) => kind === "pin"),
+    ).toHaveLength(1);
+
+    rig.lane.setIndexConfirmed(true);
+    rig.settle();
+    expect(pinGradesFor(rig, PINNED)).toEqual(["row", "row"]);
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(false);
+
+    rig.session.setTaskSelectionHeld(false);
+    rig.settle();
+    expect(pinGradesFor(rig, PINNED)).toEqual(["row", "row", "row"]);
+    expect(
+      rig.lane.session.queued.filter(({ kind }) => kind === "pin"),
+    ).toHaveLength(2);
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(false);
+    const oldAsk = rig.lane.session.queued.shift();
+    if (oldAsk?.kind !== "pin")
+      throw new Error("expected the false-standing pin");
+    rig.lane.answer(rig.lane.session, oldAsk);
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(false);
+    rig.lane.flush();
+    expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(true);
+  });
+
   it("asks again where the replacement subscription answered while the selection was held", () => {
     const rig = replacedDuringSelectionHold("sync");
     expect(rig.session.pinAnswerConfirmed(PINNED)).toBe(false);
