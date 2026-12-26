@@ -451,17 +451,17 @@ function useReissueDeletedReads(
     const cache = queryClient.getQueryCache();
     const askAgain = (): void => {
       if (epicIndexConfirmationOf(session) !== confirmation) return;
-      for (const [hash, { queryKey, answers }] of owed.current) {
+      owed.current.forEach(({ queryKey, answers }, hash) => {
         const query = cache.get(hash);
         const answered = query === undefined || answersOf(query) !== answers;
-        if (!answered && query.state.fetchStatus !== "idle") continue;
+        if (!answered && query.state.fetchStatus !== "idle") return;
         owed.current.delete(hash);
         if (!answered)
           void queryClient.refetchQueries(
             { queryKey, exact: true, type: "active" },
             { cancelRefetch: false },
           );
-      }
+      });
     };
     askAgain();
     const stopWatching = cache.subscribe(askAgain);

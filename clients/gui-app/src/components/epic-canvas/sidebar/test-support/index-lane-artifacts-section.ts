@@ -57,7 +57,12 @@ export function summaryOfRows(
   tickets: number,
 ): EpicIndexSummarizeSubtreesResponse {
   const picked = [...request.selection.include].sort();
-  const live = picked.filter((id) => rig.lane.entry(id) !== undefined);
+  const live: string[] = [];
+  const notLive: string[] = [];
+  for (const id of picked) {
+    const rows = rig.lane.entry(id) === undefined ? notLive : live;
+    rows.push(id);
+  }
   return {
     kind: "answer",
     subtrees: live.map((id) => ({
@@ -65,7 +70,7 @@ export function summaryOfRows(
       subtreeToken: `token-${read}-${id}`,
       selected: 1,
     })),
-    notLive: picked.filter((id) => !live.includes(id)),
+    notLive,
     selectedByKind: { ...NO_DESCENDANTS, spec: live.length },
     // A page with no subtree has no descendants.
     descendantsByKind: {
