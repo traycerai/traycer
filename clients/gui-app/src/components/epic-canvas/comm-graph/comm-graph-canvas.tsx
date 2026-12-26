@@ -76,7 +76,9 @@ import {
   commGraphNodePulse,
   type CommGraphPulse,
   type CommGraphPulseKind,
+  type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
+import { officeArchivedAsOf } from "@/lib/comm-graph/office/office-status";
 import type {
   CommGraphTileCamera,
   CommGraphTileViewState,
@@ -167,6 +169,8 @@ export interface CommGraphCanvasProps {
   readonly hosts: ReadonlyArray<CommGraphHostState>;
   /** Every source has delivered its initial bounded history. */
   readonly initialHistoryCaughtUp: boolean;
+  /** The position drawn, `null` being live: the held feed's, with its rows. */
+  readonly position: CommGraphTimeCursor | null;
   /** Whether the detached timeline cursor is currently advancing. */
   readonly playing: boolean;
   /** What the cursor event lights up, or null when it lights up nothing. */
@@ -318,10 +322,12 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
     onCameraChange,
     placedEvents,
     playing,
+    position,
     pulse: agentPulse,
     tileInstanceId,
     view,
   } = props;
+  const positionMs = position?.timestamp ?? null;
   const pulse = useMemo(() => commGraphNodePulse(agentPulse), [agentPulse]);
   // ONE detail surface at a time: opening an agent replaces an open pair and
   // vice versa, so the canvas never has two competing explanations beside it.
@@ -472,7 +478,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             agentId: agent.id,
             kind: agent.kind,
             name: agent.name,
-            archived: agent.archived,
+            archived: officeArchivedAsOf(agent.archivedAt, positionMs),
             hostStatus: nodeHostStatus(agent.hostId, hostStatusById),
             activityTier: activityTiers.get(agent.id) ?? null,
             searchMatched: searchHighlight.nodeIds.has(nodeId),
@@ -517,6 +523,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
       handleSelectAgent,
       hostStatusById,
       peerTaskStubs,
+      positionMs,
       positions,
       pulsingNodeId,
       searchHighlight,

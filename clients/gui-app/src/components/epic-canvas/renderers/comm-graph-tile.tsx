@@ -572,6 +572,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
     asOfEvents: projection.asOfEvents,
     hosts: held.hosts,
     initialHistoryCaughtUp: feedSettled,
+    position: held.position,
     playing: projection.playing,
     pulse: projection.pulse,
     pulseKey: projection.pulseEventKey,
@@ -612,7 +613,6 @@ export function CommGraphTile(props: CommGraphTileProps) {
             {...canvasProps}
             onCameraChange={handleOfficeCameraChange}
             officeView={OFFICE_VIEWS[resolvedViewId]}
-            position={held.position}
             ready={drawReady}
             onRegisterFlush={registerOfficeFlush}
             viewPicker={

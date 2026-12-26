@@ -59,10 +59,9 @@ export interface CommGraphAgentNode {
   /**
    * WHEN the record was archived, or `null` while live.
    *
-   * Carried alongside the boolean rather than replacing it: the graph asks
-   * "is this archived?" and the office asks "was it archived AS OF the
-   * cursor?", and a timeline that can be scrubbed back before the archival
-   * cannot answer the second from the first.
+   * Carried alongside the boolean rather than replacing it: the graph and the
+   * office ask "was it archived AS OF the position?", and a timeline that can be
+   * scrubbed back before the archival cannot answer that from the boolean.
    */
   readonly archivedAt: number | null;
   readonly createdAt: number;
