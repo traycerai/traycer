@@ -345,6 +345,17 @@ describe("scrolling while viewport requests are pending", () => {
     return {
       harness,
       chat,
+      deliverFirstRow: (first: ChatLoadRangeRequest) => {
+        const short = hostAnswer(
+          chat,
+          { ...first, toOrdinal: first.fromOrdinal },
+          1,
+        );
+        harness.deliverRange({
+          ...short,
+          range: { ...short.range, truncatedAtOrdinal: first.fromOrdinal + 1 },
+        });
+      },
       report: state().reportVisibleTranscriptRange,
       ranges: () =>
         harness
@@ -383,7 +394,7 @@ describe("scrolling while viewport requests are pending", () => {
   );
 
   it("reads only the missing rows after a truncated reply", () => {
-    const { harness, chat, report, ranges, seated } = openChat(
+    const { harness, chat, deliverFirstRow, report, ranges, seated } = openChat(
       "detailed",
       HELD_LINE,
     );
@@ -395,11 +406,7 @@ describe("scrolling while viewport requests are pending", () => {
     ]);
     const [first, suffix] = harness.requests();
     harness.deliverRange(hostAnswer(chat, suffix, 1));
-    const short = hostAnswer(chat, { ...first, toOrdinal: 160 }, 1);
-    harness.deliverRange({
-      ...short,
-      range: { ...short.range, truncatedAtOrdinal: 161 },
-    });
+    deliverFirstRow(first);
     expect(ranges()).toEqual([
       [160, 162],
       [163, 165],
@@ -418,6 +425,25 @@ describe("scrolling while viewport requests are pending", () => {
       [160, 162],
       [163, 165],
       [157, 159],
+    ]);
+  });
+
+  it("requests the rest of a truncated middle while the prefix is pending", () => {
+    const { harness, chat, deliverFirstRow, report, ranges } = openChat(
+      "detailed",
+      HELD_LINE,
+    );
+    report({ fromOrdinal: 160, toOrdinal: 163 });
+    vi.advanceTimersByTime(settleMs);
+    report({ fromOrdinal: 157, toOrdinal: 166 });
+    const [first, suffix] = harness.requests();
+    deliverFirstRow(first);
+    harness.deliverRange(hostAnswer(chat, suffix, 1));
+    expect(ranges()).toEqual([
+      [160, 162],
+      [163, 165],
+      [157, 159],
+      [161, 162],
     ]);
   });
 

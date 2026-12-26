@@ -10554,16 +10554,7 @@ function buildChatSessionStore(
     const gapOutsideUpcomingReads = (
       range: OrdinalRange,
       transcript: TranscriptWindow,
-      plan: { readonly required: boolean; readonly speculative: boolean },
     ): OrdinalRange | null => {
-      if (
-        plan.required ||
-        plan.speculative ||
-        !transcript.skeletonComplete ||
-        range.toOrdinal >= transcriptTailEnd(transcript) ||
-        writingTurnId() !== null
-      )
-        return range;
       const now = performance.now();
       const overlaps: OrdinalRange[] = [];
       let suppressUntil = Infinity;
@@ -10695,6 +10686,49 @@ function buildChatSessionStore(
       if (!options.passive && resumeMatchingRead(range, transcript.epoch, now))
         return true;
       return keepPendingTailWait(range, transcript, now);
+    };
+
+    const uncoveredRead = (
+      range: OrdinalRange,
+      transcript: TranscriptWindow,
+      plan: {
+        readonly required: boolean;
+        readonly passive: boolean;
+        readonly speculative: boolean;
+      },
+    ): OrdinalRange | null => {
+      const waiting = keepHydrationWait(range, transcript, plan);
+      if (
+        plan.required ||
+        plan.speculative ||
+        !transcript.skeletonComplete ||
+        range.toOrdinal >= transcriptTailEnd(transcript) ||
+        writingTurnId() !== null
+      )
+        return waiting ? null : range;
+      const missing = waiting
+        ? null
+        : gapOutsideUpcomingReads(range, transcript);
+      const visible = visibleTranscriptRange;
+      if (
+        missing !== null ||
+        visible === null ||
+        range.fromOrdinal < visible.fromOrdinal ||
+        range.toOrdinal >= visible.toOrdinal
+      )
+        return missing;
+
+      // A short answer can leave a hole after the pending first gap.
+      // Look past it while that request is still on the wire.
+      for (const later of transcriptHydrationGaps(transcript, {
+        fromOrdinal: range.toOrdinal,
+        toOrdinal: visible.toOrdinal,
+      })) {
+        if (keepHydrationWait(later, transcript, plan)) continue;
+        const uncovered = gapOutsideUpcomingReads(later, transcript);
+        if (uncovered !== null) return uncovered;
+      }
+      return null;
     };
 
     const passiveReadMatches = (
@@ -11607,8 +11641,8 @@ function buildChatSessionStore(
               plan.speculative ? null : visibleTranscriptRange,
             )
           : next;
-      if (gap === null || keepHydrationWait(gap, window, plan)) return null;
-      const missing = gapOutsideUpcomingReads(gap, window, plan);
+      if (gap === null) return null;
+      const missing = uncoveredRead(gap, window, plan);
       if (
         missing === null ||
         !cacheable ||
