@@ -734,6 +734,7 @@ import {
   withSnapshotDiffChatHost,
 } from "@/lib/chat/snapshot-diff-tile";
 import {
+  useHeldPaneFocused,
   usePaneFocused,
   usePaneVisible,
 } from "@/components/epic-tabs/pane-visibility-context";
@@ -4581,7 +4582,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                      * SurfaceActivityProvider narrows catalog/provider query subscriptions
                      * to the one focused pane+tab. A visible split partner keeps rendering
                      * its transcript and scroll state, but releases catalog/provider query
-                     * observers and cannot own palette/composer-global work.
+                     * observers and cannot own palette/composer-global work. A
+                     * task behind the screen keeps its value, so the message box is
+                     * not drawn at a switch; its reads and that work stop there by
+                     * `ChatComposerListReads` and `SurfacePresenceContext`.
                      *
                      * Absolutely overlays the transcript instead of
                      * pushing its height via flex, so streamed replies flow visually
@@ -4610,7 +4614,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                         >
                           <div className="pointer-events-none">
                             <SurfaceActivityProvider
-                              active={view.surfaceFocused}
+                              active={view.composerFocused}
                             >
                               {/*
                                * Above the dock and outside the lower surfaces: this row
@@ -5624,6 +5628,12 @@ function useChatTileSessionViewModel(
   const surfaceVisible = paneVisible && tabSelected;
   const surfaceFocused = chatTileCatalogActivity(
     paneFocused,
+    tabSelected,
+    isActive,
+  );
+  // What the message box draws by: kept while the task is behind the screen.
+  const composerFocused = chatTileCatalogActivity(
+    useHeldPaneFocused(),
     tabSelected,
     isActive,
   );
@@ -6712,11 +6722,11 @@ function useChatTileSessionViewModel(
   const editSettings = nextStepSettings;
   // The tile's own send paths - next steps, inline edit - never touch
   // the composer, so they cannot read the catalog off its picker store. Subscribe
-  // to the same query under the SAME `surfaceFocused` predicate the composer uses
-  // (`chatComposerFocused` → `chatTileCatalogActivity`). Locked published copies
-  // cannot invoke those actions and stay detached. For live surfaces, identical
-  // gating means an off-screen tile adds no `agent.gui.listCommands` subscription,
-  // and when both are on, TanStack Query dedupes the subscribers into one fetch.
+  // to the same query under the predicate the composer's own read is asked by
+  // (`chatTileCatalogActivity` on the live pane, see `ChatComposerListReads`).
+  // Locked published copies cannot invoke those actions and stay detached. For
+  // live surfaces an off-screen tile adds no `agent.gui.listCommands` read, and
+  // when both are on, TanStack Query dedupes the subscribers into one fetch.
   const sandboxSend = useSandboxSendRefusal({
     epicId: currentEpicId,
     chatId: node.id,
@@ -8819,7 +8829,7 @@ function useChatTileSessionViewModel(
     transcriptWindow: windowedTranscript ? transcript.transcriptWindow : null,
     workerSkillChanges,
     surfaceVisible,
-    surfaceFocused,
+    composerFocused,
     surfaceAttention,
     getMessageActions: messageActionsFor,
     nextStepActions,
