@@ -210,14 +210,16 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
     expect(appLink).not.toHaveBeenCalled();
   });
 
-  it("hands the places the website opens to the third handler only", async () => {
+  it("hands the places the website opens to the app link handler only", async () => {
     const mod = await import("../deep-link");
     const authReturn = vi.fn();
     const connectorReturn = vi.fn();
+    const connectorLink = vi.fn();
     const appLink = vi.fn();
     mod.registerDeepLinkHandling(
       authReturn,
       connectorReturn,
+      connectorLink,
       appLink,
       () => undefined,
     );
@@ -230,6 +232,7 @@ describe("registerDeepLinkHandling (separate auth and connector return handlers)
       [{ kind: "telegram-settings" }],
       [{ kind: "telegram-ticket", ticket }],
     ]);
+    expect(connectorLink).not.toHaveBeenCalled();
     expect(authReturn).not.toHaveBeenCalled();
     expect(connectorReturn).not.toHaveBeenCalled();
   });

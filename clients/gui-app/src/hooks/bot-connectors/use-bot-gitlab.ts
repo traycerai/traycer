@@ -31,7 +31,7 @@ import {
   useReadOnFocus,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { sendConnectPicture } from "@/hooks/bot-connectors/bot-picture-upload";
+import { sendRecordedPicture } from "@/hooks/bot-connectors/bot-picture-upload";
 import { UNKEYED_BOT } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -152,7 +152,12 @@ async function sendGitlabWrite(
       if (connection === null || connection.state === "ended")
         return read.gitlab;
       const { installKey } = connection;
-      await sendConnectPicture({ viewer, bot, listed });
+      await sendRecordedPicture({
+        viewer,
+        bot,
+        listedLook: listed,
+        wanted: () => true,
+      });
       const added = await sendBotConnectorCall(
         send,
         { op: "gitlab.add", write: { ...bot, installKey } },

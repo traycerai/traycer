@@ -396,7 +396,7 @@ function BotMenu(props: {
 }): ReactNode {
   const { channel, bot } = props;
   const { writes, editable, removable } = channel;
-  const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
   const [asked, setAsked] = useState<"name" | "remove" | null>(null);
   const handle = gitlabHandle(bot);
   const { copy } = useClipboardCopy({
@@ -438,18 +438,16 @@ function BotMenu(props: {
         ]
       : []),
   ];
-  const opener = menu?.querySelector("button") ?? null;
   return (
     <>
-      <span ref={setMenu} className="contents">
-        {actions.length === 0 ? null : (
-          <ServiceRowActions
-            provider="gitlab"
-            handle={handle ?? ""}
-            actions={actions}
-          />
-        )}
-      </span>
+      {actions.length === 0 ? null : (
+        <ServiceRowActions
+          provider="gitlab"
+          handle={handle ?? ""}
+          actions={actions}
+          setButton={setOpener}
+        />
+      )}
       {asked === "name" && editable && bot.version !== null ? (
         <GitlabNameDialog
           bot={bot}
