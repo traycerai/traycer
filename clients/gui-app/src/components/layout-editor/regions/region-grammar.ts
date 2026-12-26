@@ -5,6 +5,7 @@ import type {
   BarHost,
   HighlightUnread,
   ReadingWidth,
+  SideTabView,
   TaskTabLayout,
   TabStripPlacement,
 } from "@/lib/layout/layout-arrangement";
@@ -279,6 +280,18 @@ export const TAB_STRIP_PLACEMENT_OPTIONS: ReadonlyArray<{
   { value: "left", label: "Left" },
   { value: "right", label: "Right" },
 ];
+
+export const SIDE_TAB_VIEW_OPTIONS: ReadonlyArray<{
+  readonly value: SideTabView;
+  readonly label: string;
+}> = [
+  { value: "tabs", label: "Tabs only" },
+  { value: "bots", label: "Tabs, bots and threads" },
+];
+
+/** Why Side tab view does nothing while the tabs are at the top. */
+export const SIDE_TAB_VIEW_AT_TOP =
+  "Set Placement to Left or Right to use this.";
 
 /** Why Tab overflow does nothing while the tabs are a side strip. */
 export const TAB_OVERFLOW_AT_SIDE = "Set Placement to Top to use this.";

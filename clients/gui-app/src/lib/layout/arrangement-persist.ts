@@ -152,6 +152,7 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<keyof LayoutArrangement> = [
   "sidebarSide",
   "sidebarStartCollapsed",
   "taskTitleActions",
+  "sideTabView",
   "taskTabLayout",
   "highlightUnread",
   "readingWidth",
@@ -250,6 +251,10 @@ export function resolvePersistedArrangement(value: unknown): LayoutArrangement {
         ? stored.sidebarStartCollapsed
         : DEFAULT_ARRANGEMENT.sidebarStartCollapsed,
     taskTitleActions: persistedTaskTitleActions(stored.taskTitleActions),
+    sideTabView:
+      stored.sideTabView === "tabs" || stored.sideTabView === "bots"
+        ? stored.sideTabView
+        : DEFAULT_ARRANGEMENT.sideTabView,
     taskTabLayout: persistedTaskTabLayout(
       stored.taskTabLayout,
       DEFAULT_ARRANGEMENT.taskTabLayout,

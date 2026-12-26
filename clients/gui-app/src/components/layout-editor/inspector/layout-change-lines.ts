@@ -2,6 +2,7 @@ import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-region
 import {
   BAR_HOST_OPTIONS,
   EDGE_SIDE_OPTIONS,
+  SIDE_TAB_VIEW_OPTIONS,
   HIGHLIGHT_UNREAD_OPTIONS,
   TAB_STRIP_PLACEMENT_OPTIONS,
   READING_WIDTH_OPTIONS,
@@ -405,6 +406,7 @@ function optionLabel(
 
 const FIELD_LABELS: Readonly<Record<ArrangementField, string>> = {
   tabStripPlacement: "Tab placement",
+  sideTabView: "Side tab view",
   taskTabLayout: "Tab overflow",
   readingWidth: "Reading width",
   wideReadingWidthPx: "Wide column width",
@@ -424,6 +426,7 @@ const FIELD_OPTIONS: Readonly<
   Record<ArrangementField, ReadonlyArray<SegmentOption>>
 > = {
   tabStripPlacement: TAB_STRIP_PLACEMENT_OPTIONS,
+  sideTabView: SIDE_TAB_VIEW_OPTIONS,
   taskTabLayout: TAB_OVERFLOW_OPTIONS,
   readingWidth: READING_WIDTH_OPTIONS,
   // Continuous, not a discrete option set - `fieldWord` formats it directly

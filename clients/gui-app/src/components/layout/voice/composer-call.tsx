@@ -17,7 +17,6 @@ import {
 import { VoiceOutcomeLine } from "@/components/layout/voice/voice-ended-line";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useChatUnderTileModal } from "@/lib/canvas/chat-under-tile-modal";
 import { cn } from "@/lib/utils";
 import { captionSpeaker } from "@/lib/voice/call";
 import { callStateWord } from "@/lib/voice/call-state-word";
@@ -116,8 +115,7 @@ export function ComposerCallRow(props: {
 /**
  * How loud the person is heard, who the call is with and what it is doing,
  * then Mute, Captions and End. While it is on screen the header draws no
- * control of its own, nor does a modal it is in; the compact one says too
- * little to stand in for them.
+ * control of its own; the compact one says too little to stand in for it.
  */
 function CallBar(props: { readonly compact: boolean }): ReactNode {
   const { compact } = props;
@@ -133,10 +131,8 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
   const setCaptions = useVoiceSessionStore((s) => s.setCaptions);
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
-  const target = use(ComposerCallContext);
-  const covered = useChatUnderTileModal(target?.chatId ?? null);
   const shown = compact ? "end" : "bar";
-  useReportCallInBox(paneVisible && tabSelected && !covered ? shown : null);
+  useReportCallInBox(paneVisible && tabSelected ? shown : null);
   const { driver } = state;
   const end = (
     <Button

@@ -3,13 +3,14 @@ import {
   useMobileStripForm,
   useSideStripDrawnCollapsed,
 } from "@/components/layout/tabs/mobile-strip-form-context";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
 
 /**
  * Whether the strip's own rows list their tasks' live agents (D9): the
- * desktop's split pairs, and the phone shell's task history by its own word. Only an expanded vertical strip has
- * room for them. The desktop's lone tasks are the task list's rows, which list
- * none.
+ * desktop's split pairs, and the phone shell's task history by its own word.
+ * Only an expanded vertical strip has room for them. Whether any list draws
+ * them is the person's choice, {@link useBotsUnderTasks}.
  */
 export function useLiveAgentsInStrip(): boolean {
   const listed = useContext(LiveAgentsListedContext);
@@ -33,6 +34,15 @@ export const LiveAgentsListedContext = createContext<boolean | null>(null);
 export function usePhoneTaskList(): boolean {
   const listed = useContext(LiveAgentsListedContext);
   return useMobileStripForm() !== null || listed === true;
+}
+
+/**
+ * Whether the person chose to see each task's live bots and threads under its
+ * row (Side tab view's "Tabs, bots and threads"), on this device. Off until
+ * they turn it on; every list that nests them reads it.
+ */
+export function useBotsUnderTasks(): boolean {
+  return useLayoutStore((state) => state.arrangement.sideTabView === "bots");
 }
 
 /**
