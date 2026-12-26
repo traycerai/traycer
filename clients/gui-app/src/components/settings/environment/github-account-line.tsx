@@ -19,11 +19,11 @@ import { Button } from "@/components/ui/button";
 import { useGithubRepositoryNamesQuery } from "@/hooks/environment/use-github-accounts";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
 import { environmentQueryKeys } from "@/lib/query-keys";
-import { cn } from "@/lib/utils";
 import type { GithubDirectConnect } from "@/stores/settings/github-accounts-store";
 import { CopyMessageButton } from "./connector-attempt";
 import { hasGithubTools } from "./connector-list-model";
 import {
+  ConnectorActions,
   ConnectorLine,
   ConnectorMenu,
   type ConnectorMenuItem,
@@ -63,30 +63,27 @@ export function GithubLine(props: {
     <li
       data-connector={`github/${props.id}`}
       tabIndex={-1}
-      className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 py-1.5 pr-3 outline-none"
+      className="min-w-0 border-t border-border/60 py-1.5 pr-3 outline-none"
     >
-      {props.picture}
-      <span className="flex min-w-0 flex-1 basis-40 flex-col">
-        <span
-          id={props.nameId}
-          className="text-ui-sm font-medium wrap-anywhere"
-        >
-          {props.name}
-        </span>
-        {tone === null ? null : (
-          <span role="status">
-            <ConnectorLine tone={tone}>{props.line}</ConnectorLine>
+      <div className="relative flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-connector-corner:-top-1.25 @max-[560px]:**:data-[connector-corner=menu]:not-only:top-[clamp(--spacing(-1.25),(--spacing(13)-100%)*99,50%-(--spacing(3.5)))] @max-[560px]:**:data-connector-corner:size-7 @max-[560px]:**:data-connector-corner:after:absolute @max-[560px]:**:data-connector-corner:after:-inset-1 @max-[560px]:**:data-connector-corner:focus-visible:ring-inset @max-[560px]:**:data-connector-corner:right-0">
+        {props.picture}
+        <span className="flex min-w-0 flex-1 basis-40 flex-col">
+          <span
+            id={props.nameId}
+            data-connector-name=""
+            className="text-ui-sm font-medium wrap-anywhere"
+          >
+            {props.name}
           </span>
-        )}
-      </span>
-      <div
-        className={cn(
-          "ml-auto flex flex-wrap items-center justify-end gap-1.5 empty:hidden",
-          wraps &&
-            "@max-[560px]:w-full @max-[560px]:justify-start @max-[560px]:pl-10",
-        )}
-      >
-        {props.buttons}
+          {tone === null ? null : (
+            <span role="status">
+              <ConnectorLine tone={tone}>{props.line}</ConnectorLine>
+            </span>
+          )}
+        </span>
+        <ConnectorActions wraps={wraps ? "below" : true}>
+          {props.buttons}
+        </ConnectorActions>
       </div>
       {props.children}
     </li>
@@ -519,6 +516,7 @@ function OwnerMessage(props: {
   return props.message === null ? null : (
     <CopyMessageButton
       look="row"
+      shown={false}
       message={props.message}
       label={CONNECTOR_LIST_COPY.copyMessage}
       describedBy={props.nameId}

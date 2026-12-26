@@ -14,6 +14,7 @@ import {
   DAY_TWO,
   ENG,
   ALERTS,
+  gitlabPlace,
   priya,
   outsideRow,
   eventRow,
@@ -68,6 +69,17 @@ describe("foldOutsideExchanges: one exchange", () => {
     );
 
     expect(shape(drawn.rows)).toEqual(["ask [Priya Shah · 1]"]);
+  });
+
+  it("names an issue's comment by the issue's key, not its project", () => {
+    const place = { ...ENG, name: "KAN project", threadReference: "KAN-12" };
+    const drawn = draw(
+      [outsideRow({ ...priya("ask", DAY_ONE), place })],
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual(["ask [Priya Shah · KAN-12 · 1]"]);
   });
 
   it("leaves one that has not ended in full", () => {
@@ -165,6 +177,40 @@ describe("foldOutsideExchanges: a shared divider", () => {
     );
 
     expect(shape(drawn.rows)).toEqual([`first [${ONE}]`, `second [${label}]`]);
+  });
+
+  it.each([
+    {
+      where: "one merge request",
+      thread: "!42",
+      lines: ["first [Priya Shah · acme/web !42 · 2]"],
+    },
+    {
+      where: "a merge request and an issue",
+      thread: "#7",
+      lines: [
+        "first [Priya Shah · acme/web !42 · 1]",
+        "second [Priya Shah · acme/web #7 · 1]",
+      ],
+    },
+  ])("names $where of a GitLab project, each its own", ({ thread, lines }) => {
+    const on = (message: Outside, of: string): Outside => ({
+      ...message,
+      provider: "gitlab",
+      place: gitlabPlace(of),
+    });
+    const drawn = draw(
+      [
+        outsideRow(on(first, "!42")),
+        firstTurn,
+        outsideRow(on(second, thread)),
+        secondTurn(second.at),
+      ],
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual(lines);
   });
 
   it("does not join one writer's messages in two Telegram topics of a group", () => {
@@ -300,6 +346,26 @@ describe("foldOutsideExchanges: a note beside a message", () => {
     );
 
     expect(shape(drawn.rows)).toEqual(["thumbs", "again"]);
+  });
+});
+
+describe("foldOutsideExchanges: a connection's note", () => {
+  it("leaves one in full beside the bot's answer to it", () => {
+    const changed = {
+      ...priya("changed", DAY_ONE),
+      note: { kind: "account_changed" as const, from: "acme", to: "globex" },
+    };
+
+    const drawn = draw(
+      [
+        outsideRow(changed),
+        turn("t1", DAY_ONE + 1, [words("a1", DAY_ONE + 1, "changed")]),
+      ],
+      [],
+      asListed,
+    );
+
+    expect(shape(drawn.rows)).toEqual(["changed", "assistant:t1"]);
   });
 });
 

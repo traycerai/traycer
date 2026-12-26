@@ -7,6 +7,7 @@ import {
 import type { UserEvent } from "@testing-library/user-event";
 import { QueryClient } from "@tanstack/react-query";
 import { createElement, Fragment, type ReactNode } from "react";
+import type { ChannelService } from "@/components/task-bots/bot-channels/channel-row";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
   BotConnectorSettingsFailure,
@@ -19,6 +20,7 @@ import type {
   ConnectorBotAudienceWrite,
   ConnectorServiceAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import type {
   ConnectorBotPeopleResponse,
   ConnectorBotPersonRemoveQuery,
@@ -28,9 +30,7 @@ import {
   connectorChatMentionProviderSchema,
   connectorMentionProviderSchema,
   type ConnectorChatMention,
-  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
-  type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
@@ -50,7 +50,6 @@ import type {
   ChatServiceWrite,
 } from "@traycer/protocol/environment/connector-chat-services";
 import type {
-  BotChannelProvider,
   BotChannelWrite,
   ConnectorBindingDetails,
   ConnectorBindingStateWrite,
@@ -120,6 +119,46 @@ export const GITLAB_DESCRIPTOR: ConnectorTriggerDescriptor = {
   },
   installs: [{ installKey: GITLAB_INSTALL, accountDisplayName: "Acme" }],
 };
+
+export type GitlabConnection = NonNullable<GitlabBotResponse["connection"]>;
+export type GitlabBot = NonNullable<GitlabBotResponse["bot"]>;
+
+export const GITLAB_CONNECTION: GitlabConnection = {
+  installKey: "00000000-0000-4000-8000-000000000071",
+  state: "connected",
+  account: "sam",
+  projects: {
+    all: false,
+    count: 2,
+    connected: [
+      { id: "42", label: "acme/web" },
+      { id: "43", label: "acme/infra" },
+    ],
+  },
+};
+
+export const GITLAB_NAME: GitlabBot["names"][number] = {
+  username: "reviewer-acme",
+  scope: "group",
+  scopeId: "7",
+  scopeLabel: "acme",
+  url: "https://gitlab.com/acme",
+};
+
+/** A bot on GitLab, under one name and hearing every project. */
+export function gitlabBot(differs: Partial<GitlabBot>): GitlabBot {
+  return {
+    state: "on",
+    base: "reviewer",
+    ending: "-acme",
+    version: "00000000-0000-4000-8000-000000000072",
+    names: [GITLAB_NAME],
+    mentions: "all",
+    missing: [],
+    failure: null,
+    ...differs,
+  };
+}
 
 /** A Discord or Teams connection the bot answers in, as the mentions read lists it. */
 export function chatMention(
@@ -199,6 +238,25 @@ export const BUSY = binding("b2", "channel:C9", [
   { kind: "reaction", parameters: { emoji: "eyes" } },
   { kind: "future_kind", parameters: { depth: 3 } },
 ]);
+
+/** Whom the bot's team said yes to. */
+export const DAN: ConnectorBotPeopleResponse["people"][number] = {
+  person: "person-dan",
+  displayName: "Dan Kim",
+  username: "dan",
+  answer: "yes",
+  answeredAt: STAMP,
+  version: "version-dan",
+};
+/** Whom it said no to, with nothing to call them by. */
+export const LEE: ConnectorBotPeopleResponse["people"][number] = {
+  person: "person-lee",
+  displayName: null,
+  username: null,
+  answer: "no",
+  answeredAt: null,
+  version: "version-lee",
+};
 
 /** A picture the bot's settings already name, drawn from the saved look `source` names. */
 export function storedPicture(
@@ -327,14 +385,19 @@ interface ServerState extends PlacesState {
   descriptorsFailure: BotConnectorSettingsFailure | null;
   descriptorsGate: Promise<void> | null;
   mentions: ListedMentionChoice[];
-  gitlabProjects: ConnectorMentionProject[] | null;
   /** Discord and Teams; null is a server that cannot answer them. */
   chatMentions: ConnectorChatMention[] | null;
-  /** Every connected GitLab project; null is a server that cannot list them. */
-  gitlabConnected: ConnectorGitlabConnected[] | null;
   githubRemoved: boolean;
   /** False for a bot's owner who may not change what it is connected to. */
   canEditMentions: boolean;
+  /** The bot on GitLab; null is a server from before it, which answers not found. */
+  gitlab: GitlabBotResponse | null;
+  /** Fails each gitlab.get with this. */
+  gitlabReadFailure: BotConnectorSettingsFailure | null;
+  /** Fails each GitLab write with this, storing nothing. */
+  gitlabWriteFailure: BotConnectorSettingsFailure | null;
+  /** Holds each GitLab write until it settles. */
+  gitlabWriteGate: Promise<void> | null;
   mentionsFailure: BotConnectorSettingsFailure | null;
   mentionsUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds each mentions.update until it settles. */
@@ -380,6 +443,10 @@ interface ServerState extends PlacesState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  /** Answers the requests about a bot in Jira; null leaves one to the rest. */
+  jiraApp: (
+    request: BotConnectorSettingsRequest,
+  ) => Promise<BotConnectorSettingsResult> | null;
   /** Answers every `discord.*` request. Null: a server without those routes. */
   onDiscord:
     | ((request: DiscordRequest) => Promise<BotConnectorSettingsResult>)
@@ -1077,6 +1144,8 @@ function answerCommon(
       return answerChannelUpdate(state, request.write);
     case "github.remove":
       return answerGithubRemove(state);
+    case "descriptors.list":
+      return answerDescriptors(state);
     default:
       return undefined;
   }
@@ -1240,9 +1309,7 @@ function answerMentions(
           answer: {
             op: request.op,
             mentions: state.mentions,
-            gitlabProjects: state.gitlabProjects,
             chatMentions: state.chatMentions,
-            gitlabConnected: state.gitlabConnected,
             githubRemoved: state.githubRemoved,
             canEdit: state.canEditMentions,
           },
@@ -1300,6 +1367,86 @@ function answerMentions(
       };
     }
   }
+}
+
+type GitlabRequest = Extract<
+  BotConnectorSettingsRequest,
+  {
+    op:
+      | "gitlab.get"
+      | "gitlab.add"
+      | "gitlab.rename"
+      | "gitlab.mentions"
+      | "gitlab.remove";
+  }
+>;
+
+function isGitlabRequest(
+  request: BotConnectorSettingsRequest,
+): request is GitlabRequest {
+  return request.op.startsWith("gitlab.");
+}
+
+/** The bot as a write leaves it. An add starts the server on it. */
+function gitlabAfter(
+  current: GitlabBotResponse,
+  request: Exclude<GitlabRequest, { op: "gitlab.get" }>,
+): GitlabBot | null {
+  const { bot, connection } = current;
+  switch (request.op) {
+    case "gitlab.add":
+      return bot?.state === "on"
+        ? { ...bot, missing: [] }
+        : gitlabBot({ state: "adding", names: [] });
+    case "gitlab.rename": {
+      if (bot === null) return null;
+      const { base } = request.write;
+      const names = bot.names.map((name, index) =>
+        index === 0 ? { ...name, username: `${base}${bot.ending}` } : name,
+      );
+      return { ...bot, base, names };
+    }
+    case "gitlab.mentions": {
+      if (bot === null) return null;
+      const { scopes } = request.write;
+      const mentions =
+        scopes === "all"
+          ? scopes
+          : (connection?.projects.connected ?? [])
+              .filter(({ id }) => scopes.includes(id))
+              .map(({ id, label }) => ({
+                projectId: id,
+                label,
+                connected: true,
+              }));
+      return { ...bot, mentions };
+    }
+    case "gitlab.remove":
+      return null;
+  }
+}
+
+function answerGitlab(
+  state: ServerState,
+  request: GitlabRequest,
+): BotConnectorSettingsResult {
+  const current = state.gitlab;
+  if (current === null) return { kind: "not_found" };
+  const { op } = request;
+  if (request.op === "gitlab.get")
+    return (
+      state.gitlabReadFailure ?? {
+        kind: "ok",
+        answer: { op: request.op, gitlab: current },
+      }
+    );
+  if (state.gitlabWriteFailure !== null) return state.gitlabWriteFailure;
+  const gitlab = { ...current, bot: gitlabAfter(current, request) };
+  state.gitlab = gitlab;
+  // A removal takes the bot's GitLab triggers with it.
+  if (op === "gitlab.remove")
+    state.bindings = state.bindings.filter((row) => row.provider !== "gitlab");
+  return { kind: "ok", answer: { op: request.op, gitlab } };
 }
 
 function answerBindings(
@@ -1544,13 +1691,24 @@ function answerSettings(
   ) {
     return answerChatServices(state, request);
   }
+  if (isGitlabRequest(request)) return answerGitlab(state, request);
   if (UNSERVED.has(request.op)) return { kind: "not_found" };
-  if (request.op === "descriptors.list") return answerDescriptors(state);
   if (isMentionSettingsRequest(request)) return answerMentions(state, request);
   if (isWhoCanMessageRequest(request))
     return answerWhoCanMessage(state, request);
   if (isPlacesRequest(request)) return answerPlaces(state, request);
   return { kind: "unavailable" };
+}
+
+/** A server that can't put bots in Jira, as its missing route reads. */
+function noJiraApp(
+  request: BotConnectorSettingsRequest,
+): Promise<BotConnectorSettingsResult> | null {
+  if (request.op !== "jira-app.get") return null;
+  return Promise.resolve({
+    kind: "ok",
+    answer: { op: request.op, jiraApp: { state: "unavailable" } },
+  });
 }
 
 async function heldPictureRead(
@@ -1625,11 +1783,13 @@ export function createServer(init: Partial<ServerState>): Server {
     descriptorsFailure: null,
     descriptorsGate: null,
     mentions: [],
-    gitlabProjects: null,
     chatMentions: null,
-    gitlabConnected: null,
     githubRemoved: false,
     canEditMentions: true,
+    gitlab: null,
+    gitlabReadFailure: null,
+    gitlabWriteFailure: null,
+    gitlabWriteGate: null,
     mentionsFailure: null,
     mentionsUpdateFailure: null,
     mentionsUpdateGate: null,
@@ -1668,6 +1828,7 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    jiraApp: noJiraApp,
     onDiscord: null,
     teamsApp: { state: "unavailable" },
     teamsEnvironmentId: "env-0",
@@ -1696,11 +1857,8 @@ export function createServer(init: Partial<ServerState>): Server {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
     requests.push(request);
-    if (isDiscordRequest(request)) {
-      return state.onDiscord === null ? NO_DISCORD : state.onDiscord(request);
-    }
-    const webhook = answerWebhookRequest(state.webhooks, request);
-    if (webhook !== null) return webhook;
+    const own = ownAnswer(state, request);
+    if (own !== null) return own;
     if (request.op === "channels.list") {
       const asked = answer(request);
       if (state.channelsGate !== null) await state.channelsGate;
@@ -1749,6 +1907,19 @@ export function createServer(init: Partial<ServerState>): Server {
   };
 }
 
+/** What Jira, Discord and the webhooks answer by themselves; null for the rest. */
+function ownAnswer(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult | Promise<BotConnectorSettingsResult> | null {
+  const jira = state.jiraApp(request);
+  if (jira !== null) return jira;
+  if (isDiscordRequest(request)) {
+    return state.onDiscord === null ? NO_DISCORD : state.onDiscord(request);
+  }
+  return answerWebhookRequest(state.webhooks, request);
+}
+
 /** A server that offers Telegram, for a bot that isn't there yet. */
 export function createTelegramServer(init: Partial<ServerState>): Server {
   return createServer({ telegram: telegramRead({ kind: "none" }), ...init });
@@ -1777,8 +1948,11 @@ function otherGate(
       return state.bindingStateGate;
     case "chat-services.list":
       return state.chatServicesGate;
-    case "places.list":
-      return state.placesGate;
+    case "gitlab.add":
+    case "gitlab.rename":
+    case "gitlab.mentions":
+    case "gitlab.remove":
+      return state.gitlabWriteGate;
     default:
       return null;
   }
@@ -1853,10 +2027,7 @@ export function opsOf<T extends BotConnectorSettingsRequest["op"]>(
 }
 
 /** The providers the section asked to connect, in press order. */
-export const connectRequests: (
-  | BotChannelProvider
-  | ConnectorMentionChoice["provider"]
-)[] = [];
+export const connectRequests: ChannelService[] = [];
 
 export interface HarnessOptions {
   /** The bot's computer. */
@@ -1871,10 +2042,7 @@ export interface HarnessOptions {
   readonly onRename: () => void;
   /** The bot's computer is gone. */
   readonly sandboxRemoved?: boolean;
-  readonly onConnect?: (
-    provider: BotChannelProvider | ConnectorMentionChoice["provider"],
-    success: () => void,
-  ) => void;
+  readonly onConnect?: (provider: ChannelService, success: () => void) => void;
 }
 
 export interface Mounted {

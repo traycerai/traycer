@@ -201,6 +201,7 @@ import type {
   SelectionAuthorityClient,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
+import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
@@ -278,6 +279,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { MobileAuthSheet } from "./auth-sheet";
 import type { MobileAppLinks } from "./app-links";
+import type { MobileConnectorLinks } from "./connector-links";
 import type { MobileConnectorReturns } from "./connector-returns";
 import { MobileConnectorReturnStore } from "./connector-return-store";
 import type { MobileVoiceAudio } from "./voice-audio";
@@ -446,6 +448,7 @@ export interface MobileRunnerHostOptions {
   readonly webhookLinks: IWebhookLinkSource | null;
   readonly connectorReturns: MobileConnectorReturns | null;
   readonly connectorAppLinks: MobileAppLinks | null;
+  readonly connectorLinks: MobileConnectorLinks | null;
   /**
    * Native save route for everything the GUI exports (artifact markdown, the
    * usage image, a Mermaid PNG, a chat image), or `null` where the plugins it
@@ -587,6 +590,7 @@ export class MobileRunnerHost implements IRunnerHost {
   readonly webhookLinks: IWebhookLinkSource | null;
   private readonly connectorReturns: MobileConnectorReturns | null;
   private readonly connectorAppLinks: MobileAppLinks | null;
+  private readonly connectorLinks: MobileConnectorLinks | null;
   readonly connectorReturnStore: ConnectorReturnStore;
   readonly deviceFlow: MobileDeviceFlowHost;
   private readonly authSheet: MobileAuthSheet | null;
@@ -676,6 +680,7 @@ export class MobileRunnerHost implements IRunnerHost {
     this.webhookLinks = options.webhookLinks;
     this.connectorReturns = options.connectorReturns;
     this.connectorAppLinks = options.connectorAppLinks;
+    this.connectorLinks = options.connectorLinks;
     this.fileSave = options.fileSave;
     this.canCopyImages = options.canCopyImages;
     this.systemBack = options.systemBack;
@@ -1883,6 +1888,10 @@ export class MobileRunnerHost implements IRunnerHost {
     handler: (delivery: ConnectorReturnDelivery) => void,
   ): Disposable {
     return this.connectorReturns?.onConnectorReturn(handler) ?? disposable();
+  }
+
+  onConnectorLink(handler: (link: ConnectorLink) => void): Disposable {
+    return this.connectorLinks?.onConnectorLink(handler) ?? disposable();
   }
 
   onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable {

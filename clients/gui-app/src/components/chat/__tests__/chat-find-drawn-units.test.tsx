@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useEffect, type ReactNode } from "react";
 import { findTextMatches } from "@traycer/protocol/common/find-text";
+import { triedEventContent } from "@traycer/protocol/host/courier/tried-event";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import {
   buildChatFindRows,
@@ -29,6 +30,9 @@ import { queryMountedChatFindUnit } from "@/components/chat/chat-find-highlighte
 import { ChatMessage } from "@/components/chat/chat-message";
 import { AssistantMessageBody } from "@/components/chat/chat-message-assistant-body";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import { pastEventFindUnitId } from "@/components/chat/segments/past-events";
+import { joinIncidentsAcrossRows } from "@/components/courier/courier-incidents";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
@@ -44,6 +48,13 @@ import { ForceOpenHandle, type ForceOpen } from "./chat-find-drawn-units";
 import { makeMessage } from "./chat-message-fixtures";
 import { sendTool } from "./chat-messages-old-history-helpers";
 import { PLAIN_FIND_RENDERING } from "./chat-find-rendering-fixture";
+import {
+  INCIDENT,
+  incidentMessage,
+  offerSegment,
+  recentIncidents,
+  waitedIncidents,
+} from "./incident-fixtures";
 
 vi.mock("@/lib/composer/landing-image-store", () => ({
   onLandingImagesDeleted: vi.fn(),
@@ -149,6 +160,8 @@ function userMessage(fields: Partial<ChatMessageModel>): ChatMessageModel {
 function drawUser(message: ChatMessageModel): void {
   draw(<UserMessageBody actions={null} message={message} />);
 }
+
+const INCIDENT_AT = new Date(2026, 11, 25, 14, 22).getTime();
 
 const REFUSED_LINE =
   "CHECKOUT-43 · Error · Payment was refused https://acme.sentry.io/issues/43";
@@ -673,6 +686,35 @@ describe("the words around a message, counted and drawn", () => {
     );
   });
 
+  it("agree on the merge request a comment in GitLab is on", () => {
+    const message = userMessage({
+      externalMessage: {
+        sender: { displayName: "Sam Rivera", provider: "gitlab" },
+        replyable: true,
+        late: false,
+        place: {
+          id: "42",
+          name: "acme/web",
+          kind: "project",
+          shared: false,
+          thread: "!42",
+          threadTitle: "!42 Retry safely",
+          message: "!42#note_1007",
+          asked: true,
+          botsInARow: null,
+          url: null,
+        },
+      },
+    });
+    drawUser(message);
+
+    expectUnit(
+      message,
+      chatFindMessageSenderUnitId(message.id),
+      "Sam Rivera · acme/web !42",
+    );
+  });
+
   it.each([
     {
       name: "with facts",
@@ -714,6 +756,91 @@ describe("the words around a message, counted and drawn", () => {
     expect(
       drawnTextMatches(document.body, "why is it red?", false),
     ).toHaveLength(0);
+  });
+
+  it("agree on an incident's card, whose facts hold its time", () => {
+    const message = incidentMessage(1, INCIDENT_AT, INCIDENT);
+    drawUser(message);
+
+    expectUnit(
+      message,
+      chatFindMessageContentUnitId(message.id),
+      `${INCIDENT.title}\nIncident triggered · ${courierClockLabel(INCIDENT_AT)} · High · checkout-api`,
+    );
+  });
+
+  it("agree on the card of an incident resolved since", () => {
+    const at = INCIDENT_AT + 60_000;
+    const message = incidentMessage(1, INCIDENT_AT, {
+      ...INCIDENT,
+      state: { resolved: true, at },
+    });
+    drawUser(message);
+
+    expectUnit(
+      message,
+      chatFindMessageContentUnitId(message.id),
+      `${INCIDENT.title}\nIncident triggered · ${courierClockLabel(INCIDENT_AT)} · Resolved at ${courierClockLabel(at)} · High · checkout-api`,
+    );
+  });
+
+  it("agree on the card of many incidents", () => {
+    const [message] = joinIncidentsAcrossRows(
+      ["One", "Two", "Three", "Four", "Five"].map((title, index) =>
+        incidentMessage(index, INCIDENT_AT, { ...INCIDENT, title }),
+      ),
+      () => true,
+    );
+    drawUser(message);
+
+    const facts = `${courierClockLabel(INCIDENT_AT)} · High · checkout-api`;
+    expectUnit(
+      message,
+      chatFindMessageContentUnitId(message.id),
+      `One\n${facts}\nTwo\n${facts}\nThree\n${facts}\n2 more incidents, ${courierClockLabel(INCIDENT_AT)}`,
+    );
+  });
+
+  it("agree on a past incident the person has the bot try, by its title alone", () => {
+    const [incident] = recentIncidents(INCIDENT_AT).events;
+    const message = userMessage({
+      structuredContent: triedEventContent(
+        { ...incident, provider: "pagerduty" },
+        "why is it red?",
+      ),
+    });
+    drawUser(message);
+
+    const unitId = chatFindMessageContentUnitId(message.id);
+    expect([...countedUnits(message).keys()]).toEqual([unitId]);
+    expectUnit(message, unitId, incident.title);
+    expect(drawnInPage("Trying a past incident")).toBe(0);
+    expect(drawnInPage("why is it red?")).toBe(0);
+  });
+
+  it("agree on the incidents that waited for a computer, by their titles alone", () => {
+    const waited = waitedIncidents(INCIDENT_AT);
+    const message = assistant(offerSegment("waited-1", waited));
+    drawAssistant(message);
+
+    expect(countedUnits(message).size).toBe(waited.events.length);
+    for (const { id, title } of waited.events) {
+      expectUnit(message, pastEventFindUnitId("waited-1", id), title);
+    }
+    expect(drawnInPage("Still open")).toBe(0);
+  });
+
+  it("agree on the past incidents a bot offers, by their titles alone", () => {
+    const past = recentIncidents(INCIDENT_AT);
+    const message = assistant(offerSegment("offer-1", past));
+    drawAssistant(message);
+
+    expect(countedUnits(message).size).toBe(past.events.length);
+    for (const { id, title } of past.events) {
+      expectUnit(message, pastEventFindUnitId("offer-1", id), title);
+    }
+    expect(drawnInPage("payments")).toBe(1);
+    expect(drawnInPage("Try this")).toBe(0);
   });
 
   it("agree on a message about several events, closed and opened", () => {

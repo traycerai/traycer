@@ -5,7 +5,10 @@ import {
   CONNECTOR_SET_UP_ACTION,
   type ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
-import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  connectorCatalogueName,
+  connectorCatalogueProvider,
+} from "@traycer/protocol/environment/connector-catalogue";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { useChatTileSession } from "@/components/chat/chat-tile-session-context";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
@@ -50,6 +53,14 @@ interface ChannelRequestProps {
   readonly renderRequest: RenderProposalRequest;
 }
 
+/** The service a request adds the bot to; null for none. */
+function requestedService(catalogueId: string): string | null {
+  // The catalogue's entry holds Jira and Confluence; a bot is added to Jira.
+  return connectorCatalogueProvider(catalogueId) === "jira"
+    ? "Jira"
+    : connectorCatalogueName(catalogueId);
+}
+
 /**
  * "Add @Reviewer to Slack": a bot asks to be added to a chat service. While it
  * is asked, the card holds the bot's own row of that service. Closed it says
@@ -62,7 +73,7 @@ export function ChannelRequest(props: ChannelRequestProps): ReactNode {
   const bot = ownBot ?? readBot;
   const rowBot = useServiceRowBot();
   const canEdit = useCanEditProposals();
-  const service = connectorCatalogueName(catalogueId);
+  const service = requestedService(catalogueId);
   if (service === null) return null;
   // A Discord bot joins one server, by the name it has in Traycer.
   const joins = catalogueId === "discord";

@@ -10,16 +10,21 @@ import type {
   TriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { BotBindingsList } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import { eventKindWords, rowProvider } from "./trigger-row-words";
 
-type Account = ConnectorTriggerDescriptor["installs"][number];
+export type ProposedAccount = ConnectorTriggerDescriptor["installs"][number];
 export type ProposalView =
   | { readonly action: "none"; readonly status: string }
-  | { readonly action: "manage"; readonly status: string }
+  | {
+      readonly action: "manage";
+      readonly status: string;
+      readonly binding: BotBindingsList["bindings"][number];
+    }
   | { readonly action: "connect"; readonly status: string | null }
   | {
       readonly action: "allow";
       readonly status: null;
-      readonly accounts: readonly Account[];
+      readonly accounts: readonly ProposedAccount[];
       readonly requireChoice: boolean;
     };
 
@@ -32,6 +37,8 @@ interface ProposalRead {
   readonly duplicateId: string | null;
 }
 
+/** The bot set another trigger in this one's place. */
+export const REPLACED = "Replaced";
 export const NEW_PROPOSAL_NEEDED = "Ask the bot to propose this trigger again.";
 export const SCOPE_UNAVAILABLE =
   "No longer available. Ask the bot to propose this trigger again.";
@@ -51,8 +58,7 @@ export function proposedEventLabel(
     .find((row) => row.provider === provider)
     ?.bindingSchema.triggers.find((trigger) => trigger.kind === eventKind);
   if (event !== undefined) return event.label;
-  const words = eventKind.replace(/[._]/g, " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  return eventKindWords(eventKind);
 }
 
 /** Whether a person paused this trigger, and the bot asks to turn it on again. */
@@ -69,22 +75,36 @@ export function triggerProposalView(input: ProposalRead): ProposalView {
   const decision = list?.proposalDecision;
   if (list === undefined || decision === undefined) return unavailable;
   switch (decision.state) {
-    case "bound": {
-      const matches = list.bindings.filter(
-        (row) => row.id === decision.bindingId,
-      );
-      const binding = matches[0];
-      if (matches.length !== 1 || binding.createdAt !== decision.createdAt)
-        return unavailable;
-      return { action: "manage", status: boundStatus(input, binding) };
-    }
+    case "bound":
+      return triggerView(input, list, decision);
     case "removed":
-      return { action: "none", status: "Removed" };
+      // A card that reads as the trigger's row goes on after a person's edit.
+      if (
+        decision.edited !== undefined &&
+        rowProvider(input.proposal.catalogueId) !== null
+      )
+        return triggerView(input, list, decision.edited);
+      return {
+        action: "none",
+        status: decision.replaced === true ? REPLACED : "Removed",
+      };
     case "disconnected":
       return { action: "none", status: "Disconnected" };
     case "unseen":
       return unseenView(input);
   }
+}
+
+function triggerView(
+  input: ProposalRead,
+  list: BotBindingsList,
+  { bindingId, createdAt }: { bindingId: string; createdAt: string },
+): ProposalView {
+  const matches = list.bindings.filter((row) => row.id === bindingId);
+  const binding = matches[0];
+  if (matches.length !== 1 || binding.createdAt !== createdAt)
+    return unavailable;
+  return { action: "manage", status: boundStatus(input, binding), binding };
 }
 
 function boundStatus(

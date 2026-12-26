@@ -244,6 +244,7 @@ function GithubSettledHead(props: GithubHeadProps): ReactNode {
             usedBy={listed}
             catalogueId="github"
             canEdit={page.canEdit}
+            adding={null}
           />
         </ConnectorRowPanel>
       )}
@@ -500,6 +501,7 @@ function HandAddedLine(props: {
           displayName={server.name}
           disconnects
           bots={null}
+          effect={null}
           pending={removing}
           returnFocusTo={opener}
           onOpenChange={() => setOpener(null)}

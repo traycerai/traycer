@@ -78,7 +78,7 @@ const state = vi.hoisted(() => ({
   invalidationGate: null as Promise<void> | null,
   invalidationCalls: 0,
   invalidationSettled: 0,
-  descriptorProvider: "sentry" as "sentry" | "github",
+  descriptorProvider: "sentry" as "sentry" | "github" | "gitlab",
   descriptorFailure: false,
   listFailure: false,
   decision: { state: "unseen" } as ConnectorProposalDecision | undefined,
@@ -255,6 +255,12 @@ const GITHUB_EVENT: ConnectorTriggerDescriptor["bindingSchema"]["triggers"][numb
     parameters: [],
   };
 
+const GITLAB_EVENT = {
+  ...GITHUB_EVENT,
+  kind: "merge_request.opened",
+  label: "New merge requests",
+};
+
 const GITHUB_PROPOSAL: TriggerProposalStamp = {
   catalogueId: "github",
   scopeKey: "repo:traycerai/traycer",
@@ -268,18 +274,17 @@ const GITHUB_PROPOSAL: TriggerProposalStamp = {
 
 function descriptors(
   installKeys: readonly string[],
-  provider: "sentry" | "github",
+  provider: "sentry" | "github" | "gitlab",
 ): ConnectorTriggerDescriptors {
   const entry: Pick<ConnectorTriggerDescriptor, "provider" | "bindingSchema"> =
-    provider === "sentry"
-      ? {
-          provider: "sentry" as const,
-          bindingSchema: { scopeKinds: ["project"], triggers: [EVENT] },
-        }
-      : {
-          provider: "github" as const,
-          bindingSchema: { scopeKinds: ["repo"], triggers: [GITHUB_EVENT] },
-        };
+    {
+      provider,
+      bindingSchema: {
+        sentry: { scopeKinds: ["project"], triggers: [EVENT] },
+        github: { scopeKinds: ["repo"], triggers: [GITHUB_EVENT] },
+        gitlab: { scopeKinds: ["project", "all"], triggers: [GITLAB_EVENT] },
+      }[provider],
+    };
   return {
     providers: [
       {
@@ -1496,6 +1501,59 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
     expect(state.requests).toContainEqual({
       op: "standing.allow",
       write: { ...BOT, provider: "sentry", action: CONNECTOR_SET_UP_ACTION },
+    });
+  });
+
+  describe("GitLab", () => {
+    const GITLAB: TriggerProposalStamp = {
+      ...HELD,
+      catalogueId: "gitlab",
+      scopeKey: "all",
+      scopeLabel: "all",
+      eventKind: GITLAB_EVENT.kind,
+      filters: {},
+      installSnapshot: { state: "connected", installKeys: ["gitlab-install"] },
+    };
+
+    beforeEach(() => {
+      state.descriptorProvider = "gitlab";
+      state.installKeys = ["gitlab-install"];
+    });
+
+    it("lets the bot set up GitLab's later triggers by itself", async () => {
+      mount(GITLAB, { canEdit: true });
+      fireEvent.click(await pressable("Always allow"));
+      await screen.findByText("Trigger added");
+
+      await waitFor(() =>
+        expect(state.requests).toContainEqual({
+          op: "standing.allow",
+          write: {
+            ...BOT,
+            provider: "gitlab",
+            action: CONNECTOR_SET_UP_ACTION,
+          },
+        }),
+      );
+      expect(state.allowWrites).toEqual([
+        expect.objectContaining({ catalogueId: "gitlab", scopeKey: "all" }),
+      ]);
+    });
+
+    it("asks to connect GitLab first where it isn't connected", async () => {
+      state.installKeys = [];
+      mount(
+        { ...GITLAB, installSnapshot: { state: "disconnected" } },
+        { canEdit: true },
+      );
+
+      fireEvent.click(await pressable("Connect"));
+
+      expect(
+        (await screen.findByTestId("connector-settings-visit")).dataset
+          .catalogue,
+      ).toBe("gitlab");
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
     });
   });
 

@@ -83,7 +83,8 @@ export function rowTitle(row: ConnectorPlaceRow, provider: string): string {
   if (named !== null) return named;
   const name = rowName(row);
   if (row.name === "") return `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
-  return row.thread === null ? name : `“${name}”`;
+  // A thread in Jira is named by its issue, not by the words that began it.
+  return row.thread === null || provider === "jira" ? name : `“${name}”`;
 }
 
 /** The place a thread is in. Null on a place. */

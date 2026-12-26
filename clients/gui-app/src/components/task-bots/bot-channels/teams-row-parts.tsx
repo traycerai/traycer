@@ -24,7 +24,12 @@ import type { CodeEntry } from "./use-slack-row";
 import type { TeamsRowControl } from "./use-teams-row";
 
 const TEAMS = "Teams";
-const CONNECTOR = { catalogueId: "teams", name: TEAMS, environment: null };
+const CONNECTOR = {
+  catalogueId: "teams",
+  name: TEAMS,
+  environment: null,
+  connectorsUrl: null,
+};
 /** What the app says of a failure it has no words for. */
 const UNKNOWN_FAILURE = attemptFailure({ failure: null }, CONNECTOR).line;
 

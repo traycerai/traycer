@@ -668,7 +668,9 @@ describe("Connected catalogue rows", () => {
       const first = within(await screen.findByRole("dialog"));
       expect(first.getByText(`Disconnect ${named}?`)).toBeTruthy();
       expect(
-        first.getByText(`Bots in Acme stop working with ${named}.`),
+        first.getByText(
+          `Bots in Acme stop working with ${named} until it's connected again.`,
+        ),
       ).toBeTruthy();
       fireEvent.click(first.getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

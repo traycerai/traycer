@@ -6,7 +6,6 @@ import {
 } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
@@ -28,6 +27,8 @@ import {
   type BotRename,
 } from "@/stores/task-bots/bot-rename-store";
 import {
+  mentionListing,
+  mentionProviderOf,
   mentionServices,
   mentionWrite,
   nameFollowsTitle,
@@ -106,6 +107,22 @@ function withoutRetiredNames(
   }));
 }
 
+/**
+ * The services the reads name: `rows` while both stand, null where they can't
+ * be told apart, and `lastKnown` from whatever was last read.
+ */
+function readServices(
+  providers: ConnectorTriggerDescriptors["providers"] | undefined,
+  listing: MentionListing | undefined,
+  stands: boolean,
+) {
+  const stored =
+    providers === undefined || listing === undefined
+      ? []
+      : mentionServices(providers, listing);
+  return { rows: stands ? stored : [], lastKnown: stored ?? [] };
+}
+
 /** What the answer says for the whole tab. Until it is here, nothing is refused. */
 function factsOf(
   listing: MentionListing | undefined,
@@ -127,24 +144,10 @@ export function botMentionsQueryOptions(
     meta: signInReadMeta(viewer.userId, null),
     enabled: viewer.ready && enabled,
     retry: retryBotConnectorRead,
-    queryFn: async (): Promise<MentionListing> => {
-      const {
-        mentions,
-        gitlabProjects,
-        chatMentions,
-        gitlabConnected,
-        githubRemoved,
-        canEdit,
-      } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
-      return {
-        mentions,
-        gitlabProjects,
-        chatMentions,
-        gitlabConnected,
-        githubRemoved,
-        canEdit,
-      };
-    },
+    queryFn: async (): Promise<MentionListing> =>
+      mentionListing(
+        await sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
+      ),
   });
 }
 
@@ -186,7 +189,8 @@ function useNotFoundOnReturn(
   );
 }
 
-function useMentionReads(
+/** What the server says about the bot's mentions, as stored. */
+export function useMentionReads(
   bot: ConnectorBotKey,
   /** Whether a read that was not found is made again on return to the window. */
   readsAgain: boolean,
@@ -199,9 +203,11 @@ function useMentionReads(
   const stamp = hashAppQueryKey(queryKey);
   const supported =
     descriptors.data?.providers.some(
-      (row) =>
-        row.bindingSchema.mentionScope !== undefined &&
-        connectorMentionProviderSchema.safeParse(row.provider).success,
+      ({ provider, bindingSchema }) =>
+        // GitLab has its own read, but whether it may be changed is read here.
+        provider === "gitlab" ||
+        (bindingSchema.mentionScope !== undefined &&
+          mentionProviderOf(provider) !== null),
     ) === true;
   // Read whatever the services are: `canEdit` comes with it, and a viewer's
   // services may be ones that take no mentions.
@@ -210,10 +216,11 @@ function useMentionReads(
   );
   useNotFoundOnReturn(descriptors, readsAgain);
   useNotFoundOnReturn(mentions, readsAgain);
-  const rows =
-    descriptors.isSuccess && supported && mentions.isSuccess
-      ? mentionServices(descriptors.data.providers, mentions.data)
-      : [];
+  const { rows, lastKnown } = readServices(
+    supported ? descriptors.data?.providers : undefined,
+    mentions.data,
+    descriptors.isSuccess && mentions.isSuccess,
+  );
   const canEditUnread = rightUnread(descriptors, mentions);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
   const live = rows ?? [];
@@ -237,6 +244,13 @@ function useMentionReads(
       rename === null
         ? live
         : withoutRetiredNames(live, rename, mentions.dataUpdatedAt),
+    /** What the last good read said, kept while a later one fails. */
+    lastKnown,
+    /** Reads both again. */
+    retry: () => {
+      void client.refetchQueries({ queryKey: descriptorKey });
+      void client.refetchQueries({ queryKey });
+    },
   };
 }
 
@@ -461,22 +475,11 @@ export function useBotMentions(
             }
           }),
         );
-        // A GitLab write can connect a project or release one.
-        const gitlab = draft.changes.get("gitlab");
         await Promise.all([
           refreshMentions(),
           refreshBotConnectorReads(client, {
             queryKey: botConnectorQueryKeys.bindings(viewer, bot),
           }),
-          gitlab === undefined
-            ? undefined
-            : refreshBotConnectorReads(client, {
-                queryKey: botConnectorQueryKeys.options(viewer, bot, {
-                  provider: "gitlab",
-                  installKey: gitlab.installKey,
-                  scopeKind: "mention-project",
-                }),
-              }),
         ]);
         // Landed or not, each row now shows what is stored.
         update((current) => {

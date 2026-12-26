@@ -8,6 +8,7 @@ import {
   type GithubConnectorAccount,
   type GithubConnectorSummary,
 } from "@traycer/protocol/environment/connector-installs";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import {
   connectorApprovalEnded,
   connectorApprovalWait,
@@ -57,6 +58,8 @@ export type ProposalCardView =
       readonly connectEnabled: boolean;
       /** A part of the service is connected already. */
       readonly reconnect: boolean;
+      /** It is connected, and is to be connected again to add notes. */
+      readonly forNotes: boolean;
       /** The service's own admin has to approve it first. */
       readonly approval: ConnectorApprovalWait | null;
     }
@@ -99,6 +102,23 @@ function worksFor(
 }
 
 /**
+ * Whether a connected service still may not do what the proposal is for. A
+ * server that doesn't say so asks nobody to connect again.
+ */
+function lacksNotes(
+  entry: EnvironmentConnectorSummary,
+  purpose: ConnectorProposalStamp["purpose"],
+): boolean {
+  return (
+    purpose === "notes" &&
+    entry.events?.installs.some(
+      (install) =>
+        install.status === "connected" && install.addsNotes === false,
+    ) === true
+  );
+}
+
+/**
  * What the card shows. The stamp's reason is not an input. A missing
  * catalogue name, a dismissal, or a successful list that omits the id
  * draws nothing. Until an environment and a successful list agree, the
@@ -106,6 +126,7 @@ function worksFor(
  */
 export function proposalCardView(input: {
   readonly catalogueId: string;
+  readonly purpose: ConnectorProposalStamp["purpose"];
   readonly dismissed: boolean;
   /** The GitHub account the card needs. Null: any connection will do. */
   readonly githubOwner: string | null;
@@ -130,7 +151,22 @@ export function proposalCardView(input: {
   if (entry.catalogueId === "github" && !("github" in entry)) {
     return { kind: "dismiss-only", name };
   }
-  if (worksFor(entry, input.githubOwner)) return { kind: "connected", name };
+  return serviceCardView(entry, name, input);
+}
+
+function serviceCardView(
+  entry: EnvironmentConnectorSummary,
+  name: string,
+  input: {
+    readonly githubOwner: string | null;
+    readonly purpose: ConnectorProposalStamp["purpose"];
+    readonly connectReady: boolean;
+  },
+): ProposalCardView {
+  const connection = connectorServiceConnection(entry);
+  const connected = worksFor(entry, input.githubOwner);
+  const forNotes = connected && lacksNotes(entry, input.purpose);
+  if (connected && !forNotes) return { kind: "connected", name };
   const approval = connectorApprovalWait(entry);
   return {
     kind: "connect",
@@ -141,7 +177,8 @@ export function proposalCardView(input: {
       connectorApprovalEnded(entry) ||
       (!("github" in entry) &&
         approval === null &&
-        connectorServiceConnection(entry) === "partly_connected"),
+        connection === "partly_connected"),
+    forNotes,
     approval,
   };
 }

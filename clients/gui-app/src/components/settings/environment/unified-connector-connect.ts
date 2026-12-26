@@ -68,10 +68,12 @@ export async function connectUnifiedConnectorService(
       cloud: input.captured.cloud,
       read: input.captured,
       target,
+      ...input.forBot,
       name,
       current: input.current,
       lifetime: input.lifetime,
       refused: (code, _serverId, failed) => input.refused(code, failed),
+      needsBots: true,
     },
     runtime,
   );
@@ -87,7 +89,7 @@ function connectTarget(
       kind: "service",
       row,
       // It is still connected, so only a Reconnect starts anything.
-      reconnect: connectorApprovalEnded(row),
+      reconnect: input.again === true || connectorApprovalEnded(row),
     };
   const trip = githubConnectTrip(row);
   return trip === null

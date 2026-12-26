@@ -5,15 +5,16 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorInUseItem } from "@traycer/protocol/environment/connector-in-use";
-import { connectorMentionProviderSchema } from "@traycer/protocol/environment/connector-mentions";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
+  mentionProviderOf,
   mentionText,
   type MentionProvider,
 } from "@/components/task-bots/bot-channels/mention-model";
 import { botMentionsQueryOptions } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
+import { useBotGitlabQuery } from "@/hooks/bot-connectors/use-bot-gitlab";
 import { awaitsBotRules } from "@/hooks/bot-connectors/use-bot-in-use";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import {
@@ -36,12 +37,15 @@ interface ItemProps {
  */
 export function RemovedItemWords(props: ItemProps): ReactNode {
   const { item } = props;
-  if (item.provider === "webhook") return <ListedName item={item} />;
+  // A bot's own app answers to the name the server lists, whatever the shared
+  // connection's mention name is.
+  if (item.provider === "webhook" || item.ownApp === true)
+    return <ListedName item={item} />;
   if (item.kind === "trigger") return <TriggerWords {...props} />;
   if (item.provider === "telegram") return <TelegramWords {...props} />;
-  const mention = connectorMentionProviderSchema.safeParse(item.provider);
-  if (mention.success)
-    return <MentionWords {...props} provider={mention.data} />;
+  if (item.provider === "gitlab") return <GitlabWords {...props} />;
+  const mention = mentionProviderOf(item.provider);
+  if (mention !== null) return <MentionWords {...props} provider={mention} />;
   return <ListedName item={item} />;
 }
 
@@ -136,6 +140,20 @@ function TelegramWords({ bot, item }: ItemProps): ReactNode {
     <ListedName item={item} />
   ) : (
     <Lines lines={[`@${handle}`]} />
+  );
+}
+
+/** GitLab gives the bot a name in each group or project it was added to. */
+function GitlabWords({ bot, item }: ItemProps): ReactNode {
+  const gitlab = useBotGitlabQuery(bot, true);
+  if (awaitsBotRules(gitlab)) return <AwaitedLine />;
+  const names = new Set(
+    gitlab.data?.bot?.names.map(({ username }) => `@${username}`),
+  );
+  return names.size === 0 ? (
+    <ListedName item={item} />
+  ) : (
+    <Lines lines={[...names]} />
   );
 }
 

@@ -1614,6 +1614,10 @@ describe("allow-list premises", () => {
         file: "protocol/src/persistence/epic/outside-conversation.ts",
         name: "listeningLevelSchema",
       },
+      {
+        file: "protocol/src/environment/connector-bot-settings.ts",
+        name: "countNameSchema",
+      },
     ]) {
       const initializer = topLevelInitializer(file, name);
       expect(isLazySchemaCall(initializer), name).toBe(true);

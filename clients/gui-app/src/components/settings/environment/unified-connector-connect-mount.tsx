@@ -3,14 +3,21 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { useEffect, useEffectEvent } from "react";
 import { toast } from "sonner";
-import { useQueryClient, type QueryFilters } from "@tanstack/react-query";
+import {
+  notifyManager,
+  useQueryClient,
+  type QueryFilters,
+} from "@tanstack/react-query";
 import { registerUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
   configurationReadMatches,
   invalidateConfigurationReads,
 } from "@/hooks/environment/environment-host-list-key";
-import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
+import {
+  invalidateBotConnectorSettings,
+  startBotConnectorReread,
+} from "@/hooks/environment/use-direct-connector-action";
 import {
   connectorServicesScopeKey,
   connectorServicesViewerFilter,
@@ -98,7 +105,7 @@ export function UnifiedConnectorConnectMount(): null {
       },
       showGithub,
       githubReturned: noteGithubReturn,
-      refresh: async (environmentId, connected, githubChanged, fresh) => {
+      refresh: async (environmentId, bots, githubChanged, fresh) => {
         if (githubChanged) {
           const grants = { queryKey: ["auth", "sandbox-grants"] };
           await client.cancelQueries(grants);
@@ -138,7 +145,14 @@ export function UnifiedConnectorConnectMount(): null {
             ),
           );
         }
-        if (connected) await invalidateBotConnectorSettings(client);
+        if (bots === "awaited") await invalidateBotConnectorSettings(client);
+        // The connectors list says "Connected" before it says who uses it. That
+        // read has to be on its way by then, or the answer from before the
+        // connection would pass for one about it.
+        if (bots === "started") await startBotConnectorReread(client);
+        // The page hears of an answer in a later turn. A new connection's row
+        // must be there before its attempt ends, or a tile takes its place.
+        await new Promise<void>((heard) => notifyManager.schedule(heard));
       },
     };
   });

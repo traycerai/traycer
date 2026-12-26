@@ -1,6 +1,9 @@
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
-import { capitalized } from "@/components/chat/external-sender-label";
+import {
+  capitalized,
+  threadNumber,
+} from "@/components/chat/external-sender-label";
 import {
   conversationName,
   conversationNumber,
@@ -8,19 +11,28 @@ import {
 } from "@/components/task-bots/bot-channels/listening/listening-names";
 
 /**
- * Where a post went, as its line names it: the service, for a place it gave no
- * name and for a private chat in Telegram.
+ * Where a post went, as its line names it: the thread's short name ("KAN-9"),
+ * else the place, else the service, for a place it gave no name and for a
+ * private chat in Telegram.
  */
 export function postPlaceName({
   place,
   provider,
   thread,
+  threadReference,
 }: ConnectorPostStamp): string {
   const name =
     provider === "telegram" && place.kind === "direct"
       ? ""
-      : conversationName(place.name, thread);
-  return name || connectorProviderLabel(provider);
+      : conversationName(place.name, provider === "github" ? thread : null);
+  return threadReference ?? (name || connectorProviderLabel(provider));
+}
+
+/** The merge request or issue beside that name, where the service has one. */
+export function postPlaceNumber(post: ConnectorPostStamp): string | null {
+  return post.place.name.length === 0
+    ? null
+    : threadNumber(post.provider, post.thread);
 }
 
 /** Why a post did not go out, as its line says it. */
@@ -37,13 +49,16 @@ export function postFailureText(
       return `${name || capitalized(placeName(name, kind))} is archived`;
     case "refused": {
       const reason = post.reason ?? `${service} refused it`;
-      return conversationNumber(post.thread) === null
+      return post.provider !== "github" ||
+        conversationNumber(post.thread) === null
         ? reason
         : `Not sent to ${postPlaceName(post)}. ${reason}`;
     }
     case "no_answer":
     case null:
-      return `${service} didn’t answer`;
+      return post.threadReference === undefined
+        ? `${service} didn’t answer`
+        : `Couldn’t send to ${post.threadReference}`;
   }
 }
 

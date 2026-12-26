@@ -108,11 +108,13 @@ function SettingsPage(props: Page): ReactNode {
                 environmentId: "env-a",
                 installKey: "S1",
                 connectedBy: null,
+                connected: true,
                 bots: props.bots,
                 more: 0,
               }}
               catalogueId="sentry"
               canEdit={false}
+              adding={null}
             />
           </ConnectorRow>
         </ul>

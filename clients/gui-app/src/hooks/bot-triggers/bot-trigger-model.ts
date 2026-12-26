@@ -17,7 +17,7 @@ import {
   connectorProviderLabel,
 } from "@traycer/protocol/environment/connector-provider-labels";
 import { unnamedGithubRepository } from "@traycer/protocol/environment/connector-github-bot";
-import { unnamedGitlabProject } from "@traycer/protocol/environment/gitlab-projects";
+import { UNNAMED_GITLAB_PROJECT } from "@traycer/protocol/environment/gitlab-projects";
 
 const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
   "slack",
@@ -259,11 +259,36 @@ export function draftFromBinding(
     bindingId: binding.id,
     baseUpdatedAt: binding.updatedAt,
     scopeKey: binding.scopeKey,
-    triggers: binding.triggers.map((trigger) => ({
-      kind: trigger.kind,
-      parameters: { ...trigger.parameters },
-    })),
+    triggers: draftTriggers(binding.provider, binding.triggers),
   };
+}
+
+/** The triggers as a draft of them starts. */
+export function draftTriggers(
+  provider: ConnectorProviderId,
+  triggers: readonly TriggerDraft[],
+): readonly TriggerDraft[] {
+  return triggers.map(({ kind, parameters }) => ({
+    kind,
+    parameters:
+      provider === "pagerduty" || provider === "jira"
+        ? withoutEmptyLists(parameters)
+        : { ...parameters },
+  }));
+}
+
+/**
+ * Jira and PagerDuty treat a stored empty list as no filter. Leave it out so
+ * that an empty list in a draft is only ever one the person emptied.
+ */
+function withoutEmptyLists(
+  parameters: TriggerDraft["parameters"],
+): TriggerDraft["parameters"] {
+  return Object.fromEntries(
+    Object.entries(parameters).filter(
+      ([, value]) => !Array.isArray(value) || value.length > 0,
+    ),
+  );
 }
 
 export function sameTriggers(
@@ -282,11 +307,11 @@ export function sameTriggers(
 
 export function contentDirty(
   draft: ExistingBindingDraft,
-  binding: ConnectorBindingRead,
+  binding: ConnectorBindingDetails,
 ): boolean {
   return (
     draft.scopeKey !== binding.scopeKey ||
-    !sameTriggers(draft.triggers, binding.triggers)
+    !sameTriggers(draft.triggers, draftFromBinding(binding).triggers)
   );
 }
 
@@ -394,11 +419,9 @@ const UNNAMED_PLACES: Readonly<Record<string, string>> = {
 
 /** What to call a place whose name can't be read: never its key. */
 export function unnamedPlace(provider: string, scopeKey: string): string {
-  const project =
-    provider === "gitlab" || provider === "sentry"
-      ? /^project:([0-9]+)$/u.exec(scopeKey)
-      : null;
-  if (project !== null) return unnamedGitlabProject(project[1]);
+  const project = /^project:([0-9]+)$/u.exec(scopeKey);
+  if (project !== null && provider === "gitlab") return UNNAMED_GITLAB_PROJECT;
+  if (project !== null && provider === "sentry") return `Project ${project[1]}`;
   const repository =
     provider === "github" ? /^repo:([0-9]+)$/u.exec(scopeKey) : null;
   if (repository !== null) return unnamedGithubRepository(repository[1]);
@@ -408,10 +431,11 @@ export function unnamedPlace(provider: string, scopeKey: string): string {
 }
 
 const TRIGGER_PARAMETER_LABELS: Readonly<Record<string, string>> = {
-  assigneeAccountIds: "Assignee account IDs",
+  assigneeAccountIds: "Assignee",
   toStatuses: "New status",
   stateTypes: "State type",
   urgencies: "Urgency",
+  priorityIds: "Priority",
   levels: "Level",
   rules: "Rule",
   emoji: "Emoji",

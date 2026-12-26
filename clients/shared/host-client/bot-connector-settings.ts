@@ -4,11 +4,15 @@
 import { z } from "zod";
 import {
   CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY,
+  CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
   CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
   CONNECTOR_USAGE_MORE_CAPABILITY,
   CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
+  CONNECTOR_USAGE_COMPUTER_CAPABILITY,
+  CONNECTOR_USAGE_PAUSED_CAPABILITY,
   CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
   connectorUsageResponseSchema,
+  type ConnectorBotComputer,
   type ConnectorUsageResponse,
 } from "@traycer/protocol/environment/connector-bindings";
 import {
@@ -54,6 +58,8 @@ import {
   connectorBotListResponseReaderSchema,
   connectorCountsQuerySchema,
   connectorCountsResponseReaderSchema,
+  connectorReceivedQuerySchema,
+  connectorReceivedResponseReaderSchema,
   connectorStandingAnswerReaderSchema,
   connectorStandingListResponseReaderSchema,
   connectorStandingWriteSchema,
@@ -61,6 +67,7 @@ import {
   type ConnectorBindingDetails,
   type ConnectorBotKey,
   type ConnectorEditableBot,
+  type ConnectorReceivedResponse,
   type ConnectorScopeCounts,
   type ConnectorStandingRow,
   type BotChannel,
@@ -91,6 +98,14 @@ import {
   type ChatServicesOfBot,
   type WaitingBot,
 } from "@traycer/protocol/environment/connector-chat-services";
+import {
+  jiraAppBotsResponseReaderSchema,
+  jiraAppConfirmSchema,
+  jiraAppDisconnectSchema,
+  jiraAppResponseReaderSchema,
+  type JiraAppBotsResponse,
+  type JiraAppState,
+} from "@traycer/protocol/environment/connector-jira-app";
 import {
   discordBotAddResponseReaderSchema,
   discordBotAddSchema,
@@ -165,13 +180,22 @@ import {
   connectorMentionsResponseSchema,
   connectorMentionUpdateSchema,
   type ConnectorChatMention,
-  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
-  type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
   type ConnectorMentionsResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
+import {
+  GITLAB_NAME_INVALID,
+  GITLAB_UNAVAILABLE,
+  gitlabBotAddSchema,
+  gitlabBotMentionsSchema,
+  gitlabBotQuerySchema,
+  gitlabBotRenameSchema,
+  gitlabBotResponseReaderSchema,
+  gitlabNameTakenSchema,
+  type GitlabBotResponse,
+} from "@traycer/protocol/environment/gitlab-bots";
 import {
   connectorWebhookAnswerReaderSchema,
   connectorWebhookConflictBodySchema,
@@ -260,6 +284,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     query: connectorCountsQuerySchema,
   }),
   z.strictObject({
+    op: z.literal("received.list"),
+    query: connectorReceivedQuerySchema,
+  }),
+  z.strictObject({
     op: z.literal("standing.list"),
     bot: connectorBotKeySchema,
   }),
@@ -323,6 +351,26 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("slack-app.disconnect"),
     write: slackAppDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.connect"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.confirm"),
+    write: jiraAppConfirmSchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-app.disconnect"),
+    write: jiraAppDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("jira-apps.list"),
+    environmentId: z.string().min(1),
   }),
   z.strictObject({
     op: z.literal("discord.servers"),
@@ -456,6 +504,17 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     op: z.literal("descriptors.list"),
     bot: connectorBotKeySchema,
   }),
+  z.strictObject({ op: z.literal("gitlab.get"), bot: gitlabBotQuerySchema }),
+  z.strictObject({ op: z.literal("gitlab.add"), write: gitlabBotAddSchema }),
+  z.strictObject({
+    op: z.literal("gitlab.rename"),
+    write: gitlabBotRenameSchema,
+  }),
+  z.strictObject({
+    op: z.literal("gitlab.mentions"),
+    write: gitlabBotMentionsSchema,
+  }),
+  z.strictObject({ op: z.literal("gitlab.remove"), bot: gitlabBotQuerySchema }),
   z.strictObject({
     op: z.literal("in-use.list"),
     query: connectorInUseQuerySchema,
@@ -552,6 +611,8 @@ export type BotConnectorSettingsAnswer =
       readonly bindings: ReadonlyArray<ConnectorBindingDetails>;
       readonly supportsPause: boolean;
       readonly proposalDecision?: ConnectorProposalDecision;
+      /** The bot's own, where the server says it. */
+      readonly computer?: ConnectorBotComputer | undefined;
     }
   | {
       readonly op: "bindings.allow";
@@ -584,6 +645,10 @@ export type BotConnectorSettingsAnswer =
       readonly op: "counts.list";
       /** One entry for each scope asked about, in the order asked. */
       readonly counts: ReadonlyArray<ConnectorScopeCounts>;
+    }
+  | {
+      readonly op: "received.list";
+      readonly page: ConnectorReceivedResponse;
     }
   | {
       readonly op: "standing.list";
@@ -634,6 +699,23 @@ export type BotConnectorSettingsAnswer =
   | ({ readonly op: "teams-app.submit" } & TeamsAppResponse)
   | ({ readonly op: "teams-app.disconnect" } & TeamsAppResponse)
   | {
+      readonly op: "jira-app.get";
+      readonly jiraApp: JiraAppState;
+    }
+  | {
+      readonly op: "jira-app.connect";
+      readonly jiraApp: JiraAppState;
+    }
+  | {
+      readonly op: "jira-app.confirm";
+      readonly jiraApp: JiraAppState;
+    }
+  | {
+      readonly op: "jira-app.disconnect";
+      readonly jiraApp: JiraAppState;
+    }
+  | ({ readonly op: "jira-apps.list" } & JiraAppBotsResponse)
+  | {
       readonly op: "discord.servers";
       /** Null when this server puts no bots into Discord servers. */
       readonly discord: DiscordServersResponse | null;
@@ -676,12 +758,8 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "mentions.list";
       readonly mentions: readonly ListedMentionChoice[];
-      /** Null when this server cannot connect a project from here. */
-      readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
       /** Null when this server's bots do not answer by name in chat. */
       readonly chatMentions: readonly ConnectorChatMention[] | null;
-      /** Null when this server does not list the connected projects. */
-      readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
       /** The bot was taken off GitHub. False from a server that doesn't say. */
       readonly githubRemoved: boolean;
       /** False for a bot's owner who may not change what it is connected to. */
@@ -746,6 +824,11 @@ export type BotConnectorSettingsAnswer =
       readonly op: "descriptors.list";
       readonly descriptors: ConnectorTriggerDescriptors;
     }
+  | { readonly op: "gitlab.get"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.add"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.rename"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.mentions"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.remove"; readonly gitlab: GitlabBotResponse }
   | {
       readonly op: "in-use.list";
       readonly items: ReadonlyArray<ConnectorInUseItem>;
@@ -795,6 +878,9 @@ export type BotConnectorSettingsAnswer =
  *                         accepts, or too large (400, 413 on a picture call).
  *  - `unsupported`      — an older server, which holds one audience for the
  *                         whole bot and none for a service (400 on that read).
+ *  - `gitlab_name_taken`   — somebody on GitLab has `username` (409).
+ *  - `gitlab_name_invalid` — GitLab takes this name from nobody (422).
+ *  - `gitlab_unavailable`  — GitLab didn't answer (503). Retryable.
  *  - `unavailable`      — transport, timeout, 5xx, or an answer this build
  *                         cannot read. Retryable.
  */
@@ -817,6 +903,9 @@ export type BotConnectorSettingsFailure =
     }
   | { readonly kind: "invalid" }
   | { readonly kind: "unsupported" }
+  | { readonly kind: "gitlab_name_taken"; readonly username: string }
+  | { readonly kind: "gitlab_name_invalid" }
+  | { readonly kind: "gitlab_unavailable" }
   | { readonly kind: "unavailable" };
 
 export type BotConnectorSettingsResult =
@@ -967,7 +1056,8 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         body: null,
       };
     case "counts.list": {
-      const { scopeKeys, levels, ...rest } = request.query;
+      const { scopeKeys, levels, serviceIds, priorityIds, ...rest } =
+        request.query;
       return {
         root: "connector-bindings",
         method: "GET",
@@ -976,7 +1066,19 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
           ...rest,
           scopeKey: scopeKeys,
           ...(levels === undefined ? {} : { level: levels }),
+          ...(serviceIds === undefined ? {} : { serviceId: serviceIds }),
+          ...(priorityIds === undefined ? {} : { priorityId: priorityIds }),
         },
+        body: null,
+      };
+    }
+    case "received.list": {
+      const { before, ...rest } = request.query;
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "received",
+        query: before === undefined ? rest : { ...rest, before },
         body: null,
       };
     }
@@ -1001,7 +1103,12 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         root: "connector-bindings",
         method: "DELETE",
         path: "standing",
-        query: request.query,
+        // It ends whatever connection the yes was for.
+        query: {
+          ...botQuery(request.query),
+          provider: request.query.provider,
+          action: request.query.action,
+        },
         body: null,
       };
     case "channels.list":
@@ -1071,6 +1178,46 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         root: "connector-bindings",
         method: "POST",
         path: "channels/slack-app/disconnect",
+        query: null,
+        body: request.write,
+      };
+    case "jira-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/jira-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "jira-app.connect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/jira-app/connect",
+        query: null,
+        body: request.bot,
+      };
+    case "jira-app.confirm":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/jira-app/confirm",
+        query: null,
+        body: request.write,
+      };
+    case "jira-apps.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "jira-apps",
+        query: { environmentId: request.environmentId },
+        body: null,
+      };
+    case "jira-app.disconnect":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/jira-app/disconnect",
         query: null,
         body: request.write,
       };
@@ -1321,6 +1468,33 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
+    case "gitlab.get":
+    case "gitlab.remove":
+      return {
+        root: "connector-bindings",
+        method: request.op === "gitlab.get" ? "GET" : "DELETE",
+        path: "gitlab",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "gitlab.add":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "gitlab",
+        query: null,
+        body: request.write,
+      };
+    case "gitlab.rename":
+    case "gitlab.mentions":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path:
+          request.op === "gitlab.rename" ? "gitlab/name" : "gitlab/mentions",
+        query: null,
+        body: request.write,
+      };
     case "in-use.list": {
       const { botChatId, ...owner } = request.query;
       return {
@@ -1508,6 +1682,10 @@ function answerOf(
         ),
       };
     }
+    case "received.list": {
+      const parsed = connectorReceivedResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, page: parsed.data } : null;
+    }
     case "standing.list": {
       const parsed = connectorStandingListResponseReaderSchema.safeParse(body);
       return parsed.success
@@ -1518,7 +1696,8 @@ function answerOf(
       const parsed = connectorStandingAnswerReaderSchema.safeParse(body);
       return parsed.success &&
         parsed.data.row.provider === request.write.provider &&
-        parsed.data.row.action === request.write.action
+        parsed.data.row.action === request.write.action &&
+        parsed.data.row.installKey === request.write.installKey
         ? { op: request.op, row: parsed.data.row }
         : null;
     }
@@ -1573,6 +1752,19 @@ function answerOf(
       return parsed.success
         ? { op: request.op, slackApp: parsed.data.slackApp }
         : null;
+    }
+    case "jira-app.get":
+    case "jira-app.connect":
+    case "jira-app.confirm":
+    case "jira-app.disconnect": {
+      const parsed = jiraAppResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, jiraApp: parsed.data.jiraApp }
+        : null;
+    }
+    case "jira-apps.list": {
+      const parsed = jiraAppBotsResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
     }
     case "discord.servers": {
       const parsed = discordServersResponseReaderSchema.safeParse(body);
@@ -1640,22 +1832,13 @@ function answerOf(
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const {
-        mentions,
-        scopeNames,
-        gitlabProjects,
-        chatMentions,
-        gitlabConnected,
-        removed,
-      } = parsed.data;
+      const { mentions, scopeNames, chatMentions, removed } = parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
         ? {
             op: request.op,
             mentions: withScopeNames(mentions, scopeNames),
-            gitlabProjects: gitlabProjects ?? null,
             chatMentions: chatMentions ?? null,
-            gitlabConnected: gitlabConnected ?? null,
             githubRemoved: removed === true,
             canEdit: parsed.data.canEdit !== false,
           }
@@ -1747,6 +1930,14 @@ function answerOf(
         ? { op: request.op, descriptors: parsed.data }
         : null;
     }
+    case "gitlab.get":
+    case "gitlab.add":
+    case "gitlab.rename":
+    case "gitlab.mentions":
+    case "gitlab.remove": {
+      const parsed = gitlabBotResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, gitlab: parsed.data } : null;
+    }
     case "in-use.list": {
       const parsed = connectorInUseResponseReaderSchema.safeParse(body);
       const { botChatId } = request.query;
@@ -1824,6 +2015,42 @@ function parsedText(text: string | null): unknown {
   }
 }
 
+/** The conflicts only GitLab answers. */
+function gitlabConflictOf(
+  request: BotConnectorSettingsRequest,
+  body: unknown,
+): BotConnectorSettingsFailure | null {
+  if (request.op !== "gitlab.rename") return null;
+  const taken = gitlabNameTakenSchema.safeParse(body);
+  if (taken.success)
+    return {
+      kind: "gitlab_name_taken",
+      username: taken.data.details.username,
+    };
+  return z.object({ code: z.literal(CONNECTOR_MENTION_STALE) }).safeParse(body)
+    .success
+    ? { kind: "stale" }
+    : null;
+}
+
+/** The conflicts only Telegram answers. */
+function telegramConflictOf(
+  request: BotConnectorSettingsRequest,
+  body: unknown,
+): BotConnectorSettingsFailure | null {
+  if (request.op === "telegram.claim") {
+    const limit = telegramBotLimitBodySchema.safeParse(body);
+    if (limit.success)
+      return { kind: "telegram_limit", count: limit.data.details.count };
+  }
+  if (
+    (request.op === "telegram.claim" || request.op === "telegram.attach") &&
+    telegramConnectedBodySchema.safeParse(body).success
+  )
+    return { kind: "telegram_connected" };
+  return request.op === "telegram.remove" ? { kind: "stale" } : null;
+}
+
 function conflictOf(
   request: BotConnectorSettingsRequest,
   body: unknown,
@@ -1843,21 +2070,10 @@ function conflictOf(
     )
       return { kind: "stale" };
   }
-  if (request.op === "telegram.claim") {
-    const limit = telegramBotLimitBodySchema.safeParse(body);
-    if (limit.success)
-      return { kind: "telegram_limit", count: limit.data.details.count };
-  }
-  if (
-    (request.op === "telegram.claim" || request.op === "telegram.attach") &&
-    telegramConnectedBodySchema.safeParse(body).success
-  )
-    return { kind: "telegram_connected" };
-  if (
-    request.op === "telegram.remove" ||
-    staleBodySchema.safeParse(body).success
-  )
-    return { kind: "stale" };
+  const own =
+    gitlabConflictOf(request, body) ?? telegramConflictOf(request, body);
+  if (own !== null) return own;
+  if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
   if (
     request.op === "mentions.update" &&
     z.object({ code: z.literal(CONNECTOR_BINDING_LIMIT) }).safeParse(body)
@@ -1895,6 +2111,24 @@ function conflictOf(
   return { kind: "unavailable" };
 }
 
+const gitlabFailureBodySchema = z.object({
+  code: z.enum([GITLAB_NAME_INVALID, GITLAB_UNAVAILABLE]),
+});
+
+function gitlabFailureOf(
+  status: number,
+  body: unknown,
+): BotConnectorSettingsFailure | null {
+  const parsed = gitlabFailureBodySchema.safeParse(body);
+  if (!parsed.success) return null;
+  const { code } = parsed.data;
+  if (status === 422 && code === GITLAB_NAME_INVALID)
+    return { kind: "gitlab_name_invalid" };
+  return status === 503 && code === GITLAB_UNAVAILABLE
+    ? { kind: "gitlab_unavailable" }
+    : null;
+}
+
 function isPictureCall(request: BotConnectorSettingsRequest): boolean {
   return request.op === "picture.stage" || request.op === "picture.update";
 }
@@ -1929,7 +2163,7 @@ function failureOf(
     case 409:
       return conflictOf(request, body);
     default:
-      return { kind: "unavailable" };
+      return gitlabFailureOf(status, body) ?? { kind: "unavailable" };
   }
 }
 
@@ -1947,6 +2181,8 @@ function notOfferedAnswer(
   switch (request.op) {
     case "slack-app.get":
       return { op: request.op, slackApp: { state: "unavailable" } };
+    case "jira-app.get":
+      return { op: request.op, jiraApp: { state: "unavailable" } };
     case "discord.servers":
       return { op: request.op, discord: null };
     case "teams-app.get":
@@ -1996,6 +2232,14 @@ function capabilityOf(op: BotConnectorSettingsRequest["op"]): string | null {
         CONNECTOR_USAGE_MORE_CAPABILITY,
         CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
         CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
+        CONNECTOR_USAGE_PAUSED_CAPABILITY,
+        CONNECTOR_USAGE_COMPUTER_CAPABILITY,
+        CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
+      ].join(",");
+    case "bindings.list":
+      return [
+        CONNECTOR_USAGE_COMPUTER_CAPABILITY,
+        CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
       ].join(",");
     case "channels.list":
       return CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY;

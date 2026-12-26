@@ -38,6 +38,7 @@ import {
   telegramConnected,
   telegramRead,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { GITLAB_EVENTS } from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import {
   openBotSettings,
   useBotSettingsDialogStore,
@@ -195,21 +196,35 @@ describe("the bot settings dialog's Channels section", () => {
     expect(opsOf(server, "bindings.update")).toEqual([]);
   });
 
-  it("keeps Connect open for an owner whose changes the server refuses", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      mayChange: false,
-      canEditMentions: false,
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "channels");
-    const add = await screen.findByRole("button", { name: "Add to Slack" });
-    await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
+  // Connectors says who can connect the service.
+  it.each([
+    { name: "Slack", catalogueId: "slack" },
+    { name: "GitLab", catalogueId: "gitlab" },
+  ])(
+    "opens Connectors on $name for an owner who may not change connectors",
+    async ({ name, catalogueId }) => {
+      connectorVisit.calls.length = 0;
+      const server = createServer({
+        channels: [NOT_CONNECTED_SLACK],
+        descriptors: [GITLAB_EVENTS],
+        gitlab: { connection: null, bot: null },
+        mayChange: false,
+        canEditMentions: false,
+      });
+      openDialogAtTab(server, OWNER_ID, false, "channels");
+      const add = await screen.findByRole("button", { name: `Add to ${name}` });
+      await waitFor(() => expect(add).toHaveProperty("disabled", false));
 
-    await user.click(add);
+      await userEvent.setup().click(add);
 
-    expect(await screen.findByTestId("connector-settings-visit")).toBeTruthy();
-  });
+      expect(
+        await screen.findByTestId("connector-settings-visit"),
+      ).toBeTruthy();
+      expect(connectorVisit.calls.at(-1)?.intent).toMatchObject({
+        catalogueId,
+      });
+    },
+  );
 
   it("keeps a Profile draft while switching tabs, and Cancel puts it back with no writes", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
@@ -937,6 +952,37 @@ describe("the bot settings dialog's Channels section", () => {
         },
       },
     ]);
+  });
+
+  it("puts the previous team selection back when Linear refuses the change", async () => {
+    const server = createServer({
+      channels: [NOT_CONNECTED_SLACK],
+      descriptors: [MENTIONED_LINEAR],
+      mentions: [{ provider: "linear", state: "everywhere", scopes: [] }],
+      options: [{ key: "team:1", label: "Web" }],
+      mentionsUpdateFailure: { kind: "not_found" },
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    const openLinear = async () => {
+      await user.click(
+        await within(dialog).findByRole("button", { name: "Linear" }),
+      );
+      return screen.findByRole("dialog", { name: "Linear" });
+    };
+    const menu = await openLinear();
+    await user.click(await within(menu).findByRole("button", { name: "Web" }));
+    await screen.findByText("Couldn't save Channels.");
+    await writesSettled();
+    expect(opsOf(server, "mentions.update")).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    const reopened = await openLinear();
+    expect(
+      within(reopened)
+        .getByRole("button", { name: "Web" })
+        .getAttribute("aria-pressed"),
+    ).toBe("false");
   });
 
   it("puts a rule back and says which field when a channel write fails", async () => {

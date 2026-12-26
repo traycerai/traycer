@@ -135,6 +135,8 @@ describe("TriggerProposalCard", () => {
     ["gitlab", "merge_request.opened", "All connected projects"],
     ["sentry", "issue.created", "All projects"],
     ["github", "issue_opened", "All repositories"],
+    ["atlassian", "issue_created", "All projects"],
+    ["not-known-yet", "thing_created", "All places"],
   ])(
     "names every place of %s, which the server calls all",
     (catalogueId, eventKind, place) => {
@@ -193,7 +195,7 @@ describe("TriggerProposalCard", () => {
 
     expect(screen.getByText("Atlassian (Jira, Confluence)")).toBeTruthy();
     expect(screen.getByText("New status: In Review")).toBeTruthy();
-    expect(screen.getByText("Assignee account IDs: acc-1, acc-2")).toBeTruthy();
+    expect(screen.getByText("Assignee: 2 people")).toBeTruthy();
     expect(screen.getByText("Issue priority: High")).toBeTruthy();
   });
 

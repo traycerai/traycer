@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  mentionListing,
   mentionNamesFollow,
   type MentionListing,
 } from "@/components/task-bots/bot-channels/mention-model";
@@ -41,24 +42,11 @@ export function useRenamedBotMentionsQuery(
       refetchInterval: (query) =>
         query.state.data === true ? false : RENAMED_MENTIONS_POLL_MS,
       queryFn: async ({ signal }) => {
-        const {
-          mentions,
-          gitlabProjects,
-          chatMentions,
-          gitlabConnected,
-          githubRemoved,
-          canEdit,
-        } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
+        const listing = mentionListing(
+          await sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
+        );
         // A refresh drops this read, whose answer may predate a write.
         signal.throwIfAborted();
-        const listing = {
-          mentions,
-          gitlabProjects,
-          chatMentions,
-          gitlabConnected,
-          githubRemoved,
-          canEdit,
-        };
         client.setQueryData<MentionListing>(
           botConnectorQueryKeys.mentions(viewer, bot),
           listing,

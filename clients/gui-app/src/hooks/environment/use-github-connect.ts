@@ -352,6 +352,7 @@ export function useGithubConnect(
         current: () =>
           held.current === action && shownStill() && read.accessCurrent(),
         lifetime: shownStill,
+        needsBots: true,
         target: {
           kind: "github",
           row: press.row,

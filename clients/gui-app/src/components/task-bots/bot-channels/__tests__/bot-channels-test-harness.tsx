@@ -1,9 +1,10 @@
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import { useState, type ComponentProps, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
 import { useGithubChannel } from "@/components/task-bots/bot-channels/github/use-github-channel";
+import { useGitlabChannel } from "@/components/task-bots/bot-channels/gitlab/use-gitlab-channel";
 import { useDiscordRows } from "@/components/task-bots/bot-channels/discord/use-discord-rows";
 import { useSlackRow } from "@/components/task-bots/bot-channels/use-slack-row";
 import { useBotMentions } from "@/components/task-bots/bot-channels/use-bot-mentions";
@@ -78,7 +79,7 @@ function Harness(props: HarnessOptions): ReactNode {
     onRename: () => undefined,
     onHandle: () => form.setPanel("slack"),
   });
-  const onConnect: ComponentProps<typeof BotChannelsSection>["onConnect"] = (
+  const connect: NonNullable<HarnessOptions["onConnect"]> = (
     provider,
     success,
   ) => {
@@ -102,10 +103,18 @@ function Harness(props: HarnessOptions): ReactNode {
         then();
       }),
     onConnect: (connected) =>
-      onConnect("github", () => {
+      connect("github", () => {
         mentions.retry();
         connected();
       }),
+  });
+  const gitlab = useGitlabChannel({
+    bot: form.bot,
+    hostId: props.hostId,
+    writable: form.editsBot && !props.saving,
+    mayChange: form.canEdit && mentions.canEdit,
+    sandboxRemoved: removed,
+    openConnectors: (connected) => connect("gitlab", connected),
   });
   const discord = useDiscordRows({
     bot: form.bot,
@@ -124,6 +133,7 @@ function Harness(props: HarnessOptions): ReactNode {
   return (
     <>
       <BotChannelsSection
+        hostId={props.hostId}
         slack={slack}
         github={github}
         discord={discord}
@@ -132,8 +142,9 @@ function Harness(props: HarnessOptions): ReactNode {
         profile={props.botName}
         disabled={props.saving}
         sandboxRemoved={removed}
+        gitlab={gitlab}
         onRename={props.onRename}
-        onConnect={onConnect}
+        onConnect={connect}
       />
       {github.windows}
       <span>{read}</span>

@@ -1419,6 +1419,23 @@ describe("GitHub refusal labels", () => {
     expect(answer.result).toEqual(bare(mismatch));
   });
 
+  it("keeps the accounts, the place and the approval link of a service's refusal", async () => {
+    const refusal = {
+      kind: "refused",
+      code: "connector_provider_refused",
+      reason: "app_not_installed",
+      workspaceLabel: "Acme",
+      approvalUrl: "https://pagerduty.example/install",
+      accounts: { signedIn: "globex", connected: "acme" },
+    };
+    const { cloud } = fakeCloud(() => envelope(refusal, PHASE_ID));
+    const answer = await redeemConnectorReturn(cloud, target, {
+      verifier: PROOF,
+      proof: { kind: "receipt", receipt: PROOF },
+    });
+    expect(answer.result).toEqual(refusal);
+  });
+
   it("keeps the refusal when the label is misplaced or not a GitHub login", async () => {
     for (const result of [
       { ...mismatch, accountLogin: "traycerai" },

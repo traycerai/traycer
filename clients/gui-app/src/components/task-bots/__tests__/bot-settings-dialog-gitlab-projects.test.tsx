@@ -3,7 +3,6 @@ import {
   KEY,
   dialogState,
   openDialog,
-  openDialogAtTab,
   saveButton,
   setupDialogChannelsHooks,
   writesSettled,
@@ -29,14 +28,22 @@ import {
 } from "@/components/task-bots/bot-triggers/__tests__/bot-triggers-test-support";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
-import type { ConnectorGitlabConnected } from "@traycer/protocol/environment/connector-mentions";
+import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import {
+  buttonNamed,
   createServer,
   ENABLED_SLACK,
-  NOT_CONNECTED_SLACK,
+  GITLAB_CONNECTION,
+  gitlabBot,
   isChecked,
   opsOf,
+  type GitlabBot,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  onGitlab,
+  openRowMenu,
+} from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
 
 setupDialogChannelsHooks();
@@ -67,6 +74,41 @@ async function openHandAuthoredTrigger(
   await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
   await openService(service);
 }
+
+describe("a bot's GitLab for an owner who may not change its connectors", () => {
+  // GitLab is the only service here, so nothing else asks what may be changed.
+  function readOnlyServer(bot: GitlabBot | null): Server {
+    return createServer({
+      channels: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      gitlab: { connection: GITLAB_CONNECTION, bot },
+      canEditMentions: false,
+    });
+  }
+
+  it("offers only the copy of its name", async () => {
+    const user = userEvent.setup();
+    openDialog(readOnlyServer(gitlabBot({})), OWNER_ID, false);
+    const menu = await openRowMenu(user);
+
+    await waitFor(() =>
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((item) => item.textContent),
+      ).toEqual(["Copy @reviewer-acme"]),
+    );
+  });
+
+  it("holds the tile that would add the bot at once", async () => {
+    openDialog(readOnlyServer(null), OWNER_ID, false);
+
+    await screen.findByRole("button", { name: "Add to GitLab" });
+    await waitFor(() =>
+      expect(buttonNamed("Add to GitLab").disabled).toBe(true),
+    );
+  });
+});
 
 describe("bot settings dialog GitLab project selection and recovery", () => {
   it("keeps Save off until a ticked event has a project, and on Profile for a name another bot has", async () => {
@@ -214,84 +256,35 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
   });
 
-  it("puts a narrowed project back when GitLab refuses it", async () => {
-    const server = createServer({
-      channels: [NOT_CONNECTED_SLACK],
-      descriptors: [
-        {
-          ...GITLAB_DESCRIPTOR,
-          bindingSchema: {
-            ...GITLAB_DESCRIPTOR.bindingSchema,
-            mentionScope: {
-              key: "all",
-              label: "All connected projects",
-              narrowKind: "project",
-            },
-          },
-        },
-      ],
-      mentions: [{ provider: "gitlab", state: "everywhere", scopes: [] }],
-      optionsByScopeKind: {
-        "mention-project": [{ key: "project:43", label: "acme/two" }],
-      },
-      mentionsUpdateFailure: { kind: "not_found" },
-    });
-    const user = userEvent.setup();
-    openDialogAtTab(server, OWNER_ID, false, "channels");
-    const dialog = await screen.findByRole("dialog");
-    const openGitlab = async () => {
-      await user.click(
-        await within(dialog).findByRole("button", { name: "GitLab" }),
+  it.each([
+    { listed: "acme/web", scopeName: "acme/old-web", shown: "acme/web" },
+    { listed: null, scopeName: "acme/web", shown: "acme/web" },
+    { listed: "", scopeName: "acme/web", shown: "acme/web" },
+    { listed: null, scopeName: null, shown: "1 project" },
+  ])(
+    "calls a stored trigger's project, listed as $listed and saved as $scopeName, $shown",
+    async ({ listed, scopeName, shown }) => {
+      const server = createServer({
+        channels: [],
+        descriptors: [GITLAB_DESCRIPTOR],
+        bindings: [{ ...gitlabTrigger("b1", "project:90224659"), scopeName }],
+        options:
+          listed === null ? [] : [{ key: "project:90224659", label: listed }],
+      });
+      const user = userEvent.setup();
+      openDialog(server, OWNER_ID, false);
+      const dialog = await screen.findByRole("dialog");
+      await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
+      const list = within(
+        await screen.findByRole("list", { name: "Event triggers" }),
       );
-      return screen.findByRole("dialog", { name: "GitLab" });
-    };
-    const menu = await openGitlab();
-    await user.click(
-      await within(menu).findByRole("button", { name: "acme/two" }),
-    );
-    await screen.findByText("Couldn't save Channels.");
-    await writesSettled();
-    expect(opsOf(server, "mentions.update")).toHaveLength(1);
-    await user.keyboard("{Escape}");
-    const reopened = await openGitlab();
-    expect(
-      within(reopened)
-        .getByRole("button", { name: "acme/two" })
-        .getAttribute("aria-pressed"),
-    ).toBe("false");
-  });
 
-  it("reads a stored trigger's unlisted, unnamed project as one project", async () => {
-    const server = createServer({
-      channels: [],
-      descriptors: [GITLAB_DESCRIPTOR],
-      bindings: [
-        {
-          ...stored({
-            id: "b1",
-            provider: "gitlab",
-            installKey: "GL1",
-            scopeKey: "project:42",
-            triggers: [{ kind: "issue.opened", parameters: {} }],
-          }),
-          ...KEY,
-        },
-      ],
-      options: [],
-    });
-    const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false);
-    const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("tab", { name: "Triggers" }));
-    const list = within(
-      await screen.findByRole("list", { name: "Event triggers" }),
-    );
+      expect(await list.findByText(`${shown} · Issue opened`)).toBeTruthy();
+      expect(list.queryByText(/90224659/u)).toBeNull();
+    },
+  );
 
-    expect(await list.findByText("1 project · Issue opened")).toBeTruthy();
-    expect(list.queryByText(/42/)).toBeNull();
-  });
-
-  it("reads a new trigger's nameless project as its number, one that left the list included", async () => {
+  it("shows no number for a new trigger's nameless project, one that left the list included", async () => {
     const server = createServer({
       channels: [],
       descriptors: [GITLAB_DESCRIPTOR],
@@ -311,14 +304,14 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
       await screen.findByRole("group", { name: "New GitLab trigger" }),
     );
     const scope = await card.findByTestId("bot-trigger-scope-gitlab");
-    await choosePlace(user, "gitlab", "Project 43");
+    await choosePlace(user, "gitlab", "A project");
     await choosePlace(user, "gitlab", "acme/web");
     await user.click(card.getByRole("checkbox", { name: "Issue opened" }));
 
     server.state.options = [{ key: "project:43", label: "" }];
     await dialogState.queryClient.invalidateQueries();
 
-    await waitFor(() => expect(scope.textContent).toBe("Project 44"));
+    await waitFor(() => expect(scope.textContent).toBe("A project"));
   });
 
   it("reads on to the next page, with no empty notice, when the first project is there", async () => {
@@ -545,8 +538,7 @@ describe("bot settings dialog GitLab project selection and recovery", () => {
   );
 });
 
-/** GitLab as a mention service too, so the dialog reads its connected projects. */
-const LISTED_GITLAB: ConnectorTriggerDescriptor = {
+const TWO_EVENT_GITLAB: ConnectorTriggerDescriptor = {
   ...GITLAB_DESCRIPTOR,
   bindingSchema: {
     ...GITLAB_DESCRIPTOR.bindingSchema,
@@ -561,16 +553,25 @@ const LISTED_GITLAB: ConnectorTriggerDescriptor = {
         requiresExistingConversation: false,
       },
     ],
-    mentionScope: {
-      key: "all",
-      label: "All connected projects",
-      narrowKind: "project",
-    },
   },
 };
 
-function connected(id: number): ConnectorGitlabConnected {
-  return { installKey: "GL1", scopeKey: `project:${id}`, state: "ready" };
+/** A bot not on GitLab, over a connection that names these of `count` projects. */
+function gitlabNaming(
+  ids: readonly string[],
+  count: number,
+): GitlabBotResponse {
+  return {
+    connection: {
+      ...GITLAB_CONNECTION,
+      projects: {
+        all: false,
+        count,
+        connected: ids.map((id) => ({ id, label: `acme/${id}` })),
+      },
+    },
+    bot: null,
+  };
 }
 
 function gitlabTrigger(id: string, scopeKey: string) {
@@ -592,61 +593,116 @@ async function triggersTab(user: UserEvent): Promise<HTMLElement> {
   return dialog;
 }
 
+describe("where a new GitLab trigger starts", () => {
+  const web = { projectId: "1", label: "Sample project", connected: true };
+  const infra = { projectId: "2", label: "Other project", connected: true };
+
+  it.each<{
+    name: string;
+    mentions: "all" | (typeof web)[];
+    starts: string;
+  }>([
+    {
+      name: "at the one project the bot is kept to",
+      mentions: [infra],
+      starts: "Other project",
+    },
+    {
+      name: "unchosen when the bot is kept to several",
+      mentions: [web, infra],
+      starts: "Choose a project",
+    },
+    {
+      name: "unchosen when the bot hears every project",
+      mentions: "all",
+      starts: "Choose a project",
+    },
+  ])("is $name", async ({ mentions, starts }) => {
+    const server = createServer({
+      channels: [],
+      bindings: [],
+      descriptors: [GITLAB_DESCRIPTOR],
+      options: [
+        { key: "project:1", label: "Sample project" },
+        { key: "project:2", label: "Other project" },
+      ],
+      gitlab: onGitlab(gitlabBot({ mentions })),
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false);
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("button", { name: "GitLab settings" });
+
+    await openHandAuthoredTrigger(user, dialog, "GitLab");
+
+    const scope = await within(dialog).findByTestId("bot-trigger-scope-gitlab");
+    await waitFor(() => expect(scope.textContent).toBe(starts));
+  });
+});
+
 describe("a stored trigger on a GitLab project that is off the list", () => {
   it.each([
-    { listed: "lists", gitlabConnected: [connected(43)], notes: 1 },
-    { listed: "cannot list", gitlabConnected: null, notes: 0 },
-  ])(
-    "has $notes note when the server $listed the connected projects",
-    async ({ gitlabConnected, notes }) => {
-      const server = createServer({
-        channels: [],
-        descriptors: [LISTED_GITLAB, SENTRY_DESCRIPTOR],
-        mentions: [{ provider: "gitlab", state: "everywhere", scopes: [] }],
-        gitlabConnected,
-        bindings: [
-          gitlabTrigger("b1", "project:42"),
-          gitlabTrigger("b2", "project:43"),
-          gitlabTrigger("b3", "all"),
-          {
-            ...stored({
-              id: "b4",
-              provider: "sentry",
-              installKey: "S1",
-              scopeKey: "project:7",
-              triggers: [{ kind: "issue.resolved", parameters: {} }],
-            }),
-            ...KEY,
-          },
-        ],
-        options: [],
-      });
-      const user = userEvent.setup();
-      openDialog(server, OWNER_ID, false);
-      const dialog = await triggersTab(user);
-      await within(dialog).findByTestId("bot-trigger-remove-b4");
-      await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
-
-      const shown = within(dialog).queryAllByText("Not connected");
-      expect(shown).toHaveLength(notes);
-      for (const note of shown)
-        expect(note.closest("li")).toBe(
-          within(dialog).getByTestId("bot-trigger-remove-b1").closest("li"),
-        );
+    {
+      server: "names every connected project",
+      gitlab: gitlabNaming(["43"], 1),
+      notes: 1,
     },
-  );
+    {
+      server: "names only some of them",
+      gitlab: gitlabNaming(["43"], 2),
+      notes: 0,
+    },
+    {
+      server: "is from before a bot had a name on GitLab",
+      gitlab: null,
+      notes: 0,
+    },
+  ])("has $notes note when the server $server", async ({ gitlab, notes }) => {
+    const server = createServer({
+      channels: [],
+      descriptors: [TWO_EVENT_GITLAB, SENTRY_DESCRIPTOR],
+      gitlab,
+      bindings: [
+        { ...gitlabTrigger("b1", "project:42"), scopeName: "acme/old" },
+        gitlabTrigger("b2", "project:43"),
+        gitlabTrigger("b3", "all"),
+        {
+          ...stored({
+            id: "b4",
+            provider: "sentry",
+            installKey: "S1",
+            scopeKey: "project:7",
+            triggers: [{ kind: "issue.resolved", parameters: {} }],
+          }),
+          ...KEY,
+        },
+      ],
+      options: [],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false);
+    const dialog = await triggersTab(user);
+    await within(dialog).findByTestId("bot-trigger-remove-b4");
+    await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
+
+    const shown = within(dialog).queryAllByText("Not connected");
+    expect(shown).toHaveLength(notes);
+    for (const note of shown)
+      expect(note.closest("li")).toBe(
+        within(dialog).getByTestId("bot-trigger-remove-b1").closest("li"),
+      );
+  });
 
   it.each([
-    { after: "lists it", gitlabConnected: [connected(42)], notes: 0 },
-    { after: "still leaves it out", gitlabConnected: [], notes: 1 },
+    { after: "lists it", gitlab: gitlabNaming(["42"], 1), notes: 0 },
+    { after: "still leaves it out", gitlab: gitlabNaming([], 0), notes: 1 },
   ])(
     "has $notes note after its save, when the server then $after",
-    async ({ gitlabConnected, notes }) => {
+    async ({ gitlab, notes }) => {
       const server = createServer({
         channels: [],
-        descriptors: [LISTED_GITLAB],
-        mentions: [{ provider: "gitlab", state: "everywhere", scopes: [] }],
-        gitlabConnected: [],
+        descriptors: [TWO_EVENT_GITLAB],
+        gitlab: gitlabNaming([], 0),
         bindings: [gitlabTrigger("b1", "project:42")],
         options: [],
       });
@@ -660,7 +716,7 @@ describe("a stored trigger on a GitLab project that is off the list", () => {
         within(dialog).getByRole("checkbox", { name: "Issue closed" }),
       );
 
-      server.state.gitlabConnected = gitlabConnected;
+      server.state.gitlab = gitlab;
       await user.click(formSaveButton());
       await waitFor(() => {
         expect(opsOf(server, "bindings.update")).toHaveLength(1);
@@ -713,7 +769,7 @@ describe("saving a changed GitLab trigger", () => {
     async ({ service, event, invalidated }) => {
       const server = createServer({
         channels: [],
-        descriptors: [LISTED_GITLAB, TWO_EVENT_SENTRY],
+        descriptors: [TWO_EVENT_GITLAB, TWO_EVENT_SENTRY],
         bindings: [
           service === "GitLab"
             ? gitlabTrigger("b1", "project:42")

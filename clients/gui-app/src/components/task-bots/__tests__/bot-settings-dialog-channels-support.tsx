@@ -41,6 +41,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { BotConnectorSettingsResult } from "@traycer-clients/shared/host-client/bot-connector-settings";
 
 /** Linear with mentions that can be narrowed to a team. */
@@ -278,6 +279,8 @@ export const dialogState: {
   ownedByViewer: boolean;
   /** Whether the task holds a second bot, so this one may be archived. */
   secondBot: boolean;
+  /** The task's further chats, such as the bot's workers. */
+  otherChats: ReadonlyArray<ChatProjection>;
   /** What the person may do in the task; null: only look. */
   role: "owner" | null;
 } = {
@@ -285,6 +288,7 @@ export const dialogState: {
   storedAppearance: null,
   ownedByViewer: true,
   secondBot: false,
+  otherChats: [],
   role: "owner",
 };
 
@@ -308,6 +312,7 @@ function warmTask(ownerId: string | null): void {
           }),
         ]
       : []),
+    ...dialogState.otherChats,
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -432,6 +437,7 @@ export function setupDialogChannelsHooks(): void {
     dialogState.storedAppearance = null;
     dialogState.ownedByViewer = true;
     dialogState.secondBot = false;
+    dialogState.otherChats = [];
     host.archived = [];
     host.renames = [];
     host.onRename = () => undefined;

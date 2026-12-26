@@ -266,7 +266,12 @@ export function githubConnectRefusalView(
     default: {
       const { line, retry } = connectorFailureLine(
         { code, reason: null, approvalUrl: null },
-        { catalogueId: "github", name: "GitHub", environment: null },
+        {
+          catalogueId: "github",
+          name: "GitHub",
+          environment: null,
+          connectorsUrl: null,
+        },
       );
       return failed(line, {
         // The list is read again: what it showed no longer stands.

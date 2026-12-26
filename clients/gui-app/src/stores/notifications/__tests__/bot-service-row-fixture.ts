@@ -9,7 +9,8 @@ export function botServiceEntry(input: {
   readonly stop: Pick<
     HostNotificationBotServicePayload,
     "cause" | "account" | "providerId" | "profileId"
-  >;
+  > &
+    Partial<Pick<HostNotificationBotServicePayload, "service">>;
 }): HostNotificationFeedEntry {
   const { epicId, chatId, updatedAt, stop } = input;
   const id = `bot-service-${chatId}-${stop.cause}`;

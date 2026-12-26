@@ -223,6 +223,7 @@ function FailedAttemptRow(
     catalogueId: "github",
     name: "GitHub",
     environment: props.environment,
+    connectorsUrl: null,
   });
   return (
     <GithubStatusRow
@@ -238,6 +239,7 @@ function FailedAttemptRow(
           {message === null ? null : (
             <CopyMessageButton
               look="row"
+              shown={false}
               message={message}
               label={CONNECTOR_LIST_COPY.copyMessage}
               describedBy={undefined}
@@ -293,6 +295,7 @@ function DirectConnectRow(
           {message === null ? null : (
             <CopyMessageButton
               look="row"
+              shown={false}
               message={message}
               label={CONNECTOR_LIST_COPY.copyMessage}
               describedBy={undefined}

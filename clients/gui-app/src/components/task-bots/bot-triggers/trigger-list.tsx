@@ -17,6 +17,7 @@ import {
 } from "@/hooks/bot-triggers/use-bot-triggers";
 import type { ListedTrigger } from "@/hooks/bot-triggers/use-listed-triggers";
 import type { TriggerChange } from "@/hooks/bot-triggers/use-trigger-changes";
+import { useDisconnectedServices } from "@/hooks/bot-triggers/use-disconnected-services";
 import { useMayChangeConnectors } from "@/hooks/environment/use-may-change-connectors";
 
 /** The bot's triggers, those of every service in one list. */
@@ -60,30 +61,39 @@ export function TriggerList(props: {
     props.hostId,
     ended.length > 0 && !sandboxRemoved && !props.readOnly,
   );
+  const disconnected = useDisconnectedServices(props.hostId, ended.length > 0);
   if (rows.length === 0) return null;
   return (
     <>
       {ended.map((service) => {
         const { serviceName } = serviceLabels(service);
+        const byPerson = disconnected.has(service.provider);
+        const action = byPerson ? "Connect" : "Reconnect";
         return (
           <div
             key={serviceDraftKey(service.provider, service.installKey ?? "")}
             className="flex min-w-0 items-center justify-between gap-2"
           >
-            <FailedLine
-              text={`${serviceName} access ended`}
-              className={undefined}
-            />
+            {byPerson ? (
+              <p className="min-w-0 text-ui-sm text-muted-foreground">
+                {`${serviceName} isn't connected`}
+              </p>
+            ) : (
+              <FailedLine
+                text={`${serviceName} access ended`}
+                className={undefined}
+              />
+            )}
             {mayReconnect && !props.readOnly ? (
               <Button
                 type="button"
                 size="sm"
                 className="shrink-0 pointer-coarse:min-h-11"
-                aria-label={`Reconnect ${serviceName}`}
+                aria-label={`${action} ${serviceName}`}
                 disabled={disabled}
                 onClick={() => props.onReconnect(service.provider)}
               >
-                Reconnect
+                {action}
               </Button>
             ) : null}
           </div>
@@ -97,10 +107,12 @@ export function TriggerList(props: {
           <TriggerRow
             key={item.binding.id}
             bot={props.bot}
+            hostId={props.hostId}
             item={item}
             service={service}
             live={!sandboxRemoved && !accessEnded(service)}
-            shown={props.readsHeld ? false : props.shown}
+            shown={props.shown}
+            namesHeld={props.readsHeld}
             readOnly={props.readOnly}
             supportsPause={controller.supportsPause}
             projectOff={props.projectOff(item.binding)}

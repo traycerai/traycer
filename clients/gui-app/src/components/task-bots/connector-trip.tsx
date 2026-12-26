@@ -153,6 +153,7 @@ export function ConnectorTrip(props: {
     catalogueId,
     name,
     environment: environmentName(environment),
+    connectorsUrl: null,
   };
   const known = environment !== undefined && service !== undefined;
   const unknowable =

@@ -1,5 +1,6 @@
 import { use, type ReactNode } from "react";
 import { Bot } from "lucide-react";
+import { isConnectionNote } from "@/components/chat/external-sender-label";
 import { CourierRowAuthorsContext } from "@/components/courier/courier-thread-context";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
@@ -106,11 +107,14 @@ export function CourierRowAuthor(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { rowKey, message, marks, children } = props;
-  const bot = marks.group && message.role === "assistant";
+  // The bot says it, on a row that ends the run before it and joins none.
+  const note = isConnectionNote(message);
+  const bot = marks.group && (note || message.role === "assistant");
   const author = useRowAuthor(message.id);
   const other = marks.group && marks.otherPersonRows.has(rowKey);
   const mark = authorMark(bot, other);
-  const opensRun = marks.authorStart.has(rowKey);
+  const opensRun = note || marks.authorStart.has(rowKey);
+  const botOpens = bot && opensRun;
   const memberId = marks.otherPersonRows.get(rowKey) ?? null;
   // The card of a message from Slack or another service names its author itself.
   const named =
@@ -126,7 +130,7 @@ export function CourierRowAuthor(props: {
           !besideFaces(marks.group, message, mark) && "hidden",
         )}
       >
-        {bot && opensRun ? <CourierRowBotFace author={author} /> : null}
+        {botOpens ? <CourierRowBotFace author={author} /> : null}
         {other && opensRun ? (
           <CourierPersonAvatar
             message={message}
@@ -139,7 +143,7 @@ export function CourierRowAuthor(props: {
         {named ? (
           <CourierPersonNameLine message={message} memberId={memberId} />
         ) : null}
-        {bot && opensRun ? <CourierChatNameLine chatId={author} /> : null}
+        {botOpens ? <CourierChatNameLine chatId={author} /> : null}
         <CourierOtherPersonContext value={other}>
           {children}
         </CourierOtherPersonContext>

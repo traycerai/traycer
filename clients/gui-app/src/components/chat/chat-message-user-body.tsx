@@ -14,6 +14,7 @@ import {
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
 import { useSampledNow } from "@/lib/relative-time";
+import { ConnectionNote } from "@/components/chat/connection-note";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import { ReplyQuoteEditCard } from "@/components/courier/courier-reply-edit";
 import { useReplyQuoteEdit } from "@/components/courier/use-reply-quote-edit";
@@ -132,25 +133,40 @@ import {
   useCourierChatScope,
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
+import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import { CourierQuietLine } from "@/components/courier/courier-quiet-line";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import { CourierPersonMessageReaction } from "@/components/courier/courier-reaction-marks";
 import { useOutsideFoldBox } from "@/components/courier/outside-fold-box";
 import { ConversationWords } from "@/components/chat/conversation-words";
 import { externalBatchContent } from "@/components/chat/external-batch-content";
-import { ExternalEventCard } from "@/components/chat/external-event-card";
+import {
+  hasOpenCard,
+  missedIncidentsOf,
+  type MissedIncidents,
+} from "@/components/chat/missed-incidents";
+import { MissedIncidentsCard } from "@/components/chat/missed-incidents-view";
+import {
+  ExternalEventCard,
+  IncidentsCard,
+  TriedEventCard,
+} from "@/components/chat/external-event-card";
 import {
   drawnExternalEvent,
+  drawnTriedEvent,
   externalBatchLine,
-  externalHeadDetail,
+  externalHead,
   externalNoteSentence,
   externalSenderName,
   isOutsidePerson,
+  isConnectionNote,
   isExternalNoteLine,
   omittedSlackFileNames,
   slackSenderName,
   type ExternalEvent,
+  userMessageShownSentAt,
 } from "@/components/chat/external-sender-label";
+import { NumberedPlace } from "@/components/chat/numbered-place";
 import { outsideBotName, useOutsideBot } from "@/components/chat/outside-bot";
 import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
@@ -342,6 +358,15 @@ export function UserMessageBody({
     );
   }
 
+  const tried = drawnTriedEvent(message);
+  if (tried !== null) {
+    return (
+      <EventCardColumn>
+        <TriedEventCard messageId={message.id} tried={tried} />
+      </EventCardColumn>
+    );
+  }
+
   if (message.slackMessage !== undefined) {
     return (
       <>
@@ -403,11 +428,23 @@ interface ExternalMessageProps {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
 }
 
-/** An outside message: an event's card, the line of several, or its text. */
+/** An outside message: an event's card, one of many, the line of several, or its text. */
 function ExternalMessageView(props: ExternalMessageProps): ReactNode {
   const { message, external } = props;
   const courierSkin = useCourierSkin();
   const otherPerson = useCourierOtherPerson();
+  const incidents = courierIncidentsOf(message);
+  if (incidents !== null) {
+    return (
+      <EventCardColumn>
+        <IncidentsCard
+          messageId={message.id}
+          provider={external.sender.provider}
+          incidents={incidents}
+        />
+      </EventCardColumn>
+    );
+  }
   const event = drawnExternalEvent(message);
   if (event !== null) {
     return (
@@ -415,6 +452,16 @@ function ExternalMessageView(props: ExternalMessageProps): ReactNode {
         message={message}
         sender={external.sender}
         event={event}
+      />
+    );
+  }
+  const missed = missedIncidentsOf(message);
+  if (missed !== null) {
+    return (
+      <MissedIncidentsView
+        message={message}
+        provider={external.sender.provider}
+        missed={missed}
       />
     );
   }
@@ -428,40 +475,92 @@ function ExternalMessageView(props: ExternalMessageProps): ReactNode {
     );
   }
   return (
-    <ExternalBatchDisplayView
-      message={message}
-      provider={external.sender.provider}
-      line={line}
-    />
+    <CourierOtherPersonContext value>
+      <ExternalBatchDisplayView
+        messageId={message.id}
+        provider={external.sender.provider}
+        line={line}
+      >
+        <UserMessageDisplayView message={message} actions={null} batch />
+      </ExternalBatchDisplayView>
+    </CourierOtherPersonContext>
   );
 }
 
-/** Several events told in one message: one quiet line that opens to its text. */
-function ExternalBatchDisplayView(props: {
+/** Incidents nobody was told of in time: a card of the open ones over the line of the rest. */
+function MissedIncidentsView(props: {
   readonly message: ChatMessageModel;
   readonly provider: string;
-  readonly line: string;
+  readonly missed: MissedIncidents;
 }): ReactNode {
-  const { message, provider, line } = props;
-  const [open, setOpen] = useOpenedByFind(
-    useCardFind(message.id),
-    useState(false),
-  );
+  const { provider, missed } = props;
+  const messageId = props.message.id;
   return (
     <CourierOtherPersonContext value>
       <div className="flex w-full min-w-0 flex-col gap-1.5">
-        <CourierQuietLine
-          provider={provider}
-          text={line}
-          findUnitId={chatFindMessageSenderUnitId(message.id)}
-          onOpen={() => setOpen(!open)}
-          expanded={open}
-        />
-        {open ? (
-          <UserMessageDisplayView message={message} actions={null} batch />
+        {hasOpenCard(missed) ? (
+          <MissedIncidentsCard
+            messageId={messageId}
+            provider={provider}
+            kind="open"
+            incidents={missed.open}
+            more={missed.openMore}
+          />
         ) : null}
+        {missed.resolvedLine === null ? null : (
+          <ExternalBatchDisplayView
+            messageId={messageId}
+            provider={provider}
+            line={missed.resolvedLine}
+          >
+            <MissedIncidentsCard
+              messageId={messageId}
+              provider={provider}
+              kind="resolved"
+              incidents={missed.resolved}
+              more={missed.resolvedMore}
+            />
+          </ExternalBatchDisplayView>
+        )}
       </div>
     </CourierOtherPersonContext>
+  );
+}
+
+/** A card nobody in this chat wrote, where the others' messages stand. */
+function EventCardColumn(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <CourierOtherPersonContext value>
+      <div className="w-full max-w-160 min-w-0 self-start">
+        {props.children}
+      </div>
+    </CourierOtherPersonContext>
+  );
+}
+
+/** Several events told in one message: one quiet line that opens to them. */
+function ExternalBatchDisplayView(props: {
+  readonly messageId: string;
+  readonly provider: string;
+  readonly line: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { messageId, provider, line } = props;
+  const [open, setOpen] = useOpenedByFind(
+    useCardFind(messageId),
+    useState(false),
+  );
+  return (
+    <div className="flex w-full min-w-0 flex-col gap-1.5">
+      <CourierQuietLine
+        provider={provider}
+        text={line}
+        findUnitId={chatFindMessageSenderUnitId(messageId)}
+        onOpen={() => setOpen(!open)}
+        expanded={open}
+      />
+      {open ? props.children : null}
+    </div>
   );
 }
 
@@ -475,6 +574,10 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
     );
   }
   const { note } = external;
+  if (note !== undefined && isConnectionNote(message))
+    return (
+      <ConnectionNote messageId={message.id} external={external} note={note} />
+    );
   const senderUnitId = chatFindMessageSenderUnitId(message.id);
   const line = isExternalNoteLine(message);
   const row = (
@@ -490,15 +593,9 @@ function ExternalMessageDisplayView(props: ExternalMessageProps): ReactNode {
         {note === undefined ? (
           <span
             data-chat-find-unit={senderUnitId}
-            className={cn("min-w-0 truncate", !courierSkin && "flex-1")}
+            className={cn("flex min-w-0", !courierSkin && "flex-1")}
           >
-            <ConversationWords
-              lead={
-                <ExternalWriter name={externalSenderName(external.sender)} />
-              }
-              text={externalHeadDetail(external)}
-              tail={null}
-            />
+            <ExternalMessageHead external={external} />
           </span>
         ) : (
           <span
@@ -556,6 +653,45 @@ function DetailedOutsideWriter(props: {
         {props.children}
       </CourierOtherPersonContext>
     </div>
+  );
+}
+
+/** Who wrote a message, and where. Cut short, it keeps the place's number. */
+function ExternalMessageHead(props: {
+  readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
+}): ReactNode {
+  const { place, isReference, number, detail } = externalHead(props.external);
+  const writer = (
+    <ExternalWriter name={externalSenderName(props.external.sender)} />
+  );
+  if (isReference)
+    return (
+      <>
+        <span className="min-w-0 truncate">{writer}</span>
+        <span className="shrink-0 whitespace-pre">{place}</span>
+        <span className="min-w-0 shrink-9999 truncate whitespace-pre">
+          {detail}
+        </span>
+      </>
+    );
+  if (number === null)
+    return (
+      <span className="min-w-0 truncate">
+        <ConversationWords lead={writer} text={place + detail} tail={null} />
+      </span>
+    );
+  return (
+    <>
+      <NumberedPlace number={number}>
+        {writer}
+        {place}
+      </NumberedPlace>
+      {detail === "" ? null : (
+        <span className="min-w-0 overflow-hidden text-ellipsis whitespace-pre">
+          {detail}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -1393,16 +1529,6 @@ function useCourierReplyQuote(
   return useMemo(
     () => (inBotChat ? courierReplyQuoteOf(displayContent, botName) : null),
     [botName, displayContent, inBotChat],
-  );
-}
-
-/**
- * The send time the row shows. An external message shows the vendor's
- * `occurredAt`; `at` stays the admission-ordered anchor.
- */
-function userMessageShownSentAt(message: ChatMessageModel): number {
-  return (
-    message.externalMessage?.occurredAt ?? message.sentAt ?? message.createdAt
   );
 }
 

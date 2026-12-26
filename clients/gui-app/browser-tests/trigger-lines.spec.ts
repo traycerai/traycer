@@ -130,6 +130,36 @@ for (const [scene, words] of [
   });
 }
 
+for (const [scene, words] of [
+  ["handed-incidents", "Now receives every incident"],
+  [
+    "handed-filtered",
+    "Now receives: Checkout API, Payments API · Incident triggered · High urgency",
+  ],
+] as const) {
+  test(`${scene}: the card of the worker stands under the message, whole and as one button`, async ({
+    page,
+  }) => {
+    await resize(page, WIDTHS[0]);
+    await open(page, `scene=${scene}`);
+    const message = page.locator("[data-courier-bubble-box] p");
+    const card = page.getByRole("button", { name: /^PagerDuty triage/ });
+
+    for (const width of WIDTHS) {
+      await resize(page, width);
+      await expectStacked([message, card]);
+      await expectInColumn(card);
+      const outer = await boxOf(card);
+      expect(outer.height).toBeGreaterThanOrEqual(44);
+      const said = await boxOf(card.getByText(words, { exact: true }));
+      expect(said.x).toBeGreaterThanOrEqual(outer.x);
+      expect(said.x + said.width).toBeLessThanOrEqual(outer.x + outer.width);
+      expect(said.y + said.height).toBeLessThanOrEqual(outer.y + outer.height);
+      await saveShot(page, `${scene}-${String(width)}.png`);
+    }
+  });
+}
+
 test("in the Detailed view the line stands over the message, without its call", async ({
   page,
 }) => {

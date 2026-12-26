@@ -159,7 +159,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-triggers",
+        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-triggers,connector-usage-paused,connector-usage-computer,connector-trigger-answers",
     });
   });
 
@@ -297,6 +297,10 @@ describe("botConnectorSettingsViaHttp routes", () => {
     expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
       BOT_QUERY,
     );
+    expect(sent[0]?.request.headers).toMatchObject({
+      "x-traycer-host-capabilities":
+        "connector-usage-computer,connector-trigger-answers",
+    });
   });
 
   it("reads a proposal decision with proposalRef and requires matching receipt evidence", async () => {
@@ -936,7 +940,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
   it("sends the bearer and asks for JSON, with no proxy header for a null proxy token", async () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
-    await call(transport, { op: "bindings.list", bot: BOT });
+    await call(transport, { op: "mentions.list", bot: BOT });
 
     expect(sent[0]?.request.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
@@ -948,7 +952,7 @@ describe("botConnectorSettingsViaHttp headers", () => {
     const { transport, sent } = transportAnswering(json(200, { channels: [] }));
 
     await botConnectorSettingsViaHttp(BASE, BEARER, PROXY, transport, {
-      op: "bindings.list",
+      op: "mentions.list",
       bot: BOT,
     });
 
@@ -1618,9 +1622,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       answer: {
         op: "mentions.list",
         mentions,
-        gitlabProjects: null,
         chatMentions: null,
-        gitlabConnected: null,
         canEdit: true,
         githubRemoved: false,
       },
@@ -1663,32 +1665,25 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
     ).toMatchObject({ kind: "ok", answer: { canEdit: false } });
   });
 
-  it("carries the GitLab projects and known chat choices beside the choices", async () => {
-    const gitlabProjects = [
-      {
-        installKey: "gitlab-install",
-        scopeKey: "project:43",
-        replies: "plan",
-      },
-    ];
+  it("carries the known chat choices, past the GitLab lists a server still sends", async () => {
     const chat = {
       provider: "teams",
       installKey: "tenant-1",
       state: "everywhere",
       names: [],
     };
-    const connected = {
-      installKey: "gitlab-install",
-      scopeKey: "project:44",
-      label: "acme/three",
-      state: "setting-up",
-    };
     const { transport } = transportAnswering(
       json(200, {
         mentions: [],
-        gitlabProjects,
+        gitlabProjects: [
+          {
+            installKey: "gitlab-install",
+            scopeKey: "project:43",
+            replies: "plan",
+          },
+        ],
         chatMentions: [chat, { provider: "matrix" }],
-        gitlabConnected: [connected, { state: "archived" }],
+        gitlabConnected: [{ state: "archived" }],
       }),
     );
 
@@ -1697,9 +1692,7 @@ describe("botConnectorSettingsViaHttp mentions and workspace names", () => {
       answer: {
         op: "mentions.list",
         mentions: [],
-        gitlabProjects,
         chatMentions: [chat],
-        gitlabConnected: [connected],
         canEdit: true,
         githubRemoved: false,
       },
@@ -2014,6 +2007,193 @@ describe("botConnectorSettingsViaHttp a bot's own Slack app", () => {
   });
 });
 
+describe("botConnectorSettingsViaHttp a bot on GitLab", () => {
+  const VERSION = "550e8400-e29b-41d4-a716-446655440000";
+  const ANSWER = { connection: null, bot: null };
+  const add = { ...BOT, installKey: VERSION };
+  const rename = { ...BOT, base: "reviewer", version: VERSION };
+  const mentions = { ...BOT, scopes: ["42"] };
+  const renameRequest: BotConnectorSettingsRequest = {
+    op: "gitlab.rename",
+    write: rename,
+  };
+
+  it.each<{
+    request: BotConnectorSettingsRequest;
+    method: string;
+    path: string;
+    query: Record<string, string>;
+    body: unknown;
+  }>([
+    {
+      request: { op: "gitlab.get", bot: BOT },
+      method: "GET",
+      path: "gitlab",
+      query: BOT_QUERY,
+      body: null,
+    },
+    {
+      request: { op: "gitlab.add", write: add },
+      method: "POST",
+      path: "gitlab",
+      query: {},
+      body: add,
+    },
+    {
+      request: renameRequest,
+      method: "PUT",
+      path: "gitlab/name",
+      query: {},
+      body: rename,
+    },
+    {
+      request: { op: "gitlab.mentions", write: mentions },
+      method: "PUT",
+      path: "gitlab/mentions",
+      query: {},
+      body: mentions,
+    },
+    {
+      request: { op: "gitlab.remove", bot: BOT },
+      method: "DELETE",
+      path: "gitlab",
+      query: BOT_QUERY,
+      body: null,
+    },
+  ])(
+    "sends $request.op as $method $path and reads the bot",
+    async ({ request, method, path, query, body }) => {
+      const { transport, sent } = transportAnswering(
+        json(200, { ...ANSWER, later: true }),
+      );
+
+      expect(await call(transport, request)).toStrictEqual({
+        kind: "ok",
+        answer: { op: request.op, gitlab: ANSWER },
+      });
+      expect(sent[0]?.request.method).toBe(method);
+      expect(sent[0]?.url.pathname).toBe(`/api/connector-bindings/${path}`);
+      expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
+        query,
+      );
+      expect(sent[0]?.request.body).toEqual(body);
+    },
+  );
+
+  it.each([
+    {
+      status: 409,
+      body: {
+        code: "GITLAB_NAME_TAKEN",
+        details: { username: "reviewer-acme" },
+      },
+      failure: { kind: "gitlab_name_taken", username: "reviewer-acme" },
+    },
+    {
+      status: 409,
+      body: { code: "CONNECTOR_MENTION_STALE" },
+      failure: { kind: "stale" },
+    },
+    {
+      status: 422,
+      body: { code: "GITLAB_NAME_INVALID" },
+      failure: { kind: "gitlab_name_invalid" },
+    },
+    {
+      status: 503,
+      body: { code: "GITLAB_UNAVAILABLE" },
+      failure: { kind: "gitlab_unavailable" },
+    },
+    // A server without the route.
+    { status: 404, body: {}, failure: { kind: "not_found" } },
+  ])(
+    "reads a rename's $status as $failure.kind",
+    async ({ status, body, failure }) => {
+      const { transport } = transportAnswering(json(status, body));
+
+      expect(await call(transport, renameRequest)).toEqual(failure);
+    },
+  );
+});
+
+describe("botConnectorSettingsViaHttp a bot in Jira", () => {
+  const INSTALL_KEY = "22222222-2222-4222-8222-222222222222";
+  const SITE_URL = "https://acme.atlassian.net";
+  const jiraApp = { state: "creating", installKey: INSTALL_KEY } as const;
+  const list = { available: true, bots: [] };
+  const get: BotConnectorSettingsRequest = { op: "jira-app.get", bot: BOT };
+
+  const connect: BotConnectorSettingsRequest = {
+    op: "jira-app.connect",
+    bot: BOT,
+  };
+  const confirm: BotConnectorSettingsRequest = {
+    op: "jira-app.confirm",
+    write: { ...BOT, installKey: INSTALL_KEY, siteUrl: SITE_URL },
+  };
+  const disconnect: BotConnectorSettingsRequest = {
+    op: "jira-app.disconnect",
+    write: { ...BOT, installKey: INSTALL_KEY },
+  };
+
+  it.each([
+    ["reads", get, "GET", "channels/jira-app", BOT_QUERY, null],
+    ["connects", connect, "POST", "channels/jira-app/connect", {}, BOT],
+    [
+      "confirms the site of",
+      confirm,
+      "POST",
+      "channels/jira-app/confirm",
+      {},
+      { ...BOT, installKey: INSTALL_KEY, siteUrl: SITE_URL },
+    ],
+    [
+      "disconnects",
+      disconnect,
+      "POST",
+      "channels/jira-app/disconnect",
+      {},
+      { ...BOT, installKey: INSTALL_KEY },
+    ],
+  ])("%s it", async (_name, request, method, path, query, body) => {
+    const { transport, sent } = transportAnswering(json(200, { jiraApp }));
+
+    expect(await call(transport, request)).toEqual({
+      kind: "ok",
+      answer: { op: request.op, jiraApp },
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.request.method).toBe(method);
+    expect(sent[0]?.url.pathname).toBe(`/api/connector-bindings/${path}`);
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(query);
+    expect(sent[0]?.request.body).toEqual(body);
+  });
+
+  it("lists an environment's bots", async () => {
+    const { transport, sent } = transportAnswering(json(200, list));
+
+    expect(
+      await call(transport, { op: "jira-apps.list", environmentId: "env-a" }),
+    ).toEqual({ kind: "ok", answer: { op: "jira-apps.list", ...list } });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/jira-apps");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual({
+      environmentId: "env-a",
+    });
+    expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("reads a server without the route as a bot that cannot be in Jira", async () => {
+    const { transport } = transportAnswering(json(404, { code: "ANY" }));
+
+    expect(await call(transport, get)).toEqual({
+      kind: "ok",
+      answer: { op: "jira-app.get", jiraApp: { state: "unavailable" } },
+    });
+  });
+});
+
 describe("botConnectorSettingsViaHttp a bot's own Teams app", () => {
   const INSTALL_KEY = "55555555-5555-4555-8555-555555555555";
   const TEAM_ID = "66666666-6666-4666-8666-666666666660";
@@ -2197,6 +2377,20 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
     expect(sent.result).toMatchObject({ kind: "ok" });
   });
 
+  it("sends Allow the version of the trigger it replaces", async () => {
+    const write: ConnectorBindingAllowRequest = {
+      ...ALLOW_WRITE,
+      replaces: { bindingId: "binding-old", updatedAt: STAMP },
+    };
+
+    const sent = await sendOne(
+      json(200, { binding: MANUAL_DUPLICATE, alreadyAdded: false }),
+      { op: "bindings.allow", write },
+    );
+
+    expect(sent.body).toEqual(write);
+  });
+
   it("lists the bots of an environment", async () => {
     expect(
       await sendOne(json(200, { bots: [editable] }), {
@@ -2307,6 +2501,129 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
     expect(await levelsSent(undefined)).toEqual([]);
   });
 
+  it("sends the services and priorities a count is narrowed to", async () => {
+    const { query } = await sendOne(json(200, { counts: [] }), {
+      op: "counts.list",
+      query: {
+        ...BOT,
+        provider: "pagerduty",
+        installKey: "P1",
+        scopeKeys: ["all"],
+        want: "week",
+        serviceIds: ["service-a", "service-b"],
+        priorityIds: ["priority-1"],
+      },
+    });
+
+    expect(query.filter(([key]) => /^(service|priority)/u.test(key))).toEqual([
+      ["serviceId", "service-a"],
+      ["serviceId", "service-b"],
+      ["priorityId", "priority-1"],
+    ]);
+  });
+
+  it("reads a page of what a service sent a bot, asking before a cursor only when given one", async () => {
+    const event = {
+      deliveryId: "delivery-a",
+      at: STAMP,
+      title: "Checkout is failing",
+      kind: "incident.resolved",
+      level: "high",
+      place: null,
+    };
+    const asked = {
+      ...BOT,
+      environmentId: "env-1",
+      provider: "pagerduty",
+      installKey: "P1",
+    } as const;
+    const page = json(200, {
+      received: [{ ...event, newerField: true }],
+      next: "cursor-2",
+    });
+
+    expect(await sendOne(page, { op: "received.list", query: asked })).toEqual({
+      result: {
+        kind: "ok",
+        answer: {
+          op: "received.list",
+          page: { received: [event], next: "cursor-2" },
+        },
+      },
+      method: "GET",
+      path: "/api/connector-bindings/received",
+      query: Object.entries(asked),
+      body: null,
+    });
+    const later = await sendOne(page, {
+      op: "received.list",
+      query: { ...asked, before: "cursor-2" },
+    });
+    expect(later.query).toContainEqual(["before", "cursor-2"]);
+  });
+
+  it.each([
+    [403, {}, { kind: "forbidden" }],
+    [
+      200,
+      { received: [{ deliveryId: "delivery-a" }] },
+      { kind: "unavailable" },
+    ],
+  ])(
+    "answers a refused or unreadable page of received events (%i) without one",
+    async (status, body, expected) => {
+      const { transport } = transportAnswering(json(status, body));
+
+      expect(
+        await call(transport, {
+          op: "received.list",
+          query: {
+            ...BOT,
+            environmentId: "env-1",
+            provider: "pagerduty",
+            installKey: "P1",
+          },
+        }),
+      ).toEqual(expected);
+    },
+  );
+
+  it("sends each PagerDuty service and priority, and says which counts have more", async () => {
+    const counts = [
+      {
+        scopeKey: "all",
+        week: null,
+        byLevel: { high: 4, low: 8 },
+        open: null,
+        orMore: ["byLevel"],
+      },
+    ];
+
+    const { query, result } = await sendOne(json(200, { counts }), {
+      op: "counts.list",
+      query: {
+        ...BOT,
+        provider: "pagerduty",
+        installKey: "P1",
+        scopeKeys: ["all"],
+        want: "levels",
+        serviceIds: ["PCHECK", "PPAY"],
+        priorityIds: ["none"],
+      },
+    });
+
+    expect(result).toEqual({
+      kind: "ok",
+      answer: { op: "counts.list", counts },
+    });
+    expect(query.slice(-4)).toEqual([
+      ["scopeKey", "all"],
+      ["serviceId", "PCHECK"],
+      ["serviceId", "PPAY"],
+      ["priorityId", "none"],
+    ]);
+  });
+
   it("lists what a bot may do without asking", async () => {
     expect(
       await sendOne(json(200, { standing: [row] }), {
@@ -2335,6 +2652,42 @@ describe("botConnectorSettingsViaHttp the Sentry redesign's routes", () => {
       query: [],
       body: resolve,
     });
+  });
+
+  it("names the connection a yes is for, and ends it without", async () => {
+    const setUp = {
+      ...BOT,
+      provider: "pagerduty",
+      action: "set_up",
+      installKey: "PD1",
+    } as const;
+    const setUpRow = {
+      provider: setUp.provider,
+      action: setUp.action,
+      installKey: setUp.installKey,
+      label: "Set up in PagerDuty",
+      allowedBy: null,
+    };
+
+    const allowed = await sendOne(json(200, { row: setUpRow }), {
+      op: "standing.allow",
+      write: setUp,
+    });
+    const ended = await sendOne(
+      { status: 204, text: "" },
+      { op: "standing.remove", query: setUp },
+    );
+
+    expect(allowed.body).toEqual(setUp);
+    expect(allowed.result).toEqual({
+      kind: "ok",
+      answer: { op: "standing.allow", row: setUpRow },
+    });
+    expect(ended.query).toEqual([
+      ...Object.entries(BOT_QUERY),
+      ["provider", "pagerduty"],
+      ["action", "set_up"],
+    ]);
   });
 
   it("ends an action with DELETE, naming it in the query", async () => {

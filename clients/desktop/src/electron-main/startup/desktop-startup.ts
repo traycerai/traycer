@@ -41,6 +41,7 @@ import {
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
 import { ConnectorAppLinkInbox } from "../ipc/connector-app-link-ipc";
+import { ConnectorLinkInbox } from "../ipc/connector-link-ipc";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
 import { WebhookLinkInbox } from "../ipc/webhook-link-ipc";
 import { webhookLinkPressStorage } from "../app/webhook-link-presses";
@@ -408,6 +409,7 @@ export async function runDesktopStartup(): Promise<void> {
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
   readonly connectorAppLinks: ConnectorAppLinkInbox;
+  readonly connectorLinks: ConnectorLinkInbox;
   readonly webhookLinks: WebhookLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
   readonly config: DesktopConfig;
@@ -503,6 +505,7 @@ async function runTestStartupPhases(
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
     connectorAppLinks: new ConnectorAppLinkInbox(),
+    connectorLinks: new ConnectorLinkInbox(),
     webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
     pendingAppLink: null,
@@ -531,6 +534,7 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     config,
     connectorReturns: new ConnectorReturnInbox(),
     connectorAppLinks: new ConnectorAppLinkInbox(),
+    connectorLinks: new ConnectorLinkInbox(),
     webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
     pendingAppLink: null,
@@ -703,6 +707,7 @@ export function runPreReady(state: BootState): void {
   registerDeepLinkHandling(
     () => deliverAuthReturnSignal(state),
     (delivery) => state.connectorReturns.receive(delivery),
+    (link) => state.connectorLinks.receive(link),
     (link) => {
       if (link.kind !== "chatLink" && link.kind !== "connectorLink")
         state.connectorAppLinks.receive(link);
@@ -2035,17 +2040,22 @@ function wireAppLifecycle(
       });
     }
   };
-  for (const inbox of [state.connectorReturns, state.connectorAppLinks])
-    inbox.install(services.bridge, services.windowRegistry, reopenWindow);
+  const { bridge, windowRegistry } = services;
+  for (const inbox of [
+    state.connectorReturns,
+    state.connectorAppLinks,
+    state.connectorLinks,
+  ])
+    inbox.install(bridge, windowRegistry, reopenWindow);
   state.webhookLinks.install(
-    services.bridge,
-    services.windowRegistry,
+    bridge,
+    windowRegistry,
     reopenWindow,
     new WebhookLinkPresses(webhookLinkPressStorage()),
   );
   const openAppLink = (link: WindowLink): void => {
-    services.bridge.deliverAppLink(link);
-    if (services.windowRegistry.windowIdsByRecency().length === 0) {
+    bridge.deliverAppLink(link);
+    if (windowRegistry.windowIdsByRecency().length === 0) {
       reopenWindow();
     }
   };

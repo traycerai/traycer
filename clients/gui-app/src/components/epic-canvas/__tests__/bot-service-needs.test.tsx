@@ -145,6 +145,14 @@ function needs() {
 }
 
 describe("BotServiceNeeds", () => {
+  it("files what Jira says under Atlassian, whose row the chat draws", async () => {
+    server.service = { ...SLACK_SERVICE, provider: "jira", removed: true };
+    openTask();
+    await answered();
+
+    expect(needs()?.map(({ provider }) => provider)).toEqual(["atlassian"]);
+  });
+
   it.each<{
     readonly when: string;
     readonly answer: Pick<ChatService, "removed" | "permissions" | "canEdit">;

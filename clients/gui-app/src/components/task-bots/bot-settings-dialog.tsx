@@ -31,7 +31,14 @@ import {
 } from "@/components/task-bots/bot-settings-leave";
 import { WindowKeptContext } from "@/components/task-bots/window-kept";
 import { useChatSharingValue } from "@/components/epic-canvas/sidebar/chat-row-actions";
-import { isProjectOff } from "./bot-channels/mention-model";
+import {
+  gitlabStartScope,
+  isGitlabPlaceOff,
+} from "./bot-channels/gitlab/gitlab-channel-model";
+import {
+  useGitlabChannel,
+  type GitlabChannel,
+} from "./bot-channels/gitlab/use-gitlab-channel";
 import {
   useBotMentions,
   type BotMentionsForm,
@@ -732,11 +739,12 @@ function useEditorVisit(props: BotSettingsFormProps) {
   return { visit, connect, sheet: visit?.sheet ?? props.sheet };
 }
 
-/** The bot's chat services that hold more than their tab draws. */
+/** The bot's services that hold more than their tab draws. */
 interface ServiceRows {
   readonly slack: SlackRow;
   readonly github: GithubInChannels;
   readonly discord: DiscordRows;
+  readonly gitlab: GitlabChannel;
 }
 
 /**
@@ -804,10 +812,18 @@ function ConnectorsKept(props: {
     canEdit: channels.canEdit,
   });
   useTriggersOpening(props.triggersOn, triggers, props.onLeave);
+  const gitlab = useGitlabChannel({
+    bot: channels.bot,
+    hostId: props.hostId,
+    writable: channels.editsBot && !props.busy,
+    mayChange: channels.canEdit && mentions.canEdit,
+    sandboxRemoved,
+    openConnectors: (connected) => props.connect("gitlab", connected),
+  });
   const [owner] = useState(() => ({}));
   return (
     <WindowKeptContext value={owner}>
-      {props.children({ slack, github, discord })}
+      {props.children({ slack, github, discord, gitlab })}
     </WindowKeptContext>
   );
 }
@@ -833,7 +849,7 @@ function ConnectorSections(props: {
   const { channels, mentions, triggers, webhooks, sandboxRemoved } =
     props.connectors;
   const { visit, connect, tab, rows } = props;
-  const visitAllowed = channels.editsBot || triggers.canEdit;
+  const visitAllowed = channels.editsBot;
   useEffect(() => {
     if (visit !== null && !visitAllowed) visit.onReturn(false);
   }, [visit, visitAllowed]);
@@ -841,9 +857,11 @@ function ConnectorSections(props: {
     <>
       <TabsContent value="channels" className="min-w-0">
         <BotChannelsSection
+          hostId={props.hostId}
           slack={rows.slack}
           github={rows.github}
           discord={rows.discord}
+          gitlab={rows.gitlab}
           mentions={mentions}
           profile={props.name}
           sandboxRemoved={sandboxRemoved}
@@ -876,12 +894,14 @@ function ConnectorSections(props: {
             noRight={!mentions.canEdit}
             rightUnread={mentions.canEditUnread}
             shown={tab === "triggers"}
-            projectOff={(binding) =>
-              mentions.services.some(
-                (service) =>
-                  service.provider === binding.provider &&
-                  isProjectOff(service, binding),
-              )
+            projectOff={({ provider, scopeKey }) =>
+              provider === "gitlab" &&
+              isGitlabPlaceOff(rows.gitlab.answer?.connection ?? null, scopeKey)
+            }
+            startScope={(provider) =>
+              provider === "gitlab"
+                ? gitlabStartScope(rows.gitlab.answer?.bot ?? null)
+                : null
             }
             onConnectors={(provider) =>
               connect(provider, () =>

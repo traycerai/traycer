@@ -1,3 +1,4 @@
+import { ChevronLeft } from "lucide-react";
 import { useState, type Ref } from "react";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import {
@@ -5,7 +6,9 @@ import {
   connectorProviderLabel,
 } from "@traycer/protocol/environment/connector-provider-labels";
 import { PlacePicker } from "@/components/task-bots/bot-triggers/place-picker";
+import { PlacesPicker } from "@/components/task-bots/bot-triggers/places-picker";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
+import { SharedFilters } from "@/components/task-bots/bot-triggers/shared-filters";
 import {
   FixedChoiceField,
   ListedChoiceField,
@@ -24,9 +27,13 @@ import {
   type TriggerDraft,
 } from "@/hooks/bot-triggers/bot-trigger-model";
 import {
+  formEvents,
   placeKind,
+  sharedParameters,
+  storedList,
   triggerServiceForm,
   withKnownChoices,
+  type SharedTriggerFilters,
 } from "@/hooks/bot-triggers/trigger-form-services";
 import type {
   BotTriggerScopeOption,
@@ -39,6 +46,15 @@ import {
   useWeekCounts,
   type TriggerCountSource,
 } from "@/hooks/bot-triggers/use-trigger-counts";
+import { evenedText } from "@/hooks/bot-triggers/shared-trigger-filters";
+import {
+  goneText,
+  mostText,
+  namedPlaces,
+} from "@/hooks/bot-triggers/shared-trigger-places";
+import type { PagerDutyPriorities } from "@/hooks/bot-triggers/use-pagerduty-priorities";
+import { useSharedFilters } from "@/hooks/bot-triggers/use-shared-filters";
+import { useSharedWeekText } from "@/hooks/bot-triggers/use-shared-week-text";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { cn } from "@/lib/utils";
 
@@ -57,28 +73,31 @@ export function TriggerForm(props: {
   readonly value: TriggerFormValue;
   readonly scope: BotTriggerScopeOptions;
   readonly places: readonly BotTriggerScopeOption[];
+  readonly priorities: PagerDutyPriorities;
   /** A trigger that also answers mentions stays where it is. */
   readonly placeFixed: boolean;
   readonly idPrefix: string;
   readonly listKey: string;
   readonly controller: BotTriggersController;
+  /** The events as they are saved; none for a new trigger. */
+  readonly saved: readonly TriggerDraft[];
   /** Null for a new trigger. */
   readonly onRemove: (() => void) | null;
   readonly onScopeKey: (scopeKey: string) => void;
+  /** The events of a trigger that now listens everywhere they let it. */
+  readonly onEverywhere: (triggers: readonly TriggerDraft[]) => void;
   readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
   readonly onClose: () => void;
 }) {
   const { rootRef, ...rest } = props;
-  const { controller, onRemove, service, source } = rest;
+  const { controller, service, source } = rest;
   const value: TriggerFormValue = {
     scopeKey: rest.value.scopeKey,
     triggers: withKnownChoices(service.provider, rest.value.triggers),
   };
   const { descriptor } = service;
+  const { counted, shared } = triggerServiceForm(service.provider);
   const disabled = controller.saving || !controller.canEdit;
-  // A phone's two buttons share the row, under a line for a failed save.
-  const phone = useBotEditorSheet();
-  const footButton = cn("pointer-coarse:min-h-11", phone && "flex-1");
   return (
     <div
       ref={rootRef}
@@ -87,84 +106,238 @@ export function TriggerForm(props: {
       tabIndex={-1}
       className="flex flex-col gap-3 outline-none"
     >
-      <div className="flex items-center gap-2">
-        <FormTitle service={service} />
-        {onRemove === null ? null : (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            className="ml-auto pointer-coarse:min-h-11"
+      {shared === undefined ? (
+        <div className="flex items-center gap-2">
+          <FormTitle service={service} />
+          {rest.onRemove === null ? null : (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="ml-auto pointer-coarse:min-h-11"
+              disabled={disabled}
+              data-testid={`bot-trigger-remove-${rest.idPrefix}`}
+              onClick={rest.onRemove}
+            >
+              Remove
+            </Button>
+          )}
+        </div>
+      ) : (
+        <>
+          <BackToTriggers disabled={controller.saving} onBack={rest.onClose} />
+          <div className="flex items-center gap-2">
+            <FormTitle service={service} />
+            <WeekCount source={source} value={value} />
+          </div>
+        </>
+      )}
+      {shared === undefined ? (
+        <>
+          <PlacePicker
+            provider={service.provider}
+            kind={placeKind(descriptor)}
+            scopeKey={value.scopeKey}
+            saved={rest.onRemove !== null}
+            missing={value.triggers.length > 0 && value.scopeKey === null}
+            scope={rest.scope}
+            places={rest.places}
+            counts={counted === null ? null : source}
+            disabled={disabled || rest.placeFixed}
+            onScopeKey={rest.onScopeKey}
+          />
+          <TriggerEvents
+            descriptor={descriptor}
+            source={source}
+            value={value}
             disabled={disabled}
-            data-testid={`bot-trigger-remove-${rest.idPrefix}`}
-            onClick={onRemove}
-          >
-            Remove
-          </Button>
-        )}
-      </div>
-      <PlacePicker
-        provider={service.provider}
-        kind={placeKind(descriptor)}
-        scopeKey={value.scopeKey}
-        saved={onRemove !== null}
-        missing={value.triggers.length > 0 && value.scopeKey === null}
-        scope={rest.scope}
-        places={rest.places}
-        counts={
-          triggerServiceForm(service.provider).counted === null ? null : source
-        }
-        disabled={disabled || rest.placeFixed}
-        onScopeKey={rest.onScopeKey}
+            idPrefix={rest.idPrefix}
+            listKey={rest.listKey}
+            onTriggers={rest.onTriggers}
+          />
+        </>
+      ) : (
+        // What is moved to comes to rest above the foot, not under it.
+        <div className="flex flex-col gap-3 **:scroll-mb-16">
+          <SharedFields
+            shared={shared}
+            descriptor={descriptor}
+            source={source}
+            value={value}
+            saved={rest.saved}
+            scope={rest.scope}
+            priorities={rest.priorities}
+            placeFixed={rest.placeFixed}
+            disabled={disabled}
+            idPrefix={rest.idPrefix}
+            listKey={rest.listKey}
+            onTriggers={rest.onTriggers}
+            onEverywhere={rest.onEverywhere}
+          />
+        </div>
+      )}
+      <FormFoot
+        controller={controller}
+        disabled={disabled}
+        inView={shared !== undefined}
+        onClose={rest.onClose}
+      />
+    </div>
+  );
+}
+
+/** Save and Cancel, for a long form always in view under its fields. */
+function FormFoot(props: {
+  readonly controller: BotTriggersController;
+  readonly disabled: boolean;
+  readonly inView: boolean;
+  readonly onClose: () => void;
+}) {
+  const { controller } = props;
+  // A phone's two buttons share the row, under a line for a failed save.
+  const phone = useBotEditorSheet();
+  const button = cn("pointer-coarse:min-h-11", phone && "flex-1");
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-center justify-end gap-2",
+        props.inView && "sticky bottom-0 border-t bg-popover pt-3",
+      )}
+    >
+      {controller.saveFailed ? (
+        <FailedLine
+          text={
+            controller.saveDuplicate
+              ? "This bot already has a trigger for this."
+              : "Couldn't save"
+          }
+          className={phone ? "basis-full" : "mr-auto"}
+        />
+      ) : null}
+      <Button
+        type="button"
+        size="sm"
+        variant={phone ? "outline" : "ghost"}
+        className={button}
+        disabled={controller.saving}
+        onClick={props.onClose}
+      >
+        Cancel
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        className={button}
+        disabled={!controller.canSave || props.disabled}
+        onClick={() => void controller.save()}
+      >
+        Save
+        {controller.saving ? (
+          <AgentSpinningDots
+            className="ml-1"
+            testId="bot-triggers-save-spinner"
+            variant={undefined}
+          />
+        ) : null}
+      </Button>
+    </div>
+  );
+}
+
+/** Out of the form, as its Cancel is. */
+function BackToTriggers(props: {
+  readonly disabled: boolean;
+  readonly onBack: () => void;
+}) {
+  return (
+    <div className="flex text-muted-foreground">
+      <Button
+        type="button"
+        size="inline"
+        variant="plain-link"
+        className="pointer-coarse:min-h-11"
+        disabled={props.disabled}
+        onClick={props.onBack}
+      >
+        <ChevronLeft aria-hidden />
+        Event triggers
+      </Button>
+    </div>
+  );
+}
+
+/** The fields of a service whose events have their filters in common. */
+function SharedFields(props: {
+  readonly shared: SharedTriggerFilters;
+  readonly descriptor: ConnectorBindingSchema;
+  readonly source: TriggerCountSource;
+  readonly value: TriggerFormValue;
+  readonly saved: readonly TriggerDraft[];
+  readonly scope: BotTriggerScopeOptions;
+  readonly priorities: PagerDutyPriorities;
+  readonly placeFixed: boolean;
+  readonly disabled: boolean;
+  readonly idPrefix: string;
+  readonly listKey: string;
+  readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
+  readonly onEverywhere: (triggers: readonly TriggerDraft[]) => void;
+}) {
+  const { shared, descriptor, value, scope, disabled } = props;
+  const kind = placeKind(descriptor);
+  const form = useSharedFilters(shared, {
+    ...value,
+    onTriggers: props.onTriggers,
+    onEverywhere: props.onEverywhere,
+  });
+  const named =
+    form.places === null ? null : namedPlaces(kind, form.places, scope);
+  return (
+    <>
+      <PlacesPicker
+        provider={props.source.provider}
+        kind={kind}
+        most={shared.places.most}
+        places={form.places}
+        named={named}
+        scope={scope}
+        disabled={disabled || props.placeFixed}
+        onPlaces={form.setPlaces}
       />
       <TriggerEvents
         descriptor={descriptor}
-        source={source}
+        source={props.source}
         value={value}
         disabled={disabled}
-        idPrefix={rest.idPrefix}
-        listKey={rest.listKey}
-        onTriggers={rest.onTriggers}
+        idPrefix={props.idPrefix}
+        listKey={props.listKey}
+        onTriggers={form.setEvents}
       />
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        {controller.saveFailed ? (
-          <FailedLine
-            text={
-              controller.saveDuplicate
-                ? "This bot already has a trigger for this."
-                : "Couldn't save"
-            }
-            className={phone ? "basis-full" : "mr-auto"}
-          />
-        ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant={phone ? "outline" : "ghost"}
-          className={footButton}
-          disabled={controller.saving}
-          onClick={rest.onClose}
-        >
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          className={footButton}
-          disabled={!controller.canSave || disabled}
-          onClick={() => void controller.save()}
-        >
-          Save
-          {controller.saving ? (
-            <AgentSpinningDots
-              className="ml-1"
-              testId="bot-triggers-save-spinner"
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
-      </div>
-    </div>
+      <SharedFilters
+        shared={shared}
+        form={form}
+        priorities={props.priorities}
+        evened={evenedText(shared, props.saved)}
+        fault={
+          (form.places?.length ?? 0) > shared.places.most
+            ? mostText(kind, shared.places.most)
+            : goneText(kind, props.source.provider, named)
+        }
+        disabled={disabled}
+      />
+    </>
+  );
+}
+
+/** What the trigger's filters let through last week, where it is known. */
+function WeekCount(props: {
+  readonly source: TriggerCountSource;
+  readonly value: TriggerFormValue;
+}) {
+  const text = useSharedWeekText({ source: props.source, ...props.value });
+  return text === null ? null : (
+    <span className="min-w-0 flex-1 text-right text-ui-xs text-muted-foreground">
+      {text}
+    </span>
   );
 }
 
@@ -198,12 +371,13 @@ function TriggerEvents(props: {
   readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
 }) {
   const { source, value } = props;
-  const { counted, retired } = triggerServiceForm(source.provider);
+  const { counted, retired, shared } = triggerServiceForm(source.provider);
   // What the trigger had when the form opened, so an unticked event stays.
   const [had] = useState(() => value.triggers.map(({ kind }) => kind));
+  const elsewhere = shared === undefined ? [] : sharedParameters(shared);
   return (
     <div className="flex flex-col gap-1">
-      {props.descriptor.triggers
+      {formEvents(source.provider, props.descriptor.triggers)
         .filter(
           ({ kind, addressesBot }) =>
             !addressesBot && (!retired.includes(kind) || had.includes(kind)),
@@ -243,7 +417,11 @@ function TriggerEvents(props: {
               {trigger === undefined
                 ? null
                 : definition.parameters
-                    .filter((parameter) => !isFilled(parameter))
+                    .filter(
+                      (parameter) =>
+                        !isFilled(parameter) &&
+                        !elsewhere.includes(parameter.key),
+                    )
                     .map((parameter) => (
                       <ParameterField
                         key={parameter.key}
@@ -360,6 +538,11 @@ function ParameterField(props: {
       onStored: (stored: readonly string[] | null) =>
         setValue(stored ?? undefined),
     };
+    // An emptied list is its own state where Save waits for a pick.
+    const stored =
+      choices.source === "listed" && choices.choose !== null
+        ? keptList(current)
+        : field.stored;
     return choices.source === "fixed" ? (
       <FixedChoiceField
         {...field}
@@ -374,6 +557,7 @@ function ParameterField(props: {
     ) : (
       <ListedChoiceField
         {...field}
+        stored={stored}
         choices={choices}
         source={source}
         scopeKey={scopeKey}
@@ -398,13 +582,11 @@ function ParameterField(props: {
   );
 }
 
-/** What a filter keeps; null when it leaves nothing out, as an empty list does. */
-function storedList(
+/** The entries of a list parameter, none among them; null where it isn't set. */
+function keptList(
   value: TriggerDraft["parameters"][string] | undefined,
 ): readonly string[] | null {
-  if (!Array.isArray(value)) return null;
-  const stored = value.filter(isString);
-  return stored.length === 0 ? null : stored;
+  return Array.isArray(value) ? value.filter(isString) : null;
 }
 
 function StringListParameter(props: {

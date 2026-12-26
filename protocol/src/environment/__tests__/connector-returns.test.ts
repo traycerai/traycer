@@ -9,6 +9,8 @@ import {
   connectorReturnOutcomeAnswerReaderSchema,
   connectorReturnOutcomeAnswerSchema,
   connectorReturnPrepareBodySchema,
+  connectorReturnProjectsCancelAnswerReaderSchema,
+  connectorReturnProjectsCancelAnswerSchema,
   connectorReturnRelaunchBodySchema,
   connectorReturnReceiveAnswerReaderSchema,
   connectorReturnReceiveAnswerSchema,
@@ -587,6 +589,45 @@ describe("connector return with a second approval", () => {
     ).toBe(true);
   });
 
+  it("reads whether the start takes a bot, and nothing else in its place", () => {
+    const older = {
+      version: 1,
+      providers: ["gitlab"],
+      fixedMcpCatalogueIds: [],
+    } as const;
+    for (const startsForBot of [undefined, false, "later"]) {
+      expect(
+        connectorReturnCapabilitiesReaderSchema.parse({
+          ...older,
+          startsForBot,
+        }),
+      ).toEqual(older);
+    }
+    expect(
+      connectorReturnCapabilitiesReaderSchema.parse({
+        ...older,
+        startsForBot: true,
+      }),
+    ).toEqual({ ...older, startsForBot: true });
+  });
+
+  it("takes on a start the bot Connect was begun from, by its whole key", () => {
+    const bot = {
+      taskId: "task-1",
+      botOwnerKey: "owner-1",
+      botChatId: "chat-1",
+    };
+    const start = { attemptId: ATTEMPT_ID, verifier: PROOF, forBot: bot };
+
+    expect(connectorReturnStartBodySchema.parse(start)).toEqual(start);
+    expect(
+      connectorReturnStartBodySchema.safeParse({
+        ...start,
+        forBot: { taskId: "task-1", botChatId: "chat-1" },
+      }).success,
+    ).toBe(false);
+  });
+
   it("prepares a second approval only from the tools of a service that still needs its events", () => {
     const accepts = (selection: unknown, purpose: string) =>
       connectorReturnPrepareBodySchema.safeParse({
@@ -1023,6 +1064,31 @@ describe("connector return admin approval link", () => {
   });
 });
 
+describe("the accounts of a refused sign-in", () => {
+  const refusal = {
+    kind: "refused",
+    code: "connector_account_mismatch",
+    reason: null,
+  };
+
+  it.each([{ signedIn: "globex", connected: "acme" }, { signedIn: "globex" }])(
+    "names %o to the app",
+    (accounts) => {
+      const named = envelope({ ...refusal, accounts });
+      expect(connectorReturnEnvelopeSchema.parse(named)).toEqual(named);
+      expect(connectorReturnEnvelopeReaderSchema.parse(named)).toEqual(named);
+    },
+  );
+
+  it("never names only the account that the bots use", () => {
+    const half = envelope({ ...refusal, accounts: { connected: "acme" } });
+    expect(connectorReturnEnvelopeSchema.safeParse(half).success).toBe(false);
+    expect(connectorReturnEnvelopeReaderSchema.parse(half)).toEqual(
+      envelope(refusal),
+    );
+  });
+});
+
 describe("connector return browser answers", () => {
   const names = {
     workspaceLabel: "Acme Labs",
@@ -1037,6 +1103,7 @@ describe("connector return browser answers", () => {
     cause: "service_permission",
     reference: "7F3A-91C2",
     approvalUrl: "https://slack.com/admin/approve",
+    accounts: { signedIn: "globex", connected: "acme" },
     retry,
     adminMessage: true,
   };
@@ -1099,6 +1166,62 @@ describe("connector return browser answers", () => {
       ...answer,
       [field]: undefined,
     });
+  });
+
+  it("reads a project choice whose list GitLab could not give", () => {
+    const answer = {
+      kind: "choose-projects",
+      attemptId: ATTEMPT_ID,
+      projects: null,
+      expiresAtMs: 1_800_000_000_000,
+    };
+
+    expect(connectorReturnReceiveAnswerSchema.parse(answer)).toEqual(answer);
+    expect(connectorReturnReceiveAnswerReaderSchema.parse(answer)).toEqual(
+      answer,
+    );
+  });
+
+  it("reads a project choice with everything the page shows", () => {
+    const group = { id: "9", name: "acme/payments", count: 4, selected: true };
+    const answer = {
+      kind: "choose-projects",
+      attemptId: ATTEMPT_ID,
+      projects: { items: [], more: false },
+      account: "sam-acme",
+      groups: [group],
+      all: false,
+      selected: ["1"],
+      loses: ["acme/old"],
+      expiresAtMs: 1_800_000_000_000,
+    };
+    const newer = { ...answer, groups: [{ ...group, extra: true }] };
+
+    expect(connectorReturnReceiveAnswerSchema.parse(answer)).toEqual(answer);
+    expect(connectorReturnReceiveAnswerSchema.safeParse(newer).success).toBe(
+      false,
+    );
+    expect(connectorReturnReceiveAnswerReaderSchema.parse(newer)).toEqual(
+      answer,
+    );
+  });
+
+  it("answers a cancel, with or without the way back to the app", () => {
+    for (const answer of [
+      { kind: "cancelled" },
+      { kind: "cancelled", retry },
+    ]) {
+      expect(connectorReturnProjectsCancelAnswerSchema.parse(answer)).toEqual(
+        answer,
+      );
+    }
+    const newer = { kind: "cancelled", retry, extra: true };
+    expect(
+      connectorReturnProjectsCancelAnswerSchema.safeParse(newer).success,
+    ).toBe(false);
+    expect(
+      connectorReturnProjectsCancelAnswerReaderSchema.parse(newer),
+    ).toEqual({ kind: "cancelled", retry });
   });
 
   it("reads how an attempt stands, and keeps it past a bad optional field", () => {

@@ -1076,6 +1076,7 @@ const hostBinding = vi.hoisted(() => {
       refresh: () => Promise.resolve(),
       findById: (hostId: string) => mocks.findById(hostId),
       getLocalHostId: () => null,
+      getLocalEntry: () => null,
       onChange: () => ({ dispose: () => undefined }),
     },
     get hostClient() {
@@ -1134,6 +1135,18 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
     // The failed line's real actions read the control plane through it.
     useAuthService: () =>
       mocks.useRuntimeBinding ? actual.useAuthService() : hostBinding.auth,
+  };
+});
+
+vi.mock("@/hooks/host/use-addressable-host-id", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/hooks/host/use-addressable-host-id")
+    >();
+  return {
+    ...actual,
+    useAddressableHostId: () =>
+      mocks.useRuntimeBinding ? actual.useAddressableHostId() : null,
   };
 });
 

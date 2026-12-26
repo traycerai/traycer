@@ -30,6 +30,7 @@ export function ConnectorProposalViewer(props: {
         <CopyMessageButton
           look="card"
           message={message}
+          shown
           label={CONNECTOR_LIST_COPY.copyMessage}
           describedBy={undefined}
         />

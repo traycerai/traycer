@@ -44,6 +44,7 @@ const ATTEMPT: ReturnView = {
   approvedPlace: null,
   asksForEvents: false,
   askers: [],
+  bots: [],
   discordInstall: null,
   discord: null,
   teamsApproval: null,

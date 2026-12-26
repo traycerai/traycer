@@ -11,6 +11,7 @@ import type {
 import { OUTSIDE_FOLD_END_PX } from "@/components/courier/new-fold-lines";
 import { OutsideFoldBoxContext } from "@/components/courier/outside-fold-box";
 import { outsideFoldOpenId } from "@/components/courier/outside-fold-open";
+import { NumberedPlace } from "@/components/chat/numbered-place";
 import { cn } from "@/lib/utils";
 
 /**
@@ -22,9 +23,14 @@ import { cn } from "@/lib/utils";
 export function OutsideFoldDivider(props: {
   readonly head: OutsideFoldHead;
 }): ReactNode {
-  const { events, label, count, requests, open } = props.head;
+  const { events, label, number, count, noun, requests, open } = props.head;
+  const unit = requests === true ? "requests" : noun;
   const setOpen = useSetActivityGroupOpen();
   const Chevron = open ? ChevronDown : ChevronRight;
+  const counted =
+    count > 1 ? (
+      <span className="shrink-0 whitespace-pre text-muted-foreground/80">{` · ${String(count)}${unit === undefined ? "" : ` ${unit}`}`}</span>
+    ) : null;
   return (
     <Collapsible
       open={open}
@@ -46,16 +52,15 @@ export function OutsideFoldDivider(props: {
           className="flex min-w-0 shrink items-center text-ui-xs pointer-coarse:min-h-11"
         >
           <UnfoldVertical className="size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 truncate">
-            <ConversationWords
-              lead={null}
-              text={label}
-              tail={
-                count > 1 ? (
-                  <span className="text-muted-foreground/80">{` · ${String(count)}${requests === true ? " requests" : ""}`}</span>
-                ) : null
-              }
-            />
+          <span className="flex min-w-0">
+            <NumberedPlace number={number}>
+              {number === null ? (
+                <ConversationWords lead={null} text={label} tail={counted} />
+              ) : (
+                label
+              )}
+            </NumberedPlace>
+            {number === null ? null : counted}
           </span>
           <Chevron className="size-3 shrink-0" aria-hidden />
         </CollapsibleTrigger>

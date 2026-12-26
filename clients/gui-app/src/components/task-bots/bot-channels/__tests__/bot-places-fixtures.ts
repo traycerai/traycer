@@ -93,7 +93,10 @@ export function placesGateFor(
   request: PlacesRequest,
 ): Promise<void> | null {
   if (request.op === "places.update") return state.placeUpdateGate;
-  return request.query.view === "all" ? state.allPlacesGate : null;
+  return (
+    state.placesGate ??
+    (request.query.view === "all" ? state.allPlacesGate : null)
+  );
 }
 
 export function answerPlaces(

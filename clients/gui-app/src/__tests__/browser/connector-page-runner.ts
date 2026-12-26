@@ -8,7 +8,7 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
-import type { EnvironmentListResponse } from "@traycer/protocol/host/environment/contracts";
+import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
@@ -41,15 +41,15 @@ type AnswerRequest = (
 /** A signed-in runner whose servers are the page's own answers. */
 export class ConnectorPageRunner extends MockRunnerHost {
   override readonly environmentTransport: EnvironmentTransport;
-  private readonly environments: EnvironmentListResponse["environments"];
   private readonly answerBots: (
     request: BotConnectorSettingsRequest,
   ) => Promise<BotConnectorSettingsResult>;
+  private readonly environments: readonly EnvironmentDescriptorV11[];
 
   constructor(options: {
     /** The person's environments, as the app's own list names them. */
-    readonly environments: EnvironmentListResponse["environments"];
     readonly localHost: LocalHostSnapshot | null;
+    readonly environments: readonly EnvironmentDescriptorV11[];
     readonly onRequest: AnswerRequest;
     readonly answerBots: (
       request: BotConnectorSettingsRequest,
@@ -84,7 +84,7 @@ export class ConnectorPageRunner extends MockRunnerHost {
   ): Promise<EnvironmentDirectoryResult> {
     return Promise.resolve({
       kind: "ok",
-      list: { environments: this.environments },
+      list: { environments: [...this.environments] },
     });
   }
 

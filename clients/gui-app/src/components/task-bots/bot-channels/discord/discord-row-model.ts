@@ -218,7 +218,12 @@ function browserTrip(view: ReturnView): DiscordRowState {
   }
   const { retry, line } = connectorFailureLine(
     view.failure ?? { code: "", reason: null, approvalUrl: null },
-    { catalogueId: "discord", name: "Discord", environment: null },
+    {
+      catalogueId: "discord",
+      name: "Discord",
+      environment: null,
+      connectorsUrl: null,
+    },
   );
   return {
     ...NOTHING,

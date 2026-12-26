@@ -231,10 +231,10 @@ function bindBroker(): () => void {
     copyLaunch: () => Promise.resolve(),
     stillCurrent: () => true,
     // The mount's reread of the bot, for a trip that can change its row.
-    refresh: (_environmentId, movesBots) =>
-      movesBots
-        ? invalidateBotConnectorSettings(brokerClient)
-        : Promise.resolve(),
+    refresh: (_environmentId, bots) =>
+      bots === "none"
+        ? Promise.resolve()
+        : invalidateBotConnectorSettings(brokerClient),
     handOver: () => undefined,
     openGithubAccounts: () => undefined,
     showGithub: () => undefined,

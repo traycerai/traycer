@@ -1,4 +1,5 @@
 import {
+  connectorBindingSchema,
   triggerProposalInputSchema,
   triggerProposalRuleSchema,
 } from "@traycer/protocol/environment/connector-bindings";
@@ -12,6 +13,11 @@ export const connectorProposalStampSchema = lazySchema(() =>
     catalogueId: z.string().min(1).max(128),
     reason: z.string().min(1).max(300),
     dismissed: z.boolean(),
+    /**
+     * The service is connected, and the proposal is to connect it again for
+     * more than its connection may do: `notes`, to add notes in PagerDuty.
+     */
+    purpose: z.enum(["notes"]).optional().catch(undefined),
     /**
      * The proposal is to add this bot itself to the service, so the card is the
      * bot's row there. `asked` until the bot is in it; `added` keeps the name
@@ -87,6 +93,16 @@ export const triggerProposalStampSchema = lazySchema(() =>
      */
     heldBecause: z
       .enum(["paused", "turned_down", "allow"])
+      .optional()
+      .catch(undefined),
+    /** The bot's own trigger that this one takes the place of. */
+    replaces: z.string().min(1).max(255).optional().catch(undefined),
+    /** That trigger's place and events when the bot asked. */
+    replaced: z
+      .object({
+        scopeKey: connectorBindingSchema.shape.scopeKey,
+        triggers: connectorBindingSchema.shape.triggers,
+      })
       .optional()
       .catch(undefined),
   }),

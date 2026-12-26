@@ -22,6 +22,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import type { HostNotificationBotServicePayload } from "@traycer/protocol/host/notifications/payloads";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { BotDiscordWorld } from "@/__tests__/browser/bot-discord-world";
+import { jiraAppOf } from "@/__tests__/browser/jira-app-world";
 import type { TeamsAppState } from "@traycer/protocol/environment/connector-teams-app";
 import {
   INSTALL_KEY,
@@ -507,6 +508,35 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
 
   const REMOVED = "Removed in Slack · comes back with no channels";
 
+  it("says a bot removed in Jira is out, with the way back in", async () => {
+    const server = new SlackChatServer(NONE);
+    server.base.state.jiraApp = (request) =>
+      request.op === "jira-app.get"
+        ? Promise.resolve({
+            kind: "ok",
+            answer: {
+              op: request.op,
+              jiraApp: jiraAppOf("removed_in_jira", "Reviewer"),
+            },
+          })
+        : null;
+    act(() => {
+      setBotServiceNeeds(EPIC_ID, [
+        {
+          epicId: EPIC_ID,
+          chatId: BOT,
+          provider: "atlassian",
+          reason: "removed",
+        },
+      ]);
+    });
+    mountBotLines(server, {});
+
+    await screen.findByText("Removed in Jira");
+    expect(screen.getByRole("button", { name: "Add again" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeDefined();
+  });
+
   /** The bot's computer as a sandbox that is gone. */
   const ENDED_SANDBOX: SharedTaskHosts = {
     epicId: EPIC_ID,
@@ -646,6 +676,32 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     await waitFor(() => {
       expect(sent()).toEqual(["slack-app.connect", "slack-app.disconnect"]);
     });
+  });
+
+  it("says nothing of a service that ended its access, beside the other stops", () => {
+    seedRows(
+      [
+        CREDITS,
+        {
+          cause: "access_ended" as const,
+          account: null,
+          service: "pagerduty",
+        },
+      ].map((stop, index) =>
+        botServiceEntry({
+          epicId: EPIC_ID,
+          chatId: BOT,
+          updatedAt: Date.now() + index,
+          stop,
+        }),
+      ),
+    );
+    mountBotLines(new SlackChatServer(NONE), {});
+
+    expect(screen.getByText("Out of credits")).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
+    expect(screen.queryByText(/PagerDuty/)).toBeNull();
+    expect(screen.queryByTestId("connector-ended")).toBeNull();
   });
 
   it("clears a removed bot's line in Slack on ✕", async () => {

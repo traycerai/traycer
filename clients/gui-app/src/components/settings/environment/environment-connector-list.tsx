@@ -54,6 +54,7 @@ import {
   matchesSearch,
   repairedBots,
   slackStanding,
+  usageForRow,
   type ConnectorListing,
   type SlackStanding,
 } from "./connector-list-model";
@@ -90,6 +91,7 @@ import {
   subscribeReturns,
   type ReturnView,
 } from "./connector-return-broker";
+import { jiraBotsOf } from "./connector-selection";
 import {
   SettledConnector,
   type ConnectorListPage,
@@ -667,6 +669,7 @@ function webhookEntry(
                   environmentId: page.environmentId,
                   installKey: null,
                   connectedBy: null,
+                  connected: true,
                   bots,
                   more: 0,
                 }}
@@ -699,6 +702,16 @@ function listingAttempt(
       ? null
       : find(connectorKey(environmentId, null, serverId)),
   );
+}
+
+function tilePress(
+  listing: ConnectorListing,
+  page: ConnectorListPage,
+): Entry["connect"] {
+  if (!page.canEdit || page.environmentId === null) return null;
+  if (jiraBotsOf(listing.service) !== undefined)
+    return (opener) => page.onAddJiraBot(listing, opener);
+  return listing.blocked ? null : (opener) => page.onPress(listing, opener);
 }
 
 /** Teams as its bots' own apps have it, whatever the shared app's row says. */
@@ -749,17 +762,16 @@ function listingEntry(
   const slack = slackStanding(listing, page.slack);
   const settled = nothingToConnect(listing, page, own, connected);
   const shown =
-    failed && standsWithoutAttempt(attempt, settled, slack) ? null : attempt;
+    failed && standsWithoutAttempt(attempt, { settled, standing }, slack)
+      ? null
+      : attempt;
   const entry = {
     key,
     connector: key,
     name,
     category: serviceCategory(catalogueId),
     words: listing.words,
-    connect:
-      page.canEdit && page.environmentId !== null && !listing.blocked
-        ? (opener: HTMLElement) => page.onPress(listing, opener)
-        : null,
+    connect: tilePress(listing, page),
     tile: null,
   };
   if (now.adding)
@@ -815,7 +827,13 @@ function listingEntry(
         content: <TeamsConnectionRow listing={listing} page={page} {...own} />,
       },
     };
-  return { ...entry, row: settledRow(listing, page, slack, connected) };
+  return {
+    ...entry,
+    row: settledRow(listing, page, slack, {
+      connected,
+      usage: usageForRow(listing.service, page.usage, now.usage),
+    }),
+  };
 }
 
 /** Null where nothing is connected or asked for: the connector is a tile. */
@@ -823,7 +841,7 @@ function settledRow(
   listing: ConnectorListing,
   page: ConnectorListPage,
   slack: SlackStanding,
-  connected: boolean,
+  now: { readonly connected: boolean; readonly usage: ConnectorUsageRead },
 ): EntryRowState | null {
   const { standing } = listing;
   if (standing === "absent" && !slackHasRow(slack)) return null;
@@ -846,9 +864,11 @@ function settledRow(
     rank: standingRank(listing, slack),
     attempt: null,
     awaitsAdmin: false,
-    connected,
+    connected: now.connected,
     onLit: null,
-    content: <SettledConnector listing={listing} page={page} />,
+    content: (
+      <SettledConnector listing={listing} page={page} usage={now.usage} />
+    ),
   };
 }
 
@@ -915,11 +935,11 @@ function discordEntries(
 /** Whether a failed attempt has nothing to add to how its connector stands. */
 function standsWithoutAttempt(
   attempt: ReturnView,
-  settled: boolean,
+  now: Pick<ConnectorListing, "standing"> & { readonly settled: boolean },
   slack: SlackStanding,
 ): boolean {
   // It took nothing from a connector that is still connected.
-  if (settled) return !slack.connectAgain;
+  if (now.settled || now.standing === "stopped") return !slack.connectAgain;
   // Slack's request page never sends the person back, so their trip runs out.
   return (
     attempt.failure?.code === "connector_state_expired" &&
@@ -940,6 +960,8 @@ function standingRank(
     slack.request !== null ||
     standing === "unfinished" ||
     standing === "lost" ||
+    standing === "ended" ||
+    standing === "stopped" ||
     connectorApprovalEnded(service)
   )
     return NEEDS_THE_PERSON;

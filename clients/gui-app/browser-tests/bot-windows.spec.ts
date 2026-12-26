@@ -224,6 +224,20 @@ for (const { name, width, height, phone } of SIZES) {
     }
 
     for (const mode of ["archive", "delete"] as const) {
+      test(`${mode}: GitLab is listed by the bot's names there`, async ({
+        page,
+      }, testInfo) => {
+        const dialog = await openWindow(page, `mode=${mode}&list=gitlab`);
+
+        const row = dialog.getByRole("listitem").filter({ hasText: "GitLab" });
+        await expect(row).toHaveText(
+          "GitLab@incident-triage-acme@incident-triage-northwind",
+        );
+        await expectNoSidewaysScroll(dialog);
+        await expectButtons(page, dialog, phone);
+        await picture(page, testInfo, `${mode}-gitlab-${name}`);
+      });
+
       test(`${mode}: a long list scrolls inside the window`, async ({
         page,
       }, testInfo) => {

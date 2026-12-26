@@ -429,7 +429,7 @@ function askLine(person: string | null, environment: string | null): string {
   if (person !== null) return COPY.canConnect(person);
   return connectorFailureLine(
     { code: "environment_action_forbidden", reason: null, approvalUrl: null },
-    { catalogueId: "github", name: "GitHub", environment },
+    { catalogueId: "github", name: "GitHub", environment, connectorsUrl: null },
   ).line;
 }
 

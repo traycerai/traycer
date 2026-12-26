@@ -29,11 +29,17 @@ import {
   createServer,
   DISABLED_SLACK,
   ENABLED_SLACK,
+  gitlabBot,
   isChecked,
   opsOf,
   type Server,
   addTile,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import {
+  GITLAB_EVENTS,
+  onGitlab,
+  openRowMenu,
+} from "@/components/task-bots/bot-channels/gitlab/__tests__/gitlab-test-support";
 import {
   ALERTS,
   webhookServer,
@@ -393,6 +399,30 @@ describe("a bot whose sandbox was removed", () => {
     );
     expect(channels.textContent).toContain(REMOVED);
     expect(within(channels).queryByRole("switch")).toBeNull();
+  });
+
+  it("still removes the bot from GitLab, and offers no new name", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = createServer({
+      channels: [],
+      descriptors: [GITLAB_EVENTS],
+      gitlab: onGitlab(gitlabBot({})),
+    });
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const user = userEvent.setup();
+
+    const menu = await openRowMenu(user);
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Copy @reviewer-acme", "Remove from GitLab"]);
+    await user.click(
+      within(menu).getByRole("menuitem", { name: "Remove from GitLab" }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+
+    await waitFor(() => expect(opsOf(server, "gitlab.remove")).toHaveLength(1));
   });
 
   it("offers no Slack app to connect", async () => {

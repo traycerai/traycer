@@ -1,3 +1,4 @@
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import {
   connectorCatalogueName,
   connectorCatalogueProvider,
@@ -16,6 +17,7 @@ import { proposedFilterWords } from "@/hooks/bot-triggers/trigger-words";
 import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { proposedEventLabel, resumesTrigger } from "./trigger-proposal-policy";
+import { rowProvider } from "./trigger-row-words";
 
 /** Find's unit in the card of a connector or a trigger a bot proposed. */
 export function proposalFindUnitId(blockId: string): string {
@@ -40,28 +42,39 @@ const MACHINE_ID =
 function deferredScope(proposal: DeferredTriggerProposalStamp): string {
   const { catalogueId, scopeKey } = proposal;
   const name = scopeKey.slice(scopeKey.indexOf(":") + 1);
-  return scopeKey === ALL_SCOPE || MACHINE_ID.test(name)
+  return MACHINE_ID.test(name)
     ? unnamedPlace(connectorCatalogueProvider(catalogueId) ?? "", scopeKey)
     : name;
 }
 
-/** What a service calls all its places. The server names them only "all". */
-const EVERY_PLACE: ReadonlyMap<string, string> = new Map([
-  ["atlassian", "All projects"],
-  ["github", "All repositories"],
-  ["gitlab", "All connected projects"],
-  ["linear", "All teams"],
-  ["pagerduty", "All services"],
-  ["sentry", "All projects"],
-]);
+/**
+ * What each service calls all its places, which the server names only "all". A
+ * webhook has none, and a card of its own.
+ */
+const EVERY_PLACE: Readonly<
+  Record<Exclude<ConnectorProviderId, "webhook">, string>
+> = {
+  slack: "All channels",
+  github: "All repositories",
+  linear: "All teams",
+  sentry: "All projects",
+  pagerduty: "All services",
+  discord: "All channels",
+  telegram: "All chats",
+  teams: "All channels",
+  gitlab: "All connected projects",
+  jira: "All projects",
+};
 
 function placeText(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
 ): string {
-  const { catalogueId, scopeKey } = proposal;
-  const every =
-    scopeKey === ALL_SCOPE ? EVERY_PLACE.get(catalogueId) : undefined;
-  if (every !== undefined) return every;
+  if (proposal.scopeKey === ALL_SCOPE) {
+    const provider = connectorCatalogueProvider(proposal.catalogueId);
+    return provider === null || provider === "webhook"
+      ? unnamedPlace("", ALL_SCOPE)
+      : EVERY_PLACE[provider];
+  }
   return "state" in proposal ? deferredScope(proposal) : proposal.scopeLabel;
 }
 
@@ -94,6 +107,23 @@ export function isEventFound(
   proposal: TriggerProposalStamp | DeferredTriggerProposalStamp,
 ): boolean {
   return "state" in proposal || proposal.dismissed;
+}
+
+function triggerFindText(
+  trigger: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): string {
+  const { filters, name, scope } = triggerProposalText(trigger);
+  // The row's own lines are live, so its card marks only its heading.
+  if (rowProvider(trigger.catalogueId) !== null)
+    return resumesTrigger(trigger) ? `Resume ${name}` : name;
+  const place = isEventFound(trigger)
+    ? [scope, proposedEventLabel(trigger, undefined)]
+    : [scope];
+  return [
+    name,
+    place.join(resumesTrigger(trigger) ? " · " : "\n"),
+    ...filters,
+  ].join("\n");
 }
 
 /**
@@ -130,13 +160,5 @@ export function proposalFindText(
   const dismissed =
     "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
   if (dismissed && !isBotConversation) return null;
-  const { filters, name, scope } = triggerProposalText(trigger);
-  const place = isEventFound(trigger)
-    ? [scope, proposedEventLabel(trigger, undefined)]
-    : [scope];
-  return [
-    name,
-    place.join(resumesTrigger(trigger) ? " · " : "\n"),
-    ...filters,
-  ].join("\n");
+  return triggerFindText(trigger);
 }

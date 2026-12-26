@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { WindowLink } from "@traycer-clients/shared/platform/app-link";
 import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
 import { MobileAppLinks } from "../src/app-links";
+import { MobileConnectorLinks } from "../src/connector-links";
 import {
   MobileLinkLoginDeepLinks,
   type AppPluginSlice,
@@ -40,7 +41,10 @@ async function loadPage(launchUrl: string | undefined) {
   const signInCodes: string[] = [];
   const deepLinks = new MobileLinkLoginDeepLinks(plugin);
   deepLinks.onLinkLoginCode((delivery) => signInCodes.push(delivery.code));
-  deepLinks.start([new MobileAppLinks("traycer", (link) => opened.push(link))]);
+  deepLinks.start([
+    new MobileAppLinks("traycer", (link) => opened.push(link)),
+    new MobileConnectorLinks("traycer"),
+  ]);
   await launchRead;
   return {
     opened,

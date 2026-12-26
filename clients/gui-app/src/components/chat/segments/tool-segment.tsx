@@ -354,6 +354,7 @@ function renderConnectorProposal(
     channel,
     dismissed,
     place,
+    purpose,
     repository,
   }: ConnectorProposalStamp,
 ) {
@@ -379,6 +380,7 @@ function renderConnectorProposal(
     <ConnectorProposalLive
       blockId={props.id}
       catalogueId={catalogueId}
+      purpose={purpose}
       dismissed={dismissed}
       repository={repository}
       place={place}

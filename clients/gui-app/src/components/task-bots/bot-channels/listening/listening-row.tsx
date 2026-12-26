@@ -36,6 +36,8 @@ function besideReceiver(
   row: ConnectorPlaceRow,
   provider: PlacesProvider,
 ): string | null {
+  // An issue’s key already says which project it is in.
+  if (provider === "jira") return null;
   const { posts } = row;
   const inPlace = threadPlace(row);
   if (inPlace !== null) {

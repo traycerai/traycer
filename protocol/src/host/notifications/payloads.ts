@@ -456,6 +456,10 @@ export type HostNotificationAgentRequestPayload = z.infer<
  * `post_failed` asks nothing of the person: a message of the bot, or of a
  * thread or worker of it, did not reach the service, and nobody has sent it
  * again or closed it. Such a row is born read, and shows the bot as failed.
+ *
+ * `access_ended` is written by the server: `service` ended the connection
+ * `installKey`, so nothing arrives from it. It names the first of the reader's
+ * bots that waited for it, and `otherBots` counts the rest.
  */
 export const hostNotificationBotServicePayloadSchema = lazySchema(() =>
   z
@@ -467,10 +471,12 @@ export const hostNotificationBotServicePayloadSchema = lazySchema(() =>
       taskTitle: z.string(),
       /** The connector's provider id, such as `slack`. */
       service: idSchema,
-      cause: z.enum(["credits", "sign_in", "post_failed"]),
+      cause: z.enum(["credits", "sign_in", "post_failed", "access_ended"]),
       account: z.string().nullable(),
       providerId: z.string().optional(),
       profileId: z.string().optional(),
+      installKey: idSchema.optional(),
+      otherBots: z.number().int().positive().optional(),
       /** {@link parseHostNotificationChatSender} reads it. */
       sender: z.unknown().optional(),
     })

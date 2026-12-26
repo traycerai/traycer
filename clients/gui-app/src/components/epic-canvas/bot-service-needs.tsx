@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { connectorCatalogueIdForProvider } from "@traycer/protocol/environment/connector-catalogue";
 import type {
   ChatService,
   ChatServicesOfBot,
@@ -57,7 +58,9 @@ function needsOf(
   return bots.flatMap(({ botChatId, services }) =>
     services.flatMap((service) => {
       const reason = needOf(service);
-      const { provider } = service;
+      // The lines and their rows go by the service's id in the catalogue.
+      const provider =
+        connectorCatalogueIdForProvider(service.provider) ?? service.provider;
       return reason === null
         ? []
         : [{ epicId, chatId: botChatId, provider, reason }];

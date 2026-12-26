@@ -18,6 +18,7 @@ import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
@@ -192,10 +193,11 @@ interface HarnessOptions {
   readonly refusesContinueTo: boolean;
   /** Further attempts whose status the wire answers, beside the prepared one. */
   readonly otherAttemptIds: readonly string[];
-  /** A redeem the server refuses with this status and code. */
+  /** A redeem the server refuses with this status, code and reason. */
   readonly redeemRefusal: {
     readonly statusCode: number;
     readonly code: string;
+    readonly reason?: string;
   };
   /** The one custom server the list reads return, with its read stamp. */
   readonly customServer: {
@@ -655,8 +657,10 @@ function harness(options: Partial<HarnessOptions>): Harness {
       if (value !== null) writes.push(`copy:${value}`);
     },
     stillCurrent: () => live.value,
-    refresh: async (_environmentId, isConnected, githubChanged, fresh) => {
-      writes.push(`refresh:${isConnected}`);
+    refresh: async (_environmentId, bots, githubChanged, fresh) => {
+      writes.push(
+        bots === "started" ? "refresh:started" : `refresh:${bots !== "none"}`,
+      );
       if (githubChanged) writes.push("grants");
       if (fresh) await options.rereadGate;
     },
@@ -682,6 +686,7 @@ function harness(options: Partial<HarnessOptions>): Harness {
     refused: () => undefined,
     read: null,
     target: { kind: "service", row: offered },
+    needsBots: true,
   };
   return {
     requests,
@@ -2770,6 +2775,24 @@ describe("a claim the server has yet to decide", () => {
     ).toHaveLength(1);
   });
 
+  it.each([
+    { joins: false, refresh: "refresh:started" },
+    { joins: true, refresh: "refresh:true" },
+  ])(
+    "waits for who uses it only where a page that pressed needs that (a second page joins: $joins)",
+    async ({ joins, refresh }) => {
+      const test = harness({ readbackRow: COMMITTED, statusResult: CONNECTED });
+      const list = { ...test.press, needsBots: false };
+      await claimUndecided(test, list, "slack");
+      if (joins) await beginConnector(test.press, test.runtime);
+
+      await advance(3_000);
+
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(test.writes.at(-1)).toBe(refresh);
+    },
+  );
+
   it("cancels from the row, and reads nothing after it", async () => {
     const test = harness({ statusResult: PENDING });
     await claimUndecided(test, test.press, "slack");
@@ -3075,6 +3098,244 @@ describe("Sentry's second approval in the same browser trip", () => {
     render(<SentryRow />);
 
     expect(line()).toBe(SECOND);
+  });
+});
+
+describe("a wait nothing tells the app about", () => {
+  async function waitingRow(test: Harness): Promise<void> {
+    vi.useFakeTimers({ now: 0 });
+    await beginConnector(test.press, test.runtime);
+    render(<ReturnPanel catalogueId="slack" />);
+    expect(screen.getByRole("status").textContent).toContain(
+      "Waiting for Slack",
+    );
+  }
+
+  it("ends the row once the server cancelled the attempt", async () => {
+    const test = harness({ statusResult: { kind: "cancelled" } });
+    await waitingRow(test);
+
+    await advance(5_000);
+
+    expect(returnView(key)).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("shows the refusal once the server refused the attempt", async () => {
+    const test = harness({ statusResult: DENIED });
+    await waitingRow(test);
+
+    await advance(5_000);
+
+    expect(screen.getByRole("alert").textContent).toBe(
+      "The connection wasn’t approved. Start again and approve access in the service.",
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  const enterCode = async () => {
+    fireEvent.click(troubleItem("Enter return code"));
+    fireEvent.change(screen.getByLabelText("Return code"), {
+      target: { value: "abcd-efgh" },
+    });
+    await advance(0);
+  };
+  const connect = () => screen.getByRole("button", { name: "Connect" });
+  const sentTo = (test: Harness, end: string) =>
+    test.requests.filter(({ path }) => path.endsWith(end));
+
+  it("keeps a recognised code, ready to send, through a read", async () => {
+    const test = harness({});
+    await waitingRow(test);
+    await enterCode();
+
+    await advance(5_000);
+
+    // The first read is the preview's own.
+    expect(statusSeconds(test)).toEqual([0, 5]);
+    expect(screen.getByLabelText("Return code")).toHaveProperty(
+      "value",
+      "ABCD-EFGH",
+    );
+    expect(connect()).toHaveProperty("disabled", false);
+    expect(sentTo(test, "/preview")).toHaveLength(1);
+    fireEvent.click(connect());
+    await advance(0);
+    expect(sentTo(test, "/redeem").map(({ body }) => body)).toEqual([
+      {
+        verifier: [...test.store.records.values()].at(0)?.verifier,
+        proof: { kind: "code", code: "ABCDEFGH", phaseId: PHASE_ID },
+      },
+    ]);
+  });
+
+  it("keeps a half-typed code when the browser goes on to its next approval", async () => {
+    const movedPhase = "55555555-5555-4555-8555-555555555555";
+    const options: { statusPhaseId?: string } = {};
+    const test = harness(options);
+    await waitingRow(test);
+    fireEvent.click(troubleItem("Enter return code"));
+    fireEvent.change(screen.getByLabelText("Return code"), {
+      target: { value: "abcd" },
+    });
+
+    options.statusPhaseId = movedPhase;
+    await advance(5_000);
+
+    expect(statusSeconds(test)).toEqual([5]);
+    expect([...test.store.records.values()].at(0)?.phaseId).toBe(movedPhase);
+    expect(screen.getByLabelText("Return code")).toHaveProperty(
+      "value",
+      "ABCD",
+    );
+
+    fireEvent.change(screen.getByLabelText("Return code"), {
+      target: { value: "abcd-efgh" },
+    });
+    await advance(0);
+    fireEvent.click(connect());
+    await advance(0);
+    expect(sentTo(test, "/redeem").map(({ body }) => body)).toEqual([
+      {
+        verifier: [...test.store.records.values()].at(0)?.verifier,
+        proof: { kind: "code", code: "ABCDEFGH", phaseId: movedPhase },
+      },
+    ]);
+  });
+
+  it("keeps the refusal of a code that was turned down through a read", async () => {
+    const test = harness({
+      redeemRefusal: {
+        statusCode: 409,
+        code: "connector_return_invalid",
+        reason: "wrong_code",
+      },
+    });
+    await waitingRow(test);
+    await enterCode();
+    fireEvent.click(connect());
+    await advance(0);
+
+    await advance(5_000);
+
+    expect(statusSeconds(test)).toEqual([0, 5]);
+    expect(codeLine(screen.getByLabelText("Return code")).textContent).toBe(
+      CONNECTOR_LIST_COPY.wrongCode,
+    );
+  });
+
+  it("keeps saying where to finish through a read after a refused Copy link", async () => {
+    const test = harness({
+      relaunchAnswer: {
+        status: 409,
+        body: { statusCode: 409, code: "revision_conflict", error: "refused" },
+      },
+    });
+    await waitingRow(test);
+    fireEvent.click(troubleItem("Copy link"));
+    await advance(0);
+
+    await advance(5_000);
+
+    // The first read is the one the refusal asks for.
+    expect(statusSeconds(test)).toEqual([0, 5]);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Finish connecting in the browser where you started.",
+    );
+  });
+
+  it.each([
+    { approval: "the same approval", movedPhase: undefined },
+    {
+      approval: "the next approval",
+      movedPhase: "55555555-5555-4555-8555-555555555555",
+    },
+  ])(
+    "keeps saying the link was copied through a read of $approval",
+    async ({ movedPhase }) => {
+      const options: { statusPhaseId?: string } = {};
+      const test = harness(options);
+      await waitingRow(test);
+      fireEvent.click(troubleItem("Copy link"));
+      await advance(0);
+
+      options.statusPhaseId = movedPhase;
+      await advance(5_000);
+
+      expect(statusSeconds(test)).toEqual([5]);
+      expect(screen.getByRole("status").textContent).toContain("Link copied");
+    },
+  );
+
+  it("reads an open attempt every 5 s, and an undecided claim faster and then slower", async () => {
+    const statusResults = new Map<string, unknown>();
+    const test = harness({ statusResults, expiresAtMs: 600_000 });
+    await waitingRow(test);
+    const open = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60];
+
+    await advance(60_000);
+    expect(statusSeconds(test)).toEqual(open);
+
+    statusResults.set(ownedAttempts().at(0) ?? "", { kind: "pending" });
+    await advance(60_000);
+
+    expect(statusSeconds(test).slice(open.length)).toEqual([
+      65, 68, 71, 74, 77, 80, 83, 86, 89, 92, 95, 110,
+    ]);
+  });
+
+  it("stays on the row through a lost and an unavailable read, and reads again", async () => {
+    const test = harness({ statusFailures: ["lost", "unavailable"] });
+    await waitingRow(test);
+
+    await advance(5_000);
+    expect(screen.getByRole("status").textContent).toContain(
+      "Waiting for Slack",
+    );
+    await advance(5_000);
+    expect(screen.getByRole("status").textContent).toContain(
+      "Waiting for Slack",
+    );
+    await advance(5_000);
+
+    expect(statusSeconds(test)).toEqual([5, 10, 15]);
+  });
+
+  it("says it is checking once a read fails after the attempt's deadline", async () => {
+    const statusFailures: Array<"lost" | "unavailable"> = [];
+    const test = harness({ statusFailures, expiresAtMs: 10_000 });
+    await waitingRow(test);
+    await advance(9_000);
+
+    statusFailures.push("lost");
+    await advance(2_000);
+
+    expect(statusSeconds(test)).toEqual([5, 11]);
+    expect(screen.getByRole("status").textContent).toContain("Checking Slack");
+    expect(screen.getByRole("button", { name: "Refresh" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+  });
+
+  it("goes on checking when the read a pressed Refresh asked for is lost", async () => {
+    const statusFailures: Array<"lost" | "unavailable"> = ["lost"];
+    const test = harness({ statusFailures, expiresAtMs: 2_000 });
+    await waitingRow(test);
+    await advance(4_000);
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+
+    statusFailures.push("lost");
+    fireEvent.click(refresh);
+    await advance(0);
+
+    expect(statusSeconds(test)).toEqual([3, 4]);
+    expect(screen.getByRole("status").textContent).toContain("Checking Slack");
+    expect(refresh).toHaveProperty("disabled", false);
+
+    await advance(15_000);
+
+    expect(statusSeconds(test)).toEqual([3, 4, 19]);
   });
 });
 
@@ -4843,6 +5104,226 @@ describe("Try again after the app restarted", () => {
   });
 });
 
+describe("waiting bots and followers on an open attempt", () => {
+  const BOT_A: ConnectorBotKey = {
+    taskId: "task-1",
+    botOwnerKey: "owner-1",
+    botChatId: "chat-1",
+  };
+  const BOT_B: ConnectorBotKey = {
+    taskId: "task-1",
+    botOwnerKey: "owner-2",
+    botChatId: "chat-2",
+  };
+  const COMMITTED = installRow("77777777-7777-4777-8777-777777777777", 3);
+
+  async function finishConnected(
+    test: Harness,
+    wire: {
+      readbackRow?: EnvironmentConnectorSummary;
+      redeemResult?: unknown;
+    },
+  ): Promise<void> {
+    await settled(test);
+    wire.readbackRow = COMMITTED;
+    wire.redeemResult = {
+      kind: "connected",
+      actionSnapshot: COMMITTED.actionSnapshot,
+      githubLink: null,
+    };
+    expect(
+      deliverConnectorReturn({
+        attemptId: preparedAttempt(test),
+        receipt: "A".repeat(43),
+      }),
+    ).toBe(true);
+    await vi.waitFor(() => expect(returnView(key)).toBeNull());
+    await settled(test);
+  }
+
+  it("tells a bot press it connected after its settings closed, and not a closed press without a bot", async () => {
+    const wire: {
+      readbackRow?: EnvironmentConnectorSummary;
+      redeemResult?: unknown;
+    } = {};
+    const test = harness(wire);
+    let open = true;
+    const botEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    const pageEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        bot: BOT_A,
+        ended: botEnded,
+      },
+      test.runtime,
+    );
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        ended: pageEnded,
+      },
+      test.runtime,
+    );
+    open = false;
+
+    await finishConnected(test, wire);
+
+    expect(botEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
+    expect(pageEnded).not.toHaveBeenCalled();
+  });
+
+  it("joins a second bot onto the open attempt with one browser launch, and tells both when connected", async () => {
+    const wire: {
+      readbackRow?: EnvironmentConnectorSummary;
+      redeemResult?: unknown;
+    } = {};
+    const test = harness(wire);
+    const firstEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    const secondEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    await beginConnector(
+      { ...test.press, bot: BOT_A, ended: firstEnded },
+      test.runtime,
+    );
+    await beginConnector(
+      { ...test.press, bot: BOT_B, ended: secondEnded },
+      test.runtime,
+    );
+
+    expect(returnView(key)?.bots).toEqual([BOT_A, BOT_B]);
+    expect(
+      test.writes.filter((write) => write.startsWith("open:")),
+    ).toHaveLength(1);
+    expect(sentTo(test, "/start")).toHaveLength(1);
+
+    await finishConnected(test, wire);
+
+    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
+    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
+  });
+
+  it("tells every waiting bot when the open attempt is cancelled after settings closed", async () => {
+    const test = harness({});
+    let open = true;
+    const firstEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    const secondEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        bot: BOT_A,
+        ended: firstEnded,
+      },
+      test.runtime,
+    );
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        bot: BOT_B,
+        ended: secondEnded,
+      },
+      test.runtime,
+    );
+    await settled(test);
+    open = false;
+    const waiting = returnView(key);
+    if (waiting === null) throw new Error("The attempt is gone.");
+
+    returnActions(waiting).cancel();
+    await vi.waitFor(() => expect(returnView(key)).toBeNull());
+    await settled(test);
+
+    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("cancelled", true);
+    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("cancelled", true);
+  });
+
+  it("tells a live follower why the attempt failed, and skips a closed follower", async () => {
+    const { test, wire } = await startedSlack({});
+    let closedFollowerOpen = true;
+    const openRefused = vi.fn<ConnectorPress["refused"]>();
+    const closedRefused = vi.fn<ConnectorPress["refused"]>();
+    await beginConnector(
+      { ...test.press, lifetime: () => true, refused: openRefused },
+      test.runtime,
+    );
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => closedFollowerOpen,
+        refused: closedRefused,
+      },
+      test.runtime,
+    );
+    await settled(test);
+    closedFollowerOpen = false;
+
+    wire.statusResult = DENIED;
+    refreshConnectorReturns();
+    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    await settled(test);
+
+    expect(openRefused).toHaveBeenCalledExactlyOnceWith(
+      "connector_access_denied",
+      null,
+      returnView(key),
+    );
+    expect(closedRefused).not.toHaveBeenCalled();
+  });
+
+  it("keeps the waiting bots across Try again on a failed attempt and tells them when the retry connects", async () => {
+    const wire: {
+      statusResult?: unknown;
+      readbackRow?: EnvironmentConnectorSummary;
+      redeemResult?: unknown;
+    } = {};
+    const test = harness(wire);
+    let open = true;
+    const firstEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    const secondEnded = vi.fn<NonNullable<ConnectorPress["ended"]>>();
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        bot: BOT_A,
+        ended: firstEnded,
+      },
+      test.runtime,
+    );
+    await beginConnector(
+      {
+        ...test.press,
+        lifetime: () => open,
+        bot: BOT_B,
+        ended: secondEnded,
+      },
+      test.runtime,
+    );
+    await settled(test);
+    open = false;
+
+    wire.statusResult = DENIED;
+    refreshConnectorReturns();
+    await vi.waitFor(() => expect(returnView(key)?.state.kind).toBe("failed"));
+    await settled(test);
+    const failed = returnView(key);
+    if (failed === null) throw new Error("The failed attempt is gone.");
+
+    wire.statusResult = { kind: "waiting" };
+    returnActions(failed).again();
+    await vi.waitFor(() => expect(sentTo(test, "/start")).toHaveLength(2));
+    await settled(test);
+    expect(returnView(key)?.bots).toEqual([BOT_A, BOT_B]);
+
+    await finishConnected(test, wire);
+
+    expect(firstEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
+    expect(secondEnded).toHaveBeenCalledExactlyOnceWith("connected", false);
+  });
+});
+
 describe("adding a bot to another Discord server", () => {
   const firstKey = "77777777-7777-4777-8777-777777777777";
   const secondKey = "99999999-9999-4999-8999-999999999999";
@@ -5055,6 +5536,27 @@ describe("adding a bot to another Discord server", () => {
       returnView(connectorKey(ENVIRONMENT_ID, "discord", null)),
     ).toBeNull();
   });
+
+  it("reads the servers before the trip ends, whichever page it began on", async () => {
+    const test = harness({
+      row: discordRow(firstKey),
+      readbackRow: discordRow(firstKey),
+      capabilities: { ...capabilities, discordBots: true },
+      startResult: {
+        kind: "connected",
+        actionSnapshot: { tools: null, install: install(secondKey) },
+        githubLink: null,
+      },
+    });
+
+    await beginConnector(
+      { ...anotherServer(test, null), needsBots: false },
+      test.runtime,
+    );
+
+    expect(test.writes).toContain("refresh:true");
+    expect(test.writes).not.toContain("refresh:started");
+  });
 });
 
 describe("a trip for bots' own Teams apps", () => {
@@ -5085,6 +5587,8 @@ describe("a trip for bots' own Teams apps", () => {
       ...test.press,
       name: "Teams",
       target: { kind: "teams", approval: "full", botAddress: BOT_ADDRESS },
+      // As Settings presses it. The row there is drawn from the bots anyway.
+      needsBots: false,
     };
     return { test, press };
   }

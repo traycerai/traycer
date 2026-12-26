@@ -18,6 +18,7 @@ function foldHead(open: boolean): OutsideFoldHead {
   return {
     events: ["issue-1"],
     label: "Sentry · CHECKOUT-42",
+    number: null,
     count: 1,
     written: false,
     open,

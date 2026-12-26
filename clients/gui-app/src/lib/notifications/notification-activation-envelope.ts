@@ -10,9 +10,9 @@ import {
   type ChatLink,
 } from "@traycer-clients/shared/platform/chat-link";
 import {
-  connectorLinkSchema,
-  type ConnectorLink,
-} from "@traycer-clients/shared/platform/connector-link";
+  addToBotLinkSchema,
+  type AddToBotLink,
+} from "@traycer-clients/shared/platform/add-to-bot-link";
 import {
   parseNotificationPayload,
   type NotificationPayload,
@@ -89,7 +89,7 @@ export type ParsedNotificationActivationPayload =
   | { readonly kind: "v1"; readonly envelope: NotificationActivationEnvelopeV1 }
   | { readonly kind: "legacy"; readonly payload: NotificationPayload }
   | { readonly kind: "chatLink"; readonly link: ChatLink }
-  | { readonly kind: "connectorLink"; readonly link: ConnectorLink }
+  | { readonly kind: "connectorLink"; readonly link: AddToBotLink }
   | { readonly kind: "unknown" };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -177,7 +177,7 @@ export function parseNotificationActivationPayload(
   if (legacy !== null) return { kind: "legacy", payload: legacy };
   const chat = chatLinkSchema.safeParse(value);
   if (chat.success) return { kind: "chatLink", link: chat.data };
-  const connector = connectorLinkSchema.safeParse(value);
+  const connector = addToBotLinkSchema.safeParse(value);
   if (connector.success) return { kind: "connectorLink", link: connector.data };
   return { kind: "unknown" };
 }

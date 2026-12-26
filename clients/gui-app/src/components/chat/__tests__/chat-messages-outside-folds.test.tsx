@@ -21,6 +21,12 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 import { issueMessage } from "@/components/courier/__tests__/issue-message-fixture";
 import { makeMessageAt } from "./chat-message-fixtures";
 import {
+  INCIDENT,
+  incidentMessage,
+  offerSegment,
+  waitedIncidents,
+} from "./incident-fixtures";
+import {
   BOT,
   cleanUpOldHistoryEnvironment,
   EPIC_ID,
@@ -534,5 +540,132 @@ describe("a post with no text in a bot's conversation", () => {
 
     expect(bubbleBox()?.textContent).toContain("plum-report.pdf");
     expect(screen.getByText("Sent to #eng")).toBeTruthy();
+  });
+});
+
+/** What PagerDuty told of incident `number`, of `service`, as message `index`. */
+function told(
+  index: number,
+  number: number,
+  kind: "triggered" | "resolved",
+  service: string,
+): ChatMessage {
+  return incidentMessage(index, 100 + index, {
+    ...INCIDENT,
+    url: `https://acme.pagerduty.com/incidents/Q${String(number)}`,
+    reference: `#${String(number)}`,
+    facts: [`Incident ${kind}`, "High", service],
+  });
+}
+
+/** A turn that is over, with a message to the person about message `about`, or none. */
+function turnOver(turn: string, at: number, about: string | null): ChatMessage {
+  return {
+    ...makeMessageAt(0, "assistant", at),
+    id: `assistant:${turn}`,
+    completedAt: at + 1,
+    segments:
+      about === null
+        ? []
+        : [
+            {
+              ...sendTool(`${turn}-send`, ANSWER),
+              answersEvent: { messageId: about },
+            },
+          ],
+  };
+}
+
+describe("PagerDuty's incidents in the list", () => {
+  it("says of one that waited for the computer that it is resolved, once the chat is told", async () => {
+    const waited = waitedIncidents(100);
+    const list: ChatMessage = {
+      ...turnOver("turn-1", 100, null),
+      segments: [
+        offerSegment("waited-1", {
+          ...waited,
+          events: waited.events.map((event) => ({
+            ...event,
+            resolvedAt: null,
+          })),
+        }),
+      ],
+    };
+    const mounted = mount(scene(null, [list]));
+    await settle();
+    expect(screen.getAllByText(/Still open/)).toHaveLength(3);
+
+    const [{ url }] = waited.events;
+    mounted.update({
+      messages: [
+        list,
+        incidentMessage(1, 110, {
+          ...INCIDENT,
+          url,
+          facts: ["Incident resolved"],
+        }),
+      ],
+    });
+    await settle();
+
+    expect(screen.getAllByText(/Still open/)).toHaveLength(2);
+    expect(screen.getByText(/Resolved at/).textContent).toContain(
+      "mobile-gateway",
+    );
+  });
+
+  it("draws one in full until it is resolved, the bot is done and another comes, then a line with its service", async () => {
+    const open = [
+      told(1, 27, "triggered", "search"),
+      turnOver("turn-1", 110, "message-1"),
+    ];
+    const resolved = [...open, told(2, 27, "resolved", "search")];
+    const mounted = mount(scene(null, open));
+    await settle();
+    expect(screen.queryByTestId("outside-fold")).toBeNull();
+    expect(screen.getByText(ANSWER)).toBeTruthy();
+
+    mounted.update({ messages: resolved });
+    await settle();
+    expect(screen.queryByTestId("outside-fold")).toBeNull();
+
+    const done = [...resolved, turnOver("turn-2", 120, null)];
+    mounted.update({ messages: done });
+    await settle();
+    expect(screen.queryByTestId("outside-fold")).toBeNull();
+
+    mounted.update({
+      messages: [...done, told(3, 28, "triggered", "payments")],
+    });
+    await settle();
+    expect(dividerToggle().textContent).toBe("PagerDuty · search");
+    // It was on the screen as it folded, so its line stands open.
+    expect(screen.getByText(ANSWER)).toBeTruthy();
+    await press(dividerToggle());
+    expect(screen.queryByText(ANSWER)).toBeNull();
+  });
+
+  it("counts a card of several services once all of its incidents are resolved", async () => {
+    const services = ["search", "payments", "search", "checkout-api"];
+    const storm = services.map((service, index) =>
+      told(index, 27 + index, "triggered", service),
+    );
+    const news = services.map((service, index) =>
+      told(index + 4, 27 + index, "resolved", service),
+    );
+    const work = turnOver("turn-1", 104, "message-1");
+    const after = [
+      turnOver("turn-2", 120, null),
+      told(8, 40, "triggered", "search"),
+    ];
+    const mounted = mount(
+      scene(null, [...storm, work, ...news.slice(1), ...after]),
+    );
+    await settle();
+    expect(screen.queryByTestId("outside-fold")).toBeNull();
+
+    mounted.update({ messages: [...storm, work, ...news, ...after] });
+    await settle();
+    expect(dividerToggle().textContent).toBe("PagerDuty · 4 incidents");
   });
 });

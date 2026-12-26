@@ -34,6 +34,7 @@ import type {
   NotificationFeedOccurrence,
   NotificationSenderMark,
 } from "../notifications/feed-delivery";
+import type { ConnectorLink } from "./connector-link";
 import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
@@ -839,6 +840,12 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * including an empty set on sign-out. Never include verifiers or receipts.
    */
   setConnectorReturnOwners?(attemptIds: readonly string[]): void;
+
+  /**
+   * Links from the OS that open a connector in Settings. The shell keeps the
+   * last one until somebody subscribes, so subscribe once Settings can open.
+   */
+  onConnectorLink(handler: (link: ConnectorLink) => void): Disposable;
 
   /**
    * The places in the app that the website opened. One that arrived while
