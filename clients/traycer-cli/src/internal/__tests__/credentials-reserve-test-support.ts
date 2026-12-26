@@ -5,6 +5,7 @@ import {
   CredentialsReserve,
   isCredentialsReserveComplete,
 } from "@traycer/protocol/config/credentials-reserve";
+import { vi } from "vitest";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 
 // 2,000 ms gives 3 s of headroom inside Vitest's default 5 s test budget and
@@ -110,8 +111,7 @@ function wrapAsyncReserveMethod(
   );
 }
 
-function installCredentialsReserveTracker(): void {
-  const prototype: object = CredentialsReserve.prototype;
+function installCredentialsReserveTrackerOnPrototype(prototype: object): void {
   if (Reflect.get(prototype, prototypePatchedKey) === true) return;
   Reflect.defineProperty(prototype, prototypePatchedKey, {
     value: true,
@@ -180,7 +180,32 @@ function installCredentialsReserveTracker(): void {
   );
 }
 
-installCredentialsReserveTracker();
+installCredentialsReserveTrackerOnPrototype(CredentialsReserve.prototype);
+
+const actualCredentialsReserve = await vi.importActual<
+  typeof import("@traycer/protocol/config/credentials-reserve")
+>("@traycer/protocol/config/credentials-reserve");
+installCredentialsReserveTrackerOnPrototype(
+  actualCredentialsReserve.CredentialsReserve.prototype,
+);
+
+// Standard dynamic `import()` graphs after `vi.resetModules()` receive tracking
+// through this `vi.doMock` factory; suites that also load `vi.importActual()`
+// subtrees after `vi.resetModules()` re-import this module after the reset so
+// the fresh actual cache prototype is instrumented too.
+vi.doMock(
+  "@traycer/protocol/config/credentials-reserve",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer/protocol/config/credentials-reserve")
+      >();
+    installCredentialsReserveTrackerOnPrototype(
+      actual.CredentialsReserve.prototype,
+    );
+    return actual;
+  },
+);
 
 export interface CredentialsDisposable {
   dispose(): void;

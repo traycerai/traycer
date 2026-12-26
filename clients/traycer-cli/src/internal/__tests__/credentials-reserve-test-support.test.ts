@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CredentialsReserve as InitialCredentialsReserve } from "@traycer/protocol/config/credentials-reserve";
 import type { Environment } from "../../runner/environment";
 import { createCliCredentialsStore } from "../../store/credentials-store";
 import { disposeAndRemoveCredentialsDirectory } from "./credentials-reserve-test-support";
@@ -168,6 +169,55 @@ describe("disposeAndRemoveCredentialsDirectory", () => {
     fsHooks.heldMkdir = held;
 
     const store = createCliCredentialsStore();
+    const disposeSpy = vi.spyOn(store, "dispose");
+    await held.entered;
+    expect(existsSync(join(workDir, "credentials.lock"))).toBe(false);
+
+    const teardownInspectedDir = observeNextReaddir(workDir);
+    let settled = false;
+    const removing = disposeAndRemoveCredentialsDirectory(workDir, [
+      store,
+    ]).then(() => {
+      settled = true;
+    });
+
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    await teardownInspectedDir;
+    await nextImmediateTurn();
+    expect(settled).toBe(false);
+    expect(fsHooks.rmTargets.filter((path) => path === workDir)).toEqual([]);
+    expect(existsSync(workDir)).toBe(true);
+
+    held.release();
+    await held.done;
+    await removing;
+
+    expect(fsHooks.openedReservePaths).toEqual([]);
+    expect(fsHooks.rmTargets.filter((path) => path === workDir)).toEqual([
+      workDir,
+    ]);
+    expect(existsSync(workDir)).toBe(false);
+  });
+
+  it("tracks and awaits pre-lock acquireCredentialsLock mkdir on a fresh store created after vi.resetModules()", async () => {
+    const workDir = await mkdtemp(
+      join(tmpdir(), "traycer-cred-teardown-post-reset-"),
+    );
+    residualDirs.push(workDir);
+    credentialsFile.path = join(workDir, "credentials");
+    const held = createHeldStep(workDir);
+    fsHooks.heldMkdir = held;
+
+    vi.resetModules();
+    const freshReserveModule =
+      await import("@traycer/protocol/config/credentials-reserve");
+    expect(freshReserveModule.CredentialsReserve).not.toBe(
+      InitialCredentialsReserve,
+    );
+    const { createCliCredentialsStore: createFreshStore } =
+      await import("../../store/credentials-store");
+
+    const store = createFreshStore();
     const disposeSpy = vi.spyOn(store, "dispose");
     await held.entered;
     expect(existsSync(join(workDir, "credentials.lock"))).toBe(false);
