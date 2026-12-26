@@ -19,7 +19,7 @@ import {
 export interface ArtifactCommentTarget {
   readonly kind: EpicArtifactKind;
   readonly title: string;
-  /** Markdown, a page, a canvas, or a file that opens as a presentation. */
+  /** Markdown, a page, a canvas, or a file that opens as a presentation or a PDF. */
   readonly commentable: boolean;
 }
 
@@ -50,12 +50,13 @@ export function useArtifactCommentTarget(
   }
   const pinned = drawableIndexArtifact(artifactPinView(pin, "row"));
   if (pinned === null) return null;
+  const viewer = pinned.kind === "file" ? pinnedFileViewer(pin) : null;
   return {
     kind: pinned.kind,
     title: pinned.title,
     commentable:
       pinned.kind === "file"
-        ? pinnedFileViewer(pin) === "pptx"
+        ? viewer === "pptx" || viewer === "pdf"
         : isCommentArtifactKind(pinned.kind),
   };
 }

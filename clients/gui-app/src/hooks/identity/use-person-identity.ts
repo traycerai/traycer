@@ -7,7 +7,8 @@ import {
   epicCollaboratorsQueryScope,
 } from "@/hooks/epics/epic-collaborators-query-key";
 import {
-  flattenCollaborators,
+  projectCollaborators,
+  type EpicCollaboratorsView,
   type EpicCollaboratorView,
 } from "@/hooks/epics/use-epic-collaborators-query";
 import {
@@ -16,6 +17,7 @@ import {
 } from "@/lib/identity/member-directory";
 import {
   resolvePersonIdentity,
+  SYSTEM_ACTOR_ID,
   type PersonIdentity,
 } from "@/lib/identity/person-identity";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -43,7 +45,8 @@ export function usePersonIdentityResolver(): (
   userId: string,
 ) => PersonIdentity | null {
   const viewer = useAuthStore((state) => state.profile);
-  const collaborators = useLoadedTaskCollaborators();
+  const collaborators =
+    useLoadedTaskCollaborators()?.flatRows ?? NO_COLLABORATORS;
   const resolveMember = use(PersonMembersContext);
   return useCallback(
     (userId) =>
@@ -53,12 +56,38 @@ export function usePersonIdentityResolver(): (
 }
 
 /**
+ * Whether a person is known to have no access to the surrounding task, as a
+ * reader of a shared artifact may not. False while that is not known: before
+ * the list is loaded, and while it lacks the members of a team.
+ */
+export function useIsOutsideTask(userId: string): boolean {
+  const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const access = useLoadedTaskCollaborators();
+  const resolveMember = use(PersonMembersContext);
+  if (access === null || userId === "" || userId === SYSTEM_ACTOR_ID)
+    return false;
+  const teams =
+    access.ownerTeam === null
+      ? access.teams
+      : [...access.teams, access.ownerTeam];
+  const complete = teams.every(
+    (team) => team.teamMembersAvailable ?? team.members.length > 0,
+  );
+  return (
+    complete &&
+    userId !== viewerUserId &&
+    !access.flatRows.some((row) => row.userId === userId) &&
+    resolveMember(userId) === null
+  );
+}
+
+/**
  * The surrounding task's `epic.listCollaborators` as its other readers left it
  * in the cache: the session host's entry, observed with fetching off. Withheld
  * without a cloud verdict, as `useEpicCollaboratorsQuery` withholds it,
  * whatever the cache still holds.
  */
-function useLoadedTaskCollaborators(): ReadonlyArray<EpicCollaboratorView> {
+function useLoadedTaskCollaborators(): EpicCollaboratorsView | null {
   const session = use(EpicSessionContext);
   const client = useEpicSessionHostClient();
   const viewerUserId = useCloudChatViewerId();
@@ -74,9 +103,10 @@ function useLoadedTaskCollaborators(): ReadonlyArray<EpicCollaboratorView> {
     () =>
       !cloudAuthorized ||
       data === undefined ||
+      !data.collaboratorsAvailable ||
       !canReadCachedCollaborators(error)
-        ? NO_COLLABORATORS
-        : flattenCollaborators(data.collaborators),
+        ? null
+        : projectCollaborators(data.collaborators),
     [cloudAuthorized, data, error],
   );
 }
