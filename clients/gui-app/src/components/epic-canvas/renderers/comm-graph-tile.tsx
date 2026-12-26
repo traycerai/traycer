@@ -605,7 +605,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
             }
           />
         ) : (
-          <CommGraphCanvas {...canvasProps} />
+          <CommGraphCanvas {...canvasProps} allEvents={snapshot.events} />
         )}
       </div>
       <CommGraphTransportBar epicId={node.epicId} events={snapshot.events} />

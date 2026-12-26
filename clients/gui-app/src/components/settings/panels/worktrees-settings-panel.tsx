@@ -74,7 +74,6 @@ import {
 } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
-import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -121,7 +120,7 @@ import {
   type HostScope,
 } from "@/components/settings/host-scope/use-host-scope";
 import { useScopedHostBinding } from "@/components/settings/host-scope/use-scoped-host-binding";
-import { WorktreesHostPicker } from "@/components/settings/host-scope/worktrees-host-picker";
+import { WorktreesPanelShell } from "./worktrees-panel-shell";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import {
   useWorktreeDeleteStreamTransportFactory,
@@ -268,7 +267,7 @@ function useObservedHeight(): {
  * a per-repository override lives in that repo's Environment dialog - this
  * page carries neither.
  *
- * One host at a time, chosen in the header (`WorktreesHostPicker`). The choice
+ * One host at a time, chosen in the header. The choice
  * is Settings' host scope (`useHostScope`), shared with Hosts, which reaches a
  * non-active host through a transient client, so viewing another host's
  * worktrees never swaps the app-wide active host or reloads the Epic list.
@@ -278,18 +277,7 @@ export function WorktreesSettingsPanel(): ReactNode {
   const scopedBinding = useScopedHostBinding(scope);
   const ambientBinding = useHostBinding();
   return (
-    <SettingsPanelShell
-      title="Worktrees"
-      description={
-        scope.host === null
-          ? "Worktrees Traycer created on the selected host."
-          : `Worktrees Traycer created on ${scope.host.name}.`
-      }
-      headerAction={<WorktreesHostPicker scope={scope} />}
-      fillHeight
-      growWithContent
-      bodyClassName="relative rounded-none border-none bg-transparent"
-    >
+    <WorktreesPanelShell scope={scope}>
       {scope.host === null ? (
         // Nothing of the page mounts until a host is known: a cleanup
         // notification's run is a one-shot hint that history spends when it
@@ -307,7 +295,7 @@ export function WorktreesSettingsPanel(): ReactNode {
           <HostWorktrees key={scope.host.hostId} scope={scope} />
         </HostRuntimeContext.Provider>
       )}
-    </SettingsPanelShell>
+    </WorktreesPanelShell>
   );
 }
 

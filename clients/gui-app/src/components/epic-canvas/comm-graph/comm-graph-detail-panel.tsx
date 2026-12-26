@@ -12,13 +12,24 @@
  * must not be labelled as either - an agent's turn is full of work that never
  * reaches this record.
  */
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type UIEvent,
+} from "react";
 import { XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import { commGraphEventKey } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  commGraphCursorForEvent,
+  commGraphEventKey,
+  commGraphUpperBoundIndex,
+} from "@/lib/comm-graph/comm-graph-timeline";
 import { CommGraphEventRow } from "@/components/epic-canvas/comm-graph/comm-graph-event-row";
+import { CommGraphReaderPlace } from "@/components/epic-canvas/comm-graph/comm-graph-reader-place";
 import {
   pointerDragHandleAxisClassName,
   usePointerDragCommit,
@@ -30,6 +41,7 @@ import {
   useCommGraphPanelStore,
   useCommGraphPanelWidthPx,
 } from "@/stores/epics/comm-graph-panel-store";
+import { useCommGraphJumps } from "@/stores/epics/comm-graph-timeline-store";
 import { cn } from "@/lib/utils";
 
 export interface CommGraphDetailPanelProps {
@@ -58,6 +70,141 @@ export interface CommGraphDetailPanelProps {
   readonly onClose: () => void;
 }
 
+/** Rows drawn when the panel opens, and added as the reader nears either end. */
+const DRAWN_ROWS_STEP = 100;
+
+/**
+ * Which rows the panel draws: `events` from `start` up to `end`.
+ *
+ * One agent can own most of a long feed, and a row costs far more to draw than
+ * to hold.
+ */
+interface DrawnRows {
+  readonly events: ReadonlyArray<CommGraphEvent>;
+  readonly start: number;
+  readonly end: number;
+  /** Whether the backlog behind `events` was in, or nothing was to come. */
+  readonly settled: boolean;
+  /** The person's own moves of the play position, as counted when last read. */
+  readonly jumps: number;
+  /** Rises each time the reader is to be taken to the newest row. */
+  readonly openings: number;
+}
+
+const NOTHING_DRAWN: DrawnRows = {
+  events: [],
+  start: 0,
+  end: 0,
+  settled: false,
+  jumps: 0,
+  openings: 0,
+};
+
+function newestKey(events: ReadonlyArray<CommGraphEvent>): string | null {
+  const newest = events.at(-1);
+  return newest === undefined ? null : commGraphEventKey(newest);
+}
+
+/** Where `event` stands in `events`, or -1 once it has left them. */
+function rowIndex(
+  events: ReadonlyArray<CommGraphEvent>,
+  event: CommGraphEvent,
+): number {
+  const index =
+    commGraphUpperBoundIndex(events, commGraphCursorForEvent(event)) - 1;
+  if (index < 0) return -1;
+  return commGraphEventKey(events[index]) === commGraphEventKey(event)
+    ? index
+    : -1;
+}
+
+/**
+ * The drawn rows as they stand in the changed `events`: from the first one
+ * left to the last. With none left, the place in the order where they were.
+ */
+function drawnRowsLeft(
+  held: DrawnRows,
+  events: ReadonlyArray<CommGraphEvent>,
+): { readonly start: number; readonly end: number } {
+  const drawn = held.events.slice(held.start, held.end);
+  const isLeft = (event: CommGraphEvent) => rowIndex(events, event) !== -1;
+  const oldest = drawn.find(isLeft);
+  const newest = drawn.findLast(isLeft);
+  if (oldest !== undefined && newest !== undefined) {
+    return {
+      start: rowIndex(events, oldest),
+      end: rowIndex(events, newest) + 1,
+    };
+  }
+  const gone = drawn.at(0);
+  const place =
+    gone === undefined
+      ? 0
+      : commGraphUpperBoundIndex(events, commGraphCursorForEvent(gone));
+  return { start: place, end: place };
+}
+
+/**
+ * The panel opens at the newest rows once the backlog is in. From then on the
+ * rows it draws stay drawn for as long as they are held, whatever arrives or
+ * leaves around them, so the feed alone never takes the reader away.
+ *
+ * Only the person's own move of the play position opens it again, and only when
+ * the row it moved to is further from the drawn rows than one step: past the
+ * newest of them, or back before the oldest.
+ */
+function nextDrawnRows(
+  held: DrawnRows,
+  events: ReadonlyArray<CommGraphEvent>,
+  initialHistoryCaughtUp: boolean,
+  jumps: number,
+): DrawnRows {
+  // An authority handoff empties the list while its new source catches up, so
+  // its rows open the panel afresh. With rows held, a reconnect does not.
+  const settled = initialHistoryCaughtUp || (events.length > 0 && held.settled);
+  if (events === held.events && settled === held.settled) {
+    return jumps === held.jumps ? held : { ...held, jumps };
+  }
+  const newest = {
+    events,
+    start: Math.max(0, events.length - DRAWN_ROWS_STEP),
+    end: events.length,
+    settled,
+    jumps,
+    openings: held.openings,
+  };
+  if (!settled || events.length === 0) return newest;
+  const opened = { ...newest, openings: held.openings + 1 };
+  if (!held.settled) return opened;
+
+  const left = drawnRowsLeft(held, events);
+  if (
+    jumps !== held.jumps &&
+    newestKey(events) !== newestKey(held.events) &&
+    (left.start === left.end || events.length - left.end > DRAWN_ROWS_STEP)
+  ) {
+    return opened;
+  }
+  // An end that was drawn stays drawn, up to one step of what is new there. A
+  // list too short to scroll could never ask for more, so it is filled too.
+  const end = Math.min(
+    events.length,
+    held.end === held.events.length ? left.end + DRAWN_ROWS_STEP : left.end,
+  );
+  const start = Math.max(
+    0,
+    Math.min(
+      held.start === 0 ? left.start - DRAWN_ROWS_STEP : left.start,
+      end - DRAWN_ROWS_STEP,
+    ),
+  );
+  return {
+    ...newest,
+    start,
+    end: Math.min(events.length, Math.max(end, start + DRAWN_ROWS_STEP)),
+  };
+}
+
 export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   const {
     actions,
@@ -81,33 +228,34 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
   } = props;
   const panelWidthPx = useCommGraphPanelWidthPx();
   const eventListRef = useRef<HTMLDivElement | null>(null);
-  const hasPositionedInitialEventsRef = useRef(false);
+  const jumps = useCommGraphJumps(epicId);
+  const [held, setHeld] = useState(NOTHING_DRAWN);
+  const drawn = nextDrawnRows(held, events, initialHistoryCaughtUp, jumps);
+  if (drawn !== held) setHeld(drawn);
+
+  // One step more at each end the reader is within a view's height of.
+  const drawMore = (scroll: UIEvent<HTMLDivElement>) => {
+    const { clientHeight, scrollHeight, scrollTop } = scroll.currentTarget;
+    const below = scrollHeight - clientHeight - scrollTop;
+    const start =
+      scrollTop > clientHeight
+        ? drawn.start
+        : Math.max(0, drawn.start - DRAWN_ROWS_STEP);
+    const end =
+      below > clientHeight
+        ? drawn.end
+        : Math.min(drawn.events.length, drawn.end + DRAWN_ROWS_STEP);
+    if (start === drawn.start && end === drawn.end) return;
+    setHeld({ ...drawn, start, end });
+  };
 
   // Chronology reads down the panel (oldest first), but the useful opening
-  // position is its newest row. A snapshot is bounded, so wait until the
-  // selected hosts have drained their initial backlog before positioning. This
-  // is deliberately a one-time position: later arrivals must not pull a reader
-  // away from older rows they intentionally scrolled back to.
+  // position is its newest row.
   useLayoutEffect(() => {
     const eventList = eventListRef.current;
-    if (events.length === 0) {
-      // An authority handoff is temporarily empty while its new source is
-      // still catching up, so its later rows need a fresh initial position.
-      // A genuinely caught-up empty panel has no initial rows to position;
-      // freeze it so later live rows do not become a false initial batch.
-      hasPositionedInitialEventsRef.current = initialHistoryCaughtUp;
-      return;
-    }
-    if (
-      eventList === null ||
-      !initialHistoryCaughtUp ||
-      hasPositionedInitialEventsRef.current
-    ) {
-      return;
-    }
+    if (eventList === null || drawn.openings === 0) return;
     eventList.scrollTop = eventList.scrollHeight;
-    hasPositionedInitialEventsRef.current = true;
-  }, [events.length, initialHistoryCaughtUp]);
+  }, [drawn.openings]);
 
   return (
     <aside
@@ -155,29 +303,32 @@ export function CommGraphDetailPanel(props: CommGraphDetailPanelProps) {
           {emptyLabel}
         </p>
       ) : (
-        <div
-          ref={eventListRef}
-          data-testid={`${testId}-events`}
-          className="min-h-0 flex-1 overflow-y-auto"
-        >
-          {events.map((event) => (
-            <CommGraphEventRow
-              key={commGraphEventKey(event)}
-              event={event}
-              epicId={epicId}
-              agentNames={agentNames}
-              testIdPrefix="comm-graph-detail"
-              canOpenAgent={canOpenAgentForEvent(event)}
-              canJump={canJump(event)}
-              onJump={onJump}
-              canJumpToSender={canJumpToSender(event)}
-              onJumpToSender={onJumpToSender}
-              canJumpToCreated={canJumpToCreated(event)}
-              onJumpToCreated={onJumpToCreated}
-              onOpenAgent={onOpenAgentId}
-            />
-          ))}
-        </div>
+        <CommGraphReaderPlace list={eventListRef}>
+          <div
+            ref={eventListRef}
+            data-testid={`${testId}-events`}
+            className="min-h-0 flex-1 overflow-y-auto"
+            onScroll={drawMore}
+          >
+            {drawn.events.slice(drawn.start, drawn.end).map((event) => (
+              <CommGraphEventRow
+                key={commGraphEventKey(event)}
+                event={event}
+                epicId={epicId}
+                agentNames={agentNames}
+                testIdPrefix="comm-graph-detail"
+                canOpenAgent={canOpenAgentForEvent(event)}
+                canJump={canJump(event)}
+                onJump={onJump}
+                canJumpToSender={canJumpToSender(event)}
+                onJumpToSender={onJumpToSender}
+                canJumpToCreated={canJumpToCreated(event)}
+                onJumpToCreated={onJumpToCreated}
+                onOpenAgent={onOpenAgentId}
+              />
+            ))}
+          </div>
+        </CommGraphReaderPlace>
       )}
     </aside>
   );

@@ -721,6 +721,8 @@ function createDirtyEpicHandle(
     },
     applyChatRecordDeltas: () => undefined,
     applyChatRecordRefDeltas: () => undefined,
+    refusesChatRow: () => false,
+    applyChatRowsReadById: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,

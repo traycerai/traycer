@@ -1070,6 +1070,8 @@ import {
   epicListChatRecordsV115,
   epicListChatRecordsUpgradeV115ToV116,
   epicListChatRecordsV116,
+  epicListChatRecordsUpgradeV116ToV117,
+  epicListChatRecordsV117,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsUpgradeV10ToV11,
@@ -1334,6 +1336,7 @@ import {
   browserSessionsV212,
   browserSessionsV213,
   browserSessionsV214,
+  browserSessionsV215,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -11718,9 +11721,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.15 adds positive evidence of writing without a known time.
   // @1.16 says on each row what the chat's parent is (`parentKind`,
   // required); a @1.15 peer's rows upgrade with `unconfirmed`.
+  // @1.17 adds the request's `select`, which reads chats by id, and the reply
+  // arm that answers it.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 16,
+      latestMinor: 17,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11768,6 +11773,14 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV116,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV115ToV116,
           // No `responseGrowthProjectionGated`: zod strips the parent kind for a 1.15 peer.
+        },
+        17: {
+          contract: epicListChatRecordsV117,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV116ToV117,
+          // The added arm answers a request carrying `select`, which only a
+          // 1.17 caller can send: an older caller's request upgrades with none,
+          // and is answered `snapshot` or `unchanged`.
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -17592,7 +17605,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 14,
+      latestMinor: 15,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -17645,6 +17658,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
         12: { contract: browserSessionsV212 },
         13: { contract: browserSessionsV213 },
         14: { contract: browserSessionsV214 },
+        15: { contract: browserSessionsV215 },
       },
     },
   },
