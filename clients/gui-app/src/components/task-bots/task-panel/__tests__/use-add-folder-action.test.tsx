@@ -38,7 +38,6 @@ function summary(
       ownFailed: state.ownFailed ?? state.failed ?? false,
     },
     threads: [],
-    archivedThreadIds: [],
     failedHostIds: [],
     archivedThreads: [],
   };

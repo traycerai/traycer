@@ -641,7 +641,7 @@ export function useOpenTaskAgentsOutsideBots(
   );
 }
 
-/** The open task's archived bots, each with its archived threads and agents. */
+/** The open task's archived bots, each with its archived threads. */
 export function useArchivedTaskBots(
   enabled: boolean,
 ): ReadonlyArray<ArchivedTaskBot> {
@@ -671,7 +671,6 @@ export function useActiveBotGroup(botId: string): BotGroup {
         botId,
         chats: rows,
         uncheckedChatIds,
-        archived: false,
       }),
     [botId, rows, uncheckedChatIds],
   );

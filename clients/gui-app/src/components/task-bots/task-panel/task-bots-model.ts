@@ -69,7 +69,7 @@ export interface BotGroupMember {
   readonly hostId: string | null;
 }
 
-/** A bot's threads and agents, in one archive state. */
+/** A bot's threads and agents that are not archived. */
 export interface BotGroup {
   readonly threads: ReadonlyArray<BotGroupMember>;
   /** Started under the bot or under one of its threads, at any depth. */
@@ -184,8 +184,6 @@ export interface TaskBotSummary {
   readonly state: TaskBotState;
   /** Newest first. */
   readonly threads: ReadonlyArray<TaskThreadSummary>;
-  /** The bot's archived threads, which Restore brings back. */
-  readonly archivedThreadIds: ReadonlyArray<string>;
   /**
    * The hosts of the bot's own chat and its direct workers that show the
    * failure behind `state.failed`. A surface bound to one host shows Failed
@@ -389,9 +387,6 @@ export function summarizeTaskBots(input: {
         },
       ),
       threads,
-      archivedThreadIds: (archivedThreads.get(chat.id) ?? []).map(
-        (thread) => thread.id,
-      ),
       archivedThreads: archivedThreads.get(chat.id) ?? [],
       failedHostIds: uniqueHostIds(failedChats),
     });
@@ -658,19 +653,16 @@ export function taskAgentsOutsideBots(input: {
 /** A removed bot, and the archived threads branched from it. */
 export interface ArchivedTaskBot {
   readonly chat: TaskChatRow;
-  readonly threadIds: ReadonlyArray<string>;
-  /** The same threads, most recently archived first, each its own row. */
+  /** Most recently archived first, each its own row. */
   readonly threads: ReadonlyArray<TaskChatRow>;
-  /** Its archived agents, which Restore brings back with it. */
-  readonly agents: ReadonlyArray<BotGroupMember>;
 }
 
 /**
- * Whether an archived bot is offered for restore: its host states a message
+ * Whether an archived bot is listed: its host states a message
  * was sent in it, or it has a name. A bot is made with no name unless the call
  * that made it gave one, so a bot with neither was never used.
  */
-function restorable(chat: TaskChatRow): boolean {
+function wasUsed(chat: TaskChatRow): boolean {
   return chat.firstMessageAt !== null || chat.title.length > 0;
 }
 
@@ -690,7 +682,7 @@ export function archivedTaskBots(input: {
   const archived: { readonly chat: TaskChatRow; readonly at: number }[] = [];
   for (const chat of input.chats) {
     if (chat.archivedAt === null) continue;
-    if (!restorable(chat) && !threadsByBot.has(chat.id)) continue;
+    if (!wasUsed(chat) && !threadsByBot.has(chat.id)) continue;
     // A terminal agent the host is still converting is no bot yet, archived
     // or not; its id stays in the census above, for its children. Nor is a
     // chat whose parent's kind is not confirmed yet.
@@ -702,74 +694,23 @@ export function archivedTaskBots(input: {
       continue;
     archived.push({ chat, at: chat.archivedAt });
   }
-  const archivedIds = new Set(archived.map(({ chat }) => chat.id));
-  const agentsByBot = archivedAgentsByBot(input.chats, census, archivedIds);
   return archived
     .sort((left, right) => right.at - left.at)
     .map(({ chat }) => ({
       chat,
-      threadIds: (threadsByBot.get(chat.id) ?? []).map((thread) => thread.id),
       threads: threadsByBot.get(chat.id) ?? [],
-      agents: agentsByBot.get(chat.id) ?? [],
     }));
-}
-
-/** Archived agents retain chat order, including those below live ancestors. */
-function archivedAgentsByBot(
-  chats: ReadonlyArray<TaskChatRow>,
-  census: TaskChatCensus,
-  archivedIds: ReadonlySet<string>,
-): ReadonlyMap<string, ReadonlyArray<BotGroupMember>> {
-  const children = childrenByParent(
-    chats.filter((chat) => roleOf(chat, census) === "agent"),
-  );
-  const roots = new Map<string, string>();
-  for (const id of archivedIds) roots.set(id, id);
-  for (const chat of chats) {
-    if (
-      chat.threadOf !== null &&
-      archivedIds.has(chat.threadOf) &&
-      roleOf(chat, census) === "thread"
-    ) {
-      roots.set(chat.id, chat.threadOf);
-    }
-  }
-  const ownerByAgent = new Map<string, string>();
-  for (const [rootId, botId] of roots) {
-    const queue = [...(children.get(rootId) ?? [])];
-    for (let index = 0; index < queue.length; index += 1) {
-      const id = queue[index];
-      if (ownerByAgent.has(id)) continue;
-      ownerByAgent.set(id, botId);
-      queue.push(...(children.get(id) ?? []));
-    }
-  }
-  const agentsByBot = new Map<string, BotGroupMember[]>();
-  for (const chat of chats) {
-    const botId = ownerByAgent.get(chat.id);
-    if (botId === undefined || chat.archivedAt === null) continue;
-    const member: BotGroupMember = {
-      id: chat.id,
-      title: chat.title,
-      hostId: chat.hostId,
-    };
-    const agents = agentsByBot.get(botId);
-    if (agents === undefined) agentsByBot.set(botId, [member]);
-    else agents.push(member);
-  }
-  return agentsByBot;
 }
 
 /**
  * A bot's threads and the agents started under it or under one of its
- * threads (the subtree {@link summarizeTaskBots} counts as the bot's agents):
- * the archived ones when `archived` is true, else the ones that are not.
+ * threads (the subtree {@link summarizeTaskBots} counts as the bot's agents),
+ * those that are not archived.
  */
 export function botGroup(input: {
   readonly botId: string;
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly uncheckedChatIds: ReadonlyArray<string>;
-  readonly archived: boolean;
 }): BotGroup {
   const census = censusOf({
     chatIds: input.chats.map((chat) => chat.id),
@@ -790,17 +731,15 @@ export function botGroup(input: {
       agentSubtree(id, children),
     ),
   );
-  const inState = (archivedAt: number | null): boolean =>
-    (archivedAt !== null) === input.archived;
   const member = (row: BotGroupMember): BotGroupMember => ({
     id: row.id,
     title: row.title,
     hostId: row.hostId,
   });
   return {
-    threads: threads.filter((thread) => inState(thread.archivedAt)).map(member),
+    threads: threads.filter((thread) => thread.archivedAt === null).map(member),
     agents: input.chats
-      .filter((chat) => agentIds.has(chat.id) && inState(chat.archivedAt))
+      .filter((chat) => agentIds.has(chat.id) && chat.archivedAt === null)
       .map(member),
   };
 }

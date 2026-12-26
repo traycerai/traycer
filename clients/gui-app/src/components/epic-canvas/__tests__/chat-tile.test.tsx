@@ -1161,14 +1161,8 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importActual) => ({
 // catalog would stay loading forever and every `$` prompt would (correctly) be
 // left as prose. Serve one skill so the gated conversion has something to
 // resolve; unknown names still fall through to the ungated `/` fallback.
-vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => ({
-  // Spread the real module rather than listing exports: the tile also imports
-  // `NO_LOCAL_SLASH_COMMANDS` from here, and a hand-listed factory silently
-  // breaks every test in this file the next time an export is added.
-  ...(await importOriginal<
-    typeof import("@/hooks/composer/use-slash-commands")
-  >()),
-  useSlashCommands: () => ({
+vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => {
+  const served = () => ({
     data: [
       {
         harnessId: "claude",
@@ -1190,8 +1184,18 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => ({
     isFetching: false,
     error: null,
     refetch: () => Promise.resolve(undefined),
-  }),
-}));
+  });
+  return {
+    // Spread the real module rather than listing exports: the tile also imports
+    // `NO_LOCAL_SLASH_COMMANDS` from here, and a hand-listed factory silently
+    // breaks every test in this file the next time an export is added.
+    ...(await importOriginal<
+      typeof import("@/hooks/composer/use-slash-commands")
+    >()),
+    useSlashCommands: served,
+    useSlashCommandsRead: served,
+  };
+});
 
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importActual) => {
   const actual =
@@ -1436,6 +1440,7 @@ vi.mock(
         typeof import("@/hooks/providers/use-providers-list-query")
       >();
     const { useSyncExternalStore } = await import("react");
+    const removedProfiles: [] = [];
     return {
       ...actual,
       useProvidersListForClient: (
@@ -1455,6 +1460,17 @@ vi.mock(
           isStale: false,
           fetchStatus: "idle" as const,
         };
+      },
+      useFollowedAccounts: (
+        client: Parameters<typeof actual.useFollowedAccounts>[0],
+        follows: boolean,
+      ) => {
+        const accounts = actual.useFollowedAccounts(client, follows);
+        const providers = useSyncExternalStore(
+          composerProvidersTestState.subscribe,
+          () => composerProvidersTestState.providers,
+        );
+        return providers === null ? accounts : { providers, removedProfiles };
       },
     };
   },
@@ -1572,6 +1588,7 @@ import {
   PaneSurfaceActivityContext,
   PaneVisibilityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
+import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
 import { isAppFullscreenBlocked } from "@/lib/sandbox/overlay-owner";
 import {
   choiceField,
@@ -21847,10 +21864,12 @@ describe("<ChatTile />", () => {
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false, gcTime: 0 } },
       });
+      // One element for good: a task switch does not draw what holds the tile.
+      const tile = chatTileTestTree(queryClient, true, CHAT_ARTIFACT);
       const tree = (paneVisible: boolean) => (
-        <PaneVisibilityContext.Provider value={paneVisible}>
-          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
-        </PaneVisibilityContext.Provider>
+        <KeptSurface visible={paneVisible} focused={paneVisible}>
+          {tile}
+        </KeptSurface>
       );
       const rendered = render(tree(true));
       return {
@@ -21925,11 +21944,8 @@ describe("<ChatTile />", () => {
       );
       const debug = vi.spyOn(appLogger, "debug");
       tile.setPaneVisible(false);
-      expect(
-        body.mock.invocationCallOrder.filter(
-          (call) => call < visibility.mock.invocationCallOrder[0],
-        ),
-      ).toHaveLength(1);
+      expect(visibility).toHaveBeenCalledWith("tab-test", false);
+      expect(body).not.toHaveBeenCalled();
       deliverBlockEvent({
         type: "reasoning.delta",
         blockId: "think-live",
@@ -21945,6 +21961,7 @@ describe("<ChatTile />", () => {
       ).toBeTruthy();
       visibility.mockClear();
       body.mockClear();
+      // It missed something: it is drawn once, in the render that shows it.
       tile.setPaneVisible(true);
       expect(
         body.mock.invocationCallOrder.filter(

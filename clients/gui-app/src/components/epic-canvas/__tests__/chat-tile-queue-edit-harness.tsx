@@ -604,20 +604,25 @@ export function cleanUpQueueEditTileTest(): void {
   closeChangeHost("tab-queue-edit-steer");
 }
 
-export function renderChatTile(): { rerender: () => void } {
+interface RenderedChatTile {
+  readonly rerender: () => void;
+  readonly queryClient: QueryClient;
+}
+
+export function renderChatTile(): RenderedChatTile {
   return renderChatTileForOwner(undefined);
 }
 
-export function renderChatTileForOwner(ownerUserId: string | undefined): {
-  rerender: () => void;
-} {
+export function renderChatTileForOwner(
+  ownerUserId: string | undefined,
+): RenderedChatTile {
   return renderChatTileWithSession(ownerUserId, null);
 }
 
 export function renderChatTileWithSession(
   ownerUserId: string | undefined,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
-): { rerender: () => void } {
+): RenderedChatTile {
   return renderChatTileIn(ownerUserId, session, null, null);
 }
 
@@ -625,7 +630,7 @@ export function renderChatTileWithSession(
  * The tile of a chat the canvas remembers from before: the session opens with
  * the task, ahead of the tile, which waits for the chat's row.
  */
-export function renderChatTileOverPrewarm(): { rerender: () => void } {
+export function renderChatTileOverPrewarm(): RenderedChatTile {
   return renderChatTileIn(
     undefined,
     null,
@@ -642,9 +647,7 @@ export function renderChatTileOverPrewarm(): { rerender: () => void } {
 export function renderChatTileOpening(
   opening: OpeningBot,
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
-): {
-  rerender: () => void;
-} {
+): RenderedChatTile {
   return renderChatTileIn(undefined, session, opening, null);
 }
 
@@ -653,7 +656,7 @@ function renderChatTileIn(
   session: import("@/stores/epics/open-epic/store").OpenEpicStoreHandle | null,
   opening: OpeningBot | null,
   prewarm: ReactNode,
-): { rerender: () => void } {
+): RenderedChatTile {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
@@ -707,7 +710,7 @@ function renderChatTileIn(
     </TestRouterProvider>
   );
   const rendered = render(tree());
-  return { rerender: () => rendered.rerender(tree()) };
+  return { rerender: () => rendered.rerender(tree()), queryClient };
 }
 
 export async function waitForChatTileLoaded(): Promise<void> {

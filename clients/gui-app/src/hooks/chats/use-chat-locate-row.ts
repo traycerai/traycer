@@ -7,6 +7,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { ChatTranscriptReader } from "@/stores/chats/use-transcript-on-screen";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -66,8 +67,8 @@ export function useChatLocateRowAnswer(
   args: ChatLocateRowArgs,
 ): ChatLocateRowAnswer {
   const { chatId, epicId, epoch, focused, target, poolStream } = args;
-  const client = useChatLocateRequester(args);
-  const fence = poolLocateQueryFence(poolStream);
+  const client = useChatTranscriptRequester(args);
+  const fence = chatQueryFence(poolStream);
   const query = useHostQuery<HostRpcRegistry, "chat.locateRow">({
     client,
     method: "chat.locateRow",
@@ -122,7 +123,12 @@ export function useChatLocateRowAnswer(
   return located.status !== "found" && isFetching ? WAITING : located;
 }
 
-export interface ChatLocateRowArgs {
+export type ChatReadPeer = Pick<
+  ChatTranscriptReader,
+  "servingHostId" | "poolStream"
+>;
+
+export interface ChatLocateRowArgs extends ChatReadPeer {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly epicId: string;
   readonly chatId: string;
@@ -134,13 +140,6 @@ export interface ChatLocateRowArgs {
   readonly epoch: number;
   /** The Focused index the caller's window counts in, or `null`. */
   readonly focused: FocusedLocate | null;
-  readonly servingHostId?: string;
-  /** The tile's checked pool subscription, re-read at dispatch and consumption. */
-  readonly poolStream?: {
-    readonly tileInstanceId: string;
-    readonly subscriptionId: string | null;
-    readonly readCurrent: () => string | null;
-  };
 }
 
 /** What a position in the Focused index is asked for and checked against. */
@@ -263,8 +262,8 @@ function locatedInFocused(
     : { status: "found", ordinal: data.ordinal, row };
 }
 
-function useChatLocateRequester(
-  args: ChatLocateRowArgs,
+export function useChatTranscriptRequester(
+  args: Pick<ChatLocateRowArgs, "client" | "servingHostId" | "poolStream">,
 ): ChatLocateRowArgs["client"] {
   const chatHostClient = args.client;
   // Asked of the peer that serves this chat's transcript, the same one its
@@ -283,18 +282,26 @@ function useChatLocateRequester(
   );
 }
 
-function poolLocateQueryFence(poolStream: ChatLocateRowArgs["poolStream"]) {
+export function currentChatStream(
+  poolStream: ChatReadPeer["poolStream"],
+): boolean {
+  return (
+    poolStream === undefined ||
+    (poolStream.subscriptionId !== null &&
+      poolStream.readCurrent() === poolStream.subscriptionId)
+  );
+}
+
+export function chatQueryFence(poolStream: ChatLocateRowArgs["poolStream"]) {
   if (poolStream === undefined)
     return { identity: [], open: true, dispatchGuard: {} };
-  const { tileInstanceId, subscriptionId, readCurrent } = poolStream;
-  const isOpen = () =>
-    subscriptionId !== null && readCurrent() === subscriptionId;
+  const { tileInstanceId, subscriptionId } = poolStream;
   return {
     identity: [tileInstanceId, subscriptionId],
-    open: isOpen(),
+    open: currentChatStream(poolStream),
     dispatchGuard: {
       preflight: () => {
-        if (!isOpen())
+        if (!currentChatStream(poolStream))
           throw new HostRequestControlFlowError("request-superseded");
       },
     },
