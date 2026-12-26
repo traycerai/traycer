@@ -50,6 +50,7 @@ const seam = vi.hoisted(() => {
 const tab = {
   store: {
     getState: () => ({
+      snapshotLoaded: true,
       artifactRecordMode: WHOLE_LIST_MODE,
       tree: seam.tree,
       reparentArtifact: seam.reparentArtifact,

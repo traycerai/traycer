@@ -556,6 +556,7 @@ describe("an artifact row dragged on a task with no index session", () => {
 
   beforeEach(() => {
     openTaskSession().store.setState((state) => ({
+      snapshotLoaded: true,
       artifactRecordMode: WHOLE_LIST_MODE,
       artifacts: {
         byId: {

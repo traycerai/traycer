@@ -204,6 +204,7 @@ describe("sourceToTileRef for task chat rows", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task session was not opened");
     handle.store.setState((state) => ({
+      snapshotLoaded: true,
       artifactRecordMode: WHOLE_LIST_MODE,
       artifacts: {
         ...state.artifacts,

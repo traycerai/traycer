@@ -139,6 +139,7 @@ describe("sourceToTileRef - sidebar-node branch", () => {
       writeCommand: null,
     });
     handle.store.setState((s) => ({
+      snapshotLoaded: true,
       artifactRecordMode: WHOLE_LIST_MODE,
       chats: {
         byId: { ...s.chats.byId, "chat-1": SIDEBAR_CHAT },

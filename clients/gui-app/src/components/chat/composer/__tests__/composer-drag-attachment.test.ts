@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ACTIVE_AGENT_DND_TYPE,
   ARTIFACT_TAB_DND_TYPE,
@@ -24,6 +24,8 @@ import {
   type ComposerMentionProviderContext,
 } from "@/lib/composer/mentions/providers";
 import type { MentionAttachment } from "@/lib/composer/types";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import type {
@@ -85,6 +87,8 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
 }));
 
 const NO_ARTIFACTS = { allIds: [], byId: {} };
+/** A task that draws its whole list, which a sidebar artifact drag reads. */
+const WHOLE_LIST = { pair: "state1" };
 const NO_CHATS = { allIds: [], byId: {} };
 
 const SCOPE = { epicId: "epic-1", viewTabId: "view-1" } as const;
@@ -106,6 +110,19 @@ beforeEach(() => {
   canvasMock.mockReset();
   canvasMock.mockReturnValue({ canvasByTabId: {} });
   peekOpenEpicMock.mockReturnValue(null);
+  // The dragged row's tab reads the handle the registry holds.
+  const controller = getEpicSessionController();
+  const readTabSnapshot = controller.readTabSnapshot.bind(controller);
+  vi.spyOn(controller, "readTabSnapshot").mockImplementation(
+    (epicId, tabId) => ({
+      ...readTabSnapshot(epicId, tabId),
+      handle: getOpenEpicRegistry().peek(epicId),
+    }),
+  );
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 function chatRecord(overrides: Partial<ChatProjection>): ChatProjection {
@@ -134,6 +151,8 @@ function taskState(
 ) {
   return {
     epic: { title: "Drag attachments" },
+    snapshotLoaded: true,
+    artifactRecordMode: WHOLE_LIST,
     artifacts: {
       allIds: artifacts.map((artifact) => artifact.id),
       byId: Object.fromEntries(
@@ -234,6 +253,8 @@ describe("mentionAttachmentFromDragSource", () => {
       store: {
         getState: () => ({
           epic: { title: "Drag attachments" },
+          snapshotLoaded: true,
+          artifactRecordMode: WHOLE_LIST,
           artifacts: NO_ARTIFACTS,
           deletedArtifacts: NO_ARTIFACTS,
           chats: NO_CHATS,
@@ -325,6 +346,8 @@ describe("mentionAttachmentFromDragSource", () => {
       store: {
         getState: () => ({
           epic: { title: "Drag attachments" },
+          snapshotLoaded: true,
+          artifactRecordMode: WHOLE_LIST,
           artifacts: NO_ARTIFACTS,
           deletedArtifacts: NO_ARTIFACTS,
           chats: NO_CHATS,
@@ -399,6 +422,8 @@ describe("mentionAttachmentFromDragSource", () => {
       store: {
         getState: () => ({
           epic: { title: "Drag attachments" },
+          snapshotLoaded: true,
+          artifactRecordMode: WHOLE_LIST,
           artifacts: NO_ARTIFACTS,
           deletedArtifacts: NO_ARTIFACTS,
           chats: NO_CHATS,

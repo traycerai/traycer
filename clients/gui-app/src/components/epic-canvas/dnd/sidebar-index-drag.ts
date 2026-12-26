@@ -14,7 +14,11 @@ import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifac
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { identityOf } from "@/stores/epics/open-epic/lane-write-evidence";
 import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-command";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import {
   readSidebarIndexRow,
   subscribeSidebarIndexSources,
@@ -26,11 +30,20 @@ type SidebarNodeDrag = Pick<
   "epicId" | "viewTabId" | "nodeId"
 >;
 
+/** The authority whose whole list a handle draws, and that replica of it. */
+type WholeList = Pick<
+  ArtifactRecordMode,
+  "authorityEpoch" | "replicaGeneration"
+>;
+
 /**
  * What a drag of a sidebar artifact row was bound to when it began.
  * - `projection`: the drag's tab drew the task's whole list from its
- *   projection on that handle. Every check needs the same handle, and that
- *   list still drawn: a hold of the task's records leaves the drag standing.
+ *   projection on that handle, as one authority served it. Every check needs
+ *   the same handle and that authority's list still drawn. A hold of the
+ *   task's records, and its return under that authority, leave the drag
+ *   standing; another authority's list never takes it, though the same
+ *   handle draws both.
  * - `index`: the tab drew the task's index session on that handle, with the
  *   dragged row of that identity. Every check needs the same handle and
  *   session and a row of the same identity, so a drag never reaches another
@@ -40,7 +53,10 @@ type SidebarNodeDrag = Pick<
 export type SidebarDragBinding =
   | {
       readonly kind: "projection";
-      readonly handle?: OpenEpicStoreHandle;
+      readonly source?: {
+        readonly handle: OpenEpicStoreHandle;
+        readonly list: WholeList;
+      };
     }
   | {
       readonly kind: "index";
@@ -49,6 +65,20 @@ export type SidebarDragBinding =
       readonly identity: LaneArtifactIdentity;
     }
   | { readonly kind: "refused" };
+
+/**
+ * The whole list `state` draws now, or `null`. A task that has left its
+ * authority may still draw that authority's rows, while it loads the next
+ * one's in place or waits for the handle that replaces it, and those take no
+ * drop.
+ */
+function drawnWholeList(state: OpenEpicState): WholeList | null {
+  return state.snapshotLoaded &&
+    state.poolTaskStatus !== "replace" &&
+    projectionDisplaysArtifactRecords(state)
+    ? (state.artifactRecordMode ?? state.artifactRecordDisplayMode)
+    : null;
+}
 
 const PROJECTION: SidebarDragBinding = { kind: "projection" };
 const REFUSED: SidebarDragBinding = { kind: "refused" };
@@ -90,9 +120,10 @@ function bindingNow(drag: SidebarNodeDrag): SidebarDragBinding {
     ).handle;
     if (handle === null || getOpenEpicRegistry().peek(drag.epicId) !== handle)
       return REFUSED;
-    return projectionDisplaysArtifactRecords(handle.store.getState())
-      ? { kind: "projection", handle }
-      : REFUSED;
+    const list = drawnWholeList(handle.store.getState());
+    return list === null
+      ? REFUSED
+      : { kind: "projection", source: { handle, list } };
   }
   if (tab === null) return REFUSED;
   const row = readSidebarIndexRow({
@@ -204,20 +235,22 @@ export function sidebarProjectionBindingHolds(
   drag: SidebarNodeDrag,
 ): boolean {
   if (!TASK_STATE_SELECTION_SUPPORTED) return true;
-  const { handle } = binding;
+  const { source } = binding;
   if (
-    handle === undefined ||
-    getOpenEpicRegistry().peek(drag.epicId) !== handle
+    source === undefined ||
+    getOpenEpicRegistry().peek(drag.epicId) !== source.handle
   )
     return false;
   const tab = getEpicSessionController().readTabSnapshot(
     drag.epicId,
     drag.viewTabId,
   );
+  const list = drawnWholeList(source.handle.store.getState());
   return (
-    tab.handle === handle &&
+    tab.handle === source.handle &&
     tab.artifactIndexSession === null &&
-    projectionDisplaysArtifactRecords(handle.store.getState())
+    list?.authorityEpoch === source.list.authorityEpoch &&
+    list.replicaGeneration === source.list.replicaGeneration
   );
 }
 
@@ -226,7 +259,9 @@ export function sidebarProjectionBindingHolds(
  * changes: watched on its bound session's index store or its bound handle's
  * store, the session controller, the registry and the sidebars'
  * registrations, so a hover effect it no longer earns is withdrawn with no
- * pointer movement. A refused drag never changes. Returns the stop.
+ * pointer movement. A drag bound to the projection is refused from the first
+ * time it stops holding: the task may draw a new authority's list before it
+ * names that authority. A refused drag never changes. Returns the stop.
  */
 export function watchSidebarDrag(
   drag: SidebarNodeDrag,
@@ -238,7 +273,7 @@ export function watchSidebarDrag(
     | OpenEpicStoreHandle["store"]
     | undefined;
   if (binding.kind === "index") store = binding.session.store;
-  else if (binding.kind === "projection") store = binding.handle?.store;
+  else if (binding.kind === "projection") store = binding.source?.handle.store;
   if (store === undefined) return () => undefined;
   let holds = sidebarDragHolds(drag);
   const check = (): void => {
