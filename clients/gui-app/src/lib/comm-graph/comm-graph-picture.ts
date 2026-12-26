@@ -103,7 +103,10 @@ interface CommGraphShownAgentsArgs {
   readonly workerIds: ReadonlySet<string>;
   /** The messages the picture is drawn from. */
   readonly drawn: ReadonlyArray<CommGraphEvent>;
-  /** The position, or `null` at the newest message, paused there or live. */
+  /**
+   * The position. `null` is live, which is now and not the newest message's
+   * time: a record made since that message is shown there and not at it.
+   */
   readonly cursor: CommGraphTimeCursor | null;
   readonly creationCursorByAgentId: ReadonlyMap<string, CommGraphTimeCursor>;
 }

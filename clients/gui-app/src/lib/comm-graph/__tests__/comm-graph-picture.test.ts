@@ -337,11 +337,7 @@ describe("the agents shown at the newest message", () => {
 
   it.each([
     { where: "live", position: null, shown: ["a", "b", "silent-bot"] },
-    {
-      where: "paused on it",
-      position: EVENTS[1],
-      shown: ["a", "b", "silent-bot"],
-    },
+    { where: "paused on it", position: EVENTS[1], shown: ["a", "b"] },
     { where: "paused before it", position: EVENTS[0], shown: ["a", "b"] },
   ])("are these, $where", ({ position, shown }) => {
     useCommGraphTimelineStore

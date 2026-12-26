@@ -43,10 +43,7 @@ import {
   commGraphPulseForEvent,
   type CommGraphPulse,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import {
-  commGraphCursorAtEnd,
-  commGraphCursorIndex,
-} from "@/lib/comm-graph/comm-graph-transport";
+import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
 import {
   useCommGraphCursor,
   useCommGraphPlaying,
@@ -150,17 +147,16 @@ export function useCommGraphTimelineProjection(
     () => commGraphCreationCursorByAgentId(events),
     [events],
   );
-  const shownAt = commGraphCursorAtEnd(events, cursor) ? null : cursor;
   const visibleAgentIds = useMemo(
     () =>
       commGraphShownAgentIds({
         agents: placedAgents,
         workerIds,
         drawn: drawnEvents,
-        cursor: shownAt,
+        cursor,
         creationCursorByAgentId,
       }),
-    [creationCursorByAgentId, drawnEvents, placedAgents, shownAt, workerIds],
+    [creationCursorByAgentId, cursor, drawnEvents, placedAgents, workerIds],
   );
 
   // WHAT arrived is decided by the subscription layer (it owns the per-host
