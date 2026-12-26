@@ -17,6 +17,7 @@ import type { HtmlArtifactVersionSelection } from "@traycer/protocol/host/epic/h
 import type { ChatAttachmentScopeValue } from "@/components/chat/chat-attachment-scope-context";
 import { ArtifactPagesFrame } from "@/components/html-artifact/artifact-pages-frame";
 import { HtmlArtifactCommentSurface } from "@/components/html-artifact/html-artifact-comment-surface";
+import { SpriteSheetPreviewAction } from "@/components/html-artifact/sprite-sheet-preview-action";
 import { HtmlArtifactLinks } from "@/components/html-artifact/html-artifact-links";
 import { HtmlArtifactVersionPicker } from "@/components/html-artifact/html-artifact-version-picker";
 import { useChatCollapsibleTileInstanceId } from "@/stores/chats/chat-find-force-store-context";
@@ -303,6 +304,9 @@ function CardPage(props: {
     openArtifact
   ) : (
     <>
+      {view.html && selected === null ? (
+        <SpriteSheetPreviewAction taskId={scope.epicId} source={source} />
+      ) : null}
       <HtmlArtifactDownloadButton
         source={source}
         title={stamp.title}
