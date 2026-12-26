@@ -261,13 +261,7 @@ it("does not rebuild the failed read for unrelated or own-host activity ticks", 
   act(() => {
     __setHostAgentActivityStateForTests(
       HOST,
-      {
-        [TASK]: {
-          working: ["bot"],
-          turn: ["bot"],
-          doing: { bot: "Reading" },
-        },
-      },
+      { [TASK]: { working: ["bot"], turn: ["bot"] } },
       "cloud",
       "connected",
     );

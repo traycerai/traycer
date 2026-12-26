@@ -383,7 +383,7 @@ if (WORKING.length > 0) {
           byEpic: new Map(
             WORKING.map((epicId) => [
               epicId,
-              { working: agents, turn: agents, doing: new Map() },
+              { working: agents, turn: agents },
             ]),
           ),
           stateFrameSeenThisEpoch: true,

@@ -623,6 +623,7 @@ export function useScreencastSession(
       readChannelTouch: () => streamRef.current?.servesChannelTouch() ?? false,
       readGroupedTouch: () => streamRef.current?.servesPinch() ?? false,
       readNumberedKeys: () => streamRef.current?.servesNumberedKeys() ?? false,
+      readLongTyping: () => streamRef.current?.servesLongTyping() ?? false,
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
       readTouchGestures: () =>

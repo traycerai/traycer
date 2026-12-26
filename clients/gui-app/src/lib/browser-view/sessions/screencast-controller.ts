@@ -906,6 +906,21 @@ interface CapturedPointer {
  * down, its character, its read and its release.
  */
 const MAX_UNANSWERED_FIELD_OPERATIONS = 6;
+/** The same for a host that queues long typing (`readLongTyping`). */
+const MAX_UNANSWERED_LONG_TYPING = 24;
+
+/**
+ * Held typing leaves only while, with its next letter, no more than this many
+ * frames went within `FRAME_WINDOW_MS`. The host drops what is over 120 in a
+ * second, and a tap, a scroll or a letter typed now needs room beside it.
+ */
+const MAX_FRAMES_FOR_HELD_TYPING = 90;
+const FRAMES_PER_LETTER = 4;
+/**
+ * Longer than the host's second, which counts frames as they arrive: of two
+ * bursts sent a second apart, the later may travel faster than the first.
+ */
+const FRAME_WINDOW_MS = 1_250;
 
 type PointerPress = Omit<PointerClickCount, "count">;
 
@@ -1480,6 +1495,11 @@ export function createScreencastController(options: {
    */
   readonly readNumberedKeys: () => boolean;
   /**
+   * Whether the host queues long typing for every tab. An older host drops
+   * what is over 32 waiting steps, and tells nobody.
+   */
+  readonly readLongTyping: () => boolean;
+  /**
    * What the surface hosting this tile does with `mod+t`, or `null` where it
    * has no answer and the key belongs to the page.
    *
@@ -1514,6 +1534,7 @@ export function createScreencastController(options: {
     listeners,
     readChannelTouch,
     readGroupedTouch,
+    readLongTyping,
     readNumberedKeys,
     readRequestCloseTab,
     readHostJudgesStalePress,
@@ -1640,6 +1661,9 @@ export function createScreencastController(options: {
     readonly focusVersion: number;
   } | null = null;
   let heldFieldActions: HeldFieldAction[] = [];
+  /** When each frame the host counts left, within the last second. */
+  let countedFrames: number[] = [];
+  let heldTypingTimer: number | null = null;
   let restampResumedKeys = false;
   /**
    * What took the keyboard's composition target away, so that its text is not
@@ -2062,6 +2086,43 @@ export function createScreencastController(options: {
     sendWireFrame(input.partner, armEpoch, channel);
   };
 
+  /** The host counts moves apart from everything else. */
+  const noteCountedFrame = (frame: ScreencastInputFrame): void => {
+    if (
+      frame.kind === "pointer" &&
+      (frame.type === "move" || frame.type === "touchMove")
+    )
+      return;
+    const now = performance.now();
+    countedFrames = countedFrames.filter((at) => now - at < FRAME_WINDOW_MS);
+    countedFrames.push(now);
+  };
+
+  /**
+   * Whether a held letter has to wait for the frames that went just before.
+   * The held typing then goes on by itself once there is room.
+   */
+  const heldLetterWaits = (): boolean => {
+    const now = performance.now();
+    const recent = countedFrames.filter((at) => now - at < FRAME_WINDOW_MS);
+    const makesRoom = recent.at(
+      recent.length + FRAMES_PER_LETTER - MAX_FRAMES_FOR_HELD_TYPING - 1,
+    );
+    if (
+      recent.length + FRAMES_PER_LETTER <= MAX_FRAMES_FOR_HELD_TYPING ||
+      makesRoom === undefined
+    )
+      return false;
+    heldTypingTimer ??= window.setTimeout(
+      () => {
+        heldTypingTimer = null;
+        settleTyping({ kind: "release" });
+      },
+      Math.ceil(makesRoom + FRAME_WINDOW_MS - now),
+    );
+    return true;
+  };
+
   const sendWireFrame = (
     frame: ScreencastInputFrame,
     armEpoch: number,
@@ -2076,6 +2137,7 @@ export function createScreencastController(options: {
       seq: inputSequence,
     };
     inputSequence += 1;
+    noteCountedFrame(frame);
     const transport = inputTransport;
     const preferred = usableChannel(channel, frame);
     // A move sent on the lossy channel while a reliable frame is still
@@ -3413,6 +3475,38 @@ export function createScreencastController(options: {
   const needsResumedStamp = (input: ControllerInput): input is ResolvedKey =>
     restampResumedKeys && input.kind === "key" && input.frame.type !== "keyUp";
 
+  /** Whether the held action at `index` is the press of a key with a text. */
+  const startsLetter = (
+    held: readonly HeldFieldAction[],
+    index: number,
+  ): boolean => {
+    const press = held.at(index);
+    const char = held.at(index + 1);
+    return (
+      press?.kind === "input" &&
+      press.input.kind === "key" &&
+      press.input.frame.type === "rawKeyDown" &&
+      char?.kind === "input" &&
+      char.input.kind === "key" &&
+      char.input.frame.type === "char"
+    );
+  };
+
+  /**
+   * Whether the held action at `index` stays: a wait for an answer still out,
+   * or a letter the host has no room for in this second.
+   */
+  const heldActionStays = (
+    held: readonly HeldFieldAction[],
+    index: number,
+    pendingBySequence: ReadonlyMap<number, TextFieldOperation>,
+  ): boolean => {
+    const action = held.at(index);
+    return action?.kind === "wait"
+      ? pendingBySequence.has(action.seq)
+      : startsLetter(held, index) && heldLetterWaits();
+  };
+
   const flushHeldFieldActions = (
     pendingBySequence: ReadonlyMap<number, TextFieldOperation>,
     sendEdit: (edit: TextFieldOperation) => void,
@@ -3428,12 +3522,11 @@ export function createScreencastController(options: {
         heldFieldActions.push(...held.slice(index));
         return false;
       }
-      if (action.kind === "wait") {
-        if (pendingBySequence.has(action.seq)) {
-          heldFieldActions.push(...held.slice(index));
-          return false;
-        }
-      } else if (action.kind === "input") {
+      if (heldActionStays(held, index, pendingBySequence)) {
+        heldFieldActions.push(...held.slice(index));
+        return false;
+      }
+      if (action.kind === "input") {
         let input = action.input;
         if (needsResumedStamp(input)) {
           const sequence = presentedCastSequence();
@@ -3450,7 +3543,7 @@ export function createScreencastController(options: {
           };
         }
         sendInput(input);
-      } else {
+      } else if (action.kind === "edit") {
         const edit = pendingBySequence.get(action.seq);
         if (edit !== undefined) sendEdit(edit);
       }
@@ -3508,7 +3601,10 @@ export function createScreencastController(options: {
       .filter((operation) => operation.editSeq <= lastSentEditSeq);
     return (
       unanswered.length !== 0 &&
-      unanswered.length < MAX_UNANSWERED_FIELD_OPERATIONS &&
+      unanswered.length <
+        (readLongTyping()
+          ? MAX_UNANSWERED_LONG_TYPING
+          : MAX_UNANSWERED_FIELD_OPERATIONS) &&
       unanswered.every(({ editSeq }) => fieldMirror.plainInsertion(editSeq))
     );
   };
@@ -3568,12 +3664,13 @@ export function createScreencastController(options: {
 
   /**
    * Held letters go ahead as new ones do: one late answer in a fast run
-   * would otherwise leave the rest of it to go one letter per answer.
+   * would otherwise leave the rest of it to go one letter per answer. They go
+   * no faster than the host takes them (`heldLetterWaits`).
    */
   const sendHeldLettersAhead = (): void => {
     while (letterMayGoAhead()) {
       const letter = firstHeldLetter();
-      if (letter === null) return;
+      if (letter === null || heldLetterWaits()) return;
       heldFieldActions = heldFieldActions.slice(letter.actions);
       sendLetterAhead(letter.key, letter.read);
       const release = heldFieldActions.at(0);
@@ -4171,13 +4268,17 @@ export function createScreencastController(options: {
       : { again: [], lost: unpressed.length !== 0 };
   };
 
-  /** Answers the field's value with the letters typed again at its caret. */
+  /**
+   * Answers the field's value with the letters typed again at its caret. Those
+   * the host has no room for now wait, ahead of what is held already.
+   */
   const typeLettersAgain = (
     letters: readonly LetterAgain[],
     initial: TextFieldValue,
     windowStart: number,
   ): TextFieldValue => {
     let value = initial;
+    const waiting: HeldFieldAction[] = [];
     for (const { letter, text } of letters) {
       const caret = value.selectionStart + text.length;
       const after: TextFieldValue = {
@@ -4190,11 +4291,30 @@ export function createScreencastController(options: {
         selectionEnd: caret,
       };
       const read = fieldMirror.read(value, after, windowStart);
-      if (read === null) return value;
-      sendLetterAhead(letter.key, read);
-      if (letter.release !== null) sendUnheld(letter.release);
+      if (read === null) break;
+      const { key, release } = letter;
+      if (waiting.length === 0 && !heldLetterWaits()) {
+        sendLetterAhead(key, read);
+        if (release !== null) sendUnheld(release);
+      } else {
+        const { identity } = key;
+        waiting.push(
+          { kind: "wait", seq: lastSentEditSeq },
+          {
+            kind: "input",
+            input: { kind: "key", identity, frame: key.down },
+          },
+          {
+            kind: "input",
+            input: { kind: "key", identity, frame: key.char },
+          },
+          { kind: "edit", seq: read.editSeq },
+        );
+        if (release !== null) waiting.push({ kind: "input", input: release });
+      }
       value = after;
     }
+    heldFieldActions = [...waiting, ...heldFieldActions];
     return value;
   };
 

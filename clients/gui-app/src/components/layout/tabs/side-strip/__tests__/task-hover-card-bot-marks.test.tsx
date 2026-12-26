@@ -141,7 +141,6 @@ function reportActivity(
             {
               working: new Set([...turn, ...background]),
               turn: new Set(turn),
-              doing: new Map<string, string>(),
             },
           ],
         ]),

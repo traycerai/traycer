@@ -732,7 +732,6 @@ function seedSurfaceBot(): void {
           {
             working: new Set([...turn, ...background]),
             turn: new Set(turn),
-            doing: new Map<string, string>(),
           },
         ],
       ]),
