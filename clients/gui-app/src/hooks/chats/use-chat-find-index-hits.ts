@@ -25,6 +25,12 @@
  * page of nothing but held messages is paged past on the reader's press like
  * any other.
  */
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  chatQueryFence,
+  useChatTranscriptRequester,
+  type ChatReadPeer,
+} from "./use-chat-locate-row";
 import { useMemo, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -127,24 +133,33 @@ function nextIndexCursor(
   return cursors.length + 1 < upTo ? cursor : null;
 }
 
-export function useChatFindIndexHits(args: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly hostId: string | null;
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly corpus: ChatFindCorpus;
-  readonly drawsNames: boolean;
-  /** `null` while there is nothing to ask: no query, or nothing unhydrated. */
-  readonly demand: ChatFindIndexDemand | null;
-}): ChatFindIndexAnswer {
-  const { chatId, client, corpus, demand, drawsNames, epicId, hostId } = args;
+export function useChatFindIndexHits(
+  args: Pick<ChatReadPeer, "poolStream"> & {
+    readonly client: HostClient<HostRpcRegistry> | null;
+    readonly hostId: string | null;
+    readonly epicId: string;
+    readonly chatId: string;
+    readonly corpus: ChatFindCorpus;
+    readonly drawsNames: boolean;
+    /** `null` while there is nothing to ask: no query, or nothing unhydrated. */
+    readonly demand: ChatFindIndexDemand | null;
+  },
+): ChatFindIndexAnswer {
+  const { chatId, corpus, demand, drawsNames, epicId, poolStream } = args;
+  const hostId = poolStream === undefined ? args.hostId : POOL_HOST_ID;
+  const client = useChatTranscriptRequester(args);
+  const fence = chatQueryFence(poolStream);
   const served = useHostMethodSupport(hostId, "chat.find") === true;
   const { canExecute } = useReactiveHostReadiness(client);
   const search = demand === null ? null : demand.search;
   const readNames = useCourierNames();
   const base = useMemo<ChatFindBaseRequest | null>(
     () =>
-      search === null || !served || !canExecute || !askable(search)
+      search === null ||
+      !fence.open ||
+      !served ||
+      !canExecute ||
+      !askable(search)
         ? null
         : {
             epicId,
@@ -153,11 +168,25 @@ export function useChatFindIndexHits(args: {
             ...search,
             ids: drawsNames ? readNames().idsNamed(search) : [],
           },
-    [canExecute, chatId, corpus, drawsNames, epicId, readNames, search, served],
+    [
+      canExecute,
+      chatId,
+      corpus,
+      drawsNames,
+      epicId,
+      fence.open,
+      readNames,
+      search,
+      served,
+    ],
   );
 
-  // The host is part of the walk's identity: a cursor is the answering host's.
-  const walkKey = base === null ? null : JSON.stringify([hostId, base]);
+  // A pool reconnect can open a different published head. Neither a cursor
+  // nor a still-fresh page belongs to the new subscription.
+  const streamKey =
+    poolStream === undefined ? undefined : JSON.stringify(fence.identity);
+  const walkKey =
+    base === null ? null : JSON.stringify([hostId, streamKey, base]);
   const [walk, setWalk] = useState<IndexWalk>(NO_WALK);
   const cursors = walk.key === walkKey ? walk.cursors : NO_CURSORS;
   const pages = useHostQueries<
@@ -173,7 +202,8 @@ export function useChatFindIndexHits(args: {
             method: "chat.find" as const,
             params: { ...base, cursor, limit: CHAT_FIND_MAX_PAGE_SIZE },
           })),
-    cacheKeyIdentity: undefined,
+    cacheKeyIdentity: streamKey,
+    ...fence.dispatchGuard,
     options: CHAT_SEARCH_QUERY_OPTIONS,
     combine: combineChatFindIndexPages,
   });

@@ -27,6 +27,7 @@ import {
   entryOf,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import {
@@ -79,6 +80,7 @@ import {
 } from "@/lib/nested-focus-navigation-intent";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { tileModalView } from "@/stores/epics/canvas/tile-modal";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import {
   makeOpenableNodeRef,
@@ -1418,6 +1420,56 @@ describe("a route that names an agent by its public id, on a task read through t
     expect(toastError).toHaveBeenCalledTimes(refused);
     expect(openTiles()).toEqual([]);
     expect(holds).toHaveLength(1);
+  });
+
+  it("opens a worker of the assistant's task in the modal over its screen", async () => {
+    const assistantId = assistantTaskIdFor("user-test");
+    const assistantTab = "route-focus-assistant-tab";
+    const botId = "chat-bot";
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(assistantTab, assistantId, "Tracy");
+    const task = openLaneListing({
+      epicId: assistantId,
+      hostId: HOST_ID,
+      chats: [
+        {
+          ...chatProjection(botId, "Tracy"),
+          chatKind: "bot",
+          userId: OWNER_KEY,
+          hostId: HOST_ID,
+        },
+        {
+          ...chatProjection(CHAT_ID, "Fix the build"),
+          parentId: botId,
+          parentKind: "chat",
+          userId: OWNER_KEY,
+          hostId: HOST_ID,
+        },
+      ],
+      readsThroughLane: true,
+      lane: laneOf([], "sync"),
+      arm: "lanes",
+      register: true,
+    });
+    listings.push(task);
+    const answer = agentAnswer();
+    answerWith({
+      ...answer,
+      identity: { ...answer.identity, taskId: assistantId },
+    });
+    view = render(
+      routeOn(task, { ...INTENT, epicId: assistantId, tabId: assistantTab }),
+    );
+
+    await waitFor(() => {
+      expect(
+        tileModalView(
+          useEpicCanvasStore.getState().modalCanvasByTabId[assistantTab],
+        )?.tile.id,
+      ).toBe(CHAT_ID);
+    });
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   describe("a refusal on a chat row another owner holds, which can be retried", () => {

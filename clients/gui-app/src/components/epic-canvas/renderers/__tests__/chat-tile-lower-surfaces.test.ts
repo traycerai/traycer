@@ -109,8 +109,8 @@ describe("humanActionableApprovals", () => {
  * half previously mounted a hand-copied structural twin of the measurement
  * effect, which could not fail for a real production lifecycle defect -
  * only for a change to the twin itself). The measurement is now extracted
- * into `useMeasuredElementHeight` (`src/hooks/ui/use-measured-element-
- * height.ts`), which `chat-tile.tsx` actually imports and calls - its own
+ * into `src/hooks/ui/use-measured-element-height.ts`, which `chat-tile.tsx`
+ * and its `ChatTileOnScreen` actually import and call - its own
  * `__tests__/use-measured-element-height.test.tsx` is the REAL runtime
  * coverage (attach/detach, rounding, non-positive-reading guard, all against
  * the production hook, not a copy). This file pins only that `chat-tile.tsx`
@@ -119,18 +119,19 @@ describe("humanActionableApprovals", () => {
  * out of scope for this gap-fill.
  */
 describe("chat-tile lowerSurfacesHeight → composerOverlayHeight (ticket 18 rider)", () => {
-  it("wires useMeasuredElementHeight's output into ChatSessionMessagesSurface as composerOverlayHeight", () => {
+  it("wires the measured dock height into ChatSessionMessagesSurface as composerOverlayHeight", () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const source = readFileSync(join(here, "../chat-tile.tsx"), "utf8");
 
-    // Production wiring snapshot (chat-tile.tsx, the useMeasuredElementHeight
-    // call site + the composerOverlayHeight prop pass).
+    // Production wiring snapshot (chat-tile.tsx, the useMeasuredElement call
+    // site, the part that measures, and the composerOverlayHeight prop pass).
     expect(source).toMatch(
-      /import\s*\{\s*useMeasuredElementHeight\s*\}\s*from\s*"@\/hooks\/ui\/use-measured-element-height"/,
+      /import\s*\{\s*useMeasuredElement\s*\}\s*from\s*"@\/hooks\/ui\/use-measured-element-height"/,
     );
     expect(source).toMatch(
-      /setElement:\s*setLowerSurfacesElement,\s*\n\s*element:\s*lowerSurfacesElement,\s*\n\s*height:\s*lowerSurfacesHeight,\s*\n\s*\}\s*=\s*useMeasuredElementHeight\(!view\.surfaceVisible\)/,
+      /setElement:\s*setLowerSurfacesElement,\s*\n\s*element:\s*lowerSurfacesElement,\s*\n\s*height:\s*lowerSurfacesHeight,\s*\n\s*\}\s*=\s*dock;/,
     );
+    expect(source).toMatch(/<ChatTileOnScreen\b[\s\S]*?\bdock=\{dock\}/);
     expect(source).toMatch(
       /composerOverlayHeight=\{\s*lowerSurfacesElement\s*===\s*null\s*\?\s*0\s*:\s*lowerSurfacesHeight\s*\}/,
     );

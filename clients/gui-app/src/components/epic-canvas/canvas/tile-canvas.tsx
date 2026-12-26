@@ -10,6 +10,8 @@ import {
   useMemo,
 } from "react";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { AssistantCanvas } from "@/components/epic-canvas/assistant/assistant-canvas";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { type SizesByGroupId } from "@/stores/epics/canvas/types";
 import {
@@ -181,6 +183,7 @@ function TileCanvasLive(
   );
   const resizeSplitInTab = useEpicCanvasStore((s) => s.resizeSplitInTab);
   const isMobile = useIsMobileViewport();
+  const assistantTask = useIsAssistantTask(epicId);
   const restoredOnly = props.restoreGeometryOnly === true;
   useLayoutEffect(() => {
     if (root === null || restoredOnly) return;
@@ -225,6 +228,13 @@ function TileCanvasLive(
       return <CanvasSkeleton />;
     }
     return <EmptyEpicRoot tabId={tabId} />;
+  }
+  // The assistant's task has one chat and no panes, at any width. Only its
+  // records say which chat that is, so a restored geometry places none.
+  if (assistantTask) {
+    return restoredOnly ? null : (
+      <AssistantCanvas epicId={epicId} tabId={tabId} />
+    );
   }
   // Below the mobile breakpoint an open epic shows exactly ONE tile
   // full-screen instead of the recursively-splitting canvas. The split tree is

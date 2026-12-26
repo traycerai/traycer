@@ -12,6 +12,7 @@
 import { useEffect, useRef } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import {
   registerFocusedComposerControls,
   type ComposerControls,
@@ -38,6 +39,7 @@ export function useRegisterFocusedComposerControls(
 ): void {
   const controlsRef = useRef<ComposerControls>(controls);
   const opencodeLine = useChatOpencodeLine();
+  const presence = useSurfacePresence(kind !== null);
 
   useEffect(() => {
     controlsRef.current = controls;
@@ -45,29 +47,30 @@ export function useRegisterFocusedComposerControls(
 
   useEffect(() => {
     if (kind === null) return;
-    const dispose = registerFocusedComposerControls({
-      kind,
-      controls: {
-        setReasoning: (level) => {
-          controlsRef.current.setReasoning(level);
+    return presence.during(() =>
+      registerFocusedComposerControls({
+        kind,
+        controls: {
+          setReasoning: (level) => {
+            controlsRef.current.setReasoning(level);
+          },
+          setServiceTier: (tier) => {
+            controlsRef.current.setServiceTier(tier);
+          },
+          setPermission: (mode) => {
+            controlsRef.current.setPermission(mode);
+          },
+          switchHarness: (harnessId) => {
+            controlsRef.current.switchHarness(harnessId);
+          },
+          selectModel: (harnessId, modelSlug) => {
+            controlsRef.current.selectModel(harnessId, modelSlug);
+          },
         },
-        setServiceTier: (tier) => {
-          controlsRef.current.setServiceTier(tier);
-        },
-        setPermission: (mode) => {
-          controlsRef.current.setPermission(mode);
-        },
-        switchHarness: (harnessId) => {
-          controlsRef.current.switchHarness(harnessId);
-        },
-        selectModel: (harnessId, modelSlug) => {
-          controlsRef.current.selectModel(harnessId, modelSlug);
-        },
-      },
-      hostClient,
-      opencodeLine,
-      catalogSelection,
-    });
-    return dispose;
-  }, [hostClient, kind, opencodeLine, catalogSelection]);
+        hostClient,
+        opencodeLine,
+        catalogSelection,
+      }),
+    );
+  }, [hostClient, kind, opencodeLine, catalogSelection, presence]);
 }

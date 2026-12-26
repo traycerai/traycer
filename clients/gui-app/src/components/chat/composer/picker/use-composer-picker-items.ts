@@ -2,7 +2,8 @@ import { useEffect, useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 
-import { useSlashCommands } from "@/hooks/composer/use-slash-commands";
+import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
+import { useSlashCommandsRead } from "@/hooks/composer/use-slash-commands";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { SlashCommand } from "@/lib/composer/types";
 import {
@@ -86,14 +87,18 @@ export function useComposerPickerItems(
 // `knownSlashCommands` stays null (a composer you cannot focus cannot be typed
 // into). Shares the cached query with the popover, so it opens against warm data.
 function useKnownSlashCommandNames(params: UseComposerPickerItemsParams): void {
-  const { data: commands, isLoading } = useSlashCommands("", {
-    hostClient: params.settingsPending ? null : params.hostClient,
-    harnessId: params.harnessId,
-    profileId: params.profileId,
-    workingDirectories: params.mentionRoots,
-    enabled: params.isActive,
-    localCommands: params.localSlashCommands,
-  });
+  const { data: commands, isLoading } = useSlashCommandsRead(
+    "",
+    {
+      hostClient: params.settingsPending ? null : params.hostClient,
+      harnessId: params.harnessId,
+      profileId: params.profileId,
+      workingDirectories: params.mentionRoots,
+      enabled: params.isActive,
+      localCommands: params.localSlashCommands,
+    },
+    useListActivity(params.isActive),
+  );
   const knownCommands = useMemo<ReadonlyMap<string, SlashCommand> | null>(
     () =>
       params.isActive && !isLoading

@@ -1068,7 +1068,7 @@ describe("AgentHoverTooltip host section", () => {
     expect(h.setPanel).toHaveBeenCalledWith("tab-1", "file-tree");
   });
 
-  it("leaves a sandbox host's Files button out in the assistant task, which has no File Tree", () => {
+  it("leaves a sandbox host's Files button out in the assistant task, which has no panels", () => {
     assistant.task = true;
     h.sandboxes = [sandboxRow({})];
     renderAgent({
@@ -1097,6 +1097,13 @@ describe("AgentHoverTooltip host section", () => {
       await renderTaskOnlyHost();
 
       expect(screen.getByRole("button", { name: TASK_FILES })).toBeDefined();
+    });
+
+    it("is left out in the assistant task, which has no panels", async () => {
+      assistant.task = true;
+      await renderTaskOnlyHost();
+
+      expect(screen.queryByRole("button", { name: TASK_FILES })).toBeNull();
     });
 
     it("is left out on the desktop while Artifacts is switched off", async () => {

@@ -44,11 +44,17 @@ const CROSS_EPIC_ARTIFACT_PATH =
 
 const taskSelection = vi.hoisted(() => ({ enabled: false }));
 
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
-  get TASK_STATE_SELECTION_SUPPORTED() {
-    return taskSelection.enabled;
-  },
-}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED() {
+      return taskSelection.enabled;
+    },
+  }),
+);
 
 const mocks = vi.hoisted(() => ({
   resolveArtifactByPath:

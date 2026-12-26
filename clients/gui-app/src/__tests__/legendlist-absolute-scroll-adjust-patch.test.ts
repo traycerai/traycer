@@ -2096,7 +2096,7 @@ const functions = [
   'onScroll', 'updateScroll', 'hasRetiredEdgeMeasurement', 'clearEdgeAnchorRetake', 'recordEdgeAnchor', 'isEdgeAnchorAtEdge',
   'requestEdgeAnchorRetake', 'scheduleEdgeAnchorRetake', 'invalidateEdgeAnchorRetake', 'setPaddingTop',
   'readMeasuredListCross', 'releaseAnchorLockForReaderScroll', 'getDeferredSizePassBaseline',
-  'runOrScheduleMVCPRecalculate', 'flushItemSizeUpdates', 'hasActiveMVCPAnchorLock', 'isInMVCPActiveMode',
+  'getMeasuredRowInView', 'runOrScheduleMVCPRecalculate', 'flushItemSizeUpdates', 'hasActiveMVCPAnchorLock', 'isInMVCPActiveMode',
   'getStartOffsetAdjustment', 'commandHoldingScroller', 'commandPlacedAtItsTarget',
   'resolvePendingNativeMVCPAdjust', 'clampScrollOffset', 'shouldDeferPublicOnScroll',
   'cloneScrollEvent', 'clearFinishedBootstrapInitialScrollTargetIfMovedAway',
@@ -2150,7 +2150,7 @@ function loadRuntime(source) {
           ctx.duringLayout = undefined;
           duringLayout();
         }
-        const pass = options?.doMVCP ? runtime.prepareMVCP(ctx, false, undefined, options.deferredReplaced, options.handoffEdgeMeasured) : undefined;
+        const pass = options?.doMVCP ? runtime.prepareMVCP(ctx, false, undefined, options.deferredReplaced, options.handoffEdgeMeasured, options.measuredAnchor) : undefined;
         fold(runtime, ctx, options);
         pass?.();
       },
@@ -2388,6 +2388,22 @@ function review(runtime, source, mode) {
       handoff: ctx.layouts.slice(layouts).some((pass) => pass.handoff && pass.follows),
       adjustments: ctx.adjustments.slice(start),
     };
+  }
+  if (mode.startsWith('far-jump-')) {
+    ctx.report(1300);
+    assert(state.userScrollAnchorReset && !state.mvcpAnchorLock);
+    // The jump mounts 'before' at its estimate.
+    state.sizesKnown.delete('before');
+    state.sizes.set('before', 700);
+    state.idsInView = mode === 'far-jump-none-measured' ? ['before'] : ['before', 'edge', 'next'];
+    if (mode === 'far-jump-locked') {
+      runtime.updateAnchorLock(state, { dataChanged: true, anchorId: 'next', anchorPosition: state.positions[2], now: Date.now(), positionDiff: 0 });
+    }
+    if (mode === 'far-jump-command') state.scrollingTo = { animated: true, index: 3, offset: 1450, targetOffset: 1450 };
+    const start = ctx.adjustments.length;
+    const result = runtime.applyItemSize(ctx, 'before', { height: 260, width: 600 }, undefined, 600);
+    runtime.flushItemSizeUpdates(ctx, result);
+    return { adjustments: ctx.adjustments.slice(start), reset: !!state.userScrollAnchorReset };
   }
   if (mode === 'padding-off-edge') {
     state.mvcpAnchorLock.id = 'edge';
@@ -5999,6 +6015,22 @@ recheckReaderAnchor(ctx);`,
           mode,
         );
         expect(result).toMatchObject(expected);
+      },
+    );
+
+    // The browser scrolls more than a view by itself, to a row drawn before;
+    // the rows it mounts above that row turn out 440px shorter than estimated.
+    it.each([
+      { rows: "held", mode: "far-jump-measured", adjustments: [-440] },
+      { rows: "none", mode: "far-jump-none-measured", adjustments: [] },
+      { rows: "locked", mode: "far-jump-locked", adjustments: [] },
+      { rows: "command", mode: "far-jump-command", adjustments: [] },
+    ])(
+      `${file} holds a row measured before a far jump, unless there is none or another owner ($rows)`,
+      ({ mode, adjustments }) => {
+        expect(
+          tallRowScenario(readFileSync(join(packageDir, file), "utf8"), mode),
+        ).toEqual({ adjustments, reset: false });
       },
     );
 

@@ -1,5 +1,5 @@
 import { useSyncExternalStore, type ReactNode } from "react";
-import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
 import {
   evictedTilePaneVisible,
   subscribeEvictedTilePaneVisible,
@@ -12,8 +12,8 @@ export function PaneVisibleHost(props: { readonly children: ReactNode }) {
     evictedTilePaneVisible,
   );
   return (
-    <PaneVisibilityContext.Provider value={visible}>
+    <KeptSurface visible={visible} focused={visible}>
       {props.children}
-    </PaneVisibilityContext.Provider>
+    </KeptSurface>
   );
 }

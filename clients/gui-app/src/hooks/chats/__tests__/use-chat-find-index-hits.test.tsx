@@ -8,6 +8,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import {
+  POOL_HOST_ID,
+  poolHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
+import {
+  createHostRpcTierPlan,
+  NO_SERVING_PEER_DECISION,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import type { ChatLocateRowArgs } from "@/hooks/chats/use-chat-locate-row";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -38,9 +47,13 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 
-const methodSupport = vi.hoisted(() => ({ served: new Set<string>() }));
+const methodSupport = vi.hoisted(() => ({
+  served: new Set<string>(),
+  poolServed: true,
+}));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
-  useHostMethodSupport: (_hostId: string | null, method: string) =>
+  useHostMethodSupport: (hostId: string | null, method: string) =>
+    (hostId !== POOL_HOST_ID || methodSupport.poolServed) &&
     methodSupport.served.has(method),
 }));
 
@@ -79,45 +92,72 @@ function openTask() {
 }
 
 function renderFindHits(
-  host: (request: ChatFindRequest) => ChatFindResponse,
+  host: (
+    request: ChatFindRequest,
+  ) => ChatFindResponse | Promise<ChatFindResponse>,
   initialDemand: ChatFindIndexDemand,
-  view: View,
+  options: View & {
+    readonly stream?: ChatLocateRowArgs["poolStream"];
+    readonly onFetch?: () => void;
+  },
 ) {
+  const { stream, onFetch, ...view } = options;
   const task = openTask();
   const queryClient = new QueryClient();
+  if (onFetch !== undefined) {
+    queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.action.type === "fetch") onFetch();
+    });
+  }
   const requests: ChatFindRequest[] = [];
+  const pool = poolHostDirectoryEntry("wss://pool.test/rpc");
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "req-1",
+    handlers: {
+      "chat.find": (request) => {
+        requests.push(request);
+        return host(request);
+      },
+    },
+  });
   const hostClient = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
-    findHostById: (hostId) =>
-      hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => "req-1",
-      handlers: {
-        "chat.find": (request) => {
-          requests.push(request);
-          return host(request);
-        },
-      },
-    }),
+    routing: {
+      plan: createHostRpcTierPlan(pool),
+      selectedHostId: () => mockLocalHostEntry.hostId,
+      serving: () => NO_SERVING_PEER_DECISION,
+    },
+    findHostById: (hostId) => {
+      if (hostId === POOL_HOST_ID) return pool;
+      return hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null;
+    },
+    messenger,
   });
   hostClient.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
   const client = hostClient.createRequester(mockLocalHostEntry);
   const rendered = renderHook(
-    ({ demand }: { readonly demand: ChatFindIndexDemand }) =>
+    ({
+      demand,
+      poolStream,
+    }: {
+      readonly demand: ChatFindIndexDemand;
+      readonly poolStream?: ChatLocateRowArgs["poolStream"];
+    }) =>
       useChatFindIndexHits({
         client,
         hostId: mockLocalHostEntry.hostId,
         epicId: "epic-1",
         chatId: "chat-1",
         ...view,
+        ...(poolStream === undefined ? {} : { poolStream }),
         demand,
       }),
     {
-      initialProps: { demand: initialDemand },
+      initialProps: { demand: initialDemand, poolStream: stream },
       wrapper: (props: { readonly children: ReactNode }) => (
         <QueryClientProvider client={queryClient}>
           <EpicSessionContext value={task}>
@@ -129,7 +169,7 @@ function renderFindHits(
       ),
     },
   );
-  return { ...rendered, requests };
+  return { ...rendered, requests, calls: messenger.calls };
 }
 
 /** Lets answers, and the follow-ups they ask for, happen. */
@@ -143,12 +183,108 @@ describe("useChatFindIndexHits", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     methodSupport.served = new Set(["chat.find"]);
+    methodSupport.poolServed = true;
   });
 
   afterEach(() => {
     cleanup();
     coolAllEpics();
     vi.useRealTimers();
+  });
+
+  it("drops the cached page and its cursor on reconnect and ignores an old pending page after switching to a computer", async () => {
+    const demand = demandOf("needle", 1);
+    let current = "one";
+    const stream = () => ({
+      tileInstanceId: "tile",
+      subscriptionId: current,
+      readCurrent: () => current,
+    });
+    const pending = Promise.withResolvers<ChatFindResponse>();
+    const { result, requests, calls, rerender } = renderFindHits(
+      ({ cursor }) => {
+        if (cursor !== null) return pending.promise;
+        return { hits: [{ ...HIT, messageId: current }], nextCursor: "older" };
+      },
+      demand,
+      { ...FOCUSED, stream: stream() },
+    );
+    await advance();
+    expect(result.current).toMatchObject({
+      kind: "ready",
+      hits: [{ messageId: "one" }],
+    });
+    expect(calls[0].authority.endpoint.hostId).toBe(POOL_HOST_ID);
+    rerender({ demand: demandOf("needle", 2), poolStream: stream() });
+    await advance();
+    expect(requests.map((r) => r.cursor)).toEqual([null, "older"]);
+    current = "two";
+    rerender({ demand, poolStream: stream() });
+    await advance();
+    expect(requests.map((r) => r.cursor)).toEqual([null, "older", null]);
+    expect(result.current).toMatchObject({
+      kind: "ready",
+      hits: [{ messageId: "two" }],
+    });
+    rerender({ demand: demandOf("needle", 2), poolStream: stream() });
+    await advance();
+    current = "computer";
+    rerender({ demand, poolStream: undefined });
+    await advance();
+    pending.resolve({ hits: [HIT], nextCursor: null });
+    await advance();
+    expect(calls.map((c) => c.authority.endpoint.hostId)).toEqual([
+      POOL_HOST_ID,
+      POOL_HOST_ID,
+      POOL_HOST_ID,
+      POOL_HOST_ID,
+      mockLocalHostEntry.hostId,
+    ]);
+    expect(result.current).toMatchObject({
+      kind: "ready",
+      hits: [{ messageId: "computer" }],
+    });
+  });
+
+  it("cancels a page when its pool subscription closes between render and dispatch", async () => {
+    let current: string | null = "one";
+    const { calls } = renderFindHits(
+      () => ({ hits: [HIT], nextCursor: null }),
+      demandOf("needle", 1),
+      {
+        ...FOCUSED,
+        stream: {
+          tileInstanceId: "tile",
+          subscriptionId: current,
+          readCurrent: () => current,
+        },
+        onFetch: () => {
+          current = null;
+        },
+      },
+    );
+    await advance();
+    expect(current).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
+
+  it("keeps the loaded scan alone when the pool lacks Find even if the computer supports it", async () => {
+    methodSupport.poolServed = false;
+    const { result, calls } = renderFindHits(
+      () => ({ hits: [HIT], nextCursor: null }),
+      demandOf("needle", 1),
+      {
+        ...FOCUSED,
+        stream: {
+          tileInstanceId: "tile",
+          subscriptionId: "open",
+          readCurrent: () => "open",
+        },
+      },
+    );
+    await advance();
+    expect(calls).toHaveLength(0);
+    expect(result.current).toBe(CHAT_FIND_INDEX_ABSENT);
   });
 
   it("follows empty pages until one has hits", async () => {
@@ -211,7 +347,7 @@ describe("useChatFindIndexHits", () => {
     await advance();
     expect(requests).toHaveLength(1);
 
-    rerender({ demand: demandOf("needle", 2) });
+    rerender({ demand: demandOf("needle", 2), poolStream: undefined });
     await advance();
 
     expect(requests.map((request) => request.cursor)).toEqual([null, "c1"]);
@@ -259,7 +395,7 @@ describe("useChatFindIndexHits", () => {
     expect(requests).toEqual([]);
     expect(result.current).toBe(CHAT_FIND_INDEX_ABSENT);
 
-    rerender({ demand: demandOf("  ab  ", 1) });
+    rerender({ demand: demandOf("  ab  ", 1), poolStream: undefined });
     await advance();
     expect(requests.map((request) => request.query)).toEqual(["  ab  "]);
   });

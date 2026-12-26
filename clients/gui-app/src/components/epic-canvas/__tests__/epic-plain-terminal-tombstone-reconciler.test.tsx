@@ -107,4 +107,51 @@ describe("EpicPlainTerminalTombstoneReconciler", () => {
         ?.projectionSequence,
     ).toBe(1);
   });
+
+  it("closes a modal showing only a terminal with a retained tombstone", async () => {
+    const queryClient = new QueryClient();
+    commitPlainTerminalDeletion({
+      queryClient,
+      queryKey: hostQueryKeys.plainTerminals(HOST_ID, SCOPE),
+      hostId: HOST_ID,
+      terminalId: "terminal-1",
+      evidence: { kind: "stream", revision: 2 },
+      deferPresentation: false,
+    });
+    const Wrapper = (props: { readonly children: ReactNode }): ReactNode =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        props.children,
+      );
+    render(<EpicPlainTerminalTombstoneReconciler epicId="epic-1" />, {
+      wrapper: Wrapper,
+    });
+
+    const store = useEpicCanvasStore.getState();
+    let tabId = "";
+    act(() => {
+      tabId = store.openEpicTab("epic-1", "Epic");
+      store.placeTileInModalFromSource(
+        tabId,
+        {
+          id: "terminal-1",
+          instanceId: "late-modal",
+          type: "terminal",
+          name: "Late modal",
+          hostId: HOST_ID,
+          titleSource: "manual",
+          cwd: "/legacy",
+        },
+        "direct_ui",
+        undefined,
+      );
+    });
+
+    await waitFor(() => {
+      expect(
+        useEpicCanvasStore.getState().modalCanvasByTabId[tabId],
+      ).toBeUndefined();
+    });
+  });
 });

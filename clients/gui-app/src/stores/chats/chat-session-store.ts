@@ -108,6 +108,7 @@ import {
   reconcileSnapshotChange,
   reconcileTurnSettled,
   PERSON_REACTION_NOT_SENT_MESSAGE,
+  joinLostSends,
   type LostSends,
   type ReturnedDraftSend,
   sweepStalePendingActions,
@@ -117,6 +118,7 @@ import {
   deadSendAccountClauses,
   displacedRestorationNotice,
   EMPTY_DEAD_SEND_ACCOUNT,
+  isComposedOrSpoken,
   worktreeSweepFor,
   type DeadSendAccount,
   type WorktreeSweepAccount,
@@ -605,6 +607,7 @@ export type ChatStreamClientHandle = Pick<
       ChatStreamClient,
       | "queuedSteerRestartConfirmationSupported"
       | "steerWithOtherSettingsEndsTurn"
+      | "spokenSendProtocolSupported"
       | "interviewSettlementActionsProtocolSupported"
       // Optional for the same reason as its neighbour, and its ABSENCE is
       // read as `null` ("this handle cannot say") rather than `false`. A
@@ -1348,6 +1351,8 @@ export interface PendingChatAction {
    * as "Not sent" (`unsent-message-store`).
    */
   readonly resent?: true;
+  /** See {@link SendChatSessionMessageInput.spoken}. */
+  readonly spoken?: true;
   /**
    * Queue row targeted by a queue mutation - edit, cancel, reorder, steer,
    * abort-steer, settings update - and `null` for every other action. The
@@ -1638,6 +1643,12 @@ export interface AcceptedChatAction {
    * the content has been consumed once by `takeSetupFailedRestoration`.
    */
   readonly restore: ChatSendRestore | null;
+  /**
+   * The whole send, when its words were spoken on a call: it has no composer
+   * to go back to, so a pass that finds the host never recorded it leaves it
+   * in the chat as "Not sent".
+   */
+  readonly spokenSend?: PendingChatAction;
   /**
    * The rest of the recovery tuple, for `send` records only.
    *
@@ -2070,6 +2081,12 @@ export interface ChatSessionState {
    * running turn (`true`) or runs after it.
    */
   readonly steerWithOtherSettingsEndsTurn: () => boolean;
+  /**
+   * Read the live session: whether this chat takes messages spoken on a call.
+   * Every chat's connection has a line of its own, so the computer's says
+   * nothing about it.
+   */
+  readonly takesSpokenMessages: () => boolean;
   /** `chat.subscribe@1.7` support for detached interview delivery retries. */
   readonly interviewDeliveryRetryProtocolSupported: boolean;
   /**
@@ -2889,6 +2906,11 @@ export interface ChatSessionState {
   sendMessage: (
     input: SendChatSessionMessageInput,
   ) => SentChatMessageAction | null;
+  /**
+   * Leaves a message said on a call in the chat as "Not sent". One said while
+   * the chat is away goes out by itself, once, when the chat is back.
+   */
+  keepSpokenMessage: (input: SendChatSessionMessageInput) => void;
   /**
    * Sends a "Not sent" message again as it first went out, with `content` its
    * document and image bytes. It stays saved until the host has it. Answers
@@ -4226,7 +4248,8 @@ export function messageDeliveryIsFrom(
 }
 
 /**
- * Whether a refusal or loss leaves this send in the chat as "Not sent". Not
+ * Whether a refusal leaves this send in the chat as "Not sent": one that has
+ * gone out before, or a spoken one, which has no composer to go back to. Not
  * one the host's delivery view names: that view hands its message back.
  */
 function staysUnsent(
@@ -4234,7 +4257,7 @@ function staysUnsent(
   delivery: ChatMessageDeliveryV169 | null,
 ): boolean {
   return (
-    pending.resent === true &&
+    (pending.resent === true || pending.spoken === true) &&
     !messageDeliveryNames(delivery, pending.messageId)
   );
 }
@@ -4261,14 +4284,14 @@ function rejectionReturnsPick(
 
 /**
  * What a send needs to go out again as it first did, or `null` for one that
- * has no composer copy or whose sign-in has ended.
+ * is neither the composer's nor spoken, or whose sign-in has ended.
  */
 function resendableContent(send: PendingChatAction) {
   const { messageId, restore, wireContent, sender, settings, accountContext } =
     send;
   if (
     messageId === null ||
-    restore === null ||
+    !isComposedOrSpoken(send) ||
     wireContent === null ||
     sender === null ||
     settings === null ||
@@ -4286,6 +4309,7 @@ function resendableContent(send: PendingChatAction) {
     accountContext,
     sentFromHostId: send.sentFromHostId,
     deliveryPolicy: send.deliveryPolicy ?? "auto",
+    ...(send.spoken === true ? { spoken: true as const } : {}),
   };
 }
 
@@ -7469,6 +7493,7 @@ function buildChatSessionStore(
         deliveryPolicy: input.deliveryPolicy,
         worktreeIntent,
         browserAnnotations,
+        ...(input.spoken === true ? { spoken: true } : {}),
       };
       const placementState = get();
       const snapshotCurrent =
@@ -7513,6 +7538,7 @@ function buildChatSessionStore(
           // A message sent again goes out with its image bytes.
           hashOnlyRetry: input.resent,
           ...(input.resent ? { resent: true } : {}),
+          ...(input.spoken === true ? { spoken: true } : {}),
           // The document that actually went on the wire, which is NOT
           // `restore.content`: the composer appends annotation crop atoms
           // and converts slash commands AFTER capturing the restore
@@ -7574,9 +7600,10 @@ function buildChatSessionStore(
       return { clientActionId: sentClientActionId, messageId };
     };
 
-    const retryUnsent = (
+    const sendUnsent = (
       messageId: string,
       content: SendableContent,
+      resent: boolean,
     ): boolean => {
       const message = readUnsentMessage(messageId);
       if (
@@ -7598,14 +7625,18 @@ function buildChatSessionStore(
         sender: message.sender,
         settings: message.settings,
         deliveryPolicy: message.deliveryPolicy,
-        restore: {
-          content: message.restoreContent,
-          browserAnnotations: message.browserAnnotations,
-        },
+        ...(message.spoken === true
+          ? { spoken: true, restore: null }
+          : {
+              restore: {
+                content: message.restoreContent,
+                browserAnnotations: message.browserAnnotations,
+              },
+            }),
         accountContext: message.accountContext,
         sentFromHostId: message.sentFromHostId,
         worktreeIntent: unsentFolders(message, options.hostId),
-        resent: true,
+        resent,
       });
       return sent !== null;
     };
@@ -7627,6 +7658,51 @@ function buildChatSessionStore(
       if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
     };
 
+    /**
+     * What was said while the chat was away, by message id: until the
+     * connection it now has delivers its snapshot, or a held one goes on.
+     */
+    const spokenWhileAway = new Map<string, SendableContent>();
+    const keepSpokenMessage = (input: SendChatSessionMessageInput): void => {
+      const messageId = uuidv4();
+      keepUnsent({
+        messageId,
+        content: input.content,
+        spoken: true,
+        restoreContent: input.content,
+        browserAnnotations: [],
+        sender: input.sender,
+        settings: input.settings,
+        accountContext: useAccountContextStore.getState().accountContext,
+        sentFromHostId: sentFromHostIdSnapshot(),
+        deliveryPolicy: input.deliveryPolicy,
+        worktreeIntent: null,
+        sentAt: Date.now(),
+        reason: null,
+      });
+      const { transcriptBaselineEpoch, connectionEpoch } = get();
+      if (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch) {
+        spokenWhileAway.set(messageId, input.content);
+      }
+    };
+    const sendSpokenWhileAway = (): void => {
+      for (const [messageId, content] of spokenWhileAway) {
+        sendUnsent(messageId, content, false);
+      }
+      spokenWhileAway.clear();
+    };
+
+    /** A held connection that goes on shows no snapshot for them to follow. */
+    const resumeSpoken = ({ status, continuity }: ChatStreamStatus): void => {
+      if (
+        status === "open" &&
+        continuity === "continued" &&
+        get().transcriptBaselineEpoch === connectionEpoch
+      ) {
+        sendSpokenWhileAway();
+      }
+    };
+
     const keepUnsentSend = (
       send: PendingChatAction,
       reason: string | null,
@@ -7637,8 +7713,8 @@ function buildChatSessionStore(
       keepUnsent({
         ...sentWith,
         content: wireContent,
-        restoreContent: restore.content,
-        browserAnnotations: restore.browserAnnotations,
+        restoreContent: restore?.content ?? wireContent,
+        browserAnnotations: restoreAnnotationsOf(restore),
         worktreeIntent: send.restoreWorktreeIntent,
         sentAt: send.createdAt,
         reason,
@@ -7673,7 +7749,29 @@ function buildChatSessionStore(
     };
 
     /**
-     * Keeps what was lost twice, and sends the rest again, under the same action and
+     * What was said and the host had not recorded when this session ends,
+     * whether or not it had taken it. It has no composer to go back to, so its
+     * chat keeps it, until it shows the message.
+     */
+    const keepUnrecordedSpeech = (): void => {
+      const { pendingActions, acceptedActions, messageDelivery } = get();
+      const unrecorded = [
+        ...Object.values(pendingActions).filter(
+          (send) => send.spoken === true && !send.messageConfirmedByHost,
+        ),
+        ...Object.values(acceptedActions).flatMap((accepted) =>
+          accepted.confirmedByHost ? [] : (accepted.spokenSend ?? []),
+        ),
+      ];
+      for (const send of unrecorded) {
+        if (!messageDeliveryNames(messageDelivery, send.messageId)) {
+          keepUnsentSend(send, null);
+        }
+      }
+    };
+
+    /**
+     * Keeps what is not to go out again, and sends the rest, under the same action and
      * message ids: the host answers one it already settled from its record and
      * runs one it never saw. The action is already pending on this connection,
      * so this goes through the client's raw send.
@@ -7697,7 +7795,7 @@ function buildChatSessionStore(
           clientActionId: send.clientActionId,
           content: wireContent,
           worktreeIntent: send.restoreWorktreeIntent,
-          browserAnnotations: [...restore.browserAnnotations],
+          browserAnnotations: [...restoreAnnotationsOf(restore)],
         });
         armUnconfirmedSendDeadline({ set, get }, send.clientActionId);
       }
@@ -8222,7 +8320,7 @@ function buildChatSessionStore(
         );
         restoredWorktreeIntentForSnapshot =
           settled.restoredWorktreeIntent ?? pending.restoredWorktreeIntent;
-        lostSends = pending.lostSends;
+        lostSends = joinLostSends(pending.lostSends, settled.lostSends);
         returnedDraftSends = [
           ...(pending.returnedDraftSends ?? []),
           ...(settled.returnedDraftSends ?? []),
@@ -8581,6 +8679,7 @@ function buildChatSessionStore(
       reviewResumedDraftTakes();
       returnReconciledDraftSends(returnedDraftSends);
       settleLostSends(lostSends);
+      sendSpokenWhileAway();
       returnReconciledQueueEdits(queueEditSettlement.settlements);
       // The retransmit itself, after the records are re-stamped. The same
       // frame the action first went out as - same client action id, so the
@@ -16553,6 +16652,7 @@ function buildChatSessionStore(
         let restoredWorktreeIntentForTurnState: StagedWorktreeIntentSource | null =
           null;
         let returnedDraftSends: readonly ReturnedDraftSend[] = [];
+        let lostSends: LostSends | undefined;
         // Materializes the live row into `messages`; flush first so the turn's
         // final buffered deltas are captured before it freezes.
         flushBlockDeltas();
@@ -16651,6 +16751,7 @@ function buildChatSessionStore(
           restoredWorktreeIntentForTurnState =
             settledPatch.restoredWorktreeIntent;
           returnedDraftSends = settledPatch.returnedDraftSends ?? [];
+          lostSends = settledPatch.lostSends;
           return {
             // Taken FIELD BY FIELD, never spread. Two of the patch's keys -
             // `appendedErrorNotices` and `restoredWorktreeIntent` - are
@@ -16740,6 +16841,7 @@ function buildChatSessionStore(
           };
         });
         returnReconciledDraftSends(returnedDraftSends);
+        settleLostSends(lostSends);
         // The other path that grows the window without seating a range:
         // `appendLiveRecords` adds the materialized row and `mapWindowMessages`
         // rewrites every record carrying the remapped turn. Same reason, same
@@ -17053,12 +17155,11 @@ function buildChatSessionStore(
           draftAnswers: [],
           delivery: frame.delivery,
         });
-        const resolvedPendingOwner =
-          lifecycle.resolvedPendingOwner ||
-          (!lifecycle.matchedOwner &&
-            state.pendingInterviews.some(
-              (interview) => interview.blockId === frame.blockId,
-            ));
+        const resolvedPendingOwner = settlesPendingInterview(
+          state,
+          lifecycle,
+          frame,
+        );
         const { messages, liveAssistantMessage } = lifecycle.patch;
         set({
           ...lifecycle.patch,
@@ -17112,12 +17213,11 @@ function buildChatSessionStore(
           draftAnswers: frame.draftAnswers,
           delivery: frame.delivery,
         });
-        const resolvedPendingOwner =
-          lifecycle.resolvedPendingOwner ||
-          (!lifecycle.matchedOwner &&
-            state.pendingInterviews.some(
-              (interview) => interview.blockId === frame.blockId,
-            ));
+        const resolvedPendingOwner = settlesPendingInterview(
+          state,
+          lifecycle,
+          frame,
+        );
         const { messages, liveAssistantMessage } = lifecycle.patch;
         set({
           ...lifecycle.patch,
@@ -17503,6 +17603,7 @@ function buildChatSessionStore(
           advanceDeferredSnapshotAux(() => ({ retirementHold: null }));
         }
         noteAttentionConnection(event, get);
+        resumeSpoken(event);
         if (
           isUnauthorizedClose(status, reason) &&
           options.onAuthError !== null
@@ -18013,6 +18114,10 @@ function buildChatSessionStore(
         !disposed &&
         get().connectionStatus === "open" &&
         streamClient?.steerWithOtherSettingsEndsTurn?.() === true,
+      takesSpokenMessages: () =>
+        !disposed &&
+        get().connectionStatus === "open" &&
+        streamClient?.spokenSendProtocolSupported?.() === true,
       interviewDeliveryRetryProtocolSupported: false,
       // `null`, not `false` - no session has answered yet, so the catalog line
       // decides alone rather than the mode being vetoed before a handshake.
@@ -18337,7 +18442,9 @@ function buildChatSessionStore(
         return sent;
       },
 
-      retryUnsentMessage: retryUnsent,
+      keepSpokenMessage,
+      retryUnsentMessage: (messageId, content) =>
+        sendUnsent(messageId, content, true),
       setCurrentComposerSettings: (settings) => {
         set((state) => {
           if (
@@ -20089,7 +20196,10 @@ function buildChatSessionStore(
         // `identityTeardownInProgress`. The prompt is dropped with the
         // outgoing account rather than written where the next one would find
         // it.
-        if (!identityTeardownInProgress) handOffUnrecordedPromptToStash();
+        if (!identityTeardownInProgress) {
+          handOffUnrecordedPromptToStash();
+          keepUnrecordedSpeech();
+        }
         transcripts?.dispose();
         clearSuppressedNotices();
         unsubscribeSweptObserver();
@@ -22041,6 +22151,12 @@ export interface SendChatSessionMessageInput {
    * the composer's next message.
    */
   readonly restore: ChatSendRestore | null;
+  /**
+   * The words were said on a call. They were never in the composer, so
+   * `restore` is `null` and nothing goes back there: a spoken message that
+   * cannot be delivered stays in the chat as "Not sent".
+   */
+  readonly spoken?: true;
 }
 
 /**
@@ -23802,16 +23918,59 @@ function interviewLifecycleBlockIndex(
   // owner. Never fall back to an older terminal row that merely reused the id.
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     const block = blocks[index];
-    if (
-      block.type === "interview" &&
-      block.blockId === projection.blockId &&
-      block.status === "streaming" &&
-      block.settlement === null
-    ) {
-      return index;
-    }
+    if (isOpenInterviewBlock(block, projection.blockId)) return index;
   }
   return -1;
+}
+
+function isOpenInterviewBlock(
+  block: OpenContentBlock,
+  blockId: string,
+): boolean {
+  return (
+    block.type === "interview" &&
+    block.blockId === blockId &&
+    block.status === "streaming" &&
+    block.settlement === null
+  );
+}
+
+/**
+ * Whether a lifecycle frame ends the question the store lists as pending.
+ *
+ * Its card can be settled before the frame arrives: the block delta settles it,
+ * and a snapshot the host built before it took the question off its own list can
+ * land in between and list it again. The frame is then the last word on the
+ * question, so an already settled card does not keep it pending.
+ *
+ * The host also sends an old settlement again when its delivery changes. A
+ * question asked again under the same block id outlives that frame: it was
+ * requested after the settlement, or its own card is still open. The first
+ * holds without either card in the window.
+ */
+function settlesPendingInterview(
+  state: ChatSessionState,
+  lifecycle: {
+    readonly matchedOwner: boolean;
+    readonly resolvedPendingOwner: boolean;
+  },
+  frame: { readonly blockId: string; readonly resolvedAt: number },
+): boolean {
+  if (lifecycle.resolvedPendingOwner) return true;
+  const pending = state.pendingInterviews.find(
+    (interview) => interview.blockId === frame.blockId,
+  );
+  if (pending === undefined) return false;
+  if (pending.requestedAt > frame.resolvedAt) return false;
+  if (!lifecycle.matchedOwner) return true;
+  const isOpen = (block: OpenContentBlock): boolean =>
+    isOpenInterviewBlock(block, frame.blockId);
+  return !(
+    state.messages.some(
+      (message) => message.role === "assistant" && message.blocks.some(isOpen),
+    ) ||
+    (state.liveAssistantMessage?.blocks.some(isOpen) ?? false)
+  );
 }
 
 function withInterviewLifecycleProjectionPass(

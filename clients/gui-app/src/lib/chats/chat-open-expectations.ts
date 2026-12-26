@@ -6,6 +6,9 @@ import type {
   ChatPlacementReceipt,
   DeferredChatFiling,
 } from "./chat-placement-authority";
+import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
+import { readAssistantChatTile } from "@/lib/bots-in-tasks/assistant-screen";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { readChatTileSurfaceOwner } from "./chat-tile-surface-owner";
 import { AGENT_OCCUPIED_ADDRESS_NOTICE } from "@/lib/chats/address-open-notices";
 import {
@@ -21,6 +24,7 @@ import {
   type CanvasTiles,
   type CanvasWriteRuling,
 } from "@/stores/epics/canvas/store";
+import { tabTile, tabTiles } from "@/stores/epics/canvas/tile-modal";
 
 /**
  * What an open by address expects a chat to be, held in memory only.
@@ -412,11 +416,10 @@ function chatTilesOnHeaders(
 ): ReadonlyMap<string, AddressTiles> {
   const byKey = new Map<string, AddressTiles>();
   for (const tabId of tabIds) {
-    const canvas = state.canvasByTabId[tabId];
     const epicId = state.tabsById[tabId]?.epicId;
-    if (canvas === undefined || epicId === undefined) continue;
-    for (const tile of Object.values(canvas.tilesByInstanceId)) {
-      if (tile?.type !== "chat") continue;
+    if (epicId === undefined) continue;
+    for (const tile of drawableTiles(state, tabId, epicId)) {
+      if (tile.type !== "chat") continue;
       const key = keyOf({ epicId, chatId: tile.id, hostId: tile.hostId });
       const held = byKey.get(key) ?? { epicId, tiles: [] };
       held.tiles.push({
@@ -431,6 +434,28 @@ function chatTilesOnHeaders(
     }
   }
   return byKey;
+}
+
+/**
+ * The tiles of a tab that can come on screen. The assistant's screen is one
+ * chat, so a tile its saved layout holds beside it occupies no address: nobody
+ * could close it to make way.
+ */
+function drawableTiles(
+  state: CanvasTiles,
+  tabId: string,
+  epicId: string,
+): ReadonlyArray<EpicCanvasTileRef> {
+  const canvas = state.canvasByTabId[tabId];
+  if (canvas === undefined || epicId !== readAssistantTaskId()) {
+    return tabTiles(state, tabId);
+  }
+  const chat = readAssistantChatTile(epicId, canvas);
+  return tabTiles(state, tabId).filter(
+    (tile) =>
+      tile.instanceId === chat?.instanceId ||
+      canvas.tilesByInstanceId[tile.instanceId] === undefined,
+  );
 }
 
 function surfaceMatches(tile: AddressTile, owner: string): boolean {
@@ -885,7 +910,7 @@ export function readUnconfirmedChatOpenMember(
   const entry = entries.get(key);
   const state = useEpicCanvasStore.getState();
   const tagged = state.openTabOrder.some((tabId) => {
-    const tile = state.canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
+    const tile = tabTile(state, tabId, instanceId);
     return tile?.type === "chat" && tile.ownerUserId !== undefined;
   });
   if (tagged) return null;

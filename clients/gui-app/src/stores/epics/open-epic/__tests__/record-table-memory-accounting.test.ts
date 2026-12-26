@@ -45,6 +45,7 @@ describe("record table retained-row accounting", () => {
   it("charges an accepted upsert and replacement, ignores a stale replay, and releases on removal", () => {
     const table = createChatRecordTable({
       getCurrentUserId: () => null,
+      servingHostId: () => "host-serving",
       onBeforePublish: () => undefined,
       now: () => 0,
     });

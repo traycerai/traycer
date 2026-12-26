@@ -50,6 +50,7 @@ import {
 } from "@/lib/composer/composer-content-normalizer";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-context";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 
 import { buildComposerExtensions } from "./editor/editor-config";
 import { useComposerCompositionReport } from "./composer-composition";
@@ -518,6 +519,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   // The live half of `isActive` for the focus registry: a render-time flag can
   // be one commit stale when another surface selects a composer to focus.
   const isPaneFocusedNow = usePaneFocusProbe();
+  const presence = useSurfacePresence(isActive);
 
   // Tiptap's `useEditor` extension chain is built once (`buildComposerExtensions`
   // is memoized with empty editor deps). The plugin closure inside calls
@@ -857,9 +859,23 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     [composerSurfaceId],
   );
 
-  useEffect(() => {
+  // A request still parked for this composer goes when its surface does, as it
+  // goes when the composer stops being active (`registerComposerFocus`).
+  useEffect(
+    () =>
+      presence.whileAway(() => {
+        cancelPrimaryFocusIntent(
+          (target) =>
+            target.kind === "composer" &&
+            target.surfaceId === composerSurfaceId,
+        );
+        return undefined;
+      }),
+    [composerSurfaceId, presence],
+  );
+
+  const autofocus = useCallback((): void => {
     if (editor === null || editor.isDestroyed) return;
-    if (!isActive) return;
     if (!isPaneFocusedNow()) return;
     // Becoming the active composer is not a user gesture. On the installed
     // mobile app that alone must not raise the software keyboard; the explicit
@@ -892,13 +908,16 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       kind: "composer",
       surfaceId: composerSurfaceId,
     });
-  }, [
-    composerSurfaceId,
-    editor,
-    isActive,
-    isPaneFocusedNow,
-    paneActivationFocusIntent,
-  ]);
+  }, [composerSurfaceId, editor, isPaneFocusedNow, paneActivationFocusIntent]);
+
+  useEffect(
+    () =>
+      presence.during(() => {
+        autofocus();
+        return undefined;
+      }),
+    [autofocus, presence],
+  );
 
   useEffect(() => {
     if (editor === null || editor.isDestroyed) return;

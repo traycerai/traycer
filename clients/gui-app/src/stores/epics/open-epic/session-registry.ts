@@ -826,7 +826,7 @@ export interface ReplacedHandleDisposition extends RetainedHandleIdentity {
  * after the read cannot be undone by the carry.
  *
  * The rows the outgoing session shows are carried as they are on screen now,
- * so the agents list is not empty until the successor's first list answer.
+ * so the agents list is not empty until the successor hears of each chat.
  */
 function carryIntoSuccessor(
   read: PendingChatCreationsRead | undefined,

@@ -3,6 +3,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
+import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import {
   providerPackBlocksExecution,
@@ -79,10 +80,10 @@ export function useProviderPackGateForClient(
   harnessId: GuiHarnessId | null,
   active: boolean,
 ): ProviderPackGate {
-  const providersQuery = useProvidersListForClient(client, {
-    enabled: active,
-    subscribed: active,
-  });
+  const providersQuery = useProvidersListForClient(
+    client,
+    useListActivity(active),
+  );
   return usePackGateFromProviders(providersQuery.data?.providers, harnessId);
 }
 

@@ -305,10 +305,18 @@ class TouchGesturesVmHarness {
     readonly element: FakeNode;
     readonly rows: readonly string[];
   } | null = null;
+  /**
+   * Object ids `closedHost()` answers with, in turn, each holding a closed root.
+   * The page's own script can't: its touches here have no places. Null leaves
+   * the question to it.
+   */
+  closedHosts: string[] | null = null;
   /** Boxes over the page's own ones, the topmost last. */
   layers: readonly FakeNode[] = [];
   private frames: ((now: number) => void)[] = [];
   private frameTime = 0;
+  /** The roots the last caret lookup was given. */
+  caretShadowRoots: readonly unknown[] = [];
   /** How often the page was asked for the caret under a point. */
   caretAsks = 0;
   /** Something lies over the page from this x rightwards. */
@@ -590,6 +598,13 @@ class TouchGesturesVmHarness {
     });
   }
 
+  /** As the app does with a closed root the debugger resolved. */
+  enterClosedRoot(root: FakeNode): void {
+    const scope = this.ensureVm();
+    scope["closedRoot"] = root;
+    runInNewContext("traycerTouchGesture.enterClosedRoot(closedRoot)", scope);
+  }
+
   setRangeSelection(start: number, end: number): void {
     this.activeElement = this.body;
     this.selAnchorNode = this.paragraphText;
@@ -632,6 +647,7 @@ class TouchGesturesVmHarness {
     readonly focusNode: FakeNode | null;
     readonly focusOffset: number;
     readonly getRangeAt: () => unknown;
+    readonly getComposedRanges: () => readonly never[];
     readonly setBaseAndExtent: (
       aNode: FakeNode,
       aOff: number,
@@ -745,6 +761,8 @@ class TouchGesturesVmHarness {
         return self.selFocusOffset;
       },
       getRangeAt: () => orderedRange(),
+      // None, so the page's script reads the mark from `getRangeAt`.
+      getComposedRanges: () => [],
       setBaseAndExtent: (
         aNode: FakeNode,
         aOff: number,
@@ -840,6 +858,7 @@ class TouchGesturesVmHarness {
     }
 
     const scope: Record<string, unknown> = {
+      Date,
       setTimeout: (fn: (...args: unknown[]) => void, ms: number | undefined) =>
         setTimeout(fn, ms ?? 0),
       clearTimeout: (id: NodeJS.Timeout) => clearTimeout(id),
@@ -935,7 +954,12 @@ class TouchGesturesVmHarness {
           docListeners.set(type, list);
         },
         elementFromPoint: (x: number, y: number) => self.hitResolver(x, y),
-        caretPositionFromPoint: (x: number, y: number) => {
+        caretPositionFromPoint: (
+          x: number,
+          y: number,
+          options: { readonly shadowRoots: readonly unknown[] } | undefined,
+        ) => {
+          self.caretShadowRoots = options?.shadowRoots ?? [];
           self.caretAsks += 1;
           if (self.caretUnderPoint !== undefined) return self.caretUnderPoint;
           if (x >= self.coveredFromX) {
@@ -1143,6 +1167,15 @@ class TouchGesturesVmHarness {
       }
       const expression = params["expression"];
       if (
+        this.closedHosts !== null &&
+        String(expression).includes("?.closedHost()")
+      ) {
+        const objectId = this.closedHosts.shift();
+        return {
+          result: objectId === undefined ? { value: null } : { objectId },
+        };
+      }
+      if (
         typeof expression === "string" &&
         (expression.includes("traycerTouchGesture") ||
           expression.includes("traycerTouchGestureReport"))
@@ -1170,6 +1203,16 @@ class TouchGesturesVmHarness {
         return { result: { value } };
       }
       return { result: { value: null } };
+    }
+    if (method === "DOM.describeNode" && this.closedHosts !== null) {
+      return {
+        node: {
+          shadowRoots: [{ shadowRootType: "closed", backendNodeId: 7 }],
+        },
+      };
+    }
+    if (method === "DOM.resolveNode" && this.closedHosts !== null) {
+      return { object: { objectId: "closed-root" } };
     }
     if (method === "Input.dispatchTouchEvent") {
       const type = String(params["type"] ?? "");
@@ -2392,6 +2435,77 @@ describe("DesktopTouchGestures", () => {
     });
     await dispatchTouch(harness.session, "touchEnd", []);
     leave();
+    release();
+  });
+
+  it("holds the long press until a closed root under the finger is open to the page's script", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.closedHosts = ["closed-host"];
+    const { commands } = harness.webContents.debugger;
+    commands.length = 0;
+    const described = harness.holdAnswer(
+      ({ method }) => method === "DOM.describeNode",
+    );
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 50 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+    await described.reached;
+    expect(harness.contextMenuClicks).toEqual([]);
+
+    described.release();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    const prepare = commands.findIndex(({ params }) =>
+      String(params["expression"]).includes("?.prepareLongPress("),
+    );
+    const handed = commands.findIndex(
+      ({ method }) => method === "Runtime.callFunctionOn",
+    );
+    expect(handed).toBeGreaterThan(-1);
+    expect(handed).toBeLessThan(prepare);
+    expect(commands[handed]?.params).toMatchObject({
+      objectId: "closed-root",
+      functionDeclaration: expect.stringContaining("?.enterClosedRoot(this)"),
+    });
+    expect(
+      commands.find(({ method }) => method === "DOM.resolveNode")?.params,
+    ).toMatchObject({
+      executionContextId: commands[prepare]?.params["contextId"],
+    });
+    expect(
+      commands
+        .filter(({ method }) => method === "Runtime.releaseObject")
+        .map(({ params }) => params["objectId"]),
+    ).toEqual(["closed-host", "closed-root"]);
+    await dispatchTouch(harness.session, "touchEnd", []);
+    release();
+  });
+
+  it("still opens the long press's menu when the debugger fails to open a closed root", async () => {
+    vi.useFakeTimers();
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    harness.closedHosts = ["closed-host"];
+    let failures = 0;
+    harness.webContents.debugger.onSendCommand = ({ method }) => {
+      if (method !== "DOM.describeNode") return;
+      failures += 1;
+      throw new Error("No node with given id found");
+    };
+
+    await dispatchTouch(harness.session, "touchStart", [
+      { id: 1, x: 40, y: 50 },
+    ]);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(failures).toBe(1);
+    expect(harness.contextMenuClicks).toHaveLength(1);
+    await dispatchTouch(harness.session, "touchEnd", []);
     release();
   });
 
@@ -4508,7 +4622,158 @@ describe("DesktopTouchGestures", () => {
       expect(menusSince(harness, from)).toEqual([null, "text"]);
       release();
     });
+
+    it("scrolls no further once the scroll has left the component that holds the mark", async () => {
+      // The component's last row ends 46 px below the screen.
+      const harness = longPage(1150);
+      const { html, body, paragraph, paragraphText } = harness;
+      const component = new FakeNode();
+      component.parentElement = body;
+      const root = new FakeNode();
+      root.nodeType = 11;
+      root.host = component;
+      paragraph.parentElement = root;
+      paragraph.getRootNode = () => root;
+      paragraphText.getRootNode = () => root;
+      const after = new FakeNode();
+      after.parentElement = body;
+      after.rect = { left: 0, top: 890, width: 390, height: 2_000 };
+      harness.layers = [paragraph, after];
+      html.scrolled = [paragraph, after];
+      const release = await dragHandle(harness, "end", 60, NEAR_BOTTOM);
+      expect(markedTo(harness)).toBe(helloEnd(97));
+
+      harness.advanceFrames(6);
+      expect(html.scrollTop).toBe(1204);
+      expect(markedTo(harness)).toBe(helloEnd(99));
+
+      // The next step would put the text below the component under the finger.
+      harness.advanceFrames(10);
+      expect(html.scrollTop).toBe(1204);
+      expect(harness.selectionEnds().focusNode).toBe(paragraphText);
+      expect(markedTo(harness)).toBe(helloEnd(99));
+      expect(harness.selectionEnds().anchorOffset).toBe(helloStart(60));
+      release();
+    });
   });
+
+  describe("the report of a held finger", () => {
+    async function onComponent() {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      // Every report taken asks the page for a host once; there is none.
+      harness.closedHosts = [];
+      // A first tap puts the script on the page; past DOUBLE_TAP_MS it is forgotten.
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 55 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      await vi.advanceTimersByTimeAsync(600);
+      harness.webContents.debugger.commands.length = 0;
+      const component = new FakeNode();
+      component.localName = "x-box";
+      component.parentElement = harness.body;
+      const land = (target: FakeNode): void => {
+        harness.emitGuestEvent("touchstart", {
+          touchCount: 1,
+          target,
+          path: [target, harness.body, harness.html],
+        });
+      };
+      const lift = (): void => {
+        harness.emitGuestEvent("touchend", { touchCount: 0 });
+      };
+      const asked = (): number =>
+        harness.webContents.debugger.commands.filter(({ params }) =>
+          String(params["expression"]).includes("?.closedHost()"),
+        ).length;
+      return { harness, release, component, land, lift, asked };
+    }
+
+    it("is not sent for a tap that lifts within 250 ms", async () => {
+      const { release, component, land, lift, asked } = await onComponent();
+      land(component);
+      await vi.advanceTimersByTimeAsync(249);
+      lift();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(asked()).toBe(0);
+      release();
+    });
+
+    it("is sent once for a finger that rests 250 ms on what may hold a closed root", async () => {
+      const { release, component, land, asked } = await onComponent();
+      land(component);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(asked()).toBe(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(asked()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(asked()).toBe(1);
+      release();
+    });
+
+    it("is not sent for a finger that another one followed within 250 ms", async () => {
+      const { harness, release, component, land, lift, asked } =
+        await onComponent();
+      land(component);
+      await vi.advanceTimersByTimeAsync(100);
+      lift();
+      land(harness.link);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(asked()).toBe(0);
+      release();
+    });
+  });
+
+  it.each([
+    { where: "in the document", inside: false },
+    { where: "in that root", inside: true },
+  ])(
+    "names an opened closed root to the caret lookup of a dragged handle only for a mark $where",
+    async ({ inside }) => {
+      vi.useFakeTimers();
+      const harness = new TouchGesturesVmHarness();
+      const release = await harness.ready();
+      // A first tap puts the script on the page.
+      await dispatchTouch(harness.session, "touchStart", [
+        { id: 1, x: 40, y: 55 },
+      ]);
+      await dispatchTouch(harness.session, "touchEnd", []);
+      const { body, paragraph, paragraphText } = harness;
+      const component = new FakeNode();
+      component.parentElement = body;
+      const root = new FakeNode();
+      root.nodeType = 11;
+      root.host = component;
+      if (inside) {
+        paragraph.parentElement = root;
+        paragraph.getRootNode = () => root;
+        paragraphText.getRootNode = () => root;
+      }
+      harness.setRangeSelection(0, 5);
+      harness.enterClosedRoot(root);
+      const move = (phase: "start" | "move", x: number) =>
+        harness.webContents.debugger.sendCommand(
+          "Runtime.evaluate",
+          {
+            expression: `globalThis.traycerTouchGesture.moveHandle("end", "${phase}", ${x}, 53)`,
+          },
+          undefined,
+        );
+
+      // The end handle stands after "hello"; 48 px on is after "world".
+      await move("start", 60);
+      await move("move", 108);
+
+      expect(harness.selectionEnds().focusOffset).toBe(11);
+      expect(harness.caretShadowRoots).toEqual(inside ? [root] : []);
+      release();
+    },
+  );
 
   it("brings the menu back only with the new finger's lift when a slow page still ends the old one's mark", async () => {
     vi.useFakeTimers();
@@ -6311,6 +6576,38 @@ describe("two fingers from a host that sends both in one step", () => {
     release();
   });
 
+  it("cuts a short paired step that comes 125 ms after the last one into parts 31.25 ms apart", async () => {
+    const harness = new TouchGesturesVmHarness();
+    const release = await harness.ready();
+    await landPair(harness.session, true, 1);
+    harness.webContents.debugger.commands.length = 0;
+
+    await expect(
+      dispatchTouch(
+        harness.session,
+        "touchMove",
+        [
+          { id: 1, x: 100, y: 380 },
+          { id: 2, x: 180, y: 380 },
+        ],
+        1.125,
+        true,
+      ),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual(
+      [1, 2, 3, 4].map((part) => ({
+        type: "touchMove",
+        touchPoints: [
+          { id: 0, x: 100, y: 400 - 5 * part },
+          { id: 1, x: 180, y: 400 - 5 * part },
+        ],
+        timestamp: 1 + 0.03125 * part,
+      })),
+    );
+    release();
+  });
+
   it("sends one command for the same 60 px step from an older host", async () => {
     const harness = new TouchGesturesVmHarness();
     const release = await harness.ready();
@@ -6482,32 +6779,17 @@ describe("two fingers from a host that sends both in one step", () => {
       ),
     ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
 
-    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual([
-      {
+    // Six parts, as 187.5 ms passed since the landing.
+    expect(harness.touchEventsSent().map((cmd) => cmd.params)).toEqual(
+      [1, 2, 3, 4, 5, 6].map((part) => ({
         type: "touchMove",
         touchPoints: [
-          { id: 0, x: 100, y: 376 },
-          { id: 1, x: 180, y: 376 },
+          { id: 0, x: 100, y: 400 - 12 * part },
+          { id: 1, x: 180, y: 400 - 12 * part },
         ],
-        timestamp: 1.0625,
-      },
-      {
-        type: "touchMove",
-        touchPoints: [
-          { id: 0, x: 100, y: 352 },
-          { id: 1, x: 180, y: 352 },
-        ],
-        timestamp: 1.125,
-      },
-      {
-        type: "touchMove",
-        touchPoints: [
-          { id: 0, x: 100, y: 328 },
-          { id: 1, x: 180, y: 328 },
-        ],
-        timestamp: 1.1875,
-      },
-    ]);
+        timestamp: 1 + 0.03125 * part,
+      })),
+    );
     release();
   });
 

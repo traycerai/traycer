@@ -11,6 +11,7 @@ import {
 import { Eye, EyeClosed } from "lucide-react";
 import { CourierViewEyeScopeContext } from "@/components/courier/courier-view-eye-scope";
 import { ViewEyeRoomContext } from "@/components/courier/view-eye-room";
+import { chatCornerOver } from "@/components/epic-canvas/assistant/chat-corner";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
@@ -132,6 +133,8 @@ export function CourierFloatingEye(props: {
       observer.observe(pane);
       if (dock !== null) observer.observe(dock);
       // The find bar is a new element each time it opens: observe that one.
+      const corner = chatCornerOver(pane);
+      if (corner !== null) observer.observe(corner);
       const bar = findOpen ? findBarOf(pane) : null;
       if (bar !== null) observer.observe(bar);
       // A switch of view draws the conversation anew, after the eye: follow
@@ -258,7 +261,8 @@ interface FloatingEyeSpot {
  * in flow above it, a destroyed sandbox's, pushes it down) and below the
  * tile's open find bar, which floats over the same corner. Where the minimap's rail, centred
  * on the same edge, reaches that height (a short pane with the find bar
- * open), it moves left of the rail. It fits only with a gap above the dock.
+ * open), it moves left of the rail, as it does of a menu that stands over the
+ * corner. It fits only with a gap above the dock.
  * The eye's resting height is its width too: open to its words, it grows
  * left, away from the rail.
  */
@@ -284,11 +288,15 @@ function floatingEyeSpot(input: {
   const eyeTop = paneBox.top + top;
   const eyeBottom = eyeTop + size;
   let right = FLOATING_EYE_EDGE_PX;
+  const corner = chatCornerOver(pane)?.getBoundingClientRect();
+  if (corner !== undefined && eyeTop < corner.bottom) {
+    right = paneBox.right - corner.left + FLOATING_EYE_EDGE_PX;
+  }
   const rail = railOnRight
     ? pane.querySelector(RAIL_SELECTOR)?.getBoundingClientRect()
     : undefined;
   if (rail !== undefined && rail.width > 0) {
-    const eyeRight = paneBox.right - FLOATING_EYE_EDGE_PX;
+    const eyeRight = paneBox.right - right;
     const meets =
       eyeTop < rail.bottom + FLOATING_EYE_GAP_PX &&
       eyeBottom + FLOATING_EYE_GAP_PX > rail.top &&

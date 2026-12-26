@@ -8,6 +8,7 @@ import {
   connectorGuestAction,
   guestVisibleUrl,
 } from "@traycer/protocol/host/browser/connector-guest-policy";
+import { resolveClosedRoot } from "@traycer/protocol/host/browser/cdp-dispatch";
 import { browserFieldRectSchema } from "@traycer/protocol/host/browser/field-reader";
 import type { NativeCaptureTouchGestureReport } from "@traycer/protocol/host/browser/native-capture";
 import { config } from "../../../config";
@@ -26,6 +27,10 @@ const TOUCH_SELECTION_FRAME_MS = 16;
 const OPEN_LINK_AIMS = 2;
 export const LONG_PRESS_DELAY_MS = 500;
 export const LONG_PRESS_SLOP_DIP = 12;
+/** A finger down this long is likely held: well before the long press. */
+const HELD_FINGER_MS = 250;
+/** A finger this soon after a lift may end a double tap. */
+const DOUBLE_TAP_MS = 500;
 /** The viewer lets a held finger go this far before it counts as moving. */
 const HELD_TEXT_SLOP_DIP = 8;
 /** How far beside the box of the marked text its finger can have landed. */
@@ -153,11 +158,55 @@ function desktopTouchGestureSource(): string {
     const viewport = view();
     return { x: x / viewport.scale + viewport.x, y: y / viewport.scale + viewport.y };
   };
+  // The shadow roots a finger has been in, the closed ones once they were
+  // opened to this script. Chrome tells where a selection in one of them is
+  // only to who names it.
+  const knownRoots = new Set();
+  const learnRoots = (nodes) => { for (const node of nodes) if (node.nodeType === 11 && node.host) knownRoots.add(node); };
+  const connectedRoots = () => {
+    for (const root of knownRoots) if (!root.isConnected) knownRoots.delete(root);
+    return [...knownRoots];
+  };
+  const rootOf = (element) => element.shadowRoot || connectedRoots().find((root) => root.host === element) || null;
   const deepActive = () => {
     let element = document.activeElement;
-    while (element && element.shadowRoot && element.shadowRoot.activeElement) element = element.shadowRoot.activeElement;
+    for (let root; element && (root = rootOf(element)) && root.activeElement; ) element = root.activeElement;
     return element;
   };
+  // The page's selection, also one inside a component. One with its ends in two
+  // of them is told as the page tells it.
+  const marked = () => {
+    const selection = getSelection();
+    if (!selection || selection.rangeCount === 0) return null;
+    const roots = connectedRoots();
+    const told = roots.length > 0 ? selection.getComposedRanges({ shadowRoots: roots })[0] : null;
+    const root = told && told.startContainer.getRootNode();
+    if (!told || root === document || root !== told.endContainer.getRootNode()) {
+      const range = selection.getRangeAt(0);
+      return {
+        range,
+        collapsed: selection.isCollapsed,
+        start: { node: range.startContainer, offset: range.startOffset },
+        end: { node: range.endContainer, offset: range.endOffset },
+        anchor: { node: selection.anchorNode, offset: selection.anchorOffset },
+        focus: { node: selection.focusNode, offset: selection.focusOffset },
+      };
+    }
+    const start = { node: told.startContainer, offset: told.startOffset }, end = { node: told.endContainer, offset: told.endOffset };
+    const range = document.createRange(), backward = selection.direction === "backward";
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    return {
+      range,
+      collapsed: told.collapsed,
+      start,
+      end,
+      anchor: backward ? end : start,
+      focus: backward ? start : end,
+    };
+  };
+  const samePlace = (one, other) => one.node === other.node && one.offset === other.offset;
+  const sameMarks = (one, other) => samePlace(one.start, other.start) && samePlace(one.end, other.end);
   const TEXT_TYPES = new Set(["text", "search", "url", "tel", "email", "password"]);
   const MAX_CLIPBOARD = ${BROWSER_CLIPBOARD_TEXT_MAX_LENGTH};
   const textControl = (element) => !!element && element.nodeType === 1 && (element.localName === "textarea" || (element.localName === "input" && TEXT_TYPES.has(element.type)));
@@ -192,8 +241,8 @@ function desktopTouchGestureSource(): string {
         direction: current.selectionDirection,
       };
     }
-    const sel = getSelection();
-    if (!sel || sel.rangeCount === 0) {
+    const marks = marked();
+    if (!marks) {
       if (requireNonCollapsed) return null;
       if (current && current !== document.body && current.isContentEditable && current.isConnected) {
         const host = editableElement(current);
@@ -209,16 +258,15 @@ function desktopTouchGestureSource(): string {
       }
       return null;
     }
-    if (requireNonCollapsed && sel.isCollapsed) return null;
-    const range = sel.getRangeAt(0);
-    const anchorHost = editableElement(sel.anchorNode);
-    const focusHost = editableElement(sel.focusNode);
-    const ancestorHost = editableElement(range.commonAncestorContainer);
+    if (requireNonCollapsed && marks.collapsed) return null;
+    const anchorHost = editableElement(marks.anchor.node);
+    const focusHost = editableElement(marks.focus.node);
+    const ancestorHost = editableElement(marks.range.commonAncestorContainer);
     const designHost = document.designMode === "on" ? document.body : null;
     const host = (anchorHost && focusHost && ancestorHost) ? ancestorHost : designHost;
     if (!host) return null;
-    const node = sel.anchorNode || range.commonAncestorContainer;
-    const target = (node && node.nodeType === 1 ? node : node && node.parentElement) || host;
+    const { node } = marks.anchor;
+    const target = (node.nodeType === 1 ? node : node.parentElement) || host;
     return {
       kind: "range",
       target,
@@ -226,12 +274,8 @@ function desktopTouchGestureSource(): string {
       anchorHost,
       focusHost,
       active: current,
-      collapsed: sel.isCollapsed,
-      startContainer: range.startContainer,
-      startOffset: range.startOffset,
-      endContainer: range.endContainer,
-      endOffset: range.endOffset,
-      text: String(sel),
+      marks,
+      text: String(getSelection()),
     };
   };
   const matchesEditableSnapshot = (snap) => {
@@ -258,29 +302,41 @@ function desktopTouchGestureSource(): string {
       document.designMode === "on" ||
       (snap.host.isConnected && !!editableElement(snap.host) && (!snap.anchorHost || (snap.anchorHost.isConnected && !!editableElement(snap.anchorHost))) && (!snap.focusHost || (snap.focusHost.isConnected && !!editableElement(snap.focusHost))));
     if (!stillEditable || current !== snap.active) return false;
-    const sel = getSelection();
-    if (!sel || sel.rangeCount === 0 || sel.isCollapsed !== snap.collapsed) return false;
-    const range = sel.getRangeAt(0);
+    const marks = marked();
     return (
-      range.startContainer === snap.startContainer &&
-      range.startOffset === snap.startOffset &&
-      range.endContainer === snap.endContainer &&
-      range.endOffset === snap.endOffset &&
-      range.startContainer.isConnected &&
-      range.endContainer.isConnected &&
-      String(sel) === snap.text
+      !!marks &&
+      marks.collapsed === snap.marks.collapsed &&
+      sameMarks(marks, snap.marks) &&
+      marks.start.node.isConnected &&
+      marks.end.node.isConnected &&
+      String(getSelection()) === snap.text
     );
   };
   const deepElementFromPoint = (x, y) => {
     let root = document;
     let hit = root.elementFromPoint(x, y);
-    while (hit && hit.shadowRoot && hit.shadowRoot !== root) {
-      root = hit.shadowRoot;
+    for (let inside; hit && (inside = rootOf(hit)) && inside !== root; ) {
+      root = inside;
       const inner = root.elementFromPoint(x, y);
       if (!inner || inner === hit) break;
       hit = inner;
     }
     return hit;
+  };
+  const pathFrom = (element) => {
+    const path = [];
+    for (let node = element; node; node = node.assignedSlot || node.parentNode || node.host || null) path.push(node);
+    return path;
+  };
+  // What may hold a closed shadow root, which only the debugger can open. Around
+  // the finger's own element, only a custom element is worth the question.
+  const mayHoldRoot = (node, innermost) => node.nodeType === 1 && !node.shadowRoot
+    && (node.localName.includes("-") || innermost && /^(article|aside|blockquote|body|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(node.localName));
+  // What the event is on, also inside the closed components that were opened to
+  // this script: the event itself ends at the outermost of them.
+  const pathOf = (event) => {
+    const path = event.composedPath();
+    return path[0].shadowRoot || !rootOf(path[0]) ? path : pathFrom(deepElementFromPoint(event.clientX, event.clientY));
   };
   const openShadowRootsAt = (x, y, extraNode) => {
     const roots = [];
@@ -591,12 +647,11 @@ function desktopTouchGestureSource(): string {
       const { first, last } = readControlSelection(active, start, end);
       return first && last ? { start: toTile(first), end: toTile(last), editable: writableControl(active) } : null;
     }
-    const selection = getSelection();
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
-    const range = selection.getRangeAt(0);
-    const first = caretBox(range, true), last = caretBox(range, false);
+    const marks = marked();
+    if (!marks || marks.collapsed) return null;
+    const first = caretBox(marks.range, true), last = caretBox(marks.range, false);
     if (!first || !last) return null;
-    return { start: toTile(first), end: toTile(last), editable: !!editableElement(range.commonAncestorContainer) };
+    return { start: toTile(first), end: toTile(last), editable: !!editableElement(marks.range.commonAncestorContainer) };
   };
   let reported = "null";
   const reportSelection = () => {
@@ -629,6 +684,9 @@ function desktopTouchGestureSource(): string {
   let fingerAt = { x: 0, y: 0 };
   const noteFinger = ({ clientX, clientY }) => { fingerAt = { x: clientX, y: clientY }; };
   let singleTouchPrevented = false;
+  // What was asked about a closed root in this contact, and how that began.
+  let asked = { contact: 0, nodes: new Set(), event: null };
+  let liftedAt = -Infinity;
   let openGuard = null;
   let motion = "idle";
   let expiry = null;
@@ -681,13 +739,21 @@ function desktopTouchGestureSource(): string {
       }, 0);
     }
     touching = true;
-    ++contact;
+    const held = ++contact;
     post({ type: "contact" });
+    learnRoots(event.composedPath());
+    // What a hold or a double tap marks in a closed component is only known
+    // once that is open to this script. A tap or a flick doesn't wait for it.
+    if (event.touches.length === 1 && event.composedPath().some((node, index) => mayHoldRoot(node, index === 0))) {
+      asked = { contact: held, nodes: new Set(), event };
+      setTimeout(() => { if (contact === held && touching) post({ type: "held" }); }, Date.now() - liftedAt < ${DOUBLE_TAP_MS} ? 0 : ${HELD_FINGER_MS});
+    }
     if (openGuard && ++openGuard.touches > 1) openGuard = null;
   }), true);
   for (const type of ["touchend", "touchcancel"]) addEventListener(type, trusted((event) => {
     if (event.touches.length !== 0) return;
     touching = false;
+    liftedAt = Date.now();
     if (type === "touchend" && motion === "moving") {
       motion = "released";
       expireIfStill();
@@ -700,7 +766,7 @@ function desktopTouchGestureSource(): string {
   // unless they cancelled it or wanted() says no by then.
   const raiseMenu = (event, link, image, wanted) => {
     const pressedContact = contact;
-    const path = event.composedPath();
+    const path = pathOf(event);
     const element = path.find((node) => node.nodeType === 1);
     const field = editableElement(path[0]);
     setTimeout(() => {
@@ -715,8 +781,8 @@ function desktopTouchGestureSource(): string {
       const target = image ? "image" : link ? "link" : field ? "editable" : "text";
       const pressed = image || link || field || element || document.documentElement;
       let box = pressed.getBoundingClientRect();
-      const selection = getSelection();
-      if (target === "text" && selection && selection.rangeCount > 0 && !selection.isCollapsed) box = selection.getRangeAt(0).getBoundingClientRect();
+      const marks = target === "text" ? marked() : null;
+      if (marks && !marks.collapsed) box = marks.range.getBoundingClientRect();
       post({
         type: "menu",
         id,
@@ -739,7 +805,7 @@ function desktopTouchGestureSource(): string {
       if (secondPress) secondPress.menu = event;
       return;
     }
-    const elements = event.composedPath().filter((node) => node.nodeType === 1);
+    const elements = pathOf(event).filter((node) => node.nodeType === 1);
     const link = elements.find((element) => (element.localName === "a" || element.localName === "area") && element.hasAttribute("href"));
     const image = elements.find((element) => element.localName === "img");
     raiseMenu(event, link, image, () => true);
@@ -824,26 +890,35 @@ function desktopTouchGestureSource(): string {
     }
     return point.y;
   };
+  const within = (node, root) => {
+    for (let cur = node; cur; cur = parentOf(cur)) if (cur === root) return true;
+    return false;
+  };
+  // Returns 1 when the mark moved, -1 when it left its component, 0 otherwise.
   const markTo = (current, target) => {
     const { anchor } = current;
     target.y = besideBar(target, anchor.control || anchor.node);
     const shadowRoots = openShadowRootsAt(target.x, target.y, anchor.control || anchor.node);
+    learnRoots(shadowRoots);
     const position = shadowRoots.length > 0
       ? document.caretPositionFromPoint(target.x, target.y, { shadowRoots })
       : document.caretPositionFromPoint(target.x, target.y);
-    if (!position) return false;
+    if (!position) return !anchor.control && anchor.node.getRootNode().host ? -1 : 0;
     if (anchor.control) {
       const control = anchor.control;
-      if (position.offsetNode !== control || deepActive() !== control) return false;
+      if (position.offsetNode !== control || deepActive() !== control) return 0;
       const fixed = anchor.offset, moved = position.offset;
-      if (moved === fixed) return false;
+      if (moved === fixed) return 0;
       control.setSelectionRange(Math.min(fixed, moved), Math.max(fixed, moved), moved < fixed ? "backward" : "forward");
-      return true;
+      return 1;
     }
-    if (!anchor.node.isConnected) return false;
-    if (position.offsetNode === anchor.node && position.offset === anchor.offset) return false;
+    if (!anchor.node.isConnected) return 0;
+    // Of text marked in two components, Chrome would copy only what is in one.
+    const root = anchor.node.getRootNode();
+    if (root.host && position.offsetNode.getRootNode() !== root) return within(position.offsetNode, root) ? 0 : -1;
+    if (position.offsetNode === anchor.node && position.offset === anchor.offset) return 0;
     getSelection().setBaseAndExtent(anchor.node, anchor.offset, position.offsetNode, position.offset);
-    return true;
+    return 1;
   };
   const boxOf = (scroller) => visiblePart(scroller === document.scrollingElement ? null : scroller.getBoundingClientRect());
   // Where a finger marks that can lie outside of what it scrolls.
@@ -861,6 +936,7 @@ function desktopTouchGestureSource(): string {
     // Only toward the edge the finger went to: it can have landed at one.
     if (Math.abs(current.y - current.from) < EDGE_TRAVEL) return;
     const down = current.y > current.from, inside = current.anchor.control || current.anchor.node;
+    const root = !current.anchor.control && inside.getRootNode();
     const finger = fromTile(current.x, current.y), edge = EDGE / view().scale;
     if (current.scrollers === null) current.scrollers = scrollersAround(inside);
     for (const around of current.scrollers) {
@@ -880,7 +956,12 @@ function desktopTouchGestureSource(): string {
           current.scrollers = current.scrollers.filter((other) => other !== around);
           continue;
         }
-        markTo(current, targetIn(current, box));
+        // Once the scroll leaves the component, stop instead of scrolling on with nothing marked.
+        if (markTo(current, targetIn(current, box)) < 0 && root && root.host && !within(scroller, root)) {
+          scroller.scrollBy({ top: before - scrolledTo(scroller), behavior: "instant" });
+          current.at = current.scrolling = null;
+          return;
+        }
       }
       current.scrolling = scroller;
       current.owed = owed - step;
@@ -906,7 +987,7 @@ function desktopTouchGestureSource(): string {
     const guard = openGuard;
     if (!guard || event.pointerType !== "touch") return;
     openGuard = null;
-    const target = event.composedPath()[0];
+    const [target] = pathOf(event);
     if (target && target.nodeType === 1 && (target === guard.link || guard.link.contains(target))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -929,15 +1010,13 @@ function desktopTouchGestureSource(): string {
   const restoreSelectionBeforeLinkPress = () => {
     const before = selectionBeforeLinkPress;
     selectionBeforeLinkPress = null;
+    if (!before) return;
+    const { marks } = before, now = marked();
+    if (marks && now && samePlace(now.anchor, marks.anchor) && samePlace(now.focus, marks.focus)) return;
     const sel = getSelection();
-    if (!before || !sel) return;
-    if (
-      sel.anchorNode === before.anchorNode && sel.anchorOffset === before.anchorOffset &&
-      sel.focusNode === before.focusNode && sel.focusOffset === before.focusOffset
-    ) return;
-    if (before.anchorNode && before.focusNode && before.anchorNode.isConnected && before.focusNode.isConnected) {
+    if (marks && marks.anchor.node.isConnected && marks.focus.node.isConnected) {
       try {
-        sel.setBaseAndExtent(before.anchorNode, before.anchorOffset, before.focusNode, before.focusOffset);
+        sel.setBaseAndExtent(marks.anchor.node, marks.anchor.offset, marks.focus.node, marks.focus.offset);
         return;
       } catch {}
     }
@@ -995,10 +1074,7 @@ function desktopTouchGestureSource(): string {
       const hit = deepElementFromPoint(pt.x, pt.y) || document.documentElement;
       selectionBeforeLinkPress = null;
       if (findLinkOrImage(hit)) {
-        const sel = getSelection();
-        selectionBeforeLinkPress = sel
-          ? { anchorNode: sel.anchorNode, anchorOffset: sel.anchorOffset, focusNode: sel.focusNode, focusOffset: sel.focusOffset }
-          : null;
+        selectionBeforeLinkPress = { marks: marked() };
         return { allowed: true, clientX: visualX, clientY: visualY, hadFocus: false };
       }
       const editable = editableElement(hit);
@@ -1014,13 +1090,14 @@ function desktopTouchGestureSource(): string {
       const userSelect = (getComputedStyle(hit).userSelect || "auto").toLowerCase();
       if (userSelect !== "none" || editable) {
         const sel = getSelection();
-        const shadowRoots = openShadowRootsAt(pt.x, pt.y, hit);
+        learnRoots(openShadowRootsAt(pt.x, pt.y, hit));
+        const shadowRoots = connectedRoots(), marks = marked();
         const pos = shadowRoots.length > 0
           ? document.caretPositionFromPoint(pt.x, pt.y, { shadowRoots })
           : document.caretPositionFromPoint(pt.x, pt.y);
         let alreadyCovers = false;
-        if (sel && pos && sel.rangeCount > 0 && !sel.isCollapsed) {
-          const range = sel.getRangeAt(0), rect = range.getBoundingClientRect();
+        if (pos && marks && !marks.collapsed) {
+          const { range } = marks, rect = range.getBoundingClientRect();
           // The box around a selection of more rows than one has other text too.
           alreadyCovers =
             pt.x >= rect.left - 8 && pt.x <= rect.right + 8 && pt.y >= rect.top - 8 && pt.y <= rect.bottom + 8 &&
@@ -1042,6 +1119,18 @@ function desktopTouchGestureSource(): string {
         }
       }
       return { allowed: true, clientX: visualX, clientY: visualY, hadFocus };
+    },
+    // Each is asked about once in a contact, from the inside out.
+    closedHost: () => {
+      if (asked.contact !== contact) return null;
+      const { clientX, clientY } = asked.event.touches[0];
+      const host = pathFrom(deepElementFromPoint(clientX, clientY)).find((node, index) => !asked.nodes.has(node) && mayHoldRoot(node, index === 0));
+      asked.nodes.add(host);
+      return host ?? null;
+    },
+    enterClosedRoot: (root) => {
+      learnRoots([root]);
+      watched();
     },
     read: readSelection,
     watch: (on) => {
@@ -1076,8 +1165,8 @@ function desktopTouchGestureSource(): string {
         let anchor;
         if (textControl(active)) anchor = { control: active, offset: which === "start" ? active.selectionEnd : active.selectionStart };
         else {
-          const range = getSelection().getRangeAt(0);
-          anchor = which === "start" ? { node: range.endContainer, offset: range.endOffset } : { node: range.startContainer, offset: range.startOffset };
+          const marks = marked();
+          anchor = which === "start" ? marks.end : marks.start;
         }
         drag = { which, dx: x - box.x, dy: y - (box.y + box.height / 2), anchor, from: y, x, y, at: null, owed: 0, scrollers: null, scrolling: null };
         return false;
@@ -1088,7 +1177,7 @@ function desktopTouchGestureSource(): string {
       current.y = y;
       if (phase === "end") drag = null;
       else if (!edgeFrame) edgeFrame = requestAnimationFrame(markAtEdge);
-      return markTo(current, targetIn(current, current.scrolling && boxOf(current.scrolling)));
+      return markTo(current, targetIn(current, current.scrolling && boxOf(current.scrolling))) > 0;
     },
     dropHandle: () => { drag = null; },
     edit: (action) => {
@@ -1099,8 +1188,8 @@ function desktopTouchGestureSource(): string {
           if (focus !== null) try { active.setSelectionRange(focus, focus); } catch {}
           return;
         }
-        const selection = getSelection();
-        if (selection && selection.rangeCount > 0 && selection.focusNode) selection.collapse(selection.focusNode, selection.focusOffset);
+        const marks = marked();
+        if (marks && marks.focus.node) getSelection().collapse(marks.focus.node, marks.focus.offset);
       };
       if (action === "clearSelection") { drag = null; collapseToFocus(); return null; }
       const dispatchClipboard = (type, target, initialText) => {
@@ -1121,8 +1210,7 @@ function desktopTouchGestureSource(): string {
       if (action === "copy") {
         const current = deepActive();
         const inControl = textControl(current);
-        const sel = inControl ? null : getSelection();
-        const range = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+        const marks = inControl ? null : marked();
         const copySnap = inControl
           ? {
               kind: "control",
@@ -1131,18 +1219,9 @@ function desktopTouchGestureSource(): string {
               start: current.selectionStart,
               end: current.selectionEnd,
             }
-          : range
-            ? {
-                kind: "range",
-                active: current,
-                startContainer: range.startContainer,
-                startOffset: range.startOffset,
-                endContainer: range.endContainer,
-                endOffset: range.endOffset,
-              }
-            : { kind: "none", active: current };
+          : { kind: marks ? "range" : "none", active: current };
         const before = selectedText();
-        const node = sel && sel.rangeCount > 0 ? (sel.anchorNode || range.commonAncestorContainer) : null;
+        const node = marks && marks.anchor.node;
         const target = inControl
           ? current
           : ((node && node.nodeType === 1 ? node : node && node.parentElement) || current || document.body || document.documentElement);
@@ -1157,9 +1236,8 @@ function desktopTouchGestureSource(): string {
           const c = copySnap.control;
           if (deepActive() !== c || !c.isConnected || c.value !== copySnap.value || c.selectionStart !== copySnap.start || c.selectionEnd !== copySnap.end) return null;
         } else if (copySnap.kind === "range") {
-          const afterSel = getSelection();
-          const afterRange = afterSel && afterSel.rangeCount > 0 ? afterSel.getRangeAt(0) : null;
-          if (!afterRange || textControl(deepActive()) || afterRange.startContainer !== copySnap.startContainer || afterRange.startOffset !== copySnap.startOffset || afterRange.endContainer !== copySnap.endContainer || afterRange.endOffset !== copySnap.endOffset || String(afterSel) !== before) return null;
+          const after = marked();
+          if (!after || textControl(deepActive()) || !sameMarks(after, marks) || String(getSelection()) !== before) return null;
         } else {
           return null;
         }
@@ -1182,8 +1260,8 @@ function desktopTouchGestureSource(): string {
         const c = snap.control;
         if (c.value === snap.value && c.selectionStart === snap.start && c.selectionEnd === snap.end) return null;
       } else {
-        const afterSel = getSelection();
-        if (afterSel && afterSel.rangeCount > 0 && !afterSel.isCollapsed && selectedText() === before) return null;
+        const after = marked();
+        if (after && !after.collapsed && selectedText() === before) return null;
       }
       return before;
     },
@@ -1224,6 +1302,8 @@ const selectionSchema = z
 const reportSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("ready") }).strict(),
   z.object({ type: z.literal("contact") }).strict(),
+  // The finger rests on what may be a closed component, or may end a double tap there.
+  z.object({ type: z.literal("held") }).strict(),
   z.object({ type: z.literal("glide"), active: z.boolean() }).strict(),
   z
     .object({
@@ -1256,6 +1336,10 @@ const prepareLongPressResultSchema = z.object({
       })
       .strict(),
   }),
+});
+
+const objectResultSchema = z.object({
+  result: z.object({ objectId: z.string() }),
 });
 
 type PreparedLongPress = z.infer<
@@ -1308,6 +1392,8 @@ export class DesktopTouchGestures {
   private unlistenBinding: (() => void) | null = null;
   private unlistenRenewed: (() => void) | null = null;
   private contextId: number | null = null;
+  /** The closed components under a finger that rests are open to the script. */
+  private closedRootsOpen: Promise<void> = Promise.resolve();
   /**
    * Whose glide reports count. The page glides on until the next one
    * commits, while everything asked of its world ends at the start.
@@ -2181,6 +2267,7 @@ export class DesktopTouchGestures {
     }
     this.activeHold = null;
     const { contact } = hold;
+    await this.closedRootsOpen;
     const prepared = await this.prepareLongPress(hold);
     if (
       prepared === null ||
@@ -2454,6 +2541,39 @@ export class DesktopTouchGestures {
         };
   }
 
+  /** Opens the closed components under the finger to the page's script. */
+  private async openClosedRoots(contextId: number): Promise<void> {
+    const send = (method: string, params: Record<string, unknown>) =>
+      this.port.sendCommand(method, params, undefined);
+    const kept: string[] = [];
+    try {
+      for (;;) {
+        const host = objectResultSchema.safeParse(
+          await send("Runtime.evaluate", {
+            contextId,
+            expression: "globalThis.traycerTouchGesture?.closedHost() ?? null",
+          }),
+        );
+        if (!host.success) return;
+        const { objectId } = host.data.result;
+        kept.push(objectId);
+        const root = await resolveClosedRoot(send, objectId, contextId);
+        if (root === null) continue;
+        kept.push(root);
+        await send("Runtime.callFunctionOn", {
+          objectId: root,
+          functionDeclaration:
+            "function () { globalThis.traycerTouchGesture?.enterClosedRoot(this); }",
+        });
+      }
+    } catch {
+      // The page moved on: there is nothing left to open.
+    } finally {
+      for (const objectId of kept)
+        void send("Runtime.releaseObject", { objectId }).catch(() => undefined);
+    }
+  }
+
   private async evaluateMoveHandle(
     which: "start" | "end",
     phase: DesktopTouchHandlePhase,
@@ -2690,6 +2810,10 @@ export class DesktopTouchGestures {
     if (parsed.data.type === "contact") {
       this.awaitingContact = false;
       this.dismissMenu();
+      return;
+    }
+    if (parsed.data.type === "held") {
+      this.closedRootsOpen = this.openClosedRoots(executionContextId);
       return;
     }
     if (parsed.data.type === "menu") {

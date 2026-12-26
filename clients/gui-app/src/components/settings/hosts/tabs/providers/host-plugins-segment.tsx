@@ -50,6 +50,7 @@ import {
   isProviderListSearchActive,
 } from "@/components/settings/panels/provider-list-search-filter";
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import {
   AgentSpinningDots,
   MutedAgentSpinner,
@@ -311,11 +312,12 @@ function HostPluginRowActions(props: {
   const { plugin, isReadOnly, pending } = props;
   const sourceBadge = plugin.source ?? null;
   return (
-    <div className="flex shrink-0 items-center gap-2">
+    <div className="flex max-w-1/2 min-w-0 items-center gap-2">
       {sourceBadge !== null ? (
-        <span className="whitespace-nowrap rounded bg-foreground/8 px-1.5 py-0.5 text-ui-xs text-muted-foreground">
-          {sourceBadge}
-        </span>
+        <TruncatedTextWithTooltip
+          text={sourceBadge}
+          className="min-w-0 truncate rounded bg-foreground/8 px-1.5 py-0.5 text-ui-xs text-muted-foreground"
+        />
       ) : null}
       {props.canEnableDisable && !isReadOnly ? (
         <Switch
@@ -391,9 +393,10 @@ function HostPluginRow(props: {
             {title}
           </span>
           {plugin.version !== null ? (
-            <span className="text-ui-xs text-muted-foreground">
-              {plugin.version}
-            </span>
+            <TruncatedTextWithTooltip
+              text={plugin.version}
+              className="truncate text-ui-xs text-muted-foreground"
+            />
           ) : null}
           {pending ? (
             <AgentSpinningDots

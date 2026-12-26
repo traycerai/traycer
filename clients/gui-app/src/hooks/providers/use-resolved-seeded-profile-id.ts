@@ -1,5 +1,6 @@
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -38,8 +39,7 @@ export function useResolvedSeededProfileId(
     method: "providers.list",
     params: { native: null },
     options: {
-      enabled: active,
-      subscribed: active,
+      ...useListActivity(active),
       staleTime: SEEDED_PROFILE_REFRESH_MS,
     },
   });

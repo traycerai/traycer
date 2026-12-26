@@ -9883,7 +9883,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           {hostId !== null && transcriptWindow !== null ? (
             <>
               <ChatFindIndexSource
-                hostId={hostId}
+                hostId={props.readerSession?.servingHostId ?? hostId}
+                {...(props.readerSession?.poolStream === undefined
+                  ? {}
+                  : { poolStream: props.readerSession.poolStream })}
                 epicId={epicId}
                 chatId={taskId}
                 // An old chat's classic part draws the whole transcript.
@@ -9898,7 +9901,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                 onAnswer={setChatFindIndexAnswer}
               />
               <ChatFindIndexReadSource
-                hostId={hostId}
+                hostId={props.readerSession?.servingHostId ?? hostId}
+                {...(props.readerSession?.poolStream === undefined
+                  ? {}
+                  : { poolStream: props.readerSession.poolStream })}
                 epicId={epicId}
                 chatId={taskId}
                 transcriptWindow={transcriptWindow}

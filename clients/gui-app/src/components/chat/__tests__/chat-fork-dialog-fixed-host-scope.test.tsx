@@ -1,5 +1,5 @@
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -7,12 +7,6 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
-import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
-import {
-  recordNegotiatedHostManifest,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import type { HostWorkspaceControlsHostScope } from "@/components/home/host-workspace-selector/host-workspace-controls-scope";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
@@ -100,11 +94,11 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   }),
 }));
 
-// #1227's dialog resolves the picked target's own requester, which a Fork
-// press is sent on, and reads the cloud-owner row through the app-wide client.
+// #1227's dialog resolves the picked target's own requester and reads the
+// cloud-owner row through the app-wide client; neither seam matters to the
+// scope-routing claims this suite makes.
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
-  useHostClientForHostId: (hostId: string | null) =>
-    hostId === TAB_HOST_ID ? TAB_HOST_CLIENT : null,
+  useHostClientForHostId: () => null,
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
@@ -126,7 +120,6 @@ vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
 // so every fork here goes on to `epic.createChat` as it did before.
 vi.mock("@/hooks/epic/use-epic-attach-environment-mutation", () => ({
   isAttachEnvironmentUnsupported: () => false,
-  pressedSignInCurrent: () => true,
   toastAttachEnvironmentNeedsOwnHost: () => undefined,
   useEpicAttachEnvironment: () => ({
     isPending: false,
@@ -219,7 +212,6 @@ vi.mock("@/hooks/sandboxes/use-staged-send-sign-in-check", () => ({
 }));
 
 import { ChatForkDialog, type ChatForkDialogTarget } from "../chat-fork-dialog";
-import { CHAT_FORK_SECOND_CHAT_NOTICE } from "../chat-fork-target";
 
 function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
   const entry = {
@@ -388,62 +380,5 @@ describe("<ChatForkDialog /> names the chat it forks", () => {
         .getByRole("textbox", { name: "Fork worker title" })
         .getAttribute("placeholder"),
     ).toBe("New bot");
-  });
-});
-
-describe("<ChatForkDialog /> in the assistant task", () => {
-  afterEach(() => {
-    cleanup();
-    coolAllEpics();
-    resetNegotiatedManifests();
-    useAuthStore.setState(useAuthStore.getInitialState(), true);
-    dialogMocks.createMutate.mockReset();
-    dialogMocks.capturedHostScope = null;
-  });
-
-  function forkBotIn(epicId: string): void {
-    render(
-      <MarkTask handle={warmMarkTask(epicId, TAB_HOST_ID)}>
-        <ChatForkDialog
-          open
-          target={{ ...forkTarget(), sourceChatId: BOT_ID }}
-          epicId={epicId}
-          tabId="tab-test"
-          onOpenChange={() => undefined}
-        />
-      </MarkTask>,
-      { wrapper: WithTestQueryClient },
-    );
-  }
-
-  it("offers the computer, the folder and a second bot in an ordinary task only, and forks a thread of the bot", () => {
-    useAuthStore.setState({
-      contextMetadata: { userId: "user-1", username: "User" },
-    });
-    recordNegotiatedHostManifest(TAB_HOST_ID, {
-      "epic.createChat": { major: 1, minor: 8, supportedMajors: [1] },
-    });
-
-    forkBotIn("epic-test");
-    expect(dialogMocks.capturedHostScope).not.toBeNull();
-    expect(screen.getByText(CHAT_FORK_SECOND_CHAT_NOTICE)).toBeDefined();
-    cleanup();
-    dialogMocks.capturedHostScope = null;
-
-    forkBotIn(assistantTaskIdFor("user-1"));
-    expect(dialogMocks.capturedHostScope).toBeNull();
-    expect(screen.queryByText(CHAT_FORK_SECOND_CHAT_NOTICE)).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Fork" }));
-    expect(dialogMocks.createMutate).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        thread: {
-          botChatId: BOT_ID,
-          anchorMessageId: null,
-          anchorAt: null,
-        },
-      }),
-      expect.anything(),
-    );
   });
 });

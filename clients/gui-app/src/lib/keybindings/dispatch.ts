@@ -1,8 +1,10 @@
+import { closeTileModal } from "@/lib/canvas/close-tile-modal";
 import { mayCloseTaskTab, mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { cssEscape } from "@/lib/dom/css-escape";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
+import { isAssistantTab } from "@/lib/bots-in-tasks/assistant-screen";
 import { reopenClosedTab } from "@/lib/tab-recovery/reopen";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
@@ -311,7 +313,9 @@ export function registerBaseLeaderScope(router: KeybindingRouter): () => void {
     actions: [
       {
         actionId: "tab.switch.byDigit",
-        isActive: () => getActiveTab(router) !== null,
+        isActive: () =>
+          getActiveTab(router) !== null &&
+          activeAssistantTabId(router) === null,
         dispatch: (digit) =>
           switchActivePaneTabByIndex(router, singleDigitToTabIndex(digit)),
         dispatchSequence: null,
@@ -458,6 +462,47 @@ const STATIC_HANDLERS: Readonly<Partial<Record<ActionId, StaticHandler>>> = {
   "composer.drafts": () => openActiveDraftsControl("shortcut"),
 };
 
+/**
+ * What acts on a task's sidebar, panes and their tabs. The assistant's screen
+ * is one chat with none of them, so there each does nothing, but that
+ * `tab.close` closes the modal over the chat. It leaves the chat itself alone:
+ * the screen would be empty without it, and `epic.close` closes the whole tab.
+ */
+const PANE_ACTIONS: ReadonlySet<ActionId> = new Set([
+  "app.sidebar.toggle",
+  "tab.new",
+  "tab.close",
+  "tab.close-others",
+  "tab.close-right",
+  "tab.close-all",
+  "tab.next",
+  "tab.prev",
+  "group.split.horizontal",
+  "group.split.vertical",
+  "group.split-right",
+  "group.focus.up",
+  "group.focus.down",
+  "group.focus.left",
+  "group.focus.right",
+]);
+
+/** Whether `id` has nothing to act on in the header tab `tabId`. */
+export function isInertOnTab(id: ActionId, tabId: string): boolean {
+  return PANE_ACTIONS.has(id) && isAssistantTab(tabId);
+}
+
+function activeAssistantTabId(router: KeybindingRouter): string | null {
+  const tabId = getActiveEpicTabId(router);
+  return tabId !== null && isAssistantTab(tabId) ? tabId : null;
+}
+
+function closeOpenTileModal(tabId: string): boolean {
+  const { modalCanvasByTabId } = useEpicCanvasStore.getState();
+  if (modalCanvasByTabId[tabId] === undefined) return false;
+  closeTileModal(tabId);
+  return true;
+}
+
 export function openDrafts(entryPoint: "palette"): boolean {
   if (openActiveDraftsControl(entryPoint)) return true;
   useDesktopDialogStore.getState().openDrafts(entryPoint);
@@ -473,6 +518,12 @@ export function dispatchAction(
     closeLayoutEditorForCloseTabChord()
   )
     return true;
+  const oneChatTabId = PANE_ACTIONS.has(id)
+    ? activeAssistantTabId(router)
+    : null;
+  if (oneChatTabId !== null) {
+    return id === "tab.close" && closeOpenTileModal(oneChatTabId);
+  }
   const dynamic = dynamicHandlerRegistry.get(id);
   if (dynamic !== undefined) {
     dynamic();
@@ -638,7 +689,8 @@ function getActiveGroupAndTab(tabId: string): {
   tabId: string | null;
   tabInstanceIds: readonly string[];
 } | null {
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+  const state = useEpicCanvasStore.getState();
+  const canvas = state.modalCanvasByTabId[tabId] ?? state.canvasByTabId[tabId];
   if (canvas === undefined) return null;
   if (canvas.activePaneId === null) return null;
   const group = findPaneById(canvas.root, canvas.activePaneId);
