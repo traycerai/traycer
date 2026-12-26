@@ -30,6 +30,8 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
+import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { accumulateEvent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import {
@@ -704,7 +706,7 @@ class WindowedHostDouble {
   }
 
   private buildSkeleton(): readonly RowSkeletonEntry[] {
-    return buildRowSkeleton(
+    const skeleton = buildRowSkeleton(
       {
         messages: this.records,
         events: [],
@@ -714,6 +716,18 @@ class WindowedHostDouble {
       transcriptPreviewProjection,
       null,
     );
+    if (!params.has("focusedIndex")) return skeleton;
+    const { classes, exchangeAgentIds } = focusedRowClasses(
+      this.rows(),
+      this.records,
+      [],
+      null,
+    );
+    return skeleton.map((row, index) => ({
+      ...row,
+      focusedClass: classes[index],
+      focusedExchangeAgentIds: exchangeAgentIds[index]?.slice(),
+    }));
   }
 
   private activeTurn(): ChatActiveTurn | null {
@@ -788,6 +802,9 @@ class WindowedHostDouble {
         managedCommands: [],
         heldUpdates: [],
         portForwards: [],
+        ...(params.has("focusedIndex")
+          ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
+          : {}),
         transcriptEpoch: this.epoch,
         rowCount: rows.length,
         indexRevision: this.indexRevision,
