@@ -82,7 +82,6 @@ async function mountWaitingRow(
   const mounted = prepareLinearPage(viewer, {
     state,
     bots: [],
-    unnamed: { kind: "none", canChange: true },
   });
   const { queryClient, Wrapper } = mounted.harness;
   const defaults = queryClient.getDefaultOptions();
@@ -315,7 +314,7 @@ describe("Cancel on a row that waits for an admin", () => {
 
 describe("a right to edit that is lost after the press", () => {
   it.each([
-    { pressed: "Copy link", method: "POST", failure: COPY_FAILED },
+    { pressed: "Copy link again", method: "POST", failure: COPY_FAILED },
     { pressed: "Cancel", method: "DELETE", failure: "Couldn't cancel" },
   ])(
     "sends no $method for $pressed, and says it failed",

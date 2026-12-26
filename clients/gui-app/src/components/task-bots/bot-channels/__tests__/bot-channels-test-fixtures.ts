@@ -36,6 +36,7 @@ import {
 } from "@traycer/protocol/environment/connector-mentions";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
+import type { Reply as LinearAppReply } from "@traycer/protocol/environment/connector-linear-app";
 import type {
   TeamsAppChoices,
   TeamsAppState,
@@ -452,6 +453,15 @@ interface ServerState extends PlacesState {
   onSlackAppDisconnect:
     | ((installKey: string) => SlackAppState | BotConnectorSettingsResult)
     | null;
+  /** The bot's own Linear app; the service and naming approval live elsewhere. */
+  linearApp: LinearAppReply;
+  linearAppFailure: BotConnectorSettingsFailure | null;
+  onLinearApp: (
+    request: Extract<
+      BotConnectorSettingsRequest,
+      { op: "linear-app.connect" | "linear-app.change" }
+    >,
+  ) => LinearAppReply | BotConnectorSettingsFailure;
   /** Answers the requests about a bot in Jira; null leaves one to the rest. */
   jiraApp: (
     request: BotConnectorSettingsRequest,
@@ -1149,6 +1159,10 @@ function answerCommon(
   request: BotConnectorSettingsRequest,
 ): BotConnectorSettingsResult | undefined {
   switch (request.op) {
+    case "linear-app.get":
+    case "linear-app.connect":
+    case "linear-app.change":
+      return answerLinearApp(state, request);
     case "channels.list":
     case "bindings.list":
     case "options.list":
@@ -1162,6 +1176,27 @@ function answerCommon(
     default:
       return undefined;
   }
+}
+
+function answerLinearApp(
+  state: ServerState,
+  request: Extract<
+    BotConnectorSettingsRequest,
+    { op: "linear-app.get" | "linear-app.connect" | "linear-app.change" }
+  >,
+): BotConnectorSettingsResult {
+  if (request.op === "linear-app.get") {
+    return (
+      state.linearAppFailure ?? {
+        kind: "ok",
+        answer: { op: request.op, ...state.linearApp },
+      }
+    );
+  }
+  const result = state.onLinearApp(request);
+  if ("kind" in result) return result;
+  state.linearApp = result;
+  return { kind: "ok", answer: { op: request.op, ...result } };
 }
 
 type PictureRequest = Extract<
@@ -1851,6 +1886,20 @@ export function createServer(init: Partial<ServerState>): Server {
     slackAppDisconnectGate: null,
     onSlackAppConnect: null,
     onSlackAppDisconnect: null,
+    linearApp: {
+      linearApp: {
+        state: "unavailable",
+        ref: null,
+        workspaceName: null,
+        workspaceUrl: null,
+        name: null,
+        number: null,
+        expiresAt: null,
+        actions: [],
+      },
+    },
+    linearAppFailure: null,
+    onLinearApp: () => ({ kind: "not_found" }),
     jiraApp: noJiraApp,
     onDiscord: null,
     teamsApp: { state: "unavailable" },
@@ -2025,6 +2074,10 @@ function appGate(
     case "teams-app.submit":
     case "teams-app.disconnect":
       return state.teamsWriteGate;
+    case "linear-app.get":
+    case "linear-app.connect":
+    case "linear-app.change":
+      return null;
     default:
       return mentionGateFor(state, request.op) ?? otherGate(state, request);
   }

@@ -33,7 +33,6 @@ export {
   isDiscordServersRead,
   isGitlabProjectCount,
   isGitlabProjectRead,
-  isUnnamedBotRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys/bot-connector-query-keys";
 export { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";

@@ -12,12 +12,14 @@ import {
 } from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
 import {
   EDITABLE,
+  opsOf,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
 import {
   EVERYWHERE,
   INSTALLED,
+  linearApp,
   linearServer,
 } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import {
@@ -31,13 +33,11 @@ import {
   prepareLinearPage,
 } from "./environment-connectors-linear-support";
 
-// The bot's row needs the host runtime for Linear's address and its panel.
-vi.mock("@/hooks/bot-connectors/use-linear-workspace-url", () => ({
-  useLinearWorkspaceUrl: () => "https://linear.app",
-}));
 vi.mock(
   "@/components/task-bots/bot-channels/listening/use-bot-listening",
-  () => ({ useBotListening: () => ({ menu: null, panel: null }) }),
+  () => ({
+    useBotListening: () => ({ menu: null, panel: null, everythingIn: [] }),
+  }),
 );
 
 /** One approval brings the bots and the tools. */
@@ -51,6 +51,7 @@ const NOT_CONNECTED: LinearState = {
 function connectLinear({ state }: Server): void {
   state.descriptors = [INSTALLED];
   state.mentions = [EVERYWHERE];
+  state.linearApp = linearApp("Reviewer");
 }
 
 /** What the server says once the person has approved in the browser. */
@@ -74,7 +75,6 @@ async function connectAndGoBack(end: LinearState) {
   const mounted = prepareLinearPage("team", {
     state: NOT_CONNECTED,
     bots: [],
-    unnamed: { kind: "none", canChange: true },
   });
   const { harness, world } = mounted;
   const server = linearServer({ choice: null, services: [], rows: [] });
@@ -121,10 +121,12 @@ const row = () =>
 
 describe("a Linear Connect started from a bot's Channels", () => {
   it("turns the tile into the bot's row when it ends after Back", async () => {
-    await connectAndGoBack(LINEAR_CONNECTED);
+    const { server } = await connectAndGoBack(LINEAR_CONNECTED);
 
     await row();
     expect(screen.queryByRole("button", { name: "Add to Linear" })).toBeNull();
+    expect(opsOf(server, "linear-app.connect")).toEqual([]);
+    expect(opsOf(server, "linear-app.get")).not.toEqual([]);
   });
 
   it("keeps the tile while an admin is needed, and turns on a return after the approval", async () => {
