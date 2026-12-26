@@ -10,6 +10,8 @@ import {
   isKnownInterviewDisplayToolName,
   toolUseIdFromInterviewBlockId,
 } from "@traycer/protocol/host/agent/gui/interview-tools";
+import { pastEventsOf } from "@/components/chat/segments/past-events";
+import { drawnConnectorLine } from "@/components/courier/courier-connector-lines";
 import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { filePathFromInputDetail } from "@/lib/segment-summary";
 import {
@@ -43,6 +45,7 @@ import {
   thoughtClockDuration,
   type ActivitySummaryStep,
 } from "@traycer/protocol/host/agent/gui/activity-summary";
+import { drawnPlaceLine } from "@/components/courier/courier-places";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
 import type {
   ToolCallMcpAppStamp,
@@ -571,6 +574,7 @@ export function endsSandboxGroup(segment: MessageSegment): boolean {
         segment.request !== undefined ||
         segment.feedbackDraft !== null ||
         isProposalCard(segment) ||
+        segment.connectorPost !== undefined ||
         personMessageOf(segment) !== null
       );
     default:
@@ -582,6 +586,7 @@ function isProposalCard(segment: ToolSegment): boolean {
   return (
     segment.connectorProposal !== undefined ||
     segment.deferredTriggerProposal !== undefined ||
+    segment.webhook !== undefined ||
     segment.triggerProposal !== undefined ||
     segment.sandboxSetupProposal !== undefined
   );
@@ -589,11 +594,26 @@ function isProposalCard(segment: ToolSegment): boolean {
 
 /**
  * A card the host wrote itself rather than a call the agent made: a proposal
- * or a changed skill (whose card is the change's only mark). None folds into
- * "Used N tools".
+ * or a changed skill (whose card is the change's only mark), or a list
+ * of past events. None folds into "Used N tools".
  */
 function isHostMadeCard(segment: ToolSegment): boolean {
-  return isProposalCard(segment) || segment.skillChange !== undefined;
+  return (
+    isProposalCard(segment) ||
+    segment.skillChange !== undefined ||
+    pastEventsOf(segment) !== null
+  );
+}
+
+/**
+ * Whether a line stands under the call: about one of the bot's services, or
+ * who a place there is given to.
+ */
+function hasServiceLine({ connectorLine }: ToolSegment): boolean {
+  return (
+    drawnConnectorLine(connectorLine) !== null ||
+    drawnPlaceLine(connectorLine) !== null
+  );
 }
 
 function shouldPromoteToolSegment(
@@ -607,11 +627,14 @@ function shouldPromoteToolSegment(
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
   if (isHostMadeCard(segment)) return true;
+  if (hasServiceLine(segment)) return true;
   // So does a dashboard preview, for its Keep and Discard.
   if (dashboardPreviewCall(segment) !== null) return true;
   // So does a question the agent raised.
   if (segment.request !== undefined) return true;
   if (segment.agentMessageSend !== null) return true;
+  // So does a message posted into a service.
+  if (segment.connectorPost !== undefined) return true;
   // A shell the agent ran or restarted (`traycer_run_shell` /
   // `traycer_restart_shell`, host-stamped) is a background process that
   // outlives the turn, exactly what the backgrounded-command rule below is for:

@@ -143,6 +143,96 @@ describe("window geometry", () => {
     }
   });
 
+  const panel = {
+    side: "left",
+    width: 326,
+    folded: false,
+    strip: null,
+  } as const;
+  const bounds = { x: 10, y: 20, width: 1440, height: 900 };
+  it("preserves primary bounds when a second window reports first, then combines moves and folds", async () => {
+    const store = new MemoryGeometryStore();
+    const initial = { bounds, maximized: true, panels: { first: panel } };
+    const persistence = createWindowGeometryPersistence(store, initial);
+    const folded = { ...panel, side: "right", folded: true } as const;
+    persistence.panels.set("second", folded);
+    await persistence.flushLatest();
+    expect(store.saves).toEqual([
+      { ...initial, panels: { first: panel, second: folded } },
+    ]);
+    persistence.panels.set("second", { ...folded });
+    await persistence.flushLatest();
+    expect(store.saves).toHaveLength(1);
+    const primary = new FakeGeometryWindow({ ...bounds, x: 100 });
+    persistence.install(primary, null, () => true);
+    primary.emit("move");
+    persistence.panels.set("first", null);
+    await persistence.flushLatest();
+    expect(store.saves.at(-1)).toEqual({
+      bounds: { ...bounds, x: 100 },
+      maximized: false,
+      panels: { second: folded },
+    });
+  });
+  it("saves changes to just the tab strip, including a collapse, edge change and top tabs", async () => {
+    const store = new MemoryGeometryStore();
+    const persistence = createWindowGeometryPersistence(store, {
+      bounds,
+      maximized: false,
+    });
+    for (const strip of [
+      { side: "left", width: 240 },
+      { side: "left", width: 60 },
+      { side: "right", width: 60 },
+      null,
+    ] as const) {
+      persistence.panels.set("first", { ...panel, strip });
+      await persistence.flushLatest();
+      expect(store.saves.at(-1)?.panels?.first?.strip).toEqual(strip);
+    }
+    expect(store.saves).toHaveLength(4);
+  });
+  it("keeps a clear made during a held bounds save", async () => {
+    const store = new MemoryGeometryStore();
+    const save = Promise.withResolvers<void>();
+    vi.spyOn(store, "save").mockImplementationOnce(() => save.promise);
+    const persistence = createWindowGeometryPersistence(store, {
+      bounds,
+      maximized: false,
+      panels: { first: panel },
+    });
+    const primary = new FakeGeometryWindow(bounds);
+    persistence.install(primary, null, () => true);
+    primary.emit("resize");
+    const flushing = persistence.flushLatest();
+    persistence.panels.clear();
+    save.resolve();
+    await flushing;
+    await persistence.flushLatest();
+    expect(store.saves).toEqual([{ bounds, maximized: false }]);
+    expect(persistence.panels.get("first")).toBeNull();
+  });
+  it("reads only valid geometry without losing the route's other windows or bounds", () => {
+    writeFileSync(
+      join(testState.userDataDir, "window-geometry.json"),
+      JSON.stringify({
+        bounds,
+        maximized: true,
+        panels: {
+          first: panel,
+          bad: { ...panel, width: 900 },
+          extra: { ...panel, tab: "x" },
+          empty: null,
+        },
+      }),
+    );
+    expect(loadInitialWindowGeometrySync()).toEqual({
+      bounds,
+      maximized: true,
+      panels: { first: panel },
+    });
+  });
+
   it("keeps first launch maximized with the default initial size", () => {
     expect(createFirstLaunchWindowPlacement()).toEqual({
       x: null,
@@ -239,7 +329,10 @@ describe("window geometry", () => {
       height: 900,
     });
     const store = new MemoryGeometryStore();
-    const persistence = createWindowGeometryPersistence(store);
+    const persistence = createWindowGeometryPersistence(store, {
+      bounds: null,
+      maximized: false,
+    });
     installPrimaryWindowGeometryPersistence(
       window,
       persistence,
@@ -279,7 +372,10 @@ describe("window geometry", () => {
         height: 900,
       });
       const store = new MemoryGeometryStore();
-      const persistence = createWindowGeometryPersistence(store);
+      const persistence = createWindowGeometryPersistence(store, {
+        bounds: null,
+        maximized: false,
+      });
       installPrimaryWindowGeometryPersistence(
         window,
         persistence,
@@ -318,7 +414,10 @@ describe("window geometry", () => {
         height: 900,
       });
       const store = new MemoryGeometryStore();
-      const persistence = createWindowGeometryPersistence(store);
+      const persistence = createWindowGeometryPersistence(store, {
+        bounds: null,
+        maximized: false,
+      });
       installPrimaryWindowGeometryPersistence(
         window,
         persistence,

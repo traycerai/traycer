@@ -1,9 +1,11 @@
+import { LaunchPanelReporter } from "@/components/host/launch-panel-reporter";
 import { SampleSceneProvider } from "@/components/sample-workspace/sample-scene-provider";
 import { OrganizationProvider } from "@/hooks/organization/organization-provider";
 import { useEffect, type ReactNode } from "react";
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { HostTrayCommandListener } from "@/components/layout/bridges/host-tray-command-listener";
 import { HostUnresponsivePrompt } from "@/components/layout/bridges/host-unresponsive-prompt";
+import { ConnectorLinkBridge } from "@/components/layout/bridges/connector-link-bridge";
 import { HostLifecycleAnalyticsBridge } from "@/components/layout/bridges/host-lifecycle-analytics-bridge";
 import { HostQuitDecisionBridge } from "@/components/layout/bridges/host-quit-decision-bridge";
 import { DesktopDialogHost } from "@/components/layout/dialogs/desktop-dialog-host";
@@ -30,11 +32,13 @@ import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
 import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
 import { useDeliveredNotificationsFeedTrigger } from "@/hooks/notifications/use-delivered-notifications-feed-trigger";
 import { SystemTabModalHost } from "@/components/layout/dialogs/system-tab-modal-host";
+import { BotOverSettings } from "@/components/settings/environment/bot-over-settings";
 import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
 import { A2aReviewQueueDialogHost } from "@/components/a2a-review/a2a-review-queue-dialog";
 import { ChatSearchDialogHost } from "@/components/chat-search/chat-search-dialog-host";
 import { NotificationsMobileSheet } from "@/components/notifications/notifications-mobile-sheet";
 import { WindowHostModalHost } from "@/components/layout/dialogs/window-host-modal-host";
+import { ConnectorAppLinkHost } from "@/components/connector-app-link-host";
 import { LocalStoreRepairDialogHost } from "@/components/local-store/local-store-repair-dialog-host";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { TracyTabCloser } from "@/components/layout/bridges/tracy-tab-closer";
@@ -165,6 +169,7 @@ export function RootComponent() {
           launch redirects ITSELF to (`requireSignedIn` fires while stored
           tokens are still validating), which is not user intent. */}
       {admission.admitted ? <TabNavigationRouteBridge /> : null}
+      {admission.admitted ? <LaunchPanelReporter /> : null}
       <StartupKeysBridge admitted={admission.admitted} />
       {/* The window narrator (D10). It MUST be outside HostReadyGate: the gate
           replaces its children during cold start, so a modal mounted inside it
@@ -181,6 +186,12 @@ export function RootComponent() {
           requires opening an epic that fails to load. Signed-in only, like its
           neighbour; an unadmitted shell has no create to refuse. */}
       {admission.admitted ? <LocalStoreRepairDialogHost /> : null}
+      {/* Signed-in and past onboarding only: a link that comes earlier stays
+          in the shell until the app can read the ticket or open Settings.
+          Beside the gate, because neither place it opens needs a computer. */}
+      {authStatus === "signed-in" && !showOnboarding && !isOnboardingRoute ? (
+        <ConnectorAppLinkHost />
+      ) : null}
       <ChatSessionWakeRetryController />
       {/* Outside the gate: a call can end while the gate covers the page. */}
       {admission.admitted ? <CallOutcomeNotice /> : null}
@@ -195,6 +206,7 @@ export function RootComponent() {
       <RootHostGate>
         <OrganizationProvider>
           <FirstTaskImportBridge />
+          <ConnectorLinkBridge />
           <HostScopeReady scope="default-host">
             <PreventSleepController />
             <SoundtrackSignalsBridge />
@@ -221,6 +233,7 @@ export function RootComponent() {
               <>
                 <TracyTabCloser />
                 <SystemTabModalHost />
+                <BotOverSettings />
                 <ChatSearchDialogHost />
                 <SweepReviewDialogHost />
                 <A2aReviewQueueDialogHost />

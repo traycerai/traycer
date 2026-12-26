@@ -222,7 +222,7 @@ describe("SideTabMeter accessible label", () => {
       />,
     );
     expect(meter().getAttribute("aria-label")).toBe(
-      "2 running, 1 background, waiting for your approval",
+      "2 running, 1 background, waiting for you",
     );
   });
 
@@ -336,7 +336,7 @@ describe("SideTabMeter floor (F8 round 3: R1-A1, the meter carries coverage)", (
     const root = meter();
     expect(pipKinds(root)).toEqual(["turn", "turn", "background", "waiting"]);
     expect(root.getAttribute("aria-label")).toBe(
-      "2+ running, 1+ background, waiting for your approval",
+      "2+ running, 1+ background, waiting for you",
     );
   });
 });

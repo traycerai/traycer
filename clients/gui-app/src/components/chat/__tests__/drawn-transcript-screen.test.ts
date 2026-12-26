@@ -54,6 +54,188 @@ const gaps = transcriptListRows({
 });
 
 describe("the screen held during a replacement", () => {
+  it.each([true, false])(
+    "keeps two steers ahead of a tall send with the prior body present %s",
+    (prior) => {
+      const owner = {};
+      const send = {
+        ...model("sent"),
+        role: "user" as const,
+        persistentMessageId: null,
+      };
+      const steer = {
+        ...model("steer"),
+        role: "user" as const,
+        createdAt: send.createdAt + (prior ? 0 : 1),
+      };
+      const before = [model("pin"), ...ids.map(model), model("old"), send];
+      const rows = transcriptListRows({
+        window: null,
+        rendered: before,
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      rememberDrawnScreen({
+        owner,
+        identity,
+        rows,
+        pinned: ["pin"],
+        first: 6,
+        last: 6,
+        epoch: 1,
+        atEnd: true,
+        tail: send,
+      });
+      const acknowledged = { ...send, persistentMessageId: send.id };
+      const after = model("next");
+      const held = heldPresentation({
+        owner,
+        identity,
+        window: { ...rebuilding, unavailableRowIds: ["gone"] },
+        rows: gaps,
+        rendered: [
+          model("pin"),
+          { ...steer, id: "history", createdAt: 0 },
+          ...(prior ? [model("old")] : []),
+          steer,
+          { ...steer, id: "second", createdAt: send.createdAt + 2 },
+          { ...steer, id: "gone" },
+          acknowledged,
+          after,
+        ],
+      });
+      expect(held?.rows.map((row) => row.key)).toEqual([
+        "pin",
+        "c",
+        "d",
+        "old",
+        "steer",
+        "second",
+        "sent",
+        "next",
+      ]);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps the steer before the saved send with preceding body present %s",
+    (prior) => {
+      const owner = {};
+      const send = {
+        ...model("sent"),
+        role: "user" as const,
+        persistentMessageId: null,
+      };
+      const old = [
+        model("a"),
+        send,
+        { ...model("assistant:live"), persistentMessageId: null },
+      ];
+      const rows = transcriptListRows({
+        window: null,
+        rendered: old,
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      rememberDrawnScreen({
+        owner,
+        identity,
+        rows,
+        first: 0,
+        last: 2,
+        epoch: 1,
+        atEnd: true,
+      });
+      const order = ["a", "gap", "steer", "sent"];
+      const window = windowOf({
+        skeleton: order.map(skeletonEntry),
+        rowCount: 4,
+        spans: [...(prior ? [span(0, ["a"])] : []), span(2, order.slice(2))],
+        skeletonComplete: true,
+        invalidated: false,
+      });
+      const latest = [
+        ...(prior ? [model("a")] : []),
+        { ...send, persistentMessageId: "sent" },
+        { ...send, id: "pending", statusLabel: "Sending", createdAt: 1001 },
+        {
+          ...model("steer"),
+          role: "user" as const,
+          createdAt: prior ? 1002 : 999,
+          steerBadge: {
+            status: "steered" as const,
+            mode: "safe_point" as const,
+          },
+        },
+      ];
+      const projected = transcriptListRows({
+        window,
+        rendered: latest,
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      expect(projected.map((row) => row.key)).toEqual([...order, "pending"]);
+      const held = heldPresentation({
+        owner,
+        identity,
+        window,
+        rendered: latest,
+        rows: projected,
+        height: 600,
+      });
+      expect(held?.rows.map((row) => row.key)).toEqual([
+        "a",
+        "steer",
+        "sent",
+        "pending",
+      ]);
+    },
+  );
+
+  it("keeps the leading marks on a refreshed send only while it stays first", () => {
+    const owner = {};
+    const send = {
+      ...model("sent"),
+      role: "user" as const,
+      persistentMessageId: null,
+    };
+    const rows = transcriptListRows({
+      window: null,
+      rendered: [send, model("next")],
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    const heldStart = { opensDay: false, afterRunEnd: true };
+    rememberDrawnScreen({
+      owner,
+      identity,
+      rows,
+      first: 0,
+      last: 1,
+      epoch: 1,
+      atEnd: true,
+      rowStart: () => heldStart,
+    });
+    const draw = (present: boolean) =>
+      heldPresentation({
+        owner,
+        identity,
+        window: rebuilding,
+        rows: gaps,
+        rendered: present
+          ? [{ ...send, content: "changed" }, model("next")]
+          : [model("next")],
+      })?.rows[0];
+    expect(draw(true)).toMatchObject({
+      key: "sent",
+      heldStart,
+      model: { content: "changed" },
+    });
+    const next = draw(false);
+    expect(next?.key).toBe("next");
+    expect(next).not.toHaveProperty("heldStart");
+  });
+
   it("reclaims a warm screen under pressure only after its last reader leaves", () => {
     const owner = {};
     const other = { ...identity, tileInstanceId: "other" };

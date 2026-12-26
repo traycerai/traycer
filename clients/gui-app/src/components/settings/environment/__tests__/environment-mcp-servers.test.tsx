@@ -215,7 +215,7 @@ function mountLinearBots(client: ChangingUsageClient) {
 }
 
 describe("The MCP servers page", () => {
-  it("shows no bot count and never Unknown while the usage or services read is out", async () => {
+  it("shows no bot count before the first read, keeps it while read again, and never says Unknown", async () => {
     negotiateMethods(ALL_METHODS);
     const usageClient = new EnvironmentUsageClient();
     const servicesGate = Promise.withResolvers<void>();
@@ -291,9 +291,8 @@ describe("The MCP servers page", () => {
       const servicesRefetch = harness.queryClient.invalidateQueries({
         queryKey: connectorServicesEnvironmentKey("env-a"),
       });
-      await waitFor(() =>
-        expect(screen.queryByRole("button", { name: "1 bot" })).toBeNull(),
-      );
+      await waitFor(() => expect(serviceReads).toBe(2));
+      expect(screen.getByRole("button", { name: "1 bot" })).toBeTruthy();
       expect(screen.queryByText("Unknown")).toBeNull();
       expect(usageClient.requests).toEqual(["env-a"]);
 
@@ -320,19 +319,74 @@ describe("The MCP servers page", () => {
     const client = new ChangingUsageClient();
     const { harness } = mountLinearBots(client);
     await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
-    expect(screen.getByRole("button", { name: "Edit bot" })).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Edit Linear bot" }),
+    ).toBeTruthy();
 
     client.answer = "no bots";
     await act(() => harness.queryClient.invalidateQueries());
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Edit bot" })).toBeNull(),
+      expect(
+        screen.queryByRole("button", { name: "Edit Linear bot" }),
+      ).toBeNull(),
     );
     client.answer = "one bot";
     await act(() => harness.queryClient.invalidateQueries());
 
     const count = await screen.findByRole("button", { name: "1 bot" });
     expect(count.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.queryByRole("button", { name: "Edit bot" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Edit Linear bot" }),
+    ).toBeNull();
+  });
+
+  it("keeps bots, open list and focus through a held re-read, then says a failure", async () => {
+    const client = new ChangingUsageClient();
+    const { harness } = mountLinearBots(client);
+    await userEvent.click(await screen.findByRole("button", { name: "1 bot" }));
+    const edit = screen.getByRole("button", { name: "Edit Linear bot" });
+    const list = edit.closest("section");
+    if (list === null) throw new Error("the connector list is not drawn");
+    await waitFor(() => expect(list.hasAttribute("data-settled")).toBe(true));
+    edit.focus();
+    const before = client.requests.length;
+    client.held = "env-a";
+    client.answer = "unreadable";
+    const seen: boolean[] = [];
+    const watch = new MutationObserver(() =>
+      seen.push(list.hasAttribute("data-settled")),
+    );
+    watch.observe(list, { attributes: true });
+    let done: Promise<void> = Promise.resolve();
+    try {
+      act(() => {
+        done = harness.queryClient.invalidateQueries();
+      });
+      await waitFor(() => expect(client.requests.length).toBe(before + 1));
+      await act(() => Promise.resolve());
+      expect(
+        screen
+          .getByRole("button", { name: "1 bot" })
+          .getAttribute("aria-expanded"),
+      ).toBe("true");
+      expect(screen.getByRole("button", { name: "Edit Linear bot" })).toBe(
+        edit,
+      );
+      expect(document.activeElement).toBe(edit);
+      expect(screen.queryByText("Unknown")).toBeNull();
+      client.gate.resolve();
+      await act(() => done);
+      expect(await screen.findByText("Unknown")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "1 bot" })).toBeNull();
+      await waitFor(() =>
+        expect(list.contains(document.activeElement)).toBe(true),
+      );
+      expect(seen).toContain(false);
+      expect(list.hasAttribute("data-settled")).toBe(true);
+    } finally {
+      client.gate.resolve();
+      watch.disconnect();
+    }
   });
 
   it("shows none of one environment's bots after switching to another", async () => {
@@ -1860,6 +1914,8 @@ describe("The MCP servers page", () => {
       expect(
         await screen.findByText(
           (_content, element) => element?.textContent === `${line} · ${link}`,
+          // With nothing to add, the line is all the section says.
+          { selector: "p" },
         ),
       ).toBeTruthy();
       expect(screen.getByRole("button", { name: link })).toBeTruthy();

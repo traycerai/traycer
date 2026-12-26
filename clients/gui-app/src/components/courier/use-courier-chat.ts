@@ -2,6 +2,13 @@ import {
   readFocusedHostNotificationPresence,
   subscribeHostNotificationPresence,
 } from "@/lib/notifications/notification-presence";
+import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
+import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
+import {
+  isRecoveryReply,
+  isReplyBubble,
+  isReplySend,
+} from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { use, useEffect, useState, useSyncExternalStore } from "react";
 import type {
   ChatHistoryFact,
@@ -351,6 +358,115 @@ export function useMarkCourierChatSeen(input: {
   ]);
 }
 
+// A task list can lag even the first live snapshot. Only a reached send
+// proves the chat has a newer reply. Turn creation and completion times
+// can both differ from the send time.
+function replyTime(block: OpenContentBlock): number | null {
+  if (block.type === "tool_call") {
+    const request = block.request;
+    return isReplySend(
+      personMessageOf(block),
+      Boolean(request && (request.input !== null || request.secret !== null)),
+    )
+      ? (block.startedAt ?? block.timestamp)
+      : null;
+  }
+  return block.type === "text" &&
+    isRecoveryReply(block) &&
+    isReplyBubble({ kind: "text", browserSession: block.browserSession })
+    ? block.timestamp
+    : null;
+}
+
+function openingReplyThrough(
+  window: TranscriptWindow,
+  through: number,
+  openedAt: number,
+): number {
+  const ids = new Set<string>();
+  for (const span of window.spans) {
+    for (const id of span.messageIds) ids.add(id);
+  }
+  let latest = through;
+  for (const id of ids) {
+    const message = window.records.messages.get(id)?.record;
+    if (message?.role !== "assistant") continue;
+    for (const block of message.blocks) {
+      const at = replyTime(block);
+      if (at !== null && at > latest && at <= openedAt) latest = at;
+    }
+  }
+  return latest;
+}
+
+// A queued press belongs to the visit. A count belongs to the narrower
+// interval that was actually requested, which can change during opening.
+export interface CourierVisit {
+  readonly after: number;
+  readonly openedAt: number;
+}
+
+export interface OpeningUnread {
+  readonly visit: CourierVisit;
+  readonly interval: CourierUnseen;
+}
+
+interface Opening {
+  readonly visit: CourierVisit;
+  readonly listed: boolean;
+  readonly sampled: boolean;
+  readonly unread: OpeningUnread | null;
+}
+
+function captureOpening(
+  after: number | null,
+  updatedAt: number | null,
+  listed: boolean,
+): Opening | null {
+  if (after === null || after === 0) return null;
+  // A row already present on show is evidence even if the sending
+  // computer's clock runs ahead of this device.
+  const visit = { after, openedAt: Math.max(Date.now(), updatedAt ?? 0) };
+  return {
+    visit,
+    listed: listed && updatedAt !== null,
+    sampled: false,
+    unread:
+      updatedAt === null
+        ? null
+        : { visit, interval: { after, upTo: Math.max(after, updatedAt) } },
+  };
+}
+
+function advanceOpening(
+  held: Opening,
+  updatedAt: number | null,
+  listed: boolean,
+  transcript: TranscriptWindow | undefined,
+): Opening {
+  const firstList = !held.listed && listed && updatedAt !== null;
+  const firstSnapshot = !held.sampled && transcript !== undefined;
+  const readRow = firstList || (held.unread === null && updatedAt !== null);
+  if (!readRow && !firstSnapshot) return held;
+
+  const { visit, unread } = held;
+  let through = unread?.interval.upTo ?? visit.after;
+  // A late list may already include sends made during this visit. Sample
+  // each source once, even when the other has already proved some unread.
+  if (readRow) through = Math.max(through, Math.min(updatedAt, visit.openedAt));
+  if (firstSnapshot)
+    through = openingReplyThrough(transcript, through, visit.openedAt);
+  return {
+    visit,
+    listed: held.listed || firstList,
+    sampled: held.sampled || firstSnapshot,
+    unread:
+      unread?.interval.upTo === through
+        ? unread
+        : { visit, interval: { after: visit.after, upTo: through } },
+  };
+}
+
 /**
  * What was new in this conversation when it last came on screen: after what
  * the person had seen, up to where the conversation stood. Held while it
@@ -361,7 +477,8 @@ export function useMarkCourierChatSeen(input: {
 export function useCourierUnseenOnShow(
   chatId: string,
   bot: boolean,
-): CourierUnseen | null {
+  transcript: TranscriptWindow | undefined,
+): OpeningUnread | null {
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
   const shown = paneVisible && tabSelected;
@@ -373,40 +490,33 @@ export function useCourierUnseenOnShow(
   );
   const updatedAt = useMaybeEpicStore(
     (s) =>
-      bot && Object.hasOwn(s.chats.byId, chatId)
+      Object.hasOwn(s.chats.byId, chatId)
         ? s.chats.byId[chatId].updatedAt
         : null,
     null,
   );
-  // A receipt can advance before the tile learns that this is a bot.
-  // Take the read mark on show and fill in the upper bound only once.
-  const capture = (after: number | null) => ({
-    viewer,
+  const listed = useMaybeEpicStore((s) => s.chatRecordListAuthoritative, false);
+  // The device receipt can advance before the first list or the chat's kind
+  // arrives. Keep the original lower bound and the instant of this opening.
+  const capture = () => ({
     chatId,
+    viewer,
     shown,
-    after,
-    unseen:
-      !shown || after === null || after === 0 || updatedAt === null
-        ? null
-        : { after, upTo: updatedAt },
+    opening: shown ? captureOpening(lastSeenAt, updatedAt, listed) : null,
   });
-  const [held, setHeld] = useState(() => capture(lastSeenAt));
+  const [held, setHeld] = useState(capture);
   if (
     held.viewer !== viewer ||
     held.chatId !== chatId ||
     held.shown !== shown
   ) {
-    setHeld(capture(lastSeenAt));
-  } else if (
-    shown &&
-    held.after !== null &&
-    held.after !== 0 &&
-    held.unseen === null &&
-    updatedAt !== null
-  ) {
-    setHeld(capture(held.after));
+    setHeld(capture());
+    return null;
   }
-  return bot ? held.unseen : null;
+  if (!bot || !held.opening) return null;
+  const opening = advanceOpening(held.opening, updatedAt, listed, transcript);
+  if (opening !== held.opening) setHeld({ ...held, opening });
+  return opening.unread;
 }
 
 /** Bubbles sent after `after` and by `upTo` are new. */

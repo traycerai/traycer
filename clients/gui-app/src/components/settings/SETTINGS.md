@@ -1034,9 +1034,7 @@ Account; the rest is the app itself.
   everywhere stops each of them first, one in use too, ending its running
   work, which the verification dialog says, and signs out even when a stop
   fails: a toast then names the sandboxes that may still be running, the
-  person's own that are only being created or waking among them. Above the
-  list, **GitHub for bots and sandboxes** shows the person's own linked GitHub login with
-  **Unlink**, the same on every environment and only while they are linked.
+  person's own that are only being created or waking among them.
 - **Environment** (group id `personal`) - Headed by the `ENVIRONMENT` line (with
   `← <thisMacEnv> · This Mac` whenever viewing another environment) and the
   Environment switcher. On desktop, the card switches directly between
@@ -1354,14 +1352,29 @@ The Connectors page (`environment-mcp-servers.tsx`, id `mcp-servers`) is one
 list in two parts (`environment-connector-list.tsx`), with search and **Add
 custom** beside its title. **Your connectors** holds a row for everything
 connected, being connected, or added by hand. **Add a connector** holds a tile
-for every other service, filtered by category; a search looks through both parts
-and every category. The words and the order of the services are the dashboard's
+for every other service, filtered by category. A switch that stays in sight
+shows one part at a time, with each part's whole count. Where only one part
+holds anything, that part shows under its heading and there is no switch. A
+search looks through both parts and every category, and shows both under their
+headings. The words and the order of the services are the dashboard's
 too, so they live in `protocol/src/environment/connector-list.ts`.
+The switch opens on **Your connectors** when there is one. After that the person
+moves it, or a connector they are busy with does (`connector-list-parts.ts`):
+connecting or saving one opens **Your connectors**, and one that is cancelled or
+dismissed back into a tile opens **Add a connector**. Coming back from GitHub
+opens the part with its row, also over a part the person opened meanwhile.
+GitHub has a row for as long as it holds an account, in whatever state, or its
+list of accounts is open. Both parts stay mounted.
+Each service's mark, its size and what it sits on come from the one table in
+`connector-mark.tsx`, wherever a mark is drawn.
 A row is a mark, a name, one line on how it stands, and what can be done now; the
 rest is in its ⋯ menu, which is absent where it would hold nothing. Rows that
 need the person come first (`connector-list-model.ts`). Pressing a tile connects:
 the service becomes a row, and focus goes with it (`use-connector-focus.ts`) and
-back when it is cancelled, dismissed or disconnected.
+back when it is cancelled or dismissed. A connector that is disconnected or
+removed leaves focus on the open tab, or on its tile where it was the last.
+Moving focus never scrolls by itself: only what a press of the person's (Done,
+Cancel, Dismiss, a tile) moved focus to is brought into view.
 A row being connected (`connector-attempt.tsx`) says so under the name, beside
 **Having trouble?** (Open again, Copy link, Enter return code) and Cancel. Open
 again and Copy link give a new link for the same attempt. The row follows the
@@ -1370,13 +1383,21 @@ says so and can only be cancelled again.
 **Tools** opens the switches in the row (`connector-tools-panel.tsx`), staged
 until **Save changes**. There is no shared Mixed switch. Reading never changes a
 toggle. Each provider keeps its existing cache and discovery polling.
-GitHub's row (`github-list-row.tsx`) has a line for each account, with that
-account's Tools and Disconnect in its own ⋯; GitHub's own ⋯ links the person's
-account or connects another one. A signed-in Teams row adds **Add to a team**,
+GitHub's row (`github-list-row.tsx`) has a line for each account
+(`github-account-line.tsx`), with **Change repositories**, **Agents** and
+**Disconnect** in its own ⋯. **Add account** lists the accounts the person's
+GitHub user reaches (`github-account-list-dialog.tsx`), and one of them connects
+without a browser. A person has one GitHub user per environment: GitHub's own ⋯
+switches or unlinks theirs, after a question that says what goes with it
+(`github-questions.tsx`). What GitHub is busy with is kept beside the page
+(`stores/settings/github-accounts-store.ts`), so it goes on when the page
+closes; the view in front asks its questions. Every line's words and buttons
+come from the protocol's `github-account-view.ts`, which the dashboard shares.
+A signed-in Teams row adds **Add to a team**,
 which opens Microsoft Teams, beside Reconnect until the row is connected. After
 that press the page rereads the services on each return to the app until Teams
-is connected. It does the same while a GitHub account is suspended, but a Connect
-view doesn't.
+is connected. It does the same while a GitHub account waits for something on
+GitHub's own page, but a Connect view doesn't.
 Disconnect asks first and ends the sign-in; for a pasted credential, or a server
 that needs none, it removes the server, or disconnects the whole service where
 its events are connected. Someone who can't change connectors sees tiles that
@@ -2222,7 +2243,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       speaks meanwhile, and so does the call.
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
     Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
-    Agent feedback and Archive idle agents automatically. These were four groups of one setting each (Running
+    Agent feedback, Archive idle agents automatically, Ask before archiving a
+    bot and Ask before deleting a bot. The first five were four groups of one setting each (Running
     agents, When you quit Traycer, Worktrees, Experimental), which drew four
     headings and four borders around four settings. The rule now is the one
     under "Page shapes": a group holds at least two rows. Each row gates
@@ -2335,6 +2357,10 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       its in-flight save. The client never schedules archiving: the
       host's sweep does, and a task nothing holds open is swept when a host
       next opens it, which is why the copy makes no wall-clock promise.
+    - **Ask before archiving a bot** and **Ask before deleting a bot**
+      (`ask-before-bot-leaves-row.tsx`, store `bot-rules-list-store.ts`): the
+      way back from "Don't ask again" in those two windows. On by default, and
+      kept for each person on this device.
   - **Beta** (anchor `general-beta`): one row, **Tracy** (anchor
     `general-tracy`, `tracyEnabled` in `useSettingsStore`, per device, off by
     default). Off, her row is drawn only while a tab of hers is open

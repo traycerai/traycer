@@ -165,13 +165,14 @@ const SESSION_COOKIE_PATTERN =
  * user-typed intent text matches none of the patterns above, since there is
  * no key around it at all. Every alternative anchors on a real provider's
  * fixed, published prefix (Anthropic, OpenAI-style, GitHub, Slack, AWS,
- * Google, Stripe, JWT, npm) - never a bare long hex/base64 run, which is too
- * false-positive-prone. `\b` on both ends keeps this from firing inside an
- * ordinary word containing one of these short prefixes, and the `{n,}`
- * minimum on every open-ended alternative rules out short coincidental hits.
+ * Google, Stripe, JWT, npm, our webhooks) - never a bare long hex/base64 run,
+ * which is too false-positive-prone. `\b` on both ends keeps this from firing
+ * inside an ordinary word containing one of these short prefixes, and the
+ * `{n,}` minimum on every open-ended alternative rules out short coincidental
+ * hits.
  */
 const TOKEN_SHAPE_PATTERN =
-  /\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|npm_[A-Za-z0-9]{20,})\b/gi;
+  /\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|gh[oprsu]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_live_[A-Za-z0-9]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|npm_[A-Za-z0-9]{20,}|whk_[A-Za-z0-9_-]{20,})\b/gi;
 
 /**
  * Whether `value` contains a token with a real provider's published prefix
@@ -293,6 +294,17 @@ function replaceSensitiveAssign(
   return `${quote}${key}${quote}${separator}${REDACTED}`;
 }
 
+/**
+ * A Telegram attach ticket carried in a URL path:
+ * `/api/connector-bindings/telegram/ticket/<ticket>` and
+ * `/connect/telegram/<ticket>`, also as the `null/telegram/<ticket>` that
+ * `reduceUrlToOriginAndPath` makes of its `traycer://` address. Redacting the
+ * segment keeps single-use tickets out of logs, Sentry HTTP breadcrumbs,
+ * requests and traces.
+ */
+const TELEGRAM_TICKET_PATH_PATTERN =
+  /((?:\/telegram\/ticket|\/connect\/telegram|\bnull\/telegram)\/)[A-Za-z0-9_-]{16,64}(?![A-Za-z0-9_-])/g;
+
 const REDACTED = "<redacted>";
 
 function replaceAuthorization(
@@ -332,6 +344,7 @@ export function redactSensitiveText(value: string): string {
   return (
     value
       .replace(URL_USERINFO_PATTERN, `$1${REDACTED}@`)
+      .replace(TELEGRAM_TICKET_PATH_PATTERN, `$1${REDACTED}`)
       .replace(SENSITIVE_QUERY_PARAM_PATTERN, `$1${REDACTED}`)
       .replace(COOKIE_HEADER_PATTERN, `$1${REDACTED}`)
       .replace(QUOTED_JSON_COOKIE_PATTERN, `$1$2${REDACTED}$2`)
@@ -376,7 +389,7 @@ export function redactSensitiveText(value: string): string {
 export function reduceUrlToOriginAndPath(value: string): string {
   try {
     const url = new URL(value);
-    return `${url.origin}${url.pathname}`;
+    return redactSensitiveText(`${url.origin}${url.pathname}`);
   } catch {
     return redactSensitiveText(value);
   }

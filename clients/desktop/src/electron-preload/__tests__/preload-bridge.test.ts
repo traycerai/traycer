@@ -128,12 +128,14 @@ interface PreloadLocalHostSnapshot {
 }
 
 interface PreloadBridge {
+  readonly initialRoute: string | null;
   onLocalHostChange(
     handler: (snapshot: PreloadLocalHostSnapshot | null) => void,
   ): { dispose: () => void };
   readonly authnBaseUrl: string;
   readonly poolBaseUrl: string;
   readonly windows: {
+    readonly launchPanel: unknown;
     readonly windowId: string;
     list(): Promise<unknown>;
     requestFocus(windowId: string): Promise<void>;
@@ -195,6 +197,7 @@ interface PreloadBridge {
     onForegroundDisplay(
       handler: (display: DesktopNotificationForegroundDisplay) => void,
     ): { dispose: () => void };
+    onClick(handler: (payload: unknown) => void): { dispose: () => void };
   };
   tokenStore: {
     get(): Promise<string | null>;
@@ -339,6 +342,41 @@ describe("preload auth-callback replay", () => {
     fakeElectron.reset();
     vi.unstubAllGlobals();
   });
+
+  const panel = {
+    side: "left",
+    width: 326,
+    folded: false,
+    strip: { side: "right", width: 240 },
+  };
+  it.each([
+    [{ route: "/", panel }, "/", panel],
+    [{ route: "/home", panel: { ...panel, width: -1 } }, "/home", null],
+    [
+      { route: "/", panel: { ...panel, strip: { side: "left", width: -1 } } },
+      "/",
+      null,
+    ],
+    ["/settings", "/settings", null],
+  ] as const)(
+    "reads the launch geometry on the existing route call, preserving the route %j",
+    async (reply, route, hint) => {
+      const bridge = await loadPreload({
+        authnApiUrl: undefined,
+        desktopDev: undefined,
+        invokeFn: undefined,
+        sendSyncFn: (channel) =>
+          channel === RunnerHostSync.initialRoute ? reply : null,
+      });
+      expect(bridge.initialRoute).toBe(route);
+      expect(bridge.windows.launchPanel).toEqual(hint);
+      expect(
+        fakeElectron.syncCalls.filter(
+          (call) => call.channel === RunnerHostSync.initialRoute,
+        ),
+      ).toHaveLength(1);
+    },
+  );
 
   it("replays the cached browser-return signal to subscribers that arrive after the IPC event fired", async () => {
     const bridge = await loadPreload({
@@ -572,6 +610,34 @@ describe("preload new-capability wiring", () => {
       args: [],
     });
     platform.mockRestore();
+  });
+
+  it("tells main a window hears notification clicks only while subscribed", async () => {
+    const reports: unknown[][] = [];
+    const bridge = await loadPreload({
+      authnApiUrl: undefined,
+      desktopDev: undefined,
+      invokeFn: (channel, ...args) => {
+        if (channel === RunnerHostInvoke.notificationClickListening) {
+          reports.push(args);
+        }
+        return Promise.resolve(undefined);
+      },
+      sendSyncFn: undefined,
+    });
+    const received: unknown[] = [];
+
+    const subscription = bridge.notifications.onClick((payload) => {
+      // The report goes out once the handler can hear what main sends back.
+      received.push(payload);
+    });
+    expect(reports).toEqual([[true]]);
+    fakeElectron.emit(RunnerHostEvent.notificationClick, "press");
+    expect(received).toEqual(["press"]);
+
+    subscription.dispose();
+
+    expect(reports).toEqual([[true], [false]]);
   });
 
   it("forwards Windows top-level menu popup requests with their anchor", async () => {

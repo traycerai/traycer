@@ -4384,24 +4384,243 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
       });
       const webview = document.querySelector("webview");
       if (!(webview instanceof HTMLElement)) throw new Error("no guest page");
-      /** Asks for the Fit at `FULL`, which the page lays out at once. */
-      const askForFullSize = (revision: number): void => {
+      /** Asks for the Fit at `FULL` when no request is supplied. */
+      const askForFullSize = (
+        revision: number,
+        request:
+          | {
+              readonly width: number;
+              readonly height: number;
+              readonly intent: BrowserViewportState["intent"];
+              readonly remoteHolder: boolean;
+              readonly densityScale?: number;
+              readonly phoneFit?: boolean;
+            }
+          | undefined,
+      ): void => {
+        const next =
+          request ??
+          ({
+            width: FULL.width,
+            height: FULL.height,
+            intent: { mode: "fit" },
+            remoteHolder: false,
+          } as const);
         Object.defineProperties(webview, {
-          offsetWidth: { configurable: true, value: FULL.width },
-          offsetHeight: { configurable: true, value: FULL.height },
+          offsetWidth: { configurable: true, value: next.width },
+          offsetHeight: { configurable: true, value: next.height },
         });
-        bridge.emitGuestViewportRequested({
+        const viewportRequest = {
           requestId: "fit-again",
           registrationId: GUEST_REGISTRATION,
           revision,
-          ...FULL,
-          intent: { mode: "fit" },
+          ...next,
           zoom: 1,
-          remoteHolder: false,
+        };
+        bridge.emitGuestViewportRequested(viewportRequest);
+      };
+      const setFitHeld = (requestId: string, holdScale: boolean): void => {
+        bridge.emitGuestViewportRequested({
+          registrationId: GUEST_REGISTRATION,
+          requestId,
+          holdScale,
         });
       };
-      return { askForFullSize };
+      return { askForFullSize, setFitHeld, requestId: "fit-again" };
     }
+
+    it.each([
+      {
+        label: "remote desktop",
+        area: { width: 80, height: 137 },
+        phoneFit: false,
+        intent: { mode: "fit" },
+        expected: "below",
+      },
+      {
+        label: "fixed remote viewport",
+        area: { width: 80, height: 137 },
+        phoneFit: false,
+        intent: { mode: "fixed", width: 400, height: 680 },
+        expected: "below",
+      },
+      {
+        label: "phone Fit exactly at .25",
+        area: { width: 100, height: 260 },
+        phoneFit: true,
+        intent: { mode: "fit" },
+        expected: "cutoff",
+      },
+      {
+        label: "phone Fit just below .25",
+        area: { width: 99, height: 260 },
+        phoneFit: true,
+        intent: { mode: "fit" },
+        expected: "clipped",
+      },
+    ] as const)(
+      "applies the clip threshold to $label",
+      async ({ area, phoneFit, intent, expected }) => {
+        layout.width = area.width;
+        layout.height = area.height;
+        const { askForFullSize } = windowGuest();
+        await mount(fitState(true, 1), { ...LOCAL, guest: true });
+        await act(async () => {
+          askForFullSize(2, {
+            width: 400,
+            height: 680,
+            intent,
+            remoteHolder: true,
+            ...(phoneFit ? { phoneFit: true } : {}),
+          });
+          await Promise.resolve();
+        });
+        await settle();
+
+        const scroll = layout.scroll;
+        if (!(scroll instanceof HTMLDivElement))
+          throw new Error("expected the native viewport scroller");
+        const frame = layout.surface;
+        if (frame === null) throw new Error("expected the painted guest frame");
+        if (expected === "clipped") {
+          expect(scale()).toBe(1);
+          expect(frame.style.width).toBe("400px");
+          expect(frame.style.height).toBe("680px");
+          expect(scroll.classList.contains("overflow-clip")).toBe(true);
+          expect(scroll.querySelector(".justify-start")).not.toBeNull();
+        } else {
+          if (expected === "cutoff") expect(scale()).toBe(0.25);
+          else expect(scale()).toBeLessThan(0.25);
+          expect(frame.style.width).toBe(`${400 * scale()}px`);
+          expect(scroll.classList.contains("overflow-auto")).toBe(true);
+        }
+      },
+    );
+
+    it("resizes k=2 phone Fit into and out of clipped presentation", async () => {
+      layout.width = 160;
+      layout.height = 275;
+      const { askForFullSize } = windowGuest();
+      await mount(fitState(true, 1), { ...LOCAL, guest: true });
+      await act(async () => {
+        askForFullSize(2, {
+          width: 800,
+          height: 1360,
+          intent: { mode: "fit" },
+          remoteHolder: true,
+          densityScale: 2,
+          phoneFit: true,
+        });
+        await Promise.resolve();
+      });
+      await settle();
+
+      const scroll = layout.scroll;
+      const frame = layout.surface;
+      if (!(scroll instanceof HTMLDivElement) || frame === null)
+        throw new Error("expected the painted native viewport");
+      expect(scale()).toBe(1);
+      expect(frame.style.width).toBe("400px");
+      expect(scroll.classList.contains("overflow-clip")).toBe(true);
+
+      layout.width = 220;
+      layout.height = 380;
+      await settle();
+      expect(scale()).toBeGreaterThan(0.25);
+      expect(frame.style.width).toBe(`${400 * scale()}px`);
+      expect(scroll.classList.contains("overflow-auto")).toBe(true);
+      expect(scroll.querySelector(".justify-center")).not.toBeNull();
+
+      layout.width = 160;
+      layout.height = 275;
+      await settle();
+      expect(scale()).toBe(1);
+      expect(frame.style.width).toBe("400px");
+      expect(scroll.classList.contains("overflow-clip")).toBe(true);
+    });
+
+    it("holds clipped phone Fit through resize until its matching release", async () => {
+      layout.width = 160;
+      layout.height = 275;
+      const { askForFullSize, setFitHeld, requestId } = windowGuest();
+      await mount(fitState(true, 1), { ...LOCAL, guest: true });
+      await act(async () => {
+        askForFullSize(2, {
+          width: 800,
+          height: 1360,
+          intent: { mode: "fit" },
+          remoteHolder: true,
+          densityScale: 2,
+          phoneFit: true,
+        });
+        await Promise.resolve();
+      });
+      await settle();
+
+      const scroll = layout.scroll;
+      const frame = layout.surface;
+      if (!(scroll instanceof HTMLDivElement) || frame === null)
+        throw new Error("expected the painted native viewport");
+      act(() => setFitHeld(requestId, true));
+      await settle();
+      expect(readBrowserGuestViewport(GUEST_REGISTRATION)?.heldFit).toEqual({
+        scale: 1,
+        clipped: true,
+      });
+
+      layout.width = 220;
+      layout.height = 380;
+      await settle();
+      expect(scale()).toBe(1);
+      expect(frame.style.width).toBe("400px");
+      expect(scroll.classList.contains("overflow-clip")).toBe(true);
+
+      act(() => setFitHeld("older-fit", false));
+      await settle();
+      expect(readBrowserGuestViewport(GUEST_REGISTRATION)?.heldFit).toEqual({
+        scale: 1,
+        clipped: true,
+      });
+      expect(scale()).toBe(1);
+
+      act(() => setFitHeld(requestId, false));
+      await settle();
+      expect(readBrowserGuestViewport(GUEST_REGISTRATION)?.heldFit).toBeNull();
+      expect(scale()).toBeGreaterThan(0.25);
+      expect(frame.style.width).toBe(`${400 * scale()}px`);
+      expect(scroll.classList.contains("overflow-auto")).toBe(true);
+    });
+
+    it("keeps explicit preview scale and fixed remote viewport requests outside phone clipping", async () => {
+      layout.width = 80;
+      layout.height = 137;
+      const { askForFullSize } = windowGuest();
+      await mount(fitState(true, 1), { ...LOCAL, guest: true });
+      await openRow();
+      act(() => {
+        fireEvent.pointerDown(
+          screen.getByRole("button", { name: "Preview scale" }),
+          { button: 0 },
+        );
+      });
+      act(() => {
+        fireEvent.click(screen.getByRole("menuitemradio", { name: "50%" }));
+      });
+      await settle();
+
+      await act(async () => {
+        askForFullSize(2, {
+          width: 400,
+          height: 680,
+          intent: { mode: "fit" },
+          remoteHolder: true,
+          phoneFit: true,
+        });
+        await Promise.resolve();
+      });
+      await settle();
+      expect(scale()).toBe(0.5);
+    });
 
     it("gives the kept size up when the window is asked for the applied size again", async () => {
       vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -4416,7 +4635,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
       // The pane goes back, and main asks ahead of the host's next state.
       layout.width = FULL.width;
       await act(async () => {
-        askForFullSize(2);
+        askForFullSize(2, undefined);
         await Promise.resolve();
       });
       await settle();

@@ -3026,6 +3026,7 @@ describe("persistent browser guest host phone density scaling", () => {
       zoom: 1,
       remoteHolder: true,
       densityScale: 2.5,
+      phoneFit: true,
     });
 
     expect(webview.style.width).toBe("975px");
@@ -3068,7 +3069,17 @@ describe("persistent browser guest host phone density scaling", () => {
       densityScale: 2.5,
     });
 
-    // Hiding and draw-holding preserves the logical 390x844 wrapper size.
+    bridge.emitGuestViewportRequested({
+      registrationId: REGISTRATION_A,
+      requestId: "req-density-1",
+      holdScale: true,
+    });
+    expect(readBrowserGuestViewport(REGISTRATION_A)?.heldFit).toEqual({
+      scale: displayScale,
+      clipped: false,
+    });
+
+    // Hiding preserves the held scale until the matching release arrives.
     setOwnedPlacement(owner, {
       registrationId: REGISTRATION_A,
       instanceId: INSTANCE_A,
@@ -3078,6 +3089,16 @@ describe("persistent browser guest host phone density scaling", () => {
       presented: false,
       viewport: null,
     });
+    expect(webview.style.transform).toBe(`scale(${displayScale / 2.5})`);
+    bridge.emitGuestViewportRequested({
+      registrationId: REGISTRATION_A,
+      requestId: "req-density-1",
+      holdScale: false,
+    });
+    expect(readBrowserGuestViewport(REGISTRATION_A)?.heldFit).toBeNull();
+    expect(webview.style.transform).toBe("scale(0.4)");
+
+    // Draw-holding preserves the logical 390x844 wrapper size.
     bridge.emitGuestDrawHoldRequested({
       holdId: "hold-density-1",
       registrationId: REGISTRATION_A,

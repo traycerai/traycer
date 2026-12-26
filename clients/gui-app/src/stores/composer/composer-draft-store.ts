@@ -1507,15 +1507,34 @@ function publishRestoredComposerDraft(
     notifyDraftLocalEdit(restoredId);
 }
 
+interface BrowserDraftRestoreOptions {
+  readonly current?: () => boolean;
+  readonly ordinaryDeliveryCurrent?: () => boolean;
+  readonly onRecovery?: () => void;
+}
+
+function isBrowserDraftRestoreCurrent(
+  current: (() => boolean) | BrowserDraftRestoreOptions,
+  claim: ChatDraftRestoreClaim,
+): boolean {
+  if (typeof current === "function") {
+    return supportsExclusiveDraftWrites() && current();
+  }
+  if (current.ordinaryDeliveryCurrent !== undefined) {
+    return (
+      claim.kind === "message-delivery" && current.ordinaryDeliveryCurrent()
+    );
+  }
+  return supportsExclusiveDraftWrites() && current.current?.() === true;
+}
+
 /** The journal replays the merged row and its receipt before another
  * grant can consume, edit or restore the same delivery. */
 export async function restoreBrowserComposerDraft(
   address: ChatDraftAddress,
   merge: (content: JsonContent) => JsonContent | null,
   claim: ChatDraftRestoreClaim | null,
-  current:
-    | (() => boolean)
-    | { readonly ordinaryDeliveryCurrent: () => boolean },
+  current: (() => boolean) | BrowserDraftRestoreOptions,
 ): Promise<ComposerDraftRestore> {
   const key = writableChatDraftKey(address);
   const storage = phoneStorage;
@@ -1530,11 +1549,11 @@ export async function restoreBrowserComposerDraft(
     address.chatId !== claim.chatId
   )
     return "refused";
+  const onRecovery =
+    typeof current === "function" ? undefined : current.onRecovery;
   const active = () =>
     draftOwnerLifetimeCurrent(lifetime) &&
-    (typeof current === "function"
-      ? supportsExclusiveDraftWrites() && current()
-      : claim.kind === "message-delivery" && current.ordinaryDeliveryCurrent());
+    isBrowserDraftRestoreCurrent(current, claim);
   if (!active()) return "refused";
   const scope = [
     claim.kind,
@@ -1590,7 +1609,11 @@ export async function restoreBrowserComposerDraft(
   try {
     const result = await requireAccountStorageLock((turn) =>
       turn("save", () =>
-        storage.restore(key, scope, build, { current: active, retry }),
+        storage.restore(key, scope, build, {
+          current: active,
+          retry,
+          onRecovery,
+        }),
       ),
     );
     if (result === "refused" || !draftOwnerLifetimeCurrent(lifetime))

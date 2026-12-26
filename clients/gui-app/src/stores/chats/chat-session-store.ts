@@ -203,6 +203,7 @@ import {
   applyRangeResponse,
   applySkeletonChunk,
   applyWindowedSnapshot,
+  changedPrefixBodies,
   appendLiveRecords,
   bodyInvalidatingOrdinals,
   classifyRewrittenRows,
@@ -1870,6 +1871,15 @@ function countPreSnapshotRetry(
 /** What came of asking for a page: `"waiting"` sent nothing, and may later. */
 export type OlderFocusedRowsRead = "asked" | "waiting" | "done";
 
+export interface RestoringWithdrawnOrigin {
+  readonly messageId: string;
+  readonly timestamp: number;
+  readonly sender: OpenChatQueuedPromptItem["sender"];
+  readonly attachments: ReadonlyArray<Attachment> | null;
+  readonly browserAnnotations: ReadonlyArray<Attachment>;
+  readonly settings: ChatRunSettings | null;
+}
+
 export interface ChatSessionState {
   readonly sendWouldQueue?: boolean;
   readonly pendingTurn?: PendingTurn | null;
@@ -2041,6 +2051,19 @@ export interface ChatSessionState {
    * `peekMessageDeliveryRestoration`.
    */
   readonly messageDelivery: ChatMessageDeliveryV169 | null;
+  /**
+   * The single withdrawn opening in {@link ChatSessionState.messageDelivery}
+   * still being written back into this client's composer, or `null` once the
+   * draft write lands, a visible save-failure action takes over, the delivery
+   * is superseded, or the store is disposed.
+   */
+  readonly restoringWithdrawnMessageId: string | null;
+  /**
+   * Preserved sender, timestamp, and attachment metadata for
+   * {@link ChatSessionState.restoringWithdrawnMessageId} so transcript
+   * projection keeps the row in place without render-time state.
+   */
+  readonly restoringWithdrawnOrigin: RestoringWithdrawnOrigin | null;
   /**
    * A withdrawn opening this client put back in its composer and has not yet
    * told the host about (`messageDeliveryRestored`). Kept until that action is
@@ -3254,6 +3277,12 @@ export interface ChatSessionState {
     restoredHere: boolean,
   ) => void;
   /**
+   * Ends the transcript hold for `messageId`'s withdrawn row when a visible
+   * draft-save failure action takes over, guarded by the current `messageId`,
+   * while leaving the prompt claimable for Retry.
+   */
+  releaseMessageDeliveryRestoreHold: (messageId: string) => void;
+  /**
    * Registers what a mounted composer of this chat would restore into now
    * (`null` while it cannot take a restore), until the returned call; bound
    * in the commit that mounts it, so no frame can find a mounted composer
@@ -4344,6 +4373,118 @@ function messageDeliveryNames(
  * when the host's own removal arrives - on the windowed line that is a reindex
  * and a resnapshot later.
  */
+function fallbackWithdrawnOriginTimestamp(
+  next: Pick<ChatSessionState, "chat" | "messages" | "queue">,
+): number {
+  let afterHistory: number | null = null;
+  for (const row of next.messages) {
+    if (afterHistory === null || row.timestamp > afterHistory) {
+      afterHistory = row.timestamp;
+    }
+  }
+  let beforeQueue: number | null = null;
+  for (const item of next.queue.items) {
+    if (beforeQueue === null || item.createdAt < beforeQueue) {
+      beforeQueue = item.createdAt;
+    }
+  }
+  if (afterHistory !== null && beforeQueue !== null) {
+    return beforeQueue > afterHistory + 1
+      ? afterHistory + 1
+      : (afterHistory + beforeQueue) / 2;
+  }
+  if (beforeQueue !== null) return beforeQueue - 1;
+  if (afterHistory !== null) return afterHistory + 1;
+  return next.chat?.updatedAt ?? next.chat?.createdAt ?? 1;
+}
+
+function originFromSessionSlice(
+  slice: Pick<ChatSessionState, "messages" | "pendingUserMessages" | "queue">,
+  messageId: string,
+): RestoringWithdrawnOrigin | null {
+  const pending = slice.pendingUserMessages.find(
+    (item) => item.messageId === messageId,
+  );
+  if (pending !== undefined) {
+    return {
+      messageId,
+      timestamp: pending.timestamp,
+      sender: pending.sender,
+      attachments: pending.attachments,
+      browserAnnotations: pending.attachments.filter(
+        (attachment) => attachment.kind === "browser-annotation",
+      ),
+      settings: pending.settings,
+    };
+  }
+  for (const row of slice.messages) {
+    if (
+      row.role === "user" &&
+      row.messageId === messageId &&
+      row.message.kind === "user"
+    ) {
+      return {
+        messageId,
+        timestamp: row.timestamp,
+        sender: row.sender,
+        attachments: null,
+        browserAnnotations: row.message.browserAnnotations,
+        settings: null,
+      };
+    }
+  }
+  for (const item of slice.queue.items) {
+    if (
+      item.kind === "prompt" &&
+      item.messageId === messageId &&
+      item.message.kind === "user"
+    ) {
+      return {
+        messageId,
+        timestamp: item.createdAt,
+        sender: item.sender,
+        attachments: null,
+        browserAnnotations: item.message.browserAnnotations,
+        settings: item.settings,
+      };
+    }
+  }
+  return null;
+}
+
+function captureRestoringWithdrawnOrigin(
+  previous: Pick<
+    ChatSessionState,
+    "messages" | "pendingUserMessages" | "queue" | "restoringWithdrawnOrigin"
+  >,
+  next: Pick<
+    ChatSessionState,
+    "access" | "chat" | "messages" | "pendingUserMessages" | "queue"
+  >,
+  restoringId: string | null,
+  fallbackUserId: string | null,
+): RestoringWithdrawnOrigin | null {
+  if (restoringId === null) return null;
+  if (previous.restoringWithdrawnOrigin?.messageId === restoringId) {
+    return previous.restoringWithdrawnOrigin;
+  }
+  return (
+    originFromSessionSlice(previous, restoringId) ??
+    originFromSessionSlice(next, restoringId) ?? {
+      messageId: restoringId,
+      timestamp: fallbackWithdrawnOriginTimestamp(next),
+      sender: {
+        type: "user",
+        userId:
+          next.access?.ownerUserId ?? next.chat?.userId ?? fallbackUserId ?? "",
+      },
+      attachments: null,
+      browserAnnotations: [],
+      settings: null,
+    }
+  );
+}
+
 export function withdrawnMessageDeliveryId(
   delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
@@ -6242,6 +6383,39 @@ function buildChatSessionStore(
   if (inheritedDeliveryRestoreAck !== null) {
     handledMessageDeliveryIds.add(inheritedDeliveryRestoreAck.messageId);
   }
+  const releasedDeliveryRestoreHoldIds = new Set<string>();
+
+  const computeRestoringWithdrawnMessageId = (
+    candidate: Pick<ChatSessionState, "access" | "messageDelivery">,
+  ): string | null => {
+    if (disposed) return null;
+    const delivery = candidate.messageDelivery;
+    if (delivery === null || delivery.state.phase !== "withdrawn") {
+      return null;
+    }
+    const { messageId } = delivery;
+    if (
+      delivery.state.restore === null ||
+      handledMessageDeliveryIds.has(messageId) ||
+      releasedDeliveryRestoreHoldIds.has(messageId) ||
+      !messageDeliveryIsFrom(candidate, options.userId)
+    ) {
+      return null;
+    }
+    if (
+      readPersistedDeliveryRestoreAck(chatDraftScope)?.messageId === messageId
+    ) {
+      handledMessageDeliveryIds.add(messageId);
+      return null;
+    }
+    if (
+      delivery.state.restoreClaimed &&
+      !watchedMessageDeliveryIds.has(messageId)
+    ) {
+      return null;
+    }
+    return messageId;
+  };
 
   /**
    * Send the acknowledgement a restored opening still owes, if it can go now.
@@ -6355,7 +6529,23 @@ function buildChatSessionStore(
         const patch = typeof update === "function" ? update(state) : update;
         if (patch === state) return state;
         const next = { ...state, ...patch };
-        return { ...patch, ...reconcileSendState(state, next) };
+        const restoringId = computeRestoringWithdrawnMessageId(next);
+        const restoringOrigin = captureRestoringWithdrawnOrigin(
+          state,
+          next,
+          restoringId,
+          options.userId,
+        );
+        return {
+          ...patch,
+          ...(restoringId === state.restoringWithdrawnMessageId
+            ? {}
+            : { restoringWithdrawnMessageId: restoringId }),
+          ...(restoringOrigin === state.restoringWithdrawnOrigin
+            ? {}
+            : { restoringWithdrawnOrigin: restoringOrigin }),
+          ...reconcileSendState(state, next),
+        };
       });
       flushHeldStop();
     };
@@ -8948,6 +9138,8 @@ function buildChatSessionStore(
      * duplicate rows.
      */
     let windowedLine = false;
+    // Epoch numbers can be reused by another subscription to the same chat.
+    let suffixStream: number | null = null;
 
     /**
      * The witnessed image-resolution write stream - the directional evidence
@@ -10094,7 +10286,10 @@ function buildChatSessionStore(
       };
     };
 
-    const resetHydration = (interviewEpoch: number | null): void => {
+    const resetHydration = (
+      interviewEpoch: number | null,
+      keep: ReadonlySet<string>,
+    ): void => {
       clearViewportSettle();
       viewportDemandAt = 0;
       clearUpcomingRead();
@@ -10102,7 +10297,14 @@ function buildChatSessionStore(
       pageAheadOwed = true;
       olderPage = null;
       suppressViewportReadAhead = false;
-      clearInFlightHydration();
+      const waiting = inFlightHydrationRequest;
+      if (
+        waiting !== null &&
+        keep.has(waiting.requestId) &&
+        interviewEpoch !== null
+      )
+        awaitHydration({ ...waiting, epoch: interviewEpoch });
+      else clearInFlightHydration();
       pendingTail = null;
       passiveFollowDemands.clear();
       for (const timer of passiveRetryTimers.values())
@@ -10110,11 +10312,17 @@ function buildChatSessionStore(
       passiveRetryTimers.clear();
       servedPrefix = null;
       if (interviewEpoch === null) retiredReads.clear();
-      else
-        for (const id of hydrationRequestMarks.keys())
+      for (const [id, mark] of hydrationRequestMarks) {
+        if (interviewEpoch !== null && keep.has(id)) {
+          if (mark.wait !== null)
+            mark.wait = { ...mark.wait, epoch: interviewEpoch };
+          continue;
+        }
+        if (interviewEpoch !== null)
           retireRangeRead(id, "reset", recovery.range(id)?.declaration ?? null);
-      hydrationRequestMarks.clear();
-      observedTurnWriteMarks.clear();
+        hydrationRequestMarks.delete(id);
+      }
+      if (keep.size === 0) observedTurnWriteMarks.clear();
       // The old requests lose authority at a restream. An unconfirmed
       // decision for the same durable record still needs a compatible body.
       setObservedInterviewEpoch(interviewEpoch);
@@ -11767,6 +11975,18 @@ function buildChatSessionStore(
         read?.declaration ?? null,
         streamClient?.heldRecordsLine() ?? null,
       );
+      // Only a request retained through every intervening bridge can
+      // answer in an older coordinate space. All normal write, identity
+      // and record checks still apply after translating the epoch.
+      const held = recovery.range(range.requestId);
+      if (
+        complete !== null &&
+        held !== undefined &&
+        held.requestedEpoch === complete.epoch &&
+        complete.fromOrdinal >= held.range.fromOrdinal &&
+        complete.fromOrdinal + complete.rowIds.length <= held.range.toOrdinal
+      )
+        return { ...complete, epoch: held.epoch };
       if (complete !== null) return complete;
       if (read !== undefined) heldRecordsStoppedAt = connectionEpoch;
       appLogger.warn(
@@ -13322,8 +13542,11 @@ function buildChatSessionStore(
       } = snapshot;
       const evidence = snapshotInterviewEvidence(before, snapshot);
       const window = applyWindowedSnapshot(
-        before,
+        snapshot.indexSuffix?.base && suffixStream !== connectionEpoch
+          ? { ...before, indexRevisionRebuilding: true }
+          : before,
         {
+          indexSuffix: snapshot.indexSuffix,
           epoch,
           rowCount,
           indexRevision,
@@ -13894,7 +14117,8 @@ function buildChatSessionStore(
       // (`extra` below), and fall back to the legacy shape the discriminator
       // now reports.
       windowedLine = false;
-      resetHydration(null);
+      suffixStream = null;
+      resetHydration(null, new Set());
       rangeRecordCache.clear();
       clearStreamCompletionWatchdog();
       // Not merely unawaited: this line no longer HAS ordinals, so an answer
@@ -15372,6 +15596,62 @@ function buildChatSessionStore(
         : null;
     }
 
+    const ignoreSnapshot = (
+      frame: ChatWindowedSnapshotFrame,
+      heldEpoch: number,
+    ): boolean => {
+      const { indexSuffix, transcriptEpoch, indexRevision } = frame.snapshot;
+      if (indexSuffix?.base && transcriptEpoch <= heldEpoch) {
+        // Only this subscription can identify a duplicate. On reconnect a
+        // new producer may have restarted its counters at the same number.
+        if (suffixStream !== connectionEpoch)
+          requestResnapshotOnceForEpoch(heldEpoch);
+        return true;
+      }
+      return isStaleSnapshotEpoch(heldEpoch, transcriptEpoch, indexRevision);
+    };
+
+    const recoverMissedSuffix = (
+      frame: ChatWindowedSnapshotFrame,
+      window: TranscriptWindow,
+    ): void => {
+      if (frame.snapshot.indexSuffix?.base && window.invalidated)
+        requestResnapshotOnceForEpoch(window.epoch);
+    };
+
+    const crossSnapshotBoundary = (
+      frame: ChatWindowedSnapshotFrame,
+      before: TranscriptWindow,
+      window: TranscriptWindow,
+    ): void => {
+      const suffix = frame.snapshot.indexSuffix;
+      const keepRequests = new Set<string>();
+      if (suffix?.base && !window.invalidated && window.skeletonComplete) {
+        const changed = changedPrefixBodies(before, suffix);
+        for (const [id, mark] of hydrationRequestMarks) {
+          const read = recovery.range(id);
+          if (
+            mark.connectionEpoch === connectionEpoch &&
+            read?.epoch === suffix.base.epoch &&
+            read.range.toOrdinal <= suffix.fromOrdinal &&
+            !changed.some(
+              (at) => at >= read.range.fromOrdinal && at < read.range.toOrdinal,
+            )
+          )
+            keepRequests.add(id);
+        }
+      }
+      if (frame.snapshot.indexRevision === null) {
+        suffixStream = suffix?.base === null ? connectionEpoch : null;
+      }
+      resetHydration(window.epoch, keepRequests);
+      recovery.authorityBoundary({
+        epoch: window.epoch,
+        announcesRebuild: frame.snapshot.indexRevision === null,
+        keepRequests,
+      });
+    };
+
     const callbacks: Omit<ChatStreamCallbacks, "onConnectionStatus"> & {
       readonly applyStatus: (
         event: ChatStreamStatus,
@@ -15558,15 +15838,7 @@ function buildChatSessionStore(
         }
         const { focusedIndex } = frame.snapshot;
         const heldEpoch = heldWindowIn(focusedIndex).epoch;
-        if (
-          isStaleSnapshotEpoch(
-            heldEpoch,
-            frame.snapshot.transcriptEpoch,
-            frame.snapshot.indexRevision,
-          )
-        ) {
-          return;
-        }
+        if (ignoreSnapshot(frame, heldEpoch)) return;
         if (!acceptPoolSnapshot(frame.snapshot)) return;
         forgetRecordsOfOtherIndex(focusedIndex);
         finishOpen("snapshot");
@@ -15685,11 +15957,7 @@ function buildChatSessionStore(
             rebased ||
             window.invalidated)
         ) {
-          resetHydration(window.epoch);
-          recovery.authorityBoundary({
-            epoch: window.epoch,
-            announcesRebuild: frame.snapshot.indexRevision === null,
-          });
+          crossSnapshotBoundary(frame, windowBeforeSnapshot, window);
           // The boundary subsumes the repair obligation, budget included. An
           // authoritative snapshot re-seats the turn's body from the host,
           // which IS the repair the catch-up was asking for - carrying the
@@ -15806,6 +16074,7 @@ function buildChatSessionStore(
           // the new coordinate space with no watchdog at all.
           restartDeadline: frame.snapshot.indexRevision === null || rebased,
         });
+        recoverMissedSuffix(frame, window);
         seatHeldAnswers();
         requestPlannedHydration();
       },
@@ -18294,6 +18563,8 @@ function buildChatSessionStore(
       events: [],
       queue: EMPTY_QUEUE,
       messageDelivery: null,
+      restoringWithdrawnMessageId: null,
+      restoringWithdrawnOrigin: null,
       unacknowledgedDeliveryRestore:
         inheritedDeliveryRestoreAck === null
           ? null
@@ -20298,10 +20569,22 @@ function buildChatSessionStore(
           messageId
         ) {
           handledMessageDeliveryIds.add(messageId);
+          if (state.restoringWithdrawnMessageId === messageId) {
+            set({
+              restoringWithdrawnMessageId: null,
+              restoringWithdrawnOrigin: null,
+            });
+          }
           return null;
         }
         if (withdrawn.restore === null) {
           handledMessageDeliveryIds.add(messageId);
+          if (state.restoringWithdrawnMessageId === messageId) {
+            set({
+              restoringWithdrawnMessageId: null,
+              restoringWithdrawnOrigin: null,
+            });
+          }
           return null;
         }
         if (
@@ -20331,19 +20614,35 @@ function buildChatSessionStore(
         const { messageId, content } = restoration;
         if (handledMessageDeliveryIds.has(messageId)) return;
         handledMessageDeliveryIds.add(messageId);
+        releasedDeliveryRestoreHoldIds.delete(messageId);
         // Arm 5 of the class in {@link forgetRefusedContentBlobAcks}: the host
         // can withdraw an opening for bytes it no longer holds
         // (`missingHashes`), and the resend of this prompt must not trust the
         // memo that said it did.
         forgetRefusedContentBlobAcks(options.hostId, content);
-        const delivery = get().messageDelivery;
+        const currentState = get();
+        const delivery = currentState.messageDelivery;
         const withdrawn =
           delivery?.messageId === messageId ? delivery.state : null;
-        if (!restoredHere || withdrawn?.phase !== "withdrawn") return;
+        if (!restoredHere || withdrawn?.phase !== "withdrawn") {
+          if (currentState.restoringWithdrawnMessageId === messageId) {
+            set({
+              restoringWithdrawnMessageId: null,
+              restoringWithdrawnOrigin: null,
+            });
+          }
+          return;
+        }
         const { reason } = withdrawn;
         // The restoration slot's feedback, spoken the same way: the prompt is
         // back in the composer and this is why.
         set((current) => ({
+          ...(current.restoringWithdrawnMessageId === messageId
+            ? {
+                restoringWithdrawnMessageId: null,
+                restoringWithdrawnOrigin: null,
+              }
+            : {}),
           errorNotices: appendErrorNotice(
             current.errorNotices,
             {
@@ -20356,8 +20655,27 @@ function buildChatSessionStore(
           ),
         }));
       },
+      releaseMessageDeliveryRestoreHold: (messageId) => {
+        if (disposed || get().messageDelivery?.messageId !== messageId) {
+          return;
+        }
+        releasedDeliveryRestoreHoldIds.add(messageId);
+        if (get().restoringWithdrawnMessageId === messageId) {
+          set({
+            restoringWithdrawnMessageId: null,
+            restoringWithdrawnOrigin: null,
+          });
+        }
+      },
       dispose: () => {
         if (disposed) return;
+        releasedDeliveryRestoreHoldIds.clear();
+        if (get().restoringWithdrawnMessageId !== null) {
+          rawSet({
+            restoringWithdrawnMessageId: null,
+            restoringWithdrawnOrigin: null,
+          });
+        }
         stopExchangePeers();
         stopDisplacedRecovery?.();
         stopResumedHandBackReview();
@@ -20413,7 +20731,7 @@ function buildChatSessionStore(
         unsubscribeLiveCompletionAcknowledgements();
         lease.unregister();
         clearBufferedDeltas();
-        resetHydration(null);
+        resetHydration(null, new Set());
         rangeRecordCache.clear();
         recovery.dropAll();
         forgetCatchUpBudget();

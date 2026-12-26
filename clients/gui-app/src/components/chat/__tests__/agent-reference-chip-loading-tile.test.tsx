@@ -1,7 +1,7 @@
 /**
- * A chip for an agent whose live tile is mounted in the visible header but has
- * no current baseline (loading or reconnecting) selects that tile at once, and
- * judges what it then shows against the agent the chip named.
+ * A chip for an agent whose tile is open in the visible header but shows no
+ * current baseline (loading, reconnecting, or not mounted) selects that tile at
+ * once, and judges what it then shows against the agent the chip named.
  */
 import {
   INSTANCE,
@@ -17,7 +17,7 @@ import {
   showSpec,
   tile,
 } from "./agent-reference-chip-loading-tile-harness";
-import { act, screen } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
 
@@ -117,4 +117,29 @@ describe("a chip for an agent whose tile in the visible header has no current ba
 
     expect(screen.queryByText(MISMATCH)).toBeNull();
   });
+});
+
+describe("a chip for an agent whose tile is open in the visible header but was not shown since the app started", () => {
+  it.each([
+    ["says nothing when it shows the agent", OWNER, 0],
+    ["says there that it is a different agent when it is", OTHER_OWNER, 1],
+  ] as const)(
+    "selects that tile, opening and filing nothing, and %s",
+    async (_title, shown, notices) => {
+      const toastError = vi.spyOn(toast, "error");
+      const { chip, chatStreams } = await mountHiddenTile({
+        state: "unmounted",
+        behind: "pane",
+      });
+      expect(chatStreams).toEqual([]);
+
+      await clickToPendingTile(chip);
+      await waitFor(() => expect(chatStreams).toHaveLength(1));
+      await baselineArrives(chatStreams[0], shown);
+
+      expect(screen.queryAllByText(MISMATCH)).toHaveLength(notices);
+      expectNothingOpenedOrFiled();
+      expect(toastError).not.toHaveBeenCalled();
+    },
+  );
 });

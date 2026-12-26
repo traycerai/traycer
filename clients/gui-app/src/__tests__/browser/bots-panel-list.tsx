@@ -110,9 +110,11 @@ const runnerHost = createFixtureRunnerHost();
 // `terminal.rename`.
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
+  "epic.listCloudChats": { major: 1, minor: 6 },
   "epic.setChatArchived": { major: 1, minor: 0 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "epic.listCloudChats": () => ({ chats: [] }),
   "terminal.list": () => ({
     sessions: [
       {
@@ -242,6 +244,8 @@ function makeMeta(): EarlyMetaEpic {
 // A thread row is the person's once someone is signed in. The chats name no
 // owner and no starter, so each counts as theirs through the viewer owning it.
 useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
   profile: {
     userId: VIEWER_ID,
     userName: "Person",
@@ -581,6 +585,8 @@ useAgentActivityStore.setState((state) => {
 });
 
 SESSION.store.setState({
+  chatRecordListAuthoritative: true,
+  snapshotLoaded: true,
   tree: TREE,
   artifacts: ARTIFACTS_SLICE,
   chats: CHATS_SLICE,
