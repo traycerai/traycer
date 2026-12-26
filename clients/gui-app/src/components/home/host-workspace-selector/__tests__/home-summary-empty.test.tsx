@@ -844,7 +844,7 @@ describe("landing workspace summary empty state", () => {
   });
 
   it.each(["inline", "stacked"] as const)(
-    "offers the computer and no folders to a chat that starts with none (%s)",
+    "offers only the computer when the surface forbids choosing folders (%s)",
     (layout) => {
       render(
         <QueryClientProvider

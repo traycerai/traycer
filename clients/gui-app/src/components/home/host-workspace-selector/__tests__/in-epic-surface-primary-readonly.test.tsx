@@ -587,7 +587,7 @@ it("keeps a dispatched new-worktree branch visible while the binding is unchange
   ).toContain("feat-replacement");
 });
 
-it("draws the computer control and no folders for a chat whose task has none", () => {
+it("shows only the computer when the Assistant task excludes folders", () => {
   folderless = true;
 
   renderBoundSurface("chat", true, null, BINDING);

@@ -536,14 +536,17 @@ for (const variant of ["missing", "longLabel"])
     },
   );
 
-test("an explicitly folderless chat has no folder slot", async ({ page }) => {
+test("a restored folderless chat offers Add folder without a folder chip", async ({
+  page,
+}) => {
   await page.goto(fixture("chat-unlabelled-closed") + "?restore&folderless");
   await page.waitForFunction(() => window.__restoreChat !== undefined);
   await page.evaluate(() => window.__restoreChat?.arrive());
   await expect(page.getByText("An earlier message")).toBeVisible();
-  await expect(
-    page
-      .getByTestId("workspace-summary-trigger")
-      .or(page.getByTestId("folder-add")),
-  ).toHaveCount(0, { timeout: 1000 });
+  const add = page.getByRole("button", { name: "Add folder", exact: true });
+  await expect(add).toBeVisible({ timeout: 1000 });
+  await expect(add).toBeEnabled({ timeout: 1000 });
+  await expect(page.getByTestId("workspace-summary-trigger")).toHaveCount(0, {
+    timeout: 1000,
+  });
 });
