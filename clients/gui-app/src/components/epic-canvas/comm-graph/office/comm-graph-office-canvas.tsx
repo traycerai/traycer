@@ -70,6 +70,7 @@ import {
 } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
 import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
+import { CommGraphQuietLine } from "@/components/epic-canvas/comm-graph/comm-graph-quiet-line";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { OFFICE_ENVELOPE_TINTS } from "@/components/epic-canvas/comm-graph/office/office-envelope-tints";
 import { officePipColor } from "@/components/epic-canvas/comm-graph/office/office-pip-color";
@@ -4549,6 +4550,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
             role="img"
             aria-label="Office view of the communication graph"
           />
+          <CommGraphQuietLine shownAgentIds={agentIds} />
           {/*
           The mode toggle is passed in already positioned for this row by the
           tile - it pins itself to the corner in the node graph, which has no

@@ -67,6 +67,7 @@ import {
   type CommGraphFlowEdge,
 } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
 import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
+import { CommGraphQuietLine } from "@/components/epic-canvas/comm-graph/comm-graph-quiet-line";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
 import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
@@ -798,6 +799,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             <Background />
             <Controls showInteractive={false} />
           </ReactFlow>
+          <CommGraphQuietLine shownAgentIds={agentIds} />
           {modeToggle}
         </div>
       </CommGraphNoticeFrame>

@@ -568,9 +568,11 @@ export function CommGraphTile(props: CommGraphTileProps) {
   );
 
   const notice = <CommGraphNotice epicId={node.epicId} held={held} />;
-  // Not `agents`: where nobody has a place, the bar still leads to a position
-  // that shows somebody.
-  if (epicAgents.length === 0 && !hasChats && held.events.length === 0) {
+  const hasMessages =
+    held.events.length > 0 || held.older === "more" || held.newer === "more";
+  // Not `agents`: where nobody has a place, the canvas still holds an open
+  // detail panel, and the bar leads to a position that shows somebody.
+  if (epicAgents.length === 0 && !hasChats && !hasMessages) {
     return <EmptyCommGraph tileInstanceId={node.instanceId} notice={notice} />;
   }
 

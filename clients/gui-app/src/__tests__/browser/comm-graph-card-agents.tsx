@@ -51,9 +51,11 @@ import "@/index.css";
  * a task whose chat list holds the bots "Lead" and "Reviewer".
  *
  * `?feed=` picks the messages: `worker` (a worker known only by its card),
- * `peer` (messages to another task), `long` (a long history) or `none`.
- * `?older=more` says older messages exist. `?view=office` draws the office. The
- * button takes the worker's messages out of the feed.
+ * `peer` (messages to another task), `long` (a long history), `strangers`
+ * (messages between nobody of this task) or `none`. `?older=more` says older
+ * messages exist. `?view=office` draws the office, in the view `?office=`
+ * names. `?list=none` empties the chat list. One button takes the worker's
+ * messages out of the feed, the other brings new ones.
  */
 
 const EPIC_ID = "comm-graph-card-agents-epic";
@@ -95,7 +97,9 @@ const SESSION: OpenedStoreForTest = openFixtureSession({
 });
 handleHostIds.set(SESSION, HOST_ID);
 
-const CHATS = [
+const QUERY = new URLSearchParams(window.location.search);
+
+const LISTED = [
   chatProjection(LEAD_ID, {
     title: "Lead",
     hostId: HOST_ID,
@@ -111,6 +115,7 @@ const CHATS = [
     createdAt: 2,
   }),
 ];
+const CHATS = QUERY.get("list") === "none" ? [] : LISTED;
 
 SESSION.store.setState({
   hostTransportStatus: "open",
@@ -179,11 +184,14 @@ const FEEDS: ReadonlyMap<string, ReadonlyArray<CommGraphEvent>> = new Map([
       message(index + 1, LEAD_ID, REVIEWER_ID, null),
     ),
   ],
+  ["strangers", [message(1, "stranger", "another-stranger", null)]],
   ["none", []],
 ]);
 
-const QUERY = new URLSearchParams(window.location.search);
 const OFFICE = QUERY.get("view") === "office";
+const OFFICE_VIEW =
+  Object.values(OFFICE_VIEWS).find((view) => view.id === QUERY.get("office")) ??
+  OFFICE_VIEWS.floor;
 const OLDER = QUERY.get("older") === "more" ? "more" : "end";
 
 const runnerHost = new MockRunnerHost({
@@ -250,7 +258,7 @@ function Graph(props: {
     readsModels: OFFICE,
   });
   const projection = useCommGraphTimelineProjection(EPIC_ID, held, rows, {
-    nodes: known.nodes,
+    nodes: known.placeableNodes,
     namedOnlyIds: known.namedOnlyIds,
     foreignEndOf: known.foreignEndOf,
   });
@@ -289,7 +297,7 @@ function Graph(props: {
     <CommGraphOfficeCanvas
       {...canvasProps}
       view={{ ...DEFAULT_COMM_GRAPH_VIEW, mode: "office" }}
-      officeView={OFFICE_VIEWS.floor}
+      officeView={OFFICE_VIEW}
       ready={projection.placedAgents.length > 0}
       onRegisterFlush={noop}
       viewPicker={null}
@@ -332,6 +340,18 @@ export function CommGraphCardAgentsFixture(): ReactNode {
                       }
                     >
                       Drop the worker's messages
+                    </button>
+                    <button
+                      type="button"
+                      className="self-start px-2"
+                      onClick={() =>
+                        setEvents((now) => [
+                          ...now,
+                          message(now.length + 1, LEAD_ID, WORKER_ID, null),
+                        ])
+                      }
+                    >
+                      Bring the worker's messages
                     </button>
                     <div className="min-h-0 min-w-0 flex-1">
                       <Graph events={events} />

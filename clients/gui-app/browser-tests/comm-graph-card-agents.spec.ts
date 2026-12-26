@@ -14,6 +14,7 @@ const standIns = (page: Page) =>
   page.getByTestId(/^comm-graph-peer-task-node-/);
 const edges = (page: Page) => canvas(page).locator(".react-flow__edge");
 const agentPanel = (page: Page) => page.getByTestId("comm-graph-agent-panel");
+const quietLine = (page: Page) => page.getByTestId("comm-graph-quiet-line");
 const olderNote = (page: Page) =>
   page.getByText("Earlier messages are not loaded");
 
@@ -84,12 +85,7 @@ test.describe("communication graph agents known only by their cards", () => {
     await openPage(page, "?feed=worker");
     const worker = node(page, WORKER);
     await expect(worker).toBeInViewport({ ratio: 1 });
-    const area = await boxOf(canvas(page));
-    const box = await boxOf(worker);
-    expect(box.x).toBeGreaterThanOrEqual(area.x);
-    expect(box.y).toBeGreaterThanOrEqual(area.y);
-    expect(box.x + box.width).toBeLessThanOrEqual(area.x + area.width);
-    expect(box.y + box.height).toBeLessThanOrEqual(area.y + area.height);
+    await expectInside(worker, canvas(page));
     await expect(worker.getByText("Card worker")).toBeVisible();
     const mark = await boxOf(worker.getByTestId("worker-mark"));
     expect(mark.width).toBeGreaterThan(8);
@@ -201,6 +197,75 @@ test.describe("communication graph agents known only by their cards", () => {
     await expect(olderNote(page)).toHaveCount(0);
   });
 
+  test("a drag that starts on the line saying nobody is there moves the graph", async ({
+    page,
+  }) => {
+    await openPage(page, "?feed=strangers&list=none");
+    const line = quietLine(page);
+    await expectInside(line, canvas(page));
+    expect(await isOnTop(line)).toBe(true);
+    const viewport = canvas(page).locator(".react-flow__viewport");
+    const before = await viewport.evaluate(
+      (element) => element.style.transform,
+    );
+
+    const from = await centreOf(line);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 120, from.y + 80, { steps: 8 });
+    await page.mouse.up();
+
+    await expect
+      .poll(() => viewport.evaluate((element) => element.style.transform))
+      .not.toBe(before);
+  });
+
+  test("the office says over its drawing that nobody is there", async ({
+    page,
+  }) => {
+    await openPage(page, "?feed=strangers&list=none&view=office");
+    const line = quietLine(page);
+    await expectInside(
+      line,
+      page.getByRole("img", {
+        name: "Office view of the communication graph",
+      }),
+    );
+    expect(await isOnTop(line)).toBe(true);
+  });
+
+  test("the first agent to arrive is in view", async ({ page }) => {
+    await openPage(page, "?feed=strangers&list=none");
+    await expect(quietLine(page)).toBeVisible();
+
+    await page
+      .getByRole("button", { name: "Bring the worker's messages" })
+      .click();
+
+    await expect(node(page, WORKER)).toBeInViewport({ ratio: 1 });
+    await expect(quietLine(page)).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const area = await boxOf(canvas(page));
+        const box = await boxOf(node(page, WORKER));
+        return (
+          box.x >= area.x &&
+          box.y >= area.y &&
+          box.x + box.width <= area.x + area.width &&
+          box.y + box.height <= area.y + area.height
+        );
+      })
+      .toBe(true);
+    // The only agent, so the graph frames its node in the middle of the canvas.
+    await expect
+      .poll(async () => {
+        const area = await centreOf(canvas(page));
+        const agent = await centreOf(canvas(page).locator(".react-flow__node"));
+        return Math.hypot(agent.x - area.x, agent.y - area.y);
+      })
+      .toBeLessThan(2);
+  });
+
   test("the office names the model of a listed agent and none of a card worker", async ({
     page,
   }) => {
@@ -222,6 +287,33 @@ test.describe("communication graph agents known only by their cards", () => {
     await expect(card).not.toContainText("model");
   });
 });
+
+/**
+ * Whether `locator` is what is painted at its own middle. The quiet line lets
+ * the pointer through, so it takes it for the length of the look.
+ */
+function isOnTop(locator: Locator): Promise<boolean> {
+  return locator.evaluate((element) => {
+    if (!(element instanceof HTMLElement)) return false;
+    const box = element.getBoundingClientRect();
+    element.style.pointerEvents = "auto";
+    const hit = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2,
+    );
+    element.style.pointerEvents = "";
+    return element.contains(hit);
+  });
+}
+
+async function expectInside(inner: Locator, outer: Locator): Promise<void> {
+  const area = await boxOf(outer);
+  const box = await boxOf(inner);
+  expect(box.x).toBeGreaterThanOrEqual(area.x);
+  expect(box.y).toBeGreaterThanOrEqual(area.y);
+  expect(box.x + box.width).toBeLessThanOrEqual(area.x + area.width);
+  expect(box.y + box.height).toBeLessThanOrEqual(area.y + area.height);
+}
 
 /**
  * Puts the mouse on the character of agent `id` and returns what the office
