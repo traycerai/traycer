@@ -4606,7 +4606,7 @@ function relayHandoffFrame<
     .strict();
 }
 
-export const browserScreencastServerFrameSchema = lazySchema(() =>
+const browserScreencastServerFrameV215Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     browserScreencastOfferSchema.extend({
       // Only for a planned relay change. Keep displaying the named peer.
@@ -4620,6 +4620,16 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
       catchUpMs: z.number().int().min(0).max(45_000),
     }),
     relayHandoffFrame("relayCancel"),
+  ]),
+);
+export const browserScreencastServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserScreencastViewportEpochSchema.extend({
+      touchPictures: z.literal("video").optional(),
+    }),
+    ...withoutArms(browserScreencastServerFrameV215Schema.options, [
+      browserScreencastViewportEpochSchema,
+    ]),
   ]),
 );
 export type BrowserScreencastServerFrame = z.infer<
@@ -5227,12 +5237,36 @@ const browserScreencastClientFrameV214Schema = lazySchema(() =>
       .strict(),
   ]),
 );
-export const browserScreencastClientFrameSchema = lazySchema(() =>
+const browserScreencastClientFrameV215Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastClientFrameV214Schema.options,
     relayHandoffFrame("relayReady"),
     relayHandoffFrame("relayPromoted"),
     relayHandoffFrame("relayCancel"),
+  ]),
+);
+/** Two JPEG images in the binary companion. The original start owns its
+ * sequence. This message neither advances nor acknowledges that sequence. */
+export const BROWSER_TOUCH_PICTURE_LIMIT = 40_000;
+export const browserTouchPictureSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("touchPicture"),
+      hasBinaryPayload: z.literal(true),
+      armEpoch: z.number().int().nonnegative(),
+      startSeq: z.number().int().nonnegative(),
+      touchId: z.number().int().nonnegative(),
+      negotiationId: z.number().int().nonnegative().nullable(),
+      displayHeight: z.number().positive().max(32768),
+      stripBytes: z.number().int().positive().lt(BROWSER_TOUCH_PICTURE_LIMIT),
+    })
+    .strict(),
+);
+export type BrowserTouchPicture = z.infer<typeof browserTouchPictureSchema>;
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastClientFrameV215Schema.options,
+    browserTouchPictureSchema,
   ]),
 );
 export type BrowserScreencastClientFrame = z.infer<
@@ -5478,6 +5512,18 @@ export const browserScreencastV215 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV215Schema,
+  clientFrameSchema: browserScreencastClientFrameV215Schema,
+});
+
+export const BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR = 16;
+export const browserScreencastV216 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,

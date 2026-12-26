@@ -35,9 +35,9 @@ export interface DecodedVideoGeometry {
   readonly pageNamed: () => void;
   /** The document became visible or hidden. */
   readonly visibilityChanged: () => void;
-  /** Covered, and only the host's mark of the current page ends that. */
+  /** Whether input still needs a mark for the current page. */
   readonly awaitsNamedPage: () => boolean;
-  readonly changeEpoch: () => void;
+  readonly changeEpoch: (sameSurface: boolean) => void;
   readonly changeSelection: () => void;
   readonly beforeInput: () => void;
   readonly canSnapshot: (video: HTMLVideoElement) => boolean;
@@ -55,10 +55,10 @@ export function decodedVideoGeometry(options: {
   readonly pagePicture: () => PagePicture;
   /** Whether the engine draws the element, and so reports its pictures. */
   readonly drawn: () => boolean;
-  /** Whether a drawn picture is covered only because of `pagePicture`. */
+  /** Whether a drawn picture awaits only `pagePicture` for input. */
   readonly onHeld: (held: boolean) => void;
   readonly onUsable: () => void;
-  readonly onMismatch: () => void;
+  readonly onMismatch: (keepVideo: boolean) => void;
 }): DecodedVideoGeometry {
   const { video, media, plane } = options;
   // Only an unpresented sample may cross the next epoch boundary. A
@@ -66,6 +66,7 @@ export function decodedVideoGeometry(options: {
   let sample: "none" | "pending" | "accepted" = "none";
   let pendingLayout: Size | null = null;
   let rejected = false;
+  let awaitingPage = false;
   let lastFrame: VideoFrameCallbackMetadata | null = null;
   // The latest `presentedFrames` of any callback, also of a refused one.
   let presentedFrames: number | null = null;
@@ -124,16 +125,18 @@ export function decodedVideoGeometry(options: {
   };
 
   const reject = (blockInput: boolean): void => {
+    awaitingPage = false;
     rejected = true;
     if (plane !== null && !plane.noteIncompatibleFrame(media)) return;
     // A compositor can paint before JS sees the callback. Hide immediately
     // on detection, without waiting for the next React commit.
     video.style.opacity = "0";
-    if (blockInput) options.onMismatch();
+    if (blockInput) options.onMismatch(false);
   };
 
   const recheck = (): void => {
-    if (sample === "none" || video.srcObject !== media) return;
+    if ((sample === "none" && !awaitingPage) || video.srcObject !== media)
+      return;
     if (!compatible()) {
       if (sample === "accepted") sample = "none";
       reject(true);
@@ -144,6 +147,7 @@ export function decodedVideoGeometry(options: {
       (plane !== null && !plane.noteVideoFrame(media, lastFrame))
     )
       return;
+    awaitingPage = false;
     sample = "accepted";
     pendingLayout = null;
     if (rejected) video.style.removeProperty("opacity");
@@ -272,6 +276,25 @@ export function decodedVideoGeometry(options: {
     noteHold();
   };
 
+  // A page change retires the input sample. The live track can still
+  // paint while the viewer waits for the next page on the same surface.
+  const retirePageSample = (sameSurface: boolean): void => {
+    if (awaitingPage) {
+      if (!sameSurface || !compatible()) reject(true);
+      return;
+    }
+    if (
+      sameSurface &&
+      sample === "accepted" &&
+      compatible() &&
+      plane?.expectPageFrame(media) === true
+    ) {
+      sample = "none";
+      awaitingPage = true;
+      options.onMismatch(true);
+    }
+  };
+
   const leavePage = (): void => {
     pageReached = false;
     unreportedDecode = false;
@@ -285,6 +308,10 @@ export function decodedVideoGeometry(options: {
       onScreen = { metadata, counted: countsAsLater(metadata) };
       unreportedDecode = false;
       if (!showsPage(onScreen)) {
+        if (awaitingPage) {
+          lastFrame = metadata;
+          recheck();
+        }
         // Taken without its timestamp while undrawn, and now known to be of
         // the page before.
         if (usesMark() && !pageReached && sample === "accepted") {
@@ -303,7 +330,7 @@ export function decodedVideoGeometry(options: {
         intrinsic(event);
       else recheck();
     },
-    changeEpoch: () => {
+    changeEpoch: (sameSurface) => {
       if (video.srcObject !== media) return;
       // The initial layout can arrive after an idle decode. Later layouts
       // may inherit only a pending sample that raced its matching viewport.
@@ -314,6 +341,7 @@ export function decodedVideoGeometry(options: {
       }
       recordBoundary();
       leavePage();
+      retirePageSample(sameSurface);
       if (sample === "none") {
         pageNamed();
         return;
@@ -351,7 +379,7 @@ export function decodedVideoGeometry(options: {
       noteHold();
     },
     beforeInput: () => {
-      if (sample === "accepted") recheck();
+      if (sample === "accepted" || awaitingPage) recheck();
     },
     recheck,
     pageNamed,

@@ -7,11 +7,11 @@ import {
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
 describe("browser.screencast@2.15 relay handoff contract", () => {
-  it("registers 2.15 as the latest minor while preserving 2.14", () => {
+  it("preserves the 2.14 and 2.15 contracts on 2.16", () => {
     const line = hostStreamRpcRegistry["browser.screencast"][2];
 
     expect(BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR).toBe(15);
-    expect(line.latestMinor).toBe(BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR);
+    expect(line.latestMinor).toBe(16);
     expect(line.versions[15]?.contract).toBe(browserScreencastV215);
     expect(line.versions[14]?.contract).toBe(browserScreencastV214);
     expect(browserScreencastV215.schemaVersion).toEqual({

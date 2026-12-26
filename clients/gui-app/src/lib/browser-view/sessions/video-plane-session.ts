@@ -77,6 +77,8 @@ export interface VideoPlaneSession {
     source: MediaStream,
     metadata: VideoFrameCallbackMetadata | null,
   ) => boolean;
+  /** Expect a fresh page on the same surface, with the normal playback deadline. */
+  readonly expectPageFrame: (source: MediaStream) => boolean;
   /** Withdraw this stream until its next usable frame or the playback deadline. */
   readonly noteIncompatibleFrame: (source: MediaStream) => boolean;
   /** Retires the peer and resets round numbering for the next attachment. */
@@ -120,7 +122,7 @@ export function createVideoPlaneSession(options: {
   const { entry } = media;
   /** Local playback identity. An on-wire ID can outlive its decoded stream. */
   let liveRound: { readonly stream: MediaStream } | null = null;
-  let awaitingRecovery = false;
+  let recovery: "page" | "size" | null = null;
   let deadlineRound: number | null = null;
   let waitingForFirstFrame = false;
   let cancelDeadline: (() => void) | null = null;
@@ -179,7 +181,7 @@ export function createVideoPlaneSession(options: {
         deadlineRound = null;
         // Only a connected media path can establish a playback failure.
         // Before the path opens, let the broker try the relay.
-        if (awaitingRecovery) entry.reportFailure("frames-stopped");
+        if (recovery !== null) entry.reportFailure("frames-stopped");
         else
           entry.reportFailure(
             waitingForFirstFrame ? "no-first-frame" : "connection-failed",
@@ -332,7 +334,7 @@ export function createVideoPlaneSession(options: {
     if (snapshot.stream !== measuredStream) {
       if (measuredStream !== null) clearDeadline();
       measuredStream = snapshot.stream;
-      awaitingRecovery = false;
+      recovery = null;
       liveRound =
         snapshot.stream !== null &&
         options.isPresentedReplacement?.(snapshot.stream)
@@ -347,7 +349,10 @@ export function createVideoPlaneSession(options: {
     syncDeadline(snapshot);
     syncStatsTimer(snapshot);
     if (snapshot.phase === "streaming") {
-      onChange({ media: snapshot.stream, active: isLive(snapshot) });
+      onChange({
+        media: snapshot.stream,
+        active: isLive(snapshot) || recovery === "page",
+      });
       return;
     }
     onChange(NO_VIDEO_VIEW);
@@ -390,14 +395,29 @@ export function createVideoPlaneSession(options: {
         sdpMLineIndex: frame.sdpMLineIndex,
       });
     },
+    expectPageFrame: (source) => {
+      if (
+        closed ||
+        liveRound?.stream !== source ||
+        entry.getSnapshot().stream !== source
+      )
+        return false;
+      // A live surface can still have a first-decode report queued behind
+      // signaling. That report must refer to the replacement page.
+      entry.withdrawDecodedFrame(port, source);
+      liveRound = null;
+      recovery = "page";
+      publish();
+      return true;
+    },
     noteIncompatibleFrame: (source) => {
       if (closed || entry.getSnapshot().stream !== source) return false;
       entry.withdrawDecodedFrame(port, source);
       // Before first paint the startup deadline is already running. Later
       // mismatches get one recovery window, even on a busy stream.
-      if (liveRound?.stream === source) {
+      if (liveRound?.stream === source || recovery === "page") {
         liveRound = null;
-        awaitingRecovery = true;
+        recovery = "size";
         publish();
       }
       return true;
@@ -418,7 +438,7 @@ export function createVideoPlaneSession(options: {
       // host's restart deadline. The latch keeps this idempotent.
       entry.reportFirstDecodedFrame();
       if (liveRound?.stream !== source) {
-        awaitingRecovery = false;
+        recovery = null;
         liveRound = { stream: source };
         publish();
       }

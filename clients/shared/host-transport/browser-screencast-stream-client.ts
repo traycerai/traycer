@@ -1,6 +1,7 @@
 import {
   browserScreencastServerFrameSchema,
   browserScreencastV214,
+  browserScreencastV215,
   BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
   browserScreencastServerFrameV25Schema,
   browserScreencastServerFrameV26Schema,
@@ -10,6 +11,9 @@ import {
   BROWSER_SCREENCAST_FIELD_HINTS_MINOR,
   BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
   BROWSER_SCREENCAST_LONG_TYPING_MINOR,
+  BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
+  BROWSER_TOUCH_PICTURE_LIMIT,
+  type BrowserTouchPicture,
   BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
   BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
@@ -61,6 +65,7 @@ export type BrowserScreencastStreamClientOptions =
  */
 export class BrowserScreencastStreamClient {
   private readonly session: IStreamSession;
+  private live = false;
   private readonly callbacks: BrowserScreencastStreamCallbacks;
   private closed: boolean;
 
@@ -73,11 +78,34 @@ export class BrowserScreencastStreamClient {
       this.handleServerFrame(envelope, binaryPayload);
     });
     this.session.onStatusChange((status, reason, retryCause, continuity) => {
+      this.live = status === "open";
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
     });
   }
 
+  servesTouchPictures(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      !this.closed &&
+      version?.major === 2 &&
+      version.minor >= BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR
+    );
+  }
+
+  sendTouchPicture(header: BrowserTouchPicture, bytes: Uint8Array): boolean {
+    if (
+      !this.live ||
+      !this.servesTouchPictures() ||
+      bytes.length > BROWSER_TOUCH_PICTURE_LIMIT ||
+      bytes.length <= header.stripBytes
+    )
+      return false;
+    this.session.sendClientFrame(header, bytes);
+    return true;
+  }
+
   sendClientFrame(frame: BrowserScreencastClientFrame): void {
+    if (frame.kind === "touchPicture") return;
     if (this.closed) return;
     const version = this.session.getNegotiatedSchemaVersion();
     if (
@@ -299,19 +327,21 @@ export class BrowserScreencastStreamClient {
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const schema = this.servesRelayHandoff()
+    const schema = this.servesTouchPictures()
       ? browserScreencastServerFrameSchema
-      : this.servesVideoMarks()
-        ? browserScreencastV214.serverFrameSchema
-        : this.servesTouchGestures()
-          ? browserScreencastServerFrameV28Schema
-          : this.servesFieldHints()
-            ? browserScreencastServerFrameV27Schema
-            : this.supportsNativeTouch()
-              ? browserScreencastServerFrameV26Schema
-              : this.servesComposition()
-                ? browserScreencastServerFrameV25Schema
-                : browserScreencastServerFrameV22Schema;
+      : this.servesRelayHandoff()
+        ? browserScreencastV215.serverFrameSchema
+        : this.servesVideoMarks()
+          ? browserScreencastV214.serverFrameSchema
+          : this.servesTouchGestures()
+            ? browserScreencastServerFrameV28Schema
+            : this.servesFieldHints()
+              ? browserScreencastServerFrameV27Schema
+              : this.supportsNativeTouch()
+                ? browserScreencastServerFrameV26Schema
+                : this.servesComposition()
+                  ? browserScreencastServerFrameV25Schema
+                  : browserScreencastServerFrameV22Schema;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       // Issue paths only - a `dialogOpened` frame carries page-authored text

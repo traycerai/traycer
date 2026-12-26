@@ -283,7 +283,25 @@ function emitLogicalViewport(
         kind: "viewportEpoch",
         hasBinaryPayload: false,
         epoch,
+        ...(liveStream().negotiatedSchemaVersion?.minor === 16
+          ? { touchPictures: "video" }
+          : {}),
         logicalViewport: { width, height, dpr },
+      },
+      null,
+    );
+  });
+}
+
+function emitVideoMark(epoch: number, rtpTimestamp: number | null): void {
+  act(() => {
+    liveStream().emit(
+      {
+        kind: "videoMark",
+        hasBinaryPayload: false,
+        epoch,
+        negotiationId: 1,
+        rtpTimestamp,
       },
       null,
     );
@@ -814,23 +832,36 @@ describe("BrowserPeekTile video plane", () => {
     ]);
   });
 
-  it("falls back on the original deadline when another document has the same viewport", async () => {
+  it("keeps live video until the original no-frame deadline across repeated same-size epochs", async () => {
     vi.useFakeTimers();
+    const callbacks = installQueuedVideoFrameCallbacks();
     renderTile();
     await offer(1, "video");
     emitLogicalViewport(9, 360, 640, 2);
     const video = attachTrack(0);
     markDecodedSize(video, 720, 1280);
-    decodeFrame(video);
+    emitVideoMark(9, null);
+    presentAt(video, callbacks, 1, performance.now());
     expect(video.className).not.toContain("opacity-0");
+
     emitLogicalViewport(10, 360, 640, 2);
-    expect(video.className).toContain("opacity-0");
+    emitVideoMark(10, null);
+    presentAt(video, callbacks, 2, performance.now());
+    expect(video.className).not.toContain("opacity-0");
+    expect(loaderShown()).toBe(false);
     act(() => {
       vi.advanceTimersByTime(10000);
     });
     emitLogicalViewport(11, 360, 640, 2);
+    emitVideoMark(11, null);
+    expect(video.className).not.toContain("opacity-0");
     act(() => {
-      vi.advanceTimersByTime(5000);
+      vi.advanceTimersByTime(4999);
+    });
+    expect(planeStates(liveStream()).at(-1)).toMatchObject({ state: "live" });
+    expect(video.className).not.toContain("opacity-0");
+    act(() => {
+      vi.advanceTimersByTime(1);
     });
     expect(planeStates(liveStream()).at(-1)).toMatchObject({
       state: "failed",
@@ -1040,29 +1071,26 @@ describe("BrowserPeekTile video plane", () => {
 
   it.each([
     {
-      outcome: "stays covered",
+      outcome: "stays input-gated",
       qualityCount: 14,
       reportsReceiveTime: true,
-      covered: true,
       firstTap: [],
     },
     {
       outcome: "opens",
       qualityCount: 14,
       reportsReceiveTime: false,
-      covered: false,
       firstTap: EPOCH_TEN_TAP,
     },
     {
       outcome: "opens",
       qualityCount: 7,
       reportsReceiveTime: true,
-      covered: false,
       firstTap: EPOCH_TEN_TAP,
     },
   ])(
     "$outcome on a picture received before the epoch message and shown after it (quality count $qualityCount at picture 7, receive time reported: $reportsReceiveTime)",
-    async ({ qualityCount, reportsReceiveTime, covered, firstTap }) => {
+    async ({ qualityCount, reportsReceiveTime, firstTap }) => {
       vi.useFakeTimers();
       const callbacks = installQueuedVideoFrameCallbacks();
       renderTile();
@@ -1095,7 +1123,7 @@ describe("BrowserPeekTile video plane", () => {
       });
 
       present(8, beforeMessage);
-      expect(loaderShown()).toBe(covered);
+      expect(loaderShown()).toBe(false);
       clickTile(button);
       expect(pointerFrames()).toMatchObject(firstTap);
 
@@ -1136,7 +1164,8 @@ describe("BrowserPeekTile video plane", () => {
         fireEvent.timeUpdate(video);
         clickTile(button);
         expect(pointerFrames()).toEqual([]);
-        expect(video.className).toContain("opacity-0");
+        expect(video.className).not.toContain("opacity-0");
+        expect(loaderShown()).toBe(false);
       }
       advance(4);
       fireEvent.timeUpdate(video);
@@ -1169,7 +1198,8 @@ describe("BrowserPeekTile video plane", () => {
       vi.advanceTimersByTime(10000);
     });
     fireEvent.timeUpdate(video);
-    expect(video.className).toContain("opacity-0");
+    expect(video.className).not.toContain("opacity-0");
+    expect(loaderShown()).toBe(false);
     act(() => {
       vi.advanceTimersByTime(5000);
     });
@@ -3546,21 +3576,6 @@ describe("BrowserPeekTile video plane", () => {
   });
 
   describe("the host's mark of each page's first picture", () => {
-    function emitVideoMark(epoch: number, rtpTimestamp: number | null): void {
-      act(() => {
-        liveStream().emit(
-          {
-            kind: "videoMark",
-            hasBinaryPayload: false,
-            epoch,
-            negotiationId: 1,
-            rtpTimestamp,
-          },
-          null,
-        );
-      });
-    }
-
     function marksAskedFor(): Array<Record<string, unknown>> {
       return liveStream().sentFrames.filter(
         (frame) => frame.kind === "videoMarkNeeded",
@@ -3617,37 +3632,101 @@ describe("BrowserPeekTile video plane", () => {
 
     function expectTapAt(button: HTMLElement, viewportEpoch: number): void {
       clickTile(button);
-      expect(pointerFrames()).toMatchObject([
+      expect(pointerFrames().slice(-2)).toMatchObject([
         { type: "down", viewportEpoch },
         { type: "up", viewportEpoch },
       ]);
     }
 
-    it("keeps an old picture covered after the epoch, however high its counters, until the named one", async () => {
-      const { video, callbacks, button } = await showingPage();
-      emitLogicalViewport(10, 360, 640, 2);
+    it("keeps live same-size video visible while repeated epochs gate input until an unstamped mark", async () => {
+      const { video, callbacks } = await attachedAtEpochNine();
+      paintJpeg(1, [1, 2, 3]);
+      const jpeg = screencastImage();
+      if (jpeg === null) throw new Error("expected the JPEG fallback");
+      paintImage(jpeg);
+      emitVideoMark(9, 1_000);
+      draw(video, callbacks, 1, 1_000);
+      expect(jpeg.hidden).toBe(true);
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
 
-      draw(video, callbacks, 50, 1_500);
-      expect(loaderShown()).toBe(true);
+      emitLogicalViewport(10, 360, 640, 2);
+      expect(video.className).not.toContain("opacity-0");
+      expect(jpeg.hidden).toBe(true);
+      expect(loaderShown()).toBe(false);
       emitVideoMark(10, 2_000);
-      draw(video, callbacks, 51, 1_999);
-      expect(loaderShown()).toBe(true);
+      draw(video, callbacks, 50, 1_999);
+      expect(video.className).not.toContain("opacity-0");
+      expect(jpeg.hidden).toBe(true);
       clickTile(button);
       expect(pointerFrames()).toEqual([]);
-
-      draw(video, callbacks, 52, 2_000);
+      draw(video, callbacks, 51, 2_000);
+      expect(video.className).not.toContain("opacity-0");
+      expect(jpeg.hidden).toBe(true);
       expect(loaderShown()).toBe(false);
       expectTapAt(button, 10);
+
+      emitLogicalViewport(11, 360, 640, 2);
+      expect(video.className).not.toContain("opacity-0");
+      expect(jpeg.hidden).toBe(true);
+      draw(video, callbacks, 52, undefined);
+      clickTile(button);
+      expect(pointerFrames().slice(-2)).toMatchObject([
+        { type: "down", viewportEpoch: 10 },
+        { type: "up", viewportEpoch: 10 },
+      ]);
+
+      emitVideoMark(11, null);
+      draw(video, callbacks, 53, undefined);
+      expect(video.className).not.toContain("opacity-0");
+      expect(jpeg.hidden).toBe(true);
+      expect(loaderShown()).toBe(false);
+      const beforeUnstampedEpochElevenTap = pointerFrames().length;
+      expectTapAt(button, 11);
+      expect(pointerFrames()).toHaveLength(beforeUnstampedEpochElevenTap + 2);
+
+      emitLogicalViewport(12, 360, 640, 2);
+      const beforeEpochTwelveTap = pointerFrames().length;
+      clickTile(button);
+      expect(pointerFrames()).toHaveLength(beforeEpochTwelveTap);
+      emitLogicalViewport(12, 640, 360, 2);
+      markDecodedSize(video, 1_280, 720);
+      act(() => {
+        fireEvent(video, new Event("resize"));
+      });
+      expect(video.className).toContain("opacity-0");
+      expect(jpeg.hidden).toBe(false);
+      clickTile(button);
+      expect(pointerFrames()).toHaveLength(beforeEpochTwelveTap);
+      emitVideoMark(12, 4_000);
+      draw(video, callbacks, 55, 4_000);
+      expect(video.className).not.toContain("opacity-0");
+      expect(jpeg.hidden).toBe(true);
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 12);
+
+      emitVideoMark(13, 5_000);
+      draw(video, callbacks, 56, 5_000);
+      emitLogicalViewport(13, 640, 360, 2);
+      expect(video.className).not.toContain("opacity-0");
+      expect(jpeg.hidden).toBe(true);
+      expect(loaderShown()).toBe(false);
+      expectTapAt(button, 13);
     });
 
-    it("takes the named picture already on screen when its mark arrives", async () => {
+    it("takes the named picture already on screen without covering live same-size video", async () => {
       const { video, callbacks, button } = await showingPage();
       emitLogicalViewport(10, 360, 640, 2);
       draw(video, callbacks, 2, 2_000);
-      expect(loaderShown()).toBe(true);
+      expect(video.className).not.toContain("opacity-0");
+      expect(loaderShown()).toBe(false);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
 
       emitVideoMark(10, 2_000);
 
+      expect(video.className).not.toContain("opacity-0");
       expect(loaderShown()).toBe(false);
       expectTapAt(button, 10);
     });
@@ -3663,15 +3742,19 @@ describe("BrowserPeekTile video plane", () => {
       expectTapAt(button, 10);
     });
 
-    it("takes the named picture drawn before its epoch, under a cover", async () => {
+    it("takes a named picture drawn before its same-size epoch without covering video", async () => {
       const { video, callbacks, button } = await showingPage();
       emitLogicalViewport(10, 360, 640, 2);
       emitVideoMark(11, 3_000);
       draw(video, callbacks, 2, 3_000);
-      expect(loaderShown()).toBe(true);
+      expect(video.className).not.toContain("opacity-0");
+      expect(loaderShown()).toBe(false);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
 
       emitLogicalViewport(11, 360, 640, 2);
 
+      expect(video.className).not.toContain("opacity-0");
       expect(loaderShown()).toBe(false);
       expectTapAt(button, 11);
     });
@@ -3710,11 +3793,18 @@ describe("BrowserPeekTile video plane", () => {
 
       draw(video, callbacks, 1, undefined);
       expect(loaderShown()).toBe(false);
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
       emitLogicalViewport(10, 360, 640, 2);
-      expect(loaderShown()).toBe(true);
+      expect(video.className).not.toContain("opacity-0");
+      expect(loaderShown()).toBe(false);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
       draw(video, callbacks, 2, undefined);
 
       expect(loaderShown()).toBe(false);
+      expectTapAt(button, 10);
     });
 
     it("leaves an open page uncovered over one picture without a timestamp", async () => {
@@ -3732,7 +3822,8 @@ describe("BrowserPeekTile video plane", () => {
       emitVideoMark(10, 2_000);
 
       draw(video, callbacks, 9, undefined);
-      expect(loaderShown()).toBe(true);
+      expect(video.className).not.toContain("opacity-0");
+      expect(loaderShown()).toBe(false);
       clickTile(button);
       expect(pointerFrames()).toEqual([]);
 
@@ -3808,9 +3899,15 @@ describe("BrowserPeekTile video plane", () => {
       markDecodedSize(video, 720, 1280);
       decodeFrame(video);
       expect(loaderShown()).toBe(false);
+      const button = armTile();
+      giveSurfaceABox(button);
+      giveSurfaceABox(video);
 
       emitLogicalViewport(10, 360, 640, 2);
-      expect(loaderShown()).toBe(true);
+      expect(video.className).not.toContain("opacity-0");
+      expect(loaderShown()).toBe(false);
+      clickTile(button);
+      expect(pointerFrames()).toEqual([]);
       setVisibility("hidden");
       setVisibility("visible");
       act(() => {
@@ -3821,6 +3918,7 @@ describe("BrowserPeekTile video plane", () => {
       decodeFrame(video);
 
       expect(loaderShown()).toBe(false);
+      expectTapAt(button, 10);
     });
 
     it("forgets a mark with the transport, though the epoch and round numbers return", async () => {
@@ -3893,6 +3991,15 @@ describe("BrowserPeekTile video plane", () => {
         expect(loaderShown()).toBe(false);
       }
 
+      function expectInputOpensAfter(ms: number, button: HTMLElement): void {
+        pass(ms - 1);
+        expect(loaderShown()).toBe(false);
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
+        pass(1);
+        expect(loaderShown()).toBe(false);
+      }
+
       it("opens the first page of a host that sends no mark", async () => {
         const { button } = await showingUnnamedPicture();
 
@@ -3907,7 +4014,10 @@ describe("BrowserPeekTile video plane", () => {
         const announcedAt = performance.now();
         draw(video, callbacks, 2, 2_000);
 
-        expectOpensAfter(MARK_SILENCE_MS - (performance.now() - announcedAt));
+        expectInputOpensAfter(
+          MARK_SILENCE_MS - (performance.now() - announcedAt),
+          button,
+        );
 
         expectTapAt(button, 10);
       });
@@ -3917,7 +4027,7 @@ describe("BrowserPeekTile video plane", () => {
         emitLogicalViewport(10, 360, 640, 2);
 
         pass(MARK_SILENCE_MS);
-        expect(loaderShown()).toBe(true);
+        expect(loaderShown()).toBe(false);
         clickTile(button);
         expect(pointerFrames()).toEqual([]);
 
@@ -3933,7 +4043,10 @@ describe("BrowserPeekTile video plane", () => {
         emitVideoMark(10, 9_000);
         draw(video, callbacks, 2, 2_000);
 
-        expectOpensAfter(MARK_COVER_MS - (performance.now() - announcedAt));
+        expectInputOpensAfter(
+          MARK_COVER_MS - (performance.now() - announcedAt),
+          button,
+        );
 
         expectTapAt(button, 10);
       });
@@ -3946,7 +4059,7 @@ describe("BrowserPeekTile video plane", () => {
         emitVideoMark(10, 2_000);
 
         pass(MARK_SILENCE_MS / 2 + 400);
-        expect(loaderShown()).toBe(true);
+        expect(loaderShown()).toBe(false);
         clickTile(button);
         expect(pointerFrames()).toEqual([]);
 
@@ -3964,7 +4077,10 @@ describe("BrowserPeekTile video plane", () => {
         }
         draw(video, callbacks, 2, 2_000);
 
-        expectOpensAfter(MARK_SILENCE_MS - (performance.now() - announcedAt));
+        expectInputOpensAfter(
+          MARK_SILENCE_MS - (performance.now() - announcedAt),
+          button,
+        );
 
         expectTapAt(button, 13);
       });
@@ -3975,7 +4091,8 @@ describe("BrowserPeekTile video plane", () => {
         expect(loaderShown()).toBe(false);
 
         emitLogicalViewport(10, 360, 640, 2);
-        expect(loaderShown()).toBe(true);
+        expect(video.className).not.toContain("opacity-0");
+        expect(loaderShown()).toBe(false);
         draw(video, callbacks, 2, 2_000);
 
         expect(loaderShown()).toBe(false);
@@ -3988,15 +4105,17 @@ describe("BrowserPeekTile video plane", () => {
       ])(
         "waits for the next epoch's mark once the host sent $answer after all",
         async ({ rtpTimestamp }) => {
-          const { video, callbacks } = await showingUnnamedPicture();
+          const { video, callbacks, button } = await showingUnnamedPicture();
           pass(MARK_SILENCE_MS);
           emitVideoMark(9, rtpTimestamp);
 
           emitLogicalViewport(10, 360, 640, 2);
           draw(video, callbacks, 2, 1_500);
-          expect(loaderShown()).toBe(true);
+          expect(loaderShown()).toBe(false);
+          clickTile(button);
+          expect(pointerFrames()).toEqual([]);
           emitVideoMark(10, 2_000);
-          expect(loaderShown()).toBe(true);
+          expect(loaderShown()).toBe(false);
           draw(video, callbacks, 3, 2_000);
 
           expect(loaderShown()).toBe(false);
@@ -4016,15 +4135,18 @@ describe("BrowserPeekTile video plane", () => {
       });
 
       it("keeps the next page's old picture covered after giving up on a slow one", async () => {
-        const { video, callbacks } = await showingPage();
+        const { video, callbacks, button } = await showingPage();
         emitLogicalViewport(10, 360, 640, 2);
         pass(MARK_SILENCE_MS + 1_000);
 
         emitLogicalViewport(11, 360, 640, 2);
         draw(video, callbacks, 2, 1_500);
-        expect(loaderShown()).toBe(true);
+        expect(video.className).not.toContain("opacity-0");
+        expect(loaderShown()).toBe(false);
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
         emitVideoMark(11, 2_000);
-        expect(loaderShown()).toBe(true);
+        expect(loaderShown()).toBe(false);
 
         draw(video, callbacks, 3, 2_000);
         expect(loaderShown()).toBe(false);
@@ -4038,10 +4160,12 @@ describe("BrowserPeekTile video plane", () => {
 
         setVisibility("hidden");
         pass(MARK_COVER_MS);
-        expect(loaderShown()).toBe(true);
+        expect(loaderShown()).toBe(false);
+        clickTile(button);
+        expect(pointerFrames()).toEqual([]);
         setVisibility("visible");
 
-        expectOpensAfter(MARK_SILENCE_MS);
+        expectInputOpensAfter(MARK_SILENCE_MS, button);
         expectTapAt(button, 10);
       });
 
