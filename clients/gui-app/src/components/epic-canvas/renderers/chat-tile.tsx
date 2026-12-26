@@ -509,6 +509,7 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { TranscriptQueuePauseReasonSupportContext } from "@/components/chat/use-transcript-queue-pause-reason-support";
 import {
+  currentChatStream,
   useChatLocateRowAnswer,
   useFocusedLocate,
   type ChatLocateRowAnswer,
@@ -3124,11 +3125,7 @@ function checkedLocateAnswer(
   answer: ChatLocateRowAnswer,
   poolStream: ChatLocateRowArgs["poolStream"],
 ): ChatLocateRowAnswer {
-  if (poolStream === undefined) return answer;
-  const { subscriptionId, readCurrent } = poolStream;
-  return subscriptionId !== null && readCurrent() === subscriptionId
-    ? answer
-    : LOCATE_WAITING;
+  return currentChatStream(poolStream) ? answer : LOCATE_WAITING;
 }
 
 /** A scroll request, and the session whose view it was made in. */
@@ -3592,10 +3589,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     [viewHandle],
   );
   const { transcriptSession } = props;
-  const readerSession = useMemo(
-    () => ({ store: transcriptSession }),
-    [transcriptSession],
-  );
   const { onRowsDrawn, onReaderScrolled } = useOtherViewInBackground({
     handle: viewHandle,
     transcriptSession,
@@ -4084,6 +4077,16 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
     epoch: transcriptEpoch,
     focused: focusedLocate,
   });
+  // Find reads the same chat as a jump, even when the tab's computer is off.
+  const servingPeer = viewHandle.servingHostId;
+  const readerSession = useMemo(
+    () => ({
+      store: transcriptSession,
+      ...(servingPeer === undefined ? {} : { servingHostId: servingPeer }),
+      ...(poolStream === undefined ? {} : { poolStream }),
+    }),
+    [transcriptSession, servingPeer, poolStream],
+  );
   const locateGivenUp = useLocateGivenUp({
     canAsk: canAskHost,
     jump: transcriptJump,
