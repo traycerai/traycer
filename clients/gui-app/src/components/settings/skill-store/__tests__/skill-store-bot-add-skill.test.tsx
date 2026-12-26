@@ -51,7 +51,7 @@ afterEach(() => {
   resetSettingsOpenIntentForTests();
 });
 
-/** A bot of another task, which the person can move "Applies to" to. */
+/** A bot of another task, which the person can move "Who gets it" to. */
 const REVIEW_BOT_ROW = botRow(
   "task-review",
   "chat-review",
@@ -100,7 +100,7 @@ function appliesTo(dialog: HTMLElement, reach: string): HTMLElement {
   });
 }
 
-/** Presses these boxes of the dialog's "Applies to". */
+/** Presses these boxes of the dialog's "Who gets it". */
 async function pressInAppliesTo(
   user: UserEvent,
   dialog: HTMLElement,

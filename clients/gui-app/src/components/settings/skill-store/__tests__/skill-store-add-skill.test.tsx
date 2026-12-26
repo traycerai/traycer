@@ -123,7 +123,7 @@ describe("Add skill dialog", () => {
     ).toBeTruthy();
   });
 
-  it("starts Applies to on the whole environment and sends create with what is chosen", async () => {
+  it("starts Who gets it on the whole environment and sends create with what is chosen", async () => {
     const shell = new SkillStoreShell();
     shell.places = [
       environmentRow(ACME_PLACE),
@@ -459,7 +459,7 @@ describe("Add skill dialog", () => {
     expect(shell.writes()).toMatchObject([{ kind: "create", mode: "frozen" }]);
   });
 
-  it("turns Replace, Cancel and Applies to off while Add is on its way", async () => {
+  it("turns Replace, Cancel and Who gets it off while Add is on its way", async () => {
     const shell = new SkillStoreShell();
     const releaseWrite = shell.hold("write");
     mountSkillsPage(shell, "team", "admin");

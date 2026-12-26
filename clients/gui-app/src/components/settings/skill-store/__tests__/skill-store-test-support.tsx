@@ -1346,7 +1346,7 @@ export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
 /** What the picker is called, and Add skill's field that opens it. */
-export const PICKER_NAME = "Applies to";
+export const PICKER_NAME = "Who gets it";
 
 /** The name of an opened skill's button that says who gets it, whatever it says. */
 export function whoGetsItButtonName(): RegExp {

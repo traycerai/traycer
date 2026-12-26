@@ -85,7 +85,7 @@ describe("the tasks and bots a skill applies to, by task", () => {
   });
 });
 
-describe("ticking Applies to boxes", () => {
+describe("ticking Who gets it boxes", () => {
   it("makes All of and everyone each stand alone and clears them when a task or bot is ticked", () => {
     const onlyRelease = tick(ENVIRONMENT, RELEASE_BOT, true);
     expect(onlyRelease).toEqual({ kind: "only", places: [RELEASE_BOT] });

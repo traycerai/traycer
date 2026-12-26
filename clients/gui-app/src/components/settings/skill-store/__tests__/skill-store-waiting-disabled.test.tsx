@@ -270,7 +270,7 @@ describe("a control that is off for a reason other than a waiting change", () =>
 });
 
 describe("a change that starts waiting while the person is answering something", () => {
-  /** The skill, with a bot to narrow it to, opened on its Applies to panel. */
+  /** The skill, with a bot to narrow it to, opened on its Who gets it panel. */
   async function openPanel(user: UserEvent): Promise<{
     readonly shell: SkillStoreShell;
     readonly harness: TeamPageHarness;
@@ -288,7 +288,7 @@ describe("a change that starts waiting while the person is answering something",
   const waitingNotes = (): ListedSkill =>
     notes("v2", { waiting: aChangeWaiting() });
 
-  it("closes the Applies to panel", async () => {
+  it("closes the Who gets it panel", async () => {
     const user = userEvent.setup();
     const { shell, harness, dialog } = await openPanel(user);
 

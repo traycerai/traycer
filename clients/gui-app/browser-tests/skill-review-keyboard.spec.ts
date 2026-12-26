@@ -10,7 +10,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // stays on its "Who gets it" while a change of it is written.
 
 /** What the picker that the "Who gets it" button opens is called. */
-const PICKER_NAME = "Applies to";
+const PICKER_NAME = "Who gets it";
 
 async function openNeedsApproval(page: Page): Promise<Locator> {
   await page.goto(fixture("skill-review-keyboard"));
