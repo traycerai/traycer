@@ -596,11 +596,32 @@ function requestFromHost(
 }
 
 /** Has every file it is asked about, and takes one. Anything else, a provider's models too, is refused. */
+function locateFromHost(
+  hostId: string,
+  params: HostRequestParams | undefined,
+): Promise<ChatLocateRowResponse> {
+  const locateParams = params as RequestOfMethod<
+    HostRpcRegistry,
+    "chat.locateRow"
+  >;
+  return new Promise<ChatLocateRowResponse>((resolve) => {
+    chatLocateTestState.requests.push({
+      hostId,
+      target: locateParams.target,
+      respond: (ordinal) => {
+        resolve({ found: true, ordinal, epoch: 1 });
+        return Promise.resolve();
+      },
+    });
+  });
+}
+
 function requestWithOptionsFromHost(
   hostId: string,
   method: string,
   params: HostRequestParams | undefined,
 ): Promise<unknown> {
+  if (method === "chat.locateRow") return locateFromHost(hostId, params);
   if (method === "drafts.findFiles")
     return (
       workspaceRpcTestState.answerFindFiles?.() ??
@@ -638,22 +659,8 @@ const MOCK_HOST_CLIENT = {
       params: RequestOfMethod<HostRpcRegistry, Method>,
       signal: AbortSignal | undefined,
     ) => {
-      if (method === "chat.locateRow") {
-        const locateParams = params as RequestOfMethod<
-          HostRpcRegistry,
-          "chat.locateRow"
-        >;
-        return new Promise<ChatLocateRowResponse>((resolve) => {
-          chatLocateTestState.requests.push({
-            hostId,
-            target: locateParams.target,
-            respond: (ordinal) => {
-              resolve({ found: true, ordinal, epoch: 1 });
-              return Promise.resolve();
-            },
-          });
-        });
-      }
+      if (method === "chat.locateRow")
+        return locateFromHost(hostId, params as HostRequestParams);
       return MOCK_HOST_CLIENT.requestWithSignal(method, params, signal);
     },
     getActiveHostId: () => hostId,
@@ -8867,6 +8874,33 @@ describe("<ChatTile />", () => {
     await settleLegendList();
     expect(screen.getByText("Saved pool message")).toBeTruthy();
 
+    const checkedWindow = () =>
+      handle?.store.getState().poolSnapshotSubscriptionId;
+    const initial = checkedWindow();
+    expect(initial).not.toBeNull();
+    // A repeat at the same head does not discard a Find walk.
+    act(() => {
+      chatHarness.callbacks().onWindowedSnapshot(savedSnapshot);
+      chatHarness.callbacks().onSkeletonChunk(savedSkeleton);
+    });
+    await settleLegendList();
+    expect(checkedWindow()).toBe(initial);
+    // A hidden-only edit has no listed rows, but advances the serving index.
+    act(() =>
+      chatHarness.callbacks().onIndexChanged({
+        kind: "indexChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        epoch: 1,
+        rowCount: 1,
+        indexRevision: 1,
+        changes: [],
+      }),
+    );
+    const edited = checkedWindow();
+    expect(edited).not.toBe(initial);
+
     const resnapshotRequests = chatHarness.resnapshotRequests();
     act(() => {
       chatHarness.callbacks().onIndexChanged({
@@ -8880,6 +8914,8 @@ describe("<ChatTile />", () => {
         changes: [{ type: "reindexed" }],
       });
     });
+    const invalidated = checkedWindow();
+    expect(invalidated).not.toBe(edited);
     expect(chatHarness.resnapshotRequests()).toBe(resnapshotRequests + 1);
     expect(handle?.store.getState().snapshotLoaded).toBe(true);
     expect(screen.getByText("Saved pool message")).toBeTruthy();
@@ -8888,6 +8924,20 @@ describe("<ChatTile />", () => {
         .listHandles()
         .some((candidate) => candidate.servingHostId === POOL_HOST_ID),
     ).toBe(true);
+
+    // An opaque refusal received while invalidated cannot shadow a fresh
+    // snapshot, even on the same connection with its revision reset to zero.
+    const reset = poolWindowedSnapshot({
+      epoch: 2,
+      indexRevision: null,
+      messageText: "Saved pool message",
+    });
+    act(() => {
+      chatHarness.callbacks().onWindowedSnapshot(reset);
+      chatHarness.callbacks().onSkeletonChunk(poolSkeletonChunk(reset, 2));
+    });
+    await settleLegendList();
+    expect(checkedWindow()).not.toBe(invalidated);
 
     act(() => {
       chatHarness
@@ -8901,18 +8951,18 @@ describe("<ChatTile />", () => {
     expect(screen.getByText("Saved pool message")).toBeTruthy();
 
     const rebuiltSnapshot = poolWindowedSnapshot({
-      epoch: 2,
+      epoch: 3,
       indexRevision: null,
       messageText: "Rebuilt pool message",
     });
-    const rebuiltSkeleton = poolSkeletonChunk(rebuiltSnapshot, 2);
+    const rebuiltSkeleton = poolSkeletonChunk(rebuiltSnapshot, 3);
     act(() => {
       chatHarness.callbacks().onWindowedSnapshot(rebuiltSnapshot);
       chatHarness.callbacks().onSkeletonChunk(rebuiltSkeleton);
     });
     expect(handle?.store.getState().snapshotLoaded).toBe(true);
     expect(handle?.store.getState().transcriptWindow).toMatchObject({
-      epoch: 2,
+      epoch: 3,
       rowCount: 1,
       skeletonComplete: true,
       invalidated: false,
@@ -20079,6 +20129,8 @@ describe("<ChatTile />", () => {
       expect(olderHandle.store.getState().jumpTargetOrdinal).toBeNull();
       expect(olderScroll.scrollTop).toBe(olderScrollBeforeAnswers);
 
+      const beforeAppend =
+        newerHandle.store.getState().poolSnapshotSubscriptionId;
       const locatedSnapshot = poolWindowedSnapshot({
         ownerUserId: newerNode.ownerUserId,
         indexRevision: 1,
@@ -20103,6 +20155,9 @@ describe("<ChatTile />", () => {
         });
         callbacks.onWindowedSnapshot(locatedSnapshot);
       });
+      expect(newerHandle.store.getState().poolSnapshotSubscriptionId).not.toBe(
+        beforeAppend,
+      );
       await settleLegendList();
       await waitFor(() => {
         expect(

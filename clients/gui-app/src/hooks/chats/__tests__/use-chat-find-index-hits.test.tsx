@@ -3,6 +3,7 @@
  * host client and query layer and a real open task; only the host's answers
  * are scripted.
  */
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
@@ -192,6 +193,58 @@ describe("useChatFindIndexHits", () => {
     vi.useRealTimers();
   });
 
+  it("restarts from uncached page one on a changed head, even at the page limit", async () => {
+    let first = true;
+    const { requests, result } = renderFindHits(
+      ({ cursor }) => {
+        if (cursor !== null)
+          return { hits: [], nextCursor: "restart." + "A".repeat(43) };
+        const messageId = first ? "removed" : "appended";
+        first = false;
+        return {
+          hits: [{ ...HIT, messageId }],
+          nextCursor: messageId === "removed" ? "old" : null,
+        };
+      },
+      demandOf("needle", 2),
+      {
+        ...FOCUSED,
+        stream: {
+          tileInstanceId: "tile",
+          subscriptionId: "live",
+          readCurrent: () => "live",
+        },
+      },
+    );
+    await advance();
+    expect(requests.map((r) => r.cursor)).toEqual([null, "old", null]);
+    expect(result.current).toMatchObject({
+      kind: "ready",
+      hits: [{ messageId: "appended" }],
+      pages: 1,
+    });
+  });
+  it("bounds repeated head restarts and never sends a restart marker back", async () => {
+    const { requests, result } = renderFindHits(
+      ({ cursor }) =>
+        cursor === null
+          ? { hits: [], nextCursor: "old" }
+          : { hits: [], nextCursor: "restart." + "B".repeat(43) },
+      demandOf("needle", 1),
+      {
+        ...FOCUSED,
+        stream: {
+          tileInstanceId: "tile",
+          subscriptionId: "live",
+          readCurrent: () => "live",
+        },
+      },
+    );
+    await advance();
+    expect(requests.map((r) => r.cursor)).toEqual([null, "old", null, "old"]);
+    expect(result.current).toBe(CHAT_FIND_INDEX_ABSENT);
+  });
+
   it("drops the cached page and its cursor on reconnect and ignores an old pending page after switching to a computer", async () => {
     const demand = demandOf("needle", 1);
     let current = "one";
@@ -218,7 +271,10 @@ describe("useChatFindIndexHits", () => {
     rerender({ demand: demandOf("needle", 2), poolStream: stream() });
     await advance();
     expect(requests.map((r) => r.cursor)).toEqual([null, "older"]);
+    const queued = calls[1].authority.abortSignal;
+    expect(hostDispatchIsCurrent(queued)).toBe(true);
     current = "two";
+    expect(hostDispatchIsCurrent(queued)).toBe(false);
     rerender({ demand, poolStream: stream() });
     await advance();
     expect(requests.map((r) => r.cursor)).toEqual([null, "older", null]);

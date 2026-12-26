@@ -300,6 +300,7 @@ export function chatQueryFence(poolStream: ChatLocateRowArgs["poolStream"]) {
     identity: [tileInstanceId, subscriptionId],
     open: currentChatStream(poolStream),
     dispatchGuard: {
+      dispatchIsCurrent: () => currentChatStream(poolStream),
       preflight: () => {
         if (!currentChatStream(poolStream))
           throw new HostRequestControlFlowError("request-superseded");
