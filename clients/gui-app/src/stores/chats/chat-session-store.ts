@@ -3443,6 +3443,8 @@ interface StreamNotificationAttempt {
 }
 
 export interface ChatSessionStoreHandle {
+  /** Live streams only. A previous refusal is history once another try starts. */
+  readonly awaitingRetryAfterRefusal?: () => boolean;
   readonly waitingTriggers?: WaitingTriggers;
   readonly savedSecrets?: SavedSecrets;
   /** The windows of the chat's two views. Absent on a published copy. */
@@ -5168,6 +5170,9 @@ function buildChatSessionStore(
   let recencyStamp = 0;
   let disposed = false;
   let streamClient: ChatStreamClientHandle | null = null;
+  // The tile retains preSnapshotRetries for its clock and error report. Task
+  // readiness may only interrupt the current refusal, never a later request.
+  let awaitingRetryAfterRefusal = false;
   // The connection epoch on which the host sent an answer no conforming host
   // sends. Reads on that connection declare nothing, so the host costs one
   // timeout per connection; a resume that holds the connection keeps the stop.
@@ -6321,6 +6326,7 @@ function buildChatSessionStore(
   };
 
   const closeStreamClient = (): void => {
+    awaitingRetryAfterRefusal = false;
     if (streamClient === null) return;
     const client = streamClient;
     streamClient = null;
@@ -6337,6 +6343,7 @@ function buildChatSessionStore(
   const store = create<ChatSessionState>()((rawSet, get) => {
     let openTiming: OpenStreamMark | undefined;
     const finishOpen = (outcome: "snapshot" | "failed"): void => {
+      awaitingRetryAfterRefusal = false;
       if (!openTiming) return;
       if (outcome === "snapshot") openTiming.receive(outcome);
       else openTiming.failed();
@@ -18013,6 +18020,10 @@ function buildChatSessionStore(
       };
       return {
         onOpenStream: openTiming?.bind,
+        // Mux can send SUBSCRIBE again while still reporting reconnecting.
+        onSubscribeAttempt: guarded(() => {
+          awaitingRetryAfterRefusal = false;
+        }),
         ...(requiredHandshake === undefined
           ? {}
           : { requiredPoolStreamHandshake: requiredHandshake }),
@@ -18128,6 +18139,16 @@ function buildChatSessionStore(
         // one task, so the only thing this reorders against is the rest of that
         // construction, and the epoch bump inside is counted either way.
         onConnectionStatus: (status, reason, retryCause, continuity) => {
+          if (!streamGuard.isCurrent(streamGeneration)) return;
+          // Record in wire order, even when store construction defers status
+          // delivery. The host's sign-in and registration probes retry themselves.
+          awaitingRetryAfterRefusal =
+            status === "reconnecting" &&
+            continuity !== "held" &&
+            retryCause !== null &&
+            retryCause.doorReason !== "owner_sign_in" &&
+            retryCause.doorReason !== "registering" &&
+            (!storeReady || !get().snapshotLoaded);
           const event = {
             status,
             reason,
@@ -20661,6 +20682,7 @@ function buildChatSessionStore(
     );
   }
   const handle: ChatSessionStoreHandle = {
+    awaitingRetryAfterRefusal: () => awaitingRetryAfterRefusal,
     transcripts: transcripts?.views,
     setExchangePeers: (peers) => {
       if (exchangePeers.getState().peers !== peers)

@@ -2376,6 +2376,35 @@ describe("ChatStreamClient open expectation", () => {
     });
   }
 
+  it.each([true, false])(
+    "signals each subscribe attempt independently of resume support, pinned %s",
+    (pinned) => {
+      const { wsStreamClient, opens } = recordingClient();
+      const onSubscribeAttempt = vi.fn();
+      const client = new ChatStreamClient({
+        wsStreamClient,
+        epicId: "epic-1",
+        chatId: "chat-1",
+        expected: pinned ? EXPECTED : null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
+        callbacks: {
+          ...makeNoopCallbacks(() => undefined),
+          onSubscribeAttempt,
+        },
+      });
+      expect(onSubscribeAttempt).not.toHaveBeenCalled();
+      const open = opens.at(0);
+      if (!open) throw new Error("missing chat subscription");
+      const version = open.pinnedTo ?? { major: 1, minor: 17 };
+      open.provider(version);
+      expect(onSubscribeAttempt).toHaveBeenCalledTimes(1);
+      open.provider(version);
+      expect(onSubscribeAttempt).toHaveBeenCalledTimes(2);
+      client.close();
+    },
+  );
+
   const PARAMS_WITH_EXPECTATION = {
     epicId: "epic-1",
     chatId: "chat-1",

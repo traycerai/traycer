@@ -91,7 +91,7 @@ export function createResetHost(options: Options) {
   let blocked = false;
   let turnNumber = 0;
   const trace: string[][] = [];
-  function coordinate() {
+  function transcript() {
     const handle = __getChatSessionRegistryForTests().peek(
       epicId,
       chatId,
@@ -100,7 +100,10 @@ export function createResetHost(options: Options) {
     const store =
       handle?.transcripts?.storeOf(options.focused ? "focused" : "detailed") ??
       handle?.store;
-    const window = store?.getState().transcriptWindow;
+    return store?.getState().transcriptWindow;
+  }
+  function coordinate() {
+    const window = transcript();
     return window
       ? [
           window.epoch,
@@ -291,20 +294,20 @@ export function createResetHost(options: Options) {
         changes: [{ type: "reindexed" }],
       });
   }
-  async function finish(duration: number) {
+  async function finish(delivery: "burst" | "frame") {
     const tag = stream;
-    const begin = performance.now();
     const from = through;
     const pieces = Math.ceil((rows.length - from) / 2000);
+    const omitted = lostChunk ? Math.floor(pieces / 2) : 0;
     for (let i = 1; i <= pieces; i++) {
-      await new Promise((resolve) =>
-        window.setTimeout(
-          resolve,
-          Math.max(0, begin + (duration * i) / pieces - performance.now()),
-        ),
-      );
+      // Paint every chunk of the interrupted rebuild. Setup and gap recovery
+      // send the same chunks in a burst, still painting before the final one.
+      if (delivery === "frame" || i === omitted || i === pieces)
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => window.setTimeout(resolve, 0));
+        });
       if (tag !== stream) return;
-      if (lostChunk && i === Math.floor(pieces / 2)) {
+      if (i === omitted) {
         gap = true;
         through += 2000;
         log.push("omitted middle chunk");
@@ -555,6 +558,10 @@ export function createResetHost(options: Options) {
       for (const callbacks of [...subscribers.keys()])
         callbacks.onConnectionStatus("open", null, null, null);
       snapshot(undefined, false);
+    },
+    retains(rowId: string) {
+      const ordinal = rows.findIndex((row) => row.rowId === rowId);
+      return transcript()?.carriedSkeleton[ordinal]?.rowId === rowId;
     },
     reset,
     finish,
