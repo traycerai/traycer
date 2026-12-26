@@ -8,14 +8,23 @@ import {
   within,
 } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { LINEAR_CONNECTED } from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
+import {
+  LINEAR_ADMIN_NEEDED,
+  LINEAR_CONNECTED,
+  LINEAR_PERSON_ENDED,
+  LINEAR_REVOKED,
+  LINEAR_SIGN_IN_REFUSED,
+  type LinearState,
+} from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
 import { authnWritesSince } from "./environment-mcp-servers-test-support";
 import {
   INSTALL,
   linearBot,
   linearDeclaration,
+  linearReported,
   prepareLinearPage,
   type LinearBot,
+  type LinearPage,
   type Viewer,
 } from "./environment-connectors-linear-support";
 import { declaredServer } from "./mcp-skills-test-support";
@@ -53,6 +62,51 @@ async function ask(
         }),
       }),
     );
+  return pressDisconnect(viewer, mounted);
+}
+
+const HIDDEN_TOOLS = {
+  serverId: SELECTED_TOOLS_SERVER_ID,
+  updatedAt: "2026-07-01T00:00:00.000Z",
+};
+
+/** The tools wait for Linear's approval: the server names them only in the
+ * stamp, and leaves them out of the list of servers. */
+async function askWithHiddenTools(viewer: Viewer, state: LinearState) {
+  const mounted = prepareLinearPage(viewer, {
+    state,
+    bots: [],
+    unnamed: { kind: "none", canChange: true },
+  });
+  mounted.harness.cloudResponses.set(
+    `GET ${mounted.environmentPath}/connector-services`,
+    () => {
+      const service = linearReported(
+        viewer === "personal" ? "env-personal" : "env-a",
+        mounted.world.state,
+        false,
+      );
+      return {
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              ...service,
+              tools: null,
+              actionSnapshot: {
+                ...service.actionSnapshot,
+                tools: HIDDEN_TOOLS,
+              },
+            },
+          ],
+        }),
+      };
+    },
+  );
+  return pressDisconnect(viewer, mounted);
+}
+
+async function pressDisconnect(viewer: Viewer, mounted: LinearPage) {
   render(mounted.page, { wrapper: mounted.harness.Wrapper });
   await screen.findByRole("button", { name: "More for Linear" });
   await settled(mounted.harness);
@@ -214,6 +268,64 @@ describe("Linear's Disconnect question", () => {
       await settled(mounted.harness);
       expect(authnWritesSince(mounted.harness, mounted.start)).toMatchObject([
         { method: "POST", path },
+      ]);
+    },
+  );
+});
+
+describe("Linear's Disconnect while its tools wait for the approval", () => {
+  it.each([
+    { viewer: "personal", when: "Linear took it away", state: LINEAR_REVOKED },
+    { viewer: "team", when: "Linear took it away", state: LINEAR_REVOKED },
+    {
+      viewer: "personal",
+      when: "the person's approval ended",
+      state: LINEAR_PERSON_ENDED,
+    },
+    {
+      viewer: "personal",
+      when: "a sign-in was refused",
+      state: LINEAR_SIGN_IN_REFUSED,
+    },
+    {
+      viewer: "personal",
+      when: "an admin is needed",
+      state: LINEAR_ADMIN_NEEDED,
+    },
+  ] as const)(
+    "$viewer, $when: asks, then sends one write and the row goes back to the tile",
+    async ({ viewer, state }) => {
+      const mounted = await askWithHiddenTools(viewer, state);
+      const path = `${mounted.environmentPath}/connector-services/linear/disconnect`;
+      mounted.harness.cloudResponses.set(`POST ${path}`, () => {
+        mounted.world.state = null;
+        return {
+          status: 200,
+          text: JSON.stringify({ status: "disconnected" }),
+        };
+      });
+      expect(
+        mounted.question.getByText(
+          viewer === "personal"
+            ? "Your agents stop working with Linear."
+            : "The team’s agents stop working with Linear.",
+        ),
+      ).toBeTruthy();
+      expect(authnWritesSince(mounted.harness, mounted.start)).toEqual([]);
+
+      fireEvent.click(
+        mounted.question.getByRole("button", { name: "Disconnect" }),
+      );
+
+      await waitFor(() => expect(isTile(connectorNamed("Linear"))).toBe(true));
+      await settled(mounted.harness);
+      expect(screen.queryByText("Couldn't disconnect. Try again.")).toBeNull();
+      expect(authnWritesSince(mounted.harness, mounted.start)).toMatchObject([
+        {
+          method: "POST",
+          path,
+          body: { actionSnapshot: { install: INSTALL, tools: HIDDEN_TOOLS } },
+        },
       ]);
     },
   );

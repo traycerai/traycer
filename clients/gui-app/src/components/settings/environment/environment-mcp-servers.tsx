@@ -42,6 +42,7 @@ import {
 } from "@traycer/protocol/environment/connector-catalogue";
 import {
   isManagedElsewhere,
+  listsStampedTools,
   ownedCatalogueId,
   targetConnectStep,
   unifiedConnectStep,
@@ -1334,7 +1335,7 @@ function EnvironmentMcpServers({
     ) {
       const toolsId = service.actionSnapshot.tools?.serverId;
       const server = query.data.find((item) => item.serverId === toolsId);
-      if (toolsId !== undefined && server === undefined) {
+      if (server === undefined && listsStampedTools(service)) {
         startPress();
         // Its credential is unknown, so what the question says is too.
         setIssue({ kind: "refused", line: DISCONNECT_FAILED });

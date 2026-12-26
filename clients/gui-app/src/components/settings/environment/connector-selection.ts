@@ -82,6 +82,20 @@ export function isManagedElsewhere(
   return kind === "managed_elsewhere";
 }
 
+/**
+ * Whether the list of servers should hold the tools server that `service`'s
+ * stamp names. Tools that wait for their connector's own approval are left out
+ * of it: they are signed out, with no pasted token.
+ */
+export function listsStampedTools(
+  service: EnvironmentConnectorSummary,
+): boolean {
+  return (
+    service.actionSnapshot.tools !== null &&
+    (service.tools !== null || service.events?.status === "connected")
+  );
+}
+
 function hasDirectEvents(service: EnvironmentConnectorSummary): boolean {
   return service.events !== null && !isManagedElsewhere(service.events);
 }
