@@ -643,6 +643,11 @@ export const hostFileTransferReadV10 = defineRpcContract({
  * Digest the same bounded ranges as a read. A file can span many calls.
  * Compare ordered range digests from independent passes before and after
  * transfer with the same ranges of the received bytes under one file pin.
+ *
+ * A peer advertising host.fileTransfer.digest must also serve
+ * host.fileTransfer.read. Each data range must carry the same pin as
+ * both digest passes. A legacy open reply cannot establish that binding.
+ * Once digest is negotiated, never fall back to an unverified transfer.
  */
 export const hostFileTransferDigestRequestSchema =
   hostFileTransferReadRequestSchema;
