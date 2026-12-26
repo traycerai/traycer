@@ -573,9 +573,7 @@ useAgentActivityStore.setState((state) => {
     servedBy: null,
     connectionStatus: "open",
     cloudSyncStatus: null,
-    byEpic: new Map([
-      [EPIC_ID, { working: WORKING, turn: WORKING, doing: new Map() }],
-    ]),
+    byEpic: new Map([[EPIC_ID, { working: WORKING, turn: WORKING }]]),
     stateFrameSeenThisEpoch: true,
     settled: true,
   });

@@ -17,6 +17,7 @@ import {
   words,
   type ContentBlock,
 } from "@/components/courier/__tests__/courier-outside-folds-support";
+import { unreadMarks } from "@/components/courier/unread-reply";
 import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
 
 const at = DAY_ONE + 20;
@@ -52,6 +53,16 @@ describe("unread replies in the loaded conversation and chat.unreadReplies", () 
       count: 1,
     },
     {
+      name: "a reply under the second occurrence of the same issue",
+      outside: issueRow("ask", DAY_ONE, "CHECKOUT-1"),
+      earlier: [
+        issueRow("earlier", DAY_ONE - 20, "CHECKOUT-1"),
+        turn("t0", DAY_ONE - 10, [reply("seen", DAY_ONE - 10, "earlier")]),
+      ],
+      block: reply("send", at, "ask"),
+      count: 1,
+    },
+    {
       name: "a post answering an outside message",
       outside: outsideRow(priya("ask", DAY_ONE)),
       block: posted("send", at, "ask"),
@@ -63,7 +74,7 @@ describe("unread replies in the loaded conversation and chat.unreadReplies", () 
       block: words("send", at, "ask"),
       count: 0,
     },
-  ])("agrees about $name", ({ outside, block, count }) => {
+  ])("agrees about $name", ({ outside, earlier, block, count }) => {
     const messages = [
       ...(outside === null ? [] : [outside]),
       turn("t1", DAY_ONE + 10, [block]),
@@ -90,15 +101,23 @@ describe("unread replies in the loaded conversation and chat.unreadReplies", () 
     if (result === null) throw new Error("Expected a complete turn");
     for (const open of outside ? [[], ["ask"]] : [[]]) {
       const drawn = drawRun(
-        messages,
+        earlier ? [...earlier, ...messages] : messages,
         { events, activeTurn: null },
         open,
         asListed,
       );
       const first = result.firstRowId;
+      const header = earlier ? "earlier" : "ask";
+      const from =
+        first !== null && outside && open.length === 0 ? header : first;
       expect(unreadSince(drawn.rows, DAY_ONE)).toEqual({
         count: result.count,
-        from: first === null ? null : (drawn.closedOver.get(first) ?? first),
+        from,
+      });
+      expect(unreadMarks(result, drawn.rows, drawn.closedOver)).toEqual({
+        unreadCount: result.count,
+        unreadFrom: from,
+        unreadMore: false,
       });
       if (!outside || open.length > 0) {
         expect(drawn.rows.some((row) => row.key === "assistant:t1")).toBe(true);

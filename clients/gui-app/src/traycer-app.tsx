@@ -290,7 +290,10 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                             router={router}
                             crashTelemetry={props.runnerHost.crashTelemetry}
                           >
-                            <TraycerAuthenticatedRuntime router={router} />
+                            <TraycerAuthenticatedRuntime
+                              router={router}
+                              launchSurface={hostRuntimeFallback}
+                            />
                           </RootErrorBoundary>
                         </AppHostReadinessController>
                       </HostCompatibilityProvider>
@@ -340,6 +343,7 @@ function AppHostReadinessController(props: {
 
 interface TraycerAuthenticatedRuntimeProps {
   readonly router: AppRouter;
+  readonly launchSurface: ReactNode;
 }
 
 function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
@@ -397,7 +401,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                     <UnifiedConnectorConnectMount />
                     <AppLocalNotificationsPersistLifecycleBridge>
                       <ReadingPositionPersistLifecycleBridge>
-                        <AccountPreferencesGate>
+                        <AccountPreferencesGate fallback={props.launchSurface}>
                           <NotificationsSessionProvider
                             navigate={props.router.navigate}
                           >

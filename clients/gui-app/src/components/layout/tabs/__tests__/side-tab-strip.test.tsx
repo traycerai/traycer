@@ -40,6 +40,15 @@ import {
   useNavigate,
   type RouterHistory,
 } from "@tanstack/react-router";
+import "fake-indexeddb/auto";
+import {
+  createChatDraft,
+  useChatDrafts,
+} from "@/stores/task-bots/chat-draft-store";
+import {
+  openSentDraft,
+  closeSentDraft,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { pointerEvent } from "@/components/epic-canvas/canvas/__tests__/test-pointer-events";
 import { useLandingPaneAnchorStore } from "@/components/home/terminal-panel/landing-pane-anchor-store";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
@@ -694,6 +703,7 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
     ...actual,
     isMobileViewport: () => phone.viewport,
     useIsMobileViewport: () => phone.viewport,
+    useIsMobileViewportWhen: (enabled: boolean) => enabled && phone.viewport,
   };
 });
 
@@ -3081,6 +3091,92 @@ describe("<SideTabStrip />", () => {
           rowOf(id).classList.contains("text-foreground");
         const namedOnScreen = (id: string): boolean =>
           (rowOf(id).getAttribute("aria-label") ?? "").endsWith(", on screen");
+
+        it.each([
+          { device: "desktop", strip: LEFT_STRIP },
+          { device: "phone", strip: PHONE_EXPANDED_STRIP },
+        ])(
+          "marks the new bot on screen before its draft tab changes on $device",
+          async ({ strip }) => {
+            const epicId = "e-alpha";
+            const userId = AUTH_PROFILE.userId;
+            const chatId = "prestarted-bot";
+            const draft = await createChatDraft(
+              {
+                userId,
+                epicId,
+                hostId: HOST_ID,
+                thread: null,
+                fork: null,
+                anchorTitle: null,
+                anchorText: null,
+                startMessage: null,
+              },
+              null,
+            );
+            const instanceId = "draft-in-front";
+            phone.viewport = strip.phoneForm !== null;
+            try {
+              openEpicTabs(["Alpha"]);
+              warmEpic(epicId, [
+                chatProjection(chatId, { userId, chatKind: "bot" }),
+              ]);
+              busy(epicId, [chatId]);
+              const canvas = useEpicCanvasStore.getState();
+              canvas.openBotsPaneTileInTab(epicId, {
+                type: "chat-draft",
+                id: draft.id,
+                instanceId,
+                hostId: HOST_ID,
+                name: "New bot",
+              });
+              await renderStrip("/elsewhere", strip);
+              expect(isOnScreen(chatId)).toBe(false);
+              const send = () =>
+                openSentDraft({
+                  draftId: draft.id,
+                  userId,
+                  epicId,
+                  hostId: HOST_ID,
+                  chatId,
+                  messageId: draft.messageId,
+                  clientActionId: draft.clientActionId,
+                  content: draft.content,
+                  browserAnnotations: [],
+                  createdAt: 1,
+                  worktreeIntent: null,
+                  settings: {
+                    harnessId: "claude",
+                    model: "claude-sonnet",
+                    permissionMode: "supervised",
+                    reasoningEffort: null,
+                    serviceTier: null,
+                    agentMode: "regular",
+                    profileId: null,
+                    ultracode: false,
+                  },
+                });
+              act(send);
+              expect(isOnScreen(chatId)).toBe(true);
+              expect(namedOnScreen(chatId)).toBe(true);
+              act(() => closeSentDraft(draft.id));
+              expect(isOnScreen(chatId)).toBe(false);
+              act(send);
+              act(() => canvas.openBotsPaneTileInTab(epicId, chatTile(chatId)));
+              expect(isOnScreen(chatId)).toBe(true);
+              act(() =>
+                canvas.openBotsPaneTileInTab(epicId, chatTile("other")),
+              );
+              expect(isOnScreen(chatId)).toBe(false);
+            } finally {
+              phone.viewport = false;
+              act(() => {
+                closeSentDraft(draft.id);
+                useChatDrafts.setState(new Map(), true);
+              });
+            }
+          },
+        );
 
         it("reads a chat on screen in any pane as on screen, the focused pane's like the other, and leaves one behind a tab or not open muted", async () => {
           await renderAlphaWithChats();

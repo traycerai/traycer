@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { useEnvironmentMembers } from "@/hooks/environment/use-environment-members-query";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useHostClient } from "@/lib/host";
+import { cn } from "@/lib/utils";
 import { displayPersonName } from "@/lib/identity/person-name";
 import {
   authorizesCloudCapability,
@@ -32,7 +33,6 @@ import {
 import { GitlabUsingBotLine, GitlabUsingBotMenu } from "./gitlab-using-bot";
 import {
   AddedBotActions,
-  BotActions,
   BotStanding,
   PagerDutyStanding,
   PagerDutyWeek,
@@ -197,7 +197,9 @@ function BotsByTask(props: {
           >
             <UsageBotMascot bot={bot} />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate">{bot.title}</span>
+              <span className="min-w-0 wrap-anywhere sm:truncate">
+                {bot.title}
+              </span>
               <span className="truncate text-ui-xs text-muted-foreground empty:hidden">
                 {tasks.get(bot.taskId)}
               </span>
@@ -290,12 +292,14 @@ function UsingBot(props: UsingBotProps): ReactNode {
           ))}
         </>
       }
+      activity={
+        <BotTriggerActivity
+          bot={props.bot}
+          catalogueId={props.catalogueId}
+          installKey={props.usedBy.installKey}
+        />
+      }
     >
-      <BotTriggerActivity
-        bot={props.bot}
-        catalogueId={props.catalogueId}
-        installKey={props.usedBy.installKey}
-      />
       <EditBotButton
         bot={props.bot}
         onChannels={
@@ -336,6 +340,7 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
   return (
     <BotRow
       bot={bot}
+      multipleTextButtons={mayResume}
       lines={bot.triggers?.map(({ bindingId, line, answers }) => (
         <Fragment key={bindingId}>
           <TriggerLine>{line}</TriggerLine>
@@ -350,9 +355,8 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
           )}
         </Fragment>
       ))}
-    >
-      {added === null ? (
-        <>
+      activity={
+        added === null ? (
           <BotStanding>
             <PagerDutyStanding
               pausing={pausing}
@@ -363,25 +367,32 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
               canEdit={props.canEdit}
             />
           </BotStanding>
-          <BotActions>
-            {mayResume ? (
-              <ResumeBotButton
-                title={bot.title}
-                resuming={resuming}
-                onPress={(button) => void onResume(button)}
-              />
-            ) : null}
-            <EditBotButton
-              buttonRef={editButton}
-              bot={bot}
-              onChannels={false}
-              label="Edit bot"
+        ) : (
+          <AddedBotActions
+            bot={bot}
+            added={added.trigger}
+            onDone={added.done}
+          />
+        )
+      }
+    >
+      {added === null ? (
+        <>
+          {mayResume ? (
+            <ResumeBotButton
+              title={bot.title}
+              resuming={resuming}
+              onPress={(button) => void onResume(button)}
             />
-          </BotActions>
+          ) : null}
+          <EditBotButton
+            buttonRef={editButton}
+            bot={bot}
+            onChannels={false}
+            label="Edit bot"
+          />
         </>
-      ) : (
-        <AddedBotActions bot={bot} added={added.trigger} onDone={added.done} />
-      )}
+      ) : null}
     </BotRow>
   );
 }
@@ -390,17 +401,32 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
 function BotRow(props: {
   readonly bot: ConnectorUsageBot;
   readonly lines: ReactNode;
+  readonly activity: ReactNode;
+  readonly multipleTextButtons?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { bot } = props;
   return (
-    <li className="flex min-w-0 items-center gap-2 py-2 max-sm:flex-wrap">
+    <li className="@container grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 py-2 max-sm:[reading-flow:grid-rows] sm:flex">
       <UsageBotMascot bot={bot} />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate">{bot.title}</span>
-        {props.lines}
+      <span className="flex min-w-0 flex-1 flex-col max-sm:contents">
+        <span className="min-w-0 wrap-anywhere sm:truncate">{bot.title}</span>
+        <span className="flex min-w-0 flex-col empty:hidden max-sm:order-1 max-sm:col-[2/-1] sm:contents">
+          {props.lines}
+        </span>
       </span>
-      {props.children}
+      <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden has-[>:only-child:empty]:hidden max-sm:order-2 max-sm:col-[2/-1] sm:contents">
+        {props.activity}
+      </div>
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-2 empty:hidden sm:contents",
+          props.multipleTextButtons &&
+            "@max-[18rem]:order-3 @max-[18rem]:col-span-full @max-[18rem]:justify-end",
+        )}
+      >
+        {props.children}
+      </div>
     </li>
   );
 }

@@ -53,6 +53,15 @@ export function connectorFullName(catalogueId: string | null): string | null {
   return catalogueId === "teams" ? "Microsoft Teams" : null;
 }
 
+const botNames = new Intl.ListFormat("en-GB", { type: "conjunction" });
+
+/** What Slack's Disconnect does to the bots it names. */
+export function slackDisconnectReach(names: readonly string[]): string {
+  return names.length === 1
+    ? `${names[0]} leaves Slack. Added again, it starts with no channels.`
+    : `${botNames.format(names)} leave Slack. Added again, they start with no channels.`;
+}
+
 export const CONNECTOR_LIST_COPY = {
   title: "Connectors",
   search: "Search connectors",

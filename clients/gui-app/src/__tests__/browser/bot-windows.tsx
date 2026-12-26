@@ -221,8 +221,8 @@ function inUse(
 const IN_USE = [
   inUse("slack", null, `@${BOT_TITLE}`),
   {
-    ...inUse("gitlab", "55555555-5555-4555-8555-555555555555", "GitLab"),
-    kind: "channel" as const,
+    ...inUse("gitlab", null, "GitLab"),
+    bindingId: "gitlab-bot",
   },
   inUse("sentry", "66666666-6666-4666-8666-666666666666", "all"),
   inUse("sentry", "99999999-9999-4999-8999-999999999999", "checkout-web"),
@@ -230,9 +230,6 @@ const IN_USE = [
     ...inUse("sentry", "77777777-7777-4777-8777-777777777777", "release"),
     botChatId: RELEASE_BOT_ID,
   },
-  ...(PARAMS.get("list") === "gitlab"
-    ? [inUse("gitlab", null, BOT_TITLE)]
-    : []),
   ...(PARAMS.get("list") === "long"
     ? Array.from({ length: 16 }, (_, index) =>
         inUse(
@@ -244,6 +241,8 @@ const IN_USE = [
     : []),
 ];
 
+const GITLAB_GROUPS =
+  PARAMS.get("list") === "gitlab" ? ["acme", "northwind"] : ["acme"];
 const ON_GITLAB: GitlabBotResponse = {
   connection: null,
   bot: {
@@ -251,7 +250,7 @@ const ON_GITLAB: GitlabBotResponse = {
     base: "incident-triage",
     ending: "-acme",
     version: "00000000-0000-4000-8000-000000000072",
-    names: ["acme", "northwind"].map((group, index) => ({
+    names: GITLAB_GROUPS.map((group, index) => ({
       username: `incident-triage-${group}`,
       scope: "group",
       scopeId: String(index + 1),
@@ -288,20 +287,7 @@ function answer(
         kind: "ok",
         answer: {
           op: request.op,
-          mentions: [
-            {
-              provider: "gitlab",
-              state: "everywhere",
-              scopes: [],
-              names: [
-                {
-                  installKey: "12345678",
-                  scopeKey: null,
-                  mentionName: BOT_TITLE,
-                },
-              ],
-            },
-          ],
+          mentions: [],
           chatMentions: null,
           waitingNames: [],
           githubRemoved: false,

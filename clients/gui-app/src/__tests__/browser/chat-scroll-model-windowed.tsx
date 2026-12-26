@@ -1,3 +1,13 @@
+import { issueRow } from "@/components/courier/__tests__/courier-outside-folds-support";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { useFocusedLocate } from "@/hooks/chats/use-chat-locate-row";
+import type {
+  ChatUnreadRepliesRequest,
+  ChatUnreadRepliesResponse,
+} from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { unreadSource } from "@/components/courier/unread-reply";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger } from "@/lib/logger";
@@ -6,7 +16,11 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { fetchRemoteHosts } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  useHostBinding,
+} from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createAppQueryClient } from "@/lib/query-client";
 import { currentWindowCanProveRow } from "@/components/chat/chat-follow-window-proof";
@@ -564,7 +578,10 @@ const BOT_SEND_READING =
     ? null
     : {
         lastSeenAt: botSendAt(BOT_SENDS - UNSEEN_SENDS) - 5,
-        updatedAt: botSendAt(BOT_SENDS - 1) + 5,
+        // Later sends can fill the entire loaded tail without belonging
+        // to the unread interval captured on opening.
+        updatedAt:
+          botSendAt(Number(params.get("unreadThrough") ?? BOT_SENDS - 1)) + 5,
       };
 
 function botSendBlocks(
@@ -608,7 +625,7 @@ function botSendBlocks(
 }
 
 function botSendRecords(): Message[] {
-  return Array.from({ length: BOT_SENDS }, (_unused, index) => {
+  const sends = Array.from({ length: BOT_SENDS }, (_unused, index) => {
     const messageId = `bot-send-${String(index)}`;
     const timestamp = botSendAt(index);
     return {
@@ -623,6 +640,22 @@ function botSendRecords(): Message[] {
             ),
       ).flat(),
     };
+  });
+  if (!params.has("foldFirstUnread") || UNSEEN_SENDS === null) return sends;
+  const first = BOT_SENDS - UNSEEN_SENDS;
+  return sends.flatMap((send, index): Message[] => {
+    if (index !== first && index !== first - 1) return [send];
+    const id = `issue-${String(index)}`;
+    return [
+      issueRow(id, botSendAt(index) - 1, "CHECKOUT-1"),
+      {
+        ...send,
+        blocks: send.blocks.map((block) => ({
+          ...block,
+          answersEvent: { messageId: id },
+        })),
+      },
+    ];
   });
 }
 
@@ -2050,6 +2083,99 @@ const passiveRunner = new MockRunnerHost({
   traycerCli: undefined,
 });
 
+const exactUnread = params.has("exactUnread");
+if (exactUnread)
+  recordNegotiatedHostManifest(HOST_ID, {
+    "chat.unreadReplies": { major: 1, minor: 0 },
+  });
+
+const unreadAnswers: Array<(offset: number) => void> = [];
+if (exactUnread) {
+  Object.assign(window, {
+    __unreadProbe: {
+      reconnect: () => host.dropAndResume(200),
+      queued: () => unreadAnswers.length,
+      answer: (offset: number) => {
+        const resolve = unreadAnswers.shift();
+        if (!resolve) throw new Error("No unread request");
+        resolve(offset);
+      },
+      held: () => handle.store.getState().heldReadOrdinals,
+      unavailable: () =>
+        handle.store.getState().transcriptWindow.unavailableRowIds,
+    },
+  });
+}
+
+async function firstUnread(
+  request: ChatUnreadRepliesRequest,
+): Promise<ChatUnreadRepliesResponse> {
+  host.log.push("unreadReplies");
+  if (params.has("unknownUnread"))
+    return { count: null, firstRowId: null, firstBlockId: null };
+  const offset = params.has("holdUnread")
+    ? await new Promise<number>((resolve) => unreadAnswers.push(resolve))
+    : 0;
+  const times = Array.from({ length: BOT_SENDS }, (_, i) => botSendAt(i));
+  const start = times.findIndex((at) => at > request.after);
+  const end = times.findLastIndex((at) => at <= request.upTo);
+  const first = start + offset;
+  if (start === -1 || first > end)
+    return { count: 0, firstRowId: null, firstBlockId: null };
+  return {
+    count: (end - first + 1) * BOT_TURN_SENDS,
+    firstRowId: `assistant:turn-bot-send-${String(first)}`,
+    firstBlockId: `bot-send-${String(first)}:tool`,
+  };
+}
+
+function UnreadFixture({ children }: { readonly children: ReactNode }) {
+  const binding = useHostBinding();
+  useLayoutEffect(() => {
+    binding?.hostClient.setRequestContext(
+      createRendererContextFixture({
+        identity: {
+          userId: "owner-scroll",
+          username: "Owner",
+          providerHandle: null,
+        },
+      }),
+    );
+  }, [binding]);
+  const client = useHostClientForHostId(HOST_ID);
+  const transcript = useStore(handle.store, (s) => s.transcriptWindow);
+  const stream = useStore(handle.store, (s) => s.transcriptBaselineEpoch);
+  const focused = useFocusedLocate(transcript, stream);
+  const currentSnapshot = useStore(
+    handle.store,
+    (state) =>
+      state.snapshotLoaded &&
+      state.connectionStatus === "open" &&
+      state.connectionEpoch === state.transcriptBaselineEpoch,
+  );
+  return (
+    <ChatUnreadScope
+      chatId={TASK_ID}
+      bot
+      source={unreadSource({
+        bot: true,
+        live: true,
+        peer: {},
+        currentSnapshot,
+        canAskHost: currentSnapshot,
+        transcript,
+        client,
+        epicId: EPIC_ID,
+        chatId: TASK_ID,
+        stream,
+        focused,
+      })}
+    >
+      {children}
+    </ChatUnreadScope>
+  );
+}
+
 export function WindowedFixture(): ReactElement {
   const body = useMemo(() => <WindowedFixtureBody />, []);
   if (params.has("passiveFollow") || params.has("proofSession"))
@@ -2081,10 +2207,15 @@ export function WindowedFixture(): ReactElement {
       chatId={TASK_ID}
       hostId={HOST_ID}
       reading={BOT_SEND_READING}
+      {...(exactUnread ? { runner: passiveRunner, lookup: firstUnread } : {})}
     >
-      <ChatUnreadScope chatId={TASK_ID} bot>
-        {body}
-      </ChatUnreadScope>
+      {exactUnread ? (
+        <UnreadFixture>{body}</UnreadFixture>
+      ) : (
+        <ChatUnreadScope chatId={TASK_ID} bot>
+          {body}
+        </ChatUnreadScope>
+      )}
     </BotsViewProviders>
   ) : (
     body

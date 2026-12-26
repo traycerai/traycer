@@ -138,6 +138,72 @@ for (const { name, size } of [
   { name: "wide", size: { width: 1440, height: 900 } },
   { name: "phone", size: PHONE },
 ]) {
+  test(`${name}: a bot with eight triggers has room for its mention and last event`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize(size);
+    await open(page, "gitlabTriggers");
+    await button(row(page), "1 bot").click();
+
+    const bot = row(page)
+      .getByRole("listitem")
+      .filter({ hasText: "@release-notes-acme-2" });
+    const triggers = bot.getByText(/^Project \d+ · Merge request opened$/u);
+    await expect(triggers).toHaveCount(8);
+    await bot.screenshot({ path: testInfo.outputPath("triggers.png") });
+    const outer = await boxOf(bot);
+    const title = await boxOf(bot.getByText("Release notes", { exact: true }));
+    const mention = await boxOf(
+      bot.getByText("@release-notes-acme-2", { exact: true }),
+    );
+    const lastEvent = bot.getByText(/^Last event /u);
+    const event = await boxOf(lastEvent);
+    const editButton = button(bot, "Edit Release notes");
+    const menu = button(bot, "More for Release notes");
+    const edit = await boxOf(editButton);
+    const more = await boxOf(menu);
+    const middle = (box: Box) => box.y + box.height / 2;
+    const actionsAt = middle(size === PHONE ? title : outer);
+    for (const action of [edit, more]) {
+      expect(Math.abs(middle(action) - actionsAt)).toBeLessThan(1);
+      expect(across(action, outer)).toBe(true);
+    }
+    expect(mention.x).toBe(title.x);
+    if (size === PHONE) {
+      // The button's border can inset its text even when its box lines up.
+      const eventTextX = await lastEvent.evaluate((node) => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return range.getBoundingClientRect().x;
+      });
+      expect(eventTextX).toBe(title.x);
+      expect(mention.y).toBeGreaterThanOrEqual(edit.y + edit.height);
+      const last = await boxOf(triggers.last());
+      expect(event.y).toBeGreaterThanOrEqual(last.y + last.height);
+    } else {
+      expect(event.x).toBeGreaterThanOrEqual(title.x + title.width);
+      expect(edit.x).toBeGreaterThanOrEqual(event.x + event.width);
+      expect(Math.abs(middle(event) - middle(outer))).toBeLessThan(1);
+    }
+    const [first, second, third] =
+      size === PHONE
+        ? [editButton, menu, lastEvent]
+        : [lastEvent, editButton, menu];
+    await first.focus();
+    await page.keyboard.press("Tab");
+    await expect(second).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(third).toBeFocused();
+
+    for (const trigger of await triggers.all()) {
+      const line = await boxOf(trigger);
+      expect(line.x).toBe(title.x);
+      expect(line.x + line.width).toBe(
+        size === PHONE ? outer.x + outer.width : title.x + title.width,
+      );
+    }
+  });
+
   test(`${name}: the bots button opens each bot's standing, Edit and more, inside the row`, async ({
     page,
   }, testInfo) => {
