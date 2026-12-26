@@ -67,8 +67,9 @@ import {
 } from "./draft-numbering";
 import {
   CLOUD_DRAFT_STORE_ID,
-  cloudSaveRefusal,
-  type CloudSaveRefusal,
+  draftSaveRefusal,
+  supportsCheckedDraftSave,
+  type DraftSaveRefusal,
   type HeldCloudDrafts,
 } from "./draft-place";
 import {
@@ -276,6 +277,7 @@ export interface DraftsHostRpc {
     write: DraftWrite,
     signal: AbortSignal,
     supersedesRevision: number | null,
+    checkedStoreId: string | null,
   ): Promise<DraftsUpsertResponse>;
   deleteChecked?: (
     command: CheckedDraftCommand,
@@ -495,6 +497,7 @@ export class DraftMirrorSession {
   >();
   private readonly checkedComposers = new Set<string>();
   private readingComputer = false;
+  private readonly unavailableComposers = new Set<string>();
 
   composerOpened(draftId: string): void {
     this.checkedComposers.delete(draftId);
@@ -740,7 +743,7 @@ export class DraftMirrorSession {
     try {
       const prepared = await this.sink.prepareWrite(this.hostId, write, signal);
       if (!draftMirrorWriteIsCurrent(signal)) return;
-      const response = await this.rpc.upsert(prepared, signal, null);
+      const response = await this.rpc.upsert(prepared, signal, null, null);
       signal.throwIfAborted();
       this.held.set(response.draft.draftId, {
         kind: "row",
@@ -1264,6 +1267,13 @@ export class DraftMirrorSession {
 
   /** Another physical store numbers its rows anew. */
   private forgetStore(): void {
+    // The replacement store may have reused the same revision number.
+    // Only a fresh listing or a create check can give this edit a new base.
+    for (const draftId of this.unavailableComposers) {
+      if (this.sink.isDirty(draftId) && !this.writeIsRetired(draftId))
+        this.countFrom(draftId, 0);
+    }
+    this.unavailableComposers.clear();
     this.held.clear();
     this.savedHere.clear();
     this.seenWhileUnsaved.clear();
@@ -2114,6 +2124,7 @@ export class DraftMirrorSession {
       void this.refresh();
       return;
     }
+    this.unavailableComposers.delete(draftId);
     const row =
       this.listedOwnComposer(listed, draftId) ??
       listed.tombstones.find((draft) => draft.draftId === draftId);
@@ -2141,6 +2152,12 @@ export class DraftMirrorSession {
   }
 
   private async prepareAndSend(entry: CollectedWrite, signal: AbortSignal) {
+    const checkedStoreId =
+      entry.composerGeneration &&
+      !this.keptInCloud() &&
+      supportsCheckedDraftSave(this.hostId)
+        ? this.listedStoreId
+        : null;
     const draftId = entry.write.draftId;
     if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
       return null;
@@ -2148,8 +2165,10 @@ export class DraftMirrorSession {
     if (
       entry.composerGeneration &&
       !this.keptInCloud() &&
-      entry.write.revision > 0 &&
-      !this.checkedComposers.has(draftId)
+      (this.unavailableComposers.has(draftId) ||
+        (entry.write.revision > 0 &&
+          checkedStoreId === null &&
+          !this.checkedComposers.has(draftId)))
     ) {
       await this.checkComposer(draftId, signal);
       if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
@@ -2159,10 +2178,14 @@ export class DraftMirrorSession {
         return null;
       }
     }
-    return this.dispatchWrite(entry, signal);
+    return this.dispatchWrite(entry, signal, checkedStoreId);
   }
 
-  private async dispatchWrite(entry: CollectedWrite, signal: AbortSignal) {
+  private async dispatchWrite(
+    entry: CollectedWrite,
+    signal: AbortSignal,
+    checkedStoreId: string | null,
+  ) {
     const draftId = entry.write.draftId;
     const prepared = await this.sink.prepareWrite(
       this.hostId,
@@ -2197,7 +2220,16 @@ export class DraftMirrorSession {
         return null;
       }
     }
-    return this.rpc.upsert(prepared, signal, entry.supersedesRevision ?? null);
+    if (checkedStoreId && checkedStoreId !== this.listedStoreId) {
+      this.noteDirty(draftId);
+      return null;
+    }
+    return this.rpc.upsert(
+      prepared,
+      signal,
+      entry.supersedesRevision ?? null,
+      checkedStoreId,
+    );
   }
 
   /** No suspension between this check and dispatch of an allowed save. */
@@ -2298,8 +2330,8 @@ export class DraftMirrorSession {
     const draftId = entry.write.draftId;
     if (this.writeIsRetired(draftId)) return;
     let latest = entry;
+    const storeId = this.listedStoreId;
     try {
-      const storeId = this.listedStoreId;
       const sent = await this.sendCurrent(entry, signal, (ready) => {
         latest = ready;
       });
@@ -2311,10 +2343,14 @@ export class DraftMirrorSession {
         this.markUnsupported();
         return;
       }
-      const refusal = this.keptInCloud() ? cloudSaveRefusal(error) : null;
+      const refusal = draftSaveRefusal(error, this.keptInCloud());
       if (refusal !== null) {
+        if (storeId !== this.listedStoreId) {
+          if (this.isCurrentWrite(signal)) this.noteDirty(draftId);
+          return;
+        }
         if (this.isCurrentWrite(signal))
-          await this.acceptCloudRefusal(latest, refusal, signal);
+          await this.acceptSaveRefusal(latest, refusal, signal);
         return;
       }
       appLogger.warn("[draft-mirror] drafts.upsert failed; staying local", {
@@ -2361,9 +2397,9 @@ export class DraftMirrorSession {
     this.scheduleRetry(draftId);
   }
 
-  private async acceptCloudRefusal(
+  private async acceptSaveRefusal(
     entry: CollectedWrite,
-    refusal: CloudSaveRefusal,
+    refusal: DraftSaveRefusal,
     signal: AbortSignal,
   ): Promise<void> {
     const { draftId } = entry.write;
@@ -2388,6 +2424,11 @@ export class DraftMirrorSession {
         if (copy !== null) this.noteDirty(copy);
         return;
       }
+      case "unavailable":
+        this.unavailableComposers.add(draftId);
+        this.checkedComposers.delete(draftId);
+        this.scheduleRetry(draftId);
+        return;
       case "invalid":
         this.clearTimer(draftId);
         this.invalidGenerations.set(draftId, entry.generation);

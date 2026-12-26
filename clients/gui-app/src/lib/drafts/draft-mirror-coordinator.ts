@@ -2611,7 +2611,11 @@ export interface AcquireDraftMirrorArgs {
 
 /** The one way to save a draft for computer `owner.hostId` in its place. */
 export function upsertMirroredDraft(
-  owner: { readonly hostId: string; readonly place: DraftPlace },
+  owner: {
+    readonly hostId: string;
+    readonly place: DraftPlace;
+    readonly checkedStoreId?: string | null;
+  },
   draft: DraftWrite,
   signal: AbortSignal,
   supersedesRevision: number | null,
@@ -2645,7 +2649,11 @@ export function upsertMirroredDraft(
   }
   const sent = owner.place.save(
     draft,
-    { signal, dispatchSignal },
+    {
+      signal,
+      dispatchSignal,
+      ...(owner.checkedStoreId ? { checkedStoreId: owner.checkedStoreId } : {}),
+    },
     supersedesRevision,
   );
   if (dispatchSignal !== signal)
@@ -2706,9 +2714,9 @@ function buildDraftMirrorSession(
         const request = listCloudDrafts(hostId, held);
         return request !== null && inCloud ? listed(request) : request;
       },
-      upsert: (draft, signal, supersedesRevision) =>
+      upsert: (draft, signal, supersedesRevision, checkedStoreId) =>
         upsertMirroredDraft(
-          { hostId, place },
+          { hostId, place, checkedStoreId },
           draft,
           signal,
           supersedesRevision,

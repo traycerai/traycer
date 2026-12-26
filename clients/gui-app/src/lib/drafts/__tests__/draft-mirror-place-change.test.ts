@@ -23,7 +23,10 @@ import {
   unbindNewChatDraftHost,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import type { CheckedDraftCommand } from "@/lib/drafts/checked-draft-delete";
-import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import {
@@ -102,6 +105,10 @@ function isDraftIdParam(
 
 /** A person's computer, which keeps and numbers its drafts itself. */
 class FakeComputer {
+  storeId: string | undefined = "246add78-431b-4fe5-83f6-8d93a7f34f46";
+  readonly tombstones = new Map<string, number>();
+  readonly upsertRequests: object[] = [];
+  readonly saveOptions: unknown[] = [];
   rows: DraftDocument[] = [];
   listAnswersAfter: Promise<void> = Promise.resolve();
   onList: (() => void) | null = null;
@@ -112,36 +119,58 @@ class FakeComputer {
   refusesUpserts = false;
   /** What an upsert waits for before it is answered. */
   answersAfter: Promise<void> = Promise.resolve();
+  private save(params: unknown, options: unknown) {
+    if (!isDraftWriteParam(params))
+      return Promise.reject(new Error("invalid upsert params"));
+    this.upsertAttempts.push(params.draft);
+    this.upsertRequests.push(params);
+    this.saveOptions.push(options);
+    if ("expectedRevision" in params && "storeId" in params) {
+      if (params.storeId !== this.storeId)
+        return Promise.resolve({ outcome: "unavailable" });
+      const { draftId } = params.draft;
+      const revision = this.tombstones.get(draftId);
+      const stored = this.rows.find((row) => row.draftId === draftId);
+      if (revision || (!stored && params.expectedRevision !== 0))
+        return Promise.resolve({
+          outcome: "deleted",
+          tombstone: revision ? { draftId, revision } : null,
+        });
+      if (stored && stored.revision !== params.expectedRevision)
+        return Promise.resolve({ outcome: "conflict", draft: stored });
+    }
+    if (this.refusesUpserts) return Promise.reject(new Error("offline"));
+    this.upserts.push(params.draft);
+    const draft = cloudDocumentFor(
+      COMPUTER,
+      params.draft,
+      params.draft.revision + 1,
+    );
+    this.rows = [
+      ...this.rows.filter((row) => row.draftId !== draft.draftId),
+      draft,
+    ];
+    return this.answersAfter.then(() => ({ draft }));
+  }
   readonly client = withDraftTestRequestMethods({
     getRequestContextUserId: () => "user-1",
     getActiveHostId: () => COMPUTER,
-    request: (method: string, params: unknown) => {
+    request: (method: string, params: unknown, options: unknown) => {
       if (method === "drafts.list") {
         this.onList?.();
         return this.listAnswersAfter.then(() => ({
           drafts: this.rows,
-          tombstones: [],
+          tombstones: Array.from(this.tombstones, ([draftId, revision]) => ({
+            draftId,
+            revision,
+          })),
           snapshotSeq: 0,
           scopeId: null,
-          storeId: "store-personal",
+          storeId: this.storeId,
         }));
       }
       if (method === "drafts.upsert") {
-        if (!isDraftWriteParam(params))
-          return Promise.reject(new Error("invalid upsert params"));
-        this.upsertAttempts.push(params.draft);
-        if (this.refusesUpserts) return Promise.reject(new Error("offline"));
-        this.upserts.push(params.draft);
-        const draft = cloudDocumentFor(
-          COMPUTER,
-          params.draft,
-          params.draft.revision + 1,
-        );
-        this.rows = [
-          ...this.rows.filter((row) => row.draftId !== draft.draftId),
-          draft,
-        ];
-        return this.answersAfter.then(() => ({ draft }));
+        return this.save(params, options);
       }
       if (method === "drafts.deleteChecked") {
         if (!isCheckedDeleteParam(params))
@@ -513,6 +542,156 @@ describe("a change of the place a computer's drafts are kept", () => {
 });
 
 describe("an open composer while its draft is being listed", () => {
+  function negotiateComputerDraftMethods(upsertMinor: number): void {
+    recordNegotiatedHostManifest(COMPUTER, {
+      "drafts.list": { major: 2, minor: 2 },
+      "drafts.upsert": { major: 2, minor: upsertMinor },
+    });
+  }
+
+  it("reconciles a live personal-host conflict and conditionally saves both edits", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    await openOnComputer();
+    const editor = await mountComposer();
+    const storeId = computer.storeId;
+
+    computer.rows = [COMPOSER.document(draftId, 2, "one new two three")];
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(computer.saveOptions[0]).toMatchObject({
+      callerVersion: { major: 2, minor: 1 },
+      fallbackWireVersions: [],
+      requiredHostMethodVersion: {
+        method: "drafts.upsert",
+        version: { major: 2, minor: 1 },
+      },
+    });
+    expect(computer.upsertRequests[0]).toMatchObject({
+      storeId,
+      expectedRevision: 1,
+      draft: {
+        draftId,
+        portable: { content: typed("one two three!") },
+      },
+    });
+    expect(computer.upsertRequests.at(-1)).toMatchObject({
+      storeId,
+      expectedRevision: 2,
+      draft: {
+        draftId,
+        portable: { content: typed("one new two three!") },
+      },
+    });
+    expect(computer.rows.map(COMPOSER.textOf)).toEqual(["one new two three!"]);
+  });
+
+  it.each(["tombstone", "missing row"])(
+    "keeps only local additions after a personal-host %s",
+    async (deleted) => {
+      negotiateComputerDraftMethods(1);
+      const draftId = "draft-edit-race";
+      computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+      await openOnComputer();
+      const editor = await mountComposer();
+      const storeId = computer.storeId;
+
+      computer.rows = [];
+      if (deleted === "tombstone") computer.tombstones.set(draftId, 2);
+      typeAtEnd(editor, "!");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(editor.state.doc.textContent).toBe("!");
+      const saved = COMPOSER.held();
+      if (saved === null) throw new Error("the local addition was lost");
+      expect(saved.draftId).not.toBe(draftId);
+      expect(saved.text).toBe("!");
+      expect(computer.upsertRequests[0]).toMatchObject({
+        storeId,
+        expectedRevision: 1,
+        draft: { draftId },
+      });
+      expect(computer.upsertRequests.at(-1)).toMatchObject({
+        storeId,
+        draft: { draftId: saved.draftId, portable: { content: typed("!") } },
+      });
+      expect(computer.upsertRequests.at(-1)).toHaveProperty(
+        "expectedRevision",
+        0,
+      );
+    },
+  );
+
+  it.each([
+    { version: 0, reason: "drafts.upsert@2.0" },
+    { version: 1, reason: "no listed store ID" },
+  ])(
+    "sends no conditional fields to a personal host with $reason",
+    async ({ version }) => {
+      negotiateComputerDraftMethods(version);
+      if (version === 1) computer.storeId = undefined;
+      const draftId = "draft-edit-race";
+      computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+      await openOnComputer();
+      const editor = await mountComposer();
+
+      typeAtEnd(editor, "!");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(editor.state.doc.textContent).toBe("one two three!");
+      expect(computer.upsertRequests).toHaveLength(1);
+      expect(computer.saveOptions[0]).toMatchObject({
+        callerVersion: { major: 2, minor: 0 },
+        fallbackWireVersions: [{ major: 1, minor: 0 }],
+      });
+      expect(Object.keys(computer.upsertRequests[0]).sort()).toEqual(["draft"]);
+      expect(computer.upsertRequests[0]).toMatchObject({
+        draft: {
+          draftId,
+          portable: { content: typed("one two three!") },
+        },
+      });
+    },
+  );
+
+  it("checks the new store before reusing a personal-host revision", async () => {
+    negotiateComputerDraftMethods(1);
+    const draftId = "draft-edit-race";
+    computer.rows = [COMPOSER.document(draftId, 1, "one two three")];
+    await openOnComputer();
+    const editor = await mountComposer();
+    const previous = computer.storeId;
+    computer.storeId = "d67085dc-ba13-4c87-889b-391e70ef1523";
+    computer.rows = [COMPOSER.document(draftId, 1, "one new two three")];
+
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(computer.upsertRequests[0]).toMatchObject({
+      storeId: previous,
+      expectedRevision: 1,
+    });
+    expect(computer.upsertRequests.at(-1)).toMatchObject({
+      storeId: computer.storeId,
+      expectedRevision: 1,
+    });
+    expect(computer.upserts).toMatchObject([
+      { portable: { content: typed("one new two three!") } },
+    ]);
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+  });
+
   async function openEditor() {
     cloud.put(COMPOSER.document("draft-edit-race", 1, "one two three"));
     const session = await openInCloud();
