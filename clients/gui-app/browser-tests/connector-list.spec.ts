@@ -1577,6 +1577,12 @@ for (const { surface, width, row, search: field } of [
     await page.setViewportSize({ width, height: 844 });
     await open(page, "pagerDutyBots");
     await buttonIn(page, "pagerduty", "1 bot").click();
+    const botRow = connector(page, "pagerduty")
+      .getByRole("listitem")
+      .filter({ hasText: "Incident triage" });
+    const edit = await box(buttonIn(page, "pagerduty", "Edit Incident triage"));
+    const botBox = await box(botRow);
+    expect(botBox.bottom - edit.bottom).toBeCloseTo(edit.top - botBox.top);
     await buttonIn(page, "pagerduty", "Add to a bot").click();
     const picker = page.getByRole("dialog", { name: "Add PagerDuty to a bot" });
     const has = picker.getByRole(row, { name: /^Incident triage/u });
@@ -1629,6 +1635,17 @@ for (const { surface, width, row } of [
     const undo = buttonIn(page, "pagerduty", "Undo");
     await expect(undo).toBeVisible();
     await page.screenshot({ path: info.outputPath(`undo-1-${surface}.png`) });
+    if (surface === "phone") {
+      for (const size of phoneSizes) {
+        await setPhoneSize(page, size);
+        await expectButtonsBelow(page, added, [
+          "Try an incident",
+          "Edit Code review",
+          "Undo",
+        ]);
+        await expectNothingBeyond(page);
+      }
+    }
     await hold(page, "bots usage.list");
 
     await undo.click();
@@ -1673,6 +1690,84 @@ for (const { surface, width, row } of [
         path: info.outputPath(`received-${surface}-${colorScheme}.png`),
         animations: "disabled",
       });
+    }
+  });
+}
+
+const phoneSizes = [15, 20].flatMap((font) =>
+  [320, 325, 390].map((width) => ({ width, font })),
+);
+
+async function setPhoneSize(
+  page: Page,
+  size: { width: number; font: number },
+): Promise<void> {
+  await page.setViewportSize({ width: size.width, height: 844 });
+  const root = page.locator("html");
+  await root.evaluate((node, font) => {
+    node.style.fontSize = font;
+  }, `${size.font}px`);
+  await expect(root).toHaveCSS("font-size", `${size.font}px`);
+}
+
+for (const [scene, id, title, actions] of [
+  [
+    "pagerDutyPaused",
+    "pagerduty",
+    "Incident triage",
+    ["Resume Incident triage", "Edit Incident triage"],
+  ],
+  [
+    "gitlabTriggers",
+    "gitlab",
+    "Release notes",
+    ["Edit Release notes", "More for Release notes"],
+  ],
+  ["manyBots", "discord", /^acme_production/u, [/^Edit acme_production/u]],
+] as const) {
+  test(`${scene}: only text buttons that would crowd a bot's name move below it`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 320, height: 844 });
+    await open(page, scene);
+    await buttonIn(
+      page,
+      id,
+      scene === "manyBots" ? "30 bots" : "1 bot",
+    ).click();
+    const bot = connector(page, id)
+      .getByRole("listitem")
+      .filter({ hasText: title });
+    const name = bot.getByText(title, { exact: true });
+    await expect(name).toBeVisible();
+    for (const size of phoneSizes) {
+      await setPhoneSize(page, size);
+      const text = await box(name);
+      if (scene === "manyBots")
+        expect(text.right - text.left).toBeGreaterThan(100);
+      expect(
+        await name.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      ).toBe(true);
+      for (const action of actions) {
+        const control = await box(
+          bot.getByRole("button", { name: action, exact: true }),
+        );
+        if (
+          scene === "pagerDutyPaused" &&
+          (size.font === 20 || size.width === 320)
+        ) {
+          const paused = await box(bot.getByText("Paused", { exact: true }));
+          expect(control.top).toBeGreaterThanOrEqual(paused.bottom);
+        } else {
+          expect(control.left).toBeGreaterThanOrEqual(text.right);
+          expect(
+            Math.abs(control.top + control.bottom - text.top - text.bottom),
+          ).toBeLessThanOrEqual(2);
+        }
+      }
+      if (size.font === 20 && size.width === 320)
+        await bot.screenshot({ path: info.outputPath("large.png") });
+      await expectNothingBeyond(page);
     }
   });
 }
@@ -2058,11 +2153,18 @@ for (const after of ["waits", "scrolls"] as const) {
     await buttonIn(page, "square", "Connect Square").click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("textbox", { name: "API key" }).fill("a-square-key");
+    await page.clock.install();
     await hold(page, "GET connector-services");
     await dialog.getByRole("button", { name: "Add", exact: true }).click();
-    // The save gives up on the held read before it says it is done.
     const done = page.getByRole("dialog", { name: /^Square connected/ });
-    await expect(done).toBeVisible({ timeout: 60_000 });
+    // The save waits for the held services read and its retry. Jump one
+    // request deadline at a time so the retry can start between jumps.
+    await expect
+      .poll(async () => {
+        await page.clock.fastForward(15_000);
+        return done.isVisible();
+      })
+      .toBe(true);
     await done.getByRole("button", { name: "Done", exact: true }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
     const pane = page.locator("main");

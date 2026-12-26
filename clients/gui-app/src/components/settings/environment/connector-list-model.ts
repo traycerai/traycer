@@ -1137,13 +1137,13 @@ export function linearStandingLine(
   };
 }
 
-/** Whether no bot can be asked in Linear yet, once that is known. */
-export function linearWithoutBots(
+/** Whether the connection's status should say it has no bots yet. */
+export function showsNoBots(
   { service, standing, need }: ConnectorListing,
   usage: ConnectorUsageRead,
 ): boolean {
   return (
-    service?.catalogueId === "linear" &&
+    (service?.catalogueId === "linear" || service?.catalogueId === "slack") &&
     standing === "connected" &&
     need === null &&
     hasNoBots(service, usage)

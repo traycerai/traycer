@@ -142,15 +142,6 @@ export const ADD_BOT_TO_SLACK = "Add a bot to Slack";
 /** A connected row's button while no bot has the connector. */
 export const ADD_TO_A_BOT = "Add to a bot";
 
-const botNames = new Intl.ListFormat("en-GB", { type: "conjunction" });
-
-/** What Slack's Disconnect does to the bots it names. */
-export function slackDisconnectReach(names: readonly string[]): string {
-  return names.length === 1
-    ? `${names[0]} leaves Slack. Added again, it starts with no channels.`
-    : `${botNames.format(names)} leave Slack. Added again, they start with no channels.`;
-}
-
 /** What removing a server does, on every place it reaches. */
 export function removeReach(
   personal: boolean,
