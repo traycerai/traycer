@@ -18,6 +18,7 @@ import type { BrowserInputChannelLabel } from "@/lib/browser-view/tiles/webrtc-m
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -580,6 +581,7 @@ describe("a native touch made before the arm is granted", () => {
   );
 
   it("focused opening arm refuses typing after a split cancel until a fresh press lands", () => {
+    vi.useFakeTimers();
     const mounted = splitPinch(true);
     const { controller, overlay, sent, fieldConflicts } = mounted;
     controller.noteNavState("https://example.test/b", false);
@@ -598,6 +600,7 @@ describe("a native touch made before the arm is granted", () => {
       "touchEnd 1/4",
       "insertText fresh",
     ]);
+    vi.advanceTimersByTime(2_000);
     expect(fieldConflicts.at(-1)).toBe(false);
   });
 

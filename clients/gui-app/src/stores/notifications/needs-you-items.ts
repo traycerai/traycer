@@ -19,7 +19,7 @@ import {
 export type NeedsYouReason = "approval" | "reply" | "secret";
 
 /**
- * One agent prompt waiting on the person: the Notifications drawer's Needs you group, its
+ * One agent prompt waiting on the person: the notification center's Needs you group, its
  * count, and the Activity view's Needs you block all read this.
  */
 export interface NeedsYouItem {
@@ -102,6 +102,18 @@ export function needsYouItemChatId(item: NeedsYouItem): string | null {
     return payload.chatId ?? null;
   }
   return null;
+}
+
+/**
+ * The bot a worker's prompt says the worker was started under, as its host
+ * filed it; `null` for a bot's or thread's own prompt and where the prompt
+ * names no bot.
+ */
+export function needsYouItemWorkerBot(
+  item: NeedsYouItem,
+): { readonly chatId: string; readonly title: string } | null {
+  const sender = item.row.chatSender ?? null;
+  return sender !== null && sender.chatKind === "agent" ? sender.bot : null;
 }
 
 /**

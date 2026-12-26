@@ -4465,16 +4465,17 @@ describe("<NotificationsSessionProvider />", () => {
     expect(
       useHostNotificationsStore.getState().byId["reconnected-prompt"],
     ).toBeDefined();
-    // Known again: the unknown dot gives way to the exact count. The amber
-    // count is the tab strip's Needs you tasks, and none is mounted here.
+    // Known again: the unknown dot gives way to the exact count, in amber for
+    // the one prompt waiting.
     expect(
-      screen.getByTestId("notifications-attention-badge").textContent,
+      screen.getByTestId("notifications-needs-you-badge").textContent,
     ).toBe("1");
+    expect(screen.queryByTestId("notifications-attention-badge")).toBeNull();
     expect(screen.queryByTestId("notifications-unknown-indicator")).toBeNull();
     expect(screen.queryByTestId("notifications-quiet-dot")).toBeNull();
     expect(
       screen.getByTestId("notifications-bell").getAttribute("aria-label"),
-    ).toBe("Notifications, 1 notification needs attention");
+    ).toBe("Notifications, 1 needs you");
   });
 
   it("preserves all non-host sources and host rows across disconnect and reconnect", async () => {

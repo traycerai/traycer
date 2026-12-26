@@ -138,6 +138,8 @@ vi.mock("@/lib/host-error-toast", () => ({
 const TASK_TITLE = "Checkout notification title";
 
 function hostPrompt(id: string, updatedAt: number): HostNotificationEntry {
+  // Each prompt waits in a chat of its own: one Needs you row apiece.
+  const chatId = `chat-of-${id}`;
   return {
     id,
     updatedAt,
@@ -148,11 +150,11 @@ function hostPrompt(id: string, updatedAt: number): HostNotificationEntry {
     outcome: null,
     resolvedAt: null,
     epicId: "epic-1",
-    chatId: "chat-1",
+    chatId,
     payload: {
       kind: "approval",
       epicId: "epic-1",
-      chatId: "chat-1",
+      chatId,
       chatTitle: "Deploy checkout fix",
       taskTitle: TASK_TITLE,
       approvalId: id,
@@ -571,11 +573,11 @@ describe("NotificationsPopover feed controls (T05)", () => {
       renderPopover();
 
       await screen.findByText("Needs attention");
-      const attentionAll = [
+      // The waiting prompt is above both sections, in the Needs you group.
+      expect(notificationIds(screen.getAllByTestId("needs-you-item"))).toEqual([
         "host:prompt",
-        "host:fail-unread",
-        "app-local:sys-1",
-      ];
+      ]);
+      const attentionAll = ["host:fail-unread", "app-local:sys-1"];
 
       // Default: Attention first, then Recent (newest-first across sources).
       const defaultIds = notificationIds(
@@ -615,6 +617,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
           screen.getAllByTestId("notification-entry"),
         );
         // Needs action (prompt) and Done (task-unread) drop; Failures and Info remain.
+        expect(screen.queryByTestId("needs-you-group")).toBeNull();
         expect(ids).toEqual([
           "host:fail-unread",
           "app-local:sys-1",
@@ -643,6 +646,9 @@ describe("NotificationsPopover feed controls (T05)", () => {
           notificationIds(screen.getAllByTestId("notification-entry")).length,
         ).toBeGreaterThan(attentionAll.length);
       });
+      expect(notificationIds(screen.getAllByTestId("needs-you-item"))).toEqual([
+        "host:prompt",
+      ]);
       expect(useNotificationsPopoverStore.getState().unreadOnly).toBe(false);
       expect(
         [...useNotificationsPopoverStore.getState().severities].sort(),
@@ -974,13 +980,16 @@ describe("NotificationsPopover feed controls (T05)", () => {
       expect(recentReqCountAfter - recentReqCountBefore).toBe(2);
 
       // DOM reflects both tracks' merged rows without cross-contamination.
+      const promptIds = new Set(
+        notificationIds(screen.getAllByTestId("needs-you-item")),
+      );
       const feedIds = new Set(
         notificationIds(screen.getAllByTestId("notification-entry")),
       );
-      expect(feedIds.has("host:prompt-a")).toBe(true);
-      expect(feedIds.has("host:prompt-b")).toBe(true);
-      expect(feedIds.has("host:prompt-c")).toBe(true);
-      expect(feedIds.has("host:prompt-d")).toBe(true);
+      expect(promptIds.has("host:prompt-a")).toBe(true);
+      expect(promptIds.has("host:prompt-b")).toBe(true);
+      expect(promptIds.has("host:prompt-c")).toBe(true);
+      expect(promptIds.has("host:prompt-d")).toBe(true);
       expect(feedIds.has("host:done-a")).toBe(true);
       expect(feedIds.has("host:done-b")).toBe(true);
       expect(feedIds.has("host:done-c")).toBe(true);
@@ -990,9 +999,9 @@ describe("NotificationsPopover feed controls (T05)", () => {
     // Zero loaded attention rows must not hide Load more when the cursor still has more.
     it("keeps Load more attention when all loaded attention rows leave and the cursor remains", async () => {
       bindHostClient();
-      const cursor = attentionCursor(50, "older-prompt");
+      const cursor = attentionCursor(50, "older-fail");
       applyHostSnapshot({
-        entries: [hostPrompt("prompt", 100), hostDone("done", 90, null)],
+        entries: [hostFailure("fail", 100, null), hostDone("done", 90, null)],
         summary: { unreadCount: 2, attentionCount: 1 },
         recentCursor: null,
         attentionCursor: cursor,
@@ -1004,12 +1013,12 @@ describe("NotificationsPopover feed controls (T05)", () => {
       ).not.toBeNull();
       expect(
         notificationIds(screen.getAllByTestId("notification-entry")),
-      ).toContain("host:prompt");
+      ).toContain("host:fail");
 
       // Resolve the only loaded attention row in place; host attentionCursor is
       // unchanged so canLoadMoreAttention stays true while attentionIds is empty.
       act(() => {
-        useHostNotificationsStore.getState().applyReadStateFrame(["prompt"], {
+        useHostNotificationsStore.getState().applyReadStateFrame(["fail"], {
           readAt: 150,
           resolvedAt: 150,
           removedIds: [],
@@ -1035,10 +1044,10 @@ describe("NotificationsPopover feed controls (T05)", () => {
           '[data-testid="notification-entry"]',
         ),
       ).toHaveLength(0);
-      // Resolved prompt + done remain under Recent so the center is non-empty.
+      // Acknowledged failure + done remain under Recent so the center is non-empty.
       expect(
         new Set(notificationIds(screen.getAllByTestId("notification-entry"))),
-      ).toEqual(new Set(["host:prompt", "host:done"]));
+      ).toEqual(new Set(["host:fail", "host:done"]));
     });
   });
 
@@ -2183,9 +2192,11 @@ describe("NotificationsPopover feed controls (T05)", () => {
       seedTraversalFeed();
       renderPopover();
 
-      await screen.findByText("Needs attention");
+      await screen.findByTestId("needs-you-group");
       const shell = screen.getByTestId("notifications-popover");
-      const ids = notificationIds(screen.getAllByTestId("notification-entry"));
+      const ids = notificationIds(
+        screen.getAllByTestId(/^(needs-you-item|notification-entry)$/),
+      );
       expect(ids).toHaveLength(4);
 
       for (const id of ids) {
@@ -2209,9 +2220,11 @@ describe("NotificationsPopover feed controls (T05)", () => {
       seedTraversalFeed();
       renderPopover();
 
-      await screen.findByText("Needs attention");
+      await screen.findByTestId("needs-you-group");
       const shell = screen.getByTestId("notifications-popover");
-      const rows = screen.getAllByTestId("notification-entry");
+      const rows = screen.getAllByTestId(
+        /^(needs-you-item|notification-entry)$/,
+      );
       const unfocusable = rows.find(
         (row) => row.dataset.notificationId === "app-local:sys-read",
       );
@@ -2251,7 +2264,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       const ids = notificationIds(
         screen
           .getAllByTestId(
-            /^(skill-review-environment-item|skill-review-item|notification-entry)$/,
+            /^(needs-you-item|skill-review-environment-item|skill-review-item|notification-entry)$/,
           )
           .map(feedRowOf),
       );
@@ -2486,7 +2499,7 @@ describe("NotificationsPopover feed controls (T05)", () => {
       seedTraversalFeed();
       renderPopover();
 
-      await screen.findByText("Needs attention");
+      await screen.findByTestId("needs-you-group");
       const shell = screen.getByTestId("notifications-popover");
       fireEvent.keyDown(shell, { key: "ArrowDown", metaKey: true });
       expect(focusedRowId()).toBeUndefined();

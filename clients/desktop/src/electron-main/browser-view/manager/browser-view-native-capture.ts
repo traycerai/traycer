@@ -441,6 +441,8 @@ export class BrowserViewNativeCapture {
     entry: BrowserViewEntry,
     trigger: BrowserViewDesktopInput,
   ): void {
+    if (trigger !== "release" && trigger !== "wheel")
+      entry.debugSession?.typedWord.touched();
     const state = this.inputFor(entry);
     const now = this.options.now();
     const paced = (at: number | null): boolean =>
@@ -483,6 +485,7 @@ export class BrowserViewNativeCapture {
     if (event === "start") state.outstanding += 1;
     if (event === "ready") state.outstanding = Math.min(state.outstanding, 1);
     if (event === "commit") {
+      field?.documentCommitted();
       state.outstanding = Math.max(0, state.outstanding - 1);
       state.committedAtMs = performance.now();
       // The old page took touches until now.

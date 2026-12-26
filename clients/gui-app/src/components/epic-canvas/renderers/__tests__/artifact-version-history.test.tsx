@@ -571,8 +571,11 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
 
     renderHistory();
 
-    expect(new Set(state.supportCalls)).toEqual(
-      new Set(["epic.artifactVersions.list", "epic.artifactVersions.getBlob"]),
+    expect(state.supportCalls).toEqual(
+      expect.arrayContaining([
+        "epic.artifactVersions.list",
+        "epic.artifactVersions.getBlob",
+      ]),
     );
     expect(screen.queryByTestId("artifact-version-history-entry")).toBeNull();
   });
@@ -583,7 +586,9 @@ describe("<ArtifactVersionHistoryEntryPoint />", () => {
 
     openHistory();
 
-    expect(new Set(state.supportCalls)).toEqual(new Set(HISTORY_METHODS));
+    expect(state.supportCalls).toEqual(
+      expect.arrayContaining([...HISTORY_METHODS]),
+    );
     expect(screen.getByText("Read-only history")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
   });

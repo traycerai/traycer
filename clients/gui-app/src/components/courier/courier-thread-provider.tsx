@@ -3,9 +3,18 @@ import {
   use,
   useEffect,
   useLayoutEffect,
+  useState,
   useMemo,
   type ReactNode,
 } from "react";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { ChatUnreadLookup } from "./chat-unread-lookup";
+import {
+  unreadMarks,
+  type UnreadSource,
+  type UnreadAnswer,
+  type UnreadResult,
+} from "./unread-reply";
 import {
   CourierChatIdContext,
   CourierRowAuthorsContext,
@@ -34,20 +43,31 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { DrawnGreetingAtContext } from "@/components/task-bots/drawn-greeting-context";
 
-/** The first loaded new reply and how many are known in this showing. */
+/** The first known new reply in this showing. */
 export interface CourierUnreadLine {
   /** Held by useCourierUnseenOnShow even when all unread rows unload. */
   readonly showing: CourierUnseen;
   readonly rowKey: string;
   readonly count: number;
   readonly more: boolean;
+  readonly pending: boolean;
+  readonly hasDayHeading: boolean;
+  readonly target: UnreadAnswer | null;
 }
 
 // The read receipt advances on opening. Capture what was unread above the
 // two keyed views, so switching views never samples the advanced receipt.
 const Showing = createContext<CourierUnseen | null | undefined>(undefined);
 
+const UnreadAnswerContext = createContext<UnreadResult>(null);
+
+function useExactAnswer() {
+  const result = use(UnreadAnswerContext);
+  return typeof result === "string" ? null : result;
+}
+
 export function ChatUnreadScope(props: {
+  readonly source?: UnreadSource | "pending" | null;
   readonly chatId: string;
   readonly bot: boolean;
   readonly children: ReactNode;
@@ -55,7 +75,26 @@ export function ChatUnreadScope(props: {
   // The chat kind can resolve in the same commit as the first snapshot.
   // Keep the transcript mounted when it turns out to be an ordinary agent.
   const unseen = useCourierUnseenOnShow(props.chatId, props.bot);
-  return <Showing value={unseen}>{props.children}</Showing>;
+  const [answer, setAnswer] = useState<UnreadResult>("pending");
+  const viewer = useThreadReadStore((state) => state.viewerId);
+  const source = props.source;
+  const lookup = unseen && unseen.after < unseen.upTo ? source : null;
+  const result = lookup && lookup !== "pending" ? answer : (lookup ?? null);
+  return (
+    <Showing value={unseen}>
+      <UnreadAnswerContext value={result}>
+        {props.children}
+        {unseen && lookup && lookup !== "pending" ? (
+          <ChatUnreadLookup
+            key={viewer}
+            source={lookup}
+            showing={unseen}
+            report={setAnswer}
+          />
+        ) : null}
+      </UnreadAnswerContext>
+    </Showing>
+  );
 }
 
 interface ThreadProps {
@@ -118,8 +157,21 @@ function ThreadMarks(props: ThreadProps) {
     ],
   );
   // Every bubble reads the marks, and each rows change builds them again.
-  const marks = useStableValue(builtMarks, sameCourierThreadMarks);
-  useReportUnreadLine(unseen, marks, props.onUnreadLineChange);
+  const answer = useExactAnswer();
+  const withUnread = useMemo(
+    () =>
+      answer === null
+        ? builtMarks
+        : { ...builtMarks, ...unreadMarks(answer, rows) },
+    [answer, builtMarks, rows],
+  );
+  const marks = useStableValue(withUnread, sameCourierThreadMarks);
+  useReportUnreadLine(
+    unseen,
+    marks,
+    props.onUnreadLineChange,
+    marks.unreadFrom !== null && marks.dayBefore.has(marks.unreadFrom),
+  );
   const markGroup = useCourierGroupChatStore((s) => s.markGroup);
   useEffect(() => {
     if (marks.group) markGroup(chatId);
@@ -140,7 +192,10 @@ function useReportUnreadLine(
     "unreadFrom" | "unreadCount" | "unreadMore"
   > | null,
   onUnreadLineChange: ThreadProps["onUnreadLineChange"],
+  hasDayHeading: boolean,
 ) {
+  const result = use(UnreadAnswerContext);
+  const target = useExactAnswer();
   const unreadFrom = marks?.unreadFrom ?? null;
   const unreadCount = marks?.unreadCount ?? 0;
   const unreadMore = marks?.unreadMore ?? false;
@@ -149,13 +204,25 @@ function useReportUnreadLine(
       unseen === null || unreadFrom === null
         ? null
         : {
+            target,
+            hasDayHeading,
+            pending: result === "pending",
             showing: unseen,
             rowKey: unreadFrom,
             count: unreadCount,
             more: unreadMore,
           },
     );
-  }, [onUnreadLineChange, unseen, unreadFrom, unreadCount, unreadMore]);
+  }, [
+    onUnreadLineChange,
+    unseen,
+    unreadFrom,
+    unreadCount,
+    unreadMore,
+    hasDayHeading,
+    target,
+    result,
+  ]);
   useLayoutEffect(() => () => onUnreadLineChange?.(null), [onUnreadLineChange]);
 }
 
@@ -168,7 +235,9 @@ export function DetailedUnreadReport(props: {
 }) {
   const { rows, project, onUnreadLineChange } = props;
   const unseen = use(Showing) ?? null;
+  const answer = useExactAnswer();
   const marks = useMemo(() => {
+    if (answer !== null) return unreadMarks(answer, rows);
     if (unseen === null || unseen.after >= unseen.upTo) return null;
     const byId = new Map(project().map((message) => [message.id, message]));
     const projected: TranscriptListRow[] = [];
@@ -190,7 +259,7 @@ export function DetailedUnreadReport(props: {
       ownerUserId: null,
       authors: null,
     });
-  }, [rows, project, unseen]);
-  useReportUnreadLine(unseen, marks, onUnreadLineChange);
+  }, [rows, project, unseen, answer]);
+  useReportUnreadLine(unseen, marks, onUnreadLineChange, false);
   return null;
 }
