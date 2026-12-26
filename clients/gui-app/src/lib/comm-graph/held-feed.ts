@@ -59,11 +59,16 @@ export interface CommGraphHeldFeed {
   readonly lastArrival: CommGraphEvent | null;
   readonly hosts: ReadonlyArray<CommGraphHostState>;
   readonly retry: () => void;
-  /** A new function whenever an answer of it changes. */
+  /** Like `chatOf`, a new function whenever an answer of it changes. */
   readonly endOf: (
     event: CommGraphEvent,
     end: "sender" | "receiver",
   ) => CommGraphHeldEnd;
+  /**
+   * A chat by the task it is in and its id, or `null` until told. A card's
+   * parent is in the card's own task, and often in no message held.
+   */
+  readonly chatOf: (taskId: string, chatId: string) => StretchChat | null;
 }
 
 /**

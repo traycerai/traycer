@@ -18,6 +18,7 @@ export function heldFeedOf(
       isInOtherTask: event.peerEpicId === null ? false : null,
       chat: null,
     }),
+    chatOf: () => null,
     ...parts,
   };
 }

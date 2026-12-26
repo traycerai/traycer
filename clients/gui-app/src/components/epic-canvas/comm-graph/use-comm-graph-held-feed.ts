@@ -35,6 +35,7 @@ export function useCommGraphHeldFeed(
       hosts: snapshot.hosts,
       retry,
       endOf,
+      chatOf,
     }),
     [history, position, snapshot],
   );
@@ -51,10 +52,14 @@ function heldState(
 /** The feed asks again by itself. */
 function retry(): void {}
 
-/** The feed brings no cards, and does not say which end is in another task. */
+/** The feed does not say which end is in another task, and brings no cards. */
 function endOf(event: CommGraphEvent): CommGraphHeldEnd {
   return {
     isInOtherTask: event.peerEpicId === null ? false : null,
     chat: null,
   };
+}
+
+function chatOf(): null {
+  return null;
 }
