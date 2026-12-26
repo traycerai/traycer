@@ -14,6 +14,7 @@ import type {
   DraftRestoreExpectation,
 } from "@traycer-clients/shared/landing-send-operations";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   authorDesktopDraft,
@@ -255,6 +256,28 @@ export function newChatDraftSlotId(
   return latest?.admittedId ?? patch.draftId;
 }
 
+function startedOnRetiredDraftText(
+  row: Readonly<Record<string, unknown>>,
+): boolean {
+  if (row.desktopStaleDisplayedDraft === true) return true;
+  const base = row.desktopEditBase;
+  if (!isRecord(base) || !Array.isArray(base.content)) {
+    return false;
+  }
+  return base.content.some((block: unknown) => {
+    if (!isRecord(block)) return false;
+    if (block.type !== "paragraph") return true;
+    if (!Array.isArray(block.content)) return false;
+    return block.content.some((node: unknown) => {
+      if (!isRecord(node)) return false;
+      return (
+        node.type !== "text" ||
+        (typeof node.text === "string" && node.text.length > 0)
+      );
+    });
+  });
+}
+
 /** Name the input the editor actually submitted and the edit it saw. */
 export function desktopDraftTakeSource(
   address: DraftTakeAddress,
@@ -268,12 +291,15 @@ export function desktopDraftTakeSource(
   const clearRevision = preferenceStorage.editClearRevision();
   const projectedEditId =
     typeof row.draftEditId === "string" ? row.draftEditId : null;
-  const latest = remappedEdit(stamped, draftId, projectedEditId, clearRevision);
+  const { desktopStaleDisplayedDraft: _staleFlag, ...cleanRow } = row;
+  const latest = startedOnRetiredDraftText(row)
+    ? undefined
+    : remappedEdit(stamped, draftId, projectedEditId, clearRevision);
   if (latest !== undefined) {
     return {
       address: stamped,
       draftId: latest.admittedId ?? draftId,
-      row: JSON.stringify(row),
+      row: JSON.stringify(cleanRow),
       clearRevision,
       observedEditId:
         latest.admittedId === null
@@ -285,7 +311,7 @@ export function desktopDraftTakeSource(
   return {
     address: stamped,
     draftId,
-    row: JSON.stringify(row),
+    row: JSON.stringify(cleanRow),
     clearRevision,
     observedEditId: projectedEditId,
   };

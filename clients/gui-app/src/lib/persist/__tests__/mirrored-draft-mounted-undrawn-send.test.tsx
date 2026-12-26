@@ -8,6 +8,8 @@ import {
 } from "@testing-library/react";
 import { expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { Selection } from "@tiptap/pm/state";
+import { editorOf } from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { confirmTaskMessage } from "./chat-draft-send-recovery.fixture";
 import {
@@ -67,133 +69,216 @@ async function openWindows() {
   return { main, computer, one, two, projections, first, second };
 }
 
-it("sends the mounted editor content for held, drawn, and undrawn projections", async () => {
-  for (const mode of ["held", "drawn", "undrawn"] as const) {
-    const { main, one, two, projections } = await openWindows();
-    const { ComposerDraftEditorHarness } =
-      await import("@/components/chat/composer/__tests__/composer-draft-test-support");
-    const { useChatComposerSubmit } =
-      await import("@/components/chat/composer/use-chat-composer-submit");
-    const { createComposerToolbarStore } =
-      await import("@/stores/composer/composer-toolbar-store");
-    const { createComposerPickerStore } =
-      await import("@/components/chat/composer/picker/composer-picker-store");
-    const ready = Promise.withResolvers<void>();
-    const editorRef = { current: null };
-    render(
-      createElement(ComposerDraftEditorHarness, {
-        ...address,
-        hostId: target.hostId,
-        editorRef,
-        selectionRef: { current: null },
-        isActive: false,
-        onReady: ready.resolve,
-      }),
-    );
-    await ready.promise;
-    screen.getByRole("textbox", { name: "test" });
-    const toolbarStore = createComposerToolbarStore({
-      purpose: "run",
-      reasoningFallback: "model-default",
-      seedKey: "mounted-undrawn-send",
-      values: {
-        ultracode: false,
-        permission: "supervised",
-        selection: { harnessId: "codex", modelSlug: "gpt-5", profileId: null },
-        reasoning: "medium",
-        serviceTier: "auto",
+async function mountSubmit(two: Renderer) {
+  const { beginComposerInput } =
+    await import("@/lib/composer/composer-authored-edit");
+  const { ComposerDraftEditorHarness } =
+    await import("@/components/chat/composer/__tests__/composer-draft-test-support");
+  const { useChatComposerSubmit } =
+    await import("@/components/chat/composer/use-chat-composer-submit");
+  const { createComposerToolbarStore } =
+    await import("@/stores/composer/composer-toolbar-store");
+  const { createComposerPickerStore } =
+    await import("@/components/chat/composer/picker/composer-picker-store");
+  const ready = Promise.withResolvers<void>();
+  const editorRef = { current: null };
+  const { container } = render(
+    createElement(ComposerDraftEditorHarness, {
+      ...address,
+      hostId: target.hostId,
+      editorRef,
+      selectionRef: { current: null },
+      isActive: false,
+      onReady: ready.resolve,
+    }),
+  );
+  await ready.promise;
+  const box = screen.getByRole("textbox", { name: "test" });
+  const input = container.querySelector<HTMLElement>("[data-composer-editor]");
+  if (input === null) throw new Error("mounted composer editor missing");
+  const editor = editorOf(input);
+  const toolbarStore = createComposerToolbarStore({
+    purpose: "run",
+    reasoningFallback: "model-default",
+    seedKey: "mounted-undrawn-send",
+    values: {
+      ultracode: false,
+      permission: "supervised",
+      selection: { harnessId: "codex", modelSlug: "gpt-5", profileId: null },
+      reasoning: "medium",
+      serviceTier: "auto",
+    },
+    onSettingsChange: null,
+    chatLineCarriesAutoMode: null,
+    ultracodeCarried: false,
+    hostId: null,
+  });
+  const pickerStore = createComposerPickerStore();
+  const sentContents: string[] = [];
+  const messageIds: string[] = [];
+  const sourceContents: JsonContent[] = [];
+  const results: Array<string | null> = [];
+  const { result } = renderHook(() =>
+    useChatComposerSubmit({
+      taskId: address.chatId,
+      draftAddress: address,
+      draftStored: true,
+      textOnly: false,
+      editorRef,
+      pickerStore,
+      toolbarStore,
+      activeTurnStatus: null,
+      steerCapable: false,
+      steerEnabled: true,
+      steerProtocolSupported: true,
+      getActiveTurnForSteer: () => null,
+      hasPendingApprovals: false,
+      sendDisabled: false,
+      sendDisabledHint: null,
+      sendNoticeRef: null,
+      workspaceBlocked: false,
+      imagesUnsupported: false,
+      attachmentPreparationPending: false,
+      onSubmitMessage: (input) => {
+        sentContents.push(input.content.content?.[0]?.content?.[0]?.text ?? "");
+        const source = input.restore.draftDeliveries?.[0]?.source;
+        if (source?.address.kind === "chat-composer") {
+          sourceContents.push(
+            (JSON.parse(source.row) as { content: JsonContent }).content,
+          );
+        }
+        const dispatched = two.session.handle.store.getState().sendMessage({
+          content: sendable(input.content),
+          sender: { type: "user", userId: target.accountId },
+          settings: PICKED_SETTINGS,
+          attachments: [],
+          deliveryPolicy: "auto",
+          restore: input.restore,
+        });
+        results.push(dispatched?.messageId ?? null);
+        if (dispatched === null) return false;
+        messageIds.push(dispatched.messageId);
+        return true;
       },
-      onSettingsChange: null,
-      chatLineCarriesAutoMode: null,
-      ultracodeCarried: false,
-      hostId: null,
-    });
-    const pickerStore = createComposerPickerStore();
-    let sentContent: string | null = null;
-    const messageIds: string[] = [];
-    let sourceContent: JsonContent | null = null;
-    const { result } = renderHook(() =>
-      useChatComposerSubmit({
-        taskId: address.chatId,
-        draftAddress: address,
-        draftStored: true,
-        textOnly: false,
-        editorRef,
-        pickerStore,
-        toolbarStore,
-        activeTurnStatus: null,
-        steerCapable: false,
-        steerEnabled: true,
-        steerProtocolSupported: true,
-        getActiveTurnForSteer: () => null,
-        hasPendingApprovals: false,
-        sendDisabled: false,
-        sendDisabledHint: null,
-        sendNoticeRef: null,
-        workspaceBlocked: false,
-        imagesUnsupported: false,
-        attachmentPreparationPending: false,
-        onSubmitMessage: (input) => {
-          sentContent = input.content.content?.[0]?.content?.[0]?.text ?? null;
-          const delivery = input.restore.draftDeliveries?.[0];
-          if (delivery?.source?.address.kind === "chat-composer") {
-            sourceContent = (
-              JSON.parse(delivery.source.row) as { content: JsonContent }
-            ).content;
-          }
-          const dispatched = two.session.handle.store.getState().sendMessage({
-            content: sendable(input.content),
-            sender: { type: "user", userId: target.accountId },
-            settings: PICKED_SETTINGS,
-            attachments: [],
-            deliveryPolicy: "auto",
-            restore: input.restore,
-          });
-          if (dispatched === null) return false;
-          messageIds.push(dispatched.messageId);
-          return true;
-        },
-        onSideChat: null,
-        targetHostId: target.hostId,
-        queueEditTargetId: null,
-        supplyFiles: () => null,
-        getDraftBlobBridgeSupported: () => false,
-      }),
-    );
+      onSideChat: null,
+      targetHostId: target.hostId,
+      queueEditTargetId: null,
+      supplyFiles: () => null,
+      getDraftBlobBridgeSupported: () => false,
+    }),
+  );
+  return {
+    box,
+    editor,
+    result,
+    sentContents,
+    messageIds,
+    sourceContents,
+    results,
+    beginComposerInput,
+  };
+}
 
-    try {
+function expectDraft(window: Renderer, content: JsonContent): void {
+  expect(window.composer.readComposerDraftSnapshot(address).content).toEqual(
+    content,
+  );
+}
+
+it("sends the mounted editor content for held, drawn, and undrawn projections", async () => {
+  const { main, one, two, projections, first } = await openWindows();
+  const { EMPTY_COMPOSER_DRAFT } =
+    await import("@/stores/composer/composer-draft-store");
+  const mounted = await mountSubmit(two);
+  try {
+    for (const mode of ["held", "drawn", "undrawn"] as const) {
+      if (mode !== "held") {
+        typeInWindow(one, lines("base"));
+        await main.flush();
+        await first.session.flush(null);
+        await act(async () => main.flush());
+        expect(mounted.box.textContent).toBe("base");
+      }
       projections.hold();
       typeInWindow(one, lines("new base"));
       await main.flush();
       if (mode === "drawn") {
         act(() => projections.deliver(projections.count()));
+        expect(mounted.box.textContent).toBe("new base");
       }
       if (mode === "undrawn") {
         act(() => {
           projections.deliver(projections.count());
-          result.current.submitDraft("enter");
+          mounted.result.current.submitDraft("enter");
         });
       } else {
-        act(() => result.current.submitDraft("enter"));
+        act(() => mounted.result.current.submitDraft("enter"));
       }
-      expect(sentContent).toBe(mode === "drawn" ? "new base" : "base");
-      expect(sourceContent).toEqual(
-        mode === "drawn" ? lines("new base") : lines("base"),
-      );
+      const sent = mode === "drawn" ? "new base" : "base";
+      expect(mounted.sentContents.at(-1)).toBe(sent);
+      expect(mounted.sourceContents.at(-1)).toEqual(lines(sent));
       projections.release();
-      confirmTaskMessage(two, messageIds[0]);
+      const messageId = mounted.messageIds.at(-1);
+      if (messageId === undefined) throw new Error("expected the mounted send");
+      confirmTaskMessage(two, messageId);
       await act(async () => main.flush());
-      if (mode === "undrawn") {
-        expect(one.composer.readComposerDraftSnapshot(address).content).toEqual(
-          lines("new base"),
-        );
-        expect(two.composer.readComposerDraftSnapshot(address).content).toEqual(
-          lines("new base"),
-        );
+      if (mode === "drawn") {
+        expectDraft(one, EMPTY_COMPOSER_DRAFT.content);
+        expectDraft(two, EMPTY_COMPOSER_DRAFT.content);
+        expect(mounted.box.textContent).toBe("");
+      } else {
+        expectDraft(one, lines("new "));
+        expectDraft(two, lines("new "));
+        expect(mounted.box.textContent).toBe("new ");
       }
+    }
+  } finally {
+    projections.release();
+    cleanup();
+  }
+});
+
+it.each([
+  { name: "front", position: 1, expected: "!base", splitFlush: false },
+  { name: "middle", position: 3, expected: "ba!se", splitFlush: false },
+  { name: "end", position: null, expected: "base!", splitFlush: false },
+  {
+    name: "end after flush",
+    position: null,
+    expected: "base!",
+    splitFlush: true,
+  },
+] as const)(
+  "sends mounted typing at the $name against the held projection",
+  async (insertion) => {
+    const { main, one, two, projections } = await openWindows();
+    const mounted = await mountSubmit(two);
+    try {
+      projections.hold();
+      typeInWindow(one, lines("new base"));
+      await main.flush();
+      const { view, state } = mounted.editor;
+      act(() => {
+        mounted.beginComposerInput(view);
+        const selection =
+          insertion.position === null
+            ? Selection.atEnd(state.doc)
+            : Selection.near(state.doc.resolve(insertion.position));
+        view.dispatch(state.tr.setSelection(selection).insertText("!"));
+      });
+      if (insertion.splitFlush) await main.flush();
+      act(() => mounted.result.current.submitDraft("enter"));
+      expect(mounted.sentContents.at(-1)).toBe(insertion.expected);
+      projections.release();
+      const messageId = mounted.messageIds.at(-1);
+      if (messageId !== undefined) confirmTaskMessage(two, messageId);
+      await act(async () => main.flush());
+      expectDraft(one, lines("new "));
+      expectDraft(two, lines("new "));
+      expect(mounted.box.textContent).toBe("new ");
     } finally {
       projections.release();
       cleanup();
     }
-  }
-});
+  },
+);

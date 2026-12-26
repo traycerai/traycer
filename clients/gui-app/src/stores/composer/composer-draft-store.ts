@@ -578,6 +578,34 @@ interface ReadRow {
  * the draft a new read would give, and tells nothing new.
  */
 let readRows = new Map<string, ReadRow>();
+const observedResetEpochs = new Map<string, number>();
+
+function advanceProjectedResetEpochs(
+  decoded: Partial<Record<string, DraftState>>,
+  held: Partial<Record<string, DraftState>>,
+): Partial<Record<string, DraftState>> {
+  if (draftHome.kind !== "desktop") return decoded;
+  const rows = { ...decoded };
+  for (const [key, next] of Object.entries(decoded)) {
+    if (next === undefined) continue;
+    const current = held[key];
+    const priorEpoch = current?.resetEpoch ?? observedResetEpochs.get(key);
+    if (
+      priorEpoch === undefined ||
+      next.resetEpoch > priorEpoch ||
+      (current !== undefined &&
+        next.draftId === current.draftId &&
+        JSON.stringify(next.content) === JSON.stringify(current.content))
+    ) {
+      observedResetEpochs.set(key, next.resetEpoch);
+      continue;
+    }
+    const bumped = priorEpoch + 1;
+    observedResetEpochs.set(key, bumped);
+    rows[key] = { ...next, resetEpoch: bumped };
+  }
+  return rows;
+}
 
 /** Keeps `readRows` to the rows of the record just read. */
 function rememberReadRows(
@@ -1293,11 +1321,19 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         unchangedByRead = null;
         const owner = currentDraftOwner();
         if (owner === null) {
+          observedResetEpochs.clear();
           return {
             ...currentState,
             drafts: {},
             pendingSubmittedDraftDeletes: {},
           };
+        }
+        for (const [key, draft] of Object.entries(currentState.drafts)) {
+          if (draft === undefined) continue;
+          const prev = observedResetEpochs.get(key) ?? -1;
+          if (draft.resetEpoch > prev) {
+            observedResetEpochs.set(key, draft.resetEpoch);
+          }
         }
         if (phoneStorage?.keepUnsaved()) return currentState;
         maybeClaimDesktopComposerDrafts(persistedState, owner);
@@ -1314,8 +1350,11 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           scopedState,
           currentState.drafts,
         );
-        const decoded = replacementRows(
-          parsePersistedComposerDrafts(savedDraftRows(scopedState, held)),
+        const decoded = advanceProjectedResetEpochs(
+          replacementRows(
+            parsePersistedComposerDrafts(savedDraftRows(scopedState, held)),
+            currentState.drafts,
+          ),
           currentState.drafts,
         );
         rememberReadRows(scopedState, held, decoded);
@@ -1479,40 +1518,54 @@ function sameFences(
   );
 }
 
+export function composerDraftTakeSourceForContent(
+  address: ChatDraftAddress,
+  submittedContent: JsonContent | undefined,
+  displayedDraftId: string | null | undefined,
+) {
+  const draft = readComposerDraftSnapshot(address);
+  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
+  const staleDisplayedId =
+    displayedDraftId !== undefined &&
+    displayedDraftId !== null &&
+    displayedDraftId !== draft.draftId;
+  if (submittedContent !== undefined) {
+    const stripped = stripBase64ImageNodesWithSelection(
+      submittedContent,
+      null,
+    ).content;
+    if (staleDisplayedId || !sameDraftHostContent(stripped, row.content)) {
+      const targetDraftId = staleDisplayedId ? displayedDraftId : draft.draftId;
+      return desktopDraftTakeSource(
+        { kind: "chat-composer", key: chatDraftKey(address) },
+        targetDraftId,
+        {
+          ...row,
+          draftId: targetDraftId,
+          content: stripped,
+          selection: null,
+          draftEditId: undefined,
+          hostRevision: 0,
+          ...(staleDisplayedId ? { desktopStaleDisplayedDraft: true } : {}),
+        },
+      );
+    }
+  }
+  return desktopDraftTakeSource(
+    { kind: "chat-composer", key: chatDraftKey(address) },
+    draft.draftId,
+    row,
+  );
+}
+
 /**
  * A row as the record keeps it: browser annotations only (canvas evidence is
  * the window's own), and never a pasted image still pending, whose caret
  * goes with it.
  */
 export function composerDraftTakeSource(address: ChatDraftAddress) {
-  return composerDraftTakeSourceForContent(address, undefined);
-}
-
-export function composerDraftTakeSourceForContent(
-  address: ChatDraftAddress,
-  submittedContent: JsonContent | undefined,
-) {
   const draft = readComposerDraftSnapshot(address);
   const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
-  if (submittedContent !== undefined) {
-    const stripped = stripBase64ImageNodesWithSelection(
-      submittedContent,
-      null,
-    ).content;
-    if (!sameDraftHostContent(stripped, row.content)) {
-      return desktopDraftTakeSource(
-        { kind: "chat-composer", key: chatDraftKey(address) },
-        draft.draftId,
-        {
-          ...row,
-          content: stripped,
-          selection: null,
-          draftEditId: undefined,
-          hostRevision: 0,
-        },
-      );
-    }
-  }
   return desktopDraftTakeSource(
     { kind: "chat-composer", key: chatDraftKey(address) },
     draft.draftId,

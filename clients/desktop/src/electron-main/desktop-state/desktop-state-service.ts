@@ -30,6 +30,7 @@ import {
   isFieldRecord,
   type StagingCutoffs,
 } from "@traycer-clients/shared/preference-field-edits";
+import { preserveUnseenSiblingSlot } from "./draft-take-remainder";
 import {
   migratePreferenceState,
   withoutTerminalAgentState,
@@ -4375,8 +4376,9 @@ export class DesktopStateService {
     if (slot.draftId !== edit.draftId)
       this.takenDraftAddresses.set(edit.draftId, address);
     this.admittedDraftEdits.set(writer, edit.sequence);
-    this.installDraftTakeSlot(address, slot, null);
-    return slot;
+    const installed = preserveUnseenSiblingSlot(slot, current, edit);
+    this.installDraftTakeSlot(address, installed, null);
+    return installed;
   }
 
   /**
@@ -5010,6 +5012,13 @@ export class DesktopStateService {
         // Any row, one without an id included, stands only on the latest edit
         // main admitted for the address: a window that has not seen it cannot
         // replace it.
+        if (
+          slot.editId !== null &&
+          slot.editId === written.draftEditId &&
+          parseMirroredDraftRow(slot.row)?.desktopUnseenJoin === true &&
+          written.desktopUnseenJoin !== true
+        )
+          return false;
         return (
           (row === null || slot.draftId === row.draftId) &&
           (slot.editId === null || slot.editId === written.draftEditId)

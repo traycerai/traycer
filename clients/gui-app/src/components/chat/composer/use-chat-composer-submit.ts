@@ -100,6 +100,7 @@ import type { ComposerSendNotice } from "@/components/home/composer/composer-sen
 import type { ChatComposerSubmitInput } from "./chat-composer";
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { clearChatComposerDraft } from "./clear-chat-composer-draft";
+import { readDisplayedComposerDraftId } from "./composer-displayed-draft";
 import { captureComposerDraftDeliveries } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DesktopDraftDelivery } from "@/lib/persist/landing-sends-port";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -865,6 +866,7 @@ export function useChatComposerSubmit(
           storedDraft,
           targetHostId,
           liveContent,
+          readDisplayedComposerDraftId(editor.getEditorIncarnation()),
         );
         const restore: ChatSendRestore = {
           content: liveContent,
@@ -1694,11 +1696,12 @@ function storedDraftDeliveries(
   storedDraft: ChatDraftAddress | undefined,
   hostId: string | null,
   submittedContent: JsonContent,
+  displayedDraftId: string | null | undefined,
 ): Pick<ChatSendRestore, "draftDeliveries"> {
   return storedDraft === undefined
     ? {}
     : captureComposerDraftDeliveries(
-        { address: storedDraft, submittedContent },
+        { address: storedDraft, submittedContent, displayedDraftId },
         hostId,
       );
 }

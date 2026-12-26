@@ -12,6 +12,7 @@ import {
   type DraftRestoreExpectation,
 } from "@traycer-clients/shared/landing-send-operations";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
+import { subtractSubmittedDraftRow } from "./draft-take-remainder";
 
 export interface DraftTakeSlot {
   readonly draftId: string;
@@ -27,7 +28,11 @@ export function moveDraftPayload(
   draftId: string,
   kind: DraftTakeAddress["kind"],
 ): string {
-  const { composerMode: _legacyMode, ...payload } = row;
+  const {
+    composerMode: _legacyMode,
+    desktopUnseenJoin: _unseenJoin,
+    ...payload
+  } = row;
   return JSON.stringify({
     ...payload,
     draftId,
@@ -127,6 +132,7 @@ function draftPayloadFingerprint(
     supersedesRevision: _supersedesRevision,
     desktopEditBase: _desktopEditBase,
     desktopEditStart: _desktopEditStart,
+    desktopUnseenJoin: _desktopUnseenJoin,
     returnedDraftDeliveries: _returnedDraftDeliveries,
     chatTitle: _chatTitle,
     epicTitle: _epicTitle,
@@ -156,6 +162,7 @@ function unseenDraftRow(
     return null;
   const editId = current?.editId ?? null;
   if (editId !== null && editId !== source.observedEditId) return held;
+  if (held.desktopUnseenJoin === true) return held;
   return hasNewerHostDraft(held, submitted) ? held : null;
 }
 
@@ -172,6 +179,10 @@ export function prepareDraftTake(
   const freshId = randomUUID();
   const editId = current?.editId ?? null;
   const unseen = unseenDraftRow(source, submitted, current);
+  const kept =
+    unseen === null
+      ? null
+      : subtractSubmittedDraftRow(unseen, submitted, source.address.kind);
   return {
     address: source.address,
     draftId: source.draftId,
@@ -180,11 +191,11 @@ export function prepareDraftTake(
     clearGeneration,
     submitted: JSON.stringify(payload),
     kept:
-      unseen === null
+      kept === null
         ? null
         : moveDraftPayload(
             {
-              ...unseen,
+              ...kept,
               ...(editId === null ? {} : { draftEditId: editId }),
             },
             freshId,

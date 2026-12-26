@@ -2621,15 +2621,22 @@ export function captureComposerDraftDeliveries(
     | {
         readonly address: ChatDraftAddress;
         readonly submittedContent: JsonContent;
+        readonly displayedDraftId?: string | null | undefined;
       },
   hostId: string | null,
 ): { readonly draftDeliveries?: readonly DesktopDraftDelivery[] } {
   const address = "address" in target ? target.address : target;
   const submittedContent =
     "submittedContent" in target ? target.submittedContent : undefined;
+  const displayedDraftId =
+    "displayedDraftId" in target ? target.displayedDraftId : undefined;
   const row = readComposerDraftSnapshot(address);
+  const effectiveDraftId =
+    displayedDraftId !== undefined && displayedDraftId !== null
+      ? displayedDraftId
+      : row.draftId;
   const delivery = captureMirroredDraftDelivery(
-    row.draftId,
+    effectiveDraftId,
     row.ownerHostId ?? hostId,
   );
   const ancestor = captureMirroredDraftDelivery(row.supersedes, hostId);
@@ -2644,6 +2651,7 @@ export function captureComposerDraftDeliveries(
             source: composerDraftTakeSourceForContent(
               address,
               submittedContent,
+              displayedDraftId,
             ),
           },
         ]),
