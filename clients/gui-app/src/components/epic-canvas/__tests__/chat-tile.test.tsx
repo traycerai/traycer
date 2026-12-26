@@ -788,6 +788,7 @@ const MOCK_HOST_DIRECTORY = {
     poolChatRoutingTestState.directoryEnabled
       ? poolChatRoutingTestState.directoryConcluded
       : poolChatRoutingTestState.enabled,
+  awaitsFirstListing: () => false,
   hasFailedDiscovery: () => false,
   getLocalHostId: () => MOCK_HOST_ENTRY.hostId,
   getLocalEntry: () => MOCK_HOST_ENTRY,

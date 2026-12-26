@@ -18,7 +18,15 @@
  */
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   AUTH_FETCH_MAX_ATTEMPTS,
   authRetryDelayMs,
@@ -31,6 +39,7 @@ import type {
   AuthenticatedUser,
   SubscriptionStatus,
 } from "@traycer/protocol/auth";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   authenticatedUserResponseRecordV200,
   authRecordRegistry,
@@ -49,7 +58,13 @@ import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { AuthService, type ExternalSession } from "@/lib/auth/auth-service";
-import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
+import {
+  createAuthBoundHostDirectory,
+  seedRememberedHosts,
+} from "@/lib/host/auth-bound-host-directory";
+import { rememberedHostsKey } from "@/lib/persist";
+import { setMobileApp } from "@/lib/mobile-app";
+import { rememberHosts } from "@/lib/host/remembered-hosts";
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -319,14 +334,14 @@ const built: Composition[] = [];
  * credential-generation accessor and the default remote fetcher under test
  * here are the ones the app runs.
  */
-function buildComposition(): Composition {
+function buildComposition(hasLocalHost: boolean | undefined): Composition {
   const runnerHost = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: AUTHN_BASE_URL,
     localHost: null,
     hosts: [],
     workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
+    hasLocalHost,
     traycerCli: undefined,
   });
   const auth = new AuthService({ runnerHost });
@@ -431,7 +446,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
   it("issues the mandatory A→B refresh with B's bearer, and commits B's hosts", async () => {
     const endpoint = hostsEndpoint();
     restoreFetch = installFetch(endpoint.handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     await startSignedInAs(composition, TOKEN_A, "user-a");
 
     await vi.waitFor(async () => {
@@ -468,7 +483,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
   it("signs out without issuing a hosts read at all, so a still-valid old bearer cannot re-commit A's hosts as signed-out", async () => {
     const endpoint = hostsEndpoint();
     restoreFetch = installFetch(endpoint.handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     await startSignedInAs(composition, TOKEN_A, "user-a");
 
     await vi.waitFor(async () => {
@@ -497,7 +512,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
   it("advances the wired credential generation across an ordinary same-user rotation", async () => {
     const endpoint = hostsEndpoint();
     restoreFetch = installFetch(endpoint.handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     await startSignedInAs(composition, TOKEN_A, "user-a");
     await vi.waitFor(async () => {
       expect(await directoryHostIds(composition.directory)).toEqual([
@@ -534,7 +549,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
   it("does not let a late 401 from the pre-rotation bearer clear the directory the new one filled", async () => {
     const endpoint = hostsEndpoint();
     restoreFetch = installFetch(endpoint.handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     await startSignedInAs(composition, TOKEN_A, "user-a");
     await vi.waitFor(async () => {
       expect(await directoryHostIds(composition.directory)).toEqual([
@@ -598,7 +613,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     // contract, already covered below by the `directoryHostIds` assertions.
     const endpoint = hostsEndpoint();
     restoreFetch = installFetch(endpoint.handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     await startSignedInAs(composition, TOKEN_A, "user-a");
     await vi.waitFor(async () => {
       expect(await directoryHostIds(composition.directory)).toEqual([
@@ -637,7 +652,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     const endpoint = hostsEndpoint();
     endpoint.deny(TOKEN_A);
     restoreFetch = installFetch(endpoint.handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     await startSignedInAs(composition, TOKEN_A, "user-a");
 
     // The read went out and was refused: the one case besides `unverified`
@@ -653,7 +668,7 @@ describe("auth-era composition — the credential a refresh actually uses", () =
   it("changes nothing, and concludes nothing, for a refresh whose era a rotation has already retired", async () => {
     const endpoint = hostsEndpoint();
     restoreFetch = installFetch(endpoint.handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     // The directory is deliberately not started: nothing has concluded, so a
     // refresh that wrongly counted the refused era as a failure would be seen.
     await composition.runnerHost.tokenStore.signIn(
@@ -683,6 +698,113 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     expect(composition.directory.hasFailedDiscovery()).toBe(false);
     expect(await directoryHostIds(composition.directory)).toEqual([]);
   });
+});
+
+describe("remembered hosts in the auth-bound directory", () => {
+  let restoreFetch: () => void = () => undefined;
+
+  beforeEach(() => {
+    useAuthStore.getState().setSignedOut();
+    window.localStorage.removeItem(rememberedHostsKey("user-a"));
+  });
+
+  afterEach(() => {
+    while (built.length > 0) {
+      const composition = built.pop();
+      composition?.runtime.dispose();
+      composition?.directory.dispose();
+      composition?.auth.dispose();
+    }
+    useAuthStore.getState().setSignedOut();
+    restoreFetch();
+    restoreFetch = () => undefined;
+    window.localStorage.removeItem(rememberedHostsKey("user-a"));
+  });
+
+  it("persists a listing and seeds the next launch while its registry read is still pending", async () => {
+    setMobileApp(true);
+    onTestFinished(() => setMobileApp(false));
+    const endpoint = hostsEndpoint();
+    restoreFetch = installFetch(endpoint.handler);
+    const first = buildComposition(false);
+    await startSignedInAs(first, TOKEN_A, "user-a");
+    await vi.waitFor(async () => {
+      expect(await directoryHostIds(first.directory)).toEqual([
+        "account-a-host",
+      ]);
+    });
+    expect(
+      window.localStorage.getItem(rememberedHostsKey("user-a")),
+    ).not.toBeNull();
+
+    endpoint.hold(TOKEN_A);
+    const second = buildComposition(false);
+    await second.runnerHost.tokenStore.signIn(
+      { token: TOKEN_A, refreshToken: `${TOKEN_A}-refresh` },
+      { id: "user-a", email: "user-a@example.com", name: "User user-a" },
+    );
+    await second.auth.start();
+    await second.directory.startSeeded();
+    await seedRememberedHosts(second.auth, second.runnerHost, second.directory);
+
+    expect(second.directory.findById("account-a-host")?.label).toBe(
+      "account-a-host",
+    );
+    expect(second.directory.hasSettledFleet()).toBe(false);
+    expect(second.directory.awaitsFirstListing()).toBe(true);
+    endpoint.release(TOKEN_A, hostsResponse("new-host"));
+    await vi.waitFor(() =>
+      expect(second.directory.hasSettledFleet()).toBe(true),
+    );
+    expect(await directoryHostIds(second.directory)).toEqual(["new-host"]);
+  });
+
+  it.each([
+    { shell: "web", hasLocalHost: false },
+    { shell: "desktop", hasLocalHost: true },
+  ])(
+    "does not remember or seed a host list on $shell",
+    async ({ hasLocalHost }) => {
+      setMobileApp(false);
+      onTestFinished(() => setMobileApp(false));
+      const endpoint = hostsEndpoint();
+      restoreFetch = installFetch(endpoint.handler);
+      rememberHosts("user-a", [
+        {
+          hostId: "remembered-only",
+          displayName: "remembered-only",
+          platform: "Linux",
+          kind: "personal",
+          publicKey: staticKeyHex("remembered-only"),
+          createdAt: "2026-08-01T00:00:00.000Z",
+          updatePolicy: "manual",
+          status: {
+            connectivity: "connectable",
+            viewerReachability: "unknown",
+            clientCloud: "ok",
+            updateState: "current",
+            appVersion: "1.0.0",
+            lastSeenAt: "2026-08-01T00:00:00.000Z",
+          },
+        } satisfies HostListItem,
+      ]);
+      endpoint.hold(TOKEN_A);
+      const composition = buildComposition(hasLocalHost);
+      await composition.runnerHost.tokenStore.signIn(
+        { token: TOKEN_A, refreshToken: `${TOKEN_A}-refresh` },
+        { id: "user-a", email: "user-a@example.com", name: "User user-a" },
+      );
+      await composition.auth.start();
+      await composition.directory.startSeeded();
+      await seedRememberedHosts(
+        composition.auth,
+        composition.runnerHost,
+        composition.directory,
+      );
+      expect(composition.directory.findById("remembered-only")).toBeNull();
+      endpoint.release(TOKEN_A, hostsResponse("account-a-host"));
+    },
+  );
 });
 
 describe("HostRuntime proactively renews live host credentials", () => {
@@ -730,7 +852,7 @@ describe("HostRuntime proactively renews live host credentials", () => {
       return endpoint.handler(input, init);
     });
 
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     let streamClient: IHostStreamClient<HostStreamRpcRegistry> | null = null;
     let streamSession: IStreamSession | null = null;
     try {
@@ -932,7 +1054,7 @@ describe("auth-era composition — an unverified session promotes to signed-in a
       return endpoint.handler(input, init);
     };
     restoreFetch = installFetch(handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
 
     // `startSignedInAs` normally awaits `auth.start()` to completion, but
     // under fake timers that await would hang on the retry backoff's
@@ -985,7 +1107,7 @@ describe("auth-era composition — an unverified session promotes to signed-in a
         ? Promise.reject(new Error("authn unreachable"))
         : endpoint.handler(input, init),
     );
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     const startPromise = startSignedInAs(composition, TOKEN_A, "user-a");
     for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
       await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
@@ -1029,14 +1151,14 @@ describe("auth-era composition — remote hosts are available on every plan", ()
   });
 
   it("allows remote hosts while the plan is still unknown", () => {
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     expect(composition.auth.currentSubscriptionStatus()).toBeNull();
   });
 
   it("projects live hosts as dialable for both free and paid accounts", async () => {
     const endpoint = hostsEndpoint();
     restoreFetch = installFetch(endpoint.handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     await startSignedInAs(composition, TOKEN_A, "user-a");
 
     await vi.waitFor(async () => {
@@ -1070,7 +1192,7 @@ describe("auth-era composition — remote hosts are available on every plan", ()
   it("clears subscription status on sign-out without changing remote-host availability", async () => {
     const endpoint = hostsEndpoint();
     restoreFetch = installFetch(endpoint.handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     await startSignedInAs(composition, TOKEN_A, "user-a");
     await vi.waitFor(() => {
       expect(composition.auth.currentSubscriptionStatus()).toBe("FREE");
@@ -1113,7 +1235,7 @@ describe("auth-era composition — auth state is committed before the transition
   it("reports the INCOMING identity and bearer to a listener reading ambiently during the emission", async () => {
     const endpoint = hostsEndpoint();
     restoreFetch = installFetch(endpoint.handler);
-    const composition = buildComposition();
+    const composition = buildComposition(undefined);
     // Transition accounts to verify the identity and bearer are committed
     // before the synchronous provider emission.
     await startSignedInAs(composition, TOKEN_B, "user-b");
@@ -1237,7 +1359,7 @@ describe("auth-era composition — a fresh sign-in does not report a failed host
         }
         return endpoint.handler(input, init);
       });
-      const composition = buildComposition();
+      const composition = buildComposition(undefined);
       await composition.auth.start();
       await composition.directory.start();
       composition.runtime.start();

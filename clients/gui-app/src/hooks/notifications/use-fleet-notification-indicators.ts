@@ -471,6 +471,8 @@ export function useFleetNotificationIndicators(input: {
           directoryLoading: item.loading,
           hasReadySession: item.session[0] === "1",
           poolRestartExpected: item.session[1] === "1",
+          // Only "reachable" is read here, and this moves no verdict to it.
+          listingUnsettled: false,
         }).status === "reachable"
       );
     },
