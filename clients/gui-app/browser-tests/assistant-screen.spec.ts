@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { centreOf, fixture } from "./support/fixtures.ts";
+import {
+  expectEndReachesDriver,
+  expectPressable,
+  startCall,
+} from "./support/call.ts";
+import { boxOf, centreOf, fixture } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -8,6 +13,11 @@ declare global {
         readonly chatId: string;
         readonly kind: string;
       }>;
+      readonly botChat: {
+        readonly epicId: string;
+        readonly chatId: string;
+        readonly hostId: string;
+      };
     };
   }
 }
@@ -114,6 +124,72 @@ async function openPlan(screen: Screen): Promise<void> {
     screen.modal.getByText("Release plan for Tuesday"),
   ).toBeVisible();
 }
+
+/** A call placed from the bot's chat is running, and the plan covers that chat. */
+async function openPlanOnCall(page: Page, query: string): Promise<Screen> {
+  const screen = await openScreen(page, query);
+  const botChat = await page.evaluate(
+    () => window.__assistantScreenProbe?.botChat,
+  );
+  if (botChat === undefined) throw new Error("no bot chat");
+  await startCall(page, "Tracy", botChat);
+  await expect(screen.chat.getByTestId("composer-call-bar")).toBeVisible();
+  await openPlan(screen);
+  return screen;
+}
+
+/** The modal's title row holds the call, whole and pressable, beside its title. */
+async function expectCallInModal(page: Page, screen: Screen): Promise<void> {
+  await expect(page.getByTestId("header-call-control")).toHaveCount(1);
+  for (const target of [
+    screen.modal.getByTestId("header-call-control"),
+    screen.modal.getByTestId("header-call-mute"),
+    screen.modal.getByTestId("header-call-end"),
+    screen.modal.getByRole("button", { name: "Close" }),
+  ]) {
+    await expectPressable(page, target);
+  }
+  const title = screen.modal.getByRole("heading", {
+    name: "Release plan",
+    exact: true,
+  });
+  expect((await boxOf(title)).width).toBeGreaterThan(0);
+  await expectEndReachesDriver(page);
+}
+
+test("the modal over the chat a call was placed from holds the call's control", async ({
+  page,
+}) => {
+  const screen = await openPlanOnCall(page, "");
+  await expectCallInModal(page, screen);
+});
+
+test("Return in the modal closes it onto the chat's call bar", async ({
+  page,
+}) => {
+  const screen = await openPlanOnCall(page, "");
+  await screen.modal.getByTestId("header-call-return").click();
+  await expect(screen.modal).toBeHidden();
+  await expect(screen.chat.getByTestId("composer-call-bar")).toBeInViewport();
+});
+
+test("a call that ends under the modal is said over it, and a press returns", async ({
+  page,
+}) => {
+  const screen = await openPlanOnCall(page, "");
+  await page.evaluate(`(async () => {
+    const { useVoiceSessionStore } = await import("/src/stores/voice/voice-session-store.ts");
+    useVoiceSessionStore.getState().sessionEnded("connection");
+  })()`);
+  const notice = page.getByRole("button", {
+    name: "Call ended: connection lost. Return to the conversation.",
+  });
+  await expect(notice).toBeVisible();
+  await expect(screen.modal).toBeVisible();
+  await notice.click();
+  await expect(screen.modal).toBeHidden();
+  await expect(notice).toBeHidden();
+});
 
 test("the task is the chat alone, without the tiles a saved layout holds", async ({
   page,
@@ -260,6 +336,13 @@ test.describe("on a phone", () => {
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
+  });
+
+  test("the modal over the chat a call was placed from holds the call's control", async ({
+    page,
+  }) => {
+    const screen = await openPlanOnCall(page, "?phone=1");
+    await expectCallInModal(page, screen);
   });
 
   test("the menu is in the header and an artifact covers the screen", async ({

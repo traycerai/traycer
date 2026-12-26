@@ -3,7 +3,11 @@ import { Captions, Mic, MicOff, Phone } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
+import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
+import { SWIPE_NAV_EXCLUDE_PROPS } from "@/components/layout/shell/screen-snapshot";
+import { CallLevelDot } from "@/components/layout/voice/call-level-dot";
 import { CallVoiceNotice } from "@/components/layout/voice/call-voice-notice";
 import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
 import {
@@ -13,12 +17,14 @@ import {
 import { VoiceOutcomeLine } from "@/components/layout/voice/voice-ended-line";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useChatUnderTileModal } from "@/lib/canvas/chat-under-tile-modal";
 import { cn } from "@/lib/utils";
 import { captionSpeaker } from "@/lib/voice/call";
+import { callStateWord } from "@/lib/voice/call-state-word";
+import { useReportCallInBox } from "@/stores/voice/call-bar-on-screen-store";
 import {
   useVoiceSessionStore,
   type CallTarget,
-  type VoicePhase,
 } from "@/stores/voice/voice-session-store";
 
 /**
@@ -99,7 +105,7 @@ export function ComposerCallRow(props: {
           <CallCaptions />
         </>
       )}
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center justify-end gap-2">
         {running ? <CallBar compact={compact} /> : <VoiceOutcomeLine />}
         {send}
       </div>
@@ -109,7 +115,9 @@ export function ComposerCallRow(props: {
 
 /**
  * How loud the person is heard, who the call is with and what it is doing,
- * then Mute, Captions and End.
+ * then Mute, Captions and End. While it is on screen the header draws no
+ * control of its own, nor does a modal it is in; the compact one says too
+ * little to stand in for them.
  */
 function CallBar(props: { readonly compact: boolean }): ReactNode {
   const { compact } = props;
@@ -119,21 +127,26 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
       callTitle: s.callTitle,
       muted: s.muted,
       captions: s.captions,
-      inputActive: s.activity.inputActiveUntil !== null,
       driver: s.driver,
     })),
   );
   const setCaptions = useVoiceSessionStore((s) => s.setCaptions);
+  const paneVisible = usePaneVisible();
+  const tabSelected = useTabBodySelected();
+  const target = use(ComposerCallContext);
+  const covered = useChatUnderTileModal(target?.chatId ?? null);
+  const shown = compact ? "end" : "bar";
+  useReportCallInBox(paneVisible && tabSelected && !covered ? shown : null);
   const { driver } = state;
-  const listening = state.phase === "live" && !state.muted;
   const end = (
     <Button
       type="button"
       variant="outline"
       size="sm"
       data-testid="composer-call-end"
+      {...SWIPE_NAV_EXCLUDE_PROPS}
       disabled={driver === null}
-      onClick={() => driver?.end()}
+      onClick={() => driver?.end("ended")}
     >
       End
     </Button>
@@ -144,24 +157,16 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
       aria-label="Call"
       data-testid="composer-call-bar"
       data-state={state.phase}
+      {...SWIPE_NAV_EXCLUDE_PROPS}
       className="flex min-w-0 flex-1 items-center gap-2 text-ui-xs text-muted-foreground"
     >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "size-2.5 shrink-0 rounded-full",
-          listening ? "bg-success" : "bg-muted-foreground/40",
-          listening &&
-            state.inputActive &&
-            "animate-pulse motion-reduce:animate-none",
-        )}
-      />
+      <CallLevelDot className={undefined} />
       <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
         <span className="max-w-full truncate text-ui-sm font-medium text-foreground">
           {state.callTitle}
         </span>
         <span role="status" data-testid="composer-call-state">
-          {stateWord(state.phase, state.muted)}
+          {callStateWord(state.phase, state.muted)}
         </span>
       </div>
       <TooltipWrapper
@@ -206,8 +211,8 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
 }
 
 /**
- * The last few lines said and heard, while captions are on. Nothing is kept
- * when they are off or the call ends.
+ * The last few lines said and heard, the newest words of each in view, while
+ * captions are on. Nothing is kept when they are off or the call ends.
  */
 function CallCaptions(): ReactNode {
   const state = useVoiceSessionStore(
@@ -222,6 +227,7 @@ function CallCaptions(): ReactNode {
     <ul
       data-testid="composer-call-caption-lines"
       aria-label="Captions"
+      {...SWIPE_NAV_EXCLUDE_PROPS}
       className="flex flex-col gap-0.5 px-1 text-ui-xs text-muted-foreground"
     >
       {state.captionLines.length === 0 ? (
@@ -232,20 +238,22 @@ function CallCaptions(): ReactNode {
             key={line.id}
             data-direction={line.direction}
             className={cn(
-              "truncate",
+              "flex min-w-0 gap-1",
               line.direction === "output" && "text-foreground",
             )}
           >
-            {captionSpeaker(line.direction, state.callTitle ?? "The bot")}
-            {line.text}
+            <span className="max-w-[40%] shrink-0 truncate">
+              {captionSpeaker(line.direction, state.callTitle ?? "The bot")}
+            </span>
+            {/* A line too long for the row keeps its newest words in it. */}
+            <span className="flex min-w-0 flex-1 justify-end overflow-hidden">
+              <span className="min-w-full shrink-0 whitespace-nowrap">
+                {line.text}
+              </span>
+            </span>
           </li>
         ))
       )}
     </ul>
   );
-}
-
-function stateWord(phase: VoicePhase, muted: boolean): string {
-  if (phase === "connecting") return "Calling…";
-  return muted ? "Muted" : "Listening";
 }

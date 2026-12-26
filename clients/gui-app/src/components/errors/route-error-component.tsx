@@ -2,6 +2,7 @@ import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
 import { useState, type ReactNode } from "react";
 import { useRouter, type ErrorComponentProps } from "@tanstack/react-router";
 import { AppErrorScreen } from "@/components/errors/app-error-screen";
+import { EndRunningCall } from "@/components/layout/voice/end-running-call";
 import { appLogger } from "@/lib/logger";
 import {
   captureReportIssueError,
@@ -67,5 +68,20 @@ export function RouteErrorComponent(
         void router.navigate({ to: "/" });
       }}
     />
+  );
+}
+
+/**
+ * The root route's error screen. It stands in place of the whole app, header
+ * included, where a page's stands under the header, which can still end a call.
+ */
+export function RootRouteErrorComponent(
+  props: RouteErrorComponentProps,
+): ReactNode {
+  return (
+    <>
+      <EndRunningCall reason="ended" />
+      <RouteErrorComponent {...props} />
+    </>
   );
 }
