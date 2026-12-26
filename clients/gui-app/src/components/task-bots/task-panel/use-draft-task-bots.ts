@@ -107,11 +107,10 @@ function sentForDraft(
 
 /** The record replaces the draft row before the pane adopts the chat.
  * Only the highlight follows it. Commands still see a draft tile. */
-export function useFrontSentBotId(
+export function useFrontSentBot(
   epicId: string,
   tabId: string,
-  bots: ReadonlyArray<TaskBotSummary>,
-): string | null {
+): InitialChatHandoff | null {
   const front = useFrontBotTile(tabId);
   const id = front?.type === "chat-draft" ? front.id : null;
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
@@ -123,13 +122,22 @@ export function useFrontSentBotId(
       ? undefined
       : sentForDraft(state.sentDrafts.get(draft.id), draft),
   );
-  if (!draft || !sent || !startsBotOf(draft, epicId, userId)) return null;
+  return draft && sent && startsBotOf(draft, epicId, userId) ? sent : null;
+}
+
+export function useFrontSentBotId(
+  epicId: string,
+  tabId: string,
+  bots: ReadonlyArray<TaskBotSummary>,
+): string | null {
+  const sent = useFrontSentBot(epicId, tabId);
+  if (!sent) return null;
   return (
     bots.find(
       ({ chat }) =>
         chat.id === sent.chatId &&
         chat.ownedByViewer &&
-        chat.userId === userId &&
+        chat.userId === sent.userId &&
         chat.hostId === sent.hostId,
     )?.chat.id ?? null
   );

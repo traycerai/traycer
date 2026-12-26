@@ -1,3 +1,4 @@
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 import { bubbleReply } from "./courier-bubble-reply";
@@ -19,6 +20,8 @@ export function measuredReply(id: string, text: string, at: number) {
 }
 
 export function enableTestCalls(): void {
+  if (new URLSearchParams(location.search).get("hideCall") === "1")
+    useLayoutStore.getState().setRegionValues("call", { shown: "hidden" });
   const voice = useVoiceSessionStore.getState;
   useVoiceSessionStore.setState({
     availability: "live",

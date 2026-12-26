@@ -196,6 +196,63 @@ for (const width of [390, 1400]) {
 
 for (const route of ["new bot", "new task"] as const) {
   for (const width of [1280, 390]) {
+    test(`${route} leaves no space for hidden Call at ${String(width)}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      const model = page.getByRole("button", { name: "Sonnet" });
+      await page.addInitScript(() => {
+        const observer = new MutationObserver(() => {
+          if (document.querySelector('[data-testid="composer-call"]'))
+            document.documentElement.dataset.callAppeared = "yes";
+        });
+        observer.observe(document, { subtree: true, childList: true });
+      });
+      await page.goto(
+        route === "new bot"
+          ? `${fixture("new-bot-first-send")}?call=1&hideCall=1`
+          : `${fixture("courier-first-send")}?call=1&hideCall=1&handoff=1&surface=1&order=chat-first`,
+      );
+      await expect(model).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const first = await boxOf(model);
+      const action = await boxOf(
+        page.getByRole("button", {
+          name: route === "new bot" ? "Send" : "Stop",
+          exact: true,
+        }),
+      );
+      // The normal gap includes Stop's touch clearance on phone. It cannot
+      // fit even half a button, let alone a reserved Call slot.
+      const gap = action.x - (first.x + first.width);
+      expect(gap).toBeGreaterThanOrEqual(0);
+      expect(gap).toBeLessThan(action.width / 2);
+      if (route === "new bot") {
+        await page
+          .locator("[data-chat-composer] [contenteditable=true]")
+          .fill("Check the login test");
+        await send(page).click();
+        await page.waitForFunction("window.__newBotProbe.createRequested()");
+        await page.evaluate("window.__newBotProbe.listBot()");
+        await page.evaluate("window.__newBotProbe.answerCreate()");
+        await page.waitForFunction("window.__newBotProbe.streamConnected()");
+        await page.evaluate("window.__newBotProbe.deliverFirstSnapshot()");
+        await page.waitForFunction("window.__newBotProbe.openingRetired()");
+      } else {
+        await page.evaluate("window.__firstSendProbe.acknowledgeCreate()");
+        await page.evaluate("window.__firstSendProbe.deliverEpicHandle()");
+        await page.waitForFunction("window.__firstSendProbe.streamConnected()");
+        await page.evaluate("window.__firstSendProbe.deliverFirstSnapshot()");
+        await page.evaluate("window.__firstSendProbe.listBot()");
+      }
+      await nextFrames(page, 2);
+      await expect(page.locator("html")).not.toHaveAttribute(
+        "data-call-appeared",
+        "yes",
+      );
+      expect(await boxOf(model)).toEqual(first);
+    });
+
     test(`${route} holds Call and the usage ring from the first box at ${String(width)}px`, async ({
       page,
     }) => {
