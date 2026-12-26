@@ -104,25 +104,28 @@ function placeOfTarget(
 }
 
 /**
- * The owner of a live chat tab of the task as far as it is known, or `null`:
- * the one whose chat the tab shows, else the one it names, else the one its
- * open waits for. What it shows comes first, since the task can put its own
- * owner's name on a tab that shows another person's chat.
+ * Whether anything says a live chat tab of the task is another person's: the
+ * chat it shows, the owner it names, or the one its open waits for. One is
+ * enough, whatever the others say: a tab that names one person and shows
+ * another's chat can change to the other's while a jump waits in it.
  */
-function knownTabOwner(epicId: string, instanceId: string): string | null {
+function mayBeAnotherOwnersTab(
+  epicId: string,
+  instanceId: string,
+  ownerUserId: string,
+): boolean {
   const { canvasByTabId, resolveTabIdForEpic } = useEpicCanvasStore.getState();
   const tabId = resolveTabIdForEpic(epicId);
-  if (tabId === null) return null;
+  if (tabId === null) return false;
   const tile = canvasByTabId[tabId]?.tilesByInstanceId[instanceId];
-  if (tile?.type !== "chat") return null;
-  const { ownerUserId } = tile;
+  if (tile?.type !== "chat") return false;
+  const named = tile.ownerUserId;
   const address = { epicId, chatId: tile.id, hostId: tile.hostId };
-  return (
-    readChatTileSurfaceOwner({ ...address, instanceId, ownerUserId }) ??
-    ownerUserId ??
-    readChatOpenExpectation(address)?.expected.ownerUserId ??
-    null
-  );
+  return [
+    readChatTileSurfaceOwner({ ...address, instanceId, ownerUserId: named }),
+    named ?? null,
+    readChatOpenExpectation(address)?.expected.ownerUserId ?? null,
+  ].some((owner) => owner !== null && owner !== ownerUserId);
 }
 
 export function useCommGraphJump(
@@ -173,11 +176,9 @@ export function useCommGraphJump(
       }
       // People's chats can share an id on one computer, and a chat that names
       // no owner opens on any tab there. Another person's tab is not moved.
-      const tabOwner = knownTabOwner(epicId, placement.instanceId);
       if (
-        tabOwner !== null &&
         ownerUserId !== null &&
-        tabOwner !== ownerUserId
+        mayBeAnotherOwnersTab(epicId, placement.instanceId, ownerUserId)
       ) {
         return;
       }

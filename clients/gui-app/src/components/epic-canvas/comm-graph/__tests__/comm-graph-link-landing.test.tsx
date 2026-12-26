@@ -286,10 +286,16 @@ describe("which tab a graph link moves", () => {
       return graph.frontTile();
     }
 
-    async function showOthersRows(tab: EpicCanvasTileRef): Promise<void> {
+    async function showRowsOf(
+      ownerUserId: string,
+      tab: EpicCanvasTileRef,
+    ): Promise<void> {
       await canvas.waitForCanvasHandle(tab, "owner");
       for (const callbacks of canvas.canvasStreamCallbacks) {
-        graph.deliverOwnersRows("u-2", callbacks, [FIRST_ROW, SECOND_ROW]);
+        graph.deliverOwnersRows(ownerUserId, callbacks, [
+          FIRST_ROW,
+          SECOND_ROW,
+        ]);
       }
       await shownIn(tab.instanceId, FIRST_ROW.text);
     }
@@ -313,15 +319,24 @@ describe("which tab a graph link moves", () => {
       {
         opened: "by its owner's address",
         open: openByAddress,
+        shows: "u-2",
         known: { named: null, shown: "u-2", awaited: "u-2" },
       },
       {
         // The task's record of the chat puts its own owner's name on the tab.
         opened: "before the task named the chat's owner",
         open: openPlainly,
+        shows: "u-2",
         known: { named: "u-1", shown: "u-2", awaited: null },
       },
-    ])("moves nothing in the tab, opened $opened", async ({ open, known }) => {
+      {
+        opened: "under another owner's name, showing the owner's chat",
+        open: openByName,
+        shows: "u-1",
+        known: { named: "u-2", shown: "u-1", awaited: null },
+      },
+    ])("moves nothing in the tab, opened $opened", async (tabCase) => {
+      const { open, shows, known } = tabCase;
       canvas.createCanvasAuthority("ready");
       const tab = open();
       const paneId = graph.canvasState().activePaneId;
@@ -330,7 +345,7 @@ describe("which tab a graph link moves", () => {
         .getState()
         .splitPaneWithNode(TAB_ID, paneId, "right", elsewhere);
       await graph.renderTask();
-      await showOthersRows(tab);
+      await showRowsOf(shows, tab);
       recordOwnersChat("host-origin");
       await advanceLegendListTime(0);
       expect(ownersKnown(tab.instanceId)).toEqual(known);
@@ -369,33 +384,42 @@ describe("which tab a graph link moves", () => {
 
         await follow(START_LINK);
         expect(graph.frontTab()).toBe(tab.instanceId);
-        await showOthersRows(tab);
+        await showRowsOf("u-2", tab);
         await settleLegendList();
 
         expect(highlights).toEqual([]);
       },
     );
 
-    it("lands in a tab under another owner's name that shows the owner's chat", async () => {
-      canvas.createCanvasAuthority("ready");
+    it("moves nothing in a tab that changes to another owner's copy before the chat's first row loads", async () => {
+      const authority = canvas.createCanvasAuthority("ready");
       recordOwnersChat("host-origin");
       const tab = openByName();
       await graph.renderTask();
-      await canvas.waitForCanvasHandle(tab, "owner");
-      graph.deliverRows(canvas.canvasStreamCallbacks[0], [
-        FIRST_ROW,
-        SECOND_ROW,
+      const handle = await canvas.waitForCanvasHandle(tab, "owner");
+      const [ownStream] = canvas.canvasStreamCallbacks;
+      graph.deliverWindow("u-1", ownStream, [FIRST_ROW, SECOND_ROW], 1);
+      await shownIn(tab.instanceId, SECOND_ROW.text);
+      const loaded = handle.store.getState().messages;
+      expect(loaded.map((row) => row.messageId)).toEqual([
+        SECOND_ROW.messageId,
       ]);
-      await shownIn(tab.instanceId, FIRST_ROW.text);
       expect(ownersKnown(tab.instanceId)).toEqual({
         named: "u-2",
         shown: "u-1",
         awaited: null,
       });
+      const highlights = watchHighlights();
 
       await follow(START_LINK);
+      act(() => canvas.markCanvasOwnerDead(authority));
+      await canvas.waitForCanvasHandle(tab, "pool");
+      const others = { messageId: "others-row", text: "Another question" };
+      graph.deliverOwnersRows("u-2", canvas.canvasStreamCallbacks[1], [others]);
+      await shownIn(tab.instanceId, others.text);
+      await settleLegendList();
 
-      await expectHighlighted(tab.instanceId, FIRST_ROW.text);
+      expect(highlights).toEqual([]);
     });
   });
 

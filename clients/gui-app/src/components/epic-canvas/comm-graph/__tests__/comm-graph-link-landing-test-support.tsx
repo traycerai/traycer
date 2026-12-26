@@ -79,6 +79,11 @@ installPublishedChatTileHooks(undefined);
 
 const HIGHLIGHTED = '[data-navigation-highlighted="true"]';
 
+interface ChatRow {
+  readonly messageId: string;
+  readonly text: string;
+}
+
 /** The row link that scrolls the chat to a message. */
 export const MESSAGE_LINK = "Open Pool served chat and scroll to this message";
 /** The row link that scrolls the created chat to its start. */
@@ -362,10 +367,17 @@ export function mountGraphCanvas() {
   function deliverOwnersRows(
     ownerUserId: string,
     callbacks: ChatStreamCallbacks,
-    rows: ReadonlyArray<{
-      readonly messageId: string;
-      readonly text: string;
-    }>,
+    rows: ReadonlyArray<ChatRow>,
+  ): void {
+    deliverWindow(ownerUserId, callbacks, rows, 0);
+  }
+
+  /** The same, with the rows before `fromOrdinal` known of and not loaded. */
+  function deliverWindow(
+    ownerUserId: string,
+    callbacks: ChatStreamCallbacks,
+    rows: ReadonlyArray<ChatRow>,
+    fromOrdinal: number,
   ): void {
     const frame = poolWindowSnapshot(ownerUserId, "", OWNER_NODE.hostId);
     const messages = rows.map((row, index): OpenMessage => ({
@@ -398,7 +410,17 @@ export function mountGraphCanvas() {
     };
     act(() => {
       callbacks.onConnectionStatus("open", null, null, null);
-      callbacks.onWindowedSnapshot(snapshot);
+      callbacks.onWindowedSnapshot({
+        ...snapshot,
+        snapshot: {
+          ...snapshot.snapshot,
+          tail: {
+            fromOrdinal,
+            messages: messages.slice(fromOrdinal),
+            events: [],
+          },
+        },
+      });
       callbacks.onSkeletonChunk(poolWindowSkeleton(snapshot));
     });
   }
@@ -406,10 +428,7 @@ export function mountGraphCanvas() {
   /** The same of the signed-in person's chat. */
   function deliverRows(
     callbacks: ChatStreamCallbacks,
-    rows: ReadonlyArray<{
-      readonly messageId: string;
-      readonly text: string;
-    }>,
+    rows: ReadonlyArray<ChatRow>,
   ): void {
     deliverOwnersRows("u-1", callbacks, rows);
   }
@@ -497,6 +516,7 @@ export function mountGraphCanvas() {
     canvasState,
     deliverOwnersRows,
     deliverRows,
+    deliverWindow,
     frontTab,
     frontTile,
     goOffline,
