@@ -56,6 +56,17 @@ function installs(count: number): Array<{
 }
 
 describe("connector trigger descriptors answer", () => {
+  it("keeps known failures separate from disconnected providers", () => {
+    const value = { providers: [{ ...slack, installs: [] }], failed: ["jira"] };
+    expect(
+      connectorTriggerDescriptorsResponseReaderSchema.parse({
+        ...value,
+        failed: ["jira", "future"],
+      }),
+    ).toEqual(connectorTriggerDescriptorsResponseSchema.parse(value));
+    expect(readerAccepts({ ...value, failed: ["slack"] })).toBe(false);
+  });
+
   it("parses providers in order, with a null or a named account, under the strict schema and the reader", () => {
     expect(connectorTriggerDescriptorsResponseSchema.parse(answer)).toEqual(
       answer,

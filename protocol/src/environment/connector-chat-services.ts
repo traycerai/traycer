@@ -4,7 +4,12 @@ import {
   connectorBotKeySchema,
   type ConnectorBotKey,
 } from "./connector-bot-settings";
-import { connectorProviderIdSchema } from "./connector-bindings";
+import {
+  CONNECTOR_PROVIDER_IDS,
+  failedServicesReader,
+  connectorProviderIdSchema,
+  type ConnectorProviderId,
+} from "./connector-bindings";
 
 /**
  * What a bot's chat services say beyond the channel list, whose released
@@ -102,10 +107,25 @@ const botOfTaskSchema = lazySchema(() =>
   connectorBotKeySchema.omit({ taskId: true }),
 );
 
+function distinctServices({
+  services,
+  failed,
+}: {
+  services: ChatService[];
+  failed?: ConnectorProviderId[];
+}): boolean {
+  return services.every(({ provider }) => !failed?.includes(provider));
+}
+
 export const chatServicesResponseSchema = lazySchema(() =>
   z.strictObject({
     bots: z.array(
-      botOfTaskSchema.extend({ services: z.array(chatServiceSchema).max(32) }),
+      botOfTaskSchema
+        .extend({
+          services: z.array(chatServiceSchema).max(32),
+          failed: z.array(connectorProviderIdSchema).optional(),
+        })
+        .refine(distinctServices),
     ),
   }),
 );
@@ -124,14 +144,18 @@ const chatServiceReaderSchema = lazySchema(() =>
 export const chatServicesResponseReaderSchema = lazySchema(() =>
   z.object({
     bots: z.array(
-      botOfTaskSchema.strip().extend({
-        services: z.array(z.unknown()).transform((services) =>
-          services.flatMap((service) => {
-            const parsed = chatServiceReaderSchema.safeParse(service);
-            return parsed.success ? [parsed.data] : [];
-          }),
-        ),
-      }),
+      botOfTaskSchema
+        .strip()
+        .extend({
+          failed: failedServicesReader(CONNECTOR_PROVIDER_IDS),
+          services: z.array(z.unknown()).transform((services) =>
+            services.flatMap((service) => {
+              const parsed = chatServiceReaderSchema.safeParse(service);
+              return parsed.success ? [parsed.data] : [];
+            }),
+          ),
+        })
+        .refine(distinctServices),
     ),
   }),
 );
@@ -144,12 +168,17 @@ export function chatServicesOf(
   bots: readonly ChatServicesOfBot[],
   bot: ConnectorBotKey,
 ): readonly ChatService[] {
-  return (
-    bots.find(
-      (entry) =>
-        entry.botOwnerKey === bot.botOwnerKey &&
-        entry.botChatId === bot.botChatId,
-    )?.services ?? []
+  return chatServicesEntryOf(bots, bot)?.services ?? [];
+}
+
+export function chatServicesEntryOf(
+  bots: readonly ChatServicesOfBot[],
+  bot: ConnectorBotKey,
+): ChatServicesOfBot | undefined {
+  return bots.find(
+    (entry) =>
+      entry.botOwnerKey === bot.botOwnerKey &&
+      entry.botChatId === bot.botChatId,
   );
 }
 

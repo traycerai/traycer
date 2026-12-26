@@ -95,6 +95,22 @@ describe("bot channels response", () => {
     },
   );
 
+  it("keeps failed channels separate from not connected ones", () => {
+    const answer = { channels: [NOT_CONNECTED], failed: ["teams"] };
+    expect(
+      botChannelsResponseReaderSchema.parse({
+        ...answer,
+        failed: ["future", "teams"],
+      }),
+    ).toEqual(botChannelsResponseSchema.parse(answer));
+    expect(
+      botChannelsResponseReaderSchema.safeParse({
+        ...answer,
+        failed: ["slack"],
+      }).success,
+    ).toBe(false);
+  });
+
   it("accepts a not_connected entry that has exactly its two keys", () => {
     expect(
       botChannelsResponseSchema.parse({ channels: [NOT_CONNECTED] }),

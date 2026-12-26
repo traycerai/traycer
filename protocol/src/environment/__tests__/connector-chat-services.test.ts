@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   chatServiceAnswerReaderSchema,
   chatServicesOf,
+  chatServicesEntryOf,
+  chatServicesResponseSchema,
   chatServicesResponseReaderSchema,
   waitingBotsResponseReaderSchema,
   type ChatService,
@@ -32,6 +34,28 @@ const SERVICE: ChatService = {
 const BOT = { botOwnerKey: "owner-1", botChatId: "chat-1" };
 
 describe("reading a bot's chat services", () => {
+  it("keeps failures on the right bot and rejects a contradictory status", () => {
+    const other = {
+      ...BOT,
+      botOwnerKey: "other",
+      services: [],
+      failed: ["slack"],
+    };
+    const answer = { bots: [{ ...BOT, services: [SERVICE] }, other] };
+    const { bots } = chatServicesResponseReaderSchema.parse({
+      bots: [answer.bots[0], { ...other, failed: ["slack", "future"] }],
+    });
+    expect(bots).toEqual(chatServicesResponseSchema.parse(answer).bots);
+    expect(chatServicesEntryOf(bots, { ...other, taskId: "task" })).toEqual(
+      other,
+    );
+    expect(
+      chatServicesResponseReaderSchema.safeParse({
+        bots: [{ ...other, services: [SERVICE] }],
+      }).success,
+    ).toBe(false);
+  });
+
   it("drops the fields it does not know", () => {
     const answer = {
       later: 1,

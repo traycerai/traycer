@@ -21,6 +21,18 @@ export const connectorProviderIdSchema = lazySchema(() =>
 );
 export type ConnectorProviderId = z.infer<typeof connectorProviderIdSchema>;
 
+/** Opt in to per-service failures on bot settings reads. */
+export const CONNECTOR_FAILED_SERVICES_CAPABILITY = "connector-failed-services";
+
+export function failedServicesReader<T extends string>(known: readonly T[]) {
+  return z
+    .array(z.string())
+    .transform((ids) =>
+      ids.filter((id): id is T => known.some((provider) => provider === id)),
+    )
+    .optional();
+}
+
 const identifier = lazySchema(() => z.string().min(1).max(255));
 const triggerScalar = lazySchema(() =>
   z.union([z.string().max(2_048), z.number().finite(), z.boolean(), z.null()]),

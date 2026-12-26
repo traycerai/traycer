@@ -3,6 +3,7 @@ import { connectorCatalogueProvider } from "./connector-catalogue";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   CONNECTOR_PROVIDER_IDS,
+  failedServicesReader,
   CONNECTOR_TRIGGER_PARAMETER_TYPES,
   CONNECTOR_TRIGGER_SENDERS,
   connectorBindingDefinitionSchema,
@@ -17,8 +18,7 @@ import {
  * made of, for the environment the server resolves from the bot. The query
  * is the bot's full key and nothing else. Each provider the deployment
  * serves is listed with its binding definition and the installs a new
- * binding may use now. A provider whose installs the server cannot prove
- * fails the whole read; the server never answers an unknown set as empty.
+ * binding may use now. An unknown install set is a failure, never an empty list.
  * Server serializers are strict. The reader takes an answer from a newer
  * server: it drops a provider, a trigger sender or a parameter type this
  * client does not know, and any key it does not read, so an addition on the
@@ -59,21 +59,34 @@ const descriptor = {
   bindingSchema: connectorBindingDefinitionSchema,
 };
 
+function distinctAnswers({
+  providers,
+  failed,
+}: {
+  providers: { provider: string }[];
+  failed?: readonly string[];
+}): boolean {
+  return providers.every(({ provider }) => !failed?.includes(provider));
+}
+
 export const connectorTriggerDescriptorsResponseSchema = lazySchema(() =>
-  z.strictObject({
-    providers: z
-      .array(
-        z.strictObject({
-          ...descriptor,
-          installs: z
-            .array(z.strictObject(install))
-            .max(CONNECTOR_TRIGGER_DESCRIPTOR_INSTALLS_MAX)
-            .refine(hasDistinctInstalls, "an install is listed twice"),
-        }),
-      )
-      .max(CONNECTOR_PROVIDER_IDS.length)
-      .refine(inProviderOrder, "providers are out of order or repeated"),
-  }),
+  z
+    .strictObject({
+      failed: z.array(connectorProviderIdSchema).optional(),
+      providers: z
+        .array(
+          z.strictObject({
+            ...descriptor,
+            installs: z
+              .array(z.strictObject(install))
+              .max(CONNECTOR_TRIGGER_DESCRIPTOR_INSTALLS_MAX)
+              .refine(hasDistinctInstalls, "an install is listed twice"),
+          }),
+        )
+        .max(CONNECTOR_PROVIDER_IDS.length)
+        .refine(inProviderOrder, "providers are out of order or repeated"),
+    })
+    .refine(distinctAnswers),
 );
 export type ConnectorTriggerDescriptors = z.infer<
   typeof connectorTriggerDescriptorsResponseSchema
@@ -183,8 +196,13 @@ function knownProviders(
 
 export const connectorTriggerDescriptorsResponseReaderSchema = lazySchema(() =>
   z
-    .object({ providers: z.array(providerReader).max(READER_PROVIDERS_MAX) })
+    .object({
+      providers: z.array(providerReader).max(READER_PROVIDERS_MAX),
+      failed: failedServicesReader(CONNECTOR_PROVIDER_IDS),
+    })
+    .refine(distinctAnswers)
     .transform((answer): ConnectorTriggerDescriptors => ({
+      ...answer,
       providers: knownProviders(answer.providers),
     })),
 );

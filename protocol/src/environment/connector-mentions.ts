@@ -1,3 +1,4 @@
+import { failedServicesReader } from "./connector-bindings";
 import { z } from "zod";
 import { normalizeConnectorMentionName } from "./connector-mention-text";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -295,27 +296,40 @@ const scopeName = lazySchema(() =>
  * cannot do it. An entry of a chat provider or a GitLab state this reader does
  * not know is dropped. */
 export const connectorMentionsResponseSchema = lazySchema(() =>
-  z.object({
-    mentions: z.array(connectorMentionChoiceSchema).max(4),
-    scopeNames: z.array(scopeName).optional(),
-    /** The bot was taken off GitHub. Said whether or not an account works:
-     * with none working, GitHub has no choice here to say it. */
-    removed: z.boolean().optional(),
-    /** False when the asking person's writes are refused. Absent when not. */
-    canEdit: z.boolean().optional(),
-    gitlabProjects: z.array(connectorMentionProjectSchema).max(128).optional(),
-    chatMentions: z
-      .array(chatMentionEntry)
-      .transform((entries) => entries.filter((entry) => entry !== null))
-      .optional(),
-    gitlabConnected: z
-      .array(gitlabConnectedEntry)
-      .transform((entries) => entries.filter((entry) => entry !== null))
-      .optional(),
-    /** The services whose choice has no names because the bot's is still being
-     * registered there. */
-    waitingNames: z.array(z.string()).optional(),
-  }),
+  z
+    .object({
+      failed: failedServicesReader(connectorNamedProviderSchema.options),
+      mentions: z.array(connectorMentionChoiceSchema).max(4),
+      scopeNames: z.array(scopeName).optional(),
+      /** The bot was taken off GitHub. Said whether or not an account works:
+       * with none working, GitHub has no choice here to say it. */
+      removed: z.boolean().optional(),
+      /** False when the asking person's writes are refused. Absent when not. */
+      canEdit: z.boolean().optional(),
+      gitlabProjects: z
+        .array(connectorMentionProjectSchema)
+        .max(128)
+        .optional(),
+      chatMentions: z
+        .array(chatMentionEntry)
+        .transform((entries) => entries.filter((entry) => entry !== null))
+        .optional(),
+      gitlabConnected: z
+        .array(gitlabConnectedEntry)
+        .transform((entries) => entries.filter((entry) => entry !== null))
+        .optional(),
+      /** The services whose choice has no names because the bot's is still being
+       * registered there. */
+      waitingNames: z.array(z.string()).optional(),
+    })
+    .refine(
+      ({ mentions, chatMentions, failed, removed, waitingNames }) =>
+        [...mentions, ...(chatMentions ?? [])].every(
+          ({ provider }) => !failed?.includes(provider),
+        ) &&
+        !(removed !== undefined && failed?.includes("github")) &&
+        !failed?.some((id) => waitingNames?.includes(id)),
+    ),
 );
 export type ConnectorMentionsResponse = z.infer<
   typeof connectorMentionsResponseSchema

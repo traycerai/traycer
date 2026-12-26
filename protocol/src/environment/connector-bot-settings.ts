@@ -4,6 +4,7 @@ import { triggerInstallSnapshotSchema } from "./connector-trigger-descriptors";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   connectorBindingSchema,
+  failedServicesReader,
   connectorProviderIdSchema,
   CONNECTOR_TRIGGER_ANSWERS_MAX,
   connectorBotComputerSchema,
@@ -418,6 +419,7 @@ const channelList = lazySchema(() =>
 const channelsAnswer = lazySchema(() =>
   z.object({
     channels: channelList,
+    failed: z.array(botChannelProviderSchema).optional(),
     /**
      * Whether the server would take this person's change to the bot's
      * channels. Only a caller that names
@@ -432,13 +434,23 @@ const channelsAnswer = lazySchema(() =>
 
 /** An empty list means no platform is offered for this bot; at most one entry per platform otherwise. */
 export const botChannelsResponseSchema = lazySchema(() =>
-  channelsAnswer.strict(),
+  channelsAnswer.strict().refine(distinctChannels),
 );
 /**
  * A variant's keys stay strict: a reader that dropped an unknown key could
  * turn a state this build does not know into one it does.
  */
-export const botChannelsResponseReaderSchema = channelsAnswer;
+export const botChannelsResponseReaderSchema = lazySchema(() =>
+  channelsAnswer
+    .extend({ failed: failedServicesReader(BOT_CHANNEL_PROVIDERS) })
+    .refine(distinctChannels),
+);
+function distinctChannels({
+  channels,
+  failed,
+}: z.infer<typeof channelsAnswer>): boolean {
+  return channels.every(({ provider }) => !failed?.includes(provider));
+}
 export type BotChannelsResponse = z.infer<typeof botChannelsResponseSchema>;
 
 /** Slack: enabling or renaming names the handle; disabling retires it with null. */
