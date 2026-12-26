@@ -17,6 +17,8 @@ import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { Editor } from "@tiptap/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
@@ -292,7 +294,7 @@ describe("the floating box of a comment on a document", () => {
     element = null;
   });
 
-  async function openFloatingBox(): Promise<void> {
+  async function openFloatingBox(client: CommentHost["client"]): Promise<void> {
     rig.lane.upsert([entryOf("doc", { kind: "spec", title: "Design doc" })]);
     const doc = new Y.Doc();
     const extensions = () =>
@@ -331,7 +333,7 @@ describe("the floating box of a comment on a document", () => {
     await openBox(
       <FloatingDraftPopover
         epicId={EPIC_ID}
-        hostClient={host.client}
+        hostClient={client}
         artifactType="spec"
         artifactId="doc"
         tileId={TILE_ID}
@@ -344,7 +346,7 @@ describe("the floating box of a comment on a document", () => {
   }
 
   it("sends the comment while the document stands", async () => {
-    await openFloatingBox();
+    await openFloatingBox(host.client);
 
     fireEvent.click(commentButton());
 
@@ -352,7 +354,7 @@ describe("the floating box of a comment on a document", () => {
   });
 
   it("sends nothing and keeps the draft when the hold lands in the turn of the press", async () => {
-    await openFloatingBox();
+    await openFloatingBox(host.client);
 
     act(() => {
       commentButton().click();
@@ -365,5 +367,57 @@ describe("the floating box of a comment on a document", () => {
       useCommentThreadsStore.getState().draftByEpicId[EPIC_ID]?.draftId,
     ).toBe("draft-1");
     expect(composerEditorAt(0).getText()).toBe(TEXT);
+  });
+
+  it("shows the held create's refusal even when standing returns before it settles", async () => {
+    const notify = vi.spyOn(toast, "error").mockReturnValue("");
+    const send = host.client.requestWithOptions.bind(host.client);
+    const withRecovery: CommentHost["client"]["requestWithOptions"] = (
+      method,
+      params,
+      options,
+    ) =>
+      send(method, params, options).catch(async (error: unknown) => {
+        if (method === "epic.createCommentThread") {
+          expect(error).toBeInstanceOf(HostRequestAbortedError);
+          rig.lane.setIndexConfirmed(true);
+          await waitFor(() =>
+            expect(
+              getEpicSessionController()
+                .readArtifactIndexSession(EPIC_ID)
+                ?.pinAnswerConfirmed("doc"),
+            ).toBe(true),
+          );
+        }
+        throw error;
+      });
+    const client = new Proxy(host.client, {
+      get(target, property) {
+        if (property === "requestWithOptions") return withRecovery;
+        const value: unknown = Reflect.get(target, property);
+        return value;
+      },
+    });
+    try {
+      await openFloatingBox(client);
+      act(() => {
+        commentButton().click();
+        hold();
+      });
+      await waitFor(() => {
+        expect(
+          getEpicSessionController().readArtifactIndexSession(EPIC_ID),
+        ).not.toBeNull();
+        expect(commentButton().disabled).toBe(false);
+      });
+
+      expect(notify.mock.calls.map(([message]) => message)).toEqual([
+        "Couldn't post comment.",
+      ]);
+      expect(sent()).toEqual([]);
+      expect(composerEditorAt(0).getText()).toBe(TEXT);
+    } finally {
+      notify.mockRestore();
+    }
   });
 });

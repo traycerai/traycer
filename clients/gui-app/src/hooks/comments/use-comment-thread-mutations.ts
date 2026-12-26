@@ -202,6 +202,9 @@ export interface CreateCommentThreadVariables extends Omit<
   readonly writeKey?: string;
 }
 
+// Standing can return between a guard's refusal and the mutation's onError.
+const refusedCommentDispatches = new WeakSet<CommentWriteTarget>();
+
 function useCommentWriteLifecycle(
   client: HostClient<HostRpcRegistry> | null,
   fallback: string,
@@ -216,6 +219,12 @@ function useCommentWriteLifecycle(
   const maySend = (variables: CommentWriteTarget): boolean =>
     commentOriginStands(originOf(variables)) &&
     threadWriteTargetStands(handleOf(variables), variables);
+  const guardDispatch = (variables: CommentWriteTarget): boolean => {
+    if (markThreadWriteHeldAtDispatch(variables)) return false;
+    if (maySend(variables)) return true;
+    refusedCommentDispatches.add(variables);
+    return false;
+  };
   return {
     invalidate,
     // Read as the request leaves each queue and retry, so a write pressed on
@@ -227,10 +236,8 @@ function useCommentWriteLifecycle(
       const origin = originOf(variables);
       return handleOf(variables) === null && origin.handle === null
         ? undefined
-        : guardHostDispatch(
-            new AbortController().signal,
-            () =>
-              !markThreadWriteHeldAtDispatch(variables) && maySend(variables),
+        : guardHostDispatch(new AbortController().signal, () =>
+            guardDispatch(variables),
           );
     },
     onMutate: (variables: CommentWriteTarget): MutationContext => {
@@ -262,6 +269,7 @@ function useCommentWriteLifecycle(
       ctx: MutationContext | undefined,
     ): boolean => {
       ctx?.finishPoolWrite?.();
+      const refusedAtDispatch = refusedCommentDispatches.delete(variables);
       if (
         ctx?.hostId === POOL_HOST_ID &&
         hostWriteFailureOutcome(error, ctx.hostId) === "unknown"
@@ -274,7 +282,9 @@ function useCommentWriteLifecycle(
         toast.error(UNVERIFIED_COMMENT_TOAST);
       } else if (
         error instanceof HostRequestAbortedError &&
-        (!maySend(variables) || threadWriteWasHeldAtDispatch(variables))
+        (refusedAtDispatch ||
+          !maySend(variables) ||
+          threadWriteWasHeldAtDispatch(variables))
       ) {
         // An abort is otherwise silent, as it follows something the person did.
         if (error.mayHaveDispatched) toastIndeterminateHostWrite();
