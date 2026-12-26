@@ -311,6 +311,8 @@ export interface TranscriptWindow {
    * index of every row, which is also what a host without one serves.
    */
   readonly focused: FocusedIndexIdentity | null;
+  /** A named, empty Focused reply between the auxiliary snapshot and its class update. */
+  readonly emptyPendingTail?: string | undefined;
   /**
    * The task's bots and threads as the chat's tile last named them. The host
    * that builds a Focused index does not know them, so it lists every row one
@@ -3870,6 +3872,7 @@ function seatWindowSnapshot(
         : { ...serve, retained: true, unavailable: new Map() },
     ),
     ...retainSiblingAuthorityAt(window, input),
+    emptyPendingTail: emptyPendingTail(base, input),
     positionalIndexUpdates:
       input.indexRevision === null ? undefined : base.positionalIndexUpdates,
     snapshotProvisionalMessageIds: [...snapshotProvisionalMessageIds].filter(
@@ -3949,6 +3952,34 @@ function seatWindowSnapshot(
       input.indexRevision !== null && boundedBase.skeletonComplete,
     interviewAuthority: input.interviewAuthority,
   });
+}
+
+/**
+ * A silent turn can lose its body one frame before its index entry changes
+ * from pending to none. An over-budget reply has no declared row, so it
+ * cannot prove this. Keep the evidence for placement only, never hydration.
+ */
+function emptyPendingTail(
+  window: TranscriptWindow,
+  { tail, rowCount, indexRevision }: SnapshotInput,
+): string | undefined {
+  if (
+    window.focused === null ||
+    !window.skeletonComplete ||
+    indexRevision === null ||
+    tail.fromOrdinal !== rowCount - 1 ||
+    tail.rowIds?.length !== 1 ||
+    tail.messages.length ||
+    tail.events.length ||
+    tail.incompleteRowIds?.length
+  )
+    return undefined;
+  const entry = window.skeleton[tail.fromOrdinal];
+  return entry?.focusedClass === "pending" &&
+    entry.role === "assistant" &&
+    entry.rowId === tail.rowIds[0]
+    ? entry.rowId
+    : undefined;
 }
 
 function primeIndexTail(
@@ -7307,6 +7338,11 @@ export function applyIndexChange(
       : window.skeletonStreamCoveredThrough;
   const next = retireCarriedSkeleton({
     ...window,
+    emptyPendingTail:
+      input.rowCount === window.rowCount &&
+      !invalidated.includes(window.rowCount - 1)
+        ? window.emptyPendingTail
+        : undefined,
     skeleton,
     skeletonRevision: window.skeletonRevision + (namesNewRow ? 1 : 0),
     rowCount: input.rowCount,
