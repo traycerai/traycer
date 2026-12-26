@@ -1,6 +1,7 @@
 import {
   isNewSkill,
   isRestore,
+  skillSettingOf,
   type ListedSkill,
   type ListedSkillSource,
   type SkillDerivation,
@@ -19,6 +20,7 @@ import {
   formatNaturalList,
   frozenDescription,
   ownerEnvironmentName,
+  possessive,
   sourceUpdateName,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
@@ -438,6 +440,26 @@ export function deletedInRepository({ label }: SkillSource): string {
 }
 
 export const TRAYCER_SKILLS_STAY = "Comes with Traycer. Turn it off instead.";
+
+/** The settings that let agents change a skill, or propose to. */
+const AGENTS_CHANGE: ReadonlySet<SkillSetting> = new Set([
+  "supervised",
+  "self_evolving",
+  "auto_update_proposing",
+]);
+
+/** Beside a setting that lets agents change the skill, while a switch stops them: whose it is. Null while none does. */
+export function pausedWords(skill: ListedSkill): string | null {
+  if (!AGENTS_CHANGE.has(skillSettingOf(skill))) return null;
+  switch (skill.agentsStoppedBy) {
+    case null:
+      return null;
+    case "environment":
+      return "Agents can't edit skills right now.";
+    case "owner":
+      return `Agents can't edit ${possessive(ownerEnvironmentName(skill.owner))} skills right now.`;
+  }
+}
 
 export interface TurnOffQuestion {
   readonly title: string;
