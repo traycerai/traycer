@@ -3144,6 +3144,16 @@ export type ProvidersListRequestV1020 = z.infer<
   typeof providersListRequestSchemaV1020
 >;
 
+/** A message can ask for the accounts of its own provider while the full list loads. */
+export const providersListRequestSchemaV1023 = lazySchema(() =>
+  providersListRequestSchemaV1020.extend({
+    onlyProvider: providerIdSchema.optional(),
+  }),
+);
+export type ProvidersListRequestV1023 = z.infer<
+  typeof providersListRequestSchemaV1023
+>;
+
 /** Frozen 10.20 response before 10.21 added `provenance` on the provider row. */
 export const providersListResponseSchemaV1020Preimage = lazySchema(() =>
   providersListResponseSchemaV1019Preimage.extend({
@@ -3168,10 +3178,14 @@ export const providersListResponseSchemaV1021Preimage = lazySchema(() =>
   }),
 );
 
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1022Preimage = lazySchema(() =>
   providersListResponseSchemaV1021Preimage.extend({
     native: nativeListResultSchemaV1022.nullable().default(null),
   }),
+);
+// The 10.23 filter changes only the request. Keep the published 10.22 row frozen.
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1022Preimage.clone(),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
 

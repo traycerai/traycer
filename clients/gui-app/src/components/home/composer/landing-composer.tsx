@@ -225,9 +225,9 @@ import {
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
 import {
   ACCOUNTS_LOADING_HINT,
-  useDeferredDefaultProfileId,
   useSignedOutTerminalDefaultAccount,
 } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
@@ -598,7 +598,8 @@ function useStagedLaunchAccount(input: {
     enabled: false,
     subscribed: launch !== null,
   });
-  const defaultAccount = useDeferredDefaultProfileId({
+  const defaultAccount = useFirstMessageDefaultProfileId({
+    client,
     requestId,
     active: launch !== null && ready,
     hostId,
@@ -610,16 +611,18 @@ function useStagedLaunchAccount(input: {
     harnesses: catalog.data?.harnesses ?? harnesses,
     catalogUpdatedAt: catalog.dataUpdatedAt,
   });
+  const { refetchScopedProvider } = defaultAccount;
   useEffect(() => {
     if (!defaultAccount.waiting) return;
     return startVisibleInterval({
       tick: () => {
         void refetchProviders();
+        void refetchScopedProvider?.({ cancelRefetch: false });
       },
       intervalMs: STAGED_DEFAULT_ACCOUNT_POLL_MS,
       fireOnShow: true,
     });
-  }, [defaultAccount.waiting, refetchProviders]);
+  }, [defaultAccount.waiting, refetchProviders, refetchScopedProvider]);
   return {
     profileId: launch === null ? null : defaultAccount.profileId,
     waiting: defaultAccount.waiting,
