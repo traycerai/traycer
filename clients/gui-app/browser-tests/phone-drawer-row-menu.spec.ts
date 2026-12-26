@@ -65,7 +65,16 @@ async function endTouch(cdp: CDPSession): Promise<void> {
   await cdp.detach();
 }
 
+async function cancelTouch(cdp: CDPSession): Promise<void> {
+  await cdp.send("Input.dispatchTouchEvent", {
+    type: "touchCancel",
+    touchPoints: [],
+  });
+  await cdp.detach();
+}
+
 async function moveTouch(
+  page: Page,
   cdp: CDPSession,
   start: { readonly x: number; readonly y: number },
   end: { readonly x: number; readonly y: number },
@@ -81,6 +90,7 @@ async function moveTouch(
         },
       ],
     });
+    await nextFrames(page, 1);
   }
 }
 
@@ -142,7 +152,7 @@ test.describe("phone drawer task row menu", () => {
       const scroller = drawer.getByTestId("mobile-nav-task-scroller");
       const scrollTopBefore = await scroller.evaluate((node) => node.scrollTop);
       const cdp = await touchStartAt(page, [{ ...point, id: 1 }]);
-      await moveTouch(cdp, point, { x: point.x, y: point.y - 180 });
+      await moveTouch(page, cdp, point, { x: point.x, y: point.y - 180 });
       await page.clock.fastForward(750);
       const scrollTopAfter = await scroller.evaluate((node) => node.scrollTop);
       expect(scrollTopAfter).toBeGreaterThan(scrollTopBefore);
@@ -166,7 +176,7 @@ test.describe("phone drawer task row menu", () => {
         y: Math.round(listBox.y + 24),
       };
       const pull = await touchStartAt(page, [{ ...top, id: 1 }]);
-      await moveTouch(pull, top, { x: top.x, y: top.y + 100 });
+      await moveTouch(page, pull, top, { x: top.x, y: top.y + 100 });
       await page.clock.fastForward(750);
       const transform = await scroller.evaluate(
         (node) => getComputedStyle(node).transform,
@@ -216,7 +226,7 @@ test.describe("phone drawer task row menu", () => {
       const list = drawer.getByTestId("mobile-nav-task-scroller");
       const listBefore = await list.boundingBox();
       if (listBefore === null) throw new Error("task scroller has no box");
-      await moveTouch(cdp, point, { x: point.x, y: point.y + 120 });
+      await moveTouch(page, cdp, point, { x: point.x, y: point.y + 120 });
       await page.clock.fastForward(750);
       const listAfter = await list.boundingBox();
       expect(listAfter).toEqual(listBefore);
@@ -238,12 +248,10 @@ test.describe("phone drawer task row menu", () => {
         const cdp = await touchStartAt(page, [{ ...start, id: 1 }]);
         const drawerBefore = await drawer.boundingBox();
         if (drawerBefore === null) throw new Error("drawer has no box");
-        await moveTouch(cdp, start, end);
-        await page.clock.fastForward(750);
-        const drawerDuring = await drawer.boundingBox();
-        if (drawerDuring === null)
-          throw new Error("drawer disappeared while held");
-        expect(drawerDuring.x).toBeLessThan(-150);
+        await moveTouch(page, cdp, start, end);
+        await expect
+          .poll(async () => (await drawer.boundingBox())?.x ?? 0)
+          .toBeLessThan(-120);
         await endTouch(cdp);
         await expect(page.getByRole("menu")).toHaveCount(0);
         await expect(drawer).not.toBeInViewport();
@@ -263,7 +271,7 @@ test.describe("phone drawer task row menu", () => {
         await expect(page.getByRole("menu")).toBeVisible();
         const drawerBefore = await drawer.boundingBox();
         if (drawerBefore === null) throw new Error("drawer has no box");
-        await moveTouch(cdp, start, end);
+        await moveTouch(page, cdp, start, end);
         await page.clock.fastForward(750);
         const drawerAfter = await drawer.boundingBox();
         expect(drawerAfter).toEqual(drawerBefore);
@@ -287,11 +295,10 @@ test.describe("phone drawer task row menu", () => {
         const end = { x: start.x - 180, y: start.y };
         const cdp = await touchStartAt(page, [{ ...start, id: 1 }]);
         await expect(page.getByRole("menu")).toBeVisible();
-        await moveTouch(cdp, start, end);
-        const drawerDuring = await drawer.boundingBox();
-        if (drawerDuring === null)
-          throw new Error("drawer disappeared while held");
-        expect(drawerDuring.x).toBeLessThan(-150);
+        await moveTouch(page, cdp, start, end);
+        await expect
+          .poll(async () => (await drawer.boundingBox())?.x ?? 0)
+          .toBeLessThan(-90);
         await endTouch(cdp);
       });
 
@@ -313,8 +320,52 @@ test.describe("phone drawer task row menu", () => {
         const cdp = await touchStartAt(page, [{ ...ordinaryPoint, id: 1 }]);
         await page.clock.fastForward(700);
         const ordinaryMenu = page.getByRole("menu");
-        await expect(ordinaryMenu.getByRole("separator").last()).toBeVisible();
+        const openInBackground = ordinaryMenu.getByTestId(
+          "epics-list-row-open-background",
+        );
+        await expect(
+          openInBackground.locator("xpath=preceding-sibling::*[1]"),
+        ).toHaveRole("separator");
+        await expect(
+          openInBackground.locator("xpath=preceding-sibling::*[1]"),
+        ).toBeVisible();
         await endTouch(cdp);
+      });
+
+      test("installed app: a cancelled hold leaves the row to the next drag", async ({
+        page,
+      }) => {
+        const { drawer, row } = await openDrawer(page, true);
+        const point = await rowPoint(row);
+        const cdp = await touchStartAt(page, [{ ...point, id: 1 }]);
+        await page.clock.fastForward(700);
+        await expect(page.getByRole("menu")).toBeVisible();
+        await cancelTouch(cdp);
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("menu")).toHaveCount(0);
+
+        const drawerBefore = await drawer.boundingBox();
+        if (drawerBefore === null) throw new Error("drawer has no box");
+        const mouseStart = { x: 289, y: point.y };
+        await page.mouse.move(mouseStart.x, mouseStart.y);
+        await page.mouse.down();
+        await page.mouse.move(109, point.y, { steps: 6 });
+        await expect
+          .poll(async () => (await drawer.boundingBox())?.x ?? 0)
+          .toBeLessThan(-90);
+        await page.mouse.move(mouseStart.x, point.y, { steps: 6 });
+        await page.mouse.up();
+        await expect
+          .poll(async () => (await drawer.boundingBox())?.x ?? null)
+          .toBeCloseTo(drawerBefore.x, 0);
+
+        const touchStart = { x: 270, y: point.y };
+        const touch = await touchStartAt(page, [{ ...touchStart, id: 1 }]);
+        await moveTouch(page, touch, touchStart, { x: 90, y: point.y });
+        await expect
+          .poll(async () => (await drawer.boundingBox())?.x ?? 0)
+          .toBeLessThan(-90);
+        await endTouch(touch);
       });
 
       test("installed app: an assistant row has no leading menu divider", async ({

@@ -13,6 +13,13 @@ import {
  */
 export const LONG_PRESS_MS = 700;
 
+/**
+ * Sent once from the row, bubbling, as a touch's hold opens its menu
+ * (`oneFingerOnly`). A gesture already following that finger lets go of it: the
+ * finger is the menu's until it lifts.
+ */
+export const ROW_MENU_HOLD_EVENT = "traycer:row-menu-hold";
+
 /** A gesture that asks for a row's menu: what made it, where, on which row. */
 export interface RowMenuPress {
   readonly row: HTMLElement;
@@ -30,24 +37,6 @@ export interface RowMenuPressHandlers {
   readonly onPointerCancel: (event: PointerEvent<HTMLElement>) => void;
   readonly onTouchEnd: (event: TouchEvent<HTMLElement>) => void;
   readonly onClickCapture: (event: MouseEvent<HTMLElement>) => void;
-}
-
-/** The row whose menu the touch still down has opened. */
-let spentRow: HTMLElement | null = null;
-
-function setSpentRow(row: HTMLElement | null): void {
-  spentRow = row;
-}
-
-/**
- * Whether the touch that began on `target` has opened its row's menu
- * (`oneFingerOnly`), and so is the menu's until it lifts. For a gesture that
- * listens outside React's tree, where the row cannot stop the touch's moves.
- */
-export function isTouchSpentOnRowMenu(target: EventTarget | null): boolean {
-  return (
-    spentRow !== null && target instanceof Node && spentRow.contains(target)
-  );
 }
 
 /**
@@ -77,6 +66,8 @@ export function useRowMenuPress(args: {
   const longPressRef = useRef<number | null>(null);
   // Listens for a second touch only while a hold is pending.
   const secondTouchRef = useRef<AbortController | null>(null);
+  // The touch still down has opened the menu.
+  const spentRef = useRef(false);
   useEffect(
     () => () => {
       if (longPressRef.current !== null) {
@@ -103,15 +94,20 @@ export function useRowMenuPress(args: {
     event.currentTarget.contains(event.target);
   const openFor = (press: RowMenuPress): void => {
     const opened = onPress(press);
-    const spent =
+    spentRef.current =
       opened &&
       oneFingerOnly &&
       (press.pointerType === "touch" || press.pointerType === "pen");
-    setSpentRow(spent ? press.row : null);
+    if (!spentRef.current) return;
+    press.row.dispatchEvent(
+      new CustomEvent(ROW_MENU_HOLD_EVENT, { bubbles: true }),
+    );
   };
   // The menu's own taps reach here through React's tree and are not the hold's.
   const fromSpentHold = (event: SyntheticEvent<HTMLElement>): boolean =>
-    spentRow === event.currentTarget && isTouchSpentOnRowMenu(event.target);
+    spentRef.current &&
+    event.target instanceof Node &&
+    event.currentTarget.contains(event.target);
   const handlePointerEnd = (event: PointerEvent<HTMLElement>): void => {
     if (event.pointerType !== "mouse") clearLongPress();
   };
@@ -136,7 +132,7 @@ export function useRowMenuPress(args: {
     },
     onPointerDown: (event) => {
       // A second finger leaves the one that opened the menu to it.
-      if (event.isPrimary) setSpentRow(null);
+      if (event.isPrimary) spentRef.current = false;
       if (disabled || event.pointerType === "mouse" || !fromRow(event)) return;
       clearLongPress();
       if (oneFingerOnly && !event.isPrimary) return;
@@ -163,23 +159,30 @@ export function useRowMenuPress(args: {
     },
     onPointerMove: (event) => {
       handlePointerEnd(event);
-      if (spentRow === event.currentTarget) event.stopPropagation();
+      // A mouse crossing the row is not the finger that opened the menu.
+      if (spentRef.current && event.pointerType !== "mouse") {
+        event.stopPropagation();
+      }
     },
     onPointerUp: handlePointerEnd,
-    onPointerCancel: handlePointerEnd,
+    // A cancelled touch sends no more moves and no click.
+    onPointerCancel: (event) => {
+      handlePointerEnd(event);
+      if (event.isPrimary) spentRef.current = false;
+    },
     // Cancels the mouse events and the click a browser makes of the touch. A
     // second finger lifting first leaves the hold spent: the one that opened
     // the menu may still be down.
     onTouchEnd: (event) => {
       if (!fromSpentHold(event) || !event.cancelable) return;
-      if (event.touches.length === 0) setSpentRow(null);
+      if (event.touches.length === 0) spentRef.current = false;
       event.preventDefault();
     },
     // The click of a pen that sends no touch events. A key or assistive
     // technology clicks with no pointer (`detail` 0).
     onClickCapture: (event) => {
       if (!fromSpentHold(event) || event.detail === 0) return;
-      setSpentRow(null);
+      spentRef.current = false;
       event.preventDefault();
       event.stopPropagation();
     },

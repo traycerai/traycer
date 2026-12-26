@@ -229,4 +229,46 @@ describe("row menu hold before its menu paints", () => {
     );
     expect(onActivate).not.toHaveBeenCalled();
   });
+
+  it("keeps the same touch from activating when its next move lands outside the row", () => {
+    setMobileApp(true);
+    const onActivate = vi.fn<(event: PointerEvent, travelPx: number) => void>();
+    render(<RowMenuGestureFixture onActivate={onActivate} />);
+    const row = rowElement();
+    const outsideRow = screen.getByTestId("menu-state");
+
+    fireEvent.pointerDown(outsideRow, {
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: 200,
+      clientY: 100,
+    });
+    dispatchPointer(outsideRow, "pointermove", { x: 170, y: 100 }, 20);
+    expect(onActivate).toHaveBeenCalledTimes(1);
+    onActivate.mockClear();
+
+    fireEvent.pointerDown(row, {
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: 200,
+      clientY: 100,
+    });
+    dispatchTouch(
+      row,
+      "touchstart",
+      { identifier: 1, clientX: 200, clientY: 100 },
+      100,
+    );
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    expect(screen.getByTestId("menu-state").getAttribute("data-open")).toBe(
+      "true",
+    );
+    dispatchPointer(outsideRow, "pointermove", { x: 170, y: 100 }, 120);
+
+    expect(onActivate).not.toHaveBeenCalled();
+  });
 });
