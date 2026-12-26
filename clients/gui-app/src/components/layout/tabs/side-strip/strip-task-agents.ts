@@ -19,6 +19,7 @@ import {
   useRegisteredEpicLiveAgents,
 } from "@/lib/epic-selectors";
 import { useEpicAgentActivityWithFleetCarry } from "@/stores/agent-activity-store";
+import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   needsYouItemChatId,
@@ -39,7 +40,7 @@ import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import type { TaskBotState } from "@/components/task-bots/task-panel/task-bots-model";
 import {
   chatTitleKindForTask,
-  workerOwnerForTask,
+  useWorkerOwnersForTask,
 } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 
 /**
@@ -228,6 +229,7 @@ function agentKindOf(
 }
 
 const NO_ROW_STATUSES: ReadonlyArray<StripRowStatus> = [];
+const NO_CHAT_IDS: ReadonlyArray<string> = [];
 
 /** What one chat adds to its row: its state, and the request behind it. */
 interface ChatStatus {
@@ -257,18 +259,19 @@ function chatStatusOf(
 
 /**
  * The task's listed rows: each live chat read into the row of its bot or
- * thread ({@link workerOwnerForTask}), which says the most urgent state among
+ * thread ({@link useWorkerOwnersForTask}), which says the most urgent state among
  * them and carries the marks of them all.
  */
 function stripRowStatuses(input: {
-  readonly epicId: string;
   readonly chatIds: ReadonlyArray<string>;
+  /** Each chat's row, in `chatIds` order ({@link useWorkerOwnersForTask}). */
+  readonly owners: ReadonlyArray<string>;
   readonly tiers: ReadonlyMap<string, AgentActivityTier>;
   readonly agentStates: ReadonlyArray<NotificationIndicatorState>;
   readonly needsYou: ReadonlyArray<NeedsYouItem>;
   readonly liveReasons: ReadonlyMap<string, NeedsYouReason | null>;
 }): ReadonlyArray<StripRowStatus> {
-  const { epicId, chatIds, tiers, agentStates } = input;
+  const { chatIds, tiers, agentStates } = input;
   const rows = new Map<string, StripRowStatus>();
   const asked = new Map<string, NeedsYouItem>();
   for (const item of input.needsYou) {
@@ -285,13 +288,16 @@ function stripRowStatuses(input: {
       tiers.get(id),
     );
     if (chat === null) continue;
-    const rowId = workerOwnerForTask(epicId, id);
+    const rowId = input.owners.at(index) ?? id;
     const own = rowId === id;
     const held = rows.get(rowId);
     const marks = withChatMarks(held?.marks ?? NO_MARKS, {
       tier: tiers.get(id),
       reason: chat.reason,
-      failed: chat.status === "failed",
+      // Read on its own: a chat that waits on the person can have failed too.
+      failed:
+        chat.status === "failed" ||
+        hasUnreadNonTerminalFailure(agentStates[index]),
       own,
     });
     if (held !== undefined && keepsRowStatus(held, chat.status, own)) {
@@ -365,19 +371,28 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
   // On the phone a chat's live session answers for it, as for its task's
   // pill: its own reason stands in for a waiting bit the feed has not cleared.
   const liveReasons = useLiveChatReasons(epicId, usePhoneTaskList());
+  const owners = useWorkerOwnersForTask(epicId, liveAgentIdList ?? NO_CHAT_IDS);
   const statuses = useMemo(
     () =>
       epicId === null || liveAgentIdList === null
         ? NO_ROW_STATUSES
         : stripRowStatuses({
-            epicId,
             chatIds: liveAgentIdList,
+            owners,
             tiers,
             agentStates,
             needsYou,
             liveReasons,
           }),
-    [epicId, liveAgentIdList, tiers, agentStates, needsYou, liveReasons],
+    [
+      epicId,
+      liveAgentIdList,
+      owners,
+      tiers,
+      agentStates,
+      needsYou,
+      liveReasons,
+    ],
   );
   const listedIds = useMemo(() => statuses.map(({ id }) => id), [statuses]);
   const sourceIds = useMemo(

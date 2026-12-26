@@ -254,6 +254,18 @@ describe("the Side tab view row", () => {
     expect(group.getAttribute("aria-describedby")).toBe(reason.id);
   });
 
+  it("draws the sample task's meter only in the picture without its bots", () => {
+    render(<AreaRows surface="topBar" place="leading" />);
+    const meterIn = (name: string): HTMLElement | null => {
+      const card = screen.getByRole("radio", { name }).parentElement;
+      if (card === null) throw new Error(`no card for ${name}`);
+      return within(card).queryByTestId("side-tab-meter");
+    };
+
+    expect(meterIn("Tabs only")).not.toBeNull();
+    expect(meterIn("Tabs, bots and threads")).toBeNull();
+  });
+
   it("is live at a side, writes the picked view and reverts to tabs only", () => {
     render(<AreaRows surface="topBar" place="leading" />);
     expect(screen.queryByText(AT_TOP)).toBeNull();

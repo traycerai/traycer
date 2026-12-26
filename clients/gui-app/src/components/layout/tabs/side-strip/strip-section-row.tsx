@@ -18,7 +18,7 @@ import {
   type StripTaskRow,
   type ToReviewRow,
 } from "./strip-sections";
-import { stripGroupSays, type StripTaskGroup } from "./strip-task-group";
+import type { StripTaskGroup } from "./strip-task-group";
 
 /**
  * The Needs you line a task's row draws: its requests, less those its expanded
@@ -99,21 +99,6 @@ export function twoLineStatusOf(
   };
 }
 
-/** A row with nothing of its own to say once its every bot and thread is drawn. */
-function leftToRows(input: {
-  readonly needsYou: NeedsYouReading | null;
-  readonly failed: TaskFailures | null;
-  readonly titleGenerating: boolean;
-  readonly group: StripTaskGroup | null;
-}): boolean {
-  return (
-    stripGroupSays(input.group).working &&
-    input.needsYou === null &&
-    input.failed === null &&
-    !input.titleGenerating
-  );
-}
-
 /**
  * A task row's one trailing status. In the Activity view (`row` set) a Needs
  * you or To review row says what a chip would on its second line, so its
@@ -173,7 +158,6 @@ export function taskStatusOf(input: {
   }
   const drawn = input.group?.rows ?? [];
   if (row !== null && drawn.length > 0 && !input.titleGenerating) return null;
-  if (row === null && leftToRows(input)) return null;
   return sideTabStatusOf({
     indicator,
     agents: input.agents,

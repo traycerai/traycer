@@ -446,7 +446,13 @@ export function AppFrameStripTaskRows(props: {
   const start = APP_FRAME_TABS.indexOf(APP_FRAME_ACTIVE_TASK);
   return APP_FRAME_TABS.slice(start, start + 2).map((task) => (
     <div key={task.id} className="flex flex-col">
-      <AppFrameTaskRow task={task} joined={null} />
+      <AppFrameTaskRow
+        // Its bots and threads listed, the task's row leaves working to them.
+        task={
+          props.bots && task.active ? { ...task, agents: NO_LIVE_AGENTS } : task
+        }
+        joined={null}
+      />
       {props.bots && task.active ? (
         <ul className={STRIP_AGENT_GROUP_CLASS}>
           <SampleLiveAgentItems />

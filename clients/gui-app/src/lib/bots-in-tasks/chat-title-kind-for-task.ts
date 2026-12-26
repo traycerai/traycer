@@ -1,3 +1,5 @@
+import { useMemo, useSyncExternalStore } from "react";
+import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { type ChatTitleKind } from "./chat-title-kind";
 import { classifiableChat, settledTaskChatRole } from "./classify-task-chat";
@@ -46,4 +48,37 @@ export function workerOwnerForTask(taskId: string, chatId: string): string {
       taskChatCensus(state),
     ) !== null;
   return settled ? id : chatId;
+}
+
+/**
+ * {@link workerOwnerForTask} for each of `chatIds`, in order, read again
+ * whenever the task's chats change: a worker's owner moves once the chat
+ * above it settles.
+ */
+export function useWorkerOwnersForTask(
+  taskId: string | null,
+  chatIds: ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  const registry = getOpenEpicRegistry();
+  const encoded = useSyncExternalStore(
+    (listener) =>
+      subscribeToRegisteredEpics(
+        registry,
+        taskId === null ? [] : [taskId],
+        listener,
+      ),
+    () =>
+      JSON.stringify(
+        chatIds.map((chatId) =>
+          taskId === null ? chatId : workerOwnerForTask(taskId, chatId),
+        ),
+      ),
+    () => JSON.stringify(chatIds),
+  );
+  return useMemo(() => {
+    const decoded: unknown = JSON.parse(encoded);
+    return Array.isArray(decoded)
+      ? decoded.filter((id: unknown) => typeof id === "string")
+      : [];
+  }, [encoded]);
 }

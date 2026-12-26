@@ -4,7 +4,7 @@
  * failed), the way `side-tab-hover-card.test.tsx` reads the first two.
  */
 import type { ReactNode } from "react";
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { NotificationIndicatorsProvider } from "@/components/notifications/notification-indicators-provider";
 import {
@@ -22,8 +22,14 @@ import { selectNeedsYouItems } from "@/stores/notifications/needs-you-items";
 import { StripTaskNeedsYouContext } from "../strip-needs-you-context";
 import { useStripTaskAgents } from "../strip-task-agents";
 import { useStripTaskGroup } from "../strip-task-group";
+import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { epicTab } from "./strip-sections-fixture";
-import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+  updateWarmEpicChat,
+  warmEpic,
+} from "./warm-epic-fixture";
 
 const NO_FLAGS = {
   pendingApproval: false,
@@ -48,6 +54,7 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   __resetAgentActivityStoreForTests();
+  useAppLocalNotificationsStore.getState().resetForTests();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
 
@@ -234,6 +241,30 @@ describe("useStripTaskAgents", () => {
     expect(result.current.agents.map(({ id }) => id)).toEqual(["worker"]);
   });
 
+  it("moves a worker onto its parent's row once the parent settles", () => {
+    warmEpic("epic-settles", [
+      chatProjection("parent", {
+        parentId: "not-arrived",
+        parentKind: "unconfirmed",
+      }),
+      chatProjection("worker", { parentId: "parent" }),
+    ]);
+    __setAgentActivityStateForTests(
+      { "epic-settles": { working: ["worker"], turn: ["worker"] } },
+      "local",
+      "connected",
+    );
+    const { result } = renderHook(() => useStripTaskAgents("epic-settles"), {
+      wrapper: wrapperOf({}),
+    });
+    expect(result.current.agents.map(({ id }) => id)).toEqual(["worker"]);
+
+    // Only the parent's record changes: no activity or notification does.
+    updateWarmEpicChat("epic-settles", chatProjection("parent", {}));
+
+    expect(result.current.agents.map(({ id }) => id)).toEqual(["parent"]);
+  });
+
   it("lists an artifact chat's running worker on the artifact chat's row", () => {
     warmEpic("epic-artifact-chat", [
       chatProjection("artifact-chat", {
@@ -330,6 +361,7 @@ describe("useStripTaskAgents", () => {
 function renderGroup(
   epicId: string,
   approvals: ReadonlyArray<MergedNotificationRow>,
+  chats: SurfaceNotificationIndicators["chats"],
 ) {
   useLayoutStore.setState({
     arrangement: {
@@ -343,7 +375,7 @@ function renderGroup(
     subscribe: () => () => undefined,
     get: () => needsYou,
   };
-  const Indicators = wrapperOf({});
+  const Indicators = wrapperOf(chats);
   const tab = epicTab(epicId);
 
   return renderHook(() => useStripTaskGroup(tab, true, null, "chevron"), {
@@ -364,10 +396,14 @@ describe("useStripTaskGroup", () => {
       chatProjection("worker", { parentId: "bot" }),
     ]);
 
-    const { result } = renderGroup("epic-two-prompts", [
-      approvalRow("epic-two-prompts", "worker", 2_000),
-      approvalRow("epic-two-prompts", "bot", 1_000),
-    ]);
+    const { result } = renderGroup(
+      "epic-two-prompts",
+      [
+        approvalRow("epic-two-prompts", "worker", 2_000),
+        approvalRow("epic-two-prompts", "bot", 1_000),
+      ],
+      {},
+    );
 
     expect(
       result.current?.rows.map(({ agent, prompt }) => ({
@@ -377,15 +413,53 @@ describe("useStripTaskGroup", () => {
     ).toEqual([{ id: "bot", prompt: "host:approval-bot" }]);
   });
 
+  it("marks a row that waits on a filed prompt failed for its unread failure too", () => {
+    warmEpic("epic-waiting-failed", [
+      chatProjection("bot", { title: "Builder" }),
+    ]);
+
+    const { result } = renderGroup(
+      "epic-waiting-failed",
+      [approvalRow("epic-waiting-failed", "bot", 1_000)],
+      {},
+    );
+    // A dropped connection: a failure that is not a terminal's ending.
+    act(() => {
+      const local = useAppLocalNotificationsStore.getState();
+      local.activateIdentity("viewer");
+      local.upsert({
+        id: "failed-bot",
+        originHostId: "host-a",
+        updatedAt: 10,
+        readAt: null,
+        kind: "stream.transport.error",
+        sourceRef: null,
+        payload: { kind: "chat", epicId: "epic-waiting-failed", chatId: "bot" },
+        message: "The connection to the chat dropped",
+        detail: null,
+      });
+    });
+
+    expect(
+      result.current?.rows.map(({ agent }) => ({
+        id: agent.id,
+        status: agent.status,
+        failed: agent.marks.failed,
+      })),
+    ).toEqual([{ id: "bot", status: "waiting", failed: true }]);
+  });
+
   it("counts a row that says Needs you for its worker's prompt once", () => {
     warmEpic("epic-worker-prompt", [
       chatProjection("bot", { title: "Builder" }),
       chatProjection("worker", { parentId: "bot" }),
     ]);
 
-    const { result } = renderGroup("epic-worker-prompt", [
-      approvalRow("epic-worker-prompt", "worker", 2_000),
-    ]);
+    const { result } = renderGroup(
+      "epic-worker-prompt",
+      [approvalRow("epic-worker-prompt", "worker", 2_000)],
+      {},
+    );
 
     expect(
       result.current?.rows.map(({ agent }) => ({
