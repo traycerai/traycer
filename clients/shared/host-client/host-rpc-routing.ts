@@ -926,6 +926,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.fileCopy.start": "target-host",
   "host.fileCopy.status": "target-host",
   "host.fileTransfer.close": "target-host",
+  "host.fileTransfer.digest": "target-host",
   "host.fileTransfer.enumerate": "target-host",
   "host.fileTransfer.open": "target-host",
   "host.fileTransfer.read": "target-host",
