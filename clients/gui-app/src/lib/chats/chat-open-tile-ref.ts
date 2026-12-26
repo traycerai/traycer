@@ -202,7 +202,7 @@ export function hostStartsForItsChats(entry: HostDirectoryEntry): boolean {
  * a dead tile with no transcript where the sidebar shows the copy.
  */
 export function makeCloudChatOpenTileRef(input: {
-  readonly chat: CloudChatSummary;
+  readonly chat: Pick<CloudChatSummary, "identity" | "ownerHostId">;
   readonly name: string;
   readonly opensLive: boolean;
   /** Host serving the Epic projection and the published-copy cloud read. */

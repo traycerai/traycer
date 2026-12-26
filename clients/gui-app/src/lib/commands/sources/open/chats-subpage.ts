@@ -985,7 +985,10 @@ export function useSharedOpenerChatPartition(): OpenerChatPartition {
 }
 
 export function poolChatOpenerRef(args: {
-  readonly chat: CloudChatSummary;
+  readonly chat: Pick<CloudChatSummary, "identity" | "ownerHostId"> & {
+    /** `null` for a chat known to have no copy, `undefined` where unknown. */
+    readonly headSha256: string | null | undefined;
+  };
   readonly name: string;
   readonly directory: HostDirectoryService | null;
   readonly readingHostId: string;
