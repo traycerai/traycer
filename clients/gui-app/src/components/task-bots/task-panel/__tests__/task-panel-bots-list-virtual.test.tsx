@@ -661,12 +661,53 @@ describe("virtual Bots rows", () => {
     expect(store.getSnapshot().has(key)).toBe(false);
   });
 
-  it("tabs to an archived bot that cannot be unarchived now: to its name, or to its menu when it is set aside", async () => {
+  it("tabs past set-aside bots to an archived one far below that cannot be unarchived now: to its name, or to its menu when it is set aside too", async () => {
     archiveSupport.enabled = false;
+    taskPanelLayout.setViewport(240);
     setShowArchived(true);
-    mountBotsList([archived(bot("archived-focus", 1))]);
+    const live = Array.from({ length: 60 }, (_, index) =>
+      bot(`set-aside-${String(index).padStart(2, "0")}`, 100 - index),
+    );
+    mountBotsList([...live, archived(bot("archived-focus", 1))]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const setAside = (chatIds: ReadonlyArray<string>): void => {
+      act(() => {
+        handle.store.setState({
+          chatMigration: {
+            generation: "generation-1",
+            seq: 1,
+            result: {
+              runId: 1,
+              quiet: false,
+              outcome: "done",
+              reason: null,
+              kindlessAreUpdating: false,
+              chatCreateReadiness: "ready",
+              uncheckedChatIds: [],
+              setAsideChatIds: chatIds.map((chatId) => ({
+                ownerUserId: OWNER,
+                chatId,
+              })),
+              counts: {
+                labelled: 0,
+                unchecked: 0,
+                setAside: chatIds.length,
+                waiting: 0,
+              },
+            },
+            lastFinished: null,
+          },
+        });
+      });
+    };
     const add = screen.getByRole("button", { name: "Add a bot" });
     const user = userEvent.setup();
+
+    const liveIds = live.map((chat) => chat.id);
+    setAside(liveIds);
+    // The rows above it are not drawn, so the list alone keeps it in reach.
+    expect(botRowIds()).not.toContain("set-aside-59");
     add.focus();
     await user.tab();
     expect(document.activeElement).toBe(
@@ -675,29 +716,9 @@ describe("virtual Bots rows", () => {
         .querySelector('[data-slot="task-panel-bot-open"]'),
     );
 
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-    act(() => {
-      handle.store.setState({
-        chatMigration: {
-          generation: "generation-1",
-          seq: 1,
-          result: {
-            runId: 1,
-            quiet: false,
-            outcome: "done",
-            reason: null,
-            kindlessAreUpdating: false,
-            chatCreateReadiness: "ready",
-            uncheckedChatIds: [],
-            setAsideChatIds: [{ ownerUserId: OWNER, chatId: "archived-focus" }],
-            counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
-          },
-          lastFinished: null,
-        },
-      });
-    });
+    setAside([...liveIds, "archived-focus"]);
     add.focus();
+    expect(botRowIds()).not.toContain("set-aside-59");
     await user.tab();
     expect(document.activeElement).toBe(
       screen.getByTestId("epic-sidebar-more-archived-focus"),

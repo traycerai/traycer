@@ -1739,6 +1739,13 @@ describe("useEpicDeleteChat", () => {
 });
 
 describe("useEpicArchiveChat", () => {
+  const ARCHIVE_INPUT: ArchiveChatMutationInput = {
+    epicId: "epic-1",
+    chatId: "agent-or-chat-id",
+    hostId: "host-test",
+    archived: true,
+  };
+
   it("registers epic.setChatArchived with no optimistic cache write (B9)", () => {
     renderHook(() => useEpicArchiveChat(), { wrapper: makeWrapper() });
 
@@ -1749,16 +1756,10 @@ describe("useEpicArchiveChat", () => {
     if (mutation.mapVariables === undefined) {
       throw new Error("expected setChatArchived mapVariables");
     }
-    const variables: ArchiveChatMutationInput = {
-      epicId: "epic-1",
-      chatId: "agent-or-chat-id",
-      hostId: "host-test",
-      archived: true,
-    };
     const mapVariables = mutation.mapVariables as (
       vars: ArchiveChatMutationInput,
     ) => SetChatArchivedRequest;
-    expect(mapVariables(variables)).toEqual({
+    expect(mapVariables(ARCHIVE_INPUT)).toEqual({
       epicId: "epic-1",
       chatId: "agent-or-chat-id",
       archived: true,
@@ -1897,9 +1898,9 @@ describe("useEpicArchiveChat", () => {
   it("says the owning host is unreachable, not a generic transport toast, when archive never reached it", () => {
     renderHook(() => useEpicArchiveChat(), { wrapper: makeWrapper() });
     const opts = getCapturedMutation("epic.setChatArchived").options as {
-      onError: (e: HostRpcError) => void;
+      onError: (e: HostRpcError, variables: ArchiveChatMutationInput) => void;
     };
-    opts.onError(hostUnreachable("epic.setChatArchived"));
+    opts.onError(hostUnreachable("epic.setChatArchived"), ARCHIVE_INPUT);
     expect(toast.message).toHaveBeenCalledWith(
       UNREACHABLE_NOTICE,
       expect.anything(),
@@ -1911,9 +1912,9 @@ describe("useEpicArchiveChat", () => {
   it("says no reply came back when an individual archive was aborted after its send", () => {
     renderHook(() => useEpicArchiveChat(), { wrapper: makeWrapper() });
     const opts = getCapturedMutation("epic.setChatArchived").options as {
-      onError: (e: HostRpcError) => void;
+      onError: (e: HostRpcError, variables: ArchiveChatMutationInput) => void;
     };
-    opts.onError(aborted("epic.setChatArchived", true));
+    opts.onError(aborted("epic.setChatArchived", true), ARCHIVE_INPUT);
     expect(toast).toHaveBeenCalledTimes(1);
     expect(vi.mocked(toast).mock.calls.map((call) => call[0])).toEqual([
       UNKNOWN_OUTCOME_NOTICE,
@@ -1927,21 +1928,24 @@ describe("useEpicArchiveChat", () => {
   it("stays silent when an individual archive was cancelled before its send", () => {
     renderHook(() => useEpicArchiveChat(), { wrapper: makeWrapper() });
     const opts = getCapturedMutation("epic.setChatArchived").options as {
-      onError: (e: HostRpcError) => void;
+      onError: (e: HostRpcError, variables: ArchiveChatMutationInput) => void;
     };
-    opts.onError(aborted("epic.setChatArchived", false));
+    opts.onError(aborted("epic.setChatArchived", false), ARCHIVE_INPUT);
     expect(toast).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
     expect(toast.message).not.toHaveBeenCalled();
   });
 
-  it("toasts a generic fallback on a real failure (B9)", () => {
+  it.each([
+    { archived: true, toasted: "Couldn't archive agent." },
+    { archived: false, toasted: "Couldn't unarchive agent." },
+  ])("toasts $toasted on a real failure (B9)", ({ archived, toasted }) => {
     renderHook(() => useEpicArchiveChat(), { wrapper: makeWrapper() });
     const opts = getCapturedMutation("epic.setChatArchived").options as {
-      onError: (e: HostRpcError) => void;
+      onError: (e: HostRpcError, variables: ArchiveChatMutationInput) => void;
     };
-    opts.onError(makeError("RPC_ERROR"));
-    expect(toast.error).toHaveBeenCalledWith("Couldn't archive agent.");
+    opts.onError(makeError("RPC_ERROR"), { ...ARCHIVE_INPUT, archived });
+    expect(toast.error).toHaveBeenCalledWith(toasted);
     // One generic toast only - do not assert on status codes or parse messages.
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
@@ -1949,9 +1953,9 @@ describe("useEpicArchiveChat", () => {
   it("surfaces E_HOST_UNSUPPORTED with the host-upgrade toast", () => {
     renderHook(() => useEpicArchiveChat(), { wrapper: makeWrapper() });
     const opts = getCapturedMutation("epic.setChatArchived").options as {
-      onError: (e: HostRpcError) => void;
+      onError: (e: HostRpcError, variables: ArchiveChatMutationInput) => void;
     };
-    opts.onError(makeError("E_HOST_UNSUPPORTED"));
+    opts.onError(makeError("E_HOST_UNSUPPORTED"), ARCHIVE_INPUT);
     // Archive is user-initiated, so it follows the FOREGROUND convention:
     // `toastFromHostError` reports the failure rather than swallowing it (only
     // the background helper swallows capability gaps, since nobody asked for

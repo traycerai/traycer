@@ -1197,7 +1197,12 @@ function useEpicArchiveChatMutation(
           }
         }
         if (failurePresentation === "individual") {
-          toastFromOwnerHostWriteError(error, "Couldn't archive agent.");
+          toastFromOwnerHostWriteError(
+            error,
+            variables.archived
+              ? "Couldn't archive agent."
+              : "Couldn't unarchive agent.",
+          );
         }
       },
     },

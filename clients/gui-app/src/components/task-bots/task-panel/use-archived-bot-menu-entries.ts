@@ -1,6 +1,7 @@
 import { archiveMenuEntries } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import type { SidebarRowMenuEntry } from "@/components/epic-canvas/sidebar/sidebar-row-menu-items";
 import { useOverlayAnchorHold } from "@/components/ui/overlay-anchor-hold";
+import { useChatArchivePending } from "@/hooks/epic/use-chat-archive-pending";
 import { useBotArchiveSupported } from "@/hooks/epic/use-chat-archive-support";
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { useEpicArchiveChat } from "@/hooks/epic/use-epic-chat-mutations";
@@ -28,14 +29,15 @@ export function useArchivedBotMenuEntries(
   const supported = useBotArchiveSupported(hostId);
   const route = useChatWriteRoute(true, bot.id, "epic.setChatArchived");
   const archiveChat = useEpicArchiveChat();
-  useOverlayAnchorHold(archiveChat.isPending);
+  const pending = useChatArchivePending(epicId, bot.id, hostId);
+  useOverlayAnchorHold(pending);
   return archiveMenuEntries({
     nodeId: bot.id,
     canMutate: canEditTask && connected,
     writeRoutes: { archive: route },
     archiveEntry: {
       isArchived: true,
-      disabled: !supported || archiveChat.isPending,
+      disabled: !supported || pending,
       disabledTooltip: null,
     },
     onToggleArchive: () => {

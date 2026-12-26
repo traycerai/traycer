@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   renderHook,
   screen,
@@ -821,7 +822,7 @@ afterEach(() => {
 });
 
 describe("an archived bot's Unarchive through the archive hook", () => {
-  it("keeps the row through scrolling until its host responds, then lists the bot as live", async () => {
+  it("holds the row and its Unarchive through scrolling and a tab remount until its host responds, then lists the bot as live", async () => {
     const chats = Array.from({ length: 100 }, (_, index) =>
       chatProjection(`archived-${String(index).padStart(3, "0")}`, {
         title: `Archived ${String(index).padStart(3, "0")}`,
@@ -883,6 +884,22 @@ describe("an archived bot's Unarchive through the archive hook", () => {
     screen.getByTestId("task-panel-bots-search-input").focus();
     taskPanelLayout.scrollTo(0);
     expect(row.isConnected).toBe(true);
+    fireEvent.mouseDown(screen.getByTestId("mobile-switcher-tab-artifacts"), {
+      button: 0,
+    });
+    expect(row.isConnected).toBe(false);
+    fireEvent.mouseDown(screen.getByTestId("mobile-switcher-tab-bots"), {
+      button: 0,
+    });
+    taskPanelLayout.scrollTo(2_000);
+    await unarchiveFromMenu("archived-040");
+    expect(
+      screen
+        .getByRole("menuitem", { name: "Unarchive" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(fixture.archiveCalls).toHaveLength(1);
+    await userEvent.setup().keyboard("{Escape}");
     if (response.release === null)
       throw new Error("host response was not held");
     await act(async () => {
