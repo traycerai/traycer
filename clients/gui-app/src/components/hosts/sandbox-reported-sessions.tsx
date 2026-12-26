@@ -2,11 +2,9 @@ import { useRef, useState, type ReactNode, type RefCallback } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
-import { StatusGlyph } from "@/components/notifications/status-glyph";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { LabelledStatusDot } from "@/components/notifications/status-dot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   routeNotificationForHost,
   type NotificationPayload,
@@ -172,6 +170,7 @@ function ReportedSessionItem(props: {
       tabIndex={-1}
       className="flex min-w-0 items-center gap-1.5 text-ui-sm wrap-anywhere"
     >
+      <SessionStateDot session={session} />
       {target === null ? (
         session.name
       ) : (
@@ -194,46 +193,29 @@ function ReportedSessionItem(props: {
           {session.name}
         </Button>
       )}
-      <SessionStateMark session={session} />
     </li>
   );
 }
 
 /**
- * An agent's state after its name, as a thread's row in the Bots panel marks
- * it: the typing dots in a turn, the chat with a clock for background work
- * only. A terminal has none.
+ * An agent's state before its name, as the dot the side strip's agent rows
+ * lead with: filled in a turn, a ring for background work only. A terminal
+ * has no dot.
  */
-function SessionStateMark(props: {
+function SessionStateDot(props: {
   readonly session: NamedHostSession;
 }): ReactNode {
-  if (props.session.kind === "terminal") return null;
-  const label = props.session.working ? "Working" : "Waiting";
+  // The box stands empty before a terminal, so its name lines up.
+  if (props.session.kind === "terminal")
+    return <span aria-hidden className="size-3.5 shrink-0" />;
   return (
-    <TooltipWrapper
-      label={label}
-      side="top"
-      sideOffset={undefined}
-      align={undefined}
-    >
-      <span role="img" aria-label={label} className="flex shrink-0">
-        {props.session.working ? (
-          <AgentSpinningDots
-            className={undefined}
-            testId={undefined}
-            variant="typing"
-            tone="muted"
-          />
-        ) : (
-          <StatusGlyph
-            status="background"
-            className="size-3.5"
-            testId={undefined}
-            label={null}
-          />
-        )}
-      </span>
-    </TooltipWrapper>
+    <span className="inline-flex size-3.5 shrink-0 items-center justify-center">
+      <LabelledStatusDot
+        status={props.session.working ? "running" : "background"}
+        label={props.session.working ? "Working" : "Waiting"}
+        testId="host-session-state-dot"
+      />
+    </span>
   );
 }
 

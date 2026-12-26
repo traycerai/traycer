@@ -709,7 +709,7 @@ describe("Running on the Overview", () => {
     );
   });
 
-  it("lists a working agent first, each agent's state after its name", () => {
+  it("lists a working agent first, each agent led by its state's dot", () => {
     renderWithProviders(
       overview(null, {
         agents: [
@@ -730,8 +730,8 @@ describe("Running on the Overview", () => {
       within(group)
         .getAllByRole("listitem")
         .map((item) => [
-          within(item).getByRole("button").textContent,
-          within(item).getByRole("img").getAttribute("aria-label"),
+          item.textContent,
+          within(item).getByRole("status").getAttribute("aria-label"),
         ]),
     ).toEqual([
       ["Tester", "Working"],
