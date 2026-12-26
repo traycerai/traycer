@@ -34,7 +34,60 @@ export interface DrawnScreen {
 // They share their models with the list. The ledger charges their records
 // and protects them by id until the next picture takes their place.
 const screens = new WeakMap<object, Map<string, DrawnScreen>>();
-const owners = new Map<string, WeakRef<object>>();
+interface ScreenOwner {
+  readonly scope: WeakRef<object>;
+  readonly identity: ChatTabPersistenceIdentity;
+  shownIn?: WeakRef<object>;
+}
+const owners = new Map<string, ScreenOwner>();
+
+function ownerFor(
+  scope: object,
+  identity: ChatTabPersistenceIdentity,
+): ScreenOwner {
+  const key = identity.tileInstanceId;
+  const current = owners.get(key);
+  if (current?.scope.deref() === scope && sameChat(current.identity, identity))
+    return current;
+  forgetDrawnScreens([key]);
+  const next = { scope: new WeakRef(scope), identity };
+  owners.set(key, next);
+  return next;
+}
+
+function sameChat(
+  a: ChatTabPersistenceIdentity,
+  b: ChatTabPersistenceIdentity,
+): boolean {
+  return (
+    a.hostId === b.hostId && a.chatId === b.chatId && a.epicId === b.epicId
+  );
+}
+
+// A measured screen may still be behind the opening cover. Only the visible
+// tile records a presentation. A whole transcript (including a published
+// copy) lends its actual message array as the scope, without pinning it.
+export function noteShownTranscript(
+  scope: object,
+  identity: ChatTabPersistenceIdentity,
+  session: object,
+): void {
+  const owner = ownerFor(scope, identity);
+  if (owner.shownIn?.deref() !== session) owner.shownIn = new WeakRef(session);
+}
+
+export function wasTranscriptShown(
+  scope: object,
+  identity: ChatTabPersistenceIdentity,
+  session: object,
+): boolean {
+  const owner = owners.get(identity.tileInstanceId);
+  return (
+    owner?.scope.deref() === scope &&
+    owner.shownIn?.deref() === session &&
+    sameChat(owner.identity, identity)
+  );
+}
 
 // A warm tab can lend its last screen to a remount. When the memory
 // accountant asks for space only readers still on screen can pin it.
@@ -61,9 +114,23 @@ export function releaseHiddenScreens(owner: object | undefined): void {
   }
 }
 
+// A loaded reply can receive a jump before the final chunk. Don't put
+// the old view back over it. Keep the tile's ownership and remount history.
+export function releaseScreenForJump(
+  owner: object,
+  identity: ChatTabPersistenceIdentity,
+  window: TranscriptWindow | null,
+  rowKey: string,
+): void {
+  if (!window || window.skeletonComplete || window.invalidated) return;
+  const screen = screenFor(owner, identity);
+  if (screen && !screen.rows.some((row) => row.key === rowKey))
+    screens.get(owner)?.delete(identity.tileInstanceId);
+}
+
 export function forgetDrawnScreens(keys: readonly string[]): void {
   for (const key of keys) {
-    const owner = owners.get(key)?.deref();
+    const owner = owners.get(key)?.scope.deref();
     if (owner) screens.get(owner)?.delete(key);
     owners.delete(key);
   }
@@ -74,13 +141,7 @@ export function screenFor(
   identity: ChatTabPersistenceIdentity,
 ): DrawnScreen | undefined {
   const screen = screens.get(owner)?.get(identity.tileInstanceId);
-  const before = screen?.identity;
-  return before &&
-    before.hostId === identity.hostId &&
-    before.chatId === identity.chatId &&
-    before.epicId === identity.epicId
-    ? screen
-    : undefined;
+  return screen && sameChat(screen.identity, identity) ? screen : undefined;
 }
 
 export function displayedIds(
@@ -162,10 +223,7 @@ export function rememberDrawnScreen(input: Capture): void {
   const { picture, seats } = captured;
   const tailModel = tail ?? picture.at(-1)?.model;
   const key = identity.tileInstanceId;
-  if (owners.get(key)?.deref() !== owner) {
-    forgetDrawnScreens([key]);
-    owners.set(key, new WeakRef(owner));
-  }
+  ownerFor(owner, identity);
   const map = screens.get(owner) ?? new Map<string, DrawnScreen>();
   map.set(key, {
     token: {},
@@ -197,8 +255,7 @@ export function rememberDrawnScreen(input: Capture): void {
 // different persistence identities, including on a single-index host.
 export function forgetChatScreens(epicId: string, chatId: string | null) {
   for (const [key, ref] of owners) {
-    const owner = ref.deref();
-    const id = owner && screens.get(owner)?.get(key)?.identity;
+    const id = ref.scope.deref() && ref.identity;
     if (
       !id ||
       (id.epicId === epicId &&

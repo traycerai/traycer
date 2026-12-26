@@ -11361,13 +11361,23 @@ describe("two tabs of one window", () => {
         ...touchCommand(type, points),
         timestamp,
       });
-    const start = stepB("touchStart", [OWN_POINT], 10);
+    let startRefusal: string | null = null;
+    const start = b.harness.session.dispatchAround(
+      ROOT_TARGET,
+      { ...touchCommand("touchStart", [OWN_POINT]), timestamp: 10 },
+      b.harness.session.inputResetCount(),
+      (send) => send(1),
+      () => startRefusal,
+    );
     await vi.advanceTimersByTimeAsync(1_500);
     await expect(start).resolves.toMatchObject({ ok: true });
     return {
       a,
       b,
       stepB,
+      invalidateStart: (message: string): void => {
+        startRefusal = message;
+      },
       release: (): void => {
         a.release();
         b.release();
@@ -11394,12 +11404,31 @@ describe("two tabs of one window", () => {
       ok: true,
     });
 
-    expect(b.harness.session.takeRefusedTap()).toEqual({
+    const tap = b.harness.session.takeRefusedTap();
+    expect(tap).toEqual({
       x: OWN_POINT.x,
       y: OWN_POINT.y,
       issuedAt,
+      refusal: expect.any(Function),
     });
+    if (tap === null) throw new Error("expected a refused tap");
+    expect(tap.refusal()).toBeNull();
     expect(b.harness.session.takeRefusedTap()).toBeNull();
+    expect(b.sentTypes()).toEqual([]);
+    release();
+  });
+
+  it("preserves a held start's refusal until its fallback click", async () => {
+    const { b, stepB, invalidateStart, release } = await openHeldTap();
+    invalidateStart("the page changed before the fallback click");
+
+    await expect(stepB("touchEnd", [], 10.2)).resolves.toMatchObject({
+      ok: true,
+    });
+
+    const tap = b.harness.session.takeRefusedTap();
+    if (tap === null) throw new Error("expected a refused tap");
+    expect(tap.refusal()).toBe("the page changed before the fallback click");
     expect(b.sentTypes()).toEqual([]);
     release();
   });

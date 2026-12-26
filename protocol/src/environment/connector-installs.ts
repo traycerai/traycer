@@ -51,7 +51,7 @@ export type ConnectorInstallStartBody = z.infer<
 const authorizationUrl = lazySchema(() =>
   z
     .string()
-    .url()
+    .url({ abort: true })
     .max(8_192)
     .refine((value) => {
       try {

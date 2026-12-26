@@ -1,3 +1,5 @@
+import { LaunchContext, WindowLaunch } from "@/components/host/launch-position";
+import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -296,7 +298,11 @@ function revokeAccess(controlled: LaneSessionDriver): void {
 }
 
 function renderShell(queryClient: QueryClient) {
-  return render(
+  return render(shell(queryClient));
+}
+
+function shell(queryClient: QueryClient) {
+  return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
@@ -305,7 +311,7 @@ function renderShell(queryClient: QueryClient) {
           </EpicSurfaceActiveContext>
         </TestEpicSessionTab>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
 }
 
@@ -502,6 +508,46 @@ describe("<EpicShell />", () => {
         authority.advance(HOST_STARTING_BUDGET_MS);
       });
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.queryByTestId("task-launch-mark")).toBeNull();
+    });
+
+    it("does not restart a consumed window launch when discovery is retried", () => {
+      vi.useFakeTimers();
+      const authority = mountTestSelectionAuthority({
+        hosts: [],
+        discovery: "pending",
+        pool: "offline",
+      });
+      installControlledFactory();
+      const launch = new WindowLaunch(null);
+      const view = render(
+        <LaunchContext value={launch}>
+          <HostBootSurface startup testId="host-runtime-boot-surface" />
+        </LaunchContext>,
+      );
+      const client = new QueryClient({
+        defaultOptions: { queries: { gcTime: 0 } },
+      });
+      view.rerender(
+        <LaunchContext value={launch}>{shell(client)}</LaunchContext>,
+      );
+      const shimmer = () => screen.queryByTestId("brand-entrance-mark-shimmer");
+      expect(shimmer()).toBeTruthy();
+      act(() => {
+        vi.advanceTimersByTime(14_999);
+        authority.publishFleet([], null);
+      });
+      expect(shimmer()).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(shimmer()).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(
+        screen.getByText("Loading task…").classList.contains("sr-only"),
+      ).toBe(false);
+      expect(shimmer()).toBeNull();
       expect(screen.queryByTestId("task-launch-mark")).toBeNull();
     });
 
@@ -1050,9 +1096,11 @@ describe("<EpicShell />", () => {
         const view = render(renderRestored(presentation, queryClient, false));
 
         expect(screen.queryByLabelText("Restored draft")).toBeNull();
-        expect(screen.queryByTestId("task-launch-mark") !== null).toBe(
-          kind === "establishing",
-        );
+        expect(screen.queryByTestId("task-launch-mark")).toBeNull();
+        if (kind === "establishing") {
+          expect(screen.getByText("Loading conversation…")).toBeTruthy();
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        }
         expect(screen.queryByTestId("live-body")).toBeNull();
         expect(screen.queryByTestId("epic-repoint-failure") !== null).toBe(
           card,

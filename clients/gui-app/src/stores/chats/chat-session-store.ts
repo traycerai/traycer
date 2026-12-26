@@ -203,6 +203,7 @@ import {
   applyRangeResponse,
   applySkeletonChunk,
   applyWindowedSnapshot,
+  changedPrefixBodies,
   appendLiveRecords,
   bodyInvalidatingOrdinals,
   classifyRewrittenRows,
@@ -8948,6 +8949,8 @@ function buildChatSessionStore(
      * duplicate rows.
      */
     let windowedLine = false;
+    // Epoch numbers can be reused by another subscription to the same chat.
+    let suffixStream: number | null = null;
 
     /**
      * The witnessed image-resolution write stream - the directional evidence
@@ -10094,7 +10097,10 @@ function buildChatSessionStore(
       };
     };
 
-    const resetHydration = (interviewEpoch: number | null): void => {
+    const resetHydration = (
+      interviewEpoch: number | null,
+      keep: ReadonlySet<string>,
+    ): void => {
       clearViewportSettle();
       viewportDemandAt = 0;
       clearUpcomingRead();
@@ -10102,7 +10108,14 @@ function buildChatSessionStore(
       pageAheadOwed = true;
       olderPage = null;
       suppressViewportReadAhead = false;
-      clearInFlightHydration();
+      const waiting = inFlightHydrationRequest;
+      if (
+        waiting !== null &&
+        keep.has(waiting.requestId) &&
+        interviewEpoch !== null
+      )
+        awaitHydration({ ...waiting, epoch: interviewEpoch });
+      else clearInFlightHydration();
       pendingTail = null;
       passiveFollowDemands.clear();
       for (const timer of passiveRetryTimers.values())
@@ -10110,11 +10123,17 @@ function buildChatSessionStore(
       passiveRetryTimers.clear();
       servedPrefix = null;
       if (interviewEpoch === null) retiredReads.clear();
-      else
-        for (const id of hydrationRequestMarks.keys())
+      for (const [id, mark] of hydrationRequestMarks) {
+        if (interviewEpoch !== null && keep.has(id)) {
+          if (mark.wait !== null)
+            mark.wait = { ...mark.wait, epoch: interviewEpoch };
+          continue;
+        }
+        if (interviewEpoch !== null)
           retireRangeRead(id, "reset", recovery.range(id)?.declaration ?? null);
-      hydrationRequestMarks.clear();
-      observedTurnWriteMarks.clear();
+        hydrationRequestMarks.delete(id);
+      }
+      if (keep.size === 0) observedTurnWriteMarks.clear();
       // The old requests lose authority at a restream. An unconfirmed
       // decision for the same durable record still needs a compatible body.
       setObservedInterviewEpoch(interviewEpoch);
@@ -11767,6 +11786,18 @@ function buildChatSessionStore(
         read?.declaration ?? null,
         streamClient?.heldRecordsLine() ?? null,
       );
+      // Only a request retained through every intervening bridge can
+      // answer in an older coordinate space. All normal write, identity
+      // and record checks still apply after translating the epoch.
+      const held = recovery.range(range.requestId);
+      if (
+        complete !== null &&
+        held !== undefined &&
+        held.requestedEpoch === complete.epoch &&
+        complete.fromOrdinal >= held.range.fromOrdinal &&
+        complete.fromOrdinal + complete.rowIds.length <= held.range.toOrdinal
+      )
+        return { ...complete, epoch: held.epoch };
       if (complete !== null) return complete;
       if (read !== undefined) heldRecordsStoppedAt = connectionEpoch;
       appLogger.warn(
@@ -13322,8 +13353,11 @@ function buildChatSessionStore(
       } = snapshot;
       const evidence = snapshotInterviewEvidence(before, snapshot);
       const window = applyWindowedSnapshot(
-        before,
+        snapshot.indexSuffix?.base && suffixStream !== connectionEpoch
+          ? { ...before, indexRevisionRebuilding: true }
+          : before,
         {
+          indexSuffix: snapshot.indexSuffix,
           epoch,
           rowCount,
           indexRevision,
@@ -13894,7 +13928,8 @@ function buildChatSessionStore(
       // (`extra` below), and fall back to the legacy shape the discriminator
       // now reports.
       windowedLine = false;
-      resetHydration(null);
+      suffixStream = null;
+      resetHydration(null, new Set());
       rangeRecordCache.clear();
       clearStreamCompletionWatchdog();
       // Not merely unawaited: this line no longer HAS ordinals, so an answer
@@ -15372,6 +15407,62 @@ function buildChatSessionStore(
         : null;
     }
 
+    const ignoreSnapshot = (
+      frame: ChatWindowedSnapshotFrame,
+      heldEpoch: number,
+    ): boolean => {
+      const { indexSuffix, transcriptEpoch, indexRevision } = frame.snapshot;
+      if (indexSuffix?.base && transcriptEpoch <= heldEpoch) {
+        // Only this subscription can identify a duplicate. On reconnect a
+        // new producer may have restarted its counters at the same number.
+        if (suffixStream !== connectionEpoch)
+          requestResnapshotOnceForEpoch(heldEpoch);
+        return true;
+      }
+      return isStaleSnapshotEpoch(heldEpoch, transcriptEpoch, indexRevision);
+    };
+
+    const recoverMissedSuffix = (
+      frame: ChatWindowedSnapshotFrame,
+      window: TranscriptWindow,
+    ): void => {
+      if (frame.snapshot.indexSuffix?.base && window.invalidated)
+        requestResnapshotOnceForEpoch(window.epoch);
+    };
+
+    const crossSnapshotBoundary = (
+      frame: ChatWindowedSnapshotFrame,
+      before: TranscriptWindow,
+      window: TranscriptWindow,
+    ): void => {
+      const suffix = frame.snapshot.indexSuffix;
+      const keepRequests = new Set<string>();
+      if (suffix?.base && !window.invalidated && window.skeletonComplete) {
+        const changed = changedPrefixBodies(before, suffix);
+        for (const [id, mark] of hydrationRequestMarks) {
+          const read = recovery.range(id);
+          if (
+            mark.connectionEpoch === connectionEpoch &&
+            read?.epoch === suffix.base.epoch &&
+            read.range.toOrdinal <= suffix.fromOrdinal &&
+            !changed.some(
+              (at) => at >= read.range.fromOrdinal && at < read.range.toOrdinal,
+            )
+          )
+            keepRequests.add(id);
+        }
+      }
+      if (frame.snapshot.indexRevision === null) {
+        suffixStream = suffix?.base === null ? connectionEpoch : null;
+      }
+      resetHydration(window.epoch, keepRequests);
+      recovery.authorityBoundary({
+        epoch: window.epoch,
+        announcesRebuild: frame.snapshot.indexRevision === null,
+        keepRequests,
+      });
+    };
+
     const callbacks: Omit<ChatStreamCallbacks, "onConnectionStatus"> & {
       readonly applyStatus: (
         event: ChatStreamStatus,
@@ -15558,15 +15649,7 @@ function buildChatSessionStore(
         }
         const { focusedIndex } = frame.snapshot;
         const heldEpoch = heldWindowIn(focusedIndex).epoch;
-        if (
-          isStaleSnapshotEpoch(
-            heldEpoch,
-            frame.snapshot.transcriptEpoch,
-            frame.snapshot.indexRevision,
-          )
-        ) {
-          return;
-        }
+        if (ignoreSnapshot(frame, heldEpoch)) return;
         if (!acceptPoolSnapshot(frame.snapshot)) return;
         forgetRecordsOfOtherIndex(focusedIndex);
         finishOpen("snapshot");
@@ -15685,11 +15768,7 @@ function buildChatSessionStore(
             rebased ||
             window.invalidated)
         ) {
-          resetHydration(window.epoch);
-          recovery.authorityBoundary({
-            epoch: window.epoch,
-            announcesRebuild: frame.snapshot.indexRevision === null,
-          });
+          crossSnapshotBoundary(frame, windowBeforeSnapshot, window);
           // The boundary subsumes the repair obligation, budget included. An
           // authoritative snapshot re-seats the turn's body from the host,
           // which IS the repair the catch-up was asking for - carrying the
@@ -15806,6 +15885,7 @@ function buildChatSessionStore(
           // the new coordinate space with no watchdog at all.
           restartDeadline: frame.snapshot.indexRevision === null || rebased,
         });
+        recoverMissedSuffix(frame, window);
         seatHeldAnswers();
         requestPlannedHydration();
       },
@@ -20413,7 +20493,7 @@ function buildChatSessionStore(
         unsubscribeLiveCompletionAcknowledgements();
         lease.unregister();
         clearBufferedDeltas();
-        resetHydration(null);
+        resetHydration(null, new Set());
         rangeRecordCache.clear();
         recovery.dropAll();
         forgetCatchUpBudget();

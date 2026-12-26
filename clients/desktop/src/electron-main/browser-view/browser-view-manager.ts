@@ -37,6 +37,7 @@ import type {
   PipCaptureStartInput,
 } from "@traycer-clients/shared/platform/browser-view";
 import type { PipCaptureIpcPayload } from "../../ipc-contracts/pip-capture-types";
+import { NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE } from "@traycer/protocol/host/browser/cdp-contracts";
 import { READ_TAP_TEXT_FOCUS } from "@traycer/protocol/host/browser/document-observer";
 import { registrableDomainForUrl } from "@traycer/protocol/host/browser/registrable-domain";
 import { noteHeldGuestFocus } from "../app/held-guest-focus";
@@ -719,11 +720,14 @@ export class BrowserViewManager {
       observeDesktopInput: (entry, trigger) => {
         this.observePersonInput(entry, trigger);
       },
+      observeGuestTouch: (entry, type) =>
+        this.viewport.observeGuestTouch(entry, type),
       observeGuestScroll: (entry, phase) => {
         this.nativeCapture.observeGuestScroll(entry, phase);
       },
       isRemoteDebuggingOn: options.isRemoteDebuggingOn,
       observeNavigation: (entry, event) => {
+        this.viewport.abandonReadingPlace(entry);
         this.nativeCapture.observeNavigation(entry, event);
         if (event === "commit") this.viewport.noteDocumentReplaced(entry);
       },
@@ -1394,15 +1398,27 @@ export class BrowserViewManager {
       };
     }
     const command = input.command;
+    if (isBrowserCdpInputCommand(command))
+      this.viewport.abandonReadingPlace(entry);
     const debugSession = this.debugSessions.ensure(entry);
     // Read before the first wait: an input still waiting when the host resets
     // the tab's input is not sent after the reset.
     const issuedAt = debugSession.inputResetCount();
+    let inputRefusal = input.refusal;
     // Also before it: a busy page holds a step back long after the finger moved.
     if (
       command.kind === "cdpDispatchTouchEvent" &&
       input.target.kind === "root"
     ) {
+      if (command.type === "touchStart") {
+        const touchDocument = this.nativeCapture.touchDocument(entry);
+        inputRefusal = () =>
+          touchDocument === null ||
+          this.nativeCapture.touchDocument(entry) !== touchDocument
+            ? NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE
+            : input.refusal();
+        inheritInputDeadline(input.refusal, inputRefusal);
+      }
       debugSession.touchArrived(command, input.sendsFingerPairs);
     }
     if (
@@ -1471,6 +1487,8 @@ export class BrowserViewManager {
             ? debugSession.takeRefusedTap()
             : null;
         if (tap !== null) {
+          const clickRefusal = (): string | null => tap.refusal() ?? refusal();
+          inheritInputDeadline(tap.refusal, clickRefusal);
           await this.clickPage(
             entry,
             debugSession,
@@ -1478,12 +1496,12 @@ export class BrowserViewManager {
             tap.x,
             tap.y,
             tap.issuedAt,
-            refusal,
+            clickRefusal,
           );
         }
         return result;
       };
-      if (!waitsForGuestFrame(command)) return dispatch(input.refusal);
+      if (!waitsForGuestFrame(command)) return dispatch(inputRefusal);
       // Input still unsent when its drawing ends would land on a parked guest
       // that may never draw the frame it waits on.
       return this.guestDrawing.drawWhile(entry, (drawing) => {

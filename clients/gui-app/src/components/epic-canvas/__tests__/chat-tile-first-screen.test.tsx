@@ -56,6 +56,22 @@ vi.mock("@/components/home/mobile/composer-options-sheet", () => ({
   ComposerOptionsSheet: () => null,
 }));
 
+// Keep the real messages and their list measurements. These cases never
+// open the action menu that each visible bubble mounts.
+vi.mock("@/components/courier/courier-bubble-actions", async (load) => ({
+  ...(await load<
+    typeof import("@/components/courier/courier-bubble-actions")
+  >()),
+  CourierBubbleLine: () => null,
+}));
+
+// The editor and its controls mount on reveal, but these tests only read
+// the transcript above them.
+vi.mock("../renderers/chat-tile-lower-surfaces", async (load) => ({
+  ...(await load<typeof import("../renderers/chat-tile-lower-surfaces")>()),
+  ChatTileLowerSurfaces: () => null,
+}));
+
 const ROWS = 30;
 const NEWEST = ROWS - 1;
 const SAVED = 5;

@@ -4,6 +4,7 @@ import {
   ChatModelContext,
   useChatModelScope,
 } from "@/components/chat/chat-model-label";
+import { CalmChatWait, ChatRecovery } from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -493,6 +494,8 @@ import {
   peekSavedChatTabState,
   type SavedChatTabScrollState,
 } from "@/stores/chats/chat-tab-state-cache";
+import { noteShownTranscript } from "@/stores/chats/drawn-screen";
+import { canResumeTranscript } from "@/stores/chats/use-first-screen-loaded";
 import type { ViewOpening } from "@/stores/chats/opening-screen";
 import { useChatExchangePeers } from "@/components/courier/use-courier-exchange-peers";
 import { useEpicChatInitialPermissionMode } from "@/hooks/chats/use-epic-chat-initial-permission-mode";
@@ -1703,6 +1706,7 @@ function resolveLiveChatBanner(input: {
   readonly originalComputerRetry: ChatOriginalComputerRetry | null;
 }): {
   readonly banner: ReactNode;
+  readonly offline: boolean;
   readonly retryRowAction: ChatOriginalComputerRetry | null;
 } {
   // A sandbox's one line is its only line: no offline or starting strip
@@ -1719,6 +1723,7 @@ function resolveLiveChatBanner(input: {
       ? input.originalComputerRetry
       : null;
     return {
+      offline: true,
       retryRowAction: null,
       banner: (
         <ChatDeadTileBannerContainer
@@ -1761,6 +1766,7 @@ function resolveLiveChatBanner(input: {
     // announced, remote hosts included. Never offer Clone here -
     // cloning would fork a healthy thread.
     return {
+      offline: false,
       retryRowAction,
       banner: (
         <ChatHostStartingBanner
@@ -1770,7 +1776,7 @@ function resolveLiveChatBanner(input: {
       ),
     };
   }
-  return { retryRowAction, banner: null };
+  return { offline: false, retryRowAction, banner: null };
 }
 
 function LiveChatIdentityMismatchNotice(props: {
@@ -2204,7 +2210,11 @@ function LiveChatTile(props: ChatTileProps) {
   // reads the same answer: a lease that reads dead and offline draws the
   // offline strip and its recovery action while the directory still says the
   // host is reachable.
-  const { banner: deadTileBanner, retryRowAction } = resolveLiveChatBanner({
+  const {
+    banner: deadTileBanner,
+    retryRowAction,
+    offline,
+  } = resolveLiveChatBanner({
     hasSandboxLine: sandbox.line !== null,
     reachabilityStatus: reachability.status,
     lease,
@@ -2282,6 +2292,7 @@ function LiveChatTile(props: ChatTileProps) {
       className="flex h-full min-h-0 flex-col"
       data-node-id={node.id}
     >
+      <ChatRecovery active={offline} />
       {deadTileBanner}
       <ChatTileCatchingUpBanner
         chat={servingKey}
@@ -3593,6 +3604,7 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
         courierSkin={index === "focused"}
         transcriptSession={transcriptSession}
         sessionTranscript={sessionTranscript}
+        opening={courierSkin === (index === "focused") ? opening : null}
         opensLoaded={opensLoaded}
         issuedScrollRequest={issuedScrollRequest}
         setIssuedScrollRequest={setIssuedScrollRequest}
@@ -3604,6 +3616,9 @@ function ChatTileTranscriptView(props: ChatTileSessionViewProps) {
 }
 
 interface ChatTileSessionViewBodyProps extends ChatTileSessionViewProps {
+  /** A view switch can still be drawing the previous index. Do not give
+   * its rows to the requested view. */
+  readonly opening: ViewOpening | null;
   /** Whether the transcript on screen is drawn as a conversation. */
   readonly courierSkin: boolean;
   /**
@@ -4620,7 +4635,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     view,
     startupTile,
     dock,
-    props.transcriptLayoutHandleRef,
+    props,
   );
   const { boxStateLine, footerLine } = useSandboxLinePlace(
     props.sandboxLine,
@@ -5028,6 +5043,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
           </ChatHoldDetailedRowContext>
         </ChatSendOffReasonContext>
         <ChatReadReceipt
+          opening={props.opening}
+          session={transcriptSession}
+          wholeMessages={props.sessionTranscript.messages}
           chatId={view.node.id}
           snapshotLoaded={paint.receiptReady}
           failed={view.fatalClose !== null}
@@ -5058,6 +5076,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
 });
 
 interface ChatReadReceiptProps {
+  readonly opening: ViewOpening | null;
+  readonly session: StoreApi<ChatSessionState>;
+  readonly wholeMessages: TranscriptFields["messages"];
   readonly chatId: string;
   readonly snapshotLoaded: boolean;
   readonly failed: boolean;
@@ -5069,7 +5090,19 @@ interface ChatReadReceiptProps {
 // Keep presence changes local to the receipt. The transcript can install a
 // history hold in layout before the receipt rechecks focus in its effect.
 function ChatReadReceipt(props: ChatReadReceiptProps) {
-  useMarkCourierChatSeen({ ...props, visible: useTileBodyVisible() });
+  const visible = useTileBodyVisible();
+  const { session, snapshotLoaded, failed } = props;
+  const identity = props.opening?.identity;
+  const scope =
+    props.transcriptWindow === null
+      ? props.wholeMessages
+      : props.transcriptWindow.screenScope;
+  const hasRows = props.messages.length > 0;
+  useLayoutEffect(() => {
+    if (visible && snapshotLoaded && !failed && hasRows && identity && scope)
+      noteShownTranscript(scope, identity, session);
+  }, [visible, snapshotLoaded, failed, hasRows, identity, scope, session]);
+  useMarkCourierChatSeen({ ...props, visible });
   return null;
 }
 
@@ -5089,7 +5122,10 @@ function useChatArrival(
   },
   tile: StartupChatTile,
   dock: MeasuredElement,
-  transcript: RefObject<ChatTranscriptLayoutHandle | null>,
+  props: Pick<
+    ChatTileSessionViewBodyProps,
+    "opening" | "transcriptSession" | "transcriptLayoutHandleRef"
+  >,
 ) {
   const openingOwner = use(OpeningComposerContext);
   const hasOpeningDock =
@@ -5105,10 +5141,13 @@ function useChatArrival(
   const opening =
     hasOpeningDock || view.drawsOpening || runtime.movingInPlace === true;
   const paint = useFirstChatPaint({
+    canResume: () =>
+      props.opening !== null &&
+      canResumeTranscript(props.transcriptSession, props.opening),
     loaded: view.transcriptLoaded,
     opening,
     dock,
-    transcript,
+    transcript: props.transcriptLayoutHandleRef,
   });
   // The transcript has arrived. Mounting another pre-snapshot status here
   // could show a stale connection verdict over a healthy, measured chat.
@@ -5131,6 +5170,7 @@ function useChatArrival(
       ...paint,
       loading: paint.waiting ? (
         <>
+          <CalmChatWait active={!access.accessPending} />
           {loading}
           {access.accessPending && access.onRetryAccess ? (
             <Button

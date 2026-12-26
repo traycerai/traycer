@@ -49,7 +49,7 @@ import {
 import { buildSoundtrackRecordingBridge } from "./soundtrack-recording-bridge";
 import {
   readSyncBoolean,
-  readSyncNullableString,
+  readWindowLaunch,
   readSyncString,
 } from "./sync-bootstrap";
 
@@ -70,7 +70,9 @@ import {
 
 const windowId = readSyncString(RunnerHostSync.windowId, "primary");
 const sentryRendererDsn = readSyncString(RunnerHostSync.sentryRendererDsn, "");
-const initialRoute = readSyncNullableString(RunnerHostSync.initialRoute);
+const { route: initialRoute, panel } = readWindowLaunch(
+  RunnerHostSync.initialRoute,
+);
 const nativeClipboardReadGate = createNativeClipboardReadGate(() => Date.now());
 const menuBridge = buildMenuBridge();
 
@@ -93,7 +95,7 @@ contextBridge.exposeInMainWorld("runnerHostTransport", {
   deviceFlow: buildDeviceFlowBridge(),
   ...buildHostBridge(),
   ...buildTrayBridge(),
-  ...buildWindowsBridge(windowId),
+  ...buildWindowsBridge(windowId, panel),
   ...menuBridge,
   ...buildSupportBridge(menuBridge.menu.platform),
   ...buildAppUpdateBridge(),
