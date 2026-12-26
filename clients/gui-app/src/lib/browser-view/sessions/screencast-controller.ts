@@ -124,6 +124,9 @@ const BUSY_ANSWER_MS = 800;
  */
 const EARLY_ANSWER_LIMIT_MS = 100;
 
+/** How long the notice of lost typing can be read, whatever comes meanwhile. */
+const FIELD_NOTICE_MS = 2_000;
+
 const MOUSE_BUTTON_BITS = {
   left: 1,
   right: 2,
@@ -899,7 +902,7 @@ interface CapturedPointer {
 
 /**
  * How many field operations may be unanswered while a letter still leaves.
- * The host holds 32 pending steps for a viewer, and a letter takes four: its
+ * Older hosts hold 32 pending steps for a viewer, and a letter takes four: its
  * down, its character, its read and its release.
  */
 const MAX_UNANSWERED_FIELD_OPERATIONS = 6;
@@ -1603,6 +1606,8 @@ export function createScreencastController(options: {
   const fieldMirror = new TextFieldMirror();
   let textField: TextField | null = null;
   let fieldEditConflict = false;
+  /** Runs from the last loss for `FIELD_NOTICE_MS`: its notice stays up. */
+  let fieldNoticeTimer: number | null = null;
   let textFieldSupported = false;
   let mirrorValue: TextFieldValue | null = null;
   let mirrorWindowStart = 0;
@@ -2825,10 +2830,8 @@ export function createScreencastController(options: {
       input.frame.type !== "keyUp" &&
       keyChangesText(input.frame.key));
 
-  /** Typing that could not reach the page is told once, until the next input. */
-  const tellTypingDropped = (): void => {
-    if (!fieldEditConflict) publishField(true);
-  };
+  /** Typing that could not reach the page is told until the next input. */
+  const tellTypingDropped = (): void => publishField(true, false);
 
   /**
    * The one admission decision for typing that nothing will check when input
@@ -3706,8 +3709,23 @@ export function createScreencastController(options: {
     publishFieldInput();
   };
 
-  const publishField = (conflict: boolean): void => {
-    fieldEditConflict = conflict;
+  const endFieldNotice = (): void => {
+    if (fieldNoticeTimer !== null) window.clearTimeout(fieldNoticeTimer);
+    fieldNoticeTimer = null;
+  };
+
+  const startFieldNotice = (): void => {
+    endFieldNotice();
+    fieldNoticeTimer = window.setTimeout(() => {
+      fieldNoticeTimer = null;
+      if (!fieldEditConflict) publishField(false, false);
+    }, FIELD_NOTICE_MS);
+  };
+
+  /** `lost`: typing was lost just now. `told`: the notice of an earlier loss stays. */
+  const publishField = (lost: boolean, told: boolean): void => {
+    if (lost) startFieldNotice();
+    fieldEditConflict = lost || told;
     listeners.onTextFieldChange(
       textField === null || textField.targetToken === null
         ? null
@@ -3717,13 +3735,13 @@ export function createScreencastController(options: {
             mode: textField.mode,
             targetToken: textField.targetToken,
           },
-      conflict,
+      fieldEditConflict || fieldNoticeTimer !== null,
     );
     publishFieldInput();
   };
 
   const acceptFieldEdit = (seq: number): void => {
-    if (fieldEditConflict) publishField(false);
+    if (fieldEditConflict) publishField(false, false);
     if (shouldBufferFieldAction()) heldFieldActions.push({ kind: "edit", seq });
   };
 
@@ -3919,6 +3937,9 @@ export function createScreencastController(options: {
     textField.targetToken !== frame.targetToken ||
     textField.mode !== frame.mode;
 
+  const namesNoField = (): boolean =>
+    textField === null || textField.targetToken === null;
+
   const resumeStillFocused = (): boolean =>
     resumeField !== null &&
     keyInput() === resumeField.input &&
@@ -4107,7 +4128,8 @@ export function createScreencastController(options: {
    * its focus: elsewhere a key the host dropped with its number would leave
    * a hole, and one still on its way would land twice. What does not go
    * again is `lost`, as is a refused letter that the same field does not
-   * show.
+   * show, or that was typed on another document: the page may have gone
+   * before it was pressed.
    */
   const answerLettersAhead = (
     frame: TextField,
@@ -4120,8 +4142,16 @@ export function createScreencastController(options: {
       return { again: [], lost: false };
     }
     const unpressed = ahead.filter(({ editSeq }) => editSeq > refusedSeq);
-    if (fieldTargetChanged(frame))
-      return { again: [], lost: unpressed.length !== 0 };
+    if (fieldTargetChanged(frame)) {
+      const leftDocument =
+        textField !== null && textField.documentToken !== frame.documentToken;
+      return {
+        again: [],
+        lost:
+          unpressed.length !== 0 ||
+          (leftDocument && ahead.some(({ editSeq }) => editSeq === refusedSeq)),
+      };
+    }
     if (!fieldMirror.showsThrough(refusedSeq, frame))
       return {
         again: [],
@@ -4207,15 +4237,17 @@ export function createScreencastController(options: {
     const outstanding = focusWindow;
     const resumingField = resumeStillFocused();
     let lost = settleResumeFocus();
+    const moved = fieldTargetChanged(frame);
     // A refusal leaves the field as the page holds it, like a new target.
-    const changed = fieldTargetChanged(frame) || frame.refusedSeq !== null;
+    const changed = moved || frame.refusedSeq !== null;
     const ahead = answerLettersAhead(frame);
     lost = ahead.lost || lost;
     const keptInput = takeKeptInput(frame, ahead.lost);
     if (changed) lost = leaveFieldState(frame) || lost;
     else flushFieldSelection();
-    // A notice outlives its field only into the first sample after a reset.
-    const keepsNotice = fieldEditConflict && (!changed || textField === null);
+    // A notice outlives its field only into the first sample after a reset,
+    // or after one that names no field.
+    const keepsNotice = fieldEditConflict && (!moved || namesNoField());
     textField = frame;
     // Read before the sample's acknowledgement retires what it confirmed.
     const carried = plainHeldRun();
@@ -4232,7 +4264,7 @@ export function createScreencastController(options: {
         carried.at,
       ) || lost;
     heldFieldActions = [...keptInput, ...heldFieldActions];
-    publishField(lost || reconciliation.editConflict || keepsNotice);
+    publishField(lost || reconciliation.editConflict, keepsNotice);
     mirrorReadyToSend = true;
     const value = typeLettersAgain(
       ahead.again,
@@ -4284,7 +4316,7 @@ export function createScreencastController(options: {
         input.setSelectionRange(1, 1);
       }
     }
-    publishField(lost || fieldEditConflict);
+    publishField(lost, fieldEditConflict);
     if (hadComposition) endNativeComposition();
     settleTyping({ kind: "release" });
     return lost;
@@ -4464,9 +4496,8 @@ export function createScreencastController(options: {
     rejectedMark = null;
     mirrorReadyToSend = legacyReady;
     // A reconnect keeps a notice already shown; the next typing clears it.
-    publishField(
-      typingRetired || (reason === "reconnect" && fieldEditConflict),
-    );
+    if (reason !== "reconnect") endFieldNotice();
+    publishField(typingRetired, reason === "reconnect" && fieldEditConflict);
   };
 
   const resetLocalArmRefs = (reason: ArmReset): number | null => {
@@ -5166,7 +5197,7 @@ export function createScreencastController(options: {
     const holds = shouldHoldFieldInput() && !followsGrantQueue;
     const drops = refusesUnchecked() || (!holds && losesTextTarget());
     // Typing that is about to be dropped keeps the notice up.
-    if (fieldEditConflict && !drops) publishField(false);
+    if (fieldEditConflict && !drops) publishField(false, false);
     if (holds) {
       sendInput({ kind: "insertText", text, ...stamp });
       return;
@@ -7694,7 +7725,7 @@ export function createScreencastController(options: {
     const read = fieldMirror.read(before, after, mirrorWindowStart);
     if (read === null) return false;
     beforeMirrorInput = null;
-    if (fieldEditConflict) publishField(false);
+    if (fieldEditConflict) publishField(false, false);
     forwardedKeyDowns.set(key.identity, key.down);
     sendLetterAhead(
       { identity: key.identity, down: key.down.frame, char: key.char },
@@ -7732,7 +7763,7 @@ export function createScreencastController(options: {
       const read = fieldMirror.read(before, after, mirrorWindowStart);
       if (read !== null) {
         if (fieldEditConflict && before.text !== after.text)
-          publishField(false);
+          publishField(false, false);
         if (shouldBufferFieldAction())
           heldFieldActions.push({ kind: "edit", seq: read.editSeq });
         mirrorValue = after;

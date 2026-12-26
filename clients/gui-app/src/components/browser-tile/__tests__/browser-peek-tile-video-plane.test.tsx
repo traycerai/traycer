@@ -4258,6 +4258,7 @@ describe("BrowserPeekTile input ack", () => {
   afterEach(() => {
     cleanup();
     clearScreencastOwner();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -5685,8 +5686,9 @@ describe("BrowserPeekTile input ack", () => {
   });
 
   it.each(["accepted edit", "new target"] as const)(
-    "reports an incompatible relative deletion and clears the notice on %s",
+    "reports an incompatible relative deletion for 2 seconds, through the %s that follows",
     (recovery) => {
+      vi.useFakeTimers();
       const matchMedia = window.matchMedia.bind(window);
       vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
         ...matchMedia(query),
@@ -5816,6 +5818,15 @@ describe("BrowserPeekTile input ack", () => {
           );
         });
       }
+      act(() => {
+        vi.advanceTimersByTime(1_999);
+      });
+      expect(
+        screen.getByText("The field changed. Some typing wasn’t sent."),
+      ).toBeTruthy();
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
       expect(
         screen.queryByText("The field changed. Some typing wasn’t sent."),
       ).toBeNull();
