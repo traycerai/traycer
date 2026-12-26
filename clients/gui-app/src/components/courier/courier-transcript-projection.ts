@@ -1,3 +1,7 @@
+import {
+  isRecoveryReply,
+  isReplySend,
+} from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
@@ -1130,7 +1134,7 @@ function isDecidedApproval(segment: ApprovalSegment): boolean {
 function projectStampedRecoveryText(
   segment: TextSegment,
 ): ReadonlyArray<MessageSegment> {
-  if (segment.externalReply === undefined) return [];
+  if (!isRecoveryReply(segment)) return [];
   return segment.sentAt === undefined
     ? [segment]
     : [timed(segment, segment.sentAt)];
@@ -1179,7 +1183,7 @@ function projectToolSegment(
   }
   const message = personMessageOf(segment);
   if (message !== null) {
-    return message.reached
+    return isReplySend(message, false)
       ? [
           quoting(
             timed(
