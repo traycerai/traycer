@@ -435,6 +435,85 @@ describe("a chat's message box, when its task leaves the screen and returns", ()
     expect(document.activeElement).toBe(box);
   });
 
+  describe("initial focus of a sent message opened for editing", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function nextFrame(): void {
+      act(() => {
+        vi.advanceTimersToNextFrame();
+      });
+    }
+
+    async function readyToEdit() {
+      const edited = { ...FIRST, topSlot: <EditableMessage /> };
+      const chats = renderKeptChats([edited, SECOND], edited);
+      await chatsSettled();
+      // Host reads can finish before the inline editor's next focus attempt.
+      vi.useFakeTimers({
+        toFake: ["requestAnimationFrame", "cancelAnimationFrame"],
+      });
+      return { chats, edited };
+    }
+
+    it.each(["before", "after"])(
+      "leaves the caret in the message box when the next frame runs %s the return",
+      async (frame) => {
+        const { chats, edited } = await readyToEdit();
+        fireEvent.click(chat("first").getByRole("button", { name: "Edit" }));
+        const [edit, box] = editors("first");
+        expect(document.activeElement).toBe(edit);
+
+        chats.show(SECOND);
+        expect(document.activeElement).toBe(editors("second")[0]);
+        if (frame === "before") nextFrame();
+
+        chats.show(edited);
+        expect(document.activeElement).toBe(box);
+        nextFrame();
+        expect(document.activeElement).toBe(box);
+      },
+    );
+
+    it("respects a click into the edit box after returning", async () => {
+      const { chats, edited } = await readyToEdit();
+      fireEvent.click(chat("first").getByRole("button", { name: "Edit" }));
+      const [edit, box] = editors("first");
+      chats.show(SECOND);
+      chats.show(edited);
+      expect(document.activeElement).toBe(box);
+
+      // jsdom does not place the caret on click.
+      const text = within(edit).getByText("Edit this message").firstChild;
+      act(() => {
+        edit.focus();
+        document.getSelection()?.collapse(text, 2);
+      });
+      fireEvent.click(edit);
+      nextFrame();
+      expect(document.activeElement).toBe(edit);
+      expect(document.getSelection()?.anchorNode).toBe(text);
+      expect(document.getSelection()?.anchorOffset).toBe(2);
+    });
+
+    it("still focuses an edit that cannot take focus on its first frame", async () => {
+      await readyToEdit();
+      const blocked = vi
+        .spyOn(HTMLElement.prototype, "focus")
+        .mockImplementation(() => undefined);
+      try {
+        fireEvent.click(chat("first").getByRole("button", { name: "Edit" }));
+        nextFrame();
+        expect(document.activeElement).not.toBe(editors("first")[0]);
+      } finally {
+        blocked.mockRestore();
+      }
+      nextFrame();
+      expect(document.activeElement).toBe(editors("first")[0]);
+    });
+  });
+
   it("gives the model picker's shortcut and the palette's picks to the chat on screen", async () => {
     const chats = renderKeptChats([FIRST, SECOND], FIRST);
     await chatsSettled();
