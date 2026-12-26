@@ -115,7 +115,7 @@ vi.mock(
     >()),
     useInTaskSandboxStagingSurface: (_epicId: string, surfaceKey: string) =>
       testState.sandboxStagingEnabled
-        ? { surfaceKey, task: null, openTerminalInstead: null }
+        ? { surfaceKey, task: null, stageAction: "send" }
         : null,
     useSandboxStagingTask: () => ({
       hosts: null,

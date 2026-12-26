@@ -67,3 +67,35 @@ export const chatBackupStatusResponseSchema = lazySchema(() =>
 export type ChatBackupStatusResponse = z.infer<
   typeof chatBackupStatusResponseSchema
 >;
+
+/**
+ * The `@1.1` row. `updatedAt` is the time, epoch ms, of the newest write to the
+ * chat on this host, as the chat's own row states it. A publication does not
+ * move it. With it a caller can tell a chat that was just written, whose backup
+ * is on its way, from one left behind, also where it holds no row of the chat.
+ *
+ * Absent when the host cannot read that row, and from every `@1.0` host. A
+ * caller then judges by the row it holds.
+ */
+export const chatBackupStatusRowV11Schema = lazySchema(() =>
+  chatBackupStatusRowSchema.extend({
+    updatedAt: z.number().int().nonnegative().optional(),
+  }),
+);
+export type ChatBackupStatusRowV11 = z.infer<
+  typeof chatBackupStatusRowV11Schema
+>;
+
+/**
+ * The `@1.1` answer names only the chats that are `behind` or halted, also
+ * where a `@1.0` host gave it. One with no row is `current` or `unknown`. A
+ * `@1.0` caller is answered every chat.
+ */
+export const chatBackupStatusResponseV11Schema = lazySchema(() =>
+  z.object({
+    chats: z.array(chatBackupStatusRowV11Schema),
+  }),
+);
+export type ChatBackupStatusResponseV11 = z.infer<
+  typeof chatBackupStatusResponseV11Schema
+>;
