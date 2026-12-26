@@ -1350,12 +1350,14 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   const { onRowMount } = share;
   const highlightRow = highlightGeneration > 0;
 
+  const opensDay = marks?.dayBefore.has(rowKey);
   // LegendList's size callback is not a mount callback: a recycled row whose
   // cached height is unchanged does not report a size delta. Find needs this
   // commit-boundary signal to resume a pending reveal for every real row mount.
+  // A jump needs the same signal when the row gains or loses a day heading.
   useLayoutEffect(() => {
     onRowMount?.(message.id, rowRef.current);
-  }, [message.id, onRowMount]);
+  }, [message.id, onRowMount, opensDay]);
 
   if (marks !== null) {
     // What the pointer shows the row's actions from: as wide as the list, as
@@ -1540,6 +1542,7 @@ function CourierTimelineRow({
       {day === undefined ? null : (
         <span
           data-legend-list-anchor-skip=""
+          data-courier-day-heading=""
           className="self-center pt-2 pb-4.5 text-ui-xs text-muted-foreground"
         >
           {day}

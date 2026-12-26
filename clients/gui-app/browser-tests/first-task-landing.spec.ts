@@ -23,9 +23,10 @@ async function watch(page: Page) {
         .filter((el) => shown(el) && el.textContent.includes("Loading"))
         .map((el) => {
           const range = document.createRange();
-          range.selectNodeContents(el);
+          const label = el.querySelector("p") ?? el;
+          range.selectNodeContents(label);
           const rect = range.getBoundingClientRect();
-          return el.textContent + " " + [rect.x, rect.y].join();
+          return label.textContent + " " + [rect.x, rect.y].join();
         });
       if (visible("[data-testid=canvas-skeleton]")) lines.push("skeleton");
       if (

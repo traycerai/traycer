@@ -22,7 +22,7 @@ function foldHead(open: boolean): OutsideFoldHead {
     count: 1,
     written: false,
     open,
-    sentAt: [],
+    sends: [],
   };
 }
 

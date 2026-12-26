@@ -39,6 +39,7 @@ import {
   Smartphone,
   SplitSquareHorizontal,
   SplitSquareVertical,
+  Layers,
   LayoutDashboard,
   Trash2,
   ArrowLeftRight,
@@ -1940,6 +1941,8 @@ function renderFixedTabIcon(
       );
     case "comm-graph":
       return <CommGraphTileIcon className="size-3.5" />;
+    case "bots-depth":
+      return <Layers className="size-3.5 shrink-0 text-muted-foreground" />;
     case "published-chat":
       return <Lock className="size-3.5 shrink-0 text-muted-foreground" />;
     case "dashboard":

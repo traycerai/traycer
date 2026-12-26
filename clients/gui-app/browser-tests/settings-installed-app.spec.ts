@@ -50,7 +50,18 @@ test("a saved Layout section opens on Layout presets", async ({ page }) => {
   );
 
   await select.click();
-  await expect(page.getByRole("option", { name: "Task tabs" })).toHaveCount(0);
+  await page.getByRole("option", { name: "Task tabs" }).click();
+  await expect(
+    page.getByRole("radio", { name: "Tabs, bots and threads" }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("radiogroup", { name: "Tab placement" }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("radiogroup", { name: "Tab overflow" }),
+  ).toHaveCount(0);
+
+  await select.click();
   await page.getByRole("option", { name: "Conversation" }).click();
   await expect(page.getByText("Context usage", { exact: true })).toBeVisible();
   await expect(page.getByText("Reading width", { exact: true })).toHaveCount(0);

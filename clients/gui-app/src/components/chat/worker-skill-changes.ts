@@ -1,6 +1,9 @@
 import {
   assistantRowId,
   assistantRowTurnKey,
+  assistantSliceRowId,
+  projectTranscriptRows,
+  type TranscriptRowDescriptor,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -11,6 +14,9 @@ import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
 import {
   focusedIndexLeavesOut,
   skeletonOrdinalByRowId,
+  spanEvents,
+  spanMessages,
+  type HydratedSpan,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import type {
@@ -116,9 +122,11 @@ export function workerSkillChangesByTurn(
   changes: readonly WorkerSkillChange[],
   rows: readonly ChatMessage[],
   window: TranscriptWindow | null,
+  courierSkin: boolean,
 ): WorkerSkillChangesByTurn {
   if (changes.length === 0) return NO_WORKER_SKILL_CHANGES;
-  if (window !== null && window.focused !== null)
+  // An older host may have supplied the ordinary index to a Focused tile.
+  if (window !== null && courierSkin)
     return focusedChangesByTurn(changes, rows, window);
   const byTurn = new Map<string, WorkerSkillChange[]>();
   const known = [loadedTurns(rows)];
@@ -167,6 +175,110 @@ function takesNoPlace(
   );
 }
 
+// Before the replacement snapshot we still draw the carried picture.
+// A running turn may have grown past its last assistant, including a steer
+// whose trailing Working… piece has no ordinal of its own.
+function liveTailNames(
+  rows: readonly ChatMessage[],
+  window: TranscriptWindow,
+): Map<number, string> {
+  const names = new Map<number, string>();
+  const { carriedSkeleton, rowCount } = window;
+  const last = rows.at(-1);
+  const previous = carriedSkeleton.at(-1);
+  const added = rowCount - carriedSkeleton.length;
+  if (!previous || !last?.runState || added <= 0) return names;
+  const turn = assistantRowTurnKey(previous.rowId);
+  if (turn === null) return names;
+  const end = emptySplitPiece(last) ? rows.length - 1 : rows.length;
+  const start = end - added;
+  if (start <= 0) return names;
+  const anchor = rows[start - 1];
+  const split =
+    previous.rowId === assistantRowId(turn) &&
+    anchor.id === assistantSliceRowId(turn, 0, true);
+  if (!split && anchor.id !== previous.rowId) return names;
+  const active = assistantRowTurnKey(last.id);
+  for (let i = start; i < end; i++) {
+    const row = rows[i];
+    if (row.role === "user") {
+      if (
+        active !== turn &&
+        !window.liveMessages.some((message) => message.messageId === row.id)
+      )
+        return new Map();
+    } else if (assistantRowTurnKey(row.id) !== active) return new Map();
+    names.set(carriedSkeleton.length + i - start, row.id);
+  }
+  return names;
+}
+
+function projectedSpan(
+  window: TranscriptWindow,
+  span: HydratedSpan,
+  rows: readonly ChatMessage[],
+): readonly TranscriptRowDescriptor[] {
+  const { fromOrdinal, rowIds } = span;
+  if (!rowIds.includes("")) return [];
+  const running = rows.findLast((row) => row.runState !== null);
+  const projected = projectTranscriptRows({
+    messages: spanMessages(window, span),
+    events: spanEvents(window, span),
+    activeTurnId: running ? assistantRowTurnKey(running.id) : null,
+    chatId: "",
+  });
+  // A tail starting at a steer includes the whole turn's records. Only
+  // the suffix ending at the last ordinal belongs to this tail.
+  const covered =
+    fromOrdinal + rowIds.length === window.rowCount
+      ? projected.slice(-rowIds.length)
+      : projected;
+  if (
+    covered.length !== rowIds.length ||
+    rowIds.some((id, i) => id && id !== covered[i].rowId)
+  )
+    return [];
+  return covered;
+}
+
+// A legacy tail supplies records and positions before it names them.
+// Project only the current serve: the tile can also hold old pages and edits.
+function positionalNames(
+  window: TranscriptWindow,
+  rows: readonly ChatMessage[],
+): Map<number, string> {
+  if (window.focused || window.skeletonComplete) return new Map();
+  if (window.invalidated) return liveTailNames(rows, window);
+  const names = new Map<number, string>();
+  const served = window.retainedBodyRestream?.served;
+  for (const span of window.spans) {
+    const { rowIds, fromOrdinal, positionalServesByOrdinal: seats } = span;
+    if (!seats) continue;
+    const covered = projectedSpan(window, span, rows);
+    for (const [i, row] of covered.entries()) {
+      const ordinal = fromOrdinal + i;
+      const seat = seats.get(ordinal);
+      if (
+        rowIds[i] ||
+        !seat ||
+        seat.retained ||
+        seat.unavailable.size ||
+        window.positionalIndexUpdates?.has(ordinal)
+      )
+        continue;
+      if (
+        served &&
+        !served.some(
+          (range) => range.fromOrdinal <= ordinal && ordinal < range.toOrdinal,
+        )
+      )
+        continue;
+      names.set(ordinal, row.rowId);
+    }
+  }
+  return names;
+}
+
 /**
  * A tail or range can name a row before the index reaches it. Even the
  * skeleton itself can still hold the old order on a same-epoch restream.
@@ -175,6 +287,7 @@ function takesNoPlace(
 function focusedEntryAt(
   window: TranscriptWindow,
   loaded: ReadonlyMap<string, ChatMessage>,
+  rows: readonly ChatMessage[],
 ): (ordinal: number) => RowSkeletonEntry | ChatMessage | undefined {
   const {
     skeleton,
@@ -182,7 +295,7 @@ function focusedEntryAt(
     skeletonStreamCoveredThrough: through,
   } = window;
   if (window.skeletonComplete) return (ordinal) => skeleton[ordinal];
-  const names = new Map<number, string>();
+  const names = positionalNames(window, rows);
   const served = window.retainedBodyRestream?.served;
   let range = 0;
   for (const { fromOrdinal, rowIds } of window.spans) {
@@ -271,12 +384,13 @@ function focusedRowLookup(window: TranscriptWindow) {
  */
 function focusedPlaces(rows: readonly ChatMessage[], window: TranscriptWindow) {
   const loaded = new Map(rows.map((row) => [row.id, row]));
-  const entryAt = focusedEntryAt(window, loaded);
+  const entryAt = focusedEntryAt(window, loaded, rows);
   const { indexed, known } = focusedRowLookup(window);
   const places: (FocusedPlace | null)[] = [];
   let start = Number.NEGATIVE_INFINITY;
   let at = start;
   let began: number | null = null;
+  let lastPlaced = -1;
   for (let ordinal = 0; ordinal < window.rowCount; ordinal += 1) {
     const entry = placeOf(entryAt(ordinal), window, indexed, loaded);
     if (entry === null) {
@@ -293,6 +407,7 @@ function focusedPlaces(rows: readonly ChatMessage[], window: TranscriptWindow) {
     start = createdAt;
     const turnKey = assistantRowTurnKey(rowId);
     if (turnKey === null) at = Math.max(at, entry.sentAt);
+    lastPlaced = ordinal;
     places.push({ turnKey, rowId, at });
   }
   const running = rows.filter(
@@ -305,12 +420,59 @@ function focusedPlaces(rows: readonly ChatMessage[], window: TranscriptWindow) {
   // A change in a silent opening before a person's message comes with it.
   const first = places.at(0);
   if (first?.turnKey === null && !loaded.has(first.rowId)) began = null;
-  return { places, began };
+  return { places, began, lastPlaced };
+}
+
+// While the old picture is the only one, preserve its last assistant's
+// changes through a one-row wake-up. Once the prompt arrives in a legacy
+// positional tail its timestamp bounds that ownership, even before the
+// index names it. A gap of several rows gives no such proof.
+function carriedEndBefore(
+  lastPlaced: number,
+  places: readonly (FocusedPlace | null)[],
+  rows: readonly ChatMessage[],
+  window: TranscriptWindow,
+): number {
+  const { carriedSkeleton, rowCount } = window;
+  const previous = places.at(-2);
+  if (
+    window.focused ||
+    places.at(-1) !== null ||
+    !previous?.turnKey ||
+    lastPlaced !== rowCount - 2 ||
+    rowCount !== carriedSkeleton.length + 1 ||
+    previous.rowId !== carriedSkeleton.at(-1)?.rowId
+  )
+    return -Infinity;
+  return promptAfterTurn(previous.rowId, rows, window);
+}
+
+function promptAfterTurn(
+  rowId: string,
+  rows: readonly ChatMessage[],
+  window: TranscriptWindow,
+): number {
+  const last = rows.at(-1);
+  if (window.invalidated && last?.id === rowId) return Infinity;
+  const tail = window.spans.at(-1);
+  if (
+    tail?.fromOrdinal !== window.rowCount - 1 ||
+    tail.rowIds[0] !== "" ||
+    last?.role !== "user" ||
+    rows.at(-2)?.id !== rowId
+  )
+    return -Infinity;
+  return last.sentAt ?? last.createdAt;
 }
 
 /** The rows the loaded blocks of the index name, which it may not itself yet. */
-function rowsInBlocks({ spans }: TranscriptWindow): ReadonlySet<string> {
-  return new Set(spans.flatMap(({ rowIds }) => rowIds));
+function rowsInBlocks(
+  window: TranscriptWindow,
+  rows: readonly ChatMessage[],
+): ReadonlySet<string> {
+  const ids = new Set(window.spans.flatMap(({ rowIds }) => rowIds));
+  for (const id of positionalNames(window, rows).values()) ids.add(id);
+  return ids;
 }
 
 /**
@@ -330,7 +492,7 @@ function rowsWithPlace(
   const entryOf = (rowId: string): RowSkeletonEntry | undefined =>
     skeleton[ordinals.get(rowId) ?? -1] ??
     carriedSkeleton[carriedOrdinals.get(rowId) ?? -1];
-  const inBlocks = rowsInBlocks(window);
+  const inBlocks = rowsInBlocks(window, rows);
   return rows.filter(({ id, runState }) => {
     const turnKey = assistantRowTurnKey(id);
     const entry =
@@ -348,7 +510,8 @@ function focusedChangesByTurn(
   rows: readonly ChatMessage[],
   window: TranscriptWindow,
 ): WorkerSkillChangesByTurn {
-  const { places, began } = focusedPlaces(rows, window);
+  const { places, began, lastPlaced } = focusedPlaces(rows, window);
+  const endBefore = carriedEndBefore(lastPlaced, places, rows, window);
   const byTurn = new Map<string, WorkerSkillChange[]>();
   for (const change of changes) {
     const before = places.findLastIndex(
@@ -356,7 +519,11 @@ function focusedChangesByTurn(
     );
     const next = places.at(before + 1);
     // A missing row may own this change, or separate it from either neighbour.
-    if (next === null) continue;
+    if (
+      next === null &&
+      (before !== places.length - 2 || change.at >= endBefore)
+    )
+      continue;
     if (before === -1 && (began === null || change.at < began)) continue;
     const place = before === -1 ? null : places[before];
     const key =
@@ -443,9 +610,10 @@ export function withWorkerSkillChanges(
   rows: readonly ChatMessage[],
   byTurn: WorkerSkillChangesByTurn,
   window: TranscriptWindow | null,
+  courierSkin: boolean,
 ): readonly ChatMessage[] {
   if (byTurn.size === 0) return rows;
-  const focused = window !== null && window.focused !== null;
+  const focused = window !== null && courierSkin;
   const slices = slicesByTurn(focused ? rowsWithPlace(rows, window) : rows);
   const byRow = new Map<ChatMessage, WorkerSkillChange[]>();
   for (const [turnKey, ofTurn] of byTurn) {
