@@ -576,19 +576,16 @@ export class DesktopTouchFrames implements WindowTouchTab {
     );
   }
 
-  /** A step of a tap the app makes itself, sent as it is. */
+  /** A step of a tap the app makes itself on `page`, sent as it is. */
   async sendTapStep(
     params: Record<string, unknown>,
     sessionId: string | undefined,
+    page: string | undefined,
   ): Promise<unknown> {
     const isStart = params["type"] === "touchStart";
     if (isStart && !this.takeWindow())
       throw new Error(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
-    if (isStart)
-      this.noteLanding(
-        sessionId === undefined ? undefined : this.fingers.lastPage(),
-        [],
-      );
+    if (isStart) this.noteLanding(page, []);
     this.isTapping = isStart;
     try {
       return await this.noteAnswer(
