@@ -4713,24 +4713,56 @@ const browserScreencastServerFrameV215Schema = lazySchema(() =>
     relayHandoffFrame("relayCancel"),
   ]),
 );
-export const browserScreencastServerFrameSchema = lazySchema(() =>
+const videoEpoch = lazySchema(() =>
+  browserScreencastViewportEpochSchema.extend({
+    touchPictures: z.literal("video").optional(),
+  }),
+);
+const browserScreencastServerFrameV216Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    browserScreencastViewportEpochSchema.extend({
-      touchPictures: z.literal("video").optional(),
-    }),
+    videoEpoch,
     ...withoutArms(browserScreencastServerFrameV215Schema.options, [
       browserScreencastViewportEpochSchema,
     ]),
   ]),
 );
-export type BrowserScreencastServerFrame = z.infer<
-  typeof browserScreencastServerFrameSchema
->;
-
 const browserScreencastControlIdentitySchema = {
   armEpoch: lazySchema(() => z.number().int().nonnegative()),
   seq: lazySchema(() => z.number().int().nonnegative()),
 };
+
+const typingPictureIdentity = {
+  ...browserScreencastControlIdentitySchema,
+  segment: lazySchema(() => z.number().int().positive()),
+  negotiationId: lazySchema(() => z.number().int().nonnegative()),
+};
+export const browserScreencastServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    videoEpoch.extend({ typingPictures: z.literal("video").optional() }),
+    ...withoutArms(browserScreencastServerFrameV216Schema.options, [
+      videoEpoch,
+    ]),
+
+    z
+      .object({
+        kind: z.literal("typingPictureRequest"),
+        ...textFrameFields,
+        ...typingPictureIdentity,
+      })
+      .strict(),
+    z
+      .object({
+        // The original stream alone learns which input the page guard stopped.
+        kind: z.literal("typingRefused"),
+        ...textFrameFields,
+        ...browserScreencastControlIdentitySchema,
+      })
+      .strict(),
+  ]),
+);
+export type BrowserScreencastServerFrame = z.infer<
+  typeof browserScreencastServerFrameSchema
+>;
 
 const browserScreencastPointerTypeSchema = lazySchema(() =>
   z.enum(["move", "down", "up", "wheel"]),
@@ -5354,10 +5386,49 @@ export const browserTouchPictureSchema = lazySchema(() =>
     .strict(),
 );
 export type BrowserTouchPicture = z.infer<typeof browserTouchPictureSchema>;
-export const browserScreencastClientFrameSchema = lazySchema(() =>
+const browserScreencastClientFrameV216Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastClientFrameV215Schema.options,
     browserTouchPictureSchema,
+  ]),
+);
+export const browserTypingPictureSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("typingPicture"),
+      hasBinaryPayload: z.literal(true),
+      ...typingPictureIdentity,
+    })
+    .strict(),
+);
+export type BrowserTypingPicture = z.infer<typeof browserTypingPictureSchema>;
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserTypingPictureSchema,
+    ...withoutArms(browserScreencastClientFrameV216Schema.options, [
+      browserScreencastNumberedKeyboardSchema,
+    ]),
+
+    browserScreencastNumberedKeyboardSchema
+      .safeExtend({
+        typing: z
+          .object({
+            segment: typingPictureIdentity.segment,
+            negotiationId: typingPictureIdentity.negotiationId,
+            documentToken: z.string().min(1).max(512),
+            targetToken: z.string().min(1).max(512),
+          })
+          .strict()
+          .optional(),
+      })
+      .refine(
+        (f) =>
+          !f.typing ||
+          ((f.type === "rawKeyDown" || f.type === "char") &&
+            f.castSequence === undefined &&
+            (f.modifiers & ~8) === 0 &&
+            (f.key.length === 1 || f.key === "Enter")),
+      ),
   ]),
 );
 export type BrowserScreencastClientFrame = z.infer<
@@ -5615,6 +5686,19 @@ export const browserScreencastV216 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV216Schema,
+  clientFrameSchema: browserScreencastClientFrameV216Schema,
+});
+
+/** A host can report a character it refused before dispatch to the page. */
+export const BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR = 17;
+export const browserScreencastV217 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,

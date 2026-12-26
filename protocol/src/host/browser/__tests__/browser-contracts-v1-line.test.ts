@@ -16,7 +16,8 @@ import {
   browserScreencastV212,
   browserScreencastV213,
   browserScreencastV214,
-  BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
+  browserScreencastV217,
+  BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
   browserSessionsClientFrameSchema,
   browserSessionsOpenRequestSchema,
   browserSessionsServerFrameSchema,
@@ -111,7 +112,7 @@ describe("browser stream majors", () => {
     expect(screencast[1].versions[0]?.contract).toBe(browserScreencastV10);
     expect(screencast[2].versions[0]?.contract).toBe(browserScreencastV20);
     expect(screencast[2].latestMinor).toBe(
-      BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
+      BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
     );
     expect(screencast[2].versions[1]?.contract).toBe(browserScreencastV21);
     expect(screencast[2].versions[2]?.contract).toBe(browserScreencastV22);
@@ -127,6 +128,7 @@ describe("browser stream majors", () => {
     expect(screencast[2].versions[12]?.contract).toBe(browserScreencastV212);
     expect(screencast[2].versions[13]?.contract).toBe(browserScreencastV213);
     expect(screencast[2].versions[14]?.contract).toBe(browserScreencastV214);
+    expect(screencast[2].versions[17]?.contract).toBe(browserScreencastV217);
   });
 
   it("keeps text-focus frames at screencast 2.4", () => {

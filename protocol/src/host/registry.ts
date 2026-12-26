@@ -1342,6 +1342,8 @@ import {
   browserScreencastV214,
   browserScreencastV215,
   browserScreencastV216,
+  browserScreencastV217,
+  BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -17791,7 +17793,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 16,
+      latestMinor: BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17824,6 +17826,9 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         14: { contract: browserScreencastV214 },
         15: { contract: browserScreencastV215 },
         16: { contract: browserScreencastV216 },
+        [BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR]: {
+          contract: browserScreencastV217,
+        },
       },
     },
   },

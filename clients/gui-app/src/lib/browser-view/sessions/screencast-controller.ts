@@ -724,6 +724,7 @@ export interface ScreencastController {
    * steals, exactly as it did before pre-arm existed.
    */
   readonly notePreArmDenied: () => void;
+  readonly noteTypingRefused: (armEpoch: number, seq: number) => void;
   /**
    * How far the host has consumed this epoch's input sequence. Once it covers
    * the last frame this client put on the mux, a pending DataChannel transport
@@ -1466,6 +1467,10 @@ export function createScreencastController(options: {
   readonly readHostIsMac: () => boolean | null;
   readonly refs: ScreencastSessionRefs;
   readonly sendFrame: (frame: BrowserScreencastClientFrame) => void;
+  readonly freezeTyping?: (
+    armEpoch: number,
+  ) => { segment: number; negotiationId: number } | null;
+  readonly clearTyping?: () => void;
   readonly clearPictures?: () => void;
   readonly freezeStart?: (
     touchId: number,
@@ -1571,6 +1576,10 @@ export function createScreencastController(options: {
   let desiredArmEpoch: number | null = null;
   let activeArmEpoch: number | null = null;
   let inputSequence = 0;
+  // The dispatch queue and its stream deliver refusals in input order.
+  // A new field can issue many presses before an old refusal reaches us.
+  let refusedArm = 0;
+  let refusedThrough = -1;
   let presentedFrame: ScreencastPresentedFrame | null = null;
   let viewportEpoch: number | null = null;
   /**
@@ -3625,10 +3634,11 @@ export function createScreencastController(options: {
       if (captureMode === "jpeg" && sequence === null) {
         return null;
       }
+      const { typing: _typing, ...resumed } = input.frame;
       input = {
         ...input,
         frame: {
-          ...input.frame,
+          ...resumed,
           castSequence: captureMode === "video" ? undefined : sequence,
         },
       };
@@ -4504,6 +4514,17 @@ export function createScreencastController(options: {
     return held;
   };
 
+  const clearConfirmedTyping = (frame: TextField, moved: boolean): void => {
+    if (
+      !moved &&
+      frame.refusedSeq === null &&
+      frame.appliedSeq >= lastSentEditSeq &&
+      pendingKey === null &&
+      fieldMirror.unacknowledged().length === 0
+    )
+      options.clearTyping?.();
+  };
+
   const noteTextField = (frame: TextField): void => {
     if (!streamOpen) return;
     const outstanding = focusWindow;
@@ -4529,6 +4550,7 @@ export function createScreencastController(options: {
       carried.carry,
     );
     if (frame.refusedSeq !== null) lastSentEditSeq = frame.appliedSeq;
+    clearConfirmedTyping(frame, moved);
     lost =
       resumeFieldActions(
         resumingField && !changed,
@@ -8231,6 +8253,34 @@ export function createScreencastController(options: {
     return true;
   };
 
+  const stampPhysicalKey = (
+    event: ReactKeyboardEvent<ScreencastTextControl>,
+    stamp: TypedStamp,
+  ): Pick<ScreencastKeyboardInput, "castSequence" | "typing"> => {
+    const frozen =
+      activeArmEpoch !== null &&
+      captureMode === "video" &&
+      textField?.targetToken &&
+      textField.mode === "mirrored" &&
+      (event.key.length === 1 || event.key === "Enter") &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !textHeld()
+        ? options.freezeTyping?.(activeArmEpoch)
+        : null;
+    return frozen && textField?.targetToken
+      ? {
+          ...stamp,
+          typing: {
+            ...frozen,
+            documentToken: textField.documentToken,
+            targetToken: textField.targetToken,
+          },
+        }
+      : stamp;
+  };
+
   /**
    * A multiline field's Enter also types its line break in this field, so the
    * keyboard knows a new line starts. With Alt, Ctrl or Cmd it types nothing
@@ -8266,7 +8316,8 @@ export function createScreencastController(options: {
     if (activeArmEpoch === null) armForGesture();
     if (refuseUntargetedKey(event)) return true;
     const stamp = typedStamp();
-    const { identity, down } = prepareKeyDown(event, stamp);
+    const pressStamp = stampPhysicalKey(event, stamp);
+    const { identity, down } = prepareKeyDown(event, pressStamp);
     flushPendingKey();
     if (isText) {
       // iOS can report a printable key before starting an IME composition.
@@ -8277,7 +8328,7 @@ export function createScreencastController(options: {
         char: {
           kind: "keyboard",
           type: "char",
-          ...stamp,
+          ...pressStamp,
           code: down.frame.code,
           key,
           modifiers: inputModifiers(event),
@@ -8798,6 +8849,9 @@ export function createScreencastController(options: {
       };
     },
     noteStreamOpened: (focused) => {
+      // A replacement subscription starts with a new arm.
+      refusedArm = armEpochCounter;
+      refusedThrough = Number.MAX_SAFE_INTEGER;
       if (streamOpen) {
         failSentCopies(false);
         preserveFieldOnLoss = fieldIsFocused();
@@ -8981,6 +9035,20 @@ export function createScreencastController(options: {
     },
     notePreArmDenied: () => {
       preArmDenied = true;
+    },
+    noteTypingRefused: (armEpoch, seq) => {
+      if (
+        !streamOpen ||
+        armEpoch > armEpochCounter ||
+        (armEpoch === armEpochCounter && seq >= inputSequence) ||
+        armEpoch < refusedArm ||
+        (armEpoch === refusedArm && seq <= refusedThrough)
+      )
+        return;
+      refusedArm = armEpoch;
+      refusedThrough = seq;
+      if (fieldNoticeTimer === null) publishField(true, false);
+      else startFieldNotice();
     },
     noteInputAck: (armEpoch, lastSeq) => {
       if (armEpoch !== activeArmEpoch) return;
