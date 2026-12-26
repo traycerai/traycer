@@ -104,7 +104,7 @@ export function useEnvironmentPickerModel(
   const model = useEnvironmentStatusModel(scope);
   const pick = useSettingsEnvironmentPickStore((state) => state.pick);
   const { hostId: pageHostId, isOwnComputer } =
-    useSettingsEnvironmentDefaultHost(scope.hosts, scope.activeHostId);
+    useSettingsEnvironmentDefaultHost(scope, scope.activeHostId, false);
   // The default belongs to the host it was written for: this page's.
   const shownDefault = useSettingsEnvironmentPickStore((state) =>
     state.pick === null && state.defaultHostId === pageHostId

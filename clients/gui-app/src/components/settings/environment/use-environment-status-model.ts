@@ -46,8 +46,9 @@ export function useEnvironmentStatusModel(scope: HostScope): {
     "environment.status",
   );
   const { hostId: pageHostId } = useSettingsEnvironmentDefaultHost(
-    scope.hosts,
+    scope,
     scope.activeHostId,
+    false,
   );
   const windowHost = scope.hosts.find((host) => host.hostId === pageHostId);
   // A listed sandbox has no own-settings row; an unlisted host is still unknown.

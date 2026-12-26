@@ -26,6 +26,13 @@ export interface SelectionAuthorityStoreState {
   readonly servingPeer: ServingPeer | null;
   readonly noPeerPresentation: NoPeerPresentation | null;
   readonly leases: readonly HostLeaseSnapshot[];
+  readonly departedHostIds: readonly string[];
+  /**
+   * The `targetHostId` already observed in this session with an account
+   * registry row. Once registered, only deregistration or transfer removes it
+   * from a settled host list; a restart keeps the registry twin offline.
+   */
+  readonly registeredTargetHostId: string | null;
   /**
    * The computers the authority holds a connection to so that one coming
    * back is heard (`SelectionChange.returnWatchHostIds`). Only for these does
@@ -36,6 +43,7 @@ export interface SelectionAuthorityStoreState {
    */
   readonly returnWatchHostIds: readonly string[];
   readonly applyKernelSnapshot: (snapshot: SelectionKernelSnapshot) => void;
+  readonly noteRegisteredTargetHost: (hostId: string) => void;
   /** Back to detached. The bridge calls this on unmount; tests reuse it. */
   readonly reset: () => void;
 }
@@ -48,6 +56,8 @@ const DETACHED = {
   servingPeer: null,
   noPeerPresentation: null,
   leases: [] as readonly HostLeaseSnapshot[],
+  departedHostIds: [] as readonly string[],
+  registeredTargetHostId: null as string | null,
   returnWatchHostIds: [] as readonly string[],
 };
 
@@ -55,7 +65,7 @@ export const useSelectionAuthorityStore =
   create<SelectionAuthorityStoreState>()((set) => ({
     ...DETACHED,
     applyKernelSnapshot: (snapshot) => {
-      set({
+      set((state) => ({
         attached: snapshot.attached,
         fleetMembership: snapshot.fleetMembership,
         targetHostId: snapshot.targetHostId,
@@ -63,8 +73,22 @@ export const useSelectionAuthorityStore =
         servingPeer: snapshot.servingPeer,
         noPeerPresentation: snapshot.noPeerPresentation,
         leases: snapshot.leases,
+        departedHostIds: snapshot.departedHostIds ?? [],
+        registeredTargetHostId:
+          snapshot.attached &&
+          snapshot.targetHostId !== null &&
+          state.registeredTargetHostId === snapshot.targetHostId
+            ? state.registeredTargetHostId
+            : null,
         returnWatchHostIds: snapshot.returnWatchHostIds ?? [],
-      });
+      }));
+    },
+    noteRegisteredTargetHost: (hostId) => {
+      set((state) =>
+        state.targetHostId === hostId && state.registeredTargetHostId !== hostId
+          ? { registeredTargetHostId: hostId }
+          : state,
+      );
     },
     reset: () => {
       set(DETACHED);

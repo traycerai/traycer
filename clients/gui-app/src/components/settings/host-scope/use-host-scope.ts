@@ -39,6 +39,7 @@ import {
   configurationOf,
   environmentPickValue,
   leavesWithConfiguration,
+  UNRESOLVED_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
@@ -169,15 +170,13 @@ export function useHostScope(): SettingsHostScope {
   const servingHostId = useEffectiveHostId();
   const targetHostId = useSelectionAuthorityStore((s) => s.targetHostId);
   const { hostId: environmentHostId } = useSettingsEnvironmentDefaultHost(
-    options.hosts,
+    options,
     servingHostId,
+    options.localHost.takingDown,
   );
-  const pick = useEnvironmentPick();
+  const rawPick = useEnvironmentPick();
   const pendingHostId = useSettingsHostScopeStore((s) => s.pendingHostId);
   const pendingAct = useSettingsHostScopeStore((s) => s.pendingAct);
-  const selection = useSettingsHostScopeStore(
-    (s) => s.hostByEnvironment[environmentPickValue(pick)] ?? null,
-  );
   const explicitPick = useSettingsEnvironmentPickStore((s) => s.pick);
   const defaultPick = useSettingsEnvironmentPickStore((s) => s.defaultPick);
   const defaultHostId = useSettingsEnvironmentPickStore((s) => s.defaultHostId);
@@ -185,6 +184,15 @@ export function useHostScope(): SettingsHostScope {
     (s) => s.defaultHostIsOwn,
   );
   const environmentPicked = explicitPick !== null;
+  const pick =
+    !environmentPicked &&
+    defaultHostIsOwn &&
+    defaultHostId !== environmentHostId
+      ? UNRESOLVED_PICK
+      : rawPick;
+  const selection = useSettingsHostScopeStore(
+    (s) => s.hostByEnvironment[environmentPickValue(pick)] ?? null,
+  );
   const viewerGeneration = useSyncExternalStore(
     subscribeViewerGeneration,
     currentViewerGeneration,

@@ -5,12 +5,14 @@ import {
   RETURN_TO_TARGET_STABILITY_MS,
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   mountTestSelectionAuthority,
   type SelectionAuthorityFixture,
 } from "@/lib/host/test-support/selection-authority-fixture";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
+import { teamHostBoundary } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   MAC_NAME,
   findSettingsElement,
@@ -35,6 +37,7 @@ import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 const OTHER_COMPUTER_IDS = [AWAY_HOST_ID, OTHER_HOST_ID] as const;
+const remoteStatusAnswers = new Map<string, number>();
 
 function installThreeComputerAuthority() {
   return mountTestSelectionAuthority({
@@ -53,11 +56,18 @@ function installThreeComputerAuthority() {
 
 function installThreeAccountComputers(): void {
   setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-  const others = OTHER_COMPUTER_IDS.map((hostId) => ({
-    ...listItem(hostId, "connectable"),
-    displayName: MAC_NAME,
-  }));
-  world.registry = [listItem(WINDOW_HOST_ID, "connectable"), ...others];
+  const others = OTHER_COMPUTER_IDS.map((hostId) => {
+    const item = listItem(hostId, "connectable");
+    return {
+      ...item,
+      displayName: MAC_NAME,
+      status: { ...item.status, appVersion: "99.0.0" },
+    };
+  });
+  world.registry = [
+    { ...listItem(WINDOW_HOST_ID, "connectable"), displayName: MAC_NAME },
+    ...others,
+  ];
   world.directory = [
     ...world.directory.filter((entry) => entry.hostId === WINDOW_HOST_ID),
     ...others.map((item) => hostListItemToDirectoryEntry(item, RELAY_BASE_URL)),
@@ -69,14 +79,52 @@ function installThreeAccountComputers(): void {
 
 function installRemoteEnvironmentClients(): void {
   recordRegionManifests();
+  remoteStatusAnswers.clear();
   for (const hostId of OTHER_COMPUTER_IDS) {
     recordNegotiatedHostManifest(hostId, DEVELOPMENT_MANIFEST);
+    const localHandlers = personalStatusHandler("local");
+    const statusHandler = localHandlers["environment.status"];
+    if (statusHandler === undefined)
+      throw new Error("The remote local status handler is missing");
     const { client } = buildEnvironmentClient({
       hostId,
-      handlers: personalStatusHandler("local"),
+      handlers: {
+        ...localHandlers,
+        "environment.status": (params) => {
+          remoteStatusAnswers.set(
+            hostId,
+            (remoteStatusAnswers.get(hostId) ?? 0) + 1,
+          );
+          return statusHandler(params);
+        },
+      },
     });
     world.clients.set(hostId, client);
   }
+  const hostClient = teamHostBoundary.binding?.hostClient;
+  if (hostClient === undefined)
+    throw new Error("The Settings host client is not mounted");
+  const createRequesterForHostId =
+    hostClient.createRequesterForHostId.bind(hostClient);
+  vi.spyOn(hostClient, "createRequesterForHostId").mockImplementation(
+    (hostId) => {
+      if (hostId !== null) {
+        const client = world.clients.get(hostId);
+        if (client !== undefined) return client;
+      }
+      return createRequesterForHostId(hostId);
+    },
+  );
+}
+
+function remoteStatusAnswerCount(hostId: string): number {
+  return remoteStatusAnswers.get(hostId) ?? 0;
+}
+
+async function waitForRemoteStatusAnswer(hostId: string): Promise<void> {
+  await waitFor(() =>
+    expect(remoteStatusAnswerCount(hostId)).toBeGreaterThan(0),
+  );
 }
 
 function syncAuthorityOptions(authority: SelectionAuthorityFixture): void {
@@ -120,11 +168,19 @@ function expectNoRemoteHostControls(): void {
   ).toBeNull();
 }
 
+function expectUnresolvedOwnDefault(): void {
+  const state = useSettingsEnvironmentPickStore.getState();
+  expect(state.defaultHostId).toBe(WINDOW_HOST_ID);
+  expect(state.defaultHostIsOwn).toBe(true);
+  expect(state.defaultPick.kind).toBe("unresolved");
+  expect(state.pick).toBeNull();
+}
+
 async function openOwnLocalUpdates() {
   machine.place = { kind: "local" };
+  const shell = mountShell(undefined);
   installThreeAccountComputers();
   installRemoteEnvironmentClients();
-  const shell = mountShell(undefined);
   const authority = installThreeComputerAuthority();
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useHostsPageStore.setState({ tab: "updates" });
@@ -137,6 +193,8 @@ async function openOwnLocalUpdates() {
 describe("Settings keeps the window's own computer through host restart", () => {
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
+    remoteStatusAnswers.clear();
     vi.useRealTimers();
   });
 
@@ -221,7 +279,7 @@ describe("Settings keeps the window's own computer through host restart", () => 
         WINDOW_HOST_ID,
       ),
     );
-    expectOwnUpdatesOnly();
+    await waitFor(() => expectOwnUpdatesOnly());
   });
 
   it("keeps an explicit computer pick while the own host fails over", async () => {
@@ -284,18 +342,42 @@ describe("Settings keeps the window's own computer through host restart", () => 
 });
 
 describe("Settings does not infer another computer's environment from failover", () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    remoteStatusAnswers.clear();
+  });
 
-  it("does not replace an unread own status with another computer's Local page", async () => {
+  it("keeps the listed own host as default when its status is unread", async () => {
     machine.place = { kind: "local" };
     machine.failStatus = () => true;
-    installThreeAccountComputers();
     const shell = mountShell(undefined);
+    installThreeAccountComputers();
     installRemoteEnvironmentClients();
     const authority = installThreeComputerAuthority();
     authority.goCold(WINDOW_HOST_ID);
     setRegistryOffline(WINDOW_HOST_ID);
-    world.localHostId = WINDOW_HOST_ID;
+    syncAuthorityOptions(authority);
+    useSettingsEnvironmentPickStore.setState({ pick: null });
+    useHostsPageStore.setState({ tab: "updates" });
+    render(shell.tree());
+
+    await waitForRemoteStatusAnswer(OTHER_HOST_ID);
+    await screen.findByText("Couldn't read these settings.");
+    await waitFor(() => expectUnresolvedOwnDefault());
+    expect(authority.snapshot().targetHostId).toBe(WINDOW_HOST_ID);
+    expectNoRemoteHostControls();
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+  });
+
+  it("keeps the own target unresolved across the unlisted local restart gap, then opens it on return", async () => {
+    machine.place = { kind: "local" };
+    const shell = mountShell(undefined);
+    installThreeAccountComputers();
+    installRemoteEnvironmentClients();
+    const authority = installThreeComputerAuthority();
+    authority.goCold(WINDOW_HOST_ID);
+    expect(authority.snapshot().targetHostId).toBe(WINDOW_HOST_ID);
     world.registry = world.registry.filter(
       (item) => item.hostId !== WINDOW_HOST_ID,
     );
@@ -307,9 +389,69 @@ describe("Settings does not infer another computer's environment from failover",
     useHostsPageStore.setState({ tab: "updates" });
     render(shell.tree());
 
-    await findSettingsElement("settings-sidebar-item-host");
-    expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+    await waitForRemoteStatusAnswer(OTHER_HOST_ID);
+    await waitFor(() => expectUnresolvedOwnDefault());
+    expect(screen.getByTestId("environment-source-loading")).not.toBeNull();
+    expect(authority.snapshot().targetHostId).toBe(WINDOW_HOST_ID);
     expectNoRemoteHostControls();
     expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+
+    await act(() => {
+      const ownItem = listItem(WINDOW_HOST_ID, "connectable");
+      world.registry = [
+        {
+          ...ownItem,
+          displayName: MAC_NAME,
+          status: { ...ownItem.status, appVersion: "99.0.0" },
+        },
+        ...world.registry,
+      ];
+      world.directory = [mockLocalHostEntry, ...world.directory];
+      authority.connectComputer(WINDOW_HOST_ID);
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    await waitFor(() =>
+      expect(servingComputerHostIdOf(authority.snapshot())).toBe(
+        WINDOW_HOST_ID,
+      ),
+    );
+    expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
+      kind: "local",
+      hostId: WINDOW_HOST_ID,
+      hostName: MAC_NAME,
+    });
+    await waitFor(() => expectOwnUpdatesOnly());
+  });
+
+  it("drops the own host row after genuine removal while the authority retains its target", async () => {
+    const authority = await openOwnLocalUpdates();
+    expectOwnUpdatesOnly();
+
+    await act(() => {
+      authority.goCold(WINDOW_HOST_ID);
+      world.registry = world.registry.filter(
+        (item) => item.hostId !== WINDOW_HOST_ID,
+      );
+      world.directory = world.directory.filter(
+        (entry) => entry.hostId !== WINDOW_HOST_ID,
+      );
+      syncAuthorityOptions(authority);
+      return Promise.resolve();
+    });
+    expect(authority.snapshot().targetHostId).toBe(WINDOW_HOST_ID);
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().defaultPick).toEqual({
+        kind: "local",
+        hostId: OTHER_HOST_ID,
+        hostName: MAC_NAME,
+      }),
+    );
+    await screen.findByTestId(`host-auto-update-${OTHER_HOST_ID}`);
+    expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+    expect(
+      screen.queryByTestId(`host-auto-update-${WINDOW_HOST_ID}`),
+    ).toBeNull();
   });
 });
