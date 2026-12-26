@@ -59,10 +59,12 @@ import type {
   TileLayoutNode,
   TilePane,
   TilePaneRole,
+  TileTreeState,
 } from "./tile-tree";
 import {
   clampNormalizedSizes,
   collectPanes,
+  findFixedPane,
   findPaneById,
   findPaneByRole,
   firstPaneId,
@@ -70,6 +72,7 @@ import {
   insertPaneRightOfPanes,
   removePaneFromTree,
   replacePane,
+  sizesForGroup,
 } from "./tile-tree";
 import { createEmptyCanvas } from "./canvas-state";
 import { makeBlankTileRef } from "./tile-schema/blank-tile";
@@ -148,6 +151,52 @@ function createPaneWithTab(
     previewTabId: preview ? node.instanceId : null,
     activationHistory: [node.instanceId],
   };
+}
+
+/** `rest` with `pane` put on its left, over half the canvas. */
+function withPaneOnLeft(
+  pane: TilePane,
+  rest: TileLayoutNode,
+  sizesByGroupId: TileTreeState["sizesByGroupId"],
+): TileTreeState {
+  const row =
+    rest.kind === "group" && rest.direction === "horizontal" ? rest : null;
+  const id = row?.id ?? uuidv4();
+  const sizes = row === null ? [1] : sizesForGroup(sizesByGroupId, row);
+  return {
+    root: {
+      kind: "group",
+      id,
+      direction: "horizontal",
+      children: [pane, ...(row?.children ?? [rest])],
+    },
+    sizesByGroupId: {
+      ...sizesByGroupId,
+      [id]: [0.5, ...sizes.map((size) => size / 2)],
+    },
+  };
+}
+
+/**
+ * Where a tile aimed at `pane` lands. A fixed pane keeps its one tile, so that
+ * is the first pane beside it, or an empty one put there while it is alone.
+ */
+function landingFor(
+  state: EpicCanvasState,
+  pane: TilePane,
+): { readonly state: EpicCanvasState; readonly pane: TilePane } {
+  if (pane.fixed !== true) return { state, pane };
+  const beside = paneBesideFixed(state.root);
+  if (beside !== null) return { state, pane: beside };
+  const empty = createEmptyPane();
+  return {
+    state: { ...state, ...withPaneOnLeft(pane, empty, state.sizesByGroupId) },
+    pane: empty,
+  };
+}
+
+function paneBesideFixed(root: TileLayoutNode | null): TilePane | null {
+  return collectPanes(root).find((pane) => pane.fixed !== true) ?? null;
 }
 
 function withTile(
@@ -707,6 +756,10 @@ export function placeTile(
     preferredPaneId === null ? null : findPaneById(state.root, preferredPaneId);
   const target = preferredPane ?? activePaneOrFirst(state);
   if (target === null) return { canvas: state, placement: TILE_NOT_PLACED };
+  if (target.fixed === true) {
+    const landing = landingFor(state, target);
+    return placeTile(landing.state, node, preview, landing.pane.id);
+  }
 
   // Fill-in-place: a permanent open while the active tab is a blank "New tab"
   // replaces that blank at its index rather than stacking a second tab (browser
@@ -772,7 +825,8 @@ export function restoreTilePreview(
     preferredPaneId === null ? null : findPaneById(state.root, preferredPaneId);
   const target = preferredPane ?? activePaneOrFirst(state);
   if (target === null) return state;
-  return insertTileInPane(state, target, node, true);
+  const landing = landingFor(state, target);
+  return insertTileInPane(landing.state, landing.pane, node, true);
 }
 
 function withPaneRole(
@@ -920,7 +974,8 @@ export function openTileInBotsPane(
   if (filled !== null) return filled;
   const botsPane = findPaneByRole(state.root, "bots");
   if (botsPane !== null) {
-    return insertTileInPane(state, botsPane, node, false);
+    const landing = landingFor(state, botsPane);
+    return insertTileInPane(landing.state, landing.pane, node, false);
   }
   const split = splitPaneAtEdge(state, firstPaneId(state.root), "left", {
     kind: "node",
@@ -997,6 +1052,85 @@ function legacyPaneRole(
     if (chatRole === "threads") role = "threads";
   }
   return role;
+}
+
+/**
+ * The canvas with the chat `node` names in a fixed pane on the left. A tile
+ * already showing that chat, live or as its published copy, is the one kept,
+ * and every other tile keeps its pane and order to the right. A fixed pane
+ * already there keeps its chat while `isBot` holds for it.
+ */
+export function withFixedChatPane(
+  state: EpicCanvasState,
+  node: EpicCanvasTileRef,
+  isBot: (chatId: string) => boolean,
+): EpicCanvasState {
+  const chatId = tileChatId(node);
+  if (chatId === null) return state;
+  const fixed = findFixedPane(state.root);
+  if (fixed === null) {
+    return withChatFixedOnLeft(state, node, findTabOfChat(state, chatId));
+  }
+  const [instanceId] = fixed.tabInstanceIds;
+  const held = state.tilesByInstanceId[instanceId];
+  const heldId = held === undefined ? null : tileChatId(held);
+  return heldId !== null && (heldId === chatId || isBot(heldId))
+    ? state
+    : replaceTab(state, fixed.id, instanceId, node);
+}
+
+interface ChatTab {
+  readonly pane: TilePane;
+  readonly ref: EpicCanvasTileRef;
+}
+
+function findTabOfChat(state: EpicCanvasState, chatId: string): ChatTab | null {
+  for (const pane of collectPanes(state.root)) {
+    const ref = paneTabRefs(state, pane).find(
+      (tile) => tileChatId(tile) === chatId,
+    );
+    if (ref !== undefined) return { pane, ref };
+  }
+  return null;
+}
+
+function withChatFixedOnLeft(
+  state: EpicCanvasState,
+  node: EpicCanvasTileRef,
+  open: ChatTab | null,
+): EpicCanvasState {
+  const ref = open?.ref ?? node;
+  const rest =
+    open === null ? state : closeTab(state, open.pane.id, ref.instanceId);
+  const tilesByInstanceId = withTile(rest.tilesByInstanceId, ref);
+  const pane: TilePane = {
+    ...createPaneWithTab(ref, false),
+    role: "bots",
+    fixed: true,
+  };
+  const { root } = rest;
+  if (
+    root === null ||
+    collectPanes(root).every((other) => other.tabInstanceIds.length === 0)
+  ) {
+    // A pane the chat had to itself keeps its id, which keeps the chat mounted.
+    const id = open?.pane.id ?? pane.id;
+    return {
+      root: { ...pane, id },
+      activePaneId: id,
+      tilesByInstanceId,
+      sizesByGroupId: {},
+    };
+  }
+  const inFront =
+    open !== null &&
+    state.activePaneId === open.pane.id &&
+    resolveActiveTabInstance(open.pane)?.instanceId === ref.instanceId;
+  return {
+    ...withPaneOnLeft(pane, root, rest.sizesByGroupId),
+    activePaneId: inFront ? pane.id : rest.activePaneId,
+    tilesByInstanceId,
+  };
 }
 
 function tileChatId(tile: EpicCanvasTileRef): string | null {
@@ -1089,14 +1223,16 @@ export function placeTileInBackgroundTab(
   }
   const target = activePaneOrFirst(state);
   if (target === null) return notPlaced;
-  const root = replacePane(state.root, target.id, (pane) => ({
+  const landing = landingFor(state, target);
+  if (landing.state.root === null) return notPlaced;
+  const root = replacePane(landing.state.root, landing.pane.id, (pane) => ({
     ...pane,
     tabInstanceIds: [...pane.tabInstanceIds, node.instanceId],
   }));
   if (root === state.root) return notPlaced;
   return {
     canvas: {
-      ...state,
+      ...landing.state,
       root,
       tilesByInstanceId: withTile(state.tilesByInstanceId, node),
     },
@@ -1143,6 +1279,10 @@ export function placeTileInPane(
   if (state.root === null) return notPlaced;
   const target = findPaneById(state.root, paneId);
   if (target === null) return notPlaced;
+  if (target.fixed === true) {
+    const landing = landingFor(state, target);
+    return placeTileInPane(landing.state, landing.pane.id, ref, options);
+  }
   const node: EpicCanvasTileRef = { ...ref, instanceId: uuidv4() };
   const created: TilePlacement = {
     kind: "created",
@@ -1255,6 +1395,9 @@ export function evictTileWithoutClosing(
     candidate.tabInstanceIds.includes(instanceId),
   );
   if (pane === undefined) return state;
+  if (pane.tabInstanceIds.length === 1 && findFixedPane(state.root) !== null) {
+    return closePane(state, pane.id);
+  }
   const removed = removeTabAtIndexPruneOnly(
     pane,
     pane.tabInstanceIds.indexOf(instanceId),
@@ -1290,6 +1433,10 @@ export function openBlankTabInPane(
   if (state.root === null) return state;
   const target = findPaneById(state.root, paneId);
   if (target === null) return state;
+  if (target.fixed === true) {
+    const landing = landingFor(state, target);
+    return openBlankTabInPane(landing.state, landing.pane.id);
+  }
   if (target.tabInstanceIds.length === 0)
     return state.activePaneId === paneId
       ? state
@@ -1470,7 +1617,13 @@ export function replaceTab(
   // became), is swapped in place, keeping its pane, split and position.
   // When closing a duplicate that is NOT the active tab, leave focus where the
   // user is instead of stealing it to the existing tab.
-  if (findPaneTabForRefExcept(state, node, instanceId) !== null) {
+  const other = findPaneTabForRefExcept(state, node, instanceId);
+  if (other !== null && pane.fixed === true) {
+    // A fixed pane can't close its tile, so the other tab gives way.
+    const without = closeTab(state, other.pane.id, other.instanceId);
+    return replaceTab(without, paneId, instanceId, node);
+  }
+  if (other !== null) {
     const wasActive =
       state.activePaneId === paneId && pane.activeTabId === instanceId;
     const closed = closeTab(state, paneId, instanceId);
@@ -1602,7 +1755,7 @@ export function closeAllTabs(
 /**
  * Remove a pane entirely. If non-root, the parent group shrinks (dissolving
  * when a single child remains). If root, the pane is replaced with an empty
- * pane so the canvas surface remains a drop target.
+ * pane so the canvas surface remains a drop target. A fixed pane stays.
  */
 export function closePane(
   state: EpicCanvasState,
@@ -1610,7 +1763,7 @@ export function closePane(
 ): EpicCanvasState {
   if (state.root === null) return state;
   const pane = findPaneById(state.root, paneId);
-  if (pane === null) return state;
+  if (pane === null || pane.fixed === true) return state;
   const tiles = withoutTiles(state.tilesByInstanceId, pane.tabInstanceIds);
   const removal = removePaneFromTree(
     { root: state.root, sizesByGroupId: state.sizesByGroupId },
@@ -1715,7 +1868,7 @@ function moveTabAcrossPanes(
 ): EpicCanvasState {
   if (state.root === null) return state;
   const sourcePane = findPaneById(state.root, args.sourcePaneId);
-  if (sourcePane === null) return state;
+  if (sourcePane === null || sourcePane.fixed === true) return state;
   const fromIndex = sourcePane.tabInstanceIds.indexOf(args.tabId);
   if (fromIndex === -1) return state;
 
@@ -1765,7 +1918,7 @@ export function dropOnTabStrip(
 ): EpicCanvasState {
   if (state.root === null) return state;
   const targetPane = findPaneById(state.root, targetPaneId);
-  if (targetPane === null) return state;
+  if (targetPane === null || targetPane.fixed === true) return state;
 
   if (source.kind === "node") {
     const existing = findPaneTabForRef(state, source.node);
@@ -1840,7 +1993,7 @@ function resolveSplitSource(
   }
   if (state.root === null) return null;
   const sourcePane = findPaneById(state.root, source.sourcePaneId);
-  if (sourcePane === null) return null;
+  if (sourcePane === null || sourcePane.fixed === true) return null;
   const fromIndex = sourcePane.tabInstanceIds.indexOf(source.tabId);
   if (fromIndex === -1) return null;
   const ref = state.tilesByInstanceId[source.tabId];
@@ -1884,7 +2037,8 @@ export function splitPaneAtEdge(
 /**
  * {@link splitPaneAtEdge}, reporting the instance the new pane holds: a `node`
  * not yet open is `created`; a moved tab, including the tab a `node` already
- * open resolves to, is `focused-existing`.
+ * open resolves to, is `focused-existing`. A fixed pane is never split: the
+ * new pane goes to the right of the one beside it, or beside it while alone.
  */
 export function placeAtPaneEdge(
   state: EpicCanvasState,
@@ -1915,6 +2069,14 @@ export function placeAtPaneEdge(
     }
   }
 
+  const fixed = findFixedPane(state.root);
+  if (fixed?.id === targetPaneId) {
+    const beside = paneBesideFixed(state.root);
+    if (beside !== null) {
+      return placeAtPaneEdge(state, beside.id, "right", source);
+    }
+  }
+
   const resolved = resolveSplitSource(state, targetPaneId, source);
   if (resolved === null) return notPlaced;
   const working = resolved.state;
@@ -1926,7 +2088,7 @@ export function placeAtPaneEdge(
     state: { root: working.root, sizesByGroupId: working.sizesByGroupId },
     targetPaneId,
     newPane: pane,
-    position,
+    position: fixed?.id === targetPaneId ? "right" : position,
     createGroupId: uuidv4,
   });
   if (insertion === null) return notPlaced;
@@ -1964,7 +2126,8 @@ export function splitPaneEmpty(
   direction: SplitDirection,
 ): EpicCanvasState {
   if (state.root === null) return state;
-  if (findPaneById(state.root, paneId) === null) return state;
+  const pane = findPaneById(state.root, paneId);
+  if (pane === null || pane.fixed === true) return state;
   const empty = createEmptyPane();
   const insertion = insertPaneAtEdge({
     state: { root: state.root, sizesByGroupId: state.sizesByGroupId },

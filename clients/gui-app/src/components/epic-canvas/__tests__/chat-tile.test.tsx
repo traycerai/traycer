@@ -128,8 +128,8 @@ import {
   installLegendListTestClock,
   installLegendListViewportMetrics,
   restoreLegendListTestClock,
-  settleLegendList,
   setLegendListScrollContainerScrollHeightOverride,
+  settleLegendList,
 } from "@/components/chat/__tests__/legend-list-test-environment";
 import { modLabel } from "@/lib/keybindings/platform";
 import { appLogger } from "@/lib/logger";
@@ -1477,6 +1477,7 @@ vi.mock(
         return {
           ...query,
           data: { providers },
+          isLoading: false,
           status: "success" as const,
           isStale: false,
           fetchStatus: "idle" as const,
@@ -1544,6 +1545,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
       return {
         ...query,
         data: { harnesses: harnessCatalogTestState.harnesses },
+        isLoading: false,
         isPending: false,
         isError: false,
         error: null,
@@ -1596,6 +1598,7 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async (importOriginal) => {
       return {
         ...query,
         data: unlisted ? undefined : { harnessId, models: modelCatalog.models },
+        isLoading: unlisted,
         isPending: unlisted,
         isError: false,
         error: null,
@@ -3186,6 +3189,24 @@ function installResolvedToolbarCatalog(): void {
   ];
 }
 
+// The first paint waits for the controls. These short transcripts fit in
+// one viewport, unlike the default 400-row virtual scroll fixture.
+function prepareShortChat(): void {
+  setLegendListScrollContainerScrollHeightOverride(700);
+  installResolvedToolbarCatalog();
+  composerProvidersTestState.providers = [];
+  // Default geometry gives every non-row element the entire viewport,
+  // including the composer. Leave space for the message above it.
+  const bounds = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+  const rect = bounds.getMockImplementation();
+  if (!rect) throw new Error("missing viewport");
+  bounds.mockImplementation(function (this: HTMLElement) {
+    if (this.hasAttribute("data-chat-lower-surfaces-overlay"))
+      return new DOMRect(0, 560, 800, 140);
+    return rect.call(this);
+  });
+}
+
 function nextStepsAssistantMessage(): Message {
   return {
     role: "assistant",
@@ -4730,6 +4751,7 @@ describe("<ChatTile />", () => {
     const chats = [first, second];
 
     beforeEach(() => {
+      prepareShortChat();
       const reads = useThreadReadStore.getState();
       const canvas = useEpicCanvasStore.getState();
       onTestFinished(() => {
@@ -4886,6 +4908,8 @@ describe("<ChatTile />", () => {
         publish(at);
       }
       act(() => arrive(10));
+      expect(reads()).toEqual({});
+      await settleLegendList();
       expect(reads()).toEqual({ [first.id]: { lastSeenAt: 10 } });
       // The tab store moves before the hosted surfaces exchange visibility.
       // This hook runs once per session body, including discarded attempts.
@@ -5024,6 +5048,7 @@ describe("<ChatTile />", () => {
         setCourierDetailedView(first.id, detailed);
         renderChatTile();
         await waitForChatTileLoaded();
+        await settleLegendList();
         act(() =>
           chatHarness
             .callbacks()
@@ -5113,6 +5138,7 @@ describe("<ChatTile />", () => {
         );
         const mounted = render(tree(true, false));
         await waitForChatTileLoaded();
+        await settleLegendList();
         const prior = useThreadReadStore.getState().byChatId;
         mounted.rerender(tree(false, false));
         act(() => publish(12));
@@ -5217,7 +5243,7 @@ describe("<ChatTile />", () => {
         if (holdActive) releaseHold();
       });
       const mounted = render(splitTree(handleA, true));
-      await advanceLegendListTime(0);
+      await settleLegendList();
       act(() => publish(15));
       // Active pane-1 holds inst-chat-1, which is reading history.
       expect(useThreadReadStore.getState().byChatId).toEqual({});
@@ -5284,7 +5310,7 @@ describe("<ChatTile />", () => {
           ),
         });
         renderRestingCopy(handle, READ_ON_ITS_HOST);
-        await advanceLegendListTime(0);
+        await settleLegendList();
         act(() => publish(updatedAt));
         expect(useThreadReadStore.getState().byChatId).toEqual(
           seenAt === null ? {} : { [first.id]: { lastSeenAt: seenAt } },
@@ -14275,16 +14301,22 @@ describe("<ChatTile />", () => {
       };
       window.cancelIdleCallback = () => undefined;
       // Hidden before the snapshot lands, as a tab restored behind another is.
-      render(
+      const mounted = render(
         <PaneVisibilityContext.Provider value={false}>
+          {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
+        </PaneVisibilityContext.Provider>,
+      );
+      await waitFor(() => expect(heldCatchUps.length).toBeGreaterThan(0));
+      expect(screen.queryByTestId("composer-editor")).toBeNull();
+      mounted.rerender(
+        <PaneVisibilityContext.Provider value>
           {chatTileTestTree(queryClient, true, CHAT_ARTIFACT)}
         </PaneVisibilityContext.Provider>,
       );
       await screen.findByTestId("composer-editor");
       seedTypedDraft();
 
-      // The catch-up never ran: the rows are still the empty transcript the
-      // tile was hidden with, yet the composer sends as the imported provider.
+      // Opening the tab without running the idle callback keeps the import.
       expect((await sendDraft()).harnessId).toBe("codex");
     } finally {
       cleanup();
@@ -17638,6 +17670,7 @@ describe("<ChatTile />", () => {
   });
 
   it("keeps a composing word's message box out of an inert record when the hosted session turns read-only, until the word ends", async () => {
+    prepareShortChat();
     harness.install(SEED, "editor");
     chatHarness.install("owner", []);
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
@@ -17719,6 +17752,8 @@ describe("<ChatTile />", () => {
     };
     publish(false);
     const editor = await screen.findByTestId("composer-editor");
+    await settleLegendList();
+    expect(editor.closest("[inert]")).toBeNull();
     const paragraph = editor.querySelector("p");
     if (paragraph === null) throw new Error("expected the editor paragraph");
     fireEvent.compositionStart(editor);
@@ -22088,6 +22123,7 @@ describe("<ChatTile />", () => {
     }
 
     it("catches up a frozen streaming transcript on reveal, holds paint through layout, and skips the hold when current", async () => {
+      prepareShortChat();
       advanceElapsedTimeWithListClock();
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
       const tile = await mountHiddenStreamingTile();
@@ -22097,6 +22133,7 @@ describe("<ChatTile />", () => {
         queueItems: [],
       });
       await screen.findByText("Weighing the options.", { exact: false });
+      await settleLegendList();
       const instanceId = CHAT_ARTIFACT.instanceId;
       const holds: boolean[] = [];
       onTestFinished(
@@ -25485,6 +25522,7 @@ describe("<ChatTile />", () => {
       }
 
       it("keeps one box, with its text and undo, from the cloud's copy to the host's", async () => {
+        prepareShortChat();
         const chat = await mountTeamSandboxChat(teamRow("suspended"));
         await chat.cloudCopy();
         const editor = box();

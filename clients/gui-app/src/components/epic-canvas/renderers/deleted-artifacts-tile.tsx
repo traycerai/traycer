@@ -1,4 +1,10 @@
-import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import { sendOnPress } from "@/hooks/use-write-press";
+import type { HostRpcRegistry } from "@/lib/host";
+import {
+  toastFromHostError,
+  showHostUpdateNeededForGesture,
+} from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
   hashKey,
@@ -30,8 +36,11 @@ import {
   type DeletedArtifactsListResponseV20,
 } from "@traycer/protocol/host/epic/artifact-versions";
 import type { EpicReadArtifactObjectWant } from "@traycer/protocol/host/epic/artifact-objects";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+  mayHaveReachedHost,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { FileArtifactViewer } from "@/components/epic-canvas/renderers/file-artifact-viewer";
@@ -44,7 +53,7 @@ import { useDeletedArtifactKindSupport } from "@/hooks/epic/use-deleted-artifact
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useHostMutation, useHostQuery } from "@/hooks/host/use-host-query";
 import { keepPreviousDataForSameHost } from "@/hooks/host/keep-previous-data-same-host";
 import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -858,6 +867,14 @@ function useDeletedListPages(
   return { cursors, loadMore, listAgain };
 }
 
+interface RestorePress {
+  readonly epicId: string;
+  readonly artifactId: string;
+  readonly deleteId: string;
+  readonly hostId: string;
+  readonly indexAllowsRestore: (() => boolean) | null;
+}
+
 function DeletedListRetry(props: {
   readonly description: string;
   readonly canRead: boolean;
@@ -955,52 +972,150 @@ function RecordsDeletedArtifactsTile(props: {
     { mutationKey: restoreMutationKey },
     selectPendingRecordsRestore,
   );
-  const restorePresses = useRef(new WeakMap<object, () => boolean>());
-  // What the tile lists now, `null` once it is gone.
-  const listing = useRef<{
-    readonly entries: RecordsDeletedPage["entries"];
-    /** Every page of the generation `isCurrent` checks is here. */
-    readonly complete: boolean;
-    readonly isCurrent: () => boolean;
-  } | null>(null);
-  const revive = useHostScopedMutationForClient(client, {
-    method: "epic.deletedArtifacts.revive",
-    mutationKey: restoreMutationKey,
-    errorMessage: RESTORE_FAILED_COPY,
-    invalidateMethods: ["epic.deletedArtifacts.list"],
-    ...(paged
-      ? {
-          admitDispatch: (request: {
-            readonly artifactId: string;
-            readonly deleteId: string | null;
-          }) => {
-            const canSend = restorePresses.current.get(request);
-            return Promise.resolve({
-              signal: guardHostDispatch(
-                AbortSignal.any([]),
-                () => canSend?.() === true,
-              ),
-              release: () => {
-                restorePresses.current.delete(request);
-              },
-            });
-          },
-        }
-      : {}),
-    onSuccess: (result) => {
-      if (result.source === "records" && result.status === "queued") {
-        setRequested((prior) =>
-          new Set(prior).add(restoreKey(result.artifactId, result.deleteId)),
-        );
-      }
-    },
-  });
   const recordsPages = pages.flatMap((page) =>
     page.data?.source === "records" ? [page.data] : [],
   );
   const entries = [props.firstPage, ...recordsPages].flatMap(
     (page) => page.entries,
   );
+  const visible = useTileBodyVisible();
+  const active = useRef(new Map<string, RestorePress>());
+  // A partial listing cannot disprove the deletion a paged press named.
+  const listing = useRef<{
+    readonly entries: RecordsDeletedPage["entries"];
+    readonly complete: boolean;
+    readonly isCurrent: () => boolean;
+  } | null>(null);
+  const queryClient = useQueryClient();
+  useLayoutEffect(() => {
+    const presses = active.current;
+    return () => {
+      presses.clear();
+    };
+  }, [client, queryHostId, epicId]);
+  useLayoutEffect(() => {
+    const canKeepPress = paged
+      ? isEditableRole(actingPermissionRole(handle.store.getState()))
+      : props.canRestore;
+    for (const key of active.current.keys()) {
+      if (
+        !visible ||
+        !canKeepPress ||
+        (!paged &&
+          !entries.some(
+            (entry) => restoreKey(entry.artifactId, entry.deleteId) === key,
+          ))
+      )
+        active.current.delete(key);
+    }
+  });
+
+  const isActivePress = (target: RestorePress): boolean =>
+    active.current.get(restoreKey(target.artifactId, target.deleteId)) ===
+      target && client?.getActiveHostId() === target.hostId;
+  const method = "epic.deletedArtifacts.revive";
+  const revive = useHostMutation<
+    HostRpcRegistry,
+    typeof method,
+    unknown,
+    RestorePress
+  >({
+    client,
+    method,
+    mapVariables: ({ epicId, artifactId, deleteId }) => ({
+      epicId,
+      artifactId,
+      deleteId,
+    }),
+    dispatchSignalFor: (target) =>
+      target.indexAllowsRestore === null
+        ? undefined
+        : guardHostDispatch(
+            new AbortController().signal,
+            () =>
+              isActivePress(target) && target.indexAllowsRestore?.() === true,
+          ),
+    resolveResponse: async (first, target, _redispatch, press) => {
+      const { epicId, artifactId, deleteId, indexAllowsRestore } = target;
+      const current = (): boolean =>
+        isActivePress(target) && (indexAllowsRestore?.() ?? true);
+      let result = first;
+      // A waiting answer is the only outcome that guarantees no submission.
+      while (
+        result.source === "records" &&
+        result.status === "waiting-for-text"
+      ) {
+        if (
+          client === null ||
+          !current() ||
+          result.artifactId !== artifactId ||
+          result.deleteId !== deleteId
+        )
+          break;
+        // Hiding the tile stops the next FIFO dispatch. A write already
+        // sent still owns its pending state and its eventual answer.
+        try {
+          result = await sendOnPress(press, method, null, () =>
+            client.requestWithOptions(
+              method,
+              { epicId, artifactId, deleteId, continueWaiting: true },
+              {
+                signal: undefined,
+                dispatchSignal: guardHostDispatch(
+                  new AbortController().signal,
+                  current,
+                ),
+                idempotencyKey: null,
+                responseTimeoutMs: null,
+                requiredHostMethodVersion: {
+                  method,
+                  version: { major: 2, minor: 1 },
+                },
+              },
+            ),
+          );
+        } catch (error) {
+          if (
+            !current() &&
+            error instanceof HostRequestAbortedError &&
+            !mayHaveReachedHost(error)
+          )
+            break;
+          throw error;
+        }
+      }
+      return result;
+    },
+    options: {
+      mutationKey: restoreMutationKey,
+      retry: false,
+      onSuccess: (result) => {
+        if (result.source === "records" && result.status === "queued") {
+          setRequested((prior) =>
+            new Set(prior).add(restoreKey(result.artifactId, result.deleteId)),
+          );
+        }
+      },
+      onError: (error) => {
+        toastFromHostError(error, RESTORE_FAILED_COPY);
+      },
+      onSettled: (result, _error, target) => {
+        const key = restoreKey(target.artifactId, target.deleteId);
+        if (active.current.get(key) === target) active.current.delete(key);
+        if (
+          result?.source === "records" &&
+          result.status === "waiting-for-text"
+        )
+          return;
+        void queryClient.invalidateQueries({
+          queryKey: hostQueryKeys.methodScope(
+            target.hostId,
+            "epic.deletedArtifacts.list",
+          ),
+        });
+      },
+    },
+  });
   const lastPage = recordsPages.at(-1) ?? props.firstPage;
   const nextCursor = lastPage.nextCursor;
   const { canReadNow, firstPageCurrent } = props;
@@ -1015,12 +1130,17 @@ function RecordsDeletedArtifactsTile(props: {
     };
   }, [entries, firstPageCurrent, nextCursor, canReadNow]);
   const restore = (entry: RecordsDeletedPage["entries"][number]): void => {
-    const request = {
-      epicId,
-      artifactId: entry.artifactId,
-      deleteId: entry.deleteId,
-    };
-    const pressedHost = client?.getActiveHostId() ?? null;
+    const { artifactId, deleteId } = entry;
+    const key = restoreKey(artifactId, deleteId);
+    const hostId = client?.getActiveHostId() ?? null;
+    if (
+      hostId === null ||
+      hostId !== queryHostId ||
+      !visible ||
+      !props.canRestore ||
+      active.current.has(key)
+    )
+      return;
     const { standsNow } = props;
     // A newer generation of deletions is no reason to refuse: only a current,
     // complete listing without this deletion is. The computer checks the rest.
@@ -1030,23 +1150,24 @@ function RecordsDeletedArtifactsTile(props: {
       return (
         shown.entries.some(
           (current) =>
-            current.artifactId === request.artifactId &&
-            current.deleteId === request.deleteId,
+            current.artifactId === artifactId && current.deleteId === deleteId,
         ) || !(shown.complete && shown.isCurrent())
       );
     };
     const canSend = (): boolean =>
       standsNow() &&
       isEditableRole(actingPermissionRole(handle.store.getState())) &&
-      pressedHost !== null &&
-      pressedHost === queryHostId &&
-      client?.getActiveHostId() === pressedHost &&
       stillListed();
-    if (paged) {
-      if (!props.canRestore || !canSend()) return;
-      restorePresses.current.set(request, canSend);
-    } else if (!props.canRestore || !props.canReadNow()) return;
-    revive.mutate(request);
+    if (!(paged ? canSend() : props.canReadNow())) return;
+    const target: RestorePress = {
+      epicId,
+      artifactId,
+      deleteId,
+      hostId,
+      indexAllowsRestore: paged ? canSend : null,
+    };
+    active.current.set(key, target);
+    revive.mutate(target);
   };
   const selected =
     entries.find(

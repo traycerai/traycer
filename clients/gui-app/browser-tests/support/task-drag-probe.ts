@@ -31,8 +31,6 @@ export interface TaskDragProbe {
   readonly attachmentsOf: (chatId: string) => number;
   /** Closes Build runner's tab and opens it again: its editor mounts afresh. */
   readonly remountRunner: () => Promise<void>;
-  /** Lets Build runner's pending restore settle as writable (the split page). */
-  readonly confirmRestore: () => void;
   /** The tile the keyboard focus is in. */
   readonly focusedTile: () => string | null;
   /** Brings a chat's tab to the front of the pane that holds both. */

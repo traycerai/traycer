@@ -533,7 +533,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         />
       ) : null}
       {/* A thread waiting on the person already reads Needs you on its bot's row. */}
-      {unread > 0 && botsReachable ? (
+      {unread > 0 && botsReachable && !assistantTask ? (
         <CardLinkRow
           icon={
             <ThreadGlyph

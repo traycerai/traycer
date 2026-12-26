@@ -49,6 +49,7 @@ import { ToolbarIconButton } from "@/components/home/toolbar/toolbar-buttons";
 import { HarnessModelTrigger } from "@/components/home/pickers/harness-model-trigger";
 import { ModelFooterDepiction } from "@/components/home/pickers/model-footer-depiction";
 import { PermissionsTrigger } from "@/components/home/pickers/permissions-picker";
+import { ComposerCallTrigger } from "@/components/layout/voice/composer-call";
 import { StatusBarUsageReadings } from "@/components/layout/status-bar/status-bar-usage-readings";
 import { TabStripHomeItemView } from "@/components/layout/tabs/tab-strip-home-item";
 import { TracyStripItemView } from "@/components/layout/tabs/tab-strip-tracy-item";
@@ -205,6 +206,7 @@ const HOST_BY_REGION: Readonly<Record<RegionId, HostContextId>> = {
   access: "toolbar",
   model: "toolbar",
   mic: "toolbar",
+  call: "toolbar",
   railBots: "rail",
   railTerminals: "rail",
   railBrowsers: "rail",
@@ -1065,6 +1067,7 @@ const REGION_DEPICTIONS: {
       <Mic className="size-4" />
     </ToolbarIconButton>
   ),
+  call: () => <ComposerCallTrigger />,
   railBots: () => depictRailPanel("railBots"),
   railTerminals: () => depictRailPanel("railTerminals"),
   railBrowsers: () => depictRailPanel("railBrowsers"),

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
+import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
 import { isMobileApp } from "@/lib/mobile-app";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { APP_HEADER_HEIGHT } from "@/components/layout/header/app-header-height";
@@ -131,6 +132,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // - `recomputeAnchor` reads it to honor invariant 10's other half:
   // don't re-anchor a toaster a toast is already showing on.
   const toastVisibleRef = useRef(false);
+  const [moveInvitationVisible, setMoveInvitationVisible] = useState(false);
   // The toaster's own last-measured rect, cached across the `<ol>` mounting
   // and unmounting so a prospective anchor rect never has to hardcode a
   // size - see `toaster-anchor.ts`.
@@ -163,6 +165,13 @@ const Toaster = ({ ...props }: ToasterProps) => {
         toasterSizeRef.current = { width: rect.width, height: rect.height };
       }
       toastVisibleRef.current = first !== null;
+      // The invitation can outlive the Start page. Keep timed notices readable
+      // beside it, whichever arrived first, until the invitation leaves.
+      setMoveInvitationVisible(
+        section.querySelector(
+          `[data-action-toast-id="${MOVE_INVITATION_TOAST_ID}"]`,
+        ) !== null,
+      );
     };
     sync();
     const observer = new MutationObserver(sync);
@@ -207,6 +216,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
           },
         }}
         {...props}
+        expand={props.expand ?? moveInvitationVisible}
         theme={props.theme ?? resolvedTheme}
         closeButton={props.closeButton ?? true}
         position={

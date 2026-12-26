@@ -10,6 +10,8 @@ import {
   useWriteFieldBusy,
 } from "@/hooks/epic/use-write-field-busy";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { ArtifactShareDialog } from "@/components/epic-canvas/artifact-share/artifact-share-dialog";
+import { useArtifactShareMenuEntry } from "@/components/epic-canvas/artifact-share/use-artifact-share-menu-entry";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useArtifactById } from "@/lib/epic-selectors";
 import { useCallback, useState, type Ref } from "react";
@@ -61,6 +63,7 @@ import {
   hasNestedMarkdownArtifacts,
 } from "@/lib/artifacts/artifact-export-selection";
 import { LaneArtifactDeleteDialog } from "@/components/epic-canvas/sidebar/lane-artifact-delete-dialog";
+import { SidebarDialogMount } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
 import { useRemovedWhileOpen } from "@/components/epic-canvas/sidebar/use-removed-while-open";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
@@ -96,6 +99,8 @@ interface SwitcherRowActionsProps {
   /** Content id: the node id for chats/artifacts, the session id for a PTY. */
   readonly nodeId: string;
   readonly name: string;
+  /** An artifact row's type, `null` for a chat or a terminal. */
+  readonly artifactType: string | null;
   /** Set unless the row knows the index answered `name` in its present confirmation. */
   readonly nameUnconfirmed?: boolean;
   readonly rowBaseline?: LaneWriteBaseline;
@@ -151,6 +156,7 @@ interface RowMenuInput {
 function rowMenuEntries(
   input: RowMenuInput,
   exportAvailable: { readonly single: boolean; readonly nested: boolean },
+  shareEntries: ReadonlyArray<SidebarRowMenuEntry>,
 ): ReadonlyArray<SidebarRowMenuEntry> {
   const { nodeId, kind, canMutate, renameRoute, deleteRoute } = input;
   const isTerminal = kind === "terminal";
@@ -186,7 +192,8 @@ function rowMenuEntries(
     onSelect: () => input.onExport(format, includeNested),
   });
   const nestedKnown = input.exportNested !== null;
-  return [
+  const outward = [
+    ...shareEntries,
     ...(input.exportable === false
       ? []
       : [
@@ -198,8 +205,13 @@ function rowMenuEntries(
                 exportEntry("markdown", true, nestedKnown),
                 exportEntry("pdf", true, nestedKnown),
               ]),
-          { kind: "separator" as const, id: "after-export" },
         ]),
+  ];
+  return [
+    ...outward,
+    ...(outward.length === 0
+      ? []
+      : [{ kind: "separator" as const, id: "after-export" }]),
     {
       kind: "item",
       id: "rename",
@@ -263,8 +275,12 @@ interface SwitcherRowMenuItemsProps {
   readonly input: Omit<RowMenuInput, "exportable" | "exportNested">;
 }
 
+interface SwitcherRowEntriesProps extends SwitcherRowMenuItemsProps {
+  readonly shareEntries: ReadonlyArray<SidebarRowMenuEntry>;
+}
+
 /** The entries of a row whose export is read off the projected tree. */
-function ProjectedRowMenuItems(props: SwitcherRowMenuItemsProps) {
+function ProjectedRowMenuItems(props: SwitcherRowEntriesProps) {
   const { input, isArtifact } = props;
   const kind = useArtifactById(isArtifact ? input.nodeId : null)?.kind;
   const exportable = isArtifact && isMarkdownArtifactKind(kind);
@@ -277,6 +293,7 @@ function ProjectedRowMenuItems(props: SwitcherRowMenuItemsProps) {
       entries={rowMenuEntries(
         { ...input, exportable, exportNested },
         { single: true, nested: true },
+        props.shareEntries,
       )}
     />
   );
@@ -289,7 +306,7 @@ function ProjectedRowMenuItems(props: SwitcherRowMenuItemsProps) {
  * render, so no answer the menu has moved past removes an entry.
  */
 function LaneArtifactMenuItems(
-  props: SwitcherRowMenuItemsProps & {
+  props: SwitcherRowEntriesProps & {
     readonly session: ArtifactIndexSession;
   },
 ) {
@@ -327,6 +344,7 @@ function LaneArtifactMenuItems(
           // A closing menu lets the row go and keeps its look.
           nested: active && availability.plan && (!open || confirmed),
         },
+        props.shareEntries,
       )}
     />
   );
@@ -335,24 +353,42 @@ function LaneArtifactMenuItems(
 /**
  * The row's menu entries, rendered inside its menu content: that mounts only
  * while the menu is open or closing, so what the entries read is read for
- * that menu alone. Only an artifact row of a task read through the index
- * lane asks the serving computer anything, and only while the menu is open.
+ * that menu alone. Only an artifact row asks the serving computer anything,
+ * and only while the menu is open.
  */
-function SwitcherRowMenuItems(props: SwitcherRowMenuItemsProps) {
+function SwitcherRowMenuItems(
+  props: SwitcherRowMenuItemsProps & {
+    readonly artifactType: string | null;
+    readonly onShare: () => void;
+  },
+) {
+  const { artifactType, onShare, ...items } = props;
   const session = useArtifactIndexDisplaySession();
-  return session === null || !props.isArtifact ? (
-    <ProjectedRowMenuItems {...props} />
+  const shareEntries = useArtifactShareMenuEntry({
+    epicId: items.epicId,
+    artifactId: items.input.nodeId,
+    artifactType,
+    menuOpen: items.open,
+    testIdPrefix: "switcher",
+    onShare,
+  });
+  return session === null || !items.isArtifact ? (
+    <ProjectedRowMenuItems {...items} shareEntries={shareEntries} />
   ) : (
-    <LaneArtifactMenuItems {...props} session={session} />
+    <LaneArtifactMenuItems
+      {...items}
+      shareEntries={shareEntries}
+      session={session}
+    />
   );
 }
 
 /**
  * The per-row "…" actions for the switcher's flat lists: Rename + Delete for
  * agents/artifacts (delete confirmed), Rename + Close for PTY terminals (Close
- * is immediate, matching desktop parity), and Export ahead of those on an
- * artifact row - this menu is the phone's only way to reach the desktop
- * sidebar's export items. Reuses the exact
+ * is immediate, matching desktop parity), and Share and Export ahead of
+ * those on an artifact row - this menu is the phone's only way to reach the
+ * desktop sidebar's export items. Reuses the exact
  * desktop mutation hooks and the shared row-menu item renderer. Export is a
  * read, so an artifact row keeps its menu for a viewer with Rename and Delete
  * disabled, as the desktop row does; every other kind is editor-gated (a
@@ -384,6 +420,7 @@ export function SwitcherRowActions(props: SwitcherRowActionsProps) {
             {...props}
             {...menu}
             canMutate={canMutate}
+            deleteTitle={null}
             exportArtifacts={null}
           />
         ) : (
@@ -393,6 +430,7 @@ export function SwitcherRowActions(props: SwitcherRowActionsProps) {
                 {...props}
                 {...menu}
                 canMutate={canMutate}
+                deleteTitle={props.nameUnconfirmed === true ? null : props.name}
                 exportArtifacts={exportArtifacts}
               />
             )}
@@ -407,6 +445,7 @@ function SwitcherRowActionsBody(
   props: SwitcherRowActionsProps &
     SwitcherRowMenu & {
       readonly canMutate: boolean;
+      readonly deleteTitle: string | null;
       readonly exportArtifacts: ArtifactRowExportAction | null;
     },
 ) {
@@ -419,9 +458,10 @@ function SwitcherRowActionsBody(
     send: sendRename,
   } = useRenameEditor();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [returnFocusTo, setReturnFocusTo] = useState<HTMLElement | null>(null);
   const onMenuCloseAutoFocus = useMenuAnchorHold(open);
-  useOverlayAnchorHold(renameOpen || renameSent || confirmOpen);
+  useOverlayAnchorHold(renameOpen || renameSent || confirmOpen || shareOpen);
 
   // Rename and Delete both reach `ChatRegistryWriter` for a chat row, each
   // gated on the host it is sent to. `"artifact"` and `"terminal"` rows are
@@ -674,6 +714,8 @@ function SwitcherRowActionsBody(
             isArtifact={isArtifact}
             open={open}
             input={menuInput}
+            artifactType={props.artifactType}
+            onShare={() => openDialog(setShareOpen)}
           />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -688,12 +730,22 @@ function SwitcherRowActionsBody(
         onSubmit={submitRename}
         submitDisabled={!renameAvailable || renameBusy}
       />
+      <SidebarDialogMount open={shareOpen}>
+        <ArtifactShareDialog
+          epicId={epicId}
+          artifactId={nodeId}
+          title={name}
+          open={shareOpen}
+          onOpenChange={setShareOpen}
+          returnFocusTo={returnFocusTo}
+        />
+      </SidebarDialogMount>
       {laneDeleteSession !== null ? (
         <LaneArtifactDeleteDialog
           session={laneDeleteSession}
           tabId={tabId}
           nodeId={nodeId}
-          name={props.nameUnconfirmed === true ? null : name}
+          name={props.deleteTitle}
           titleOf={(current) => `Delete "${current}"?`}
           open={confirmOpen}
           returnFocusTo={returnFocusTo}

@@ -1,4 +1,23 @@
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  legacyProfile,
+  providerState,
+} from "@/components/providers/__tests__/profile-pin-fixtures";
+import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
+import { chatViewPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import { protectOwnedStartupText } from "@/lib/composer/protect-owned-startup-text";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  keepStartupKeys,
+  bindStartupKeysToChat,
+  bindStartupKeysToAccount,
+} from "@/lib/composer/startup-keys";
+import { useLayoutEffect, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -41,7 +60,8 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { registerHostPickerDirectory } from "@/hooks/host/use-host-picker-list";
+import { hostQueryKeys, uiQueryKeys } from "@/lib/query-keys";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -89,6 +109,20 @@ interface UnlabelledClosedDriver {
 
 declare global {
   interface Window {
+    __restoreChat?: {
+      stop: () => void;
+      arrive: () => void;
+      directory: () => void;
+      folders: () => void;
+      models: () => void;
+      present: () => void;
+      bindings: () => void;
+      refuse: () => void;
+      fatal: () => void;
+      claim: () => void;
+      saved: () => string;
+      actions: () => string;
+    };
     __unlabelledClosed?: UnlabelledClosedDriver;
   }
 }
@@ -98,6 +132,44 @@ const CHAT_ID = "chat-unlabelled-closed";
 const OWNER_ID = "owner-unlabelled-closed";
 const HOST_ID = "host-unlabelled-closed";
 
+const holdReads = new URLSearchParams(location.search).has("holdReads");
+const directory = Promise.withResolvers<void>();
+const bindings = Promise.withResolvers<void>();
+const folders = Promise.withResolvers<void>();
+const models = Promise.withResolvers<void>();
+const options = new URLSearchParams(location.search);
+const restoring = options.has("restore");
+const copy = options.has("copy");
+let claim = () => {};
+if (options.has("typed")) {
+  keepStartupKeys(window);
+  bindStartupKeysToAccount(OWNER_ID);
+  const tile = {
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    viewTabId: "tab-unlabelled-closed",
+    tileInstanceId: "inst-unlabelled-closed",
+  };
+  bindStartupKeysToChat({
+    ...tile,
+    hostId: HOST_ID,
+    localDraftOwnerUserId: OWNER_ID,
+  });
+  let claimed = !options.has("holdClaim");
+  function install() {
+    protectOwnedStartupText(
+      { tile, hostId: HOST_ID, userId: OWNER_ID },
+      () => claimed,
+    );
+  }
+  if (!options.has("foreign")) install();
+  claim = () => {
+    claimed = true;
+    install();
+  };
+}
+
+const actions: unknown[] = [];
 const sentFrames: string[] = [];
 /** When the transcript's message was written. */
 const SENT_AT = Date.UTC(2026, 11, 4, 9, 30);
@@ -134,6 +206,30 @@ function emitAccessState(next: {
 }
 
 function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+  if (options.has("caret")) {
+    useComposerDraftStore.getState().setSnapshot(
+      { epicId: EPIC_ID, chatId: CHAT_ID },
+      {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "abcd" }] },
+        ],
+      },
+      { from: 3, to: 3 },
+    );
+  }
+  if (options.has("foreign")) {
+    const tile = { epicId: EPIC_ID, chatId: CHAT_ID };
+    useComposerDraftStore.setState({
+      drafts: {
+        [chatDraftKey(tile)]: {
+          ...readComposerDraftSnapshot(tile),
+          origin: "replica",
+          ownerHostId: "another-host",
+        },
+      },
+    });
+  }
   callbacks.onConnectionStatus("open", null, null, null);
   callbacks.onSnapshot({
     kind: "snapshot",
@@ -145,51 +241,66 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       chat: {
         id: CHAT_ID,
         parentId: null,
-        userId: OWNER_ID,
+        userId: copy ? "another-owner" : OWNER_ID,
         hostId: HOST_ID,
         title: "An older chat",
         createdAt: 1,
         updatedAt: 1,
         isTitleEditedByUser: false,
-        settings: {
-          ultracode: false,
-          harnessId: "claude",
-          model: "claude-sonnet-4-5",
-          permissionMode: "supervised",
-          reasoningEffort: null,
-          serviceTier: null,
-          agentMode: "regular",
-          profileId: null,
-        },
+        settings: options.has("missing")
+          ? null
+          : {
+              ultracode: false,
+              harnessId: "claude",
+              model: "claude-sonnet-4-5",
+              permissionMode: "supervised",
+              reasoningEffort: options.has("personal") ? "high" : null,
+              serviceTier: options.has("personal") ? "fast" : null,
+              agentMode: "regular",
+              profileId: options.has("personal") ? "personal-account" : null,
+            },
         activeSessionChain: null,
         claudePendingWakes: [],
-        messages: [
-          {
-            role: "user",
-            messageId: "message-1",
-            sender: { type: "user", userId: OWNER_ID },
-            message: {
-              kind: "user",
-              content: {
-                type: "doc",
-                content: [
-                  {
-                    type: "paragraph",
-                    content: [{ type: "text", text: "An earlier message" }],
+        messages: options.has("empty")
+          ? []
+          : Array.from(
+              { length: options.has("long") ? 35 : 1 },
+              (_, index) => ({
+                role: "user" as const,
+                messageId: "message-" + String(index + 1),
+                sender: { type: "user" as const, userId: OWNER_ID },
+                message: {
+                  kind: "user" as const,
+                  content: {
+                    type: "doc",
+                    content: [
+                      {
+                        type: "paragraph",
+                        content: [
+                          {
+                            type: "text",
+                            text:
+                              options.has("long") && index !== 34
+                                ? "Earlier request " + String(index + 1)
+                                : "An earlier message",
+                          },
+                        ],
+                      },
+                    ],
                   },
-                ],
-              },
-              browserAnnotations: [],
-            },
-            timestamp: SENT_AT,
-            sessionAnchor: null,
-          },
-        ],
+                  browserAnnotations: [],
+                },
+                timestamp: SENT_AT + index,
+                sessionAnchor: null,
+              }),
+            ),
         events: [],
         archivedAt: null,
         pinnedUserProviderHandle: null,
       },
-      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      access: copy
+        ? { role: "viewer", ownerUserId: "another-owner", canAct: false }
+        : { role: "owner", ownerUserId: OWNER_ID, canAct: true },
       chatRole: currentChatRole,
       accessVerdict: currentAccessVerdict,
       publication: currentPublication,
@@ -200,25 +311,35 @@ function sendSnapshot(callbacks: ChatStreamCallbacks): void {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
-      worktreeBinding: {
-        entries: [
-          {
-            workspacePath: "/fixture/project",
-            mode: "local",
-            worktreePath: null,
-            repoIdentifier: null,
-            branch: "main",
-            isPrimary: true,
-            isImported: false,
-            setupState: "not_required",
-            setupTerminalSessionId: null,
-            setupExitCode: null,
-            setupFailedAt: null,
-            createdAt: 1,
-            ownedSubmodules: [],
+      worktreeBinding: options.has("inherit")
+        ? null
+        : {
+            entries: [
+              {
+                workspacePath: "/fixture/project",
+                mode: "local",
+                worktreePath: null,
+                repoIdentifier: null,
+                branch: "main",
+                isPrimary: true,
+                isImported: false,
+                setupState: "not_required",
+                setupTerminalSessionId: null,
+                setupExitCode: null,
+                setupFailedAt: null,
+                createdAt: 1,
+                ownedSubmodules: [],
+              },
+            ],
           },
-        ],
-      },
+      ...(options.has("folderless")
+        ? {
+            worktreeBinding: {
+              entries: [],
+              workspaceMode: "folderless" as const,
+            },
+          }
+        : {}),
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
       accumulatedFileChanges: [],
@@ -241,10 +362,48 @@ useAuthStore.setState({
 
 __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   stream = callbacks;
-  setTimeout(() => sendSnapshot(callbacks), 0);
+  if (restoring) {
+    window.__restoreChat = {
+      actions: () => JSON.stringify(actions),
+      claim,
+      fatal: () =>
+        callbacks.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: CHAT_SET_ASIDE_CODE,
+              reason: "Set aside",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        ),
+      stop: () => callbacks.onConnectionStatus("closed", null, null, null),
+      arrive: () => sendSnapshot(callbacks),
+      directory: () => directory.resolve(),
+      folders: () => folders.resolve(),
+      models: () => models.resolve(),
+      present: () => present(),
+      bindings: () => bindings.resolve(),
+      refuse: () =>
+        setResult({
+          setAsideChatIds: [{ ownerUserId: OWNER_ID, chatId: CHAT_ID }],
+        }),
+      saved: () =>
+        JSON.stringify(
+          readComposerDraftSnapshot({ epicId: EPIC_ID, chatId: CHAT_ID })
+            .content,
+        ),
+    };
+  } else setTimeout(() => sendSnapshot(callbacks), 0);
   return {
     sendAction: (frame) => {
       sentFrames.push(frame.kind);
+      actions.push(frame);
     },
     sameTurnSteeringProtocolSupported: () => true,
     queuedWorktreeIntentProtocolSupported: () => true,
@@ -298,7 +457,7 @@ function listChat(chatKind: "bot" | "thread" | null, revision: number): void {
     [
       {
         chatId: CHAT_ID,
-        ownerUserId: OWNER_ID,
+        ownerUserId: copy ? "another-owner" : OWNER_ID,
         originHostId: HOST_ID,
         title: "An older chat",
         isTitleEditedByUser: false,
@@ -324,7 +483,17 @@ function listChat(chatKind: "bot" | "thread" | null, revision: number): void {
     null,
   );
 }
-listChat(null, 1);
+listChat(restoring ? "bot" : null, 1);
+if (restoring) {
+  emitAccessState({
+    chatRole: { kind: "bot" },
+    accessVerdict: copy
+      ? { kind: "refused", code: "read-only-pool" }
+      : { kind: "allowed" },
+    publication: { kind: "published" },
+  });
+  setResult({});
+}
 
 const CURRENT_METHODS = BRANCH_COMPUTER_METHODS;
 recordNegotiatedHostMethods(HOST_ID, CURRENT_METHODS);
@@ -342,36 +511,62 @@ const HARNESS = guiHarnessOptionSchema.parse({
 const MODEL = guiAgentModelOptionSchema.parse({
   harnessId: "claude",
   slug: "claude-sonnet-4-5",
-  label: "Sonnet",
+  label: options.has("longLabel")
+    ? "Sonnet with an unusually long provider name and a long version number"
+    : "Sonnet",
   description: null,
   contextWindow: null,
   maxOutputTokens: null,
   defaultReasoningEffort: null,
-  supportedReasoningEfforts: [],
+  supportedReasoningEfforts: options.has("personal")
+    ? [{ id: "high", label: "High", description: null }]
+    : [],
   defaultServiceTier: null,
-  supportedServiceTiers: [],
+  supportedServiceTiers: options.has("personal")
+    ? [{ id: "fast", label: "Fast", description: null }]
+    : [],
   metadata: {},
 });
 
 const queryClient = createPageQueryClient();
 
-// The mock host never reports ready, so the composer's catalog reads stay
-// disabled; seed the rows they would fetch, for a model to send with.
-queryClient.setQueryData(
-  hostQueryKeys.method(HOST_ID, "agent.gui.listHarnesses", {}),
-  { harnesses: [HARNESS] },
-);
-queryClient.setQueryData(
-  hostQueryKeys.method(HOST_ID, "providers.list", { native: null }),
-  { providers: [], native: null },
-);
-queryClient.setQueryData(
-  hostQueryKeys.method(HOST_ID, "agent.gui.listModels", {
-    harnessId: "claude",
-    workingDirectory: null,
-  }),
-  { harnessId: "claude", models: [MODEL] },
-);
+const providers = {
+  providers: options.has("personal")
+    ? [
+        providerState({
+          providerId: "claude-code",
+          authStatus: "authenticated",
+          profiles: [
+            legacyProfile({
+              profileId: "personal-account",
+              label: "Work",
+              kind: "managed",
+              enabled: true,
+              authStatus: "authenticated",
+            }),
+          ],
+        }),
+      ]
+    : [],
+  native: null,
+};
+if (!holdReads) {
+  queryClient.setQueryData(
+    hostQueryKeys.method(HOST_ID, "agent.gui.listHarnesses", {}),
+    { harnesses: [HARNESS] },
+  );
+  queryClient.setQueryData(
+    hostQueryKeys.method(HOST_ID, "providers.list", { native: null }),
+    providers,
+  );
+}
+const modelKey = hostQueryKeys.method(HOST_ID, "agent.gui.listModels", {
+  ...(options.has("personal") ? { profileId: "personal-account" } : {}),
+  harnessId: "claude",
+  workingDirectory: null,
+});
+const catalog = { harnessId: "claude" as const, models: [MODEL] };
+if (!holdReads) queryClient.setQueryData(modelKey, catalog);
 
 const runnerHost = new MockRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
@@ -395,7 +590,67 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => `chat-unlabelled-closed-${String(++requestCounter)}`,
-    handlers: {},
+    handlers: {
+      "agent.gui.listHarnesses": async () => {
+        if (holdReads) await models.promise;
+        return { harnesses: [HARNESS] };
+      },
+      "providers.list": async () => {
+        if (holdReads) await models.promise;
+        return providers;
+      },
+      "epic.updateChatRunSettings": () => {
+        actions.push("updateChatRunSettings");
+        return { updated: true };
+      },
+      "agent.gui.listModels": async ({ harnessId }) => {
+        if (holdReads) await models.promise;
+        return { ...catalog, harnessId };
+      },
+      "worktree.listBindingsForEpic": async () => {
+        if (options.has("inherit")) await bindings.promise;
+        return {
+          folderlessCwd: null,
+          rows: [
+            {
+              hostId: HOST_ID,
+              runningDir: "/fixture/project",
+              workspacePath: "/fixture/project",
+              worktreePath: null,
+              mode: "local",
+              isGitRepo: true,
+              repoIdentifier: null,
+              branch: null,
+              isPrimary: true,
+              isImported: false,
+              setupState: "not_required",
+              disabledReason: null,
+              sources: [],
+              isGitResolvePending: false,
+            },
+          ],
+        };
+      },
+      "worktree.listByWorkspacePaths": async () => {
+        if (holdReads) await folders.promise;
+        return {
+          workspaces: [
+            {
+              workspacePath: "/fixture/project",
+              isGitRepo: false,
+              repoIdentifier: null,
+              mainBranch: null,
+              worktrees: [],
+              scripts: null,
+              repoBranchPrefix: { status: "absent" as const },
+              resolvedAt: null,
+              presence: "present" as const,
+            },
+          ],
+          scriptsAtRefs: [],
+        };
+      },
+    },
   });
 
 /** Holds the page back until the host client can send a request. */
@@ -406,6 +661,16 @@ export function RequestContext(props: {
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (ready || binding === null) return;
+    if (holdReads) {
+      const id = registerHostPickerDirectory(binding.directory);
+      void queryClient.fetchQuery({
+        queryKey: uiQueryKeys.hostPicker(id),
+        queryFn: async () => {
+          await directory.promise;
+          return binding.directory.list();
+        },
+      });
+    }
     const unsubscribe = binding.hostClient.onChange(() => setReady(true));
     binding.hostClient.setRequestContext(
       createRendererContextFixture({ bearerToken: "fixture" }),
@@ -415,6 +680,37 @@ export function RequestContext(props: {
   return ready ? props.children : null;
 }
 
+let present = () => {};
+function RestoredPane(props: { readonly children: ReactNode }) {
+  const [visible, setVisible] = useState(!options.has("background"));
+  useLayoutEffect(() => {
+    present = () => setVisible(true);
+  }, []);
+  return (
+    <PaneVisibilityContext value={visible}>
+      <div className={visible ? "contents" : "hidden"}>{props.children}</div>
+    </PaneVisibilityContext>
+  );
+}
+
+if (options.has("saved")) {
+  saveChatTabState({
+    identity: chatViewPersistenceIdentity(
+      {
+        tileInstanceId: "inst-unlabelled-closed",
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        hostId: HOST_ID,
+      },
+      true,
+    ),
+    mode: "free-scrolling",
+    anchorMessageId: "message-10",
+    anchorRowKey: "message-10",
+    anchorIndex: 9,
+    offset: 0,
+  });
+}
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const rootRoute = createRootRoute({
@@ -435,20 +731,44 @@ const rootRoute = createRootRoute({
                 <TooltipProvider>
                   <EpicSessionContext value={SESSION}>
                     <TabHostProvider hostId={HOST_ID}>
-                      <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
-                        <ChatTile
-                          node={{
-                            id: CHAT_ID,
-                            instanceId: "inst-unlabelled-closed",
-                            type: "chat",
-                            name: "An older chat",
-                            hostId: HOST_ID,
-                          }}
-                          viewTabId="tab-unlabelled-closed"
-                          tileId="pane-unlabelled-closed"
-                          isActive
-                        />
-                      </div>
+                      <RestoredPane>
+                        <div className="relative flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
+                          <ChatTile
+                            node={{
+                              id: CHAT_ID,
+                              instanceId: "inst-unlabelled-closed",
+                              type: "chat",
+                              name: "An older chat",
+                              ...(options.has("known")
+                                ? {
+                                    modelLabel: {
+                                      key: JSON.stringify([
+                                        OWNER_ID,
+                                        OWNER_ID,
+                                        EPIC_ID,
+                                        "tab-unlabelled-closed",
+                                        "inst-unlabelled-closed",
+                                        CHAT_ID,
+                                        HOST_ID,
+                                        HOST_ID,
+                                        "claude",
+                                        null,
+                                        MODEL.slug,
+                                      ]),
+                                      label: options.has("longLabel")
+                                        ? "Sonnet with an unusually long provider name and a long version number"
+                                        : "Sonnet",
+                                    },
+                                  }
+                                : {}),
+                              hostId: HOST_ID,
+                            }}
+                            viewTabId="tab-unlabelled-closed"
+                            tileId="pane-unlabelled-closed"
+                            isActive
+                          />
+                        </div>
+                      </RestoredPane>
                       <Toaster />
                     </TabHostProvider>
                   </EpicSessionContext>

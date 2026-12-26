@@ -33,6 +33,7 @@ import type {
   BrowserViewEnsureTab,
   BrowserViewNativeTabTransfer,
   BrowserViewOrphanTabRelease,
+  BrowserViewTypedAddressLogins,
   BrowserViewPrimaryJarGate,
 } from "../../browser-view/browser-view-port";
 
@@ -370,6 +371,8 @@ export interface TabRecorder {
   }>;
   emitStatus: (change: BrowserViewNativeTabStatusChange) => void;
   emitTransferred: (transfer: BrowserViewNativeTabTransfer) => void;
+  /** The person types `url` in `tab`: the first stream that answers for it. */
+  typeAddress: BrowserViewTypedAddressLogins;
   readonly port: BrowserSessionsTabPort;
 }
 
@@ -380,6 +383,7 @@ export function createTabRecorder(): TabRecorder {
   const transferListeners = new Set<
     (transfer: BrowserViewNativeTabTransfer) => void
   >();
+  const typedAddressSources = new Set<BrowserViewTypedAddressLogins>();
   const recorder: TabRecorder = {
     ensured: [],
     accepted: [],
@@ -394,6 +398,13 @@ export function createTabRecorder(): TabRecorder {
     },
     emitTransferred: (transfer) => {
       for (const listener of transferListeners) listener(transfer);
+    },
+    typeAddress: (tab, url) => {
+      for (const source of typedAddressSources) {
+        const logins = source(tab, url);
+        if (logins !== null) return logins;
+      }
+      return null;
     },
     port: {
       ensureTab: (windowId, input) => {
@@ -440,6 +451,12 @@ export function createTabRecorder(): TabRecorder {
         transferListeners.add(listener);
         return () => {
           transferListeners.delete(listener);
+        };
+      },
+      onTypedAddress: (source) => {
+        typedAddressSources.add(source);
+        return () => {
+          typedAddressSources.delete(source);
         };
       },
     },

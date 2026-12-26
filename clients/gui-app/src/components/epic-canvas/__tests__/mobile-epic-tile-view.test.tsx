@@ -19,6 +19,10 @@ import {
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
+  EMPTY_CHAT_RECORD_REFS,
+  type ChatRecordRefs,
+} from "@/stores/epics/open-epic/chat-record-refs";
+import {
   EMPTY_CHAT_MIGRATION_SLICE,
   type ChatMigrationSlice,
 } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
@@ -357,11 +361,15 @@ const epicHandleMock = vi.hoisted(() => {
     deletedArtifacts: { allIds: never[]; byId: Record<string, never> };
     readonly chatMigration: ChatMigrationSlice;
     readonly chatRetractions: Record<string, never>;
+    readonly chatRecordRefs: ChatRecordRefs;
   } = {
     chats: { allIds: [], byId: {} },
     artifacts: { allIds: [], byId: {} },
     deletedArtifacts: { allIds: [], byId: {} },
     chatRetractions: {},
+    get chatRecordRefs() {
+      return EMPTY_CHAT_RECORD_REFS;
+    },
     get chatMigration() {
       return EMPTY_CHAT_MIGRATION_SLICE;
     },

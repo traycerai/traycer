@@ -11,12 +11,13 @@ import { installFrameReader } from "./support/painted-frames";
 const PEEK_PX = 72;
 const SLACK_PX = 2;
 /** Five new replies of six paragraphs each: far taller than the transcript. */
-const TALL = "botSends=8&botSendLines=6&unseenSends=5";
+const TALL = "exactUnread=1&botSends=8&botSendLines=6&unseenSends=5";
 /** Two new one-line replies: both fit on the screen at the end. */
 const SHORT = "botSends=3&botSendLines=1&unseenSends=2";
 /** 25 new replies under a tail snapshot that holds less than a screen. */
 const PAST_THE_TAIL =
   "botSends=30&botSendLines=6&unseenSends=25&tailBytes=3000";
+const PAST_THE_TAIL_UNSEEN = { first: 5, last: 29 };
 const FIRST_UNSEEN_ROW = "assistant:turn-bot-send-5";
 /** The person's message the saved place names, and its top under the view's. */
 const SAVED_ROW = "message-20";
@@ -74,6 +75,52 @@ async function expectLandedOnNewLine(page: Page): Promise<void> {
 }
 
 const chip = (page: Page) => page.locator("[data-chat-unread-chip]");
+
+interface Sends {
+  readonly first: number;
+  readonly last: number;
+}
+
+/** What the chip says, the new replies that are loaded, and whether every row
+ *  of the conversation is. */
+function readChip(page: Page, sends: Sends) {
+  return page.evaluate(({ first, last }) => {
+    const probe = window.__chatScrollProbe;
+    const range = probe.hydratedRange();
+    const loaded = (at: number | null): boolean =>
+      at !== null &&
+      (range?.spans ?? []).some(
+        (span) => at >= span.fromOrdinal && at < span.toOrdinal,
+      );
+    return {
+      label: document.querySelector("[data-chat-unread-chip]")?.textContent,
+      loadedRows: Array.from(
+        { length: last - first + 1 },
+        (_unused, offset) =>
+          `assistant:turn-bot-send-${String(first + offset)}`,
+      ).filter((row) => loaded(probe.ordinalOf(row))),
+      everyRow:
+        range !== null &&
+        Array.from({ length: range.rowCount }, (_unused, at) => at).every(
+          loaded,
+        ),
+    };
+  }, sends);
+}
+
+/**
+ * The chip counts the new replies that are loaded. While any row is not
+ * loaded it says there may be more, wherever that row stands: an earlier
+ * turn can hold a later send.
+ */
+async function expectChipCountsLoaded(page: Page, sends: Sends): Promise<void> {
+  await expect(async () => {
+    const { label, loadedRows, everyRow } = await readChip(page, sends);
+    expect(label).toBe(
+      `${String(loadedRows.length)}${everyRow ? "" : "+"} new`,
+    );
+  }).toPass({ timeout: 10_000 });
+}
 
 for (const view of ["bots", "detailed"]) {
   test(`${view} opens at the newest reply and follows the end until a chip press`, async ({
@@ -205,8 +252,8 @@ test("when the loaded replies fit, loading earlier ones keeps the end until a ch
   expect(beforePress.mode).toBe("following-end");
   expect(beforePress.fromEnd).toBeLessThanOrEqual(1);
   await page.evaluate(() => window.__chatScrollProbe.holdRanges());
-  const knownCount = Number.parseInt(await chip(page).innerText(), 10);
-  const knownRow = `assistant:turn-bot-send-${String(30 - knownCount)}`;
+  // The loaded replies can stand in two runs with a gap between them.
+  const [knownRow] = (await readChip(page, PAST_THE_TAIL_UNSEEN)).loadedRows;
   await chip(page).click();
 
   const lineRow = () =>
@@ -229,36 +276,7 @@ test("when the loaded replies fit, loading earlier ones keeps the end until a ch
     .toBe("following-end");
   await settle(page, 12);
   await expect(chip(page)).toBeVisible();
-  // The count covers loaded rows, so what the label may claim depends on
-  // whether any row from the first new reply on is still not loaded.
-  const atEnd = await page.evaluate((row) => {
-    const probe = window.__chatScrollProbe;
-    const range = probe.hydratedRange();
-    return {
-      from: probe.ordinalOf(row),
-      rowCount: range?.rowCount ?? 0,
-      spans: range?.spans ?? [],
-      label: document.querySelector("[data-chat-unread-chip]")?.textContent,
-    };
-  }, FIRST_UNSEEN_ROW);
-  const loaded = (at: number): boolean =>
-    atEnd.spans.some((span) => at >= span.fromOrdinal && at < span.toOrdinal);
-  const from = atEnd.from ?? Number.NaN;
-  const allLoaded = Array.from(
-    { length: atEnd.rowCount - from },
-    (_unused, offset) => from + offset,
-  ).every(loaded);
-  test.info().annotations.push({
-    type: "chip",
-    description: `${String(atEnd.label)}, all loaded ${String(allLoaded)}, spans ${JSON.stringify(atEnd.spans)}`,
-  });
-  const floor = Number(/^(\d+)\+ new$/.exec(atEnd.label ?? "")?.[1]);
-  expect(
-    allLoaded
-      ? atEnd.label === "25 new"
-      : Number.isInteger(floor) && floor >= 1 && floor < 25,
-    `label ${String(atEnd.label)}, all loaded ${String(allLoaded)}`,
-  ).toBe(true);
+  await expectChipCountsLoaded(page, PAST_THE_TAIL_UNSEEN);
 });
 
 const LONG_CHAT =
@@ -556,4 +574,443 @@ test("a page arriving during the chip jump keeps the landed reply still", async 
   const tops = await recording.evaluate((finish) => finish());
   expect(tops.length).toBeGreaterThan(1);
   expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
+});
+
+for (const view of ["bots", "detailed"]) {
+  test(`${view} takes the first press straight to reply 50 of 500, outside the loaded tail`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&exactUnread=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000${view === "bots" ? "&focusedIndex=1" : ""}`,
+    );
+    await expect(chip(page)).toHaveText("450 new");
+    expect((await settle(page, 12)).mode).toBe("following-end");
+    const before = await page.evaluate(() => {
+      const probe = window.__chatScrollProbe;
+      const at = probe.ordinalOf("assistant:turn-bot-send-50");
+      if (at === null) throw new Error("Missing target");
+      return {
+        at,
+        requests: probe.frameLog().length,
+        spans: probe.hydratedRange()?.spans ?? [],
+      };
+    });
+    expect(before.spans.length).toBeGreaterThan(0);
+    expect(before.spans.every((span) => span.fromOrdinal > before.at)).toBe(
+      true,
+    );
+    // Ensure the cold target mounts before its neighbours. It can
+    // carry a day heading for just its first paint.
+    await page.evaluate(() =>
+      window.__chatScrollProbe.setHydrationLatency(250),
+    );
+    await installFrameReader(page);
+    const recording = await page.evaluateHandle(() => {
+      const frames: (number | null)[] = [];
+      const stop = window.__inEveryFrame((frame) => {
+        const view = document.querySelector(
+          '[data-testid="chat-messages-scroll"]',
+        );
+        const line = view?.querySelector(
+          '[data-row-key="assistant:turn-bot-send-50"] [data-unread-divider]',
+        );
+        const box = view?.getBoundingClientRect();
+        const top = line?.getBoundingClientRect().top;
+        frames[frame] =
+          box && top !== undefined && top >= box.top && top < box.bottom
+            ? top - box.top
+            : null;
+      });
+      return () => {
+        stop();
+        return frames;
+      };
+    });
+    await chip(page).click();
+    // Once the preceding reply arrives the jump target can lose its day
+    // heading. Measure until that change has actually reached the list.
+    await page.waitForFunction(
+      (at) =>
+        window.__chatScrollProbe
+          .hydratedRange()
+          ?.spans.some((span) => span.fromOrdinal < at && span.toOrdinal > at),
+      before.at,
+    );
+    await expectLandedOnNewLine(page);
+    const frames = await recording.evaluate((finish) => finish());
+    const first = frames.findIndex((y) => typeof y === "number");
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(frames.length - first).toBeGreaterThan(1);
+    expect(
+      frames
+        .slice(first)
+        .every((y) => y !== null && Math.abs(y - PEEK_PX) <= 1),
+    ).toBe(true);
+    await expect(
+      page.locator(
+        '[data-row-key="assistant:turn-bot-send-50"] [data-unread-divider]',
+      ),
+    ).toHaveCount(1);
+    const log = await page.evaluate(() => window.__chatScrollProbe.frameLog());
+    expect(log.filter((line) => line === "unreadReplies")).toHaveLength(1);
+    expect(
+      log.slice(before.requests).find((line) => line.includes("loadRange ")),
+    ).toContain(`[${String(before.at)},${String(before.at)}]`);
+  });
+}
+
+test("a press before the count arrives waits for the first unread reply", async ({
+  page,
+}) => {
+  await open(
+    page,
+    "exactUnread=1&holdUnread=1&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
+  );
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await chip(page).click();
+  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expect(
+    page.locator(
+      '[data-row-key="assistant:turn-bot-send-50"] [data-unread-divider]',
+    ),
+  ).toHaveCount(1);
+  await expectLandedOnNewLine(page);
+});
+
+test("an unknown host answer keeps the loaded count and its plus sign", async ({
+  page,
+}) => {
+  await open(
+    page,
+    "exactUnread=1&unknownUnread=1&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
+  );
+  await expect(chip(page)).toBeVisible();
+  await settle(page, 12);
+  await expectChipCountsLoaded(page, { first: 50, last: 499 });
+});
+
+test("switching views before the answer keeps the opening receipt", async ({
+  page,
+}) => {
+  await open(
+    page,
+    "exactUnread=1&holdUnread=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
+  );
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await page.evaluate(() => window.__burstProbe.setView("detailed"));
+  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expect(chip(page)).toHaveText("450 new");
+  expect((await settle(page, 12)).mode).toBe("following-end");
+  await chip(page).click();
+  await expectLandedOnNewLine(page);
+  await expect(
+    page.locator(
+      '[data-row-key="assistant:turn-bot-send-50"] [data-unread-divider]',
+    ),
+  ).toHaveCount(1);
+});
+
+test("reader motion cancels a press while the first unread row is loading", async ({
+  page,
+}) => {
+  await open(
+    page,
+    "exactUnread=1&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
+  );
+  await expect(chip(page)).toHaveText("450 new");
+  await settle(page, 12);
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+  await chip(page).click();
+  await page.waitForFunction(() =>
+    window.__chatScrollProbe
+      .frameLog()
+      .some((line) => line.includes("loadRange ") && line.endsWith("[90,90]")),
+  );
+  await page.keyboard.press("PageUp");
+  const reader = await settle(page, 12);
+  expect(reader.fromEnd).toBeGreaterThan(1);
+  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  await page.waitForFunction(() =>
+    window.__chatScrollProbe
+      .frameLog()
+      .some((line) => line.includes("range ") && line.endsWith("[90,91)")),
+  );
+  const after = await settle(page, 12);
+  expect(Math.abs(after.fromEnd - reader.fromEnd)).toBeLessThanOrEqual(1);
+  await expect(chip(page)).toHaveText("450 new");
+});
+
+declare global {
+  interface Window {
+    readonly __unreadProbe: {
+      reconnect(): void;
+      queued(): number;
+      answer(offset: number): void;
+      held(): readonly number[];
+      unavailable(): readonly string[];
+    };
+  }
+}
+
+const COLD_UNREAD =
+  "exactUnread=1&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000";
+const COLD_ROW = "assistant:turn-bot-send-50";
+
+test("a queued press survives reconnect and ignores the old stream's answer", async ({
+  page,
+}) => {
+  await open(page, COLD_UNREAD + "&holdUnread=1");
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await settle(page, 12);
+  await chip(page).click();
+  await page.evaluate(() => window.__unreadProbe.reconnect());
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 2);
+  // The old stream names reply 51. Only the replacement may navigate.
+  await page.evaluate(() => window.__unreadProbe.answer(1));
+  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expect(
+    page.locator(
+      '[data-row-key="assistant:turn-bot-send-50"] [data-unread-divider]',
+    ),
+  ).toHaveCount(1);
+  await expectLandedOnNewLine(page);
+  const reads = await page.evaluate(() => window.__chatScrollProbe.frameLog());
+  expect(reads.filter((line) => line.endsWith("[91,91]"))).toHaveLength(0);
+  expect(reads.filter((line) => line.endsWith("[90,90]"))).toHaveLength(1);
+});
+
+for (const when of ["before", "after"]) {
+  test(`the first unread row is unavailable ${when} the press`, async ({
+    page,
+  }) => {
+    await open(
+      page,
+      COLD_UNREAD + "&incompleteRow=" + encodeURIComponent(COLD_ROW),
+    );
+    await expect(chip(page)).toHaveText("450 new");
+    await settle(page, 12);
+    const at = await page.evaluate(
+      (row) => window.__chatScrollProbe.ordinalOf(row),
+      COLD_ROW,
+    );
+    if (at === null) throw new Error("Missing target");
+    if (when === "before") {
+      await page.evaluate(
+        (ordinal) => window.__chatScrollProbe.holdOrdinal(ordinal),
+        at,
+      );
+      await page.waitForFunction(
+        (row) => window.__unreadProbe.unavailable().includes(row),
+        COLD_ROW,
+      );
+      await page.evaluate(() => window.__chatScrollProbe.holdOrdinal(null));
+    } else {
+      await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+    }
+    await chip(page).click();
+    if (when === "after") {
+      await page.waitForFunction(
+        (ordinal) => window.__unreadProbe.held().includes(ordinal),
+        at,
+      );
+      await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+      await page.waitForFunction(
+        (row) => window.__unreadProbe.unavailable().includes(row),
+        COLD_ROW,
+      );
+    }
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+    expect(
+      await page.evaluate(() => window.__unreadProbe.held()),
+    ).not.toContain(at);
+  });
+}
+
+async function reindexWhileWaitingForReply(page: Page): Promise<void> {
+  await settle(page, 12);
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+  await chip(page).click();
+  await page.waitForFunction(() => window.__unreadProbe.held().includes(90));
+  // Removing the first turn moves the same reply back two positions.
+  // Neither the original read nor its replacement has answered yet.
+  await page.evaluate(() => window.__chatScrollProbe.dropTurn(0));
+  await page.waitForFunction(
+    (row) => window.__chatScrollProbe.ordinalOf(row) === 88,
+    COLD_ROW,
+  );
+}
+
+async function moveFirstUnreadDuringJump(
+  page: Page,
+  view: string,
+): Promise<void> {
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&exactUnread=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000${view === "bots" ? "&focusedIndex=1" : ""}`,
+  );
+  await expect(chip(page)).toHaveText("450 new");
+  await reindexWhileWaitingForReply(page);
+  await expect(chip(page)).toHaveText("450 new");
+  await expect
+    .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+    .toEqual([88]);
+}
+
+for (const view of ["bots", "detailed"]) {
+  test(`${view} follows the first unread reply when its ordinal changes during the jump`, async ({
+    page,
+  }) => {
+    await moveFirstUnreadDuringJump(page, view);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await expectLandedOnNewLine(page);
+    await expect(
+      page.locator(
+        '[data-row-key="assistant:turn-bot-send-50"] [data-unread-divider]',
+      ),
+    ).toHaveCount(1);
+    await expect
+      .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+      .toEqual([]);
+  });
+}
+
+test("cancelling after the ordinal changes releases the replacement hold", async ({
+  page,
+}) => {
+  await moveFirstUnreadDuringJump(page, "bots");
+  await page.keyboard.press("PageUp");
+  await expect
+    .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+    .toEqual([]);
+  const reader = await settle(page, 12);
+  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  const after = await settle(page, 12);
+  expect(Math.abs(after.fromEnd - reader.fromEnd)).toBeLessThanOrEqual(1);
+  await expect(chip(page)).toHaveText("450 new");
+});
+
+// Replies 50 through 60 are unread. Every loaded reply is newer than
+// the opening receipt, so there is no provisional line during a recount.
+async function recountWithoutDivider(page: Page, view: string): Promise<void> {
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&exactUnread=1&holdUnread=1&botSends=500&botSendLines=3&unseenSends=450&unreadThrough=60&tailBytes=22000${view === "bots" ? "&focusedIndex=1" : ""}`,
+  );
+  await page.getByTestId("chat-messages-scroll").waitFor();
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await expect(chip(page)).toHaveText("11 new");
+  await reindexWhileWaitingForReply(page);
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+  await expect(chip(page)).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+    .toEqual([]);
+}
+
+test.describe("recount without a loaded unread reply", () => {
+  for (const view of ["bots", "detailed"]) {
+    test(`${view} keeps the press through a recount`, async ({ page }) => {
+      await recountWithoutDivider(page, view);
+      await page.evaluate(() => window.__unreadProbe.answer(0));
+      await expect(chip(page)).toHaveText("11 new");
+      await expect
+        .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+        .toEqual([88]);
+      await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+      await expectLandedOnNewLine(page);
+      await expect(
+        page.locator(`[data-row-key="${COLD_ROW}"] [data-unread-divider]`),
+      ).toHaveCount(1);
+      await expect
+        .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+        .toEqual([]);
+    });
+  }
+
+  test("reader input cancels the press", async ({ page }) => {
+    await recountWithoutDivider(page, "bots");
+    // Finish rebuilding the list so the reader can scroll a real tail.
+    // The independent count request remains held until after the gesture.
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await page.waitForFunction(
+      () => window.__chatScrollProbe.windowState()?.skeletonComplete,
+    );
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+    await page.keyboard.press("PageUp");
+    const reader = await settle(page, 12);
+    expect(reader.fromEnd).toBeGreaterThan(1);
+    await page.evaluate(() => window.__unreadProbe.answer(0));
+    await expect(chip(page)).toHaveText("11 new");
+    const after = await settle(page, 12);
+    expect(Math.abs(after.fromEnd - reader.fromEnd)).toBeLessThanOrEqual(1);
+    expect(after.reading?.messageId).toEqual(reader.reading?.messageId);
+    expect(await page.evaluate(() => window.__unreadProbe.held())).toEqual([]);
+    expect(
+      await page.evaluate(() =>
+        window.__chatScrollProbe
+          .frameLog()
+          .some(
+            (line) => line.includes("loadRange ") && line.endsWith("[88,88]"),
+          ),
+      ),
+    ).toBe(false);
+  });
+
+  test("a definitive zero ends the jump", async ({ page }) => {
+    await recountWithoutDivider(page, "detailed");
+    // No replies remain in the interval. A later reindex must not revive
+    // this press even if the original reply becomes unread again.
+    await page.evaluate(() => window.__unreadProbe.answer(11));
+    await settle(page, 12);
+    await expect(chip(page)).toHaveCount(0);
+    await page.evaluate(() => window.__chatScrollProbe.dropTurn(1));
+    await page.waitForFunction(
+      (row) =>
+        window.__chatScrollProbe.ordinalOf(row) === 86 &&
+        window.__unreadProbe.queued() === 1,
+      COLD_ROW,
+    );
+    await page.evaluate(() => window.__unreadProbe.answer(0));
+    await expect(chip(page)).toHaveText("11 new");
+    expect(await page.evaluate(() => window.__unreadProbe.held())).toEqual([]);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  });
+
+  test("loading the row early still waits for confirmation", async ({
+    page,
+  }) => {
+    await recountWithoutDivider(page, "bots");
+    await page.evaluate(() => {
+      window.__chatScrollProbe.holdOrdinal(88);
+      window.__chatScrollProbe.releaseRanges();
+    });
+    await page.waitForFunction(() =>
+      window.__chatScrollProbe
+        .hydratedRange()
+        ?.spans.some((span) => span.fromOrdinal <= 88 && span.toOrdinal > 88),
+    );
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+    await page.evaluate(() => window.__unreadProbe.answer(0));
+    await expectLandedOnNewLine(page);
+    await page.evaluate(() => window.__chatScrollProbe.holdOrdinal(null));
+  });
+
+  test("a different first reply ends the jump", async ({ page }) => {
+    await recountWithoutDivider(page, "detailed");
+    await page.evaluate(() => window.__unreadProbe.answer(1));
+    await expect(chip(page)).toHaveText("10 new");
+    expect(await page.evaluate(() => window.__unreadProbe.held())).toEqual([]);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+    await expect(chip(page)).toHaveText("10 new");
+  });
 });

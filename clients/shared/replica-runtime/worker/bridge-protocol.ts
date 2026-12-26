@@ -232,11 +232,14 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * Version 38 adds `taskStateSelectionSupported` to the bootstrap, the page's
  * answer for the worker's lane selection.
  *
- * Version 39 adds `fieldValues` to `main/write-command`: what a lane write's
+ * Version 39 adds `apply-unlisted-chat-rows`. An older worker throws on the
+ * unknown command, which is fatal for the runtime.
+ *
+ * Version 40 adds `fieldValues` to `main/write-command`: what a lane write's
  * field may show with no peer's edit, for main to judge the write on. Its
  * failed reply gains `mayHaveRun` and `attemptDidNotRun`.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 39;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 40;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -692,6 +695,26 @@ export type ConfirmedChatMutation =
       readonly chatId: string;
     };
 
+/** One held chat row, by its full identity. */
+export interface ChatRowIdentity {
+  readonly ownerUserId: string;
+  readonly originHostId: string;
+  readonly chatId: string;
+}
+
+/**
+ * A change to the rows held beside the task's chat list. A list answer that
+ * leaves such a row out does not end it.
+ */
+export interface UnlistedChatRows {
+  /** Rows reads by id brought. */
+  readonly read: readonly CompatibleChatRecordSummary[];
+  /** Rows held now that the next list answer leaves out. */
+  readonly kept: readonly ChatRowIdentity[];
+  /** Rows that go. That is no word on whether their chats still exist. */
+  readonly ended: readonly ChatRowIdentity[];
+}
+
 export interface ArtifactPublishedSeqDemand {
   readonly docGuid: string;
   readonly minPublishedSeq: number;
@@ -805,6 +828,7 @@ export interface RuntimeCommandMap {
   };
   "apply-chat-record-deltas": { readonly deltas: readonly ChatRecordDelta[] };
   "apply-confirmed-chat-mutation": { readonly mutation: ConfirmedChatMutation };
+  "apply-unlisted-chat-rows": { readonly change: UnlistedChatRows };
   "mark-chat-records-authoritative": Record<string, never>;
   "mark-chat-records-not-authoritative": Record<string, never>;
   /**
@@ -894,6 +918,7 @@ const RUNTIME_COMMAND_COVERAGE: {
   "apply-chat-record-touches": true,
   "apply-chat-record-deltas": true,
   "apply-confirmed-chat-mutation": true,
+  "apply-unlisted-chat-rows": true,
   "mark-chat-records-authoritative": true,
   "mark-chat-records-not-authoritative": true,
   "begin-pending-chat-creation": true,

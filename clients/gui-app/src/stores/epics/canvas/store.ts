@@ -111,6 +111,7 @@ import {
   openTileInSidePane,
   openTileInBotsPane,
   seedBotTabs,
+  withFixedChatPane,
   withLegacyTaskPaneRoles,
   evictTileWithoutClosing,
   promotePreviewTile,
@@ -163,6 +164,7 @@ import {
   collectPanes,
   findPaneById,
   paneRemovalDissolveHandoffTargets,
+  replacePane,
   resolveActivePaneTab,
   type TilePaneRole,
 } from "@/stores/epics/canvas/tile-tree";
@@ -519,7 +521,11 @@ export interface EpicCanvasStore {
    * available for reopen. Use `discardTabState` when the tab record must be
    * permanently deleted.
    */
-  closeTab: (tabId: string) => void;
+  closeTab: (
+    request:
+      | string
+      | { readonly tabId: string; readonly nextActiveTabId: string | null },
+  ) => void;
   /**
    * Permanently remove all tabs for deleted or inaccessible epics, including
    * hidden preserved tabs that are no longer in `openTabOrder`.
@@ -620,6 +626,12 @@ export interface EpicCanvasStore {
   stampLegacyTaskPanesInTab: (
     tabId: string,
     roleOfChat: (chatId: string) => TilePaneRole | null,
+  ) => void;
+  /** Put the chat `node` names in the tab's fixed pane (`withFixedChatPane`). */
+  fixChatPaneInTab: (
+    tabId: string,
+    node: EpicCanvasTileRef,
+    isBot: (chatId: string) => boolean,
   ) => void;
   prepareOpenTileInTabFocusTarget: (
     tabId: string,
@@ -1850,7 +1862,18 @@ function withMembersClosedInOnePane(
         );
   if (canvas === undefined || pane === undefined) return null;
   const ids = pane.tabInstanceIds.filter((id) => members.has(id));
-  const after = closeRequestedTabs(canvas, pane.id, ids, (requested) =>
+  // A fixed pane goes with its chat: a close leaves it, with nothing to draw.
+  const closable =
+    canvas.root === null || pane.fixed !== true
+      ? canvas
+      : {
+          ...canvas,
+          root: replacePane(canvas.root, pane.id, (current) => ({
+            ...current,
+            fixed: undefined,
+          })),
+        };
+  const after = closeRequestedTabs(closable, pane.id, ids, (requested) =>
     ids.reduce((next, id) => closeTileTab(next, pane.id, id), requested),
   );
   if (after === canvas) return null;
@@ -2451,7 +2474,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               : [...state.openTabOrder, tab.tabId],
           }));
         },
-        closeTab: (tabId) => {
+        closeTab: (request) => {
+          const tabId = typeof request === "string" ? request : request.tabId;
           if (isTabCloseLocked({ kind: "epic", id: tabId })) return;
           const prior = get();
           const closing = prior.tabsById[tabId];
@@ -2484,10 +2508,16 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             const openTabOrder = state.openTabOrder.filter(
               (id) => id !== tabId,
             );
-            const activeTabId =
-              state.activeTabId === tabId
-                ? nextOpenTabAfterClose(state.openTabOrder, tabId)
-                : state.activeTabId;
+            let activeTabId = state.activeTabId;
+            if (activeTabId === tabId) {
+              if (typeof request === "string") {
+                activeTabId = nextOpenTabAfterClose(state.openTabOrder, tabId);
+              } else {
+                const next = request.nextActiveTabId;
+                activeTabId =
+                  next !== null && openTabOrder.includes(next) ? next : null;
+              }
+            }
             // The tab record stays untouched in `tabsById` (preserved for reopen);
             // hiding only updates order/active/recent pointers.
             return {
@@ -2923,6 +2953,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               withLegacyTaskPaneRoles(canvas, roleOfChat),
+            ),
+          );
+        },
+
+        fixChatPaneInTab: (tabId, node, isBot) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              withFixedChatPane(canvas, node, isBot),
             ),
           );
         },
@@ -4613,6 +4651,53 @@ export function persistChatTileTitle(
           },
         };
       }),
+    undefined,
+    undefined,
+  );
+}
+
+/** A display hint belongs to the tab that saw the exact catalog row. */
+export function saveChatModelLabel(
+  scope: {
+    readonly tabId: string;
+    readonly instanceId: string;
+    readonly chatId: string;
+    readonly hostId: string;
+    readonly owner: string;
+  },
+  modelLabel: { readonly key: string; readonly label: string },
+): void {
+  const { tabId, instanceId, chatId, hostId, owner } = scope;
+  setGuardedCanvasState(
+    (state) => {
+      const canvas = state.canvasByTabId[tabId];
+      const tile = canvas?.tilesByInstanceId[instanceId];
+      if (
+        !canvas ||
+        tile?.type !== "chat" ||
+        tile.id !== chatId ||
+        tile.hostId !== hostId ||
+        (tile.ownerUserId !== undefined && tile.ownerUserId !== owner)
+      )
+        return state;
+      if (
+        tile.modelLabel?.key === modelLabel.key &&
+        tile.modelLabel.label === modelLabel.label
+      )
+        return state;
+      return {
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [tabId]: {
+            ...canvas,
+            tilesByInstanceId: {
+              ...canvas.tilesByInstanceId,
+              [instanceId]: { ...tile, modelLabel },
+            },
+          },
+        },
+      };
+    },
     undefined,
     undefined,
   );

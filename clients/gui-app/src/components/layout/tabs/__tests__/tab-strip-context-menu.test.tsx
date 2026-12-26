@@ -33,6 +33,7 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import * as routing from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -206,6 +207,7 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     vi.restoreAllMocks();
     pinSupportState.supportedByHostId.clear();
     pinSupportState.askedHostIds.length = 0;
+    useAuthStore.getState().setSignedOut();
   });
 
   it("disables Pin from the live session pause state even when task context says cloud and unpinned", async () => {
@@ -413,6 +415,48 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     expect(screen.queryByText(formatChordForDisplay("mod+alt+r"))).toBeNull();
     expect(screen.getByTestId("tab-reopen-closed")).not.toBeNull();
     view.unmount();
+  });
+
+  it("offers Duplicate Tab on an ordinary task's tab but not on the assistant task's", async () => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+    const openMenu = (tab: HeaderTab) =>
+      renderWithQueryClient(
+        <ContextMenu open>
+          <ContextMenuTrigger>Open menu</ContextMenuTrigger>
+          <TabContextMenuContent
+            tab={tab}
+            canClose
+            canCloseOtherTabs
+            canOpenInNewWindow={false}
+            canEditTitle={false}
+            taskPinnedState={null}
+            isTaskPinPending={false}
+            onClose={() => undefined}
+            onCloseOtherTabs={() => undefined}
+            onDuplicateTab={() => undefined}
+            onOpenInNewWindow={() => undefined}
+            onSplitCommand={() => undefined}
+            onEditTitle={() => undefined}
+            onSetTaskPinned={() => undefined}
+          />
+        </ContextMenu>,
+      );
+    const assistant = openMenu({
+      ...DUPLICATABLE_TAB,
+      epicId: assistantTaskIdFor("user-1"),
+    });
+    await screen.findByRole("menuitem", { name: /^Close Tab(?!s)/ });
+    expect(screen.queryByText("Duplicate Tab")).toBeNull();
+    assistant.unmount();
+
+    openMenu(DUPLICATABLE_TAB);
+    expect(await screen.findByText("Duplicate Tab")).not.toBeNull();
   });
 });
 

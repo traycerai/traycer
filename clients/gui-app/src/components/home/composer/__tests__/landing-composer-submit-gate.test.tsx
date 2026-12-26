@@ -1260,7 +1260,7 @@ function StagedHostChip(): ReactElement {
     surface: {
       surfaceKey: "landing:window-test",
       task: null,
-      openTerminalInstead: null,
+      stageAction: null,
     },
     memoryHostId: "host-test",
     hosts: CHIP_HOSTS,

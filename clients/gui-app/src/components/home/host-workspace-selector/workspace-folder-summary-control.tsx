@@ -128,6 +128,19 @@ function useWorkspaceRefreshUi(
   };
 }
 
+// An inherited folder still owns the summary while its name is loading.
+function canOfferRecentFolders(props: {
+  readonly items: ReadonlyArray<WorkspaceRunItem>;
+  readonly inheritedFolder?: string | null | undefined;
+  readonly bindingResolved: boolean;
+}): boolean {
+  return (
+    props.items.length === 0 &&
+    props.bindingResolved &&
+    (props.inheritedFolder ?? null) === null
+  );
+}
+
 export function WorkspaceFolderSummaryControl(props: {
   readonly onFirstTaskSetupComplete?: () => void;
   readonly items: ReadonlyArray<WorkspaceRunItem>;
@@ -136,6 +149,7 @@ export function WorkspaceFolderSummaryControl(props: {
   readonly readOnlyNote?: string;
   readonly disabled?: boolean;
   readonly disabledReason?: string | null;
+  readonly inheritedFolder?: string | null | undefined;
   readonly bindingResolved: boolean;
   readonly addFolderPending: boolean;
   readonly addFolderDisabled: boolean;
@@ -163,7 +177,6 @@ export function WorkspaceFolderSummaryControl(props: {
   readonly recentWorkspaceCount: number;
   readonly moveToRecent: boolean;
 }) {
-  const itemCount = props.items.length;
   // The word folds away on a narrow composer, where the row this control
   // shares with its siblings has the least width to give. Outside a composer
   // the context reads wide, so the word stays.
@@ -232,6 +245,7 @@ export function WorkspaceFolderSummaryControl(props: {
         items={props.items}
         readOnly
         readOnlyNote={props.readOnlyNote}
+        inheritedFolder={props.inheritedFolder}
         bindingResolved={props.bindingResolved}
         draftPending={props.draftPending === true}
         className="max-w-full"
@@ -239,7 +253,7 @@ export function WorkspaceFolderSummaryControl(props: {
     );
   }
 
-  const emptyRecentTrigger = itemCount === 0 && props.bindingResolved;
+  const emptyRecentTrigger = canOfferRecentFolders(props);
   if (emptyRecentTrigger && props.recentWorkspaceCount === 0) {
     return (
       <AddFolderButton
@@ -271,6 +285,7 @@ export function WorkspaceFolderSummaryControl(props: {
       items={props.items}
       readOnly={false}
       disabled={summaryDisabled}
+      inheritedFolder={props.inheritedFolder}
       bindingResolved={props.bindingResolved}
       draftPending={props.draftPending === true}
       className="justify-start overflow-hidden"

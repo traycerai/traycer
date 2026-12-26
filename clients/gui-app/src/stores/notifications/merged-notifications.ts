@@ -183,6 +183,10 @@ export interface MergedNotificationRow {
    * cloud presentation, else its payload), so a row from another host never
    * takes a name from this host's store. Absent or `null` when it names none. */
   readonly filedChatTitle?: string | null;
+  /** The task and chat a host or cloud row is about, from the row itself
+   * rather than its payload, so a payload this build cannot read still names
+   * them. Absent on every other row, whose payload names them. */
+  readonly entity?: HostNotificationsEntityRef | null;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
   readonly severity: HostNotificationSeverity;
@@ -665,6 +669,19 @@ const blockingCount = weakMapMemoize(
     }).length,
 );
 
+/**
+ * The kind the filter reads a row as. A prompt the person has answered asks
+ * nothing more of them, so it filters as Done and Needs action lists only
+ * what still waits.
+ */
+function filteredSeverityOf(
+  row: MergedNotificationRow,
+): HostNotificationSeverity {
+  return row.severity === "needs_action" && row.resolvedAt !== null
+    ? "done"
+    : row.severity;
+}
+
 interface AttentionOrderEntry {
   readonly row: MergedNotificationRow;
   readonly tier: NotificationAttentionTier;
@@ -689,7 +706,10 @@ const attentionIds = weakMapMemoize(
   ) => {
     const attentionRows: AttentionOrderEntry[] = [];
     for (const row of rows) {
-      if (!severities.has(row.severity) || !categories.has(row.category)) {
+      if (
+        !severities.has(filteredSeverityOf(row)) ||
+        !categories.has(row.category)
+      ) {
         continue;
       }
       const classification = classifyNotificationLifecycle(row);
@@ -794,7 +814,7 @@ const recentIds = weakMapMemoize(
       .filter(
         (row) =>
           classifyNotificationLifecycle(row).section === "recent" &&
-          severities.has(row.severity) &&
+          severities.has(filteredSeverityOf(row)) &&
           categories.has(row.category) &&
           (!unreadOnly || row.readAt === null),
       )
@@ -3005,6 +3025,7 @@ const rowFromHostEntryForOrigin = weakMapMemoize(
       chatSender,
       skippable: isSkippableReply(known),
       filedChatTitle: promptChatTitleOfKnown(known),
+      entity: notificationEntityFromHostEntry(entry),
       hostKind: entry.kind,
       appLocalKind: null,
       severity: entry.severity,
@@ -3087,6 +3108,7 @@ export const rowFromCloudFeedRow = weakMapMemoize(function rowFromCloudFeedRow(
     filedChatTitle:
       nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
       promptChatTitleOfKnown(known),
+    entity: notificationEntityFromHostEntry(row.entry),
     hostKind: row.entry.kind,
     appLocalKind: null,
     severity: row.entry.severity,

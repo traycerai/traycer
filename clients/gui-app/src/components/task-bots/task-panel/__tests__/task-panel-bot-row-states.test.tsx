@@ -286,14 +286,17 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
       expect(drawnByTestId(row, "bot-needs-you-label")).toHaveLength(
         needsYou ? 1 : 0,
       );
-      expect(drawnByTestId(row, "side-tab-failed-chip")).toHaveLength(
+      expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(
         failed ? 1 : 0,
       );
-      // No digit anywhere on the line but in a resting bot's time.
+      for (const ping of drawnByTestId(row, "bot-failed-ping")) {
+        expect(ping.getAttribute("data-ping-count")).toBe("1");
+        expect(ping.querySelector(".sr-only")?.textContent).toBe("Failed");
+      }
+      // No digit on the line but the failed ping's one and a resting bot's time.
       for (const part of [
         ...drawnByTestId(row, "bot-activity-word"),
         ...drawnByTestId(row, "bot-needs-you-label"),
-        ...drawnByTestId(row, "side-tab-failed-chip"),
       ]) {
         expect(part.textContent).not.toMatch(/\d/);
       }
@@ -310,13 +313,13 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
 
     const word = onlyDrawn(row, "bot-activity-word");
     const label = onlyDrawn(row, "bot-needs-you-label");
-    const chip = onlyDrawn(row, "side-tab-failed-chip");
+    const ping = onlyDrawn(row, "bot-failed-ping");
     const follows = (first: Element, second: Element): boolean =>
       (first.compareDocumentPosition(second) &
         Node.DOCUMENT_POSITION_FOLLOWING) !==
       0;
     expect(follows(word, label)).toBe(true);
-    expect(follows(label, chip)).toBe(true);
+    expect(follows(label, ping)).toBe(true);
   });
 });
 
@@ -359,7 +362,7 @@ describe("a bot's resting words", () => {
 
     expect(activityWord(row)).toMatch(/^Idle · \S+/);
     expect(within(row).getByTestId("bot-needs-you-label")).toBeTruthy();
-    expect(onlyDrawn(row, "side-tab-failed-chip")).toBeTruthy();
+    expect(onlyDrawn(row, "bot-failed-ping")).toBeTruthy();
   });
 
   it("does not say Replied for a bot the person saw after its last move", () => {

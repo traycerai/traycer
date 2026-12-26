@@ -45,6 +45,7 @@ function createSource(
     applyChatRecordTouches: () => {},
     applyChatRecordDeltas: () => {},
     applyConfirmedChatMutation: () => {},
+    applyUnlistedChatRows: () => {},
     markChatRecordListAuthoritative: () => {},
     markChatRecordListNotAuthoritative: () => {},
     beginPendingChatCreation: () => {},

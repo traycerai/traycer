@@ -64,6 +64,12 @@ export interface CommGraphTimelineEpicState {
    * arriving row - the position it names is a row, and rows are not removed.
    */
   readonly returnCursor: CommGraphTimeCursor | null;
+  /**
+   * Rises each time the PERSON moves the cursor: a seek, a step, live, or back
+   * to the replay. A playback tick and a change of the rows leave it alone, so
+   * a reader of the rows can tell a jump from the feed moving under it.
+   */
+  readonly jumps: number;
 }
 
 const DEFAULT_EPIC_STATE: CommGraphTimelineEpicState = {
@@ -71,6 +77,7 @@ const DEFAULT_EPIC_STATE: CommGraphTimelineEpicState = {
   playing: false,
   speed: DEFAULT_SPEED,
   returnCursor: null,
+  jumps: 0,
 };
 
 interface CommGraphTimelineStore {
@@ -78,6 +85,11 @@ interface CommGraphTimelineStore {
     Record<string, CommGraphTimelineEpicState | undefined>
   >;
   readonly setCursor: (
+    epicId: string,
+    cursor: CommGraphTimeCursor | null,
+  ) => void;
+  /** `setCursor` for a move the person made themselves - see `jumps`. */
+  readonly jumpToCursor: (
     epicId: string,
     cursor: CommGraphTimeCursor | null,
   ) => void;
@@ -121,6 +133,13 @@ export const useCommGraphTimelineStore = create<CommGraphTimelineStore>(
       setCursor: (epicId, cursor) =>
         patch(epicId, (current) =>
           current.cursor === cursor ? null : { ...current, cursor },
+        ),
+
+      jumpToCursor: (epicId, cursor) =>
+        patch(epicId, (current) =>
+          current.cursor === cursor
+            ? null
+            : { ...current, cursor, jumps: current.jumps + 1 },
         ),
 
       setPlaying: (epicId, playing) =>
@@ -168,6 +187,10 @@ export function useCommGraphReturnCursor(
   return useCommGraphTimelineStore(
     (s) => readEpicState(s, epicId).returnCursor,
   );
+}
+
+export function useCommGraphJumps(epicId: string): number {
+  return useCommGraphTimelineStore((s) => readEpicState(s, epicId).jumps);
 }
 
 /** Imperative read for callbacks that must not subscribe (playback ticks). */

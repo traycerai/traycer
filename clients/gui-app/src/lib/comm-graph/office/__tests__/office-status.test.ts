@@ -332,6 +332,29 @@ describe("officeAgentStatuses", () => {
     }
   });
 
+  it("keeps an archived agent awaiting the answer it asked for", () => {
+    const statusAt = (
+      cursorMs: number | null,
+      events: ReadonlyArray<CommGraphEvent>,
+    ) =>
+      officeAgentStatuses({
+        agents: [ARCHIVED_ALPHA],
+        cursorMs,
+        events,
+        visibleAgentIds: BOTH_VISIBLE,
+        activityTiers: NO_TIERS,
+        attentionAgentIds: NO_ATTENTION,
+        failureAgentIds: NO_FAILURE,
+      }).get("alpha");
+    const asked = [event({ id: 1, timestamp: 100, expectReply: true })];
+
+    for (const cursorMs of [ARCHIVED_AT, null]) {
+      expect(statusAt(cursorMs, asked), String(cursorMs)).toBe("awaiting");
+      // The archive does apply at this moment; only the request outranks it.
+      expect(statusAt(cursorMs, []), String(cursorMs)).toBe("archived");
+    }
+  });
+
   it("has nothing to say about an agent that does not exist yet", () => {
     const statuses = officeAgentStatuses({
       agents: [ALPHA, BETA],

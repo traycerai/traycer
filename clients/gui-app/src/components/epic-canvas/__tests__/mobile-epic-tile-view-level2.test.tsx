@@ -33,6 +33,10 @@ import type {
   DeletedArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
 import type { ChatMigrationSlice } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import {
+  EMPTY_CHAT_RECORD_REFS,
+  type ChatRecordRefs,
+} from "@/stores/epics/open-epic/chat-record-refs";
 import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import type { OccupiedWriteFields } from "@/stores/epics/open-epic/write-field-key";
 import type {
@@ -123,6 +127,7 @@ const taskState = vi.hoisted(
   (): {
     chats: ChatsSlice;
     chatRetractions: Record<string, never>;
+    readonly chatRecordRefs: ChatRecordRefs;
     artifacts: ArtifactsSlice;
     deletedArtifacts: DeletedArtifactsSlice;
     chatMigration: ChatMigrationSlice;
@@ -131,6 +136,9 @@ const taskState = vi.hoisted(
   } => ({
     chats: { allIds: [], byId: {} },
     chatRetractions: {},
+    get chatRecordRefs() {
+      return EMPTY_CHAT_RECORD_REFS;
+    },
     artifacts: { allIds: [], byId: {} },
     deletedArtifacts: { allIds: [], byId: {} },
     chatMigration: {

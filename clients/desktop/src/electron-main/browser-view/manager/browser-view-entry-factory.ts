@@ -387,6 +387,14 @@ export class BrowserViewEntryFactory {
           if (isMainFrame) this.observeNavigation(entry, "commit");
           this.findClosedFrames(entry);
         },
+        // The page kept the person on it (`beforeunload`): the reload or load
+        // that asked is over, and Electron reports no other end for it.
+        "will-prevent-unload": (): void => {
+          if (!entry.identity.lifecycle.accepted) return;
+          if (entry.status !== "loading") return;
+          entry.requestedUrl = entry.currentUrl;
+          this.setStatus(entry, "ready", null);
+        },
         "did-stop-loading": (): void => {
           this.agentFocus.loadingStopped(entry);
           this.observeNavigation(entry, "stop");

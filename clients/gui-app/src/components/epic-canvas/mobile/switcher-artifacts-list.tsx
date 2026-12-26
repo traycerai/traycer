@@ -1212,6 +1212,7 @@ function SwitcherArtifactRow(props: SwitcherArtifactRowProps) {
                 kind="artifact"
                 nodeId={record.id}
                 name={record.name}
+                artifactType={record.type}
                 nameUnconfirmed={props.nameUnconfirmed}
                 rowBaseline={props.rowBaseline}
                 pressHandle={pressOpensMenu ? menuRef : null}

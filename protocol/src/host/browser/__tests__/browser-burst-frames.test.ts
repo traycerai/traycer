@@ -15,8 +15,9 @@ import {
   browserScreencastV211,
   browserScreencastV212,
   browserScreencastV213,
+  browserScreencastV214,
   BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
-  BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR,
+  BROWSER_SCREENCAST_LONG_TYPING_MINOR,
   browserSessionsServerFrameSchema,
   browserSessionsV20,
   browserSessionsV21,
@@ -101,7 +102,7 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
   it("advertises screencast 2.12 and sessions 2.12 while keeping earlier contracts", () => {
     const sessions = hostStreamRpcRegistry["browser.sessions"][2];
     const screencast = hostStreamRpcRegistry["browser.screencast"][2];
-    expect(sessions.latestMinor).toBe(14);
+    expect(sessions.latestMinor).toBe(15);
     expect(sessions.versions[0]?.contract).toBe(browserSessionsV20);
     expect(sessions.versions[1]?.contract).toBe(browserSessionsV21);
     expect(sessions.versions[2]?.contract).toBe(browserSessionsV22);
@@ -111,9 +112,7 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
     expect(sessions.versions[6]?.contract).toBe(browserSessionsV26);
     expect(sessions.versions[7]?.contract).toBe(browserSessionsV27);
     expect(sessions.versions[8]?.contract).toBe(browserSessionsV28);
-    expect(screencast.latestMinor).toBe(
-      BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR,
-    );
+    expect(screencast.latestMinor).toBe(BROWSER_SCREENCAST_LONG_TYPING_MINOR);
     expect(screencast.versions[0]?.contract).toBe(browserScreencastV20);
     expect(screencast.versions[1]?.contract).toBe(browserScreencastV21);
     expect(screencast.versions[2]?.contract).toBe(browserScreencastV22);
@@ -128,6 +127,7 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
     expect(screencast.versions[11]?.contract).toBe(browserScreencastV211);
     expect(screencast.versions[12]?.contract).toBe(browserScreencastV212);
     expect(screencast.versions[13]?.contract).toBe(browserScreencastV213);
+    expect(screencast.versions[14]?.contract).toBe(browserScreencastV214);
   });
 });
 

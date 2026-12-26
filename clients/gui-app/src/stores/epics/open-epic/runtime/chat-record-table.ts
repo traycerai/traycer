@@ -2,7 +2,10 @@ import {
   sessionKeyOf,
   sessionKeyPartsOf,
 } from "@traycer-clients/shared/replica-runtime";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ConfirmedChatMutation,
+  UnlistedChatRows,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * The host's store-backed chat records: this plane's answers to
  * `record-table.ts`, plus the pending-creation registry that is chats-only.
@@ -135,6 +138,8 @@ export interface ChatRecordTable {
   applyConfirmedMutation(
     mutation: ConfirmedChatMutation,
   ): ChatRecordPublication | null;
+  /** See {@link UnlistedChatRows}. */
+  applyUnlistedRows(change: UnlistedChatRows): ChatRecordPublication | null;
   beginPendingCreation(
     pending: PendingChatCreation,
   ): ChatRecordPublication | null;
@@ -237,6 +242,18 @@ function statesWatermark(
   record: CompatibleChatRecordSummary,
 ): record is StatedChatRecord {
   return record.ownerEpoch !== null;
+}
+
+/** Whether `record` is an older revision of the very copy `held` is. */
+function isOlderThanHeld(
+  record: StatedChatRecord,
+  held: HeldChatRecordRow | null,
+): boolean {
+  return (
+    held !== null &&
+    watermarkRank(record.ownerEpoch) === watermarkRank(held.ownerEpoch) &&
+    record.revision < held.revision
+  );
 }
 
 function holdChatRecord(
@@ -1418,6 +1435,33 @@ export function createChatRecordTable(
     return true;
   }
 
+  /** One row an answer about that chat alone brought. */
+  function landPointRead(
+    record: CompatibleChatRecordSummary,
+  ): ChatRecordPublication | null {
+    // An answer from a host that states no watermark is recorded nothing.
+    if (!statesWatermark(record)) return null;
+    const key = chatRefKey(record);
+    if (confirmedDeletions.has(key)) return null;
+    stampIfUnanswered();
+    const held = table.retainedRow(key);
+    if (isOlderThanHeld(record, held)) {
+      expirePendingCreationForRecord(record);
+      return published(table.republish());
+    }
+    const read = preserveEqualRevisionCreatorPointRead(
+      holdChatRecord(record),
+      held,
+      answeredForViewer === getCurrentUserId(),
+    );
+    return published(
+      table.applyPointRead({
+        ...read,
+        parentKind: pointReadParentKind(read, held),
+      }),
+    );
+  }
+
   return {
     retainedRowSize: () => table.retainedRowSize(),
     current: () => table.current(),
@@ -1485,34 +1529,7 @@ export function createChatRecordTable(
 
     applyConfirmedMutation: (mutation) => {
       observeViewer();
-      if (mutation.kind === "upsert") {
-        const record = mutation.record;
-        // An answer from a host that states no watermark is recorded nothing.
-        if (!statesWatermark(record)) return null;
-        const key = chatRefKey(record);
-        if (confirmedDeletions.has(key)) return null;
-        stampIfUnanswered();
-        const held = table.retainedRow(key);
-        if (
-          held !== null &&
-          watermarkRank(record.ownerEpoch) === watermarkRank(held.ownerEpoch) &&
-          record.revision < held.revision
-        ) {
-          expirePendingCreationForRecord(record);
-          return published(table.republish());
-        }
-        const read = preserveEqualRevisionCreatorPointRead(
-          holdChatRecord(record),
-          held,
-          answeredForViewer === getCurrentUserId(),
-        );
-        return published(
-          table.applyPointRead({
-            ...read,
-            parentKind: pointReadParentKind(read, held),
-          }),
-        );
-      }
+      if (mutation.kind === "upsert") return landPointRead(mutation.record);
       if (mutation.kind === "remote-archive") {
         const record = mutation.record;
         if (!statesWatermark(record)) return null;
@@ -1580,6 +1597,33 @@ export function createChatRecordTable(
         return published(table.removeRow(key));
       }
       return published(table.republish());
+    },
+
+    applyUnlistedRows: ({ read, kept, ended }) => {
+      observeViewer();
+      return published(
+        table.applyTogether(() => {
+          for (const row of ended) {
+            const key = chatRefKey(row);
+            pendingExternalConfirmation.delete(key);
+            table.removeRow(key);
+          }
+          for (const record of read) {
+            const key = chatRefKey(record);
+            // The full answer a snapshot would have been, unless it is older
+            // than the row held.
+            if (
+              statesWatermark(record) &&
+              !isOlderThanHeld(record, table.retainedRow(key))
+            ) {
+              pendingExternalConfirmation.delete(key);
+            }
+            landPointRead(record);
+            table.holdUnlisted(key);
+          }
+          for (const row of kept) table.holdUnlisted(chatRefKey(row));
+        }),
+      );
     },
 
     applyTogether: (writes) => published(table.applyTogether(writes)),

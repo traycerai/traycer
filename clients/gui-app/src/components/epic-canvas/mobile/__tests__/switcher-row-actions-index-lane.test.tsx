@@ -155,6 +155,7 @@ function Actions(): ReactNode {
       kind="artifact"
       nodeId={ROW}
       name="Spec row"
+      artifactType="spec"
       pressHandle={null}
     />
   );

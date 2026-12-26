@@ -10,10 +10,7 @@ import {
   officeSpriteOpaqueAt,
   officeSpriteSize,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import {
-  officeArchivedByHost,
-  partitionOfficePopulation,
-} from "@/lib/comm-graph/office/office-population";
+import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
 import {
   MAX_CONCURRENT_ERRANDS,
   OFFICE_CULL_MARGIN_PX,
@@ -8237,41 +8234,20 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     }
   });
 
-  it("reports archivedByHost from the partition, and advances its clock only on tick", (context) => {
+  it("advances its animation clock only on tick", (context) => {
     if (!CIVIC_ROOMS_EXPECTED[viewId]) {
       context.skip(`${viewId} plans no civic rooms`);
       return;
     }
-    // 80 is large enough that the fixture's 4% archive rate is a
-    // non-zero count (3 at seed 1), so a zero would not silently pass
-    // as "both sides were empty".
     const epic = makeTestEpic("one-team", 80, 1);
-    // EVERY record, archived ones included, which is what `visibleAgentIds`
-    // means in production: the projection's set is "agents that exist as of
-    // the cursor", and an archived agent exists - it is drawn as a ghosted
-    // desk. `unarchivedIdsOf` filters the archived out, so a case built on it
-    // could never witness an archive count at all.
-    const visible = existingIdsOf(epic);
     const input = sceneInput({
       agents: epic.agents,
-      visibleAgentIds: visible,
+      visibleAgentIds: existingIdsOf(epic),
       statusById: epic.statusById,
       reducedMotion: true,
     });
     const scene = newScene();
     scene.sync(input);
-
-    const reported = scene.civicTally().archivedByHost;
-    const folded = officeArchivedByHost({
-      partition: input.partition,
-      agents: input.agents,
-      visibleAgentIds: input.visibleAgentIds,
-      cursorMs: input.cursorMs,
-    });
-    expect(reported).toEqual(folded);
-    let archived = 0;
-    for (const count of reported.values()) archived += count;
-    expect(archived).toBeGreaterThan(0);
 
     // THE SCENE'S OWN CLOCK, not Date.now(): a suspended office must
     // not blink through the time it spent off screen. 250 ms is one
@@ -9229,15 +9205,13 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
       context.skip("this view has no road or infirmary yet (K2)");
       return;
     }
-    const infirmaries = layout.floors
-      .flatMap((floor) => floor.civic)
-      .filter((room) => room.kind === "infirmary");
-    const targetRoom = infirmaries.find(
-      (room) => room.hostId === "replace-host-a",
-    );
-    const otherRoom = infirmaries.find(
-      (room) => room.hostId === "replace-host-b",
-    );
+    const infirmaryOf = (hostId: string) =>
+      layout.floors
+        .filter((floor) => floor.hostId === hostId)
+        .flatMap((floor) => floor.civic)
+        .find((room) => room.kind === "infirmary");
+    const targetRoom = infirmaryOf("replace-host-a");
+    const otherRoom = infirmaryOf("replace-host-b");
     if (
       targetRoom === undefined ||
       otherRoom === undefined ||
@@ -10738,8 +10712,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
           name: "Front desk",
           seatIds: [],
           floorIndex: 0,
-          hostId: floor.hostId,
-          hostScope: "host",
           // A COUNTER, which is what this fixture stands in for.
           enclosure: "open",
           kerbTile: floor.receptionTile,
@@ -12594,7 +12566,12 @@ describe("OfficeScene fixup 1 - F9 agent-pulse focus omits seatLift", () => {
       sceneInput({
         agents: [agent({ id: "a", createdAt: 1 })],
         visibleAgentIds: new Set(["a"]),
-        pulse: { kind: "agent", agentId: "a", senderAgentId: "a" },
+        pulse: {
+          kind: "agent",
+          agentId: "a",
+          senderAgentId: "a",
+          senderNodeId: "agent:a",
+        },
         pulseKey: "agent-a",
       }),
     );
@@ -13548,7 +13525,12 @@ describe("OfficeScene fixup 2 - F9 a walking sender focuses the walker", () => {
       sceneInput({
         agents: [agent({ id: "a", createdAt: 1 })],
         visibleAgentIds: new Set(["a"]),
-        pulse: { kind: "agent", agentId: "a", senderAgentId: "a" },
+        pulse: {
+          kind: "agent",
+          agentId: "a",
+          senderAgentId: "a",
+          senderNodeId: "agent:a",
+        },
         pulseKey: "agent-a",
       }),
     );

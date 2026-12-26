@@ -105,7 +105,12 @@ describe("required Epic lane refusal", () => {
     expect(handle.store.getState().migration.status).toBe("idle");
   });
 
-  it.each(["live-failure", "snapshot-failure"] as const)(
+  it.each([
+    "live-failure",
+    "snapshot-failure",
+    "live-progress",
+    "snapshot-progress",
+  ] as const)(
     "keeps ERASURE on the Prepare screen and resumes with upload after %s",
     async (delivery) => {
       const retryMigration = vi.fn(() => Promise.resolve());
@@ -121,6 +126,16 @@ describe("required Epic lane refusal", () => {
       });
       onTestFinished(() => handle.dispose());
       const authorityEpoch = "migration-hold";
+      const held = {
+        phase: "prepare",
+        chunksDone: 0,
+        chunksTotal: 1,
+        waitingFor: "removal",
+      } as const;
+      const initial =
+        delivery === "snapshot-progress"
+          ? held
+          : ({ phase: "upload", chunksDone: 1, chunksTotal: 3 } as const);
       const status = lanes.statusCallbacks();
       status.onConnectionStatus("open", null, null, null);
       status.onSnapshot(
@@ -134,13 +149,20 @@ describe("required Epic lane refusal", () => {
           migration:
             delivery === "snapshot-failure"
               ? { state: "failed", reason: "ERASURE" }
-              : {
-                  state: "running",
-                  progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-                },
+              : { state: "running", progress: initial },
         },
         true,
       );
+      if (delivery === "live-progress")
+        status.onTransition(
+          {
+            kind: "migrationProgress",
+            authorityEpoch,
+            hasBinaryPayload: false,
+            ...held,
+          },
+          true,
+        );
       if (delivery === "live-failure")
         status.onTransition(
           {
@@ -155,6 +177,7 @@ describe("required Epic lane refusal", () => {
       expect(handle.store.getState().migration).toMatchObject({
         status: "running",
         phase: "prepare",
+        waitingFor: "removal",
       });
       expect(handle.store.getState().migration.failureCode).toBeUndefined();
       handle.store.getState().retryMigration();
@@ -178,6 +201,7 @@ describe("required Epic lane refusal", () => {
         chunksDone: 1,
         chunksTotal: 2,
       });
+      expect(handle.store.getState().migration.waitingFor).toBeUndefined();
       expect(retryMigration).not.toHaveBeenCalled();
     },
   );

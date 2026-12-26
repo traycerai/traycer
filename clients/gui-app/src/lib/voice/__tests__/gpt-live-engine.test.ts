@@ -74,8 +74,18 @@ describe("createGptLiveEngine", () => {
     const { events, push, connect } = setup();
     await connect();
 
-    push({ type: "session.input_transcript.delta", delta: "hel" });
-    push({ type: "session.output_transcript.delta", delta: "hi" });
+    push({
+      type: "session.input_transcript.delta",
+      delta: "hel",
+      start_ms: 1_200,
+      end_ms: 1_500,
+    });
+    push({
+      type: "session.output_transcript.delta",
+      delta: "hi",
+      start_ms: 2_000,
+      end_ms: 2_400,
+    });
     push({ type: "session.delegation.created", delegation: { id: "d-1" } });
     push({
       type: "session.usage.updated",
@@ -83,13 +93,25 @@ describe("createGptLiveEngine", () => {
       context_window: { usage_ratio: 0.4 },
     });
 
-    expect(events.onInputTranscriptDelta).toHaveBeenCalledWith("hel");
-    expect(events.onOutputTranscriptDelta).toHaveBeenCalledWith("hi");
+    // The person's words by when they began, the voice's by when they ended.
+    expect(events.onInputTranscriptDelta).toHaveBeenCalledWith("hel", 1_200);
+    expect(events.onOutputTranscriptDelta).toHaveBeenCalledWith("hi", 2_400);
     expect(events.onDelegationCreated).toHaveBeenCalledWith("d-1");
     expect(events.onUsage).toHaveBeenCalledWith({
       seconds: 12,
       contextUsageRatio: 0.4,
     });
+  });
+
+  it("gives no time for a transcript the vendor did not time", async () => {
+    const { events, push, connect } = setup();
+    await connect();
+
+    push({ type: "session.input_transcript.delta", delta: "hel" });
+    push({ type: "session.output_transcript.delta", delta: "hi" });
+
+    expect(events.onInputTranscriptDelta).toHaveBeenCalledWith("hel", null);
+    expect(events.onOutputTranscriptDelta).toHaveBeenCalledWith("hi", null);
   });
 
   it("sends commentary to be read word for word, under the delegation id and an id of its own", async () => {

@@ -64,7 +64,9 @@ async function typeInRestartedWindow(
   source: ChatSourceFixture,
 ): Promise<HTMLElement> {
   putInComposer(FIRST_TEXT);
-  const editor = await mountRestoredOnThePool(source);
+  await mountRestoredOnThePool(source);
+  openCopy(source);
+  const editor = await screen.findByTestId("composer-editor");
   await waitFor(() => expect(editor.textContent).toContain(FIRST_TEXT));
   typeInto(editor, TYPED);
   expectWholeTextIn(editor);
@@ -121,7 +123,7 @@ async function expectBoxGoneAndTextKept(): Promise<void> {
   const draft =
     useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)];
   expect(draft === undefined ? null : textInContent(draft.content)).toBe(
-    WHOLE_TEXT,
+    FIRST_TEXT,
   );
   expect(hydrates).toEqual([]);
 }
@@ -135,36 +137,37 @@ afterEach(teardownEvictedSendFixture);
 describe("the text a restarted window holds for a chat its computer dropped", () => {
   it("is sent once, from one message box", async () => {
     const editor = await typeInRestartedWindow(TEAM_CREATOR_CHAT_SOURCE);
-    openCopy(TEAM_CREATOR_CHAT_SOURCE);
 
     await sendsOnceFrom(editor);
   });
 
-  it("stays in its box with Send off until the list of teams says the viewer may write", async () => {
+  it("keeps the draft until the list of teams says the viewer may write", async () => {
     const answer = holdTeams();
-    const editor = await typeInRestartedWindow(TEAM_CREATOR_CHAT_SOURCE);
+    putInComposer(FIRST_TEXT);
+    await mountRestoredOnThePool(TEAM_CREATOR_CHAT_SOURCE);
     openCopy(TEAM_CREATOR_CHAT_SOURCE);
     await settleLegendList();
-
-    expect(screen.queryAllByTestId("composer-editor")).toEqual([editor]);
-    expectWholeTextIn(editor);
-    expect(sendIsOff()).toBe(true);
-    expect(screen.queryByText(/last published copy/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Clone" })).toBeNull();
-
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
+    expect(hydrates).toHaveLength(0);
     act(answer);
+    const editor = await screen.findByTestId("composer-editor");
+    await waitFor(() => expect(editor.textContent).toContain(FIRST_TEXT));
+    typeInto(editor, TYPED);
+    expectWholeTextIn(editor);
     await sendsOnceFrom(editor);
   });
 
   it("is kept as the draft, with no box, when the viewer is not in the chat's team", async () => {
-    await typeInRestartedWindow(ANOTHER_TEAMS);
+    putInComposer(FIRST_TEXT);
+    await mountRestoredOnThePool(ANOTHER_TEAMS);
     openCopy(ANOTHER_TEAMS);
 
     await expectBoxGoneAndTextKept();
   });
 
   it("is kept as the draft, with no box, when the chat's copy closes for good", async () => {
-    await typeInRestartedWindow(TEAM_CREATOR_CHAT_SOURCE);
+    putInComposer(FIRST_TEXT);
+    await mountRestoredOnThePool(TEAM_CREATOR_CHAT_SOURCE);
     closeStreamForGood(streams[0], "FORBIDDEN");
 
     await expectBoxGoneAndTextKept();
@@ -181,7 +184,8 @@ describe("the text a restarted window holds for a chat its computer dropped", ()
   ] as const)(
     "is kept as the draft, with no box, when the chat is a worker's and the viewer $viewer",
     async ({ source, code }) => {
-      await typeInRestartedWindow(source);
+      putInComposer(FIRST_TEXT);
+      await mountRestoredOnThePool(source);
       openStreamWith(
         streams[0],
         {

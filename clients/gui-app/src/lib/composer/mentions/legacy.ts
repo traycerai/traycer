@@ -40,6 +40,8 @@ export function createLegacyMentionAttachment(path: string): MentionAttachment {
     relPath: path,
     absolutePath: null,
     workspacePath: null,
+    hostId: null,
+    hostName: null,
     label: basenameOfPath(path) || path,
     description: "",
   };

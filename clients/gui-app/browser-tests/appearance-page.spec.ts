@@ -730,8 +730,20 @@ test.describe("the theme tiles", () => {
   }
 
   /** Every colour in both pictures, a line for each element and pseudo-element. */
-  function everyColor(page: Page): Promise<string[]> {
-    return page.locator("[data-theme-scope]").evaluateAll((scopes) =>
+  async function everyColor(page: Page): Promise<string[]> {
+    const pictures = page.locator("[data-theme-scope]");
+    // A colour still on its way is neither the old one nor the new one.
+    await expect
+      .poll(() =>
+        pictures.evaluateAll(
+          (scopes) =>
+            scopes
+              .flatMap((scope) => scope.getAnimations({ subtree: true }))
+              .filter((run) => run instanceof CSSTransition).length,
+        ),
+      )
+      .toBe(0);
+    return pictures.evaluateAll((scopes) =>
       scopes
         .flatMap((scope) => [scope, ...scope.querySelectorAll("*")])
         .flatMap((node) =>

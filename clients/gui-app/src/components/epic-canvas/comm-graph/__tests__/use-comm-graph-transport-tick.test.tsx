@@ -16,6 +16,7 @@ import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-c
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
   readCommGraphTimelineEpicState,
+  reconcilePrunedCommGraphTimelineRows,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
 
@@ -193,5 +194,98 @@ describe("the comm-graph playback tick", () => {
     // Stated against what it replaced, so the rung cannot quietly come back
     // down: 4x was 175ms a row, which is where "super slow" came from.
     expect(fastest).toBeLessThan(700 / 4 / 4);
+  });
+});
+
+/** How many times the person has moved the play position themselves. */
+function jumps(): number {
+  return readCommGraphTimelineEpicState(EPIC).jumps;
+}
+
+function mountTransport() {
+  return renderHook(() => useCommGraphTransport(EPIC, EVENTS));
+}
+
+/** Runs `move` once and returns how far it raised the jump count. */
+function jumpsRaisedBy(move: () => void): number {
+  const before = jumps();
+  act(move);
+  return jumps() - before;
+}
+
+describe("the comm-graph jump count", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  it("rises once for each move of the person's own", () => {
+    const { result } = mountTransport();
+    expect(jumps()).toBe(0);
+
+    // A seek, then a step each way.
+    expect(jumpsRaisedBy(() => result.current.seekToEvent(EVENTS[4]))).toBe(1);
+    expect(jumpsRaisedBy(() => result.current.stepForward())).toBe(1);
+    expect(jumpsRaisedBy(() => result.current.stepBackward())).toBe(1);
+    expect(cursorId()).toBe(5);
+
+    // Live, back to the replay, and live again.
+    expect(jumpsRaisedBy(() => result.current.followLive())).toBe(1);
+    expect(jumpsRaisedBy(() => result.current.returnToReplay())).toBe(1);
+    expect(cursorId()).toBe(5);
+    expect(jumpsRaisedBy(() => result.current.seekToEvent(EVENTS[11]))).toBe(1);
+    expect(cursorId()).toBeNull();
+
+    // Play from live goes back to the first row.
+    expect(jumpsRaisedBy(() => result.current.togglePlay())).toBe(1);
+    expect(cursorId()).toBe(1);
+  });
+
+  it("rises once for a step off the newest end", () => {
+    const { result } = mountTransport();
+    act(() => result.current.seekToEvent(EVENTS[10]));
+
+    expect(jumpsRaisedBy(() => result.current.stepForward())).toBe(1);
+    expect(cursorId()).toBeNull();
+  });
+
+  it("stays put when Live is pressed while live", () => {
+    const { result } = mountTransport();
+
+    expect(jumpsRaisedBy(() => result.current.followLive())).toBe(0);
+  });
+
+  it("stays put while playback ticks, and when it reaches the end", () => {
+    const { result } = mountTransport();
+    act(() => result.current.seekToEvent(EVENTS[9]));
+    act(() => result.current.togglePlay());
+    const afterPlay = jumps();
+
+    tick(1, 1);
+    expect(cursorId()).toBe(11);
+    tick(1, 2);
+
+    expect(cursorId()).toBeNull();
+    expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(false);
+    expect(jumps()).toBe(afterPlay);
+  });
+
+  it("stays put when the row the position is on is pruned", () => {
+    const { result } = mountTransport();
+    act(() => result.current.seekToEvent(EVENTS[4]));
+    const afterSeek = jumps();
+
+    act(() => {
+      reconcilePrunedCommGraphTimelineRows(EPIC, new Set(["host-a:5"]));
+    });
+
+    expect(cursorId()).toBeNull();
+    expect(jumps()).toBe(afterSeek);
   });
 });

@@ -1,8 +1,9 @@
 import { useRef, type ReactNode, type RefObject } from "react";
-import { Badge } from "@/components/ui/badge";
 import {
-  FailedIcon,
-  FailedMark,
+  FailedPing,
+  FailedPingDisc,
+} from "@/components/layout/tabs/side-strip/count-ping";
+import {
   NeedsYouDot,
   NeedsYouLabel,
   WorkingDots,
@@ -16,14 +17,13 @@ import { needsYouAsk, type BotActivityParts } from "./task-thread-state";
 /**
  * A bot's three marks, left to right: what it is doing ("Working" with the
  * typing dots, "Waiting" without, else its resting word and when), then a
- * "Needs you" label while it waits on the person, then the Failed chip while
- * a failure is unread. Any of the labels shows beside any activity. No count
- * anywhere.
+ * "Needs you" label while it waits on the person, then the red ping a task
+ * row draws for a failure, while one is unread. Any of the marks shows beside
+ * any activity.
  *
  * One rule for every surface when space runs short. The activity's word is
- * never cut. The resting time goes first, then the labels fold to their
- * glyphs (the dot, the failure icon), each keeping its words for a screen
- * reader. The marks never get narrower than the word and the glyphs, so a
+ * never cut. The resting time goes first, then "Needs you" folds to its dot,
+ * keeping its words for a screen reader; the ping is one size throughout. The marks never get narrower than the word and the glyphs, so a
  * name beside them gives up its space only after that; where a name shares
  * their line, the surface keeps it a readable floor.
  *
@@ -32,7 +32,7 @@ import { needsYouAsk, type BotActivityParts } from "./task-thread-state";
  * row, whose name covers the row, the row's own tooltip says it instead.
  */
 export function BotStateMarks(props: {
-  readonly state: TaskBotState;
+  readonly state: Pick<TaskBotState, "activity" | "needsYou" | "failed">;
   /** The activity's word and when, as the surface says them. */
   readonly activity: BotActivityParts;
   readonly className: string | undefined;
@@ -103,9 +103,7 @@ export function BotStateMarks(props: {
           />
         </TooltipWrapper>
       )}
-      {state.failed ? (
-        <FailedMark glyph={glyphs} glyphTestId="bot-failed-glyph" />
-      ) : null}
+      {state.failed ? <FailedPing testId="bot-failed-ping" /> : null}
       <MarksMeasure
         measureRef={measureRef}
         working={state.activity === "working"}
@@ -149,19 +147,7 @@ function MarksMeasure({
         {glyph ? null : <span>Needs you</span>}
       </span>
     ) : null;
-  const failed = (glyph: boolean): ReactNode => {
-    if (!props.failed) return null;
-    return glyph ? (
-      <span className="flex">
-        <FailedIcon />
-      </span>
-    ) : (
-      // The chip's look without its test id: this copy is only measured.
-      <span className="flex">
-        <Badge variant="destructive">Failed</Badge>
-      </span>
-    );
-  };
+  const failed = props.failed ? <FailedPingDisc /> : null;
   const line = "flex w-max items-center gap-1.5 whitespace-nowrap";
   return (
     <span
@@ -174,17 +160,17 @@ function MarksMeasure({
         {word}
         {time}
         {needsYou(false)}
-        {failed(false)}
+        {failed}
       </span>
       <span className={line}>
         {word}
         {needsYou(false)}
-        {failed(false)}
+        {failed}
       </span>
       <span className={line}>
         {word}
         {needsYou(true)}
-        {failed(true)}
+        {failed}
       </span>
     </span>
   );
