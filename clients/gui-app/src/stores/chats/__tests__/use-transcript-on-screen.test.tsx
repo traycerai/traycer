@@ -295,20 +295,16 @@ describe("useTranscriptOnScreen", () => {
     },
   );
 
-  it("draws a chat that opens in Detailed at a saved place with its snapshot", () => {
+  it("waits for the saved Detailed screen when the snapshot only covers the end", () => {
     const harness = createHarness("detailed", true);
     const { handle } = harness;
     const { result } = draw({ handle, wanted: "detailed" }, AT_ROW_5);
 
-    act(() =>
-      deliver(
-        streamAt(harness.session, 0),
-        "detailed",
-        chatOf(60, () => false),
-        30,
-      ),
-    );
-
+    const stream = streamAt(harness.session, 0);
+    const chat = chatOf(60, () => false);
+    act(() => deliver(stream, "detailed", chat, 30));
+    expect(result.current).toMatchObject({ index: "detailed", loaded: false });
+    act(() => answerLastAsk(stream, chat));
     expect(result.current).toMatchObject({ index: "detailed", loaded: true });
     handle.dispose();
   });
@@ -938,7 +934,13 @@ describe("useTranscriptOnScreen where no stream can bring the view asked for", (
     (status) => {
       const harness = negotiatingHarness("detailed");
       const run = onScreenIn(harness, "detailed", 9);
+      expect(run.result.current.loaded).toBe(false);
       connection(harness, status);
+      wait(2_000);
+      expect(run.result.current).toMatchObject({
+        index: "detailed",
+        loaded: true,
+      });
       const since = run.renders.length;
 
       run.press("focused");
@@ -949,7 +951,7 @@ describe("useTranscriptOnScreen where no stream can bring the view asked for", (
   );
 
   it.each(LOST)(
-    "keeps Focused, on screen from the full index without its saved place's rows, while %s",
+    "falls back to held Focused rows from the full index without the saved place, while %s",
     (status) => {
       vi.useFakeTimers();
       const harness = createHarness("detailed", false);
@@ -959,7 +961,7 @@ describe("useTranscriptOnScreen where no stream can bring the view asked for", (
       wait(2_000);
       expect(run.result.current).toMatchObject({
         index: "focused",
-        loaded: true,
+        loaded: false,
       });
 
       connection(harness, status);

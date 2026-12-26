@@ -1,0 +1,177 @@
+import {
+  chatViewPersistenceIdentity,
+  type ChatTabPersistenceIdentity,
+} from "./chat-tab-persistence-key";
+import type { TranscriptListRow } from "./transcript-list-rows";
+import type { TranscriptWindow } from "./transcript-window";
+
+interface Seat {
+  readonly id: string;
+  readonly ordinal: number;
+}
+export interface DrawnScreen {
+  readonly identity: ChatTabPersistenceIdentity;
+  readonly seats: readonly Seat[];
+  readonly atEnd: boolean;
+  readonly ids: ReadonlySet<string>;
+  readonly epoch: number;
+  readonly stream: object | undefined;
+  readonly rows: readonly Extract<TranscriptListRow, { kind: "hydrated" }>[];
+  readonly anchor: string;
+  readonly visibleCount: number;
+  readonly tailId: string | undefined;
+  readonly tailTime: number;
+  readonly rowCount: number;
+  readonly foldEnd: number;
+}
+
+// Each new session gets its own scope, even for a previously opened chat.
+// Reference only the rendered parts in the viewport and a small margin.
+// They share their models with the list. The ledger charges their records
+// and protects them by id until the next picture takes their place.
+const screens = new WeakMap<object, Map<string, DrawnScreen>>();
+const owners = new Map<string, WeakRef<object>>();
+
+export function forgetDrawnScreens(keys: readonly string[]): void {
+  for (const key of keys) {
+    const owner = owners.get(key)?.deref();
+    if (owner) screens.get(owner)?.delete(key);
+    owners.delete(key);
+  }
+}
+
+export function screenFor(
+  owner: object,
+  identity: ChatTabPersistenceIdentity,
+): DrawnScreen | undefined {
+  const screen = screens.get(owner)?.get(identity.tileInstanceId);
+  const before = screen?.identity;
+  return before &&
+    before.hostId === identity.hostId &&
+    before.chatId === identity.chatId &&
+    before.epicId === identity.epicId
+    ? screen
+    : undefined;
+}
+
+export function displayedIds(
+  window: TranscriptWindow,
+): ReadonlySet<string> | null {
+  const active = window.screenScope && screens.get(window.screenScope);
+  if (!active?.size) return null;
+  if (active.size === 1) return active.values().next().value?.ids ?? null;
+  const ids = new Set<string>();
+  for (const screen of active.values())
+    for (const id of screen.ids) ids.add(id);
+  return ids;
+}
+
+interface Capture {
+  stream?: object | undefined;
+  owner: object;
+  identity: ChatTabPersistenceIdentity;
+  rows: readonly TranscriptListRow[];
+  first: number;
+  last: number;
+  epoch: number;
+  atEnd: boolean;
+  rowCount?: number;
+  tail?: { id: string; createdAt: number } | undefined;
+  foldEnd?: number;
+}
+
+function captureBounds({ rows, first, last }: Capture) {
+  if (
+    !Number.isInteger(first) ||
+    !Number.isInteger(last) ||
+    first < 0 ||
+    last < first ||
+    last >= rows.length
+  )
+    return;
+  let begin = first;
+  let end = last;
+  // Keep a little scroll room, but no placeholder can enter the picture.
+  while (begin > 0 && begin > first - 3 && rows[begin - 1].kind === "hydrated")
+    begin--;
+  while (
+    end + 1 < rows.length &&
+    end < last + 3 &&
+    rows[end + 1].kind === "hydrated"
+  )
+    end++;
+  return { begin, end };
+}
+
+function captureRows(
+  rows: readonly TranscriptListRow[],
+  begin: number,
+  end: number,
+) {
+  const picture: Extract<TranscriptListRow, { kind: "hydrated" }>[] = [];
+  const seats: Seat[] = [];
+  for (let i = begin; i <= end; i++) {
+    const row = rows[i];
+    if (row.kind === "placeholder") return;
+    if (row.kind !== "hydrated") continue;
+    picture.push({ ...row, ordinal: null });
+    if (row.ordinal !== null && row.model.id !== seats.at(-1)?.id)
+      seats.push({ id: row.model.id, ordinal: row.ordinal });
+  }
+  if (!picture.length) return;
+  return { picture, seats };
+}
+
+export function rememberDrawnScreen(input: Capture): void {
+  const bounds = captureBounds(input);
+  if (!bounds) return;
+  const { begin, end } = bounds;
+  const { owner, identity, rows, first, last, epoch, atEnd, tail } = input;
+  const captured = captureRows(rows, begin, end);
+  if (!captured) return;
+  const { picture, seats } = captured;
+  const tailModel = tail ?? picture.at(-1)?.model;
+  const key = identity.tileInstanceId;
+  if (owners.get(key)?.deref() !== owner) {
+    forgetDrawnScreens([key]);
+    owners.set(key, new WeakRef(owner));
+  }
+  const map = screens.get(owner) ?? new Map<string, DrawnScreen>();
+  map.set(key, {
+    identity,
+    stream: input.stream,
+    rows: picture,
+    anchor: rows[first].key,
+    visibleCount: last - first + 1,
+    tailId: tailModel?.id,
+    tailTime: tailModel?.createdAt ?? 0,
+    rowCount: input.rowCount ?? rows.length,
+    foldEnd: input.foldEnd ?? 0,
+    seats,
+    atEnd,
+    epoch,
+    ids: new Set(picture.map((row) => row.model.id)),
+  });
+  screens.set(owner, map);
+}
+
+// Forget both presentations on access loss or deletion. The two views use
+// different persistence identities, including on a single-index host.
+export function forgetChatScreens(epicId: string, chatId: string | null) {
+  for (const [key, ref] of owners) {
+    const owner = ref.deref();
+    const id = owner && screens.get(owner)?.get(key)?.identity;
+    if (
+      !id ||
+      (id.epicId === epicId &&
+        (chatId === null ||
+          id.chatId === chatId ||
+          id.chatId ===
+            chatViewPersistenceIdentity(
+              { epicId, chatId, tileInstanceId: key },
+              true,
+            ).chatId))
+    )
+      forgetDrawnScreens([key]);
+  }
+}

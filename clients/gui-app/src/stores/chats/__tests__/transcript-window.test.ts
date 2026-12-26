@@ -1,3 +1,6 @@
+import { rememberDrawnScreen, forgetDrawnScreens } from "../drawn-screen";
+import { model } from "./transcript-list-rows-fixtures";
+import { transcriptListRows } from "../transcript-list-rows";
 import { describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ImageResolutionEntry } from "@traycer/protocol/persistence/epic/schemas";
@@ -30,6 +33,9 @@ import {
   applyIndexChange,
   applyRangeResponse,
   applySkeletonChunk,
+  receivedOrdinals,
+  rangeCoveredByPrefix,
+  skeletonOrdinalByRowId,
   applyWindowedSnapshot,
   classifyRewrittenRows,
   emptyTranscriptWindow,
@@ -1064,6 +1070,25 @@ describe("the carried skeleton", () => {
     expect(second.carriedSkeleton).toHaveLength(4);
   });
 
+  it("keeps the pre-stream order if a same-epoch prefix duplicates an inherited id and is interrupted", () => {
+    const original = windowWithSkeleton(4);
+    const { epoch } = original;
+    const replacing = rebuildSnapshot(original, { epoch, rowCount: 4 });
+    const partial = applySkeletonChunk(replacing, {
+      epoch,
+      fromOrdinal: 0,
+      entries: [skeletonEntry("row-1", 0)],
+      isFinal: false,
+    });
+    expect(partial.skeleton.slice(0, 2).map((e) => e?.rowId)).toEqual([
+      "row-1",
+      "row-1",
+    ]);
+    expect(receivedOrdinals(partial).get("row-1")).toBe(0);
+    const next = reindexed(partial, { epoch: epoch + 1, rowCount: 4 });
+    expect(next.carriedSkeleton).toBe(original.skeleton);
+  });
+
   it("does not lose the names of the last replies when thirteen rebuilds stop in the prefix", () => {
     const count = 34_200;
     const original = windowWithSkeleton(count);
@@ -1080,6 +1105,120 @@ describe("the carried skeleton", () => {
         isFinal: false,
       });
     }
+  });
+
+  it("does not rebuild a growing position map on each chunk for a held answer at the end", () => {
+    const rowCount = 34_200;
+    const original = windowWithSkeleton(rowCount);
+    const ordinal = rowCount - 2;
+    const answer = rangeResponse({
+      epoch: 1,
+      fromOrdinal: ordinal,
+      rowIds: [`row-${ordinal}`],
+      messages: [userMessage(`row-${ordinal}`, ordinal)],
+    });
+    let current = rebuildSnapshot(original, { epoch: 1, rowCount });
+    const positions = skeletonOrdinalByRowId(current.skeleton);
+    for (let fromOrdinal = 0; fromOrdinal < rowCount; fromOrdinal += 1000) {
+      const end = Math.min(rowCount, fromOrdinal + 1000);
+      current = applySkeletonChunk(current, {
+        epoch: 1,
+        fromOrdinal,
+        entries: skeletonEntries(fromOrdinal, end - fromOrdinal),
+        isFinal: end === rowCount,
+      });
+      expect(rangeCoveredByPrefix(current, answer)).toBe(end > ordinal);
+      expect(skeletonOrdinalByRowId(current.skeleton)).toBe(positions);
+    }
+  });
+
+  it("keeps a drawn reply under pressure until its renamed part is ready or the turn disappears", () => {
+    const rowId = assistantRowId("held");
+    const part = rowId + ":part:0";
+    const identity = {
+      tileInstanceId: "pressure",
+      epicId: "task",
+      chatId: "chat",
+    };
+    const entries = skeletonEntries(0, 10);
+    entries[1] = { ...skeletonEntry(rowId, 1), role: "assistant" };
+    const old = applyRangeResponse(
+      { ...windowWithSkeleton(10), skeleton: entries },
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 1,
+        rowIds: [rowId],
+        messages: [assistantMessage("a", "held", 1)],
+      }),
+      null,
+      null,
+    );
+    if (!old.screenScope) throw new Error("Missing session scope");
+    const drawn = transcriptListRows({
+      window: old,
+      rendered: [model(rowId)],
+      oldHistory: null,
+      splitLongTurns: true,
+    });
+    rememberDrawnScreen({
+      owner: old.screenScope,
+      identity,
+      rows: drawn,
+      first: 1,
+      last: 1,
+      epoch: old.epoch,
+      atEnd: false,
+    });
+    const full = applyRangeResponse(
+      old,
+      rangeResponse({
+        epoch: 1,
+        fromOrdinal: 8,
+        rowIds: ["row-8"],
+        messages: [
+          messageWithText(
+            userMessage("row-8", 8),
+            "x".repeat(TRANSCRIPT_WINDOW_MAX_BYTES),
+          ),
+        ],
+      }),
+      null,
+      null,
+    );
+    expect(
+      evictTranscriptWindowToBudget(
+        full,
+        TRANSCRIPT_WINDOW_MAX_BYTES,
+        null,
+        [],
+      ).records.messages.has("a"),
+    ).toBe(true);
+    const rebased = rebuildSnapshot(full, { epoch: 2, rowCount: 10 });
+    const prefix = applySkeletonChunk(rebased, {
+      epoch: 2,
+      fromOrdinal: 0,
+      entries: skeletonEntries(0, 3),
+      isFinal: false,
+    });
+    const suffix = skeletonEntries(3, 7);
+    suffix[0] = { ...skeletonEntry(part, 3), role: "assistant" };
+    const split = applySkeletonChunk(prefix, {
+      epoch: 2,
+      fromOrdinal: 3,
+      entries: suffix,
+      isFinal: true,
+    });
+    expect(split.records.messages.has("a")).toBe(true);
+    const again = rebuildSnapshot(split, { epoch: 3, rowCount: 10 });
+    expect(again.records.messages.has("a")).toBe(true);
+    const gone = applySkeletonChunk(again, {
+      epoch: 3,
+      fromOrdinal: 0,
+      entries: skeletonEntries(0, 10),
+      isFinal: true,
+    });
+    expect(gone.records.messages.has("a")).toBe(false);
+    forgetDrawnScreens([identity.tileInstanceId]);
   });
 
   it("a zero-row void clears the carry", () => {

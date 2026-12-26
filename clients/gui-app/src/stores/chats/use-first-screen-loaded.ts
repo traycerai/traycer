@@ -1,3 +1,5 @@
+import { screenFor } from "./drawn-screen";
+import { savedAnchorIsInRow } from "./chat-tab-state-cache";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { StoreApi } from "zustand";
 import { shallow } from "zustand/shallow";
@@ -5,6 +7,7 @@ import { useStoreWithEqualityFn } from "zustand/traditional";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   openingScreenOrdinals,
+  foldEnd,
   type ViewOpening,
 } from "@/stores/chats/opening-screen";
 import { heldOrdinalLookup } from "@/stores/chats/transcript-list-rows";
@@ -85,8 +88,8 @@ export function holdsFirstScreen(
  * is drawn. The answer holds for the store: a row that arrives later without
  * its body does not take it back.
  *
- * Unless it `replaces` another view, one drawn from the full index is drawn as
- * soon as its newest row is there.
+ * The first mount needs the same screen as a view switch. The newest row
+ * alone can leave placeholders between several already loaded replies.
  *
  * Only `current` rows are judged and added to. For rows that are `behind`, the
  * current ones are waited for as long as a late answer is, and not at all while
@@ -113,15 +116,22 @@ export function useFirstScreenLoaded(
     store,
     (state) => {
       if (!waits) return NOTHING_TO_LOAD;
+      if (holdsDrawnScreen(state.transcriptWindow, opening))
+        return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
-      return standing === "behind" && state.connectionStatus === "open"
-        ? notHereYet(state.snapshotLoaded)
-        : firstScreenOf(state, view, held);
+      const screen = firstScreenOf(state, view, held);
+      if (state.connectionStatus === "open") {
+        // The timeout may fall back to a complete previous picture, never
+        // to an empty slot. Old hosts do not report Focused read progress.
+        if (standing === "behind") return notHereYet(screen.loaded);
+        if (!screen.loaded) return { ...screen, chatLoaded: false };
+      }
+      return screen;
     },
     sameFirstScreen,
   );
   const { chatLoaded, loaded, fromOrdinal, toOrdinal, heldOrdinals } = screen;
-  if (waits && loaded) setSettled({ store });
+  if (waits && loaded && settled?.store !== store) setSettled({ store });
   const nowHeld = oldestHeldOf(store, opening, screen, held);
   if (!shallow(oldestHeld, nowHeld)) setOldestHeld(nowHeld);
 
@@ -190,15 +200,44 @@ function sameFirstScreen(before: FirstScreen, now: FirstScreen): boolean {
   );
 }
 
+// A remounted list can open directly on its last drawn replies. Reuse
+// requires both the same reading place and the bodies in this session.
+function holdsDrawnScreen(
+  transcript: TranscriptWindow,
+  { identity, savedPlace, oldHistory }: ViewOpening,
+): boolean {
+  if (!identity || !transcript.screenScope || !transcript.rowCount)
+    return false;
+  const screen = screenFor(transcript.screenScope, identity);
+  if (
+    !screen?.seats.length ||
+    foldEnd(transcript, oldHistory) !== screen.foldEnd
+  )
+    return false;
+  if (
+    transcript.skeletonComplete &&
+    !transcript.invalidated &&
+    screen.stream === transcript.screenStream &&
+    screen.epoch === transcript.epoch
+  )
+    return false;
+  if (
+    savedPlace?.mode === "free-scrolling"
+      ? !screen.seats.some(({ id }) => savedAnchorIsInRow(savedPlace, id))
+      : !screen.atEnd
+  )
+    return false;
+  return screen.rows.length > 0;
+}
+
 function firstScreenOf(
   state: ChatSessionState,
-  { index, opening, replaces }: FirstScreenView,
+  { index, opening }: FirstScreenView,
   held: OldestHeld | null,
 ): FirstScreen {
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
   const unknown = notHereYet(chatLoaded);
-  if (transcript.focused === null && !replaces)
-    return chatLoaded ? NOTHING_TO_LOAD : unknown;
+  if (transcript.rowCount === 0) return chatLoaded ? NOTHING_TO_LOAD : unknown;
   const ordinals = openingScreenOrdinals({
     window: transcript,
     index,

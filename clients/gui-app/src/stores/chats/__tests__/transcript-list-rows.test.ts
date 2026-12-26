@@ -2939,7 +2939,7 @@ describe("the carried skeleton through a void", () => {
   it("gives a row the skeleton or the carry holds twice one placeholder", () => {
     // A null-revision snapshot restreams into the array it already holds, so a
     // chunk moving `c` earlier leaves its old entry standing behind it - and a
-    // void mid-stream carries both.
+    // void mid-stream returns to the last complete order.
     const restreaming = chunk(
       snapshot(opened(["a", "b", "c", "d"]), 1, 4),
       0,
@@ -2952,7 +2952,7 @@ describe("the carried skeleton through a void", () => {
       "c",
       "d",
     ]);
-    // Before the void, the authoritative tier holds the same two copies.
+    // Before the void the prefix wins over the inherited copy.
     const restreamRows = transcriptListRows({
       splitLongTurns: true,
       oldHistory: null,
@@ -2960,13 +2960,13 @@ describe("the carried skeleton through a void", () => {
       rendered: [],
     });
     expectUniqueKeys(restreamRows);
-    expect(keys(restreamRows)).toEqual(["x", unplacedRowKey(1), "c", "d"]);
+    expect(keys(restreamRows)).toEqual(["x", "c", unplacedRowKey(2), "d"]);
     expect(restreamRows.filter((row) => row.key === "c")).toEqual([
       expect.objectContaining({ kind: "placeholder", provenance: "index" }),
     ]);
 
     const voided = reindexed(restreaming, 2, 4);
-    expect(voided.carriedSkeleton).toBe(restreaming.skeleton);
+    expect(voided.carriedSkeleton).toBe(restreaming.carriedSkeleton);
 
     const rows = transcriptListRows({
       window: voided,
@@ -2975,7 +2975,7 @@ describe("the carried skeleton through a void", () => {
       oldHistory: null,
     });
     expectUniqueKeys(rows);
-    expect(keys(rows)).toEqual(["x", unplacedRowKey(1), "c", "d"]);
+    expect(keys(rows)).toEqual(["a", "b", "c", "d"]);
     expect(rows.filter((row) => row.key === "c")).toEqual([
       expect.objectContaining({ kind: "placeholder", provenance: "carried" }),
     ]);

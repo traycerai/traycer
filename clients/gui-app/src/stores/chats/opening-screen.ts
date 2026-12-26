@@ -1,3 +1,4 @@
+import type { ChatTabPersistenceIdentity } from "./chat-tab-persistence-key";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -26,6 +27,7 @@ import {
 
 /** What a view of a chat opens on. */
 export interface ViewOpening {
+  readonly identity?: ChatTabPersistenceIdentity;
   /** Where the view opens; `null` opens it at the newest row. */
   readonly savedPlace: SavedChatTabScrollState | null;
   /** The old conversation this view folds. Its fold is closed at the open. */
@@ -195,7 +197,7 @@ function openingRow(input: OpeningScreenInput): OpeningRow | null {
 }
 
 /** One past the last row the closed fold of an old conversation holds. */
-function foldEnd(
+export function foldEnd(
   window: TranscriptWindow,
   oldHistory: ChatOldHistory | null,
 ): number {

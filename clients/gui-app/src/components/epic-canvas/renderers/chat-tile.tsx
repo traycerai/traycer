@@ -3464,6 +3464,7 @@ function useReadViewOpening(
       courierSkin,
     );
     return {
+      identity: view,
       savedPlace: pendingHydrationRestore(view) ?? peekSavedChatTabState(view),
       oldHistory,
     };
