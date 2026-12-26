@@ -3,7 +3,6 @@ import type { UseInfiniteQueryResult } from "@tanstack/react-query";
 import {
   Bot,
   ChevronDown,
-  Globe,
   Layers,
   Search,
   User,
@@ -143,7 +142,7 @@ export function AppliesToPopover({
         </TooltipWrapper>
         <PopoverContent
           align="start"
-          aria-label="Applies to"
+          aria-label={WHO_GETS_IT}
           className="w-[min(90vw,22.5rem)]"
         >
           <AppliesToPanel
@@ -220,7 +219,7 @@ function AppliesToPanel(props: {
     setSelection((current) => tick(current, box, ticked));
   return (
     <>
-      <PopoverTitle className="ms-2">Applies to</PopoverTitle>
+      <PopoverTitle className="ms-2">{WHO_GETS_IT}</PopoverTitle>
       <div className="flex flex-col gap-px">
         <WideBox
           box={{ kind: "environment" }}
@@ -232,7 +231,7 @@ function AppliesToPanel(props: {
         {environment.personal ? null : (
           <WideBox
             box={{ kind: "all_users" }}
-            icon={Globe}
+            icon={Users}
             environment={environment}
             selection={selection}
             onTick={onTick}

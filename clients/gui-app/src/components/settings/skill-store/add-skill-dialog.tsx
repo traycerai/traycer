@@ -66,6 +66,7 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import { SkillRepositoryUnreadableError } from "@/lib/skill-store/skill-store-call";
 import {
+  WHO_GETS_IT,
   NAME_ALREADY_HERE,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
@@ -837,7 +838,7 @@ function ReadSkillForm(props: {
             {skill.description}
           </dd>
           <dt id={appliesToLabel} className="text-muted-foreground">
-            Applies to
+            {WHO_GETS_IT}
           </dt>
           <dd className="flex min-w-0 flex-wrap items-center gap-2">
             <NewSkillAppliesTo

@@ -13,7 +13,10 @@ import {
   newSkillAppliesTo,
   type AppliesTo,
 } from "@/lib/skill-store/skill-applies-to";
-import type { BotPlace } from "@/lib/skill-store/skill-store-words";
+import {
+  WHO_GETS_IT,
+  type BotPlace,
+} from "@/lib/skill-store/skill-store-words";
 import {
   skillSettingFields,
   type NewSkillsMode,
@@ -302,7 +305,7 @@ function AppliesToLine(props: {
   return (
     <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4">
       <dt id={labelId} className="text-muted-foreground">
-        Applies to
+        {WHO_GETS_IT}
       </dt>
       <dd className="flex min-w-0 flex-wrap items-center gap-2">
         <NewSkillAppliesTo
