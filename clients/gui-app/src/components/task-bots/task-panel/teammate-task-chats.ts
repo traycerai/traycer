@@ -162,6 +162,36 @@ export function teammateThreadsOfOwnBots(
   return byBotId;
 }
 
+/**
+ * The bot a chat of the list speaks for: the chat itself, or the bot its
+ * thread or worker belongs to, all under one owner. Null while the list lacks
+ * one of them.
+ */
+export function cloudBotOf(
+  rows: ReadonlyArray<CloudChatSummaryV14>,
+  identity: CloudChatSummaryV14["identity"],
+): CloudChatSummaryV14 | null {
+  const byKey = new Map(
+    rows.map((chat) => [cloudChatRowKey(chat.identity), chat]),
+  );
+  const roles = cloudChatRoles({
+    rows,
+    heldParentKind: () => null,
+    ownChatIds: [],
+  });
+  const seen = new Set<string>();
+  let chatId: string | null = identity.chatId;
+  while (chatId !== null) {
+    const key = cloudChatRowKey({ ...identity, chatId });
+    const chat = byKey.get(key);
+    if (chat === undefined || seen.has(key)) return null;
+    if (roles.get(key) === "bot") return chat;
+    seen.add(key);
+    chatId = chat.threadOf ?? chat.parentChatId;
+  }
+  return null;
+}
+
 /** The written threads among `rows`, by the row key of the bot each names. */
 function cloudThreadsByBot(
   rows: ReadonlyArray<CloudChatSummaryV14>,

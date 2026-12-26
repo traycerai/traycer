@@ -1,7 +1,13 @@
 import { renameBaselineOf } from "@/hooks/epic/use-opened-artifact";
 import { useEpicIndexConfirmation } from "@/hooks/epic/use-epic-index-question";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useEffect, useLayoutEffect, useRef, type CSSProperties } from "react";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+} from "react";
 import type {
   EpicIndexPinnedRow,
   EpicIndexPosition,
@@ -40,6 +46,7 @@ import {
   PendingCreateRow,
 } from "./epic-sidebar-artifact-tree";
 import {
+  FirstArtifactPageContext,
   useArtifactIndexSelection,
   useSidebarArtifactIndexTree,
   type SidebarIndexTree,
@@ -131,6 +138,15 @@ function IndexTreeViewport(props: {
   const list = useRef<HTMLDivElement>(null);
   const window = useScrollAreaWindow(list, tree.count, AREA_SELECTOR);
   const { offsets, pinMount } = useArtifactIndexViewportRows(tree, window);
+  const report = use(FirstArtifactPageContext);
+  useLayoutEffect(() => {
+    if (report === null || window.start === window.end) return;
+    for (let i = window.start; i < window.end; i++) {
+      const row = tree.rowAt(i);
+      if (row === null || row.kind === "loading") return;
+    }
+    report(session);
+  }, [report, session, tree, window]);
   const { reveal, restart } = useArtifactIndexReveal(
     session,
     sort,

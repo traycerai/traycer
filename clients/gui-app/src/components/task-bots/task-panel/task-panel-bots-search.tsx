@@ -1,3 +1,4 @@
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   memo,
   use,
@@ -78,7 +79,11 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openAgentChat, openBotTab } from "./task-panel-open";
 import { PanelGroupHeading } from "./task-panel-parts";
-import { ListNamedByPanelHeaderContext } from "./task-rail-context";
+import {
+  BotListStatusContext,
+  TaskBotsSearchDraftContext,
+  ListNamedByPanelHeaderContext,
+} from "./task-rail-context";
 import { NotUpdatedLine, TeammateLine } from "./task-panel-teammate-rows";
 import { useNotUpdatedWords } from "./use-not-updated-words";
 import {
@@ -103,11 +108,24 @@ import { useThreadDisplayTitle } from "./use-thread-display-title";
  * the panel's to keep, so leaving it empty leaves the panel as it was.
  */
 export function TaskBotsSearchField(props: {
+  readonly epicId: string;
   readonly value: string;
   readonly onValueChange: (value: string) => void;
 }): ReactNode {
   const { value, onValueChange } = props;
   const inputRef = useRef<HTMLInputElement>(null);
+  const draft = use(TaskBotsSearchDraftContext);
+  const sessionOpen = useMaybeOpenEpicHandle() !== null;
+  const { epicId } = props;
+  useLayoutEffect(() => {
+    const field = inputRef.current;
+    if (!draft || !field) return;
+    if (sessionOpen) {
+      draft.resume(epicId, field);
+      return;
+    }
+    return () => draft.leave(epicId, field);
+  }, [draft, epicId, sessionOpen]);
   const phone = useIsMobileViewport();
   const inDrawer = useTaskPanelDrawerClose() !== null;
   // Under the column's panel header the box starts the list: nothing above
@@ -425,6 +443,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   ]);
 
   const total = inBots.length + other.length;
+  const complete = use(BotListStatusContext) === "complete";
   const groups = [
     { label: "Results", results: inBots },
     { label: "Other bots and threads in this task", results: other },
@@ -556,7 +575,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       ),
     });
   }
-  if (total === 0 && !waiting) {
+  if (showNoMatches(total, waiting, complete)) {
     focusable.add("search-empty");
     rows.push({
       key: "search-empty",
@@ -604,7 +623,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   return (
     <>
       <p className="sr-only" role="status" aria-live="polite">
-        {searchStatusLine(total, waiting)}
+        {searchStatusLine(total, waiting, complete)}
       </p>
       <TaskPanelVirtualList
         rows={rows}
@@ -792,7 +811,16 @@ function opensFromList(
 
 const NO_MATCHES = "No bots or threads match your search.";
 
-function searchStatusLine(total: number, waiting: boolean): string {
+function showNoMatches(total: number, waiting: boolean, complete: boolean) {
+  return complete && total === 0 && !waiting;
+}
+
+function searchStatusLine(
+  total: number,
+  waiting: boolean,
+  complete: boolean,
+): string {
+  if (!complete) return "";
   if (total > 0) return `${total} ${total === 1 ? "result" : "results"}.`;
   return waiting ? "" : NO_MATCHES;
 }

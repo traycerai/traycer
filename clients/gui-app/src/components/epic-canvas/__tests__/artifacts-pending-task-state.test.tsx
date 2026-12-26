@@ -118,9 +118,13 @@ function withProviders(children: ReactNode): ReactNode {
 function mountDesktop(): void {
   render(
     withProviders(
-      <EpicLeftPanelSlots epicId={EPIC_ID} panelId="artifacts">
-        {(panel) => <panel.Body epicId={EPIC_ID} tabId={TAB_ID} />}
-      </EpicLeftPanelSlots>,
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <EpicLeftPanelSlots epicId={EPIC_ID} panelId="artifacts">
+          {(panel) => <panel.Body epicId={EPIC_ID} tabId={TAB_ID} />}
+        </EpicLeftPanelSlots>
+      </SnapshotLoadingProvider>,
     ),
   );
 }
@@ -158,17 +162,7 @@ describe("the desktop Artifacts panel while the indexed task has no index sessio
 
   it("shows the projected tree once the worker selects the pair that carries the rows", () => {
     select("state2Index1");
-    render(
-      withProviders(
-        <SnapshotLoadingProvider
-          value={{ snapshotLoaded: true, snapshotFetchError: null }}
-        >
-          <EpicLeftPanelSlots epicId={EPIC_ID} panelId="artifacts">
-            {(panel) => <panel.Body epicId={EPIC_ID} tabId={TAB_ID} />}
-          </EpicLeftPanelSlots>
-        </SnapshotLoadingProvider>,
-      ),
-    );
+    mountDesktop();
     expect(screen.getByTestId("artifacts-panel-skeleton")).toBeTruthy();
 
     select("state1");

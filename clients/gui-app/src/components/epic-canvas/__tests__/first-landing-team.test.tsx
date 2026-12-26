@@ -16,7 +16,7 @@ import {
 
 afterEach(() => {
   cleanup();
-  publishEnvironmentArmScope(null, false);
+  publishEnvironmentArmScope(null, "ready");
   resetHostConnectionRegistryForTest();
 });
 
@@ -81,7 +81,7 @@ it("keeps an empty pool result covered through team discovery and the first team
           environmentIdByTeamId: new Map([["team-1", "env-1"]]),
           supported: new Set(["environment.chats.subscribe"]),
         },
-        false,
+        "ready",
       ),
     );
     task.read().decide("no-target");
@@ -128,7 +128,7 @@ it("keeps an empty pool result covered through team discovery and the first team
   }
 });
 it("does not leave a first visit waiting on unknown chat support", () => {
-  publishEnvironmentArmScope(null, true);
+  publishEnvironmentArmScope(null, "pending");
   const task = visit();
   try {
     task.read().decide("no-target");

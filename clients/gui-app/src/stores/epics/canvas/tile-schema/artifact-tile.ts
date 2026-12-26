@@ -22,6 +22,7 @@ import {
   type TerminalTitleSource,
 } from "../types";
 import type { TileSchema } from "./index";
+import { parseChatModelLook } from "./chat-model-look";
 import { parseChatMarkField, serializeChatMarkField } from "./chat-tile-mark";
 import { readTileInstanceId } from "./instance-id";
 
@@ -227,17 +228,9 @@ function parsePinnedVersions(
   return {};
 }
 
-function parseModelLabel(value: unknown) {
-  if (
-    !isRecord(value) ||
-    typeof value.key !== "string" ||
-    value.key.length > 4096 ||
-    typeof value.label !== "string" ||
-    !value.label.trim() ||
-    value.label.length > 256
-  )
-    return {};
-  return { modelLabel: { key: value.key, label: value.label } };
+function parseModelLabel(value: unknown): Pick<EpicArtifactRef, "modelLabel"> {
+  const modelLabel = parseChatModelLook(value);
+  return modelLabel === null ? {} : { modelLabel };
 }
 
 function parseChatTileFields(
@@ -259,6 +252,12 @@ function parseChatTileFields(
   };
 }
 
+function serializeModelLabel(
+  modelLabel: unknown,
+): Readonly<Record<string, DesktopJsonValue>> {
+  return isDesktopJsonValue(modelLabel) ? { modelLabel } : {};
+}
+
 function serializeChatTileFields(
   node: EpicArtifactRef,
 ): Readonly<Record<string, DesktopJsonValue>> {
@@ -270,7 +269,7 @@ function serializeChatTileFields(
     ...(node.localDraftOwnerUserId === undefined
       ? {}
       : { localDraftOwnerUserId: node.localDraftOwnerUserId }),
-    ...(node.modelLabel ? { modelLabel: node.modelLabel } : {}),
+    ...serializeModelLabel(node.modelLabel),
     ...serializeChatMarkField(node),
   };
 }

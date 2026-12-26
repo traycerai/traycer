@@ -239,7 +239,7 @@ import {
   type SendableContent,
 } from "@/lib/composer/message-files";
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
-import { useDeferredDefaultProfileId } from "@/hooks/providers/use-signed-out-terminal-default-account";
+import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
 import {
   removedProfilesForProvider,
   type RemovedProviderProfile,
@@ -2005,7 +2005,8 @@ function useRequestedAgentOnHost(input: {
     answeredAt: harnesses.dataUpdatedAt,
     askAgain: refetchHarnesses,
   });
-  const defaultAccount = useDeferredDefaultProfileId({
+  const defaultAccount = useFirstMessageDefaultProfileId({
+    client: active && isNewChat ? client : null,
     requestId: send.id,
     active: active && isNewChat && baseReadiness?.kind === "ready",
     hostId,
@@ -2034,12 +2035,14 @@ function useRequestedAgentOnHost(input: {
     [providers.data, providerId],
   );
   const refetchProviders = providers.refetch;
+  const { refetchScopedProvider } = defaultAccount;
   const refetch = useCallback((): void => {
     // A slow refresh must survive the next poll. The deliberate replacement
     // of a pre-handoff read in useReadinessAfterEarlyCheck stays separate.
     void refetchHarnesses({ cancelRefetch: false });
     void refetchProviders({ cancelRefetch: false });
-  }, [refetchHarnesses, refetchProviders]);
+    void refetchScopedProvider?.({ cancelRefetch: false });
+  }, [refetchHarnesses, refetchProviders, refetchScopedProvider]);
   return {
     readiness,
     profileId: defaultAccount.profileId,

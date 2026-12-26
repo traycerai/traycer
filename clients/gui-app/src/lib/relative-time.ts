@@ -524,6 +524,23 @@ export function formatMessageTimeWithSeconds(
 }
 
 /**
+ * When something came, for a narrow column of a list: the time alone today,
+ * then "Yesterday", then the date.
+ */
+export function formatTimeOrDay(timestamp: number, now: number): string {
+  if (isSameLocalDay(timestamp, now)) return formatMessageTime(timestamp, now);
+  const today = new Date(now);
+  const yesterday = new Date(
+    today.getFullYear(),
+    today.getMonth(),
+    today.getDate() - 1,
+  );
+  return isSameLocalDay(timestamp, yesterday.getTime())
+    ? "Yesterday"
+    : formatShortDate(timestamp, now);
+}
+
+/**
  * Whether `timestamp` names an instant a message stamp can render at all.
  *
  * A persisted row can carry a number no `Date` represents - `8.64e15 + 1` is

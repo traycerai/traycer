@@ -48,7 +48,8 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useOptionalHostClient } from "@/lib/host";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import { displayPersonName, namesOf } from "@/lib/task-move/task-move-overview";
+import { displayPersonName } from "@/lib/identity/person-name";
+import { namesOf } from "@/lib/task-move/task-move-overview";
 import type { TaskMoveSurroundings } from "@/lib/task-move/task-move-progress";
 import {
   chatMoveSwapKey,

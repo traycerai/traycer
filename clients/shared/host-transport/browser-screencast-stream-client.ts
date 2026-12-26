@@ -2,6 +2,9 @@ import {
   browserScreencastServerFrameSchema,
   browserScreencastV214,
   browserScreencastV215,
+  browserScreencastV216,
+  BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
+  BROWSER_SCREENCAST_RESIZED_EMBEDS_MINOR,
   BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
   browserScreencastServerFrameV25Schema,
   browserScreencastServerFrameV26Schema,
@@ -14,6 +17,7 @@ import {
   BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
   BROWSER_TOUCH_PICTURE_LIMIT,
   type BrowserTouchPicture,
+  type BrowserTypingPicture,
   BROWSER_SCREENCAST_NUMBERED_KEYS_MINOR,
   BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
@@ -83,6 +87,31 @@ export class BrowserScreencastStreamClient {
     });
   }
 
+  servesResizedEmbeds(): boolean {
+    const v = this.session.getNegotiatedSchemaVersion();
+    return (
+      v !== null &&
+      v.major === 2 &&
+      v.minor >= BROWSER_SCREENCAST_RESIZED_EMBEDS_MINOR
+    );
+  }
+
+  servesTypingPictures(): boolean {
+    const v = this.session.getNegotiatedSchemaVersion();
+    return (
+      !this.closed &&
+      v?.major === 2 &&
+      v.minor >= BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR
+    );
+  }
+  sendTypingPicture(header: BrowserTypingPicture, bytes: Uint8Array): void {
+    if (
+      this.live &&
+      this.servesTypingPictures() &&
+      bytes.length <= BROWSER_TOUCH_PICTURE_LIMIT
+    )
+      this.session.sendClientFrame(header, bytes);
+  }
   servesTouchPictures(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
@@ -105,7 +134,13 @@ export class BrowserScreencastStreamClient {
   }
 
   sendClientFrame(frame: BrowserScreencastClientFrame): void {
-    if (frame.kind === "touchPicture") return;
+    if (frame.kind === "touchPicture" || frame.kind === "typingPicture") return;
+    if (
+      frame.kind === "keyboard" &&
+      frame.typing &&
+      !this.servesTypingPictures()
+    )
+      return;
     if (this.closed) return;
     const version = this.session.getNegotiatedSchemaVersion();
     if (
@@ -327,21 +362,27 @@ export class BrowserScreencastStreamClient {
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const schema = this.servesTouchPictures()
-      ? browserScreencastServerFrameSchema
-      : this.servesRelayHandoff()
-        ? browserScreencastV215.serverFrameSchema
-        : this.servesVideoMarks()
-          ? browserScreencastV214.serverFrameSchema
-          : this.servesTouchGestures()
-            ? browserScreencastServerFrameV28Schema
-            : this.servesFieldHints()
-              ? browserScreencastServerFrameV27Schema
-              : this.supportsNativeTouch()
-                ? browserScreencastServerFrameV26Schema
-                : this.servesComposition()
-                  ? browserScreencastServerFrameV25Schema
-                  : browserScreencastServerFrameV22Schema;
+    const negotiated = this.session.getNegotiatedSchemaVersion();
+    const schema =
+      negotiated !== null &&
+      negotiated.major === 2 &&
+      negotiated.minor >= BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR
+        ? browserScreencastServerFrameSchema
+        : this.servesTouchPictures()
+          ? browserScreencastV216.serverFrameSchema
+          : this.servesRelayHandoff()
+            ? browserScreencastV215.serverFrameSchema
+            : this.servesVideoMarks()
+              ? browserScreencastV214.serverFrameSchema
+              : this.servesTouchGestures()
+                ? browserScreencastServerFrameV28Schema
+                : this.servesFieldHints()
+                  ? browserScreencastServerFrameV27Schema
+                  : this.supportsNativeTouch()
+                    ? browserScreencastServerFrameV26Schema
+                    : this.servesComposition()
+                      ? browserScreencastServerFrameV25Schema
+                      : browserScreencastServerFrameV22Schema;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       // Issue paths only - a `dialogOpened` frame carries page-authored text

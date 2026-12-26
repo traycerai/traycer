@@ -54,6 +54,7 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
 }));
 
 vi.mock("@tanstack/react-router", () => ({
+  useRouterState: () => false,
   useMatch: () => undefined,
   useNavigate: () => () => Promise.resolve(),
   useRouter: () => undefined,

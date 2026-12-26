@@ -42,7 +42,7 @@ describe("connector catalogue provider mapping", () => {
     expect(botScopedIds).toEqual(["telegram", "webhook"]);
   });
 
-  it("lists Teams and Discord under Productivity, Telegram and webhook nowhere", () => {
+  it("lists Discord, Telegram and Teams under Productivity, webhook under Development", () => {
     expect(
       Object.fromEntries(
         CONNECTOR_SERVICE_ONLY_CATALOGUE.map(({ id, category }) => [
@@ -53,8 +53,8 @@ describe("connector catalogue provider mapping", () => {
     ).toEqual({
       discord: "Productivity",
       teams: "Productivity",
-      telegram: null,
-      webhook: null,
+      telegram: "Productivity",
+      webhook: "Development",
     });
   });
 });

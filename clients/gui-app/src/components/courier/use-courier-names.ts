@@ -6,6 +6,7 @@ import {
   useCourierChatScope,
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
+import { useReplyQuoteBot } from "@/components/courier/detailed-bot-context";
 import {
   courierDocumentDisplayInput,
   type CourierDocumentChange,
@@ -34,6 +35,7 @@ export interface CourierThreadWords {
 
 /** What a bot conversation's quiet lines and thread chips say, beside their fixed words. */
 export interface CourierNames {
+  readonly botName: string | null;
   readonly ofChat: (chatId: string) => string;
   readonly ofDocument: (document: CourierDocumentChange) => string;
   /** The person's threads started from a message, as their chips show them. */
@@ -55,6 +57,7 @@ export function useCourierNames(): () => CourierNames {
   // they show.
   const indexSession = useArtifactIndexDisplaySession();
   const scope = useCourierChatScope();
+  const botName = useReplyQuoteBot()?.botName ?? null;
   return useCallback(() => {
     const task = openTask === null ? null : openTask.store.getState();
     const ofChat = (chatId: string): string => courierPeerNameIn(task, chatId);
@@ -63,6 +66,7 @@ export function useCourierNames(): () => CourierNames {
         ? []
         : threadWordsAt(task, scope, anchorId);
     return {
+      botName,
       ofChat,
       threadsFrom,
       ofDocument: (document) =>
@@ -97,7 +101,7 @@ export function useCourierNames(): () => CourierNames {
           .slice(0, CHAT_FIND_MAX_IDS);
       },
     };
-  }, [indexSession, openTask, scope]);
+  }, [botName, indexSession, openTask, scope]);
 }
 
 function threadWordsAt(

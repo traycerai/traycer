@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
+import {
+  WEBHOOK_REQUEST,
+  webhookRow,
+} from "@/components/chat/__tests__/webhook-chat-fixtures";
 import { setupRow } from "@/components/courier/__tests__/courier-setup-row-fixture";
 import { courierThreadSummary } from "@/components/courier/courier-thread-summary";
 import type { CourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
@@ -115,5 +119,17 @@ describe("courierThreadSummary and a failed worktree setup", () => {
 
     expect(withSetup.count).toBe(1);
     expect(withSetup.newest).toEqual(summary([PERSON]).newest);
+  });
+});
+
+describe("courierThreadSummary and a webhook's request", () => {
+  it("reads as the webhook's name and the request's title", () => {
+    const { newest } = summary([webhookRow(WEBHOOK_REQUEST, 50)]);
+
+    expect(newest).toMatchObject({
+      author: "external",
+      sender: { name: "Alerts" },
+      text: "Checkout errors",
+    });
   });
 });

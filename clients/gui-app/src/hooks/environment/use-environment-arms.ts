@@ -48,25 +48,26 @@ export interface EnvironmentArmScope {
   readonly supported: ReadonlySet<EnvironmentArmMethod>;
 }
 
-// A supported directory request can still produce the first team lane.
-// Other pending states keep data unsettled without blocking the first view.
-type ChatDiscovery = boolean | "directory";
+// Only a supported directory request can still supply a first team chat.
+// Pending support keeps the total unknown without holding the first view.
+export type ChatDiscovery = "directory" | "pending" | "failed" | "ready";
+
 let publishedArmState: {
   readonly scope: EnvironmentArmScope | null;
-  readonly chatsPending: ChatDiscovery;
-} = { scope: null, chatsPending: false };
+  readonly discovery: ChatDiscovery;
+} = { scope: null, discovery: "ready" };
 const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
   scope: EnvironmentArmScope | null,
-  chatsPending: ChatDiscovery,
+  discovery: ChatDiscovery,
 ): void {
   if (
     publishedArmState.scope === scope &&
-    publishedArmState.chatsPending === chatsPending
+    publishedArmState.discovery === discovery
   )
     return;
-  publishedArmState = { scope, chatsPending };
+  publishedArmState = { scope, discovery };
   for (const listener of [...scopeListeners]) listener();
 }
 
@@ -225,8 +226,10 @@ export function useEnvironmentArmChats(
   return useEnvironmentArmChatState(taskId).chats;
 }
 
-export function useEnvironmentArmChatState(taskId: string): ChatsState {
-  const { scope: publishedScope, chatsPending } = useSyncExternalStore(
+export function useEnvironmentArmChatState(
+  taskId: string,
+): ChatsState & { readonly discoveryFailed: boolean } {
+  const { scope: publishedScope, discovery } = useSyncExternalStore(
     subscribeEnvironmentArmScope,
     readEnvironmentArmState,
     readEnvironmentArmState,
@@ -281,15 +284,18 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
   const states = useEnvironmentArmStates(chatLanes, specs, NO_CHATS);
   return useMemo(
     () => ({
+      discoveryFailed: taskId.length > 0 && discovery === "failed",
       settled:
         taskId.length === 0 ||
-        (!chatsPending && states.every((state) => state.settled)),
+        (discovery !== "pending" &&
+          discovery !== "directory" &&
+          states.every((state) => state.settled)),
       chats: states.flatMap((state) => state.chats),
       interrupted:
-        (chatsPending === true && states.length === 0) ||
+        (discovery === "pending" && states.length === 0) ||
         states.some((state) => state.interrupted),
     }),
-    [chatsPending, states, taskId],
+    [discovery, states, taskId],
   );
 }
 
