@@ -46,6 +46,7 @@ import {
 } from "@/stores/courier/courier-group-chat-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type {
+  BotSend,
   HeldRowStart,
   TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
@@ -61,6 +62,8 @@ export interface CourierUnreadLine {
   readonly pending: boolean;
   readonly hasDayHeading: boolean;
   readonly target: UnreadAnswer | null;
+  /** The first loaded one, where the line stands until the host names one. */
+  readonly loadedReply: BotSend | null;
 }
 
 // A recount is still pending when none of the loaded bubbles are in
@@ -199,7 +202,11 @@ function ThreadMarks(props: ThreadProps) {
     () =>
       answer === null
         ? builtMarks
-        : { ...builtMarks, ...unreadMarks(answer, rows, closedOver) },
+        : {
+            ...builtMarks,
+            ...unreadMarks(answer, rows, closedOver),
+            unreadReply: null,
+          },
     [answer, builtMarks, rows, closedOver],
   );
   const marks = useStableValue(withUnread, sameCourierThreadMarks);
@@ -230,11 +237,15 @@ function ThreadMarks(props: ThreadProps) {
   );
 }
 
+function sameSend(a: BotSend | null, b: BotSend | null): boolean {
+  return a?.blockId === b?.blockId && a?.at === b?.at;
+}
+
 function useReportUnreadLine(
   showing: CourierVisit | null,
   marks: Pick<
     CourierThreadMarks,
-    "unreadFrom" | "unreadCount" | "unreadMore"
+    "unreadFrom" | "unreadReply" | "unreadCount" | "unreadMore"
   > | null,
   onUnreadLineChange: ThreadProps["onUnreadLineChange"],
   hasDayHeading: boolean,
@@ -244,6 +255,7 @@ function useReportUnreadLine(
   const unreadFrom = marks?.unreadFrom ?? null;
   const unreadCount = marks?.unreadCount ?? 0;
   const unreadMore = marks?.unreadMore ?? false;
+  const loadedReply = useStableValue(marks?.unreadReply ?? null, sameSend);
   useLayoutEffect(() => {
     if (showing && unreadFrom === null && result === "pending") {
       onUnreadLineChange?.({ showing, pending: true, rowKey: null });
@@ -254,6 +266,7 @@ function useReportUnreadLine(
         ? null
         : {
             target,
+            loadedReply,
             hasDayHeading,
             pending: result === "pending",
             showing,
@@ -270,6 +283,7 @@ function useReportUnreadLine(
     unreadMore,
     hasDayHeading,
     target,
+    loadedReply,
     result,
   ]);
   useLayoutEffect(() => () => onUnreadLineChange?.(null), [onUnreadLineChange]);
@@ -288,7 +302,8 @@ export function DetailedUnreadReport(props: {
   const unseen = opening?.interval ?? null;
   const answer = useExactAnswer();
   const marks = useMemo(() => {
-    if (answer !== null) return unreadMarks(answer, rows, closedOver);
+    if (answer !== null)
+      return { ...unreadMarks(answer, rows, closedOver), unreadReply: null };
     if (unseen === null || unseen.after >= unseen.upTo) return null;
     const byId = new Map(project().map((message) => [message.id, message]));
     const projected: TranscriptListRow[] = [];

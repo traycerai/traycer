@@ -84,18 +84,23 @@ function unreadDividerRowKey(page: Page): Promise<string | null> {
   );
 }
 
-/** Wheels by `step` until the New line is in view, and names its row. */
+/** Wheels until the New line is in view, clear of the message box, and names
+ * its row. */
 async function scrollToNewLine(
   page: Page,
-  step: number,
+  toward: "above" | "below",
 ): Promise<string | null> {
   await expect
     .poll(
       async () => {
         const line = await readNewLine(page);
-        if (line !== null && line.top >= 0 && line.bottom <= line.viewHeight)
+        if (
+          line !== null &&
+          line.top >= 0 &&
+          line.bottom <= line.viewHeight / 2
+        )
           return true;
-        await page.mouse.wheel(0, step);
+        await page.mouse.wheel(0, toward === "below" ? 300 : -300);
         await settle(page, 2);
         return false;
       },
@@ -116,10 +121,14 @@ function isRowLoaded(page: Page, rowKey: string): Promise<boolean> {
   }, rowKey);
 }
 
-/** To the end, with the rows far from it unloaded. */
-async function leaveForTheEnd(page: Page, unloaded: string): Promise<void> {
+async function goToEnd(page: Page): Promise<void> {
   await page.keyboard.press("End");
   expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+}
+
+/** To the end, with the rows far from it unloaded. */
+async function leaveForTheEnd(page: Page, unloaded: string): Promise<void> {
+  await goToEnd(page);
   await page.evaluate(() => window.__chatScrollProbe.evictCold());
   expect(await isRowLoaded(page, unloaded)).toBe(false);
 }
@@ -237,6 +246,12 @@ test("new replies that fit on one screen leave the view at the end", async ({
   await expect(chip(page)).toHaveCount(0);
 });
 
+/** Gives the held answer, and waits until the chat has drawn what it changes. */
+async function answerUnread(page: Page): Promise<void> {
+  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await settle(page, 12);
+}
+
 test("after the New line was seen, jumping to the end keeps the chip gone and the line in the chat", async ({
   page,
 }) => {
@@ -311,7 +326,7 @@ test("an unread later send keeps its chip when only the read start of its turn w
   await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
   await page.keyboard.press("Home");
   await settle(page, 12);
-  expect(await scrollToNewLine(page, 500)).toBe(turn);
+  expect(await scrollToNewLine(page, "below")).toBe(turn);
   await expect(
     page.getByText("Update 1.1, line 1.", { exact: true }),
   ).not.toBeInViewport();
@@ -321,7 +336,11 @@ test("an unread later send keeps its chip when only the read start of its turn w
   await expect(chip(page)).toHaveText("1 new");
   await chip(page).click();
   await expectLandedOnNewLine(page);
-  expect(await unreadDividerRowKey(page)).toContain(`${turn}#`);
+  await expect(
+    page.locator("[data-row-key]", {
+      has: page.locator("[data-unread-divider]"),
+    }),
+  ).toContainText("Update 1.1, line 1.");
   await expect(chip(page)).toHaveCount(0);
 });
 
@@ -346,31 +365,95 @@ test("reconnect keeps a seen line's chip gone through the pending answer", async
   await page.evaluate(() => window.__unreadProbe.reconnect());
   await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
   await expect(chip(page)).toHaveCount(0);
-  await page.evaluate(() => window.__unreadProbe.answer(0));
-  await page.waitForFunction(() => window.__unreadProbe.queued() === 0);
+  await answerUnread(page);
   await expect(chip(page)).toHaveCount(0);
 });
 
-test("confirming a seen provisional line keeps the chip gone after a split-turn view switch", async ({
+for (const answered of ["before", "after"]) {
+  test(`a line seen before the count arrives stays seen when the count comes ${answered} a view switch`, async ({
+    page,
+  }) => {
+    await open(
+      page,
+      "exactUnread=1&holdUnread=1&botSends=3&botWork=12&unseenSends=2&tailBytes=220000",
+    );
+    await expect(page.locator("[data-unread-divider]")).toBeInViewport();
+    await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
+    if (answered === "before") await answerUnread(page);
+    await expect(chip(page)).toHaveCount(0);
+
+    await goToEnd(page);
+    await page.evaluate(() => window.__burstProbe.setView("detailed"));
+    expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+    await expect(chip(page)).toHaveCount(0);
+    if (answered === "after") await answerUnread(page);
+    await expect(chip(page)).toHaveCount(0);
+    expect(await scrollToNewLine(page, "above")).toContain(
+      "assistant:turn-bot-send-1#",
+    );
+  });
+}
+
+test("seeing only the work above an unread reply keeps its chip after a view switch", async ({
   page,
 }) => {
-  await open(
-    page,
-    "exactUnread=1&holdUnread=1&botSends=3&botWork=12&unseenSends=2&tailBytes=220000",
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=detailed&turns=1&exactUnread=1&holdUnread=1&botSends=6&botSendLines=12&botWork=30&unseenSends=5&tailBytes=400000`,
   );
-  await expect(page.locator("[data-unread-divider]")).toBeInViewport();
+  await expect(chip(page)).toHaveText(/^5\+? new$/);
+  await page.keyboard.press("Home");
+  await settle(page, 12);
+  expect(await scrollToNewLine(page, "below")).toBe(
+    "assistant:turn-bot-send-1",
+  );
+  await expect(
+    page.getByText("Update 1, line 1.", { exact: true }),
+  ).not.toBeInViewport();
+
+  await goToEnd(page);
+  await page.evaluate(() => window.__burstProbe.setView("bots"));
+  await settle(page, 12);
+  await expect(chip(page)).toHaveText(/^5\+? new$/);
+  await answerUnread(page);
+  await expect(chip(page)).toHaveText("5 new");
+});
+
+test("a reply seen before the count arrives stays seen when its row is unloaded", async ({
+  page,
+}) => {
+  const turn = "assistant:turn-bot-send-1";
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=detailed&turns=1&exactUnread=1&holdUnread=1&unreadThrough=1&botSends=60&botSendLines=6&unseenSends=59&tailBytes=22000`,
+  );
+  await expect(page.locator("[data-row-key]").first()).toBeVisible();
   await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
-  await page.evaluate(() => window.__unreadProbe.answer(0));
+  await page.keyboard.press("Home");
+  await settle(page, 12);
+  expect(await scrollToNewLine(page, "below")).toBe(turn);
+
+  await leaveForTheEnd(page, turn);
+  await answerUnread(page);
+  await expect(chip(page)).toHaveCount(0);
+});
+
+test("a reply seen in Detailed stays seen under the closed issue Focused draws for it", async ({
+  page,
+}) => {
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=detailed&turns=20&${TALL}&holdUnread=1&foldFirstUnread=1`,
+  );
+  await expect(chip(page)).toHaveText(/^5\+? new$/);
+  expect(await scrollToNewLine(page, "above")).toContain(
+    "assistant:turn-bot-send-3",
+  );
   await expect(chip(page)).toHaveCount(0);
 
-  await page.keyboard.press("End");
-  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
-  await page.evaluate(() => window.__burstProbe.setView("detailed"));
-  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await goToEnd(page);
+  await page.evaluate(() => window.__burstProbe.setView("bots"));
+  await settle(page, 12);
   await expect(chip(page)).toHaveCount(0);
-  expect(await scrollToNewLine(page, -500)).toContain(
-    "assistant:turn-bot-send-1#",
-  );
+  await answerUnread(page);
+  await expect(chip(page)).toHaveCount(0);
 });
 
 test("switching views after seeing the New line keeps the chip gone", async ({
