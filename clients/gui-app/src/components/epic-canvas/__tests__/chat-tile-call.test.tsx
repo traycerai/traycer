@@ -41,6 +41,10 @@ import { createEpicSessionTestHarness } from "./test-epic-session-harness";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import {
   useVoiceSessionStore,
   type CallTarget,
 } from "@/stores/voice/voice-session-store";
@@ -231,7 +235,22 @@ function reconnectChat(): void {
   emitChatSnapshot(callbacks, "owner", []);
 }
 
+function setCallShown(shown: "shown" | "hidden"): void {
+  act(() => {
+    useLayoutStore.getState().setRegionValues("call", { shown });
+  });
+}
+
+/** The button the person reaches just before Send. */
+function buttonBeforeSend(): HTMLElement | undefined {
+  const buttons = screen.getAllByRole("button");
+  return buttons[
+    buttons.indexOf(screen.getByRole("button", { name: "Send" })) - 1
+  ];
+}
+
 beforeEach(() => {
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   resetQueueEditTileTest();
   hostState.spokenSendSupported = true;
   hostState.turnRunning = false;
@@ -245,6 +264,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
   cleanUpQueueEditTileTest();
   taskRecords.teardown();
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
@@ -263,9 +283,10 @@ describe("Call beside Send", () => {
       const call = await screen.findByRole("button", {
         name: `Call ${BOT_NAME}`,
       });
-      expect(
-        call.parentElement?.querySelector('[data-testid="toolbar-item-send"]'),
-      ).not.toBeNull();
+      expect(toolbarItems().slice(-2)).toEqual([
+        "toolbar-item-call",
+        "toolbar-item-send",
+      ]);
 
       fireEvent.focus(call);
       expect((await screen.findByRole("tooltip")).textContent).toBe(
@@ -320,6 +341,29 @@ describe("Call beside Send", () => {
     expect(callButton()).toBeNull();
   });
 
+  it.each([
+    { layoutName: "a desktop", phone: false },
+    { layoutName: "a phone", phone: true },
+  ])(
+    "leaves a bot's box on $layoutName while hidden, and returns directly before Send",
+    async ({ phone }) => {
+      layout.phone = phone;
+      await openTile("bot");
+      await waitFor(() => expect(callButton()).not.toBeNull());
+
+      setCallShown("hidden");
+      expect(callButton()).toBeNull();
+
+      setCallShown("shown");
+      expect(callButton()).not.toBeNull();
+      expect(buttonBeforeSend()).toBe(callButton());
+      // The phone's row is in a fixed order and wraps no item.
+      expect(toolbarItems().slice(-2)).toEqual(
+        phone ? [] : ["toolbar-item-call", "toolbar-item-send"],
+      );
+    },
+  );
+
   it("calls this chat by the bot's name", async () => {
     await openTile("bot");
 
@@ -360,6 +404,22 @@ describe("The call bar", () => {
     expect(end).toHaveBeenCalledOnce();
     expect(screen.queryByTestId("composer-call-bar")).toBeNull();
     expect(toolbarItems()).toEqual(idleItems);
+  });
+
+  it("stays on the row for a running call while Call is hidden, then says how it went", async () => {
+    await openTile("bot");
+    end.mockImplementation(() => voice().sessionEnded("credits"));
+    dial(TARGET);
+    connect();
+
+    setCallShown("hidden");
+    expect(screen.getByTestId("composer-call-bar")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("composer-call-end"));
+
+    expect(end).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("voice-outcome")).not.toBeNull();
+    fireEvent.click(screen.getByTestId("voice-outcome-dismiss"));
+    expect(callButton()).toBeNull();
   });
 
   it("says it is calling, then listening, then muted", async () => {

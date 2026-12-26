@@ -3,7 +3,6 @@ import { useStore } from "zustand";
 
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { ComposerSendButton } from "@/components/home/composer/composer-send-button";
-import { ComposerCallButton } from "@/components/layout/voice/composer-call";
 import { LAYOUT_CLUSTER_ATTRIBUTE } from "@/components/layout-editor/canvas/region-drag";
 import { LayoutClusterContextMenu } from "@/components/layout-editor/region-quick-verbs";
 import { useArrangementValue } from "@/lib/layout-overrides";
@@ -73,7 +72,6 @@ function ComposerToolbarRightImpl(props: ComposerToolbarRightProps) {
           {renderToolbarItem(id, props)}
         </span>
       ))}
-      <ComposerCallButton />
       <ComposerToolbarSend
         store={props.store}
         canSubmit={props.canSubmit}
@@ -87,11 +85,10 @@ function ComposerToolbarRightImpl(props: ComposerToolbarRightProps) {
     </div>
   );
 
-  // One menu for the strip, naming whichever item the pointer was over;
-  // Call and Send are no regions, so a right-click on them opens
-  // nothing. The presentation copy carries the menu too - it is the sample
-  // workspace's toolbar, which is the one the user right-clicks while
-  // customizing (L-129).
+  // One menu for the strip, naming whichever item the pointer was over; Send is
+  // no region, so a right-click on it opens nothing. The presentation copy
+  // carries the menu too - it is the sample workspace's toolbar, which is the
+  // one the user right-clicks while customizing (L-129).
   return <LayoutClusterContextMenu>{cluster}</LayoutClusterContextMenu>;
 }
 
