@@ -3337,11 +3337,12 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         rebindPendingBrowserTile: (requestId, opened) => {
           let rebound = false;
           set((state) => {
-            const canvases = updateEveryTabTiles(state, (canvas) =>
-              rebindPendingBrowserTile(canvas, requestId, opened),
+            const canvasByTabId = updateCanvases(
+              state.canvasByTabId,
+              (canvas) => rebindPendingBrowserTile(canvas, requestId, opened),
             );
-            rebound = !holdsCanvases(state, canvases);
-            return rebound ? canvases : state;
+            rebound = canvasByTabId !== state.canvasByTabId;
+            return rebound ? { canvasByTabId } : state;
           });
           return rebound;
         },
