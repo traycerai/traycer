@@ -7,7 +7,6 @@ import {
   findModelLabel,
   type HarnessModelSelection,
   type ModelOption,
-  type ReasoningLevelOption,
 } from "@/components/home/data/landing-options";
 import type {
   ReasoningFooterConfig,
@@ -208,19 +207,27 @@ function chipSource(input: HarnessModelPickerPresentationInput): ChipSource {
       ...serviceTierFooter,
       selectedModel: model,
     },
-    maxModeContext: maxModeOnRow(maxModeContext, effort, options),
+    maxModeContext: maxModeOnRow(maxModeContext, { waiting, model, effort }),
   };
 }
 
-/** An unknown tuple for an effort that the row says nothing about. */
+/** An unknown tuple for an effort or a speed that the row says nothing about. */
 function maxModeOnRow(
   context: MaxModeContext | undefined,
-  effort: (value: string) => string,
-  options: ReadonlyArray<ReasoningLevelOption>,
+  row: {
+    readonly waiting: boolean;
+    readonly model: ModelOption;
+    readonly effort: (value: string) => string;
+  },
 ): MaxModeContext | undefined {
   if (context?.kind !== "chat" || context.tuple === null) return context;
-  const own = effort(context.tuple.reasoningEffort ?? "");
-  const known = own === "" || options.some(({ id }) => id === own);
+  const { waiting, model, effort } = row;
+  const { reasoningEffort, serviceTier } = context.tuple;
+  const own = effort(reasoningEffort ?? "");
+  const known =
+    (own === "" ||
+      model.supportedReasoningEfforts.some(({ id }) => id === own)) &&
+    !(waiting && isUnlistedTier(serviceTier ?? "", model));
   return {
     kind: "chat",
     tuple: known ? { ...context.tuple, reasoningEffort: own || null } : null,
@@ -240,9 +247,15 @@ function chipTierLabel(source: ChipSource): string | null {
   const { serviceTierFooter: footer, waiting } = source;
   if (footer === null) return null;
   const { value, selectedModel } = footer;
-  const named = advertisedServiceTierOption(value, selectedModel) !== null;
-  if (waiting && !named) return value.trim() ? UNNAMED_TIER_LABEL : null;
+  if (waiting && isUnlistedTier(value, selectedModel))
+    return UNNAMED_TIER_LABEL;
   return selectedServiceTierOption(value, selectedModel)?.label ?? null;
+}
+
+function isUnlistedTier(value: string, model: ModelOption | null): boolean {
+  return (
+    value.trim() !== "" && advertisedServiceTierOption(value, model) === null
+  );
 }
 
 export function pickerProfilePresentation({

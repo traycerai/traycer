@@ -20,17 +20,21 @@ const MODEL: ModelOption = {
   supportedServiceTiers: [
     { id: "ultrafast", label: "Ultrafast", description: null },
   ],
-  metadata: {
+  metadata: maxModeOf([null, "medium"]),
+};
+
+function maxModeOf(efforts: ReadonlyArray<string | null>) {
+  return {
     maxMode: {
-      chat: [
-        { reasoningEffort: null, fast: false },
-        { reasoningEffort: "medium", fast: false },
-      ],
+      chat: efforts.map((reasoningEffort) => ({
+        reasoningEffort,
+        fast: false,
+      })),
       judge: [],
       fastServiceTierId: null,
     },
-  },
-};
+  };
+}
 
 const KEPT: SavedModelLook = {
   name: "Model",
@@ -103,6 +107,23 @@ describe("the model chip before the computer's lists are there", () => {
     ).toMatchObject({ reasoningLabel: "Extra high", reasoningStep: null });
   });
 
+  it.each([
+    { tier: "", label: null, maxModeRequired: true },
+    { tier: "priority", label: "Fast", maxModeRequired: false },
+  ])(
+    "claims Max Mode only for a speed that the kept row knows ($tier)",
+    ({ tier, label, maxModeRequired }) => {
+      expect(
+        chipOf({
+          savedLook: KEPT,
+          selectedModel: null,
+          effort: "medium",
+          tier,
+        }),
+      ).toMatchObject({ activeServiceTierLabel: label, maxModeRequired });
+    },
+  );
+
   it("draws the default for an effort that the answer does not list", () => {
     expect(
       chipOf({
@@ -115,8 +136,14 @@ describe("the model chip before the computer's lists are there", () => {
   });
 
   it("draws the model's default for a chat with no effort of its own", () => {
+    const model = { ...MODEL, metadata: maxModeOf(["medium"]) };
     expect(
-      chipOf({ savedLook: KEPT, selectedModel: null, effort: "", tier: "" }),
+      chipOf({
+        savedLook: { ...KEPT, model },
+        selectedModel: null,
+        effort: "",
+        tier: "",
+      }),
     ).toMatchObject({
       reasoningLabel: "Some",
       reasoningStep: { index: 1, count: 2 },
