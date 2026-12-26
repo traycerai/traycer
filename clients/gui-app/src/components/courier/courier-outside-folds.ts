@@ -684,7 +684,8 @@ function connectorAsksPerson(proposal: ConnectorProposalStamp): boolean {
   return (
     !proposal.dismissed &&
     proposal.channel?.state !== "added" &&
-    proposal.place?.state !== "added"
+    proposal.place?.state !== "added" &&
+    proposal.repository?.state !== "added"
   );
 }
 

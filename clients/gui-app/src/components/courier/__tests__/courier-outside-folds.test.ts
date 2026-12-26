@@ -445,6 +445,22 @@ describe("foldOutsideExchanges: what waits for the person", () => {
       asked: true,
     },
     {
+      holds: "a repository added to a GitHub account",
+      block: {
+        ...call("repository", at),
+        connectorProposal: {
+          ...connectorProposal,
+          repository: {
+            state: "added" as const,
+            owner: "acme",
+            name: "billing",
+          },
+        },
+        answersEvent: { messageId: "ask" },
+      },
+      asked: true,
+    },
+    {
       holds: "a webhook the bot added",
       block: webhookCall("done", {}),
       asked: true,
