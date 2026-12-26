@@ -221,6 +221,33 @@ describe("useStripTaskAgents", () => {
     ).toEqual([{ id: "bot", status: "waiting", failed: true }]);
   });
 
+  it("leaves an archived worker's failure, and its own worker's, off every row", () => {
+    warmEpic("epic-archived-worker", [
+      chatProjection("bot", { title: "Builder" }),
+      chatProjection("archived", { parentId: "bot", archivedAt: 1 }),
+      chatProjection("under-archived", { parentId: "archived" }),
+    ]);
+
+    const { result } = renderHook(
+      () => useStripTaskAgents("epic-archived-worker"),
+      {
+        wrapper: wrapperOf({
+          bot: { ...NO_FLAGS, pendingInterview: true },
+          archived: { ...NO_FLAGS, unreadFailure: true },
+          "under-archived": { ...NO_FLAGS, unreadFailure: true },
+        }),
+      },
+    );
+
+    expect(
+      result.current.agents.map(({ id, status, marks }) => ({
+        id,
+        status,
+        failed: marks.failed,
+      })),
+    ).toEqual([{ id: "bot", status: "waiting", failed: false }]);
+  });
+
   it("leaves a worker its own row while the chat above it is not settled", () => {
     warmEpic("epic-unsettled", [
       chatProjection("parent", {

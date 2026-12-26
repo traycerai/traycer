@@ -271,7 +271,7 @@ function chatStatusOf(
 function stripRowStatuses(input: {
   readonly chatIds: ReadonlyArray<string>;
   /** Each chat's row, in `chatIds` order ({@link useWorkerOwnersForTask}). */
-  readonly owners: ReadonlyArray<string>;
+  readonly owners: ReadonlyArray<string | null>;
   readonly tiers: ReadonlyMap<string, AgentActivityTier>;
   readonly agentStates: ReadonlyArray<NotificationIndicatorState>;
   readonly needsYou: ReadonlyArray<NeedsYouItem>;
@@ -294,7 +294,9 @@ function stripRowStatuses(input: {
       tiers.get(id),
     );
     if (chat === null) continue;
-    const rowId = input.owners.at(index) ?? id;
+    const rowId = input.owners.at(index);
+    // An archived worker's subtree is in no row, as in the Bots panel.
+    if (rowId === null || rowId === undefined) continue;
     const own = rowId === id;
     const held = rows.get(rowId);
     const marks = withChatMarks(held?.marks ?? NO_MARKS, {
