@@ -6,6 +6,7 @@ import { HostRuntimeProvider, hostRpcRegistry } from "@/lib/host";
 import { HostRuntimeBootFallback } from "@/components/host/host-runtime-boot-fallback";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { setMobileApp } from "@/lib/mobile-app";
 
 /**
  * `HostRuntimeProvider` driven through its REAL startup path.
@@ -122,6 +123,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setMobileApp(false);
 });
 
 describe("HostRuntimeProvider startup (real messenger path)", () => {
@@ -150,10 +152,19 @@ describe("HostRuntimeProvider startup (real messenger path)", () => {
     // children mounted synchronously, the suite above stops proving anything.
     expect(screen.queryByTestId("startup-fallback")).not.toBeNull();
     expect(screen.queryByTestId("startup-complete")).toBeNull();
-    // Desktop draws the launch mark. The installed mobile app takes the other
-    // branch in `HostRuntimeBootFallback`, where the same window is only a
-    // keychain read.
     expect(screen.queryByTestId("host-runtime-boot-surface")).not.toBeNull();
+  });
+
+  it("shows the animated mark on the native launch background during mobile sign-in restore", async () => {
+    setMobileApp(true);
+    renderProvider(buildRunnerHost());
+
+    const mark = screen.getByTestId("brand-entrance-mark-shimmer");
+    expect(mark.closest("[data-boot-ground]")).not.toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+
+    await screen.findByTestId("startup-complete");
+    expect(mark.isConnected).toBe(false);
   });
 
   it("tells the runtime messenger about the host list from the directory's changes, so a thawed sandbox's verdict can end", async () => {

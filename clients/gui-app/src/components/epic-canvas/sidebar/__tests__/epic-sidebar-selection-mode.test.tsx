@@ -1209,11 +1209,17 @@ function fakeEpicStoreState() {
 }
 
 const taskStateSelection = vi.hoisted(() => ({ supported: false }));
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
-  get TASK_STATE_SELECTION_SUPPORTED(): boolean {
-    return taskStateSelection.supported;
-  },
-}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    get TASK_STATE_SELECTION_SUPPORTED(): boolean {
+      return taskStateSelection.supported;
+    },
+  }),
+);
 
 vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: (selector: (state: unknown) => unknown) =>

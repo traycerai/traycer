@@ -280,6 +280,20 @@ function openInPane(
   picture: { readonly width: number; readonly height: number },
   pane: { width: number; height: number },
 ): OpenTile {
+  const rendered = renderInPane(list, pane);
+  const claim = rendered.reports.find((report) => report.claim);
+  if (claim === undefined) throw new Error("the opening sent no Fit claim");
+  return {
+    ...rendered,
+    stream: showPicture(picture),
+    viewerId: claim.viewerId,
+  };
+}
+
+function renderInPane(
+  list: ListState,
+  pane: { width: number; height: number },
+): Pick<OpenTile, "reports" | "show"> {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
     () => pane.width,
   );
@@ -294,21 +308,25 @@ function openInPane(
   const view = renderPeekTile(
     tile(list, reportViewport, { visible: true, focused: true }),
   );
-  const claim = reports.find((report) => report.claim);
-  if (claim === undefined) throw new Error("the opening sent no Fit claim");
+  return {
+    reports,
+    show: (list, shown) => {
+      view.rerender(tile(list, reportViewport, shown));
+    },
+  };
+}
+
+/** The live stream, with a picture of `picture`'s size on screen. */
+function showPicture(picture: {
+  readonly width: number;
+  readonly height: number;
+}): FakeStreamSession {
   const stream = fixtureLiveStream(hookState);
   emitLayout(stream, 1, picture);
   started(stream, picture);
   presentFrame(stream, 1);
   expect(pictureShown()).toBe(true);
-  return {
-    stream,
-    reports,
-    viewerId: claim.viewerId,
-    show: (list, shown) => {
-      view.rerender(tile(list, reportViewport, shown));
-    },
-  };
+  return stream;
 }
 
 /**
@@ -815,6 +833,76 @@ describe("BrowserPeekTile opening on the phone's size", () => {
 
     expect(loaderUp()).toBe(false);
     expect(pictureShown()).toBe(true);
+  });
+
+  /**
+   * The phone opens the tab during an agent's step, with `holder` holding it,
+   * and the Fit it asks for when the step ends lands.
+   */
+  function landAfterStep(holder: string | null) {
+    const during: ListState = {
+      ...FIRST_LIST,
+      fitOwnerId: holder,
+      nativeShape: true,
+      agentActing: true,
+    };
+    const { reports, show } = renderInPane(during, PHONE);
+    const stream = showPicture(FIRST_LAYOUT);
+    const claims = () => reports.filter((report) => report.claim);
+    const shown = { visible: true, focused: true };
+    expect(claims()).toEqual([]);
+
+    const ended = { ...during, agentActing: false };
+    show(ended, shown);
+
+    expect(claims()).toMatchObject([{ geometry: PHONE }]);
+    expect(loaderUp()).toBe(false);
+    expect(pictureShown()).toBe(true);
+    const named = { ...ended, fitOwnerId: claims()[0].viewerId, revision: 2 };
+    show(named, shown);
+    expect(loaderUp()).toBe(false);
+
+    const landed = { ...named, applied: PHONE, revision: 3 };
+    show(landed, shown);
+    emitLayout(stream, 2, PHONE);
+    presentFrame(stream, 2);
+    expect(loaderUp()).toBe(false);
+    expect(pictureShown()).toBe(true);
+    expect(claims()).toHaveLength(1);
+    return { claims, show, landed };
+  }
+
+  it.each([
+    { held: "another viewer holds", holder: "desktop-viewer" },
+    { held: "nobody holds", holder: null },
+  ])(
+    "leaves the watched picture uncovered while the Fit after an agent's step lands, on a tab $held",
+    ({ holder }) => {
+      landAfterStep(holder);
+    },
+  );
+
+  it("covers the picture of another viewer's layout on an opening after one that followed an agent's step", () => {
+    const { claims, show, landed } = landAfterStep("desktop-viewer");
+    const hidden = { visible: false, focused: false };
+    const taken = {
+      ...landed,
+      applied: FIRST_LAYOUT,
+      fitOwnerId: "desktop-viewer",
+      revision: 4,
+    };
+    show(landed, hidden);
+    show(taken, hidden);
+
+    show(taken, { visible: true, focused: true });
+    const live = showPicture(FIRST_LAYOUT);
+
+    expect(claims()).toHaveLength(2);
+    expect(loaderUp()).toBe(true);
+    show({ ...landed, revision: 5 }, { visible: true, focused: true });
+    emitLayout(live, 2, PHONE);
+    presentFrame(live, 2);
+    expect(loaderUp()).toBe(false);
   });
 
   it("ends the opening when another viewer becomes the holder", () => {

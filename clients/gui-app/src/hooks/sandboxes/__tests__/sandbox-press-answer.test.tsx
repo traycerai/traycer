@@ -248,7 +248,7 @@ function ChatLine(props: {
   });
   return (
     <section aria-label="Chat status">
-      <ChatSandboxFooter line={view.line} typingStarts />
+      <ChatSandboxFooter line={view.line} typingStarts changeHost={null} />
       {view.line?.place === "slot" ? <p>{view.line.text}</p> : null}
       <output data-testid="chat-composer-mode">{view.composer.kind}</output>
     </section>

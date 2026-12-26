@@ -104,7 +104,7 @@ async function expectNoWorkerRow(page: Page): Promise<void> {
   // A failed worker marks its bot's row, never a row of its own.
   await expect(
     page
-      .getByTestId("side-tab-failed-chip")
+      .getByTestId("bot-failed-ping")
       .and(page.locator(':not([data-testid="task-panel-bot-row"] *)')),
   ).toHaveCount(0);
   await expect(page.getByText("Without a bot")).toHaveCount(0);
@@ -135,10 +135,8 @@ for (const form of [
           .getByTestId("thread-mark"),
       ).toBeVisible();
       await expectNoWorkerRow(page);
-      // The failed worker's bot marks one Failed label (the chip, or its icon
-      // where the marks fold); the other bot has none.
-      const label =
-        '[data-testid="side-tab-failed-chip"], [data-testid="bot-failed-glyph"]';
+      // The failed worker's bot marks one Failed ping; the other bot has none.
+      const label = '[data-testid="bot-failed-ping"]';
       await expect(
         rowOf(page, DOCS_BOT).getByTestId("bot-state-marks").locator(label),
       ).toHaveCount(1);
@@ -261,9 +259,12 @@ for (const form of [
       expect(archivedBox.y + archivedBox.height).toBeLessThanOrEqual(
         scroller.y + scroller.height + 0.5,
       );
-      await expect(
-        archivedRow.getByRole("button", { name: "Restore" }),
-      ).toBeVisible();
+      const more = page.getByTestId(`epic-sidebar-more-${TRIAGE_BOT}`);
+      await archivedRow.hover();
+      await expect(more).toHaveCSS("opacity", "1");
+      await more.click();
+      await expect(page.getByRole("menuitem")).toHaveText(["Unarchive"]);
+      await page.keyboard.press("Escape");
       await park(page);
       await page.screenshot({
         path: testInfo.outputPath("c-show-archived-on.png"),

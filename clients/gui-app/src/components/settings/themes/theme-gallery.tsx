@@ -96,6 +96,7 @@ import {
   subscribeResolvedTheme,
 } from "@/lib/theme-applier";
 import { cn } from "@/lib/utils";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 const ThemeImportDialog = lazy(() =>
   import("./theme-import-dialog").then((module) => ({
@@ -501,6 +502,7 @@ function ThemePicker({
       </div>
       <PopoverContent
         layout="bare"
+        data-mobile-shell-touch-scope=""
         ref={contentRef}
         align="end"
         // Never above the select, where it would cover the picture it changes:

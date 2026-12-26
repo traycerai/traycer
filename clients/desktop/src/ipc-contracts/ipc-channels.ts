@@ -129,15 +129,17 @@ export const RunnerHostInvoke = {
   getTeamChatAutoArchive: "runnerHost:traycer:teamChatAutoArchive:get",
   setTeamChatAutoArchive: "runnerHost:traycer:teamChatAutoArchive:set",
   // The voice session routes (traycer-server `/api/voice/sessions`): the SDP
-  // exchange that opens a session, and its end. Same CORS reason as above.
+  // exchange that opens a session, the match of a person's words to a card,
+  // and the session's end. Same CORS reason as above.
   getVoiceAvailability: "runnerHost:voice:availability",
   mintVoiceSession: "runnerHost:voice:sessions:mint",
+  answerVoiceCard: "runnerHost:voice:sessions:answer",
   endVoiceSession: "runnerHost:voice:sessions:end",
   // Whether the sender window holds a live voice session: such a window is
   // hidden, not destroyed, when the person closes it.
   setVoiceSessionLive: "runnerHost:voice:setLive",
-  // What the sender window's live session is doing (listening, muted,
-  // paused for dictation), for the voice item shown while it is away.
+  // What the sender window's live session is doing (listening or muted), for
+  // the voice item shown while it is away.
   setVoiceSessionIndicator: "runnerHost:voice:setIndicator",
   createSandbox: "runnerHost:sandboxes:create",
   destroySandbox: "runnerHost:sandboxes:destroy",

@@ -13,6 +13,7 @@ import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/s
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { AppHeader } from "@/components/layout/header/app-header";
+import { EndRunningCall } from "@/components/layout/voice/end-running-call";
 import { HostBootCard } from "@/components/centered-card";
 import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { HostEnsureFailureMessage } from "@/components/host/host-ensure-failure-message";
@@ -112,7 +113,6 @@ export function HostReadinessControllerProvider(props: {
    * (`useStartPageShown`): this controller sits above the router.
    */
   readonly startPageShown: boolean;
-  readonly restoredChatShown?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const binding = useHostBinding();
@@ -279,7 +279,6 @@ export function HostReadinessControllerProvider(props: {
           targetKind={targetKind}
           localBootIntent={localBootIntent}
           startPageShown={props.startPageShown}
-          restoredChatShown={props.restoredChatShown === true}
           shellAdmitted={shellAdmission.admitted}
           targetsThisMachine={targetsThisMachine}
           localHostId={localHostId}
@@ -319,7 +318,6 @@ function HostReadinessControllerContents(props: {
   readonly targetKind: HostTargetKind;
   readonly localBootIntent: boolean;
   readonly startPageShown: boolean;
-  readonly restoredChatShown: boolean;
   /** `useShellLocalPlaneAdmission`, the gate's own admission. */
   readonly shellAdmitted: boolean;
   /** `authorityAimsAtThisMachine`. */
@@ -480,18 +478,16 @@ function HostReadinessControllerContents(props: {
     return () => publishThisComputerStarting(false);
   }, [startPageAwaitingHost]);
   // Held until the ordinary ready latch takes over, even if the host never
-  // answers. A restored chat supplies its own local placement, so it does not
-  // wait for the authority either.
+  // answers.
   const openedBeforeHost = useOpenedBeforeHost(
-    props.restoredChatShown ||
-      admitsAppBeforeHost({
-        shellAdmitted: props.shellAdmitted,
-        requestContextRestored,
-        authorityAttached: props.authorityAttached,
-        removalPending: props.lifecycle.provisioning.removalPending,
-        awaitingDiscovery: props.awaitingDiscovery,
-        readiness: defaultHostReadiness,
-      }),
+    admitsAppBeforeHost({
+      shellAdmitted: props.shellAdmitted,
+      requestContextRestored,
+      authorityAttached: props.authorityAttached,
+      removalPending: props.lifecycle.provisioning.removalPending,
+      awaitingDiscovery: props.awaitingDiscovery,
+      readiness: defaultHostReadiness,
+    }),
     hasBeenDefaultHostReady,
   );
 
@@ -905,10 +901,17 @@ export function DefaultHostReadyGate(props: {
   const sandboxBootstrap = useHostlessSandboxBootstrap(readiness);
   if (sandboxBootstrap || !gateBlocksApp(predicateInput)) {
     const cover = gateCoverReadiness(predicateInput);
+    // Settings, or a sandbox the person can start, keeps the app open with no
+    // computer to hold a call.
+    const openWithoutHost = gateBlocksApp({
+      ...predicateInput,
+      bypassed: false,
+    });
     return (
       <>
         {props.children}
         {cover === null ? null : <EarlyAppTerminalCover readiness={cover} />}
+        {openWithoutHost ? <EndRunningCall reason="unreachable" /> : null}
       </>
     );
   }
@@ -927,6 +930,7 @@ export function DefaultHostReadyGate(props: {
       data-testid="host-ready-gate"
       data-readiness={readiness.kind}
     >
+      <EndRunningCall reason="unreachable" />
       <AppHeader variant="host-loading" />
       {cardReadiness === null ? (
         <LaunchMark testId="host-gate-launch-mark" />

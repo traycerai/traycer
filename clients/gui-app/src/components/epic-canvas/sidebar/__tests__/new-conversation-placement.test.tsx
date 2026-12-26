@@ -961,6 +961,16 @@ vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
   () => ({ ActiveHostWorkspaceControls: () => null }),
 );
+vi.mock(
+  "@/hooks/host/use-surface-host-stream-binding",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/host/use-surface-host-stream-binding")
+      >();
+    return { ...actual, useSurfaceHostStreamBinding: () => null };
+  },
+);
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
   useEpicImageFetcher: () => vi.fn(),
 }));
@@ -2369,7 +2379,7 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     view.unmount();
   });
 
-  it("offers Start once at the first authored edit of the pool's New sandbox, and starts the staged runner from it", () => {
+  it("offers Start once at the first authored edit of the pool's New sandbox, and starts the staged runner from it", async () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "fake-user", username: "fake-user" },
@@ -2384,19 +2394,65 @@ describe("new-conversation modal shares the composer's placement semantics", () 
     const key = newConversationSurfaceKey("epic-1");
     renderModalHost({ hostId: null });
     expect(readStagedSandbox(key)?.target.kind).toBe("new");
+    expect(testState.bodySnapshots.at(-1)?.initialContent).toEqual(
+      DIRTY_CONTENT,
+    );
     expect(screen.queryByRole("button", { name: "Start once" })).toBeNull();
     expect(testState.preparation.run).not.toHaveBeenCalled();
 
     act(() => testState.authored());
     fireEvent.click(screen.getByRole("button", { name: "Start once" }));
 
-    expect(testState.preparation.run).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(testState.preparation.run).toHaveBeenCalledExactlyOnceWith(false),
+    );
     expect(testState.createChat).not.toHaveBeenCalled();
     expect(readStagedSandbox(key)).toMatchObject({
       ownerId: "tab-1",
       sendTaken: false,
       openTerminal: false,
     });
+  });
+
+  it("names Acme credits on a New bot draft staged for a team sandbox", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "fake-user", username: "fake-user" },
+    });
+    useNewConversationModalStore.getState().setContent("epic-1", DIRTY_CONTENT);
+    const authority = prepareRealPoolPlacement({
+      hosts: [],
+      sessionHostId: POOL_HOST_ID,
+      hasTeam: true,
+    });
+    authority.publishRegistry([]);
+    const key = newConversationSurfaceKey("epic-1");
+    renderModalHost({ hostId: null });
+    act(() =>
+      useStagedSandboxStore.getState().stage(key, {
+        ...STAGED_NEW_TARGET,
+        configuration: { kind: "team", teamId: "team-1", teamName: "Acme" },
+      }),
+    );
+
+    expect(readStagedSandbox(key)?.target).toMatchObject({
+      kind: "new",
+      configuration: { kind: "team", teamName: "Acme" },
+    });
+    expect(testState.bodySnapshots.at(-1)?.initialContent).toEqual(
+      DIRTY_CONTENT,
+    );
+
+    act(() => testState.authored());
+    const offer = screen.getByRole("button", { name: "Start once" });
+    expect(offer.parentElement?.textContent).toMatch(/acme/i);
+    expect(offer.parentElement?.textContent).toMatch(/credits/i);
+    fireEvent.click(offer);
+    await waitFor(() =>
+      expect(testState.preparation.run).toHaveBeenCalledExactlyOnceWith(false),
+    );
+    expect(testState.poolAttach).not.toHaveBeenCalled();
+    expect(testState.poolCreateSandbox).not.toHaveBeenCalled();
   });
 
   it.each([

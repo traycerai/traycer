@@ -1,14 +1,19 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import type { ChatFindCorpus } from "@traycer/protocol/host/chat-find/schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  ChatFindIndexAnswer,
-  ChatFindIndexDemandSource,
+import {
+  CHAT_FIND_INDEX_ABSENT,
+  type ChatFindIndexAnswer,
+  type ChatFindIndexDemandSource,
 } from "@/components/chat/chat-find-index";
+import { currentChatStream, type ChatReadPeer } from "./use-chat-locate-row";
 import { useChatFindIndexHits } from "@/hooks/chats/use-chat-find-index-hits";
 import type { HostRpcRegistry } from "@/lib/host";
 
-export interface ChatFindIndexFeedArgs {
+export interface ChatFindIndexFeedArgs extends Pick<
+  ChatReadPeer,
+  "poolStream"
+> {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly epicId: string;
@@ -33,13 +38,14 @@ export interface ChatFindIndexFeedArgs {
  * hand-off can be driven with a scripted host client.
  */
 export function useChatFindIndexFeed(args: ChatFindIndexFeedArgs): void {
-  const { demandSource, onAnswer } = args;
+  const { demandSource, onAnswer, poolStream } = args;
   const demand = useSyncExternalStore(
     demandSource.subscribe,
     demandSource.getSnapshot,
   );
   const answer = useChatFindIndexHits({
     client: args.client,
+    ...(poolStream === undefined ? {} : { poolStream }),
     hostId: args.hostId,
     epicId: args.epicId,
     chatId: args.chatId,
@@ -50,6 +56,6 @@ export function useChatFindIndexFeed(args: ChatFindIndexFeedArgs): void {
   // Layout, so an answer and the transcript it is read against land in the
   // same commit's find pass.
   useLayoutEffect(() => {
-    onAnswer(answer);
-  }, [answer, onAnswer]);
+    onAnswer(currentChatStream(poolStream) ? answer : CHAT_FIND_INDEX_ABSENT);
+  }, [answer, onAnswer, poolStream]);
 }

@@ -1,4 +1,4 @@
-import { memo, use, useMemo, useState } from "react";
+import { memo, use, useMemo, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
@@ -20,6 +20,11 @@ import {
   type ComposerDictationControl,
 } from "@/components/home/toolbar/composer-mic-button";
 import { DictationRecordingBar } from "@/components/home/toolbar/dictation-recording-bar";
+import {
+  ComposerCallButton,
+  ComposerCallRow,
+} from "@/components/layout/voice/composer-call";
+import { useComposerCallShown } from "@/components/layout/voice/use-composer-call";
 import { ComposerAttachImageButton } from "@/components/home/toolbar/composer-attach-image-button";
 import {
   ToolbarLoadingButton,
@@ -61,8 +66,30 @@ interface ComposerMobileToolbarProps {
 }
 
 /**
+ * What stands in place of the toolbar's controls. `oneRow` is how it shares
+ * the box's one row with the editor.
+ */
+function ToolbarStandIn(props: {
+  readonly oneRow: "flex-1" | "shrink-0";
+  readonly children: ReactNode;
+}): ReactNode {
+  const focusRow = use(ComposerFocusLayoutContext);
+  return (
+    <div
+      className={cn(
+        "min-w-0",
+        focusRow && props.oneRow,
+        focusRow ? "pr-1.5" : "px-2.5 pb-2.5 pt-1",
+      )}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+/**
  * Phone-width toolbar row. It keeps the DESKTOP arrangement - attach on the
- * left, model / mic / send on the right - so the composer does not read as a
+ * left, model / mic / call / send on the right - so the composer does not read as a
  * different control set between the two clients. Only the agent-mode pill
  * moves out, into `ComposerOptionsSheet`, because six pills do not fit a
  * ~21rem row; the permission pill doubles as that sheet's trigger.
@@ -180,21 +207,37 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
       ? dictation
       : null;
 
+  const send = (
+    <ComposerSendButton
+      canSubmit={canSubmitResolved}
+      attachmentPending={attachmentPending}
+      onSubmit={onSubmit}
+      activeTurnStatus={activeTurnStatus}
+      stopDisabled={stopDisabled}
+      onStopTurn={onStopTurn}
+      disabledHint={composerDisabledHint}
+    />
+  );
+  // The same for a call placed from this box, with Send kept in it.
+  const callShown = useComposerCallShown(recordingDictation !== null, focusRow);
+  if (callShown) {
+    return (
+      <ToolbarStandIn oneRow="shrink-0">
+        <ComposerCallRow compact={focusRow} send={send} />
+      </ToolbarStandIn>
+    );
+  }
+
   if (recordingDictation !== null) {
     return (
-      <div
-        className={cn(
-          "min-w-0",
-          focusRow ? "flex-1 pr-1.5" : "px-2.5 pb-2.5 pt-1",
-        )}
-      >
+      <ToolbarStandIn oneRow="flex-1">
         <DictationRecordingBar
           state={recordingDictation.state}
           getStream={recordingDictation.getStream}
           onStop={recordingDictation.onStop}
           onCancel={recordingDictation.onCancel}
         />
-      </div>
+      </ToolbarStandIn>
     );
   }
 
@@ -280,15 +323,8 @@ function ComposerMobileToolbarImpl(props: ComposerMobileToolbarProps) {
           dictation={dictation}
           dictationPreparing={dictationPreparing}
         />
-        <ComposerSendButton
-          canSubmit={canSubmitResolved}
-          attachmentPending={attachmentPending}
-          onSubmit={onSubmit}
-          activeTurnStatus={activeTurnStatus}
-          stopDisabled={stopDisabled}
-          onStopTurn={onStopTurn}
-          disabledHint={composerDisabledHint}
-        />
+        <ComposerCallButton />
+        {send}
       </div>
       <ComposerOptionsSheet
         open={settingsPending ? false : optionsOpen}

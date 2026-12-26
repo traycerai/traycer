@@ -5,6 +5,7 @@ import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import {
   CdpScreencastSource,
   PAINT_HOLDING_LIMIT_MS,
+  PAINT_REPORT_WAIT_MS,
   RECOVERY_FENCE_MS,
   RETIRE_WAIT_MAX_MS,
   type NativeCaptureDrawSignal,
@@ -68,6 +69,10 @@ class FakeDebugger implements BrowserViewDebugger {
    * evaluate with no answer queued answers `{}`.
    */
   readonly evaluateValues: boolean[] = [];
+  /** The context each `Page.createIsolatedWorld` answers, in order. */
+  readonly worlds: number[] = [];
+  /** How each `Page.captureScreenshot` answers, in order; then with a picture. */
+  readonly shots: Array<Promise<unknown>> = [];
   /** Methods that answer with an error, once `enableGate` lets them answer. */
   readonly refused = new Set<string>();
   private scriptsAdded = 0;
@@ -147,6 +152,13 @@ class FakeDebugger implements BrowserViewDebugger {
       if (evaluateGate !== undefined) await evaluateGate;
       const value = this.evaluateValues.shift();
       if (value !== undefined) return { result: { type: "boolean", value } };
+    }
+    if (method === "Page.createIsolatedWorld") {
+      const executionContextId = this.worlds.shift();
+      return executionContextId === undefined ? {} : { executionContextId };
+    }
+    if (method === "Page.captureScreenshot") {
+      return this.shots.shift() ?? { data: "AQI=" };
     }
     if (method === "Target.attachToTarget") {
       this.targetAttaches += 1;
@@ -338,6 +350,8 @@ interface SetupOptions {
   dialogsUnrelayed?: () => boolean;
   pageZoom?: number | (() => number);
   isRescaling?: () => boolean;
+  /** The source's monotonic clock, `performance.now` unless a test sets it. */
+  monotonicMs?: () => number;
   deviceWidth?: number;
   deviceHeight?: number;
   navigation?: { outstanding: number; committedAtMs: number | null };
@@ -418,7 +432,7 @@ function setup(options: SetupOptions) {
     isRescaling: options.isRescaling ?? (() => false),
     landedSize: () => options.landedSize ?? null,
     dialogsUnrelayed: options.dialogsUnrelayed ?? (() => false),
-    monotonicMs: () => performance.now(),
+    monotonicMs: options.monotonicMs ?? (() => performance.now()),
     claimSession: (sessionId) => claimed.push(sessionId),
     renewals: {
       isRenewing: () => renewing,
@@ -4010,5 +4024,245 @@ describe("CdpScreencastSource", () => {
       expect(h.failures).toEqual([]);
       h.source.stop();
     });
+  });
+});
+
+describe("a committed document Chromium reports no paint for", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const pageTree = (loaderId: string, url: string): Promise<unknown> =>
+    Promise.resolve({
+      frameTree: { frame: { id: "top", loaderId, url } },
+    });
+
+  interface Harness {
+    readonly debuggerPort: FakeDebugger;
+    readonly source: CdpScreencastSource;
+    readonly settle: () => Promise<void>;
+    readonly frame: (timestamp: number | undefined) => void;
+    readonly navigate: (event: NativeCaptureNavigationEvent) => void;
+    readonly painted: (loaderId: string, name: string) => void;
+    readonly endSession: (sessionId: string) => void;
+    readonly draw: (state: NativeCaptureDrawState) => void;
+  }
+  const sent = (h: Harness, method: string): FakeDebugger["commands"] =>
+    h.debuggerPort.commands.filter((command) => command.method === method);
+  const captures = (h: Harness): number =>
+    sent(h, "Page.captureScreenshot").length;
+
+  /** Moves only with the fake timers, however slow the machine is. */
+  const timerClock = { monotonicMs: () => Date.now() };
+
+  /** A capture that has settled once, under fake timers. */
+  async function watching(): Promise<Harness> {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup(timerClock);
+    await h.debuggerPort.waitForStarts(1);
+    await h.settle();
+    return h;
+  }
+
+  /** The answers the guest gives for one document that can be proved shown. */
+  function script(h: Harness, loaderId: string): void {
+    h.debuggerPort.frameTrees.push(pageTree(loaderId, "https://example.test/"));
+    h.debuggerPort.worlds.push(7);
+    h.debuggerPort.evaluateValues.push(true);
+  }
+
+  async function commit(h: Harness): Promise<void> {
+    h.navigate("start");
+    h.navigate("commit");
+    h.navigate("stop");
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it("settles it from an unclipped capture once the wait for a report has passed", async () => {
+    const h = await watching();
+    script(h, "next");
+    await commit(h);
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS - 1);
+    expect(captures(h)).toBe(0);
+    expect(h.debuggerPort.startsSent()).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(
+      sent(h, "Page.captureScreenshot").map((command) => command.params),
+    ).toEqual([{ format: "jpeg", quality: 1, optimizeForSpeed: true }]);
+    expect(sent(h, "Page.createIsolatedWorld")[0]?.params.frameId).toBe("top");
+    expect(h.debuggerPort.evaluatesSent()[0]?.params.contextId).toBe(7);
+    expect(h.debuggerPort.startsSent()).toBe(2);
+    await vi.advanceTimersByTimeAsync(200);
+    h.frame(10.6);
+    expect(h.source.settledNavigationGeneration()).not.toBeNull();
+    // The frame's ack answers, so the session has nothing to wait on.
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    h.source.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("counts the wait from the commit for a capture that joins after it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(10_000));
+    const h = setup({
+      ...timerClock,
+      navigation: { outstanding: 0, committedAtMs: Date.now() - 200 },
+    });
+    script(h, "next");
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS - 201);
+    expect(captures(h)).toBe(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(captures(h)).toBe(1);
+    h.source.stop();
+  });
+
+  it("asks for no capture when a paint is reported during the wait", async () => {
+    const h = await watching();
+    script(h, "next");
+    await commit(h);
+    h.painted("next", "firstPaint");
+    await vi.advanceTimersByTimeAsync(PAINT_HOLDING_LIMIT_MS);
+    expect(captures(h)).toBe(0);
+    h.source.stop();
+  });
+
+  it.each([
+    // The newer commit's own paint-holding limit stands.
+    { left: "a newer commit", leave: (h: Harness) => commit(h), timers: 1 },
+    {
+      left: "a stopped capture",
+      leave: async (h: Harness) => h.source.stop(),
+      timers: 0,
+    },
+  ])("drops the wait for $left", async ({ leave, timers }) => {
+    const h = await watching();
+    script(h, "next");
+    await commit(h);
+    await h.debuggerPort.until(() => h.debuggerPort.pending() === 0);
+    expect(vi.getTimerCount()).toBe(2);
+    await leave(h);
+    expect(vi.getTimerCount()).toBe(timers);
+    await vi.advanceTimersByTimeAsync(PAINT_HOLDING_LIMIT_MS);
+    expect(captures(h)).toBe(0);
+    h.source.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("proves it again on a fresh events session, and only there", async () => {
+    const h = await watching();
+    script(h, "next");
+    await commit(h);
+    const ended = h.debuggerPort.events();
+    script(h, "next");
+    const timers = vi.getTimerCount();
+    h.endSession(ended);
+    expect(vi.getTimerCount()).toBe(timers - 1);
+    await vi.advanceTimersByTimeAsync(PAINT_HOLDING_LIMIT_MS - 1);
+    expect(captures(h)).toBe(1);
+    expect(sent(h, "Page.captureScreenshot")[0]?.sessionId).not.toBe(ended);
+    h.source.stop();
+  });
+
+  it("does not start on a document replaced while the guest drew it", async () => {
+    const h = await watching();
+    const drawing = gate();
+    script(h, "next");
+    h.debuggerPort.evaluateGates.push(drawing.promise);
+    await commit(h);
+    await commit(h);
+    drawing.open();
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    expect(captures(h)).toBe(0);
+    h.source.stop();
+  });
+
+  it("does not settle a newer commit from the older one's capture", async () => {
+    const h = await watching();
+    const picture = gate();
+    script(h, "next");
+    h.debuggerPort.shots.push(picture.promise.then(() => ({ data: "AQI=" })));
+    await commit(h);
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    expect(captures(h)).toBe(1);
+    await commit(h);
+    picture.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.debuggerPort.startsSent()).toBe(1);
+    h.source.stop();
+  });
+
+  it.each(["", "about:blank", "about:blank#part"])(
+    "leaves the document at %j alone",
+    async (url) => {
+      const h = await watching();
+      h.debuggerPort.frameTrees.push(pageTree("next", url));
+      await commit(h);
+      await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+      expect(sent(h, "Page.createIsolatedWorld")).toEqual([]);
+      h.source.stop();
+    },
+  );
+
+  it("evaluates nothing without a world of its own", async () => {
+    const h = await watching();
+    h.debuggerPort.frameTrees.push(pageTree("next", "https://example.test/"));
+    await commit(h);
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    expect(sent(h, "Page.createIsolatedWorld")).toHaveLength(1);
+    expect(h.debuggerPort.evaluatesSent()).toEqual([]);
+    expect(captures(h)).toBe(0);
+    h.source.stop();
+  });
+
+  it.each([
+    { answer: "a refusal", shot: () => Promise.reject(new Error("refused")) },
+    { answer: "no picture", shot: () => Promise.resolve({}) },
+  ])("asks again after $answer", async ({ shot }) => {
+    const h = await watching();
+    script(h, "next");
+    const first = shot();
+    first.catch(() => undefined);
+    h.debuggerPort.shots.push(first);
+    await commit(h);
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    expect(captures(h)).toBe(1);
+    expect(h.debuggerPort.startsSent()).toBe(1);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(captures(h)).toBe(2);
+    expect(h.debuggerPort.startsSent()).toBe(2);
+    h.source.stop();
+  });
+
+  it("waits out a block before it asks", async () => {
+    const h = await watching();
+    script(h, "next");
+    await commit(h);
+    h.draw("blocked");
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    expect(captures(h)).toBe(0);
+    h.draw("drawing");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(captures(h)).toBe(1);
+    h.source.stop();
+  });
+
+  it("asks afresh when the capture answered during a block", async () => {
+    const h = await watching();
+    const picture = gate();
+    script(h, "next");
+    h.debuggerPort.shots.push(picture.promise.then(() => ({ data: "AQI=" })));
+    await commit(h);
+    await vi.advanceTimersByTimeAsync(PAINT_REPORT_WAIT_MS);
+    h.draw("blocked");
+    picture.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.source.settledNavigationGeneration()).toBeNull();
+    expect(captures(h)).toBe(1);
+    h.draw("drawing");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(captures(h)).toBe(2);
+    h.source.stop();
   });
 });

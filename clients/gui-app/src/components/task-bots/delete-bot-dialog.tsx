@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useAgentSubtreeDeleteBlocker } from "@/hooks/epic/use-agent-subtree-delete-blocker";
+import { useTaskSandboxHost } from "@/hooks/epic/use-task-sandbox-end";
 import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
 import {
   useEpicDeleteAgentSubtree,
@@ -39,6 +40,7 @@ export function DeleteBotDialog(props: {
   const botName = displayTitle(bot.title, "bot");
   const offer = useBotDeleteOffer(epicId, bot);
   const blockedReason = useAgentSubtreeDeleteBlocker(offer.ids);
+  const sandboxGone = useTaskSandboxHost(epicId, bot.hostId).kind === "ended";
   const deletion = useEpicDeleteAgentSubtree();
   const handle = useOpenEpicHandle();
   const error = deletion.mutation.error;
@@ -82,7 +84,11 @@ export function DeleteBotDialog(props: {
         props.onOpenChange(open);
       }}
       title={`Delete ${botName}?`}
-      description={`${goesWithIt(offer.threads, offer.workers)} This can't be undone.`}
+      description={`${goesWithIt(offer.threads, offer.workers)}${
+        sandboxGone
+          ? " Its sandbox is already destroyed, so nothing is left to remove there."
+          : ""
+      } This can't be undone.`}
       cascadeSummary={null}
       actionLabel="Delete"
       isPending={deletion.mutation.isPending}

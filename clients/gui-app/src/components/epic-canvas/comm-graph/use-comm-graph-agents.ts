@@ -14,7 +14,7 @@
  * chats that predate `Chat.hostId` stay unattributed, render as "host
  * unknown", and have no model read.
  */
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useEpicChatRecords, useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
@@ -23,6 +23,7 @@ import {
   type ChatRunSettingsByHost,
   type HostChatReads,
 } from "@/hooks/chats/use-chat-run-settings-query";
+import { useStableItems } from "@/hooks/ui/use-stable-items";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 
 export interface CommGraphAgents {
@@ -128,41 +129,6 @@ function sameNode(
 }
 
 /**
- * `next`, reusing the node held for each chat whose values did not change,
- * and the held list itself when none did - so a message (`updatedAt`) or a
- * chunk answer that moves nothing re-renders nothing downstream. The carry is
- * `useState`, as in `useStableValue`.
- */
-function useStableNodes(
-  next: ReadonlyArray<CommGraphAgentNode>,
-): ReadonlyArray<CommGraphAgentNode> {
-  const [held, setHeld] = useState(next);
-  if (held === next) return held;
-  const merged = mergedNodes(held, next);
-  if (merged === held) return held;
-  setHeld(merged);
-  return merged;
-}
-
-/** `next` with each unchanged node the held one; `held` itself when none moved. */
-function mergedNodes(
-  held: ReadonlyArray<CommGraphAgentNode>,
-  next: ReadonlyArray<CommGraphAgentNode>,
-): ReadonlyArray<CommGraphAgentNode> {
-  const heldById = new Map(held.map((node) => [node.id, node]));
-  const merged: CommGraphAgentNode[] = [];
-  let moved = held.length !== next.length;
-  for (const [index, node] of next.entries()) {
-    const previous = heldById.get(node.id);
-    const kept =
-      previous !== undefined && sameNode(previous, node) ? previous : node;
-    if (kept !== held[index]) moved = true;
-    merged.push(kept);
-  }
-  return moved ? merged : held;
-}
-
-/**
  * `readsModels` is whether the caller draws models (the office). Off, no host
  * is asked and each model stays unknown.
  */
@@ -183,7 +149,9 @@ export function useCommGraphAgents(readsModels: boolean): CommGraphAgents {
     enabled: readsModels && epicId !== null,
   });
 
-  const nodes = useStableNodes(
+  // Kept per chat, so a message (`updatedAt`) or a chunk answer that moves
+  // nothing re-renders nothing downstream.
+  const nodes = useStableItems(
     useMemo<ReadonlyArray<CommGraphAgentNode>>(
       () =>
         chats.map<CommGraphAgentNode>((chat) => ({
@@ -200,6 +168,7 @@ export function useCommGraphAgents(readsModels: boolean): CommGraphAgents {
         })),
       [chats, runSettings],
     ),
+    sameNode,
   );
 
   // Derived through a string key so the array identity is stable across

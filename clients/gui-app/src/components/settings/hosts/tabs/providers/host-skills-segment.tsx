@@ -66,6 +66,7 @@ import {
   usePersonalEntryApplied,
 } from "@/components/settings/personal/personal-page-context";
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -489,9 +490,12 @@ function EnvSkillHostCard(props: {
             </span>
           ) : null}
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Badge variant="secondary" size="xs">
-            {isCloudHost ? props.environmentName : "Local"}
+        <div className="flex max-w-1/2 min-w-0 items-center gap-2">
+          <Badge variant="secondary" size="xs" className="min-w-0 shrink">
+            <TruncatedTextWithTooltip
+              text={isCloudHost ? props.environmentName : "Local"}
+              className="truncate"
+            />
           </Badge>
           <Switch
             checked={effectiveEnabled}

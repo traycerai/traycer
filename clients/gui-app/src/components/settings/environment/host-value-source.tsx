@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Laptop, Layers, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -42,11 +43,14 @@ export function HostValueSource(props: {
       )}
     >
       <Icon className="size-3 shrink-0" aria-hidden />
-      <span className="min-w-0 truncate">
-        {kind === "inherited"
-          ? `From ${props.environmentName}`
-          : SOURCE_WORDS[kind]}
-      </span>
+      <TruncatedTextWithTooltip
+        text={
+          kind === "inherited"
+            ? `From ${props.environmentName}`
+            : SOURCE_WORDS[kind]
+        }
+        className="min-w-0 truncate"
+      />
     </span>
   );
 }

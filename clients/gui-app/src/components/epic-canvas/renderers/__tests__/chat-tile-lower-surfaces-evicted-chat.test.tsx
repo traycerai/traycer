@@ -596,7 +596,8 @@ const FROZEN_MOVING_STATE_CASES = MOVING_STATE_CASES.flatMap(
       name: `${name} with unresolved billing configuration`,
       state,
       resolvedConfiguration: false,
-      expectedSlotLine: "frozen busy sandbox is suspended",
+      expectedSlotLine:
+        "frozen busy sandbox is suspended. Checking whose credits it uses before it can resume.",
       expectedFooterLine: null,
     },
     {
@@ -728,7 +729,7 @@ function ResolvedChatLowerSurface(props: {
           <ChatLowerInteractionSurfaces {...props.lower} />
         </ChatStateLineContext.Provider>
       </ChatSandboxFooterBlocksComposerContext.Provider>
-      <ChatSandboxFooter line={view.line} typingStarts />
+      <ChatSandboxFooter line={view.line} typingStarts changeHost={null} />
     </>
   );
 }

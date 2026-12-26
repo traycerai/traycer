@@ -285,7 +285,7 @@
   z-index: 40;
 }
 
-[data-restored-chat-dock-pane]:has([data-composer-expanded]) {
+[data-opening-chat-dock-pane]:has([data-composer-expanded]) {
   z-index: 40;
 }
 
@@ -545,10 +545,10 @@
   transition: z-index 0s linear 100ms;
 }
 
+[data-chat-transcript] div[data-courier-pointed]:has(> [data-courier-row-box]),
 [data-chat-transcript]
   div:has(
     > [data-courier-row-box]:is(
-      :hover,
       :focus-within,
       :has([data-courier-line] [data-state="open"])
     )
@@ -562,16 +562,20 @@
    menu is in it; the item's containment is the virtual list's own inline
    style, hence `!important`. */
 @supports not (overflow-clip-margin: 1.5rem) {
+  [data-chat-transcript]
+    div[data-courier-pointed]
+    > [data-courier-row-box]
+    > [data-row-key],
   [data-courier-row-box]:is(
-      :hover,
       :focus-within,
       :has([data-courier-line] [data-state="open"])
     )
     > [data-row-key],
   [data-chat-transcript]
+    div[data-courier-pointed]:has(> [data-courier-row-box]),
+  [data-chat-transcript]
     div:has(
       > [data-courier-row-box]:is(
-        :hover,
         :focus-within,
         :has([data-courier-line] [data-state="open"])
       )
@@ -1397,6 +1401,21 @@
   .traycer-md-shiki pre code {
     font-size: inherit !important;
   }
+}
+
+/* A sent bubble can be much narrower than the viewport, especially in a
+   split pane. Leave room for the chip's two inline margins. */
+[data-user-message-display] [data-composer-chip] {
+  max-width: min(32rem, 100% - 2px);
+}
+
+/* A command's suffix identifies the action. Keep it readable on another
+   line while leaving the editor and the hidden clipboard text alone. */
+[data-user-message-display]
+  [data-composer-chip="slash-command"]
+  > :not([data-composer-chip-twin]) {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /*

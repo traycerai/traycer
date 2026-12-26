@@ -6,22 +6,11 @@ import { draftRoute, draftPathname } from "@/lib/routes";
 import { draftTabIntent } from "@/lib/tab-navigation/intents";
 import type { TabKindModule } from "@/stores/tabs/types";
 import { TAB_KIND_SPLIT_ELIGIBILITY } from "@/stores/tabs/tab-kind-policy";
-import { deferredComponent } from "@/lib/deferred-component";
-
-// Deferred rather than `lazy`: once the idle warm-up has loaded them
-// (`lib/warm-route-chunks.ts`), a Start Page renders in the commit that opens
-// it, with no Suspense fallback and no reveal throttle.
-const landingDraftSurface = deferredComponent(() =>
-  import("@/components/home/landing-draft-surface").then(
-    (module) => module.LandingDraftSurface,
-  ),
-);
-
-const draftSurfaceProvider = deferredComponent(() =>
-  import("@/providers/draft-surface-provider").then(
-    (module) => module.DraftSurfaceProvider,
-  ),
-);
+import { DraftPage } from "@/stores/tabs/kinds/deferred-pages";
+import {
+  draftSurfaceProvider,
+  landingDraftSurface,
+} from "@/stores/tabs/kinds/surface-code";
 
 export const preloadLandingDraftSurface = landingDraftSurface.preload;
 export const preloadDraftSurfaceProvider = draftSurfaceProvider.preload;
@@ -50,7 +39,7 @@ export const draftTabModule: TabKindModule<"draft", LandingDraftTab> = {
   descriptor: {
     kind: "draft",
     surface: {
-      render: (tab) => renderDraftSurface(tab.id),
+      render: (tab) => <DraftPage draftId={tab.id} />,
       canonicalRoute: (tab) => tab.route,
       splitEligibility: TAB_KIND_SPLIT_ELIGIBILITY.draft,
       duplication: "forbidden",
@@ -74,17 +63,3 @@ export const draftTabModule: TabKindModule<"draft", LandingDraftTab> = {
     matchesPath: (tab, pathname) => pathname === tab.route,
   },
 };
-
-function renderDraftSurface(draftId: string) {
-  // A mount ahead of the warm-up loads both halves at once rather than the
-  // surface only after the provider; a failed load reaches the boundary
-  // through the surface's own render.
-  landingDraftSurface.preload().catch(() => undefined);
-  const DraftSurfaceProvider = draftSurfaceProvider.Component;
-  const LandingDraftSurface = landingDraftSurface.Component;
-  return (
-    <DraftSurfaceProvider draftId={draftId}>
-      <LandingDraftSurface />
-    </DraftSurfaceProvider>
-  );
-}

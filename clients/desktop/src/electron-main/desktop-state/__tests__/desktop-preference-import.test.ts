@@ -13,6 +13,7 @@ import {
 import {
   ACCOUNT_PREFERENCE_KEYS,
   DEVICE_PREFERENCE_KEYS,
+  ROUTED_PREFERENCE_KEYS,
 } from "@/lib/persist/routed-preference-keys";
 import type { ThemeDefinition } from "@/lib/themes/theme-definition";
 import { useLeftPanelStore as useSeedLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -1973,6 +1974,27 @@ describe("desktop preference import", () => {
     expect(keysOf("account")).toEqual([...ACCOUNT_PREFERENCE_KEYS].sort());
     expect(keysOf("account")).toContain("traycer-gui-app:history-search");
     expect(keysOf("device")).not.toContain("traycer-gui-app:history-search");
+  });
+
+  it("takes seen marks for every store the renderer marks", () => {
+    const seenKeys = (
+      routes: readonly {
+        readonly key: string;
+        readonly members: string | null;
+      }[],
+    ): string[] =>
+      routes
+        .filter((route) => route.members === "seen")
+        .map((route) => route.key)
+        .sort();
+    expect(
+      seenKeys(
+        DESKTOP_STATE_ROUTES.map((route) => ({
+          key: route.key,
+          members: route.members?.kind ?? null,
+        })),
+      ),
+    ).toEqual(seenKeys(ROUTED_PREFERENCE_KEYS));
   });
 
   it("an empty scan's onboarding default stays unmarked, and the next launch imports the user's value over it", async () => {

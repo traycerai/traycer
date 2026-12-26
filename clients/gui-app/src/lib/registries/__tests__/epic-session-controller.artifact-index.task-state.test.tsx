@@ -26,9 +26,15 @@ import {
   type SelectionAuthorityFixture,
 } from "@/lib/host/test-support/selection-authority-fixture";
 
-vi.mock("@traycer-clients/shared/host-transport/task-state-selection", () => ({
-  TASK_STATE_SELECTION_SUPPORTED: true,
-}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/served-stream-majors",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/served-stream-majors")
+    >()),
+    TASK_STATE_SELECTION_SUPPORTED: true,
+  }),
+);
 
 const EPIC_ID = "epic-index-task-state";
 

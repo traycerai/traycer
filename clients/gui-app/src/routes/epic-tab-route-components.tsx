@@ -24,8 +24,9 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
-import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { RootLandingPage } from "@/components/layout/root-landing-page";
+import { DelayedRoutePendingScreen } from "@/components/loading/route-pending-screen";
+import { deferredComponent } from "@/lib/deferred-component";
 import {
   activateTabIntent,
   existingEpicTabIntent,
@@ -39,6 +40,14 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import type { EpicFocusSearch } from "./epic-route-search";
+
+// This file is part of the app's own, and the shell brings the task page's
+// code with it: only a route that has to draw a shell loads it.
+const DeferredEpicShell = deferredComponent(() =>
+  import("@/components/epic-canvas/epic-shell").then(
+    (module) => module.EpicShell,
+  ),
+);
 
 /**
  * How long the recency decision waits for the epic stream to state where the
@@ -321,9 +330,11 @@ function RouteEpicShell(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
+  const loaded = DeferredEpicShell.useLoaded();
   return (
     <EpicSurfaceActiveContext value>
-      <EpicShell epicId={props.epicId} tabId={props.tabId} />
+      {loaded ? null : <DelayedRoutePendingScreen />}
+      <DeferredEpicShell.Component epicId={props.epicId} tabId={props.tabId} />
     </EpicSurfaceActiveContext>
   );
 }

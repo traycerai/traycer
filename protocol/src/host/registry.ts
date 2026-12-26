@@ -6,6 +6,7 @@ import {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -79,6 +80,7 @@ import {
   chatSubscribeV169,
   chatSubscribeV170,
   chatSubscribeV171,
+  chatSubscribeV172,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -851,7 +853,10 @@ import {
   draftsSubscribeChangesV10,
 } from "@traycer/protocol/host/drafts/for-host";
 import {
+  chatUnreadRepliesV10,
+  chatLocateRowUpgradeV10ToV11,
   chatLocateRowV10,
+  chatLocateRowV11,
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
@@ -968,6 +973,7 @@ import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicListHtmlArtifactVersionsV10 } from "@traycer/protocol/host/epic/html-artifact-versions";
 import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
+import { epicReadDeletedChatsV10 } from "@traycer/protocol/host/epic/deleted-chats";
 import {
   chatMcpAppCallToolV10,
   chatMcpAppReadResourceV10,
@@ -985,6 +991,8 @@ import {
   epicBatchDeleteV11,
   epicBatchUpdateRolesV10,
   epicBatchUpdateRolesV11,
+  epicBatchUpdateRolesV12,
+  epicBatchUpdateRolesUpgradeV11ToV12,
   epicBatchUpdateRolesUpgradeV10ToV11,
   epicCreateArtifactV10,
   epicCreateArtifactV11,
@@ -1038,10 +1046,15 @@ import {
   epicGetTaskContextsV17,
   epicGetTaskContextsUpgradeV15ToV16,
   epicGetTaskContextsUpgradeV16ToV17,
+  epicGetArtifactShareV10,
   epicGrantAccessV10,
   epicGrantAccessV11,
+  epicGrantAccessV12,
+  epicGrantAccessUpgradeV11ToV12,
   epicGrantAccessUpgradeV10ToV11,
+  epicChatBackupStatusUpgradeV10ToV11,
   epicChatBackupStatusV10,
+  epicChatBackupStatusV11,
   epicChatReplicaReadV10,
   epicListChatRecordsV17,
   epicListChatRecordsV18,
@@ -1064,6 +1077,10 @@ import {
   epicListChatRecordsV115,
   epicListChatRecordsUpgradeV115ToV116,
   epicListChatRecordsV116,
+  epicListChatRecordsUpgradeV116ToV117,
+  epicListChatRecordsV117,
+  epicListChatRecordsUpgradeV117ToV118,
+  epicListChatRecordsV118,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsUpgradeV10ToV11,
@@ -1087,6 +1104,8 @@ import {
   epicListCollaboratorsV10,
   epicListTaskHostsV10,
   epicListCollaboratorsV11,
+  epicListCollaboratorsV12,
+  epicListCollaboratorsUpgradeV11ToV12,
   epicListCollaboratorsUpgradeV10ToV11,
   epicListCommentThreadsV10,
   epicListCommentThreadsV11,
@@ -1137,6 +1156,8 @@ import {
   epicSearchArtifactsUpgradeV10ToV11,
   epicRevokeCollaboratorV10,
   epicRevokeCollaboratorV11,
+  epicRevokeCollaboratorV12,
+  epicRevokeCollaboratorUpgradeV11ToV12,
   epicRevokeCollaboratorUpgradeV10ToV11,
   epicChatPublicationStateV10,
   epicAttachEnvironmentUpgradeV10ToV20,
@@ -1167,6 +1188,7 @@ import {
   epicSubscribeV14,
   epicSubscribeV15,
   epicSubscribeV16,
+  epicUpdateArtifactShareV10,
   epicUpdateArtifactStatusV10,
   epicUpdateTitleV10,
   epicArtifactVersionsListV10,
@@ -1175,10 +1197,8 @@ import {
   epicDeletedArtifactsListV20,
   epicDeletedArtifactsReadV20,
   epicDeletedArtifactsReviveV20,
-  epicKeptFilesListV10,
-  epicKeptFilesReadV10,
-  epicKeptFilesRemoveV10,
-  epicKeptFilesRestoreV10,
+  epicDeletedArtifactsReviveV21,
+  epicDeletedArtifactsReviveUpgradeV20ToV21,
   epicRefusedChangesDismissV10,
   epicArtifactVersionSettingsGetV10,
   epicArtifactVersionSettingsSetEnabledV10,
@@ -1265,6 +1285,12 @@ import { hostTunnelOpenV10 } from "@traycer/protocol/host/tunnel-stream";
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import { pageEgressOpenForSessionV10 } from "@traycer/protocol/host/page-egress";
 import {
+  nativeCaptureOpenV10,
+  nativeCaptureOpenV11,
+  nativeCaptureOpenV12,
+  nativeCaptureOpenV13,
+} from "@traycer/protocol/host/browser/native-capture";
+import {
   terminalCreateDowngradeV21ToV10,
   terminalCreateV10,
   terminalCreateV20,
@@ -1310,11 +1336,25 @@ import {
   browserScreencastV211,
   browserScreencastV212,
   browserScreencastV213,
+  browserScreencastV214,
+  browserSessionsV20,
+  browserSessionsV21,
+  browserSessionsV22,
+  browserSessionsV23,
+  browserSessionsV24,
+  browserSessionsV25,
+  browserSessionsV26,
+  browserSessionsV27,
+  browserSessionsV28,
+  browserSessionsV29,
+  browserSessionsV210,
+  browserSessionsV211,
+  browserSessionsV212,
+  browserSessionsV213,
+  browserSessionsV214,
+  browserSessionsV215,
 } from "@traycer/protocol/host/browser/contracts";
-import {
-  BROWSER_SESSIONS_STREAM_DEFINITION,
-  DESKTOP_MAIN_STREAM_DEFINITION,
-} from "@traycer/protocol/host/desktop-main-streams";
+import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
 import {
   configSimulatorGetUpgradeV10ToV11,
@@ -1359,7 +1399,10 @@ import {
   sandboxRepairGuestConfigurationV11,
   sandboxRepairGuestConfigurationUpgradeV10ToV11,
 } from "@traycer/protocol/host/sandbox-egress";
-import { browserScreencastV10 } from "@traycer/protocol/host/browser/contracts-v1";
+import {
+  browserScreencastV10,
+  browserSessionsV10,
+} from "@traycer/protocol/host/browser/contracts-v1";
 import {
   terminalPlainCloseDowngradeV21ToV10,
   terminalPlainCloseUpgradeV10ToV21,
@@ -1599,6 +1642,12 @@ import {
 import { catalogSubscribeV10 } from "@traycer/protocol/host/catalog-stream";
 import { epicMoveSourceFactsV10 } from "@traycer/protocol/host/epic/task-move";
 import {
+  hostInventorySubscribeV10,
+  hostInventorySubscribeV11,
+  hostInventorySubscribeV12,
+  hostInventorySubscribeV13,
+} from "@traycer/protocol/host/host-inventory";
+import {
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV17,
   hostChatRecordsSubscribeV18,
@@ -1609,6 +1658,7 @@ import {
   hostChatRecordsSubscribeV113,
   hostChatRecordsSubscribeV114,
   hostChatRecordsSubscribeV115,
+  hostChatRecordsSubscribeV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -9090,6 +9140,17 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  // Older hosts leave the app counting the replies in its loaded rows.
+  "chat.unreadReplies": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: chatUnreadRepliesV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   // Where a cross-tile jump target sits, for the two target kinds a client
   // identifies by walking rendered models - which a COLD row does not have.
   // Off-floor for the same reason as the read above: a GUI meeting an older
@@ -9098,9 +9159,14 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.locateRow": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: chatLocateRowV10, upgradeFromPreviousVersion: null },
+        // An answer in the positions of Focused view's own index.
+        1: {
+          contract: chatLocateRowV11,
+          upgradeFromPreviousVersion: chatLocateRowUpgradeV10ToV11,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10184,7 +10250,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.listCollaborators": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicListCollaboratorsV10,
@@ -10193,6 +10259,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         1: {
           contract: epicListCollaboratorsV11,
           upgradeFromPreviousVersion: epicListCollaboratorsUpgradeV10ToV11,
+        },
+        2: {
+          contract: epicListCollaboratorsV12,
+          upgradeFromPreviousVersion: epicListCollaboratorsUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},
@@ -10995,7 +11065,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.grantAccess": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicGrantAccessV10,
@@ -11005,6 +11075,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicGrantAccessV11,
           upgradeFromPreviousVersion: epicGrantAccessUpgradeV10ToV11,
         },
+        2: {
+          contract: epicGrantAccessV12,
+          upgradeFromPreviousVersion: epicGrantAccessUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -11012,7 +11086,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.batchUpdateRoles": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicBatchUpdateRolesV10,
@@ -11022,6 +11096,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicBatchUpdateRolesV11,
           upgradeFromPreviousVersion: epicBatchUpdateRolesUpgradeV10ToV11,
         },
+        2: {
+          contract: epicBatchUpdateRolesV12,
+          upgradeFromPreviousVersion: epicBatchUpdateRolesUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -11029,7 +11107,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "epic.revokeCollaborator": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicRevokeCollaboratorV10,
@@ -11038,6 +11116,36 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         1: {
           contract: epicRevokeCollaboratorV11,
           upgradeFromPreviousVersion: epicRevokeCollaboratorUpgradeV10ToV11,
+        },
+        2: {
+          contract: epicRevokeCollaboratorV12,
+          upgradeFromPreviousVersion: epicRevokeCollaboratorUpgradeV11ToV12,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.getArtifactShare": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicGetArtifactShareV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.updateArtifactShare": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicUpdateArtifactShareV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},
@@ -11320,63 +11428,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.deletedArtifacts.revive": {
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicDeletedArtifactsReviveV20,
           upgradeFromPreviousVersion: null,
         },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.keptFiles.list": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicKeptFilesListV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.keptFiles.read": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicKeptFilesReadV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.keptFiles.restore": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicKeptFilesRestoreV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-    degrade: { kind: "unsupported" },
-  },
-  "epic.keptFiles.remove": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: epicKeptFilesRemoveV10,
-          upgradeFromPreviousVersion: null,
+        1: {
+          contract: epicDeletedArtifactsReviveV21,
+          upgradeFromPreviousVersion: epicDeletedArtifactsReviveUpgradeV20ToV21,
+          responseGrowthProjectionGated: true,
         },
       },
       downgradePathsFromLatest: {},
@@ -11550,6 +11611,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  "epic.readDeletedChats": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicReadDeletedChatsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "epic.readCloudChatPart": {
     1: {
       latestMinor: 0,
@@ -11648,13 +11722,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // Optional local observability. Older hosts omit the quiet sidebar signal;
   // there is no cloud fallback because publication lag belongs to the machine
   // whose durable store and publisher are being compared.
+  // @1.1 names only the chats that are behind or halted, and says when each was
+  // last written (`updatedAt`).
   "epic.chatBackupStatus": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicChatBackupStatusV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicChatBackupStatusV11,
+          upgradeFromPreviousVersion: epicChatBackupStatusUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -11698,9 +11778,13 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // @1.15 adds positive evidence of writing without a known time.
   // @1.16 says on each row what the chat's parent is (`parentKind`,
   // required); a @1.15 peer's rows upgrade with `unconfirmed`.
+  // @1.17 adds the request's `select`, which reads chats by id, and the reply
+  // arm that answers it.
+  // @1.18 adds the select of the list without agents, and `appliedSelect` on
+  // the reply that answers it.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 16,
+      latestMinor: 18,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11748,6 +11832,20 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV116,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV115ToV116,
           // No `responseGrowthProjectionGated`: zod strips the parent kind for a 1.15 peer.
+        },
+        17: {
+          contract: epicListChatRecordsV117,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV116ToV117,
+          // The added arm answers a request carrying `select`, which only a
+          // 1.17 caller can send: an older caller's request upgrades with none,
+          // and is answered `snapshot` or `unchanged`.
+          responseGrowthProjectionGated: true,
+        },
+        18: {
+          contract: epicListChatRecordsV118,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV117ToV118,
+          // No `responseGrowthProjectionGated`: `appliedSelect` answers a
+          // select that only a 1.18 caller can send.
         },
       },
       downgradePathsFromLatest: {},
@@ -17525,6 +17623,23 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
   },
+  // Two majors each, and both served: `@1.0` is what the v1.3.0 release
+  // shipped, frozen in `browser/contracts-v1.ts` and addressed by `epicId`;
+  // `@2.0` is the live line in `browser/contracts.ts`, addressed by a scope so
+  // the Start Page can speak for the device's epic-less inventory, and
+  // carrying the placement handoff token, window-bound tabs and the
+  // `attachTab` / `moveTab` frames. A major rather than a minor because the
+  // open request changed shape and the released peer's `.strict()` frame
+  // schemas reject every added field - version-gated emission cannot reach a
+  // client that drops the frame. The GUI feature-detects browser support by
+  // these two NAMES in the host's openAck manifest, so a served major is the
+  // only way to evolve them (`released-stream-surface-compat.test.ts`).
+  "host.browserPreparation.subscribe": {
+    1: {
+      latestMinor: 0,
+      versions: { 0: { contract: browserDesktopControlV10 } },
+    },
+  },
   // A sandbox host's typed egress events (refusals, teardowns, holds,
   // unsupported modes). A new name, so it is implicitly optional: a peer that
   // does not advertise it is "unsupported" for this one feature, and the
@@ -17542,6 +17657,78 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   },
 } as const;
 
+// Keep the browser session contracts in their own literal so declaration
+// emission can retain each version's precise type without hitting TS7056.
+const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
+  "browser.sessions": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: browserSessionsV10,
+        },
+      },
+    },
+    2: {
+      latestMinor: 15,
+      versions: {
+        0: {
+          contract: browserSessionsV20,
+        },
+        1: {
+          contract: browserSessionsV21,
+        },
+        2: {
+          contract: browserSessionsV22,
+        },
+        // Native capture of desktop-app tabs, history navigation, reload and
+        // dialog control. Emitted only at a negotiated 2.3; a sender projects
+        // for a 2.2 peer with `projectBrowserSessions*FrameToV22`.
+        3: {
+          contract: browserSessionsV23,
+        },
+        // Jar-free remote desktop lifecycle readiness, acceptance, and explicit
+        // `openTabOnWindow` placement. Emitted only at a negotiated 2.4; a
+        // sender projects for a 2.3 peer with `projectBrowserSessions*FrameToV23`.
+        4: {
+          contract: browserSessionsV24,
+        },
+        // Explicit "Continue here" / "Continue on phone" (`reopenTabHere`),
+        // `nativePlacement` on tab info and `openedBy` on session info.
+        // Emitted only at a negotiated 2.5; projected down via
+        // `projectBrowserSessions*FrameToV24`.
+        5: {
+          contract: browserSessionsV25,
+        },
+        // Per-account remote-partition cookie write-back. Emitted only at a
+        // negotiated 2.6; a sender projects for a 2.5 or older peer with
+        // `projectBrowserSessionsClientFrameToV25`.
+        6: {
+          contract: browserSessionsV26,
+        },
+        // A witnessed cookie removal carries the removed value's digest, so a
+        // home removes only the copy it ended, and a remote partition's
+        // removal is answered once the home holds it. Emitted only at a
+        // negotiated 2.7; a sender projects for a 2.6 or older peer with
+        // `projectBrowserSessions*FrameToV26`.
+        7: {
+          contract: browserSessionsV27,
+        },
+        8: {
+          contract: browserSessionsV28,
+        },
+        9: { contract: browserSessionsV29 },
+        10: { contract: browserSessionsV210 },
+        11: { contract: browserSessionsV211 },
+        12: { contract: browserSessionsV212 },
+        13: { contract: browserSessionsV213 },
+        14: { contract: browserSessionsV214 },
+        15: { contract: browserSessionsV215 },
+      },
+    },
+  },
+} as const;
+
 const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   "browser.screencast": {
     1: {
@@ -17553,7 +17740,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17583,6 +17770,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         11: { contract: browserScreencastV211 },
         12: { contract: browserScreencastV212 },
         13: { contract: browserScreencastV213 },
+        14: { contract: browserScreencastV214 },
       },
     },
   },
@@ -17730,6 +17918,24 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
   },
+  // Binary JPEG frames of one desktop-app tab, desktop to host on the local
+  // link. Not a `browser.*` name: that namespace is frozen to its two
+  // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
+  "nativeCapture.open": {
+    1: {
+      latestMinor: 3,
+      versions: {
+        0: {
+          contract: nativeCaptureOpenV10,
+        },
+        1: {
+          contract: nativeCaptureOpenV11,
+        },
+        2: { contract: nativeCaptureOpenV12 },
+        3: { contract: nativeCaptureOpenV13 },
+      },
+    },
+  },
 } as const;
 
 const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
@@ -17863,6 +18069,38 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
       versions: { 0: { contract: catalogSubscribeV10 } },
     },
   },
+  // Additive, post-v1.0.0 OPTIONAL stream method: the account's host registry,
+  // pushed by the viewer's own host instead of fetched by every window. The
+  // rows are the cloud's own `HostListItem`s, so a client keeps the projection
+  // it already runs. A host that predates it never advertises it and the
+  // client's subscription degrades to `unsupported`, whose contract is simply
+  // that the app's 60s `GET /api/v3/hosts` poll remains the directory's only
+  // refresh - one extra read per window, never a missing fleet. Never add it
+  // to the unary released floor - that list is fail-closed on the name set.
+  // @1.1 carries the live registry row (the sandbox fields, and `kind:
+  // sandbox` rows). @1.0 stays installed and FROZEN on the pre-sandbox row;
+  // the host strips the fields and drops sandbox rows for a 1.0 subscriber.
+  "host.hostInventory.subscribe": {
+    1: {
+      latestMinor: 3,
+      versions: {
+        0: {
+          contract: hostInventorySubscribeV10,
+        },
+        1: {
+          contract: hostInventorySubscribeV11,
+        },
+        // @1.2 may carry a team's own computer (`kind: machine`, Tracy Bots
+        // T141); the serving host drops those rows for a 1.1 subscriber.
+        2: {
+          contract: hostInventorySubscribeV12,
+        },
+        3: {
+          contract: hostInventorySubscribeV13,
+        },
+      },
+    },
+  },
   // Additive, post-v1.0.0 OPTIONAL stream method: the chat-RECORD delta push,
   // freshness counterpart of the `epic.listChatRecords` read. HOST-SCOPED on
   // purpose - one subscription covers every epic that host has open plus its
@@ -17887,9 +18125,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // evidence of writing without a known time.
   // @1.15 says what the chat's parent is (`parentKind`, required), a key an
   // older subscriber's schema strips.
+  // @1.16 states the stamp of the list without agents beside the whole list's,
+  // and `evicted` on the row, each a key an older subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 15,
+      latestMinor: 16,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17905,6 +18145,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         13: { contract: hostChatRecordsSubscribeV113 },
         14: { contract: hostChatRecordsSubscribeV114 },
         15: { contract: hostChatRecordsSubscribeV115 },
+        16: { contract: hostChatRecordsSubscribeV116 },
       },
     },
   },
@@ -18152,22 +18393,19 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
 // Keep declaration inference below TypeScript's serialization limit without
 // widening any method contract. Each part has its own named inferred type.
 const HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION: typeof HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION &
-  typeof BROWSER_SESSIONS_STREAM_DEFINITION &
-  typeof DESKTOP_MAIN_STREAM_DEFINITION &
+  typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION &
   typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION &
   Record<
     AssertNever<
       | Extract<
           keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION,
-          | keyof typeof BROWSER_SESSIONS_STREAM_DEFINITION
-          | keyof typeof DESKTOP_MAIN_STREAM_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
         >
       | Extract<
-          | keyof typeof BROWSER_SESSIONS_STREAM_DEFINITION
-          | keyof typeof DESKTOP_MAIN_STREAM_DEFINITION,
+          keyof typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION,
           | keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION
           | keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
         >
@@ -18179,8 +18417,7 @@ const HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION: typeof HOST_STREAM_RPC_REGISTRY
     never
   > = {
   ...HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION,
-  ...BROWSER_SESSIONS_STREAM_DEFINITION,
-  ...DESKTOP_MAIN_STREAM_DEFINITION,
+  ...HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION,
 };
@@ -18192,7 +18429,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18501,6 +18738,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.71: a send whose words were spoken on a call (`spoken`), and the same mark on a queued prompt (stripped below in both directions).
         [CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR]: {
           contract: chatSubscribeV171,
+        },
+        // @1.72: Focused view's own index (`focused` on the open, `snapshot.focusedIndex`, entries' `focusedClass`; stripped below).
+        [CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR]: {
+          contract: chatSubscribeV172,
         },
       },
     },

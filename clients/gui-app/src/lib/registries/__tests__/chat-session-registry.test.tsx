@@ -5,6 +5,7 @@ import {
   snapshotEnvelope,
 } from "@traycer-clients/shared/host-transport/__tests__/chat-stream-client-test-support";
 import { assistantRow } from "@traycer/protocol/host/agent/gui/__tests__/chat-subscribe-frame-fixtures";
+import { CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-held-records";
 import {
   chatLoadRangeRequestSchema,
@@ -312,6 +313,7 @@ import { setEpicSurfaceVisibility } from "@/lib/browser-view/tiles/surface-host-
 import { __resetCrossWindowEpicVisibilityForTests } from "@/lib/epics/cross-window-epic-visibility";
 import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-profile";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
@@ -1404,9 +1406,11 @@ const PROBE_NAMES = [
   "managedCommandsOpenOnlyProtocolSupported",
   "historyFactProtocolSupported",
   "queuedSteerRestartConfirmationSupported",
+  "spokenSendProtocolSupported",
   "queuedWorktreeIntentProtocolSupported",
   "accessPublicationProtocolSupported",
   "secretSavedProtocolSupported",
+  "focusedIndexProtocolSupported",
 ] as const satisfies readonly HandleProbe[];
 
 // A `...Supported` member the handle gains and this list lacks resolves the
@@ -1418,7 +1422,7 @@ type EveryHandleProbe<T extends readonly HandleProbe[]> = [
   : never;
 const FORWARDED_PROBES: EveryHandleProbe<typeof PROBE_NAMES> = PROBE_NAMES;
 
-/** What the store derives from each probe once the connection opens. */
+/** What the session derives from each probe once the connection opens. */
 const STORE_READS: Record<
   (typeof FORWARDED_PROBES)[number],
   (handle: ChatSessionStoreHandle) => unknown
@@ -1444,11 +1448,16 @@ const STORE_READS: Record<
     h.store.getState().historyFactProtocolSupported,
   queuedSteerRestartConfirmationSupported: (h) =>
     h.store.getState().queuedSteerRestartConfirmationSupported(),
+  spokenSendProtocolSupported: (h) => h.store.getState().takesSpokenMessages(),
   queuedWorktreeIntentProtocolSupported: (h) =>
     h.store.getState().queuedWorktreeIntentProtocolSupported,
   accessPublicationProtocolSupported: (h) =>
     h.store.getState().publication?.kind === "unavailable",
   secretSavedProtocolSupported: (h) => h.savedSecrets?.view.getState().canTell,
+  // A full window alone would answer for the Focused view on a line without it.
+  focusedIndexProtocolSupported: (h) =>
+    h.store.getState().snapshotLoaded &&
+    h.transcripts?.ready("focused") === false,
 };
 
 describe("the production chat stream client factory forwards every probe", () => {
@@ -1663,6 +1672,8 @@ describe("the production chat stream client factory forwards every probe", () =>
         .mockReturnValue(true);
       const fake = new FakeStreamClient(true);
       const chatId = `chat-probe-${probe}`;
+      // A session that opens in the full index: Focused has yet to be asked for.
+      setCourierDetailedView(chatId, true);
       const handle = await openChat(chatId, fake);
 
       await waitFor(() => {
@@ -1672,7 +1683,10 @@ describe("the production chat stream client factory forwards every probe", () =>
       act(() => {
         const session = fake.sessions[0];
         // Only a windowed line's snapshot reaches the cards' controllers.
-        session.negotiatedSchemaVersion = { major: 1, minor: 70 };
+        session.negotiatedSchemaVersion = {
+          major: 1,
+          minor: CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+        };
         session.emit(
           {
             ...snapshot,

@@ -115,25 +115,32 @@ test.describe("desktop, 1280 wide", () => {
   }, testInfo) => {
     await openPanel(page, "&view=bots", false);
     const more = moreButton(page, THREAD);
+    const idleTime = threadRow(page, THREAD).getByTestId("chat-row-idle-time");
 
     expect(await opacityOf(more)).toBe(0);
+    await expect(idleTime).toBeVisible();
     await threadRow(page, THREAD).hover();
     await expect.poll(() => opacityOf(more)).toBe(1);
+    await expect(idleTime).toBeHidden();
 
     await more.click();
     expect(await menuLabels(page)).toEqual(THREAD_ENTRIES);
+    await expect(idleTime).toBeHidden();
     await picture(page, testInfo, "thread-menu-1280");
   });
 
   test("the ... is reached by the keyboard", async ({ page }) => {
     await openPanel(page, "&view=bots", false);
+    const idleTime = threadRow(page, THREAD).getByTestId("chat-row-idle-time");
 
+    await expect(idleTime).toBeVisible();
     await moreButton(page, THREAD).focus();
 
     await expect.poll(() => opacityOf(moreButton(page, THREAD))).toBe(1);
+    await expect(idleTime).toBeHidden();
   });
 
-  test("Show archived lists an archived thread under its bot, muted, with Unarchive and Delete, beside the Restore line", async ({
+  test("Show archived lists an archived thread under its bot, muted, with Unarchive and Delete, beside the N archived threads line", async ({
     page,
   }, testInfo) => {
     await openPanel(page, "&view=bots&archived=1", false);
@@ -142,11 +149,9 @@ test.describe("desktop, 1280 wide", () => {
     const archived = archivedRows.filter({ hasText: "Old review thread" });
     await expect(archived).toHaveCount(1);
     await expect(archivedRows.filter({ hasText: "Many hit" })).toHaveCount(0);
-    const restoreLine = page.getByTestId("task-panel-archived-threads-row");
-    await expect(restoreLine).toHaveText(/^1 archived thread(?!s)/u);
     await expect(
-      restoreLine.getByRole("button", { name: "Restore" }),
-    ).toBeVisible();
+      page.getByTestId("task-panel-archived-threads-row"),
+    ).toHaveText("1 archived thread");
     await threadRow(page, ARCHIVED_THREAD).click({ button: "right" });
     const labels = await menuLabels(page);
     expect(labels).toContain("Unarchive");

@@ -109,6 +109,7 @@ const managerOptions = vi.hoisted(() => ({
     | ((
         input: BrowserViewEnsureTab,
         webContents: unknown,
+        isWanted: () => boolean,
       ) => Promise<BrowserStorageState | null>)
     | null,
   seedIsStale: null as
@@ -189,6 +190,7 @@ vi.mock("../../browser-view/browser-view-manager", () => ({
       readonly seedStorageState: (
         input: BrowserViewEnsureTab,
         webContents: unknown,
+        isWanted: () => boolean,
       ) => Promise<BrowserStorageState | null>;
       readonly seedIsStale: (
         input: BrowserViewEnsureTab,
@@ -425,6 +427,12 @@ async function registerSeedPath(): Promise<{
     session: object,
     seedStorageState: BrowserViewSeed,
   ) => Promise<BrowserStorageState | null>;
+  /** `apply` for a page that can be left while its seed queues. */
+  readonly applyWhile: (
+    isWanted: () => boolean,
+    session: object,
+    seedStorageState: BrowserViewSeed,
+  ) => Promise<BrowserStorageState | null>;
   readonly isStaleAtAcceptance: (
     session: object,
     seedStorageState: BrowserViewSeed,
@@ -453,7 +461,9 @@ async function registerSeedPath(): Promise<{
   return {
     networks,
     apply: (session, seedStorageState) =>
-      apply(ensureInput(seedStorageState), { session }),
+      apply(ensureInput(seedStorageState), { session }, () => true),
+    applyWhile: (isWanted, session, seedStorageState) =>
+      apply(ensureInput(seedStorageState), { session }, isWanted),
     isStaleAtAcceptance: (session, seedStorageState) =>
       isStale(ensureInput(seedStorageState), { session }),
   };
@@ -608,6 +618,7 @@ describe("createElectronTab storage seed", () => {
         connectionId: fixture.connectionId,
       },
       { session: { partition: fixture.durablePartition } },
+      () => true,
     );
 
     expect(seeded).toBeNull();
@@ -842,6 +853,30 @@ describe("createElectronTab storage seed", () => {
       unansweredRemovalSites,
       unsentRemovalSites: [],
       removalGeneration: fixture.primaryRemovals.length,
+    });
+
+    it("lands nothing from a seed whose page the person left while it queued for the jar", async () => {
+      const { applyWhile } = await registerSeedPath();
+      const { ensureBrowserViewSessionForPartition } =
+        await import("../../browser-view/browser-session");
+      const seed = {
+        cookies: [seedCookie("sid", {})],
+        origins: [ORIGIN],
+        forgetLedgerAcked: await ackedOnArrival(),
+        primaryJar: primaryJarOnArrival([]),
+        homePartition: null,
+      };
+      let isWanted = true;
+      const applying = applyWhile(
+        () => isWanted,
+        ensureBrowserViewSessionForPartition(fixture.durablePartition),
+        seed,
+      );
+      isWanted = false;
+
+      expect(await applying).toBeNull();
+      expect(fixture.merged).toEqual([]);
+      expect(await seedRefusalLines()).toEqual([refusalLine("page-left")]);
     });
 
     it("lands nothing from a seed for a site whose removal this jar had made but not yet sent when the create arrived", async () => {

@@ -75,10 +75,6 @@ import {
 vi.mock("@/components/epic-tabs/epic-surface", () => ({
   EpicSurface: () => <div data-testid="task" />,
 }));
-vi.mock(
-  "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch",
-  () => ({ STABLE_TILE_SURFACE_HOST_ENABLED: false }),
-);
 
 const shell: { modal: SystemTabModalApi | null } = { modal: null };
 

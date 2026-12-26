@@ -71,7 +71,10 @@ import {
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 
-const desktopWindowId = vi.hoisted(() => ({ value: "window-a" }));
+/** `null` is a phone or a web page. */
+const desktopWindowId = vi.hoisted((): { value: string | null } => ({
+  value: "window-a",
+}));
 const coordinatorSnapshot = vi.hoisted(() => ({
   value: null as BrowserSessionsState | null,
 }));
@@ -835,6 +838,7 @@ function keepWholePixels(scroll: HTMLElement): void {
 
 afterEach(() => {
   cleanup();
+  desktopWindowId.value = "window-a";
   Reflect.deleteProperty(navigator, "virtualKeyboard");
   Reflect.deleteProperty(window, "visualViewport");
   Reflect.deleteProperty(window.screen, "orientation");
@@ -3552,6 +3556,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
   } as const;
   const VIEWER = JSON.stringify(["window-a", "chrome-tile"]);
   const LOCAL = {
+    tabId: "tab-1",
     agentDriven: false,
     sharedInput: false,
     notice: false,
@@ -3645,11 +3650,12 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     readonly visible: boolean;
     readonly disabled: boolean;
     readonly guest: boolean;
+    readonly tabId: string;
   }): ReactElement {
     const viewport = useBrowserViewport({
       hostId: "host-1",
       sessionId: "session-1",
-      tabId: "tab-1",
+      tabId: props.tabId,
       instanceId: "chrome-tile",
       registrationId: props.guest ? GUEST_REGISTRATION : null,
       visible: props.visible,
@@ -3768,7 +3774,10 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
         calls.reportViewport,
         true,
       ),
-      viewports: viewport === null ? {} : { "tab-1": viewport },
+      viewports:
+        viewport === null
+          ? {}
+          : { [setup.tabId]: { ...viewport, tabId: setup.tabId } },
       connectionGeneration: generation,
       supportsSharedAgentInput: setup.sharedInput,
       items: [
@@ -3776,7 +3785,9 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
           sessionId: "session-1",
           hostId: "host-1",
           openedBy: "user",
-          tabs: [tabInfo({ tabId: "tab-1", agentDriven: setup.agentDriven })],
+          tabs: [
+            tabInfo({ tabId: setup.tabId, agentDriven: setup.agentDriven }),
+          ],
         }),
       ],
     };
@@ -3800,6 +3811,7 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
                 visible={setup.visible}
                 disabled={setup.disabled}
                 guest={setup.guest}
+                tabId={setup.tabId}
               />
             </TileFindScope>
           </PaneSurfaceActivityContext.Provider>
@@ -4482,55 +4494,423 @@ describe("useBrowserViewport tile chrome never resizes the page", () => {
     },
   );
 
-  it.each([
-    {
-      name: "a press while the agent's chosen size holds",
-      press: true,
-      width: FULL.width,
-    },
-    {
-      name: "opening the pane while it holds",
-      press: false,
-      width: FULL.width,
-    },
-    { name: "opening a pane that has no size yet", press: false, width: 0 },
-  ])(
-    "leaves the tab to a viewer that takes it after $name",
-    async ({ press, width }) => {
-      vi.spyOn(document, "hasFocus").mockReturnValue(true);
-      layout.width = width;
-      const acting = { ...LOCAL, agentDriven: true };
-      const chosen: BrowserViewportState = {
-        ...fixedState(false, 2, { width: 390, height: 844 }),
-        fitOwnerId: null,
-      };
-      const { reports, rerender } = await mount(chosen, acting);
-      if (press) fireEvent.pointerDown(screen.getByTestId("page"));
+  describe.each([
+    { pane: "a native pane", native: true, windowId: "window-a" },
+    { pane: "a streamed desktop pane", native: false, windowId: "window-a" },
+    { pane: "a streamed phone or web pane", native: false, windowId: null },
+  ])("another viewer taking the tab from $pane", ({ native, windowId }) => {
+    it.each([
+      {
+        name: "a press while the agent's chosen size holds",
+        press: true,
+        width: FULL.width,
+      },
+      {
+        name: "opening the pane while it holds",
+        press: false,
+        width: FULL.width,
+      },
+      { name: "opening a pane that has no size yet", press: false, width: 0 },
+    ])(
+      "leaves the tab to a viewer that takes it after $name",
+      async ({ press, width }) => {
+        desktopWindowId.value = windowId;
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        layout.width = width;
+        const idle = { ...LOCAL, native };
+        const acting = { ...idle, agentDriven: true };
+        const chosen: BrowserViewportState = {
+          ...fixedState(false, 2, { width: 390, height: 844 }),
+          fitOwnerId: null,
+        };
+        const { reports, rerender } = await mount(chosen, acting);
+        if (press) fireEvent.pointerDown(screen.getByTestId("page"));
 
+        const taken = { ...fitState(false, 3), fitOwnerId: "phone" };
+        await rerender(taken, 1, acting);
+        layout.width = FULL.width;
+        act(() => {
+          for (const observer of [...viewportResizeObservers])
+            observer.trigger();
+        });
+        await rerender(taken, 1, idle);
+
+        expect(reports()).not.toEqual([]);
+        expect(reports().filter((report) => report.claim)).toEqual([]);
+      },
+    );
+  });
+
+  describe("a streamed pane opened while an agent acts", () => {
+    const STREAM = { ...LOCAL, native: false };
+    const ACTING = { ...STREAM, agentDriven: true };
+    const DEFAULT_SIZE = fitState(false, 1);
+    const AGENT_SIZE = fixedState(false, 1, { width: 390, height: 844 });
+
+    async function openedDuringStep(state: BrowserViewportState) {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const mounted = await mount(state, ACTING);
+      const claims = () => mounted.reports().filter((report) => report.claim);
+      return { ...mounted, claims };
+    }
+
+    it("asks once at once in the desktop app, and once more when the step ends if the host refused", async () => {
+      const { claims, rerender } = await openedDuringStep(DEFAULT_SIZE);
+      expect(claims()).toMatchObject([{ geometry: FULL }]);
+
+      await rerender(DEFAULT_SIZE, 1, ACTING);
+      expect(claims()).toHaveLength(1);
+
+      await rerender(DEFAULT_SIZE, 1, STREAM);
+      expect(claims()).toMatchObject([{ geometry: FULL }, { geometry: FULL }]);
+    });
+
+    it("asks nothing more once the host gave the desktop app the tab during the step", async () => {
+      const { claims, rerender } = await openedDuringStep(DEFAULT_SIZE);
+
+      await rerender(fitState(true, 2), 1, ACTING);
+      await rerender(fitState(true, 2), 1, STREAM);
+      await rerender(fitState(false, 3), 1, STREAM);
+
+      expect(claims()).toHaveLength(1);
+    });
+
+    it("fits the pane again after a second step that began before the host took the claim the first one held back", async () => {
+      desktopWindowId.value = null;
+      const { claims, rerender } = await openedDuringStep(DEFAULT_SIZE);
+      await rerender(DEFAULT_SIZE, 1, STREAM);
+      expect(claims()).toHaveLength(1);
+
+      await rerender(DEFAULT_SIZE, 1, ACTING);
+      expect(claims()).toHaveLength(1);
+      await rerender(DEFAULT_SIZE, 1, STREAM);
+
+      expect(claims()).toHaveLength(2);
+    });
+
+    it.each([
+      {
+        app: "the desktop app",
+        windowId: "window-a",
+        size: "a size the agent chose",
+        state: AGENT_SIZE,
+      },
+      {
+        app: "a phone or web page",
+        windowId: null,
+        size: "the default size",
+        state: DEFAULT_SIZE,
+      },
+      {
+        app: "a phone or web page",
+        windowId: null,
+        size: "a size the agent chose",
+        state: AGENT_SIZE,
+      },
+    ])(
+      "fits the pane in $app at $size only when the step ends, with no press",
+      async ({ windowId, state }) => {
+        desktopWindowId.value = windowId;
+        const { claims, rerender } = await openedDuringStep(state);
+        expect(claims()).toEqual([]);
+
+        await rerender(state, 1, STREAM);
+
+        expect(claims()).toMatchObject([{ geometry: FULL }]);
+      },
+    );
+
+    it("asks no second time when the pane loses and regains focus during the step", async () => {
+      const { claims, rerender } = await openedDuringStep(DEFAULT_SIZE);
+
+      await rerender(DEFAULT_SIZE, 1, { ...ACTING, focused: false });
+      await rerender(DEFAULT_SIZE, 1, ACTING);
+
+      expect(claims()).toHaveLength(1);
+    });
+
+    it("asks once more on a connection renewed during the step", async () => {
+      const { claims, rerender } = await openedDuringStep(DEFAULT_SIZE);
+
+      await rerender(DEFAULT_SIZE, 2, ACTING);
+
+      expect(claims()).toHaveLength(2);
+    });
+
+    it("asks again at the same size when the pane is opened anew during a later step", async () => {
+      const { claims, rerender } = await openedDuringStep(DEFAULT_SIZE);
+      // Hidden as the first step ends, so that nothing stays owed.
+      await rerender(DEFAULT_SIZE, 1, { ...STREAM, visible: false });
+      await rerender(DEFAULT_SIZE, 1, { ...ACTING, visible: false });
+      expect(claims()).toHaveLength(1);
+
+      await rerender(DEFAULT_SIZE, 1, ACTING);
+
+      expect(claims()).toHaveLength(2);
+    });
+
+    it.each([
+      { app: "the desktop app", windowId: "window-a", asked: 1 },
+      { app: "a phone or web page", windowId: null, asked: 0 },
+    ])(
+      "claims nothing more in $app when the step ends on a tab another viewer took during it",
+      async ({ windowId, asked }) => {
+        desktopWindowId.value = windowId;
+        const { claims, rerender } = await openedDuringStep(DEFAULT_SIZE);
+        const taken = { ...fitState(false, 2), fitOwnerId: "phone" };
+
+        await rerender(taken, 1, ACTING);
+        await rerender(taken, 1, STREAM);
+
+        expect(claims()).toHaveLength(asked);
+      },
+    );
+
+    it.each([
+      {
+        app: "the desktop app",
+        windowId: "window-a",
+        asked: 1,
+        presses: "asks once during the step, however often pressed, and once",
+      },
+      {
+        app: "a phone or web page",
+        windowId: null,
+        asked: 0,
+        presses:
+          "asks nothing during the step, however often pressed, and once",
+      },
+    ])(
+      "after a press in $app $presses when it ends",
+      async ({ windowId, asked }) => {
+        desktopWindowId.value = windowId;
+        const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+        const { reports, rerender } = await mount(DEFAULT_SIZE, ACTING);
+        const claims = () => reports().filter((report) => report.claim);
+        expect(claims()).toEqual([]);
+        focus.mockReturnValue(true);
+
+        fireEvent.pointerDown(screen.getByTestId("page"));
+        await settle();
+        fireEvent.pointerDown(screen.getByTestId("page"));
+        await settle();
+        expect(claims()).toHaveLength(asked);
+
+        await rerender(DEFAULT_SIZE, 1, STREAM);
+
+        expect(claims()).toHaveLength(asked + 1);
+      },
+    );
+
+    it.each([
+      {
+        claim: "a claim the host had not answered",
+        confirmed: false,
+        holder: "another-viewer",
+      },
+      {
+        claim: "the Fit this pane held until the agent's size ended it",
+        confirmed: true,
+        holder: null,
+      },
+    ])(
+      "takes up $claim again when the step ends",
+      async ({ confirmed, holder }) => {
+        vi.spyOn(document, "hasFocus").mockReturnValue(true);
+        const { reports, rerender } = await mount(DEFAULT_SIZE, STREAM);
+        const claims = () => reports().filter((report) => report.claim);
+        if (confirmed) await rerender(fitState(true, 2), 1, STREAM);
+        expect(claims()).toHaveLength(1);
+        const chosen: BrowserViewportState = {
+          ...AGENT_SIZE,
+          revision: 3,
+          fitOwnerId: holder,
+        };
+
+        await rerender(chosen, 1, ACTING);
+        expect(claims()).toHaveLength(1);
+        await rerender(chosen, 1, STREAM);
+
+        expect(claims()).toHaveLength(2);
+      },
+    );
+
+    it("leaves the Fit this pane held with a phone that takes it during the step", async () => {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      const { reports, rerender } = await mount(DEFAULT_SIZE, STREAM);
+      const claims = () => reports().filter((report) => report.claim);
+      await rerender(fitState(true, 2), 1, STREAM);
+      await rerender(fitState(true, 2), 1, ACTING);
       const taken = { ...fitState(false, 3), fitOwnerId: "phone" };
-      await rerender(taken, 1, acting);
-      layout.width = FULL.width;
-      act(() => {
-        for (const observer of [...viewportResizeObservers]) observer.trigger();
+
+      await rerender(taken, 1, ACTING);
+      await rerender(taken, 1, STREAM);
+
+      expect(claims()).toHaveLength(1);
+    });
+
+    it("only reports a pane resized during the step, once it settles, and fits the last size when the step ends", async () => {
+      const { reports, rerender } = await openedDuringStep(DEFAULT_SIZE);
+      const before = reports().length;
+      const last = { width: FULL.width + 20, height: FULL.height };
+
+      for (let width = FULL.width + 1; width <= last.width; width += 1) {
+        layout.width = width;
+        act(() => {
+          for (const observer of [...viewportResizeObservers])
+            observer.trigger();
+        });
+      }
+      expect(reports().slice(before)).toEqual([]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
       });
-      await rerender(taken, 1, LOCAL);
+      expect(reports().slice(before)).toMatchObject([
+        { claim: false, geometry: last },
+      ]);
+
+      await rerender(DEFAULT_SIZE, 1, STREAM);
+
+      expect(reports().slice(before + 1)).toMatchObject([
+        { claim: true, geometry: last },
+      ]);
+    });
+
+    describe.each([
+      {
+        pane: "a streamed desktop pane",
+        native: false,
+        windowId: "window-a",
+        state: DEFAULT_SIZE,
+      },
+      {
+        pane: "a streamed phone or web pane",
+        native: false,
+        windowId: null,
+        state: DEFAULT_SIZE,
+      },
+      {
+        pane: "a native pane at a size the agent chose",
+        native: true,
+        windowId: "window-a",
+        state: AGENT_SIZE,
+      },
+    ])(
+      "$pane whose focus moves to another pane",
+      ({ native, windowId, state }) => {
+        const idle = { ...LOCAL, native };
+        const acting = { ...idle, agentDriven: true };
+        const away = { ...acting, focused: false };
+        const ended = { ...idle, focused: false };
+
+        /** Opened during a step, with the focus gone to another pane since. */
+        async function movedOn() {
+          desktopWindowId.value = windowId;
+          vi.spyOn(document, "hasFocus").mockReturnValue(true);
+          const { reports, rerender } = await mount(state, acting);
+          await rerender(state, 1, away);
+          const before = reports().filter((report) => report.claim).length;
+          const claimsSince = () =>
+            reports()
+              .filter((report) => report.claim)
+              .slice(before);
+          return { claimsSince, rerender };
+        }
+
+        it("fits the pane when the step ends, with no press and no focus back", async () => {
+          const { claimsSince, rerender } = await movedOn();
+
+          await rerender(state, 1, ended);
+
+          expect(claimsSince()).toMatchObject([{ geometry: FULL }]);
+        });
+
+        it.each([
+          { phone: "still has the tab", later: "phone" },
+          { phone: "is gone again", later: null },
+        ])(
+          "claims nothing when a phone that took the tab $phone as the step ends",
+          async ({ later }) => {
+            const { claimsSince, rerender } = await movedOn();
+            const held = (holder: string | null, revision: number) => ({
+              ...state,
+              fitOwnerId: holder,
+              revision,
+            });
+
+            await rerender(held("phone", 2), 1, away);
+            await rerender(held(later, 3), 1, away);
+            await rerender(held(later, 3), 1, ended);
+
+            expect(claimsSince()).toEqual([]);
+          },
+        );
+
+        it("claims nothing when it is hidden before the step ends, nor when shown again", async () => {
+          const { claimsSince, rerender } = await movedOn();
+
+          await rerender(state, 1, { ...away, visible: false });
+          await rerender(state, 1, { ...ended, visible: false });
+          expect(claimsSince()).toEqual([]);
+          await rerender(state, 1, ended);
+
+          expect(claimsSince()).toEqual([]);
+        });
+
+        it("claims nothing for another tab the tile shows when that tab's step ends", async () => {
+          const { claimsSince, rerender } = await movedOn();
+
+          await rerender(state, 1, { ...away, tabId: "tab-2" });
+          await rerender(state, 1, { ...ended, tabId: "tab-2" });
+
+          expect(claimsSince()).toEqual([]);
+        });
+
+        it("claims nothing once it has a size if no step held its opening back", async () => {
+          desktopWindowId.value = windowId;
+          vi.spyOn(document, "hasFocus").mockReturnValue(true);
+          layout.width = 0;
+          const { reports, rerender } = await mount(state, idle);
+          await rerender(state, 1, ended);
+
+          layout.width = FULL.width;
+          await settle();
+
+          expect(reports()).not.toEqual([]);
+          expect(reports().filter((report) => report.claim)).toEqual([]);
+        });
+
+        it("claims nothing when the step ends if nobody ever focused it", async () => {
+          desktopWindowId.value = windowId;
+          vi.spyOn(document, "hasFocus").mockReturnValue(true);
+          const { reports, rerender } = await mount(state, away);
+
+          await rerender(state, 1, ended);
+
+          expect(reports().filter((report) => report.claim)).toEqual([]);
+        });
+      },
+    );
+
+    it("sends no Fit after a size the person picks while the opening is still owed", async () => {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      layout.width = 0;
+      const { calls, reports, rerender } = await mount(DEFAULT_SIZE, {
+        ...LOCAL,
+        agentDriven: true,
+      });
+      await rerender(DEFAULT_SIZE, 1, LOCAL);
+      await openRow();
+      pickFromMenu(/iPhone SE/);
+      await settle();
+      expect(calls.setViewport).toHaveBeenCalledTimes(1);
+
+      layout.width = FULL.width;
+      await settle();
 
       expect(reports()).not.toEqual([]);
       expect(reports().filter((report) => report.claim)).toEqual([]);
-    },
-  );
-
-  it("leaves a streamed viewer at the agent's default size while the agent works", async () => {
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    const { reports } = await mount(fitState(false, 1), {
-      ...LOCAL,
-      native: false,
-      agentDriven: true,
     });
-    fireEvent.pointerDown(screen.getByTestId("page"));
-    await settle();
-
-    expect(reports().filter((report) => report.claim)).toEqual([]);
   });
 
   it("paints the agent's size scaled into the pane while an agent holds the size", async () => {

@@ -1,8 +1,10 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import {
   MobileSidebarButtonContext,
+  MobileSidebarRoomContext,
   MobileSidebarStartsOpenContext,
+  type MobileSidebarRoom,
   MobileStripFormContext,
 } from "@/components/layout/tabs/mobile-strip-form-context";
 import {
@@ -25,19 +27,31 @@ export function MobileStripFormScope(props: {
 }): ReactNode {
   const mobileHeaderActive = useMobileHeaderActive();
   const split = usePresentedSplit();
-  const { level1, sidebarFits, sidebarStartsOpen } = useMobileLayoutForm(
-    split ? 2 : 1,
-  );
+  const {
+    level1,
+    sidebarFits,
+    sidebarStartsOpen,
+    sidebarWidth,
+    contentWidth,
+    tiles,
+  } = useMobileLayoutForm(split ? 2 : 1);
   const form = mobileHeaderActive && level1 !== "drawer" ? level1 : null;
   const opens = sidebarFits ? "dock" : "over";
   const sidebarButton = form === null ? null : opens;
+  const room = useMemo(
+    (): MobileSidebarRoom | null =>
+      form === null ? null : { widthPx: sidebarWidth, contentWidth, tiles },
+    [form, sidebarWidth, contentWidth, tiles],
+  );
   return (
     <MobileStripFormContext.Provider value={form}>
-      <MobileSidebarButtonContext value={sidebarButton}>
-        <MobileSidebarStartsOpenContext value={sidebarStartsOpen}>
-          {props.children}
-        </MobileSidebarStartsOpenContext>
-      </MobileSidebarButtonContext>
+      <MobileSidebarRoomContext value={room}>
+        <MobileSidebarButtonContext value={sidebarButton}>
+          <MobileSidebarStartsOpenContext value={sidebarStartsOpen}>
+            {props.children}
+          </MobileSidebarStartsOpenContext>
+        </MobileSidebarButtonContext>
+      </MobileSidebarRoomContext>
     </MobileStripFormContext.Provider>
   );
 }

@@ -1,3 +1,4 @@
+import { isBotGreetingMessage } from "@traycer/protocol/host/courier/constants";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   focusedUserRowClass,
@@ -5,6 +6,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
   focusedTurnSlices,
+  sliceExchangeAgentIds,
   type FocusedSliceModel,
   type FocusedTurnSlice,
 } from "@traycer/protocol/persistence/chat-transcript/focused-turn";
@@ -26,6 +28,7 @@ import {
 import {
   setupEventsByWorkspace,
   setupFailureUnsettled,
+  setupWorkspaceState,
 } from "@traycer/protocol/persistence/chat-transcript/setup-card-windows";
 import type {
   OpenChatEvent,
@@ -40,7 +43,10 @@ type SetupCardSource = Extract<TranscriptRowSource, { kind: "setup-card" }>;
 type UserRecord = Extract<OpenMessage, { readonly role: "user" }>;
 type AssistantRecord = Extract<OpenMessage, { readonly role: "assistant" }>;
 
-/** A turn's slice models, or `unknown` when its inputs are not all present. */
+/**
+ * A turn's slice models, or `unknown` when its rows are sent whole: its inputs
+ * are not all present, or it is from before the old-history cut.
+ */
 export type FocusedTurnModels =
   | ReadonlyMap<number, FocusedSliceModel>
   | "unknown";
@@ -60,9 +66,9 @@ export interface FocusedCheckedTurn {
 }
 
 /**
- * The focused class of each row, parallel to `rows`, with each turn's slice
- * models by turn key (an empty map for a turn of steers alone, which plans no
- * slice).
+ * The focused class of each row, parallel to `rows`, with the agents whose
+ * being the task's bots would draw it, and each turn's slice models by turn
+ * key (an empty map for a turn of steers alone, which plans no slice).
  *
  * `messages` and `events` are the records the rows render from: a fold unit's
  * or a whole chat's. A turn is made from them, not from its rows: its records
@@ -72,13 +78,27 @@ export interface FocusedCheckedTurn {
  * wanted: a row whose source is not the one those records give it (a row
  * stored from other records, or the records given not the whole turn) makes
  * every row of the turn `full`, as does a record or event given twice.
+ *
+ * `oldHistoryCut` is when the person's first message since bots in tasks was
+ * made, in a chat converted from before them, and `null` in every other. The
+ * app draws each row made before it in the classic view (`isOldHistoryRow` in
+ * `old-history-cut.ts`), so such a row is `full`. A turn's rows share one
+ * time, so a turn is wholly on one side.
  */
 export function focusedRowClasses(
   rows: readonly TranscriptRowDescriptor[],
   messages: readonly OpenMessage[],
   events: readonly OpenChatEvent[],
+  oldHistoryCut: number | null,
 ): {
   readonly classes: readonly FocusedRowClass[];
+  /**
+   * Parallel to `rows`: for a row not drawn by itself (`exchange`,
+   * `decoration`, `pending`) that holds messages exchanged with other agents,
+   * those agents' ids; `null` for every other row. The app draws the row when
+   * one of them is a bot or a thread of the task.
+   */
+  readonly exchangeAgentIds: readonly (readonly string[] | null)[];
   readonly turns: ReadonlyMap<string, FocusedTurnModels>;
   /**
    * Each turn as the records given made it, for what is sent of it: a
@@ -95,6 +115,8 @@ export function focusedRowClasses(
     lookup,
     repeated,
   };
+  const isOld = (row: TranscriptRowDescriptor): boolean =>
+    oldHistoryCut !== null && row.createdAt < oldHistoryCut;
   const rowsByTurn = new Map<string, TranscriptRowDescriptor[]>();
   for (const row of rows) {
     const { source } = row;
@@ -106,12 +128,18 @@ export function focusedRowClasses(
   const checked = new Map<string, FocusedCheckedTurn | "unknown">();
   const turns = new Map<string, FocusedTurnModels>();
   for (const [turnKey, turnRows] of rowsByTurn) {
-    const turn = checkedTurn(turnKey, turnRows, given);
+    const turn = turnRows.some(isOld)
+      ? "unknown"
+      : checkedTurn(turnKey, turnRows, given);
     checked.set(turnKey, turn);
     turns.set(turnKey, turn === "unknown" ? "unknown" : turn.models);
   }
+  const answers = rows.map((row) =>
+    isOld(row) ? settled("full") : rowAnswer(row, lookup, repeated, checked),
+  );
   return {
-    classes: rows.map((row) => rowClass(row, lookup, repeated, checked)),
+    classes: answers.map((answer) => answer.focusedClass),
+    exchangeAgentIds: answers.map((answer) => answer.exchangeAgentIds),
     turns,
     checked,
   };
@@ -270,12 +298,23 @@ function sameTurnSource(
   );
 }
 
-function rowClass(
+/** A row's class, and the agents whose being the task's bots would draw it. */
+export interface FocusedRowAnswer {
+  readonly focusedClass: FocusedRowClass;
+  readonly exchangeAgentIds: readonly string[] | null;
+}
+
+/** A row whose class no other agent bears on. */
+function settled(focusedClass: FocusedRowClass): FocusedRowAnswer {
+  return { focusedClass, exchangeAgentIds: null };
+}
+
+function rowAnswer(
   row: TranscriptRowDescriptor,
   lookup: Lookup,
   repeated: ReadonlySet<string>,
   checked: ReadonlyMap<string, FocusedCheckedTurn | "unknown">,
-): FocusedRowClass {
+): FocusedRowAnswer {
   const { source } = row;
   switch (source.kind) {
     case "user": {
@@ -285,50 +324,63 @@ function rowClass(
         message.role !== "user" ||
         repeated.has(source.messageId)
       ) {
-        return "full";
+        return settled("full");
       }
-      return authoredClass(
+      return authoredRowAnswer(
         row.rowId,
-        message.sender.type === "agent",
+        message.sender,
         message.message.content,
       );
     }
     case "steer": {
       const turn = checked.get(source.turnKey);
-      if (turn === undefined || turn === "unknown") return "full";
-      return steerRowClass(row.rowId, source, turn);
+      if (turn === undefined || turn === "unknown") return settled("full");
+      return steerRowAnswer(row.rowId, source, turn);
     }
     case "assistant-slice": {
       const turn = checked.get(source.turnKey);
-      if (turn === undefined || turn === "unknown") return "full";
-      return turn.models.get(source.chunkIndex)?.focusedClass ?? "full";
+      if (turn === undefined || turn === "unknown") return settled("full");
+      const model = turn.models.get(source.chunkIndex);
+      return model === undefined
+        ? settled("full")
+        : {
+            focusedClass: model.focusedClass,
+            exchangeAgentIds: sliceExchangeAgentIds(model),
+          };
     }
     case "notification-anchor": {
       const event = lookup.eventsById.get(source.eventId);
-      return event !== undefined &&
-        !repeated.has(`event:${source.eventId}`) &&
-        notificationAnchorRowSource(event) !== null
-        ? "drawn"
-        : "full";
+      return settled(
+        event !== undefined &&
+          !repeated.has(`event:${source.eventId}`) &&
+          notificationAnchorRowSource(event) !== null
+          ? "drawn"
+          : "full",
+      );
     }
     case "setup-card":
       // A closed window keeps its last state: a failure there is history.
-      return row.context.setupWindowIsActive === false
-        ? "none"
-        : liveSetupCardClass(source, lookup, repeated);
+      return settled(
+        row.context.setupWindowIsActive === false
+          ? "none"
+          : liveSetupCardClass(source, lookup, repeated),
+      );
+    case "imported-chat-marker":
+      // Never drawn, but the composer reads from it which model to offer.
+      return settled("full");
     case "stopped-turn":
     case "forked-chat-link":
-    case "imported-chat-marker":
     case "auto-judge-unattended-denial":
     case "auto-judge-notice":
-      return "none";
+      return settled("none");
   }
 }
 
 /**
  * The live worktree setup line: drawn from a workspace's setup failing until
  * it settles, since the reason and Retry are the person's to act on and the
- * retry they started is theirs to follow.
+ * retry they started is theirs to follow. One in flight is `pending`: the
+ * bot's working line names its step.
  */
 function liveSetupCardClass(
   source: SetupCardSource,
@@ -341,48 +393,59 @@ function liveSetupCardClass(
     if (event === undefined || repeated.has(`event:${id}`)) return "full";
     events.push(event);
   }
-  return [...setupEventsByWorkspace(events).values()].some(
-    setupFailureUnsettled,
-  )
-    ? "drawn"
+  const workspaces = [...setupEventsByWorkspace(events).values()];
+  if (workspaces.some(setupFailureUnsettled)) return "drawn";
+  return workspaces.some((workspace) => {
+    const state = setupWorkspaceState(workspace);
+    return state === "creating" || state === "setting-up";
+  })
+    ? "pending"
     : "none";
 }
 
 /**
  * A steer row of a checked turn. A steer whose record survives reads its
  * author from the record; a steer orphaned by a rewrite (the projection names
- * no record) reads it from the steer block, and a steer block from before the
- * block carried its sender cannot say who wrote it: that row is `full`.
+ * no record) reads it from the steer block. A steer block from before the
+ * block carried its sender names no author, and the app draws it as a
+ * person's.
  */
-function steerRowClass(
+function steerRowAnswer(
   rowId: string,
   source: SteerSource,
   turn: FocusedCheckedTurn,
-): FocusedRowClass {
+): FocusedRowAnswer {
   if (source.steeredMessageId !== null) {
     const message = turn.steeredUsers.get(source.steeredMessageId);
-    if (message === undefined) return "full";
-    return authoredClass(
-      rowId,
-      message.sender.type === "agent",
-      message.message.content,
-    );
+    if (message === undefined) return settled("full");
+    return authoredRowAnswer(rowId, message.sender, message.message.content);
   }
   const block = turn.blocksById.get(source.blockId);
-  if (block === undefined || block.type !== "steer" || block.sender === null) {
-    return "full";
-  }
-  return authoredClass(rowId, block.sender.type === "agent", block.content);
+  if (block === undefined || block.type !== "steer") return settled("full");
+  return authoredRowAnswer(rowId, block.sender, block.content);
 }
 
-function authoredClass(
+/** The answer for a row someone wrote: a user row's, or a steer's by its author. */
+export function authoredRowAnswer(
   rowId: string,
-  sentByAgent: boolean,
+  sender: UserRecord["sender"] | null,
   content: UserRecord["message"]["content"],
-): FocusedRowClass {
-  return focusedUserRowClass({
+): FocusedRowAnswer {
+  const agentId = sender?.type === "agent" ? sender.agentId : null;
+  // Never drawn, but the projection has to read it to draw the greeting turn
+  // after it.
+  if (isBotGreetingMessage({ messageId: rowId, senderAgentId: agentId })) {
+    return settled("full");
+  }
+  const focusedClass = focusedUserRowClass({
     rowId,
-    sentByAgent,
-    personReaction: !sentByAgent && personReactionOfContent(content) !== null,
+    sentByAgent: agentId !== null,
+    personReaction:
+      agentId === null && personReactionOfContent(content) !== null,
   });
+  return {
+    focusedClass,
+    exchangeAgentIds:
+      focusedClass === "exchange" && agentId !== null ? [agentId] : null,
+  };
 }

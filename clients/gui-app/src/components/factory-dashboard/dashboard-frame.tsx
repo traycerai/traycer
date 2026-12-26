@@ -71,6 +71,9 @@ import { useDashboardPreferencesStore } from "@/stores/epics/dashboard-preferenc
 /** Below this the row holds the tabs, a short period and the menu alone. */
 const COMPACT_ROW_PX = 448;
 
+/** The dialog's row holds one control more, and needs the room for it. */
+const COMPACT_DIALOG_ROW_PX = 512;
+
 /** An open dashboard moves on to the next day at most this late. */
 const DAY_CHECK_MS = 60_000;
 
@@ -164,7 +167,9 @@ function OpenDashboard(props: OpenDashboardProps): ReactNode {
     tabId: props.tabId,
     onTabChange,
   });
-  const [rowRef, compact] = useNarrowerThan(COMPACT_ROW_PX);
+  const [rowRef, compact] = useNarrowerThan(
+    props.onOpenAsTile === null ? COMPACT_ROW_PX : COMPACT_DIALOG_ROW_PX,
+  );
   const [period, setPeriod] = useState<DashboardPeriod>(
     DEFAULT_DASHBOARD_PERIOD,
   );

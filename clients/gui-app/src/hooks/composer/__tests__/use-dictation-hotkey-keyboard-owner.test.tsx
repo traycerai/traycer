@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
 import { usePickerLeaderScope } from "@/components/home/pickers/use-picker-leader-scope";
 import { useDictationHotkey } from "@/hooks/composer/use-dictation-hotkey";
 import { KeyboardOwnerContext } from "@/hooks/use-primary-action-shortcut";
@@ -38,6 +39,41 @@ function OpenModelPicker() {
 function tapDictation(): void {
   fireEvent.keyDown(window, { code: "KeyM", ctrlKey: true, shiftKey: true });
   fireEvent.keyUp(window, { code: "KeyM", ctrlKey: true, shiftKey: true });
+}
+
+describe("two chats of which one waits behind the screen", () => {
+  afterEach(cleanup);
+
+  it("gives the hotkey to the one on screen, before and after a switch", () => {
+    const starts = { first: vi.fn(), second: vi.fn() };
+    const first = <DictationOwner start={starts.first} />;
+    const second = <DictationOwner start={starts.second} />;
+    const showing = (shown: "first" | "second") => (
+      <>
+        <KeptSurface visible={shown === "first"} focused={shown === "first"}>
+          {first}
+        </KeptSurface>
+        <KeptSurface visible={shown === "second"} focused={shown === "second"}>
+          {second}
+        </KeptSurface>
+      </>
+    );
+    const view = render(showing("first"));
+    tapDictation();
+    expect([starts.first, starts.second].map(calls)).toEqual([1, 0]);
+
+    view.rerender(showing("second"));
+    tapDictation();
+    expect([starts.first, starts.second].map(calls)).toEqual([1, 1]);
+
+    view.rerender(showing("first"));
+    tapDictation();
+    expect([starts.first, starts.second].map(calls)).toEqual([2, 1]);
+  });
+});
+
+function calls(start: Mock<() => void>): number {
+  return start.mock.calls.length;
 }
 
 describe("a surface that does not own the keyboard", () => {

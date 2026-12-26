@@ -765,7 +765,7 @@ describe("normalizeArrangement", () => {
 
     expect(arrangement.toolbarLeft).toEqual(["attachImage", "access"]);
     // Re-inserted at its canonical position rather than appended after `mic`.
-    expect(arrangement.toolbarRight).toEqual(["model", "mic"]);
+    expect(arrangement.toolbarRight).toEqual(["model", "mic", "call"]);
   });
 
   it("re-inserts a dock row the arrangement lost", () => {
@@ -892,6 +892,16 @@ describe("resolvePersistedArrangement", () => {
     expect(arrangement.resourceHost).toBe(DEFAULT_ARRANGEMENT.resourceHost);
     expect(arrangement.resourceSide).toBe(DEFAULT_ARRANGEMENT.resourceSide);
     expect(arrangement.mobileFooter).toBe(true);
+  });
+
+  it("keeps a stored side tab view, and reads a missing or unknown one as tabs only", () => {
+    expect(
+      resolvePersistedArrangement({ sideTabView: "bots" }).sideTabView,
+    ).toBe("bots");
+    expect(
+      resolvePersistedArrangement({ sideTabView: "activity" }).sideTabView,
+    ).toBe("tabs");
+    expect(resolvePersistedArrangement({}).sideTabView).toBe("tabs");
   });
 
   /**
@@ -1047,7 +1057,7 @@ describe("resolvePersistedArrangement", () => {
     });
 
     expect(arrangement.toolbarLeft).toEqual(["access", "attachImage"]);
-    expect(arrangement.toolbarRight).toEqual(["model", "mic"]);
+    expect(arrangement.toolbarRight).toEqual(["model", "mic", "call"]);
   });
 
   it("materialises every provider and keeps the order the stored pair had", () => {

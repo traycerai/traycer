@@ -373,7 +373,7 @@ function reportActivity(
         servedBy: null,
         connectionStatus: "open",
         cloudSyncStatus: null,
-        byEpic: new Map([[EPIC_ID, { working, turn, doing: new Map() }]]),
+        byEpic: new Map([[EPIC_ID, { working, turn }]]),
         stateFrameSeenThisEpoch: true,
         settled: true,
       });

@@ -333,13 +333,17 @@ afterEach(() => {
 });
 
 async function archive(archived: boolean): Promise<void> {
+  await archiveOne(CHAT_ID, archived);
+}
+
+async function archiveOne(chatId: string, archived: boolean): Promise<void> {
   const { result } = renderHook(() => useEpicArchiveChat(), {
     wrapper: fixture.wrapper,
   });
   await act(async () => {
     await result.current.mutateAsync({
       epicId: EPIC_ID,
-      chatId: CHAT_ID,
+      chatId,
       hostId: OWNER.hostId,
       archived,
     });
@@ -418,6 +422,35 @@ describe("owner session down -> a live host takes the write", () => {
     expect(successToasts()).toEqual([
       "Unarchived. Mock Remote Host will finish when it is back",
     ]);
+  });
+
+  it("names no computer when the owner has left the directory", async () => {
+    fixture.requestedFor = "deleted-sandbox";
+    await archive(true);
+    await archive(false);
+
+    expect(successToasts()).toEqual(["Archived", "Unarchived"]);
+  });
+
+  it("keeps a toast for each of two separate archives", async () => {
+    fixture.requestedFor = "deleted-sandbox";
+    await archiveOne(CHAT_ID, true);
+    await archiveOne("another-chat", true);
+
+    // Sonner replaces a toast that is raised again under the same id.
+    const ids = vi
+      .mocked(toast.success)
+      .mock.calls.map(([, options]) => options?.id);
+    expect(successToasts()).toEqual(["Archived", "Archived"]);
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it("names no computer when the owner is up again", async () => {
+    // OTHER is live here, so there is nothing to wait for.
+    fixture.requestedFor = OTHER.hostId;
+    await archive(true);
+
+    expect(successToasts()).toEqual(["Archived"]);
   });
 
   it("deletes a chat through the session host and says the owner's files are untouched", async () => {
@@ -705,6 +738,11 @@ describe("a `requested` answer that names its owner", () => {
   it("keys every cleanup to the owner the stand-in reports, not the row's", async () => {
     // The chat moved to OTHER after this client read the row naming OWNER;
     // the stand-in wrote OTHER's cloud row and says so.
+    publishLeases(
+      lease(SESSION.hostId, "ready"),
+      lease(OWNER.hostId, "dead"),
+      lease(OTHER.hostId, "dead"),
+    );
     fixture.requestedFor = OTHER.hostId;
     seedList(chatListKey(OTHER.hostId));
     const closeTiles = vi.fn();

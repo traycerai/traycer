@@ -19,7 +19,7 @@ import { SearchPanel, Providers } from "./task-panel-bots-search-harness";
 import type { ReactNode } from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
@@ -41,6 +41,10 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { chatRow } from "../../chat-rows";
+import {
+  forgetChatCreatedHere,
+  noteChatCreatedHere,
+} from "@/lib/bots-in-tasks/created-here";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
@@ -309,7 +313,7 @@ describe("TaskPanelBotsTab task search", () => {
     await answered(1);
     expect(
       requests.map(({ tiers, roleFilter }) => [tiers, roleFilter]),
-    ).toEqual([[["user"], "any"]]);
+    ).toEqual([[["user"], "human"]]);
   });
 
   it("asks a 1.1 host once, for the person's conversation, replies included", async () => {
@@ -842,6 +846,107 @@ describe("TaskPanelBotsTab task search", () => {
     });
   });
 
+  describe("a nested chat with no stated kind", () => {
+    const ARCHIVED_BOT = "task-search-archived-bot";
+
+    /**
+     * Two chats with no stated kind and two workers, all matching one query:
+     * one of each under a listed bot, one of each under an archived bot.
+     */
+    async function searchNestedChats(): Promise<void> {
+      const user = userEvent.setup();
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      const { chats } = handle.store.getState();
+      const nested = (
+        id: string,
+        title: string,
+        parentId: string,
+        chatKind: "agent" | undefined,
+      ) =>
+        chatProjection(id, {
+          title,
+          userId: OWNER_ID,
+          hostId: HOST_ID,
+          parentId,
+          chatKind,
+        });
+      const added = [
+        chatProjection(ARCHIVED_BOT, {
+          title: "Archived lead",
+          userId: OWNER_ID,
+          hostId: HOST_ID,
+          chatKind: "bot",
+          archivedAt: 9,
+        }),
+        nested("unstated-listed", "Quasar notes", BOT_ID, undefined),
+        nested("worker-listed", "Quasar build", BOT_ID, "agent"),
+        nested("unstated-unlisted", "Quasar draft", ARCHIVED_BOT, undefined),
+        nested("worker-unlisted", "Quasar probe", ARCHIVED_BOT, "agent"),
+      ];
+      act(() => {
+        handle.store.setState({
+          chats: {
+            byId: {
+              ...chats.byId,
+              ...Object.fromEntries(added.map((row) => [row.id, row])),
+            },
+            allIds: [...chats.allIds, ...added.map((row) => row.id)],
+          },
+        });
+      });
+      render(<SearchPanel />);
+      await user.type(searchInput(), "Quasar");
+      await screen.findByRole("region", { name: "Results" });
+    }
+
+    function group(name: string) {
+      return within(screen.getByRole("region", { name }));
+    }
+
+    it("is called a chat of its bot under Results", async () => {
+      await searchNestedChats();
+
+      expect(
+        group("Results").getByRole("button", {
+          name: /^Chat of Needle helper:\s*Quasar notes/,
+        }),
+      ).toBeTruthy();
+    });
+
+    it("is called a chat under the other chats", async () => {
+      await searchNestedChats();
+
+      expect(
+        group("Other bots and threads in this task").getByRole("button", {
+          name: /^Chat:\s*Quasar draft$/,
+        }),
+      ).toBeTruthy();
+    });
+
+    it("shows its bot beside the word chat once it is open", async () => {
+      // Open to this window, so its row names its bot rather than saying it
+      // is not ready.
+      noteChatCreatedHere("unstated-listed");
+      onTestFinished(() => {
+        forgetChatCreatedHere("unstated-listed");
+      });
+      await searchNestedChats();
+
+      expect(group("Results").getByText("Chat · Needle helper")).toBeTruthy();
+      expect(screen.queryByText(/Worker/)).toBeNull();
+    });
+
+    it("is found where a worker is not", async () => {
+      await searchNestedChats();
+
+      expect(
+        screen.getAllByTestId("task-panel-bots-search-result"),
+      ).toHaveLength(2);
+      expect(screen.queryByText(/Quasar (build|probe)/)).toBeNull();
+    });
+  });
+
   it("clears the query on a sidebar reveal request so the bot's row is back", async () => {
     const user = userEvent.setup();
     render(<SearchPanel />);
@@ -950,11 +1055,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
 
     const result = await searchFor("their-labelled");
 
-    expect(
-      within(result).getByText(
-        "On Dana's computer, not reachable from here. Opens read-only from the last published copy.",
-      ),
-    ).toBeTruthy();
+    expect(within(result).getByText("Dana's bot · Read-only")).toBeTruthy();
     expect(within(result).queryByTestId("task-panel-not-updated")).toBeNull();
   });
 });

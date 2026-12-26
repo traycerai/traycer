@@ -1,0 +1,209 @@
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
+  PLACEHOLDER_MIN_HEIGHT_PX,
+  placeholderRowHeight,
+} from "@/components/chat/chat-transcript-placeholder-height";
+import { courierHidesUnloadedRow } from "@/components/courier/courier-transcript-projection";
+import {
+  oldHistoryCut,
+  oldHistoryOrdinalEnd,
+} from "@/lib/chat/old-history-cut";
+import {
+  savedAnchorIsInRow,
+  savedPlaceNamesRow,
+  savedPlaceStandIns,
+  type SavedChatTabScrollState,
+} from "@/stores/chats/chat-tab-state-cache";
+import {
+  EAGER_TAIL_ROW_COUNT,
+  focusedIndexLeavesOut,
+  skeletonOrdinalByRowId,
+  type ExchangePeerIds,
+  type TranscriptIndex,
+  type TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+
+/** What a view of a chat opens on. */
+export interface ViewOpening {
+  /** Where the view opens; `null` opens it at the newest row. */
+  readonly savedPlace: SavedChatTabScrollState | null;
+  /** The old conversation this view folds. Its fold is closed at the open. */
+  readonly oldHistory: ChatOldHistory | null;
+}
+
+interface OpeningScreenInput {
+  readonly window: TranscriptWindow;
+  /** The view that opens. */
+  readonly index: TranscriptIndex;
+  readonly opening: ViewOpening;
+  readonly screenHeightPx: number;
+  readonly exchangePeers: ExchangePeerIds;
+}
+
+/**
+ * What a row of the Detailed view counts towards a screen. A row can draw much
+ * shorter than its bytes suggest, a long turn with its steps closed above all,
+ * and a row too few would show as a grey one. So each counts the same, also one
+ * the index does not list yet: the rows named do not change as it arrives, and
+ * their read is sent once.
+ */
+const DETAILED_ROW_PX = 80;
+
+/** The most a row counts in a Focused view that is drawn from the full index. */
+const FULL_INDEX_FOCUSED_ROW_MAX_PX = 160;
+
+/**
+ * The rows that fill the screen a view opens on, oldest first: around the row
+ * the saved place opens at, and upwards from the end of the chat where that is
+ * nearer. A row the Focused view draws nothing for until it loads shows no
+ * placeholder either, so it neither counts nor is named, and neither is a row
+ * behind the closed fold. `null` while an index still arriving may name the
+ * saved place.
+ */
+export function openingScreenOrdinals(
+  input: OpeningScreenInput,
+): readonly number[] | null {
+  const { window, index, opening, screenHeightPx, exchangePeers } = input;
+  const row = openingRow(input);
+  if (row === null) return null;
+  const head = foldEnd(window, opening.oldHistory);
+  const opensAt = Math.max(row.ordinal, head);
+  const drawsNothing = (ordinal: number, entry: RowSkeletonEntry): boolean =>
+    focusedIndexLeavesOut(entry, exchangePeers) ||
+    (courierHidesUnloadedRow(entry) && ordinal !== row.needed);
+  const ordinals: number[] = [];
+  let height = 0;
+  const hasRoom = (): boolean =>
+    height < screenHeightPx && ordinals.length < EAGER_TAIL_ROW_COUNT;
+  const place = (ordinal: number): void => {
+    const entry = window.skeleton[ordinal] ?? null;
+    if (
+      window.focused !== null &&
+      entry !== null &&
+      drawsNothing(ordinal, entry)
+    )
+      return;
+    ordinals.push(ordinal);
+    height += rowHeight(window, index, entry);
+  };
+  if (opensAt < window.rowCount && hasRoom()) place(opensAt);
+  if (row.isReadInto) height = 0;
+  const withSpaceAbove = height + row.abovePx;
+  let above = opensAt - 1;
+  for (; above >= head && hasRoom() && height < withSpaceAbove; above -= 1)
+    place(above);
+  // The top one of those can be partly out of view.
+  height = Math.min(height, withSpaceAbove);
+  for (let at = opensAt + 1; at < window.rowCount && hasRoom(); at += 1)
+    place(at);
+  for (; above >= head && hasRoom(); above -= 1) place(above);
+  return ordinals.sort((left, right) => left - right);
+}
+
+/**
+ * What a row counts towards the screen, in px. In a Focused index any row can
+ * draw as one line, whatever work its turn holds.
+ */
+function rowHeight(
+  window: TranscriptWindow,
+  index: TranscriptIndex,
+  entry: RowSkeletonEntry | null,
+): number {
+  if (index === "detailed") return DETAILED_ROW_PX;
+  return Math.min(
+    window.focused === null
+      ? FULL_INDEX_FOCUSED_ROW_MAX_PX
+      : PLACEHOLDER_MIN_HEIGHT_PX,
+    placeholderRowHeight(entry),
+  );
+}
+
+interface OpeningRow {
+  /** The row the view opens at, or one past the newest one. */
+  readonly ordinal: number;
+  /** How much of the screen the rows above that one fill, at most. */
+  readonly abovePx: number;
+  /** A row to load though it shows no placeholder: the view opens at it. */
+  readonly needed: number | null;
+  /** Whether the row is read further down, so that little of it can be below. */
+  readonly isReadInto: boolean;
+}
+
+/**
+ * Where the view opens. A place read off this view names the rows it showed, and
+ * the screen starts at the first. Any other says only which row to open at and
+ * how far down the screen: which rows this view has above it is not known.
+ */
+function openingRow(input: OpeningScreenInput): OpeningRow | null {
+  const { window, index, exchangePeers } = input;
+  const { savedPlace } = input.opening;
+  const { skeleton, skeletonComplete } = window;
+  const at = (ordinal: number): OpeningRow => ({
+    ordinal,
+    abovePx: 0,
+    needed: null,
+    isReadInto: false,
+  });
+  const atTheEnd = at(window.rowCount);
+  if (savedPlace?.mode !== "free-scrolling") return atTheEnd;
+  if (savedPlace.standIns === undefined) {
+    const named = skeleton.findIndex(
+      (entry) =>
+        entry !== undefined && savedPlaceNamesRow(savedPlace, entry.rowId),
+    );
+    if (named === -1) return skeletonComplete ? atTheEnd : null;
+    // The screen can start at another row the place names, above the one it is
+    // anchored in.
+    const anchor = skeleton.findIndex(
+      (entry) =>
+        entry !== undefined && savedAnchorIsInRow(savedPlace, entry.rowId),
+    );
+    return { ...at(named), needed: anchor === -1 ? named : anchor };
+  }
+  const isDrawn = (entry: RowSkeletonEntry | undefined): boolean =>
+    entry !== undefined &&
+    (window.focused === null || !focusedIndexLeavesOut(entry, exchangePeers));
+  // Focused can join a row's line into the row above it.
+  const joinsPx = index === "focused" ? 1 : 0;
+  const own = skeleton.findIndex(
+    (entry) =>
+      entry !== undefined &&
+      savedAnchorIsInRow(savedPlace, entry.rowId) &&
+      isDrawn(entry),
+  );
+  if (own !== -1) {
+    const { offset, readerAnchorReading: reading } = savedPlace;
+    return {
+      ordinal: own,
+      // This view can draw less of the row above the paragraph being read,
+      // which keeps its height on the screen.
+      abovePx: Math.max(offset + (reading?.offsetInRow ?? 0), joinsPx),
+      needed: own,
+      isReadInto: reading !== undefined,
+    };
+  }
+  if (!skeletonComplete) return null;
+  const ordinalOf = skeletonOrdinalByRowId(skeleton);
+  for (const { key, offset } of savedPlaceStandIns(savedPlace)) {
+    const ordinal = ordinalOf.get(key);
+    if (ordinal === undefined || !isDrawn(skeleton[ordinal])) continue;
+    const abovePx = Math.max(offset, joinsPx);
+    return { ordinal, abovePx, needed: ordinal, isReadInto: false };
+  }
+  return atTheEnd;
+}
+
+/** One past the last row the closed fold of an old conversation holds. */
+function foldEnd(
+  window: TranscriptWindow,
+  oldHistory: ChatOldHistory | null,
+): number {
+  const cut = oldHistoryCut({ oldHistory, messages: [], window });
+  if (cut?.kind !== "fold") return 0;
+  return oldHistoryOrdinalEnd({
+    cut,
+    window,
+    createdAtOf: (ordinal) => window.skeleton[ordinal]?.createdAt ?? null,
+  });
+}

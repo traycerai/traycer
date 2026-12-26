@@ -75,7 +75,7 @@ function draftViewer(state: AuthState): string | null {
     : null;
 }
 
-function poolDraftListOptions(
+export function poolDraftListOptions(
   viewer: string | null,
   client: HostClient<HostRpcRegistry> | null,
 ) {

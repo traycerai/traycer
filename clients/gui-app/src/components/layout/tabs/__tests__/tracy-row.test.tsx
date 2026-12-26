@@ -41,6 +41,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 
@@ -121,6 +122,7 @@ beforeEach(() => {
   __resetAgentActivityStoreForTests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTabsStore.setState(useTabsStore.getInitialState(), true);
+  useSettingsStore.setState({ tracyEnabled: true });
   useAuthStore
     .getState()
     .setSignedIn(

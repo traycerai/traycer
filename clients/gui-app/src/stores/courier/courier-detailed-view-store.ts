@@ -1,6 +1,7 @@
 import { use } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
 import {
   PublishedCloudChatHistoryContext,
   useResolvedChatHistoryFact,
@@ -298,6 +299,21 @@ export function useCourierDetailedView(chatId: string): boolean {
   if (cloudChat?.chatId === chatId && cloudChat.drawnBefore === true)
     return true;
   return byDefault;
+}
+
+/**
+ * {@link useCourierDetailedView} read once, for a chat whose history as the
+ * task's row states it is `history`.
+ */
+export function readCourierDetailedView(
+  chatId: string,
+  history: ChatHistoryFact["state"] | null,
+): boolean {
+  if (history === "unavailable") return false;
+  const choice = viewChoiceOf(useCourierDetailedViewStore.getState(), chatId);
+  if (choice !== null) return choice === "detailed";
+  if (history === "pending") return false;
+  return useDefaultViewStore.getState().detailed;
 }
 
 /** Calls `onPick` when a view is picked for this chat, before it is drawn. */

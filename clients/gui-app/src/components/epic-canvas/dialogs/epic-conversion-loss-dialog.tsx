@@ -38,20 +38,45 @@ function conversionLossSeenStorageKey(
   return `${SEEN_KEY_PREFIX}${userId ?? "anonymous"}:${epicId}`;
 }
 
-function hasSeenConversionLoss(storageKey: string): boolean {
+/** One entry for each item closed, so two items of one name count as two. */
+function seenKey(item: EpicConversionLossItem): string {
+  return JSON.stringify([item.kind, item.name]);
+}
+
+/** Null for a task closed as a whole, before items were recorded one by one:
+ * it stays closed. */
+function readSeenItems(storageKey: string): readonly string[] | null {
   try {
-    return window.localStorage.getItem(storageKey) === "1";
+    const raw = window.localStorage.getItem(storageKey);
+    if (raw === "1") return null;
+    const stored: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(stored)
+      ? stored.filter((entry) => typeof entry === "string")
+      : [];
   } catch {
-    return false;
+    return [];
   }
 }
 
-function markConversionLossSeen(storageKey: string): void {
+function writeSeenItems(storageKey: string, items: readonly string[]): void {
   try {
-    window.localStorage.setItem(storageKey, "1");
+    window.localStorage.setItem(storageKey, JSON.stringify(items));
   } catch {
     // Ignore restricted storage environments; session state still dismisses it.
   }
+}
+
+function unseenItems(
+  items: readonly EpicConversionLossItem[],
+  seen: readonly string[],
+): EpicConversionLossItem[] {
+  const left = [...seen];
+  return items.filter((item) => {
+    const at = left.indexOf(seenKey(item));
+    if (at === -1) return true;
+    left.splice(at, 1);
+    return false;
+  });
 }
 
 function LossGroup(props: {
@@ -154,9 +179,10 @@ export function EpicConversionLossDialogView(
 }
 
 /**
- * Shown once per person on this device after a converted task opens, when the
- * conversion had to use an earlier version of an item, lost parts of one or could
- * not recover one.
+ * Lists, after a converted task opens, the items for which the conversion had
+ * to use an earlier version, lost parts or could not recover anything. Each is
+ * listed once per person on this device: the computer can add items of its own
+ * after the server's, also after the list was closed.
  */
 export function EpicConversionLossDialog(
   props: EpicConversionLossDialogProps,
@@ -167,26 +193,27 @@ export function EpicConversionLossDialog(
     (state) => state.contextMetadata?.userId ?? state.profile?.userId ?? null,
   );
   const storageKey = conversionLossSeenStorageKey(viewerUserId, props.epicId);
-  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const [closed, setClosed] = useState<{
+    readonly storageKey: string;
+    readonly seen: readonly string[];
+  } | null>(null);
 
-  if (
-    migrationStatus !== "idle" ||
-    conversionLoss === null ||
-    conversionLoss.items.length === 0 ||
-    dismissedKey === storageKey ||
-    hasSeenConversionLoss(storageKey)
-  ) {
-    return null;
-  }
+  if (migrationStatus !== "idle" || conversionLoss === null) return null;
+  const seen =
+    closed?.storageKey === storageKey ? closed.seen : readSeenItems(storageKey);
+  if (seen === null) return null;
+  const items = unseenItems(conversionLoss.items, seen);
+  if (items.length === 0) return null;
 
   const handleClose = (): void => {
-    markConversionLossSeen(storageKey);
-    setDismissedKey(storageKey);
+    const next = [...seen, ...items.map(seenKey)];
+    writeSeenItems(storageKey, next);
+    setClosed({ storageKey, seen: next });
   };
 
   return (
     <EpicConversionLossDialogView
-      conversionLoss={conversionLoss}
+      conversionLoss={{ items, more: conversionLoss.more }}
       onClose={handleClose}
     />
   );

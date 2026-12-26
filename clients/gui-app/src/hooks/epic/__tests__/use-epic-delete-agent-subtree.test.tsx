@@ -167,8 +167,9 @@ vi.mock("@/lib/epics/agent-subtree-delete", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/epics/agent-subtree-delete")>();
   return {
     ...actual,
-    agentSubtreeDeleteBlockedReason: (state: typeof deletionRuntime.state) =>
-      deletionRuntime.blockedReasonForState(state),
+    agentSubtreeDeleteBlockedReason: (context: {
+      readonly state: typeof deletionRuntime.state;
+    }) => deletionRuntime.blockedReasonForState(context.state),
   };
 });
 

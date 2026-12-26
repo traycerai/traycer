@@ -96,6 +96,8 @@ export interface World {
   readonly peekHandle: () => OpenEpicStoreHandle | null;
   /** The tab leaves the strip, as when a draft takes its place. */
   readonly closeTab: () => void;
+  /** The task moved away from this team computer, and the window follows it. */
+  readonly followMovedTask: (fromHostId: string) => void;
   /** The controller's Retry for the task, in this world. */
   readonly retryTask: () => void;
   /** The device copy has written, or deleted, all it was told to so far. */
@@ -196,6 +198,12 @@ export async function startWorld(options: WorldOptions): Promise<World> {
         .peek(`epic-${options.name}`),
     peekSession: (epicId) =>
       registryModule.__getOpenEpicRegistryForTests().peek(epicId),
+    followMovedTask: (fromHostId) => {
+      tabsModule.setTestEffectiveHost(fromHostId, true);
+      controllerModule
+        .getEpicSessionController()
+        .followMovedTask(`epic-${options.name}`, fromHostId);
+    },
     retryTask: () =>
       controllerModule.getEpicSessionController().retry(`epic-${options.name}`),
     journalSettles: () => journalModule.heldBodyJournal.flush(),

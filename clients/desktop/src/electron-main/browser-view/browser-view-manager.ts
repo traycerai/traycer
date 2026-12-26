@@ -68,6 +68,7 @@ import type {
   BrowserViewPopupCreateWindowOptions,
   BrowserViewPopupWebContents,
   BrowserViewPopupWindow,
+  BrowserViewTypedAddressLogins,
   BrowserViewWebContents,
   BrowserViewWindow,
 } from "./browser-view-port";
@@ -282,10 +283,14 @@ interface BrowserViewManagerOptions {
    * Answers the part of the seed the JAR does not hold - the localStorage the
    * caller may install as a document script - narrowed to what survived that
    * validation, or `null` when nothing may be seeded at all.
+   *
+   * `isWanted` is asked as the write's turn in the jar comes: the person can
+   * have left the page the seed is for while it queued.
    */
   readonly seedStorageState: (
     input: BrowserViewEnsureTab,
     webContents: BrowserViewWebContents,
+    isWanted: () => boolean,
   ) => Promise<BrowserStorageState | null>;
   /**
    * Whether the seed's site was removed from the tab's jar after the seed was
@@ -402,6 +407,14 @@ export class BrowserViewManager {
   private readonly nativeTabTransferListeners = new Set<
     (transfer: BrowserViewNativeTabTransfer) => void
   >();
+  /** The attempt of each tab whose typed address waits for its logins. */
+  private readonly attemptsAwaitingLogins = new WeakMap<
+    BrowserViewEntry,
+    number
+  >();
+  private readonly typedAddressLoginSources =
+    new Set<BrowserViewTypedAddressLogins>();
+  private readonly seedStorageState: BrowserViewManagerOptions["seedStorageState"];
   private readonly popups: BrowserViewPopups;
   private readonly debugSessions: BrowserViewDebugSessions;
   private readonly entryFactory: BrowserViewEntryFactory;
@@ -716,6 +729,7 @@ export class BrowserViewManager {
       },
       userActivation: this.userActivation,
     });
+    this.seedStorageState = options.seedStorageState;
     this.provisioning = new BrowserViewProvisioning({
       entries: this.entries,
       windows: this.windows,
@@ -751,7 +765,7 @@ export class BrowserViewManager {
       releaseIsolatedSessionStorage: (entry) => {
         this.releaseIsolatedSessionStorage(entry);
       },
-      navigate: (entry, url) => this.navigate(entry, url),
+      navigate: (entry, url) => this.navigate(entry, url, null),
       emitStatus: (entry) => {
         this.emitStatus(entry);
       },
@@ -1030,11 +1044,17 @@ export class BrowserViewManager {
         // refusal of the address.
         this.assertNavigable(entry, action.url);
         this.controlNavigates(entry, input.origin);
-        this.navigate(entry, action.url).catch(() => undefined);
+        this.navigate(
+          entry,
+          action.url,
+          input.origin === "tileChrome"
+            ? this.typedAddressLogins(entry, action.url)
+            : null,
+        ).catch(() => undefined);
         return true;
       case "reload":
         this.controlNavigates(entry, input.origin);
-        this.reloadEntry(entry);
+        this.reloadGuest(entry, false);
         return true;
       case "stop":
         this.stopEntry(entry);
@@ -1108,7 +1128,7 @@ export class BrowserViewManager {
       return;
     }
     entry.certificateError = null;
-    this.reloadEntry(entry);
+    this.reloadGuest(entry, false);
   }
 
   async startPipCapture(
@@ -1725,7 +1745,56 @@ export class BrowserViewManager {
     );
   }
 
-  private async navigate(entry: BrowserViewEntry, url: string): Promise<void> {
+  /**
+   * The saved logins to wait for before `url` loads, asked of the stream
+   * holding the tab. Not for the site the tab is on: that page has the cookies
+   * it was opened with, or none when a link led there.
+   */
+  private typedAddressLogins(
+    entry: BrowserViewEntry,
+    url: string,
+  ): Promise<BrowserViewEnsureTab | null> | null {
+    const site = registrableDomainForUrl(url);
+    if (site === null || site === registrableDomainForUrl(entry.currentUrl)) {
+      return null;
+    }
+    const tab = nativeCapabilityOf(entry);
+    for (const source of this.typedAddressLoginSources) {
+      const logins = source(tab, url);
+      if (logins !== null) return logins;
+    }
+    return null;
+  }
+
+  /** Never rejects: a page without its login still loads. */
+  private async landLogins(
+    entry: BrowserViewEntry,
+    logins: Promise<BrowserViewEnsureTab | null>,
+    attempt: number,
+  ): Promise<void> {
+    try {
+      const input = await logins;
+      if (input === null || !this.isLatestAttempt(entry, attempt)) return;
+      await this.seedStorageState(input, entry.webContents, () =>
+        this.isLatestAttempt(entry, attempt),
+      );
+    } catch (error) {
+      log.warn("[browser-view] a typed address loads without its saved login", {
+        error: describeLogError(error),
+      });
+    }
+  }
+
+  /** Whether neither a stop, a newer navigation nor a close ended `attempt`. */
+  private isLatestAttempt(entry: BrowserViewEntry, attempt: number): boolean {
+    return this.entries.isCurrent(entry) && entry.navigationAttempt === attempt;
+  }
+
+  private async navigate(
+    entry: BrowserViewEntry,
+    url: string,
+    logins: Promise<BrowserViewEnsureTab | null> | null,
+  ): Promise<void> {
     this.assertNavigable(entry, url);
     this.annotations.end(entry, "navigation");
     entry.requestedUrl = url;
@@ -1735,6 +1804,17 @@ export class BrowserViewManager {
     entry.statusReason = null;
     entry.certificateError = null;
     this.emitStatus(entry);
+    if (logins !== null) {
+      this.attemptsAwaitingLogins.set(entry, attempt);
+      this.userActivation.hold(entry);
+      await this.landLogins(entry, logins, attempt);
+      if (!this.isLatestAttempt(entry, attempt)) return;
+      this.attemptsAwaitingLogins.delete(entry);
+      // The page still shown can have committed a navigation of its own.
+      entry.requestedUrl = url;
+      this.setStatus(entry, "loading", null);
+      this.userActivation.release(entry);
+    }
     try {
       await entry.webContents.loadURL(url);
     } catch {
@@ -1748,20 +1828,11 @@ export class BrowserViewManager {
       // error's `dead`, which its card is shown for, an error page's reason,
       // a crash - says more than "Navigation failed", which took the card
       // down, as `handleFailedLoad` already holds for a page's own loads.
-      if (
-        this.entries.isCurrent(entry) &&
-        entry.navigationAttempt === attempt &&
-        entry.status === "loading"
-      ) {
+      if (this.isLatestAttempt(entry, attempt) && entry.status === "loading") {
         this.setStatus(entry, "ready", "Navigation failed");
       }
       throw new Error("Navigation failed");
     }
-  }
-
-  private reloadEntry(entry: BrowserViewEntry): void {
-    this.startNavigationAttempt(entry);
-    this.reloadGuest(entry, false);
   }
 
   /**
@@ -1777,9 +1848,10 @@ export class BrowserViewManager {
 
   /**
    * Every reload, the tile's and the menu's: it discards any address still
-   * loading, as Stop does.
+   * loading or waiting for its logins, as Stop does.
    */
   private reloadGuest(entry: BrowserViewEntry, ignoreCache: boolean): void {
+    this.startNavigationAttempt(entry);
     entry.requestedUrl = entry.currentUrl;
     this.debugSessions
       .ensure(entry)
@@ -2046,6 +2118,15 @@ export class BrowserViewManager {
     reason: string | null,
   ): void {
     if (!this.entries.isCurrent(entry)) return;
+    // The page still shown settled a navigation of its own. The address that
+    // waits is still to load, so the tab goes on loading and Stop still acts.
+    if (
+      status === "ready" &&
+      this.attemptsAwaitingLogins.get(entry) === entry.navigationAttempt
+    ) {
+      this.emitStatus(entry);
+      return;
+    }
     if (entry.status === status && entry.statusReason === reason) return;
     // Any move out of "ready" (reload/back/forward, cert error, renderer gone)
     // invalidates the isolated world the overlay runs in.
@@ -2152,6 +2233,14 @@ export class BrowserViewManager {
     this.nativeTabTransferListeners.add(listener);
     return () => {
       this.nativeTabTransferListeners.delete(listener);
+    };
+  }
+
+  /** Registers a stream that answers for the addresses typed in its tabs. */
+  onTypedAddress(source: BrowserViewTypedAddressLogins): () => void {
+    this.typedAddressLoginSources.add(source);
+    return () => {
+      this.typedAddressLoginSources.delete(source);
     };
   }
 

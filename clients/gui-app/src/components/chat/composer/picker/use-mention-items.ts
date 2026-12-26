@@ -42,7 +42,7 @@ import {
 } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useHostDirectory, type HostRpcRegistry } from "@/lib/host";
 import { usePickerListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
-import { useOnScreen } from "@/hooks/ui/use-on-screen";
+import { useOnScreenWhile } from "@/hooks/ui/use-on-screen";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
@@ -202,7 +202,7 @@ function useMentionedTasksRefresh(
   list: CloudEpicTasksQueryResult,
 ): void {
   const { active, sessionId } = slice;
-  const onScreen = useOnScreen();
+  const onScreen = useOnScreenWhile(active);
   const opening = useMemo(
     () => (active ? { sessionId } : null),
     [active, sessionId],

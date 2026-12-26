@@ -2572,7 +2572,7 @@ function ManageProviderLink({
       type="button"
       aria-label={`Manage provider: ${providerDisplayName(providerId)}`}
       onClick={() => onManage(providerId)}
-      className="shrink-0 rounded-sm text-ui-xs text-muted-foreground underline-offset-2 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
+      className="shrink-0 rounded-sm text-ui-xs text-muted-foreground underline-offset-2 outline-none transition-colors hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:min-h-[44px]"
     >
       Manage provider
     </button>
@@ -2776,7 +2776,7 @@ function StatusBarEyeToggle({
           data-testid="rate-limit-profile-status-bar-eye"
           onClick={() => onSetShownOnStrip(!checkedForStrip)}
           className={cn(
-            "inline-flex size-6 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60",
+            "inline-flex size-6 shrink-0 items-center justify-center rounded-md outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:relative pointer-coarse:after:absolute pointer-coarse:after:size-[44px]",
             checkedForStrip ? "text-foreground" : "text-muted-foreground",
           )}
         >

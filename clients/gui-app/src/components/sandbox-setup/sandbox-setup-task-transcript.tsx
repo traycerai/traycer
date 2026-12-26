@@ -3,6 +3,7 @@ import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import type { SandboxSetupTaskCard } from "@traycer/protocol/host/sandbox-setup";
 import type { SandboxSetupBuild } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import type { SandboxSetupDraftOrigin } from "@/stores/home/landing-draft-store";
@@ -35,7 +36,6 @@ type Origin = Pick<SandboxSetupDraftOrigin, "hostId" | "epicId">;
 export function SandboxSetupTaskTranscript(
   props: Origin & {
     readonly chatId: string;
-    readonly visible: boolean;
     readonly canAct: boolean;
     readonly worktreeBinding: WorktreeBinding | null;
     readonly children: ReactNode;
@@ -43,7 +43,7 @@ export function SandboxSetupTaskTranscript(
 ) {
   const { hostId, epicId, chatId, children, worktreeBinding, canAct } = props;
   const readingWidth = useReadingWidthStyle();
-  const target = useChatSandboxTarget(hostId, props.visible);
+  const target = useChatSandboxTarget(hostId, useTileBodyVisible());
   const subscription = useSandboxSetupSubscription(
     hostId,
     epicId,

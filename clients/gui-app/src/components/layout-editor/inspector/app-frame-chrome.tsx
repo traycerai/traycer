@@ -1,5 +1,8 @@
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
-import { isVoiceInputRowAvailable } from "@/lib/settings/settings-availability";
+import {
+  isTracyTabRowAvailable,
+  isVoiceInputRowAvailable,
+} from "@/lib/settings/settings-availability";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { ReactNode } from "react";
 import {
@@ -41,6 +44,8 @@ import {
 } from "@/components/layout/tabs/side-strip/agent-meter";
 import { NO_LIVE_AGENTS } from "@/components/layout/tabs/side-strip/side-tab-live-agents";
 import { MonogramChip } from "@/components/layout/tabs/monogram-chip";
+import { STRIP_AGENT_GROUP_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { SampleLiveAgentItems } from "@/components/sample-workspace/sample-strip-live-agents";
 import { tabAutoTint } from "@/components/layout/tabs/tab-identity";
 import {
   SIDE_STRIP_ACCOUNT_ROW_CLASS,
@@ -222,7 +227,8 @@ export function AppFrameSideStrip({
 }): ReactNode {
   const CollapseIcon = COLLAPSE_ICON[edge][collapsed ? "expand" : "collapse"];
   const home = values.homeTab.shown === "shown";
-  const tracy = values.tracyTab.shown === "shown";
+  const tracyOn = isTracyTabRowAvailable(useSettingsAvailabilityContext());
+  const tracy = tracyOn && values.tracyTab.shown === "shown";
   const join: SheetJoin = {
     edge,
     pane: arrangement.sidebarSide === edge ? "panel" : "canvas",
@@ -411,7 +417,7 @@ function AppFrameFixedTile(props: { readonly icon: LucideIcon }): ReactNode {
  */
 function AppFrameTaskRow(props: {
   readonly task: AppFrameTask;
-  readonly joined: SheetJoin;
+  readonly joined: SheetJoin | null;
 }): ReactNode {
   const { task } = props;
   return (
@@ -431,6 +437,33 @@ function AppFrameTaskRow(props: {
       ) : null}
     </span>
   );
+}
+
+/**
+ * The sample task's row and the one after it, as the side tab list draws
+ * them: Side tab view's two pictures. `bots` nests the sample task's live
+ * agents under its row, in the list's own group.
+ */
+export function AppFrameStripTaskRows(props: {
+  readonly bots: boolean;
+}): ReactNode {
+  const start = APP_FRAME_TABS.indexOf(APP_FRAME_ACTIVE_TASK);
+  return APP_FRAME_TABS.slice(start, start + 2).map((task) => (
+    <div key={task.id} className="flex flex-col">
+      <AppFrameTaskRow
+        // Its bots and threads listed, the task's row leaves working to them.
+        task={
+          props.bots && task.active ? { ...task, agents: NO_LIVE_AGENTS } : task
+        }
+        joined={null}
+      />
+      {props.bots && task.active ? (
+        <ul className={STRIP_AGENT_GROUP_CLASS}>
+          <SampleLiveAgentItems />
+        </ul>
+      ) : null}
+    </div>
+  ));
 }
 
 /** A rail tile: the task's monogram chip over its meter, 40x44. */
@@ -788,6 +821,8 @@ export function AppFrameRegion<
     regionId === "mic" &&
     (!isVoiceInputRowAvailable(availability) || !voiceEnabled)
   )
+    return null;
+  if (regionId === "tracyTab" && !isTracyTabRowAvailable(availability))
     return null;
   if (regionValuesHidden(regionValues)) return null;
   return regionDepiction(regionId, values, arrangement);

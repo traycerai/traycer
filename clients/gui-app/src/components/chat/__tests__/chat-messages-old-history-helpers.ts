@@ -265,6 +265,8 @@ export function scene(
     epicId: EPIC_ID,
     chatId: BOT,
     hostId: HOST,
+    windowedHostId: null,
+    onFindReadOrdinalChange: () => undefined,
     oldHistory,
     messages,
     workerSkillChanges: NO_WORKER_CHANGES,
@@ -273,10 +275,12 @@ export function scene(
     transcriptWindow: null,
     heightCap: null,
     courierSkin: true,
+    teamChat: false,
     visible: true,
     getMessageActions: null,
     tileFind: null,
     onVisibleOrdinalRangeChange: noViewportReport,
+    onRowsDrawn: null,
   };
 }
 

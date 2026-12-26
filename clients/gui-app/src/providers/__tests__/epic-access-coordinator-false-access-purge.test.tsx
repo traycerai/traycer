@@ -460,6 +460,47 @@ describe("non-removal computer access loss keeps drafts until person-scoped deni
     expect(canvas.isUnsent()).toBe(true);
   });
 
+  it("keeps the words when the old computer refuses while the window follows a moved task", async () => {
+    const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const handle = openTask({ owner: TEAM });
+    __getOpenEpicRegistryForTests().followedEpics.add(EPIC_ID);
+    mountCoordinator();
+    await emitSignalAndWaitClose(handle, { accessLost: true });
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    await settleAnswers();
+    expect((await journalKeys()).length).toBeGreaterThan(0);
+  });
+
+  it("keeps the words when the pool refuses while the window follows a moved task", async () => {
+    installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const handle = openTask({ hostId: POOL_HOST_ID });
+    __getOpenEpicRegistryForTests().followedEpics.add(EPIC_ID);
+    mountCoordinator();
+    await emitSignalAndWaitClose(handle, { accessLost: true });
+    __getOpenEpicRegistryForTests().followedEpics.delete(EPIC_ID);
+    await settleAnswers();
+    expect((await journalKeys()).length).toBeGreaterThan(0);
+  });
+
+  it("forgets the following once Traycer cloud has proved the role, so a later refusal is a real one", async () => {
+    await seedJournalDraft("user-1", EPIC_ID, 1);
+    const handle = openTask({ hostId: POOL_HOST_ID });
+    const registry = __getOpenEpicRegistryForTests();
+    registry.followedEpics.add(EPIC_ID);
+    act(() =>
+      handle.store.setState({
+        permissionRole: "owner",
+        hostTransportStatus: "open",
+      }),
+    );
+    expect(registry.followedEpics.has(EPIC_ID)).toBe(false);
+    mountCoordinator();
+    await emitSignalAndWaitClose(handle, { accessLost: true });
+    await waitFor(async () => expect((await journalKeys()).length).toBe(0));
+  });
+
   it("purges IndexedDB, retained buffer, canvas drafts, and clears quit-warning rows when pool confirms unknown(denied)", async () => {
     const registry = __getOpenEpicRegistryForTests();
     const asked = installCloud(() => Promise.resolve({ [EPIC_ID]: DENIED }));

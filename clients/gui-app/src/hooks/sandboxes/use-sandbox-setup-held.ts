@@ -176,6 +176,7 @@ export { nextListRead, sandboxListReadBoundary };
 // Concurrent reads for different accounts do not supersede one another.
 // A change of the active account, including A → B → A, retires them all.
 let latestReadByUser = new Map<string | null, number>();
+let latestRowReadBySandbox = new Map<string, number>();
 
 export function beginSandboxListRead(userId: string | null) {
   const sequence = nextListRead();
@@ -188,8 +189,34 @@ export function beginSandboxListRead(userId: string | null) {
   };
 }
 
+/**
+ * A one-row read shares the list's monotonic sequence counter and account
+ * lifetime, superseding only older one-row reads of the same sandbox.
+ */
+export function beginSandboxRowRead(userId: string | null, sandboxId: string) {
+  const sequence = nextListRead();
+  const lifetime = latestReadByUser;
+  const rows = latestRowReadBySandbox;
+  const rowKey = `${userId ?? ""}\0${sandboxId}`;
+  rows.set(rowKey, sequence);
+  return {
+    sequence,
+    sameLifetime: () => lifetime === latestReadByUser,
+    current: () =>
+      lifetime === latestReadByUser && rows.get(rowKey) === sequence,
+  };
+}
+
+export function captureSandboxSetupLifetime(): () => boolean {
+  const lifetime = latestReadByUser;
+  return () => lifetime === latestReadByUser;
+}
+
 export function resetSandboxSetupOwner(): void {
   latestReadByUser = new Map();
+  latestRowReadBySandbox = new Map();
+  newerRows.clear();
+  lastSetupListSeq = -1;
   useSetupAfter.setState(new Map(), true);
 }
 
@@ -202,26 +229,83 @@ type Guard = {
 };
 export const useSetupAfter = create(() => new Map<string, Guard>());
 
-/** Only the latest admitted list can supply a guest report for this wake. */
+// Only a row newer than the last successful list needs a separate boundary.
+// Keep it even when the setup report didn't change, or the host was destroyed.
+const newerRows = new Map<string, { row: SandboxSummary; sequence: number }>();
+let lastSetupListSeq = -1;
+
+function applySetupRow(
+  next: Map<string, Guard>,
+  row: SandboxSummary,
+  seq: number,
+): boolean {
+  const { hostId, guestConfigured } = row;
+  const old = next.get(hostId);
+  const guard: Guard = old ?? { since: -1, proof: new WeakSet() };
+  if (seq <= guard.since || !guard.proof) return false;
+  const ready = needsSetup(row) && guestConfigured && row.phase === "ready";
+  if (ready && admitted(row)) return false;
+  const report = ready || guestConfigured === false ? row : undefined;
+  next.set(hostId, { ...guard, report, stamp: ready ? seq : undefined });
+  return true;
+}
+
+/** An older list still speaks for every host except those read more recently. */
 export function recordSetupRead(rows: readonly SandboxSummary[], seq: number) {
+  lastSetupListSeq = seq;
+  for (const [host, read] of newerRows) {
+    if (seq > read.sequence) newerRows.delete(host);
+  }
   const next = new Map(useSetupAfter.getState());
+  const listed = new Set(rows.map((row) => row.hostId));
   for (const [host, guard] of next) {
-    const listed = rows.some((r) => r.hostId === host);
     // An omission is not a return observation. Keep the outage boundary
-    // until the directory reopens it for a new list read.
-    if (!listed && guard.proof !== null && seq > guard.since) next.delete(host);
+    // until the directory reopens it for a new read.
+    if (
+      !listed.has(host) &&
+      !newerRows.has(host) &&
+      guard.proof !== null &&
+      seq > guard.since
+    )
+      next.delete(host);
   }
   for (const row of rows) {
-    const { hostId, guestConfigured } = row;
-    const old = next.get(hostId);
-    const guard: Guard = old ?? { since: -1, proof: new WeakSet() };
-    if (seq <= guard.since || !guard.proof) continue;
-    const ready = needsSetup(row) && guestConfigured && row.phase === "ready";
-    if (ready && admitted(row)) continue;
-    const report = ready || guestConfigured === false ? row : undefined;
-    next.set(hostId, { ...guard, report, stamp: ready ? seq : undefined });
+    if (!newerRows.has(row.hostId)) applySetupRow(next, row, seq);
   }
   useSetupAfter.setState(next, true);
+}
+
+/** Only stores consuming whole answers need a combined view. The list
+ * retains its original rows and dispatch time in the query cache. */
+export function latestSandboxRows(
+  rows: readonly SandboxSummary[],
+): readonly SandboxSummary[] {
+  if (newerRows.size === 0) return rows;
+  return [
+    ...rows.filter((row) => !newerRows.has(row.hostId)),
+    ...Array.from(newerRows.values(), (read) => read.row),
+  ];
+}
+
+/** One row can change its own host's admission only. */
+export function recordSetupRowRead(row: SandboxSummary, seq: number): boolean {
+  if (
+    seq <= lastSetupListSeq ||
+    seq <= (newerRows.get(row.hostId)?.sequence ?? -1)
+  )
+    return false;
+  newerRows.set(row.hostId, { row, sequence: seq });
+  const next = new Map(useSetupAfter.getState());
+  if (row.state === "destroyed") {
+    const guard = next.get(row.hostId);
+    if (guard !== undefined && guard.proof !== null && seq > guard.since) {
+      next.delete(row.hostId);
+      useSetupAfter.setState(next, true);
+    }
+  } else if (applySetupRow(next, row, seq)) {
+    useSetupAfter.setState(next, true);
+  }
+  return true;
 }
 
 export const setupFor = (host: string) => useSetupAfter.getState().get(host);

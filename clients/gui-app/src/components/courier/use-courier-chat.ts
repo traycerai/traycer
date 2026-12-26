@@ -19,6 +19,7 @@ import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { chatRowUntold } from "@/lib/chats/chat-row-untold";
 import {
   isNewTaskBotPending,
   useNewTaskBotsVersion,
@@ -28,6 +29,7 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   useCourierDetailedView,
   useCourierViewChoice,
+  useDefaultDetailedView,
 } from "@/stores/courier/courier-detailed-view-store";
 import {
   isTailHydrated,
@@ -150,13 +152,36 @@ export function useChatViewPending(
 ): boolean {
   return useMaybeEpicStore(
     (s) =>
-      !courierChat &&
-      s.chatRecordListReaders > 0 &&
-      !Object.hasOwn(s.chats.byId, chatId) &&
-      !s.chatRecordListAuthoritative &&
-      !s.chatRecordListFailed,
+      !courierChat && s.chatRecordListReaders > 0 && chatRowUntold(s, chatId),
     false,
   );
+}
+
+/**
+ * What the app waits for before it can say which view this chat shows. The
+ * `list` of the task's chats is being read, and says whether the chat is a
+ * bot's. The `answer` is what the chat's own first answer brings or is soon
+ * followed by: a bot's history, which decides whether it draws as a
+ * conversation, or that list where the tile does not wait for it. `null` once
+ * it can say, and where the person keeps bots in Detailed view, which neither
+ * changes.
+ */
+export function useCourierViewWait(chatId: string): "list" | "answer" | null {
+  const courierChat = useIsCourierChat(chatId);
+  const listRead = useChatViewPending(chatId, courierChat);
+  const untold = useMaybeEpicStore(
+    (s) => !courierChat && chatRowUntold(s, chatId),
+    false,
+  );
+  const onTaskHost = use(TabHostContext) === useEpicSessionHostId();
+  const history = useResolvedChatHistoryFact(chatId);
+  const choice = useCourierViewChoice(chatId);
+  const byDefault = useDefaultDetailedView();
+  if (choice === "detailed" || (choice === null && byDefault)) return null;
+  if (untold) return listRead && onTaskHost ? "list" : "answer";
+  return courierChat && choice === null && history?.state === "pending"
+    ? "answer"
+    : null;
 }
 
 /**
@@ -333,10 +358,14 @@ export function useMarkCourierChatSeen(input: {
  * watches is not new; gone the next time it is shown. `null` while it is off
  * screen, and for a conversation never seen or with no record on this device.
  */
-export function useCourierUnseenOnShow(chatId: string): CourierUnseen | null {
+export function useCourierUnseenOnShow(
+  chatId: string,
+  bot: boolean,
+): CourierUnseen | null {
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
   const shown = paneVisible && tabSelected;
+  const viewer = useThreadReadStore((state) => state.viewerId);
   const lastSeenAt = useThreadReadStore((state) =>
     Object.hasOwn(state.byChatId, chatId)
       ? state.byChatId[chatId].lastSeenAt
@@ -344,20 +373,40 @@ export function useCourierUnseenOnShow(chatId: string): CourierUnseen | null {
   );
   const updatedAt = useMaybeEpicStore(
     (s) =>
-      Object.hasOwn(s.chats.byId, chatId)
+      bot && Object.hasOwn(s.chats.byId, chatId)
         ? s.chats.byId[chatId].updatedAt
         : null,
     null,
   );
-  const unseen = (): CourierUnseen | null =>
-    !shown || lastSeenAt === null || lastSeenAt === 0 || updatedAt === null
-      ? null
-      : { after: lastSeenAt, upTo: updatedAt };
-  const [held, setHeld] = useState(() => ({ shown, unseen: unseen() }));
-  if (held.shown !== shown) {
-    setHeld({ shown, unseen: unseen() });
+  // A receipt can advance before the tile learns that this is a bot.
+  // Take the read mark on show and fill in the upper bound only once.
+  const capture = (after: number | null) => ({
+    viewer,
+    chatId,
+    shown,
+    after,
+    unseen:
+      !shown || after === null || after === 0 || updatedAt === null
+        ? null
+        : { after, upTo: updatedAt },
+  });
+  const [held, setHeld] = useState(() => capture(lastSeenAt));
+  if (
+    held.viewer !== viewer ||
+    held.chatId !== chatId ||
+    held.shown !== shown
+  ) {
+    setHeld(capture(lastSeenAt));
+  } else if (
+    shown &&
+    held.after !== null &&
+    held.after !== 0 &&
+    held.unseen === null &&
+    updatedAt !== null
+  ) {
+    setHeld(capture(held.after));
   }
-  return held.unseen;
+  return bot ? held.unseen : null;
 }
 
 /** Bubbles sent after `after` and by `upTo` are new. */

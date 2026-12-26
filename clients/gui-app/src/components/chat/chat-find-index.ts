@@ -134,28 +134,33 @@ export interface ChatFindIndexHit {
   readonly createdAt: number;
 }
 
-export type ChatFindIndexAnswer =
+export type ChatFindIndexAnswer = {
+  /** Changes when a published head or its cursor walk is replaced. */
+  readonly poolWalk?: string;
+} &
   /**
    * Every way the index cannot answer: no query, nothing unhydrated, a host
    * that does not serve it, or a refused request. One state on purpose - find
    * then behaves exactly as it did without the index, caveat included, and no
    * error reaches the bar.
    */
-  | { readonly kind: "absent" }
-  /** The host has been asked and has not answered yet. */
-  | { readonly kind: "pending"; readonly search: ChatFindSearch }
-  | {
-      readonly kind: "ready";
-      /** The search these hits answer; any other search ignores them. */
-      readonly search: ChatFindSearch;
-      readonly hits: ReadonlyArray<ChatFindIndexHit>;
-      /** Pages read so far. */
-      readonly pages: number;
-      /** The host has pages past the last one read. */
-      readonly more: boolean;
-      /** A further page is in flight. */
-      readonly loadingMore: boolean;
-    };
+  (
+    | { readonly kind: "absent" }
+    /** The host has been asked and has not answered yet. */
+    | { readonly kind: "pending"; readonly search: ChatFindSearch }
+    | {
+        readonly kind: "ready";
+        /** The search these hits answer; any other search ignores them. */
+        readonly search: ChatFindSearch;
+        readonly hits: ReadonlyArray<ChatFindIndexHit>;
+        /** Pages read so far. */
+        readonly pages: number;
+        /** The host has pages past the last one read. */
+        readonly more: boolean;
+        /** A further page is in flight. */
+        readonly loadingMore: boolean;
+      }
+  );
 
 export const CHAT_FIND_INDEX_ABSENT: ChatFindIndexAnswer = { kind: "absent" };
 

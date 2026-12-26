@@ -68,6 +68,7 @@ import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notification
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 type HostDirectoryLookup = {
   readonly findById: (hostId: string) => typeof mockLocalHostEntry | null;
@@ -237,6 +238,7 @@ function renderStrip(): void {
 
 function resetSharedState(): void {
   stripForm = null;
+  useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
   messagingRef.value = null;
   useSelectionAuthorityStore.getState().reset();
   __resetTabNavigationControllerForTesting();
@@ -286,6 +288,16 @@ function seedHost(
     status === "dead"
       ? { hostId, status: "dead", dead: { reason: "offline" } }
       : { hostId, status, dead: null };
+}
+
+/** The controller's write for a press: a call dialing. */
+function dialCall(): void {
+  useVoiceSessionStore
+    .getState()
+    .sessionConnecting(
+      { epicId: "epic-1", chatId: "chat-1", hostId: "host-a" },
+      "CI bot",
+    );
 }
 
 describe("SideStripFoot", () => {
@@ -644,6 +656,32 @@ describe("SideStripFoot", () => {
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
     const identity = await screen.findByTestId("user-menu-identity");
     expect(identity.textContent).toContain("Ada Lovelace");
+  });
+
+  it.each([
+    { collapsed: false, place: "strip" },
+    { collapsed: true, place: "rail" },
+  ])(
+    "draws the running call in its foot (collapsed: $collapsed)",
+    async ({ collapsed, place }) => {
+      useSideTabStripStore.setState({ collapsed });
+      dialCall();
+      renderStrip();
+
+      const control = await screen.findByTestId("header-call-control");
+
+      expect(control.dataset.place).toBe(place);
+      expect(screen.getByTestId("side-tab-strip").contains(control)).toBe(true);
+    },
+  );
+
+  it("draws no call in the phone shell, whose header draws it", async () => {
+    stripForm = "expanded";
+    dialCall();
+    renderStrip();
+    await screen.findByTestId("side-tab-strip");
+
+    expect(screen.queryByTestId("header-call-control")).toBeNull();
   });
 
   it("draws the readings region on desktop and none in the phone shell, whose header keeps the readings, with the account row in both", async () => {

@@ -112,7 +112,7 @@ function draw(
   messages: ReadonlyArray<ChatMessage>,
   window: TranscriptWindow | null,
 ): ReadonlyArray<ChatMessage> {
-  const adjacent = courierRowsAdjacent(messages, window);
+  const adjacent = courierRowsAdjacent(messages, window, PEERS);
   return joinCourierLinesAcrossRows(
     joinSandboxesAcrossRows(
       projectCourierTranscript({

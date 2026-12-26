@@ -11,9 +11,12 @@ import type { QueryActivityOptions } from "@/hooks/harnesses/use-gui-harness-cat
 
 const PROVIDERS_LIST_REFRESH_MS = 15 * 60 * 1_000;
 
-type ProvidersListQueryResult = HostQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "providers.list">
+type ProvidersListResponse = ResponseOfMethod<
+  HostRpcRegistry,
+  "providers.list"
 >;
+
+type ProvidersListQueryResult = HostQueryResult<ProvidersListResponse>;
 
 export function useProvidersList(
   activity: QueryActivityOptions,
@@ -47,4 +50,53 @@ export function useProvidersListForClient(
       staleTime: PROVIDERS_LIST_REFRESH_MS,
     },
   });
+}
+
+/** Who the accounts of `providers.list` are, their usage left out. */
+export interface FollowedAccounts {
+  readonly providers: ReadonlyArray<
+    Pick<ProvidersListResponse["providers"][number], "providerId" | "profiles">
+  >;
+  readonly removedProfiles: NonNullable<
+    ProvidersListResponse["removedProfiles"]
+  >;
+}
+
+function accountsOf(list: ProvidersListResponse): FollowedAccounts {
+  return {
+    providers: list.providers.map(({ providerId, profiles }) => ({
+      providerId,
+      profiles: profiles.map((profile) => ({
+        ...profile,
+        usageUpdatedAt: null,
+        rateLimitStatus: "unknown",
+        rateLimitLimitedScopes: null,
+      })),
+    })),
+    removedProfiles: list.removedProfiles ?? [],
+  };
+}
+
+/**
+ * The accounts of `providers.list` as other readers' requests leave it, for a
+ * chat that stays mounted behind the screen: it asks for nothing itself. A
+ * download moves the list many times and every turn moves an account's usage;
+ * the accounts without both stay the same object.
+ */
+export function useFollowedAccounts(
+  client: HostClient<HostRpcRegistry> | null,
+  follows: boolean,
+): FollowedAccounts | undefined {
+  return useHostQuery<HostRpcRegistry, "providers.list", FollowedAccounts>({
+    cacheKeyIdentity: undefined,
+    client,
+    method: "providers.list",
+    params: { native: null },
+    options: {
+      enabled: false,
+      subscribed: follows,
+      staleTime: PROVIDERS_LIST_REFRESH_MS,
+      select: accountsOf,
+    },
+  }).data;
 }

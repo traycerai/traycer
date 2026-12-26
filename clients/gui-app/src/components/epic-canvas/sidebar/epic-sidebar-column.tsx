@@ -42,6 +42,8 @@ import { useHeaderTabTitle } from "@/components/layout/tabs/header-tab-presentat
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import {
   OpeningTaskMore,
+  TaskCollapsedActionButtons,
+  TaskPanelDialogScope,
   TaskPanelMoreMenu,
 } from "@/components/task-bots/task-panel/task-panel";
 import { TaskBotsSearchDraftScope } from "@/components/task-bots/task-panel/task-bots-search-draft-scope";
@@ -156,36 +158,44 @@ function EpicSidebarColumnBody(props: EpicSidebarColumnProps): ReactNode {
 
   // The collapsed strip heads its icons with the task's menu, whose entries
   // the header holds while the column is open: its dot and live status keep
-  // warning about the task's sync, and its actions stay one press away.
+  // warning about the task's sync, and its actions stay one press away. Any
+  // actions pinned outside the menu sit at the foot of the strip.
   const collapsedRail = mainCollapsed ? (
-    <div className="flex shrink-0 flex-col overflow-clip bg-background">
-      {showPanels ? (
-        <div
-          data-testid="epic-sidebar-collapsed-menu"
-          className="flex w-12 shrink-0 justify-center pt-2"
-        >
-          {sessionReady ? (
-            <SidebarSnapshotScope>
-              <TaskPanelMoreMenu
-                epicId={epicId}
-                tabId={tabId}
-                titleRow={false}
-              />
-            </SidebarSnapshotScope>
-          ) : (
-            <OpeningTaskMore />
-          )}
+    <TaskPanelDialogScope epicId={epicId} tabId={tabId} active={sessionReady}>
+      <div className="flex shrink-0 flex-col overflow-clip bg-background">
+        {showPanels ? (
+          <div
+            data-testid="epic-sidebar-collapsed-menu"
+            className="flex w-12 shrink-0 justify-center pt-2"
+          >
+            {sessionReady ? (
+              <SidebarSnapshotScope>
+                <TaskPanelMoreMenu
+                  epicId={epicId}
+                  tabId={tabId}
+                  titleRow={false}
+                />
+              </SidebarSnapshotScope>
+            ) : (
+              <OpeningTaskMore />
+            )}
+          </div>
+        ) : null}
+        <div className="min-h-0 flex-1">
+          <ColumnRail
+            epicId={epicId}
+            tabId={tabId}
+            orientation="vertical"
+            showPanels={showPanels}
+          />
         </div>
-      ) : null}
-      <div className="min-h-0 flex-1">
-        <ColumnRail
-          epicId={epicId}
-          tabId={tabId}
-          orientation="vertical"
-          showPanels={showPanels}
-        />
+        {sessionReady ? (
+          <SidebarSnapshotScope>
+            <TaskCollapsedActionButtons epicId={epicId} tabId={tabId} />
+          </SidebarSnapshotScope>
+        ) : null}
       </div>
-    </div>
+    </TaskPanelDialogScope>
   ) : null;
 
   const panel = (

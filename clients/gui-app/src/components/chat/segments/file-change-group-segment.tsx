@@ -174,7 +174,9 @@ export function FileChangeGroupSegment(props: FileChangeGroupSegmentProps) {
           open={restoreDialogOpen}
           onOpenChange={setRestoreDialogOpen}
           manifest={checkpointManifest}
-          hasLaterOverlappingChanges={hasLaterOverlappingChanges}
+          hasLaterOverlappingChanges={
+            hasLaterOverlappingChanges || restore?.laterChangesUnknown === true
+          }
         />
       )}
     </>

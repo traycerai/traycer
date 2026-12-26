@@ -115,7 +115,7 @@ vi.mock(
     >()),
     useInTaskSandboxStagingSurface: (_epicId: string, surfaceKey: string) =>
       testState.sandboxStagingEnabled
-        ? { surfaceKey, task: null, openTerminalInstead: null }
+        ? { surfaceKey, task: null, stageAction: "send" }
         : null,
     useSandboxStagingTask: () => ({
       hosts: null,
@@ -128,6 +128,7 @@ vi.mock(
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
   useStagedSandboxSend: () => ({
     intercept: (_chatLaunch: StagedChatLaunch | null) => false,
+    preparation: null,
     line: null,
   }),
   useStagedSandboxHandoff: () => undefined,

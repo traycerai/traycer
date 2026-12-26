@@ -258,6 +258,7 @@ describe("self-delete subtree marking", () => {
         kind="artifact"
         nodeId="folder-1"
         name="Folder"
+        artifactType="spec"
         pressHandle={null}
       />,
       { wrapper: Wrapper },

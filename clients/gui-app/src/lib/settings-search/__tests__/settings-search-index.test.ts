@@ -76,6 +76,7 @@ const NO_BRIDGES: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: true,
 };
 
 describe("settings search index", () => {

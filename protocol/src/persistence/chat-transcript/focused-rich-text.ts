@@ -67,6 +67,23 @@ export function richTextCopy(document: JsonContent): JsonContent {
   };
 }
 
+/** The kind of a document whose words the copy left out. */
+const TEXT_LEFT_OUT_KIND = "textLeftOut";
+
+/**
+ * What a copy holds where another agent's words were: the focused view draws
+ * none of them. Its kind sets it apart from a message with nothing in it
+ * ({@link isTextLeftOut}); the words are in the row the Detailed view loads.
+ */
+export function textLeftOut(): JsonContent {
+  return { type: TEXT_LEFT_OUT_KIND };
+}
+
+/** Whether a message's content is a copy's, its words left out ({@link textLeftOut}). */
+export function isTextLeftOut(content: JsonContent): boolean {
+  return content.type === TEXT_LEFT_OUT_KIND;
+}
+
 type Check = (value: unknown) => boolean;
 
 /*

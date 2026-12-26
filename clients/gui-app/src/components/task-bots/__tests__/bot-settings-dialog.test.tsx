@@ -45,6 +45,7 @@ import {
   openUsageBotSettings,
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
+import type { TaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
@@ -111,6 +112,22 @@ vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
   useIsAssistantTask: (epicId: string | null) =>
     assistant.task && epicId === TASK_ID,
 }));
+
+const taskHosts = vi.hoisted(() => ({
+  /** Null: the real read, which has no cloud to ask here. */
+  view: null as TaskHostsView | null,
+}));
+vi.mock("@/hooks/epic/use-task-hosts-view", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/epic/use-task-hosts-view")>();
+  return {
+    ...actual,
+    useTaskHostsView: (epicId: string) => {
+      const real = actual.useTaskHostsView(epicId);
+      return taskHosts.view ?? real;
+    },
+  };
+});
 
 const TASK_ID = "bot-settings-task";
 const BOT_ID = "bot-settings-bot";
@@ -464,6 +481,7 @@ beforeEach(() => {
 
 afterEach(() => {
   assistant.task = false;
+  taskHosts.view = null;
   cleanup();
   closeBotSettings();
   act(() => useEpicCanvasStore.getState().closeTabsForEpics([TASK_ID]));
@@ -956,7 +974,7 @@ describe("closing a confirmation opened from Bot settings", () => {
 describe("a bot's Delete bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
 
-  it("offers Delete bot, and says why it is off, in an ordinary task only, with Archive bot in both", async () => {
+  it("offers Archive bot and Delete bot, with why Delete is off, in an ordinary task only", async () => {
     const family = botFamily({ bot: {}, thread: NOT_THEIRS });
     const note = "Delete bot: Someone else has a chat under this bot.";
     const ordinary = mountScenario(scenarioOf(family, {}));
@@ -971,7 +989,7 @@ describe("a bot's Delete bot", () => {
     mountScenario(scenarioOf(family, {}));
     await screen.findByRole("dialog");
 
-    expect(screen.getByRole("button", { name: "Archive bot" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Archive bot" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete bot" })).toBeNull();
     expect(screen.queryByText(note)).toBeNull();
   });
@@ -992,6 +1010,38 @@ describe("a bot's Delete bot", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(mounted.deletes).toEqual([WORKER_ID, THREAD_ID, BOT_ID]);
+  });
+
+  it("says a destroyed sandbox leaves nothing to remove there, and still deletes", async () => {
+    taskHosts.view = {
+      kind: "hosts",
+      hosts: [
+        {
+          hostId: HOST_ID,
+          label: "build-box",
+          principal: { kind: "user", id: OWNER_ID },
+          reach: "same_principal",
+          sandboxEnd: {
+            state: "destroyed",
+            destroyedAt: 1,
+            cause: "verb",
+            actor: "you",
+            idleMinutes: null,
+          },
+        },
+      ],
+    };
+    const mounted = mountScenario(scenarioOf([botChat({})], {}));
+
+    const confirm = await openDeleteConfirm();
+
+    expect(confirm.textContent).toContain(
+      "Its sandbox is already destroyed, so nothing is left to remove there. This can't be undone.",
+    );
+    fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(mounted.deletes).toEqual([BOT_ID]);
+    });
   });
 
   it("stops at a refused thread: the bot is not requested, the confirm stays open and says how far it got", async () => {

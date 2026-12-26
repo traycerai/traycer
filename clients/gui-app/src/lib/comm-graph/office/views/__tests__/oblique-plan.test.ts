@@ -69,7 +69,6 @@ import { OBLIQUE_FIXTURES } from "../oblique/oblique-painter";
  */
 const NO_CIVIC_COUNTS = {
   occupiedByRoom: new Map<string, number>(),
-  archivedByHost: new Map<string | null, number>(),
 };
 
 /** A stopped clock with motion unreduced: no sign in these cases blinks. */
@@ -1905,7 +1904,6 @@ describe("plaza civic rooms", () => {
       expect(floor.road, label).not.toBeNull();
       for (const room of floor.civic) {
         expect(room.floorIndex, `${label}/${room.kind}`).toBe(index);
-        expect(room.hostId, `${label}/${room.kind}`).toBe(floor.hostId);
       }
     });
     for (const [name, plan] of MODES) {
@@ -2116,7 +2114,7 @@ describe("plaza civic rooms", () => {
         expect(plate.tile, at).toEqual(room.signTile);
         // A civic plate names the ROOM, never an agent, so it is always drawn.
         expect(plate.ownerAgentId, at).toBeNull();
-        expect(plate.hostId, at).toBe(room.hostId);
+        expect(plate.hostId, at).toBe(floor.hostId);
       }
       expect(plates.length, label).toBe(
         plazasOf(layout).reduce(

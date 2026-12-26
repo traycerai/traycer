@@ -89,6 +89,7 @@ const AVAILABILITY: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: true,
 };
 
 const WINDOWS: ReadonlyArray<SweepWindow> = ["sample", "epic"];
@@ -313,6 +314,7 @@ beforeAll(async () => {
   releaseClocks = holdClocksStill();
   priorVoiceInputEnabled = useSettingsStore.getState().voiceInputEnabled;
   useSettingsStore.getState().setVoiceInputEnabled(true);
+  useSettingsStore.getState().setTracyEnabled(true);
   for (const windowKind of WINDOWS) {
     runs.set(windowKind, await sweepWindow(windowKind));
   }
@@ -320,6 +322,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   releaseClocks?.();
+  useSettingsStore.getState().setTracyEnabled(false);
   if (priorVoiceInputEnabled !== null) {
     useSettingsStore.getState().setVoiceInputEnabled(priorVoiceInputEnabled);
   }
@@ -513,6 +516,7 @@ const DEFINITION_SWEEP: Record<
   presets: SWEPT,
   topBar: heading("the Task tabs card; its rows are swept as themselves"),
   tabStripPlacement: SWEPT,
+  sideTabView: SWEPT,
   taskTabLayout: SWEPT,
   sidebar: heading("the Sidebar card; its rows are swept as themselves"),
   sidebarSide: SWEPT,
@@ -569,6 +573,7 @@ const ARRANGEMENT_SWEEP: Record<keyof LayoutArrangement, Sweep | NotSwept> = {
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
   taskTitleActions: SWEPT,
+  sideTabView: SWEPT,
   taskTabLayout: SWEPT,
   highlightUnread: SWEPT,
   readingWidth: SWEPT,

@@ -139,7 +139,7 @@ export function markdownToPlainTextBlocks(
 ): ReadonlyArray<string> {
   const hit = cache.get(markdown);
   if (hit !== undefined) return hit;
-  const blocks = blockParts(marked.lexer(markdown));
+  const blocks = blockParts(marked.lexer(markdown), PREVIEW_READING);
   if (cache.size >= CACHE_LIMIT) {
     const oldest = cache.keys().next();
     if (!oldest.done) cache.delete(oldest.value);
@@ -147,6 +147,29 @@ export function markdownToPlainTextBlocks(
   cache.set(markdown, blocks);
   return blocks;
 }
+
+/**
+ * The same projection for a reader who hears the text instead of seeing it:
+ * a fenced code block and a table, which cannot be read aloud, are each
+ * `standIn`.
+ */
+export function markdownToProseBlocks(
+  markdown: string,
+  standIn: string,
+): ReadonlyArray<string> {
+  return blockParts(marked.lexer(markdown), {
+    code: () => standIn,
+    table: () => standIn,
+  });
+}
+
+/** How the two blocks that hold no prose read. */
+interface BlockReading {
+  readonly code: (token: unknown) => string;
+  readonly table: (token: unknown) => string;
+}
+
+const PREVIEW_READING: BlockReading = { code: codeLabel, table: tableText };
 
 function readProperty(node: unknown, key: string): unknown {
   if (typeof node !== "object" || node === null) return undefined;
@@ -172,17 +195,20 @@ function readList(node: unknown, key: string): ReadonlyArray<unknown> {
 }
 
 /** A quote and a list are containers: their blocks stand as the reader's. */
-function blockParts(tokens: ReadonlyArray<unknown>): ReadonlyArray<string> {
+function blockParts(
+  tokens: ReadonlyArray<unknown>,
+  reading: BlockReading,
+): ReadonlyArray<string> {
   return tokens.flatMap((token): ReadonlyArray<string> => {
     switch (readString(token, "type")) {
       case "blockquote":
-        return blockParts(readList(token, "tokens"));
+        return blockParts(readList(token, "tokens"), reading);
       case "list":
         return readList(token, "items").flatMap((item) =>
-          blockParts(readList(item, "tokens")),
+          blockParts(readList(item, "tokens"), reading),
         );
       default: {
-        const text = blockText(token);
+        const text = blockText(token, reading);
         return text.length > 0 ? [text] : [];
       }
     }
@@ -193,7 +219,7 @@ function joinParts(parts: ReadonlyArray<string>, separator: string): string {
   return parts.filter((part) => part.length > 0).join(separator);
 }
 
-function blockText(token: unknown): string {
+function blockText(token: unknown, reading: BlockReading): string {
   switch (readString(token, "type")) {
     case "heading":
     case "paragraph":
@@ -201,9 +227,9 @@ function blockText(token: unknown): string {
     case "text":
       return textOrChildren(token);
     case "code":
-      return codeLabel(token);
+      return reading.code(token);
     case "table":
-      return tableText(token);
+      return reading.table(token);
     // Structural or invisible: a rule, a blank line, a link-reference
     // definition, and raw HTML all contribute no prose.
     case "hr":

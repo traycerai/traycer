@@ -50,7 +50,7 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { useChatLocateRow } from "@/hooks/chats/use-chat-locate-row";
+import { useChatLocateRowAnswer } from "@/hooks/chats/use-chat-locate-row";
 import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
 import {
   buildUsageSummaryRequest,
@@ -147,12 +147,13 @@ describe("useHostQuery auth readiness", () => {
     const client = fixture.client.createRequester(mockLocalHostEntry);
     const rendered = renderHook(
       () =>
-        useChatLocateRow({
+        useChatLocateRowAnswer({
           client,
           epicId: "epic-locate-supersession",
           chatId: "chat-locate-supersession",
           target: { kind: "block", blockId: "block-locate-supersession" },
           epoch: 4,
+          focused: null,
           poolStream: {
             tileInstanceId: "tile-locate-supersession",
             subscriptionId: "pool-subscription-old",
@@ -177,7 +178,7 @@ describe("useHostQuery auth readiness", () => {
       });
       const locateQuery = queryForMethod(fixture.queryClient, "chat.locateRow");
       expect(locateQuery.queryKey).toContain(POOL_HOST_ID);
-      expect(rendered.result.current).toBeNull();
+      expect(rendered.result.current.status).not.toBe("found");
       expect(
         fixture.messenger.calls.filter(
           (call) => call.method === "chat.locateRow",

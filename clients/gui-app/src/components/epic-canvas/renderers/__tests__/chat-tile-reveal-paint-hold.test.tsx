@@ -39,7 +39,10 @@ describe("useChatTileRevealPaintHold", () => {
 
   it("releases a hold the transcript never answers at the first frame past the cap, and logs it", async () => {
     const debug = vi.spyOn(appLogger, "debug").mockImplementation(() => {});
-    renderHold({ whenLaidOut: () => new Promise(() => {}) });
+    renderHold({
+      whenLaidOut: () => new Promise(() => {}),
+      placeForOtherView: () => null,
+    });
     expect(isTileSurfacePaintHeld("chat-1")).toBe(true);
 
     await act(async () => {
@@ -70,6 +73,7 @@ describe("useChatTileRevealPaintHold", () => {
           };
           requestAnimationFrame(check);
         }),
+      placeForOtherView: () => null,
     };
     renderHold(layout);
 

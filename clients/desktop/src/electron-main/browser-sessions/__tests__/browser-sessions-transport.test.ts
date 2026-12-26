@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import {
@@ -99,12 +99,9 @@ vi.mock("@traycer-clients/shared/host-transport/ws-stream-client", () => ({
 }));
 
 import {
-  createBrowserSessionsHostDirectory,
   openBrowserSessionsTransport,
   openRemoteTunnelSession,
 } from "../browser-sessions-transport";
-// Loaded with this file: a directory answering with a remote row waits for it.
-import "../personal-remote-transport";
 
 const BEARER: BearerSourceProvider = () => ({
   getBearerToken: () => "bearer-token",
@@ -220,24 +217,6 @@ const ENTRY_OF_KIND: Readonly<Record<HostKind, () => HostDirectoryEntry>> = {
   mock: () => entryWithKind("mock"),
   pool: poolEntry,
 };
-
-beforeAll(async () => {
-  // Every caller opens a row the directory answered with, which is what loads
-  // the code that dials it.
-  const directory = createBrowserSessionsHostDirectory({
-    authnBaseUrl: () => "https://authn.test",
-    relayBaseUrl: "wss://relay.test/attach",
-    localHost: () => null,
-    bearerToken: () => "bearer-token",
-    listRegisteredHosts: () =>
-      Promise.resolve({
-        kind: "ok",
-        response: { hosts: [remoteItem("personal", "user-1")] },
-      }),
-    now: () => 0,
-  });
-  expect(await directory.resolve("host-r")).not.toBeNull();
-});
 
 beforeEach(() => {
   wsStream.constructed.mockClear();

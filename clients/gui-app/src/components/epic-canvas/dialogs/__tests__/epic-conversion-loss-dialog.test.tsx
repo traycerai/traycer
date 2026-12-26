@@ -173,4 +173,48 @@ describe("<EpicConversionLossDialog />", () => {
     render(<EpicConversionLossDialog epicId="epic-1" />);
     expect(screen.queryByTestId("epic-conversion-loss-dialog")).not.toBeNull();
   });
+
+  it("lists what arrives after the list was closed, and nothing a second time", () => {
+    const server = {
+      name: "Checkout spec",
+      kind: "document",
+      why: "older",
+    } as const;
+    mockState.conversionLoss = { items: [server], more: 0 };
+    const { unmount } = render(<EpicConversionLossDialog epicId="epic-1" />);
+    // Closed before this computer's own copies were read.
+    fireEvent.click(screen.getByTestId("epic-conversion-loss-close"));
+    unmount();
+
+    // The computer's copy arrives, and a second item of the same name.
+    mockState.conversionLoss = {
+      items: [server, { name: "notes.txt", kind: "file", why: "lost" }, server],
+      more: 0,
+    };
+    const later = render(<EpicConversionLossDialog epicId="epic-1" />);
+    expect(
+      screen
+        .getAllByTestId("epic-conversion-loss-item")
+        .map((item) => item.textContent),
+    ).toEqual(["Checkout specDocument", "notes.txtFile"]);
+    fireEvent.click(screen.getByTestId("epic-conversion-loss-close"));
+    expect(screen.queryByTestId("epic-conversion-loss-dialog")).toBeNull();
+    later.unmount();
+
+    render(<EpicConversionLossDialog epicId="epic-1" />);
+    expect(screen.queryByTestId("epic-conversion-loss-dialog")).toBeNull();
+  });
+
+  it("keeps closed a task that was closed as a whole", () => {
+    window.localStorage.setItem(
+      "traycer:conversion-loss-seen:v1:user-1:epic-1",
+      "1",
+    );
+    mockState.conversionLoss = {
+      items: [{ name: "Checkout spec", kind: "document", why: "older" }],
+      more: 0,
+    };
+    render(<EpicConversionLossDialog epicId="epic-1" />);
+    expect(screen.queryByTestId("epic-conversion-loss-dialog")).toBeNull();
+  });
 });

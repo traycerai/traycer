@@ -1265,12 +1265,12 @@ describe("ChatDeadTileBannerContainer - ownership resolution", () => {
 describe("ChatDeadTileBannerContainer - an owner not yet told apart", () => {
   const OWNER_HOST_ID = "owner-host-1";
 
-  it("keeps the own-chat copy, never a collaborator's, while the team environment list has not answered", async () => {
+  it("keeps the own-chat copy, never a collaborator's, for a team's id while the team environment list has not answered", async () => {
     environments.pool = true;
     environments.list = undefined;
     renderContainer({
-      ownerUserId: COLLABORATOR_USER_ID,
-      providedOwnerUserId: COLLABORATOR_USER_ID,
+      ownerUserId: "env_team",
+      providedOwnerUserId: "env_team",
       showsPublishedCopy: false,
       reason: "host-offline",
     });
@@ -1283,9 +1283,15 @@ describe("ChatDeadTileBannerContainer - an owner not yet told apart", () => {
     );
   });
 
-  it("names the collaborator once the list has answered without the owner", async () => {
+  it.each([
+    { when: "before the list has answered", list: undefined },
+    {
+      when: "once the list has answered without the owner",
+      list: { environments: [] },
+    },
+  ])("names the collaborator $when", async ({ list }) => {
     environments.pool = true;
-    environments.list = { environments: [] };
+    environments.list = list;
     renderContainer({
       ownerUserId: COLLABORATOR_USER_ID,
       providedOwnerUserId: COLLABORATOR_USER_ID,

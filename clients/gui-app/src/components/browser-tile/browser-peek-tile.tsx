@@ -685,8 +685,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     if (session.pageInputAccess !== "all") return;
     if (
       viewport.nativeShape &&
-      (presentedViewport.agentHoldsSize ||
-        viewport.controller?.state.fitOwnerId === viewerId)
+      viewport.controller?.state.fitOwnerId === viewerId
     )
       return;
     if (event.type === "wheel" && !viewport.nativeShape) return;

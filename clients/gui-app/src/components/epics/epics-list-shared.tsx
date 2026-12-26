@@ -60,8 +60,8 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
  * the running state, on purpose: those are things happening NOW that the
  * person may need to act on this minute, while "deleted, edits kept" and "not
  * synced yet" are standing conditions the row keeps until they act on them.
- * A row that is both running and unsynced shows the spinner; the provenance
- * glyph returns when the agent goes idle.
+ * A row that is both running and unsynced shows its running mark; the
+ * provenance glyph returns when the agent goes idle.
  *
  * `defaultIcon` is what an idle, unread-free, ordinary row shows: a glyph
  * where the surface wants every row to carry one, or `null` where a row
@@ -77,8 +77,11 @@ export function HistoryRowStatusIcon(props: {
    * a waiting request and an unread failure to them.
    */
   readonly withPills: boolean;
-  /** `words` after the title of a row whose own icon never changes. */
-  readonly presentation: "glyph" | "words";
+  /**
+   * `dot` in the row's leading slot, `glyph` there on the phone's menu, and
+   * `words` after the title of a row whose own icon never changes.
+   */
+  readonly presentation: "glyph" | "dot" | "words";
 }): ReactNode {
   const activityStatus = useEpicActivityStatus(
     props.item.taskType === "epic" ? props.item.epicId : null,
@@ -220,7 +223,7 @@ export function HistoryRowLeadingIcon(props: {
           className="text-muted-foreground group-hover/list-row:text-foreground"
           defaultIcon={null}
           withPills={false}
-          presentation="glyph"
+          presentation="dot"
         />
         <HistoryRowKindIcon item={props.item} />
       </span>
@@ -233,7 +236,7 @@ export function HistoryRowLeadingIcon(props: {
       className="text-muted-foreground group-hover/list-row:text-foreground"
       defaultIcon={<HistoryRowKindIcon item={props.item} />}
       withPills={false}
-      presentation="glyph"
+      presentation="dot"
     />
   );
 }

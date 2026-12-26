@@ -346,7 +346,7 @@ export function ShellProgramCombobox(props: {
               disabled={disabled || !canAdd}
               aria-label="Add this shell"
               onClick={() => commitAdd(trimmedInput)}
-              className="shrink-0 rounded border border-border/60 px-1 text-ui-xs text-muted-foreground transition-colors hover:enabled:border-border hover:enabled:text-foreground disabled:opacity-50"
+              className="shrink-0 rounded border border-border/60 px-1 text-ui-xs text-muted-foreground transition-colors hover:enabled:border-border hover:enabled:text-foreground disabled:opacity-50 pointer-coarse:relative pointer-coarse:ms-4 pointer-coarse:after:absolute pointer-coarse:after:-start-5.5 pointer-coarse:after:top-1/2 pointer-coarse:after:size-[44px] pointer-coarse:after:-translate-y-1/2"
             >
               ⏎
             </button>
@@ -497,7 +497,7 @@ function ShellOptionRow(props: {
         }
       }}
       className={cn(
-        "group flex items-center gap-2 px-3 py-1.5 text-ui-sm outline-none",
+        "group flex items-center gap-2 px-3 py-1.5 text-ui-sm outline-none pointer-coarse:min-h-[44px]",
         selectable
           ? "cursor-pointer hover:bg-accent/50 focus-visible:bg-accent/50 data-[checked=true]:bg-accent/30"
           : "cursor-default opacity-70",

@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -191,6 +197,15 @@ vi.mock("@/components/epics/history-surface", () => ({
   HistorySurface: () => <div data-testid="history-surface-body" />,
 }));
 
+import {
+  holdScreenLandscape,
+  IPHONE_17,
+  raiseNativeKeyboard,
+  restoreKeyboardEnvironment,
+} from "../../../../__tests__/short-keyboard-viewport-harness";
+import { KEYBOARD_FOCUS_OWNER_PROPS } from "@/hooks/ui/use-keyboard-focus-layout";
+import { ComposerCallRow } from "@/components/layout/voice/composer-call";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { AppShell } from "@/components/layout/app-shell";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
@@ -364,6 +379,106 @@ describe("<AppShell /> across a form change", () => {
 
     tile.unmount();
     expect(screen.getByTestId("app-header")).not.toBeNull();
+  });
+
+  describe("with a call running", () => {
+    const end = vi.fn<() => void>();
+
+    function startCall(): void {
+      act(() => {
+        useVoiceSessionStore.setState({
+          driver: { start: vi.fn(), end, setMuted: vi.fn() },
+        });
+        useVoiceSessionStore
+          .getState()
+          .sessionConnecting(
+            { epicId: "epic-1", chatId: "chat-1", hostId: "host-1" },
+            "CI bot",
+          );
+        useVoiceSessionStore.setState({ phase: "live" });
+      });
+    }
+
+    /** A sideways phone typing into a field that is not a call's message box. */
+    async function typeElsewhere(): Promise<void> {
+      setRootWidth(root, 750);
+      queryClient = renderAppShell();
+      await screen.findByTestId("app-header");
+      holdScreenLandscape();
+      raiseNativeKeyboard(IPHONE_17);
+      render(
+        <div {...KEYBOARD_FOCUS_OWNER_PROPS}>
+          <textarea aria-label="Elsewhere" />
+        </div>,
+      );
+      act(() => screen.getByLabelText("Elsewhere").focus());
+      expect(screen.getByTestId("app-header").hidden).toBe(true);
+    }
+
+    /** The one control on screen, whose End is pressed. */
+    function endFromTheOnlyControl(): HTMLElement {
+      const [control, ...others] = screen.getAllByTestId("header-call-control");
+      expect(others).toHaveLength(0);
+      fireEvent.click(screen.getByTestId("header-call-end"));
+      expect(end).toHaveBeenCalledOnce();
+      return control;
+    }
+
+    afterEach(() => {
+      restoreKeyboardEnvironment();
+      useVoiceSessionStore.setState(
+        useVoiceSessionStore.getInitialState(),
+        true,
+      );
+      end.mockReset();
+    });
+
+    it("keeps the call in a row while a tile has the header's place, and gives the header one control back", async () => {
+      setRootWidth(root, 400);
+      queryClient = renderAppShell();
+      await screen.findByTestId("app-header");
+      startCall();
+
+      const tile = render(<TileFillingTheScreen />);
+
+      expect(screen.queryByTestId("app-header")).toBeNull();
+      endFromTheOnlyControl();
+
+      tile.unmount();
+      expect(screen.getByTestId("app-header")).not.toBeNull();
+      expect(screen.getAllByTestId("header-call-control")).toHaveLength(1);
+    });
+
+    it("keeps the call outside a sideways phone's header while the keyboard hides it", async () => {
+      startCall();
+      await typeElsewhere();
+
+      const control = endFromTheOnlyControl();
+
+      expect(screen.getByTestId("app-header").contains(control)).toBe(false);
+    });
+
+    it("spares the keyboard's screen the row while a message box shows End", async () => {
+      startCall();
+      await typeElsewhere();
+      expect(screen.getByTestId("header-call-control")).not.toBeNull();
+
+      render(<ComposerCallRow compact send={null} />);
+
+      expect(screen.getByTestId("composer-call-end")).not.toBeNull();
+
+      expect(screen.queryByTestId("header-call-control")).toBeNull();
+    });
+
+    it("draws no row without a call, under a full tile or the keyboard", async () => {
+      await typeElsewhere();
+      expect(screen.queryByTestId("header-call-control")).toBeNull();
+
+      render(<TileFillingTheScreen />);
+
+      expect(screen.queryByTestId("app-header")).toBeNull();
+      expect(screen.queryByTestId("header-call-control")).toBeNull();
+    });
   });
 
   // A pending confirmation outlives the menu it was opened from.

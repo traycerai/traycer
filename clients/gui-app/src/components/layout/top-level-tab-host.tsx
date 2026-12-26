@@ -78,6 +78,7 @@ import {
   type PaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
 import { TabSurfaceActivityProvider } from "./tab-surface-activity";
+import { TaskChatOwners } from "./task-chat-owners";
 import { TaskEntranceLayer } from "./task-entrance-layer";
 import { SurfacePresentationBoundary } from "./surface-presentation-boundary";
 import {
@@ -90,7 +91,6 @@ import {
   retainedTopLevelSurfaceKeys,
 } from "@/stores/tabs/top-level-surface-retention";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
-import { STABLE_TILE_SURFACE_HOST_ENABLED } from "@/components/epic-canvas/surface-host/stable-tile-surface-host-switch";
 import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
 import { useRemeasureMovedSurfaces } from "@/components/epic-canvas/surface-host/use-remeasure-moved-surfaces";
 import {
@@ -209,6 +209,10 @@ export function TopLevelTabHost() {
   );
   const activateSurface = useTopLevelSurfaceActivator();
   const pendingTaskTabs = usePendingTaskTabs();
+  const taskTabs = useMemo(
+    () => [...headerTabs, ...pendingTaskTabs.values()],
+    [headerTabs, pendingTaskTabs],
+  );
   // A hosted tile resolves the surface it is in; a pending task's surface is
   // selected as its draft.
   const ownersBySurfaceKey = useMemo(() => {
@@ -271,6 +275,7 @@ export function TopLevelTabHost() {
     >
       <PhaseMigrationControllerHost />
       <TaskMoveControllerHost />
+      <TaskChatOwners tabs={taskTabs} />
       {homeIsMounted ? (
         <TopLevelSurfaceMount
           mount={homeMount}
@@ -286,14 +291,12 @@ export function TopLevelTabHost() {
           surfaceFocusIntents={surfaceFocusIntents}
         />
       ))}
-      {STABLE_TILE_SURFACE_HOST_ENABLED ? (
-        <HostedTileSurfaceHostMount
-          tabsByRefKey={ownersBySurfaceKey}
-          activeItem={activeItem}
-          activateSurface={activateSurface}
-          surfaceFocusIntents={surfaceFocusIntents}
-        />
-      ) : null}
+      <HostedTileSurfaceHostMount
+        tabsByRefKey={ownersBySurfaceKey}
+        activeItem={activeItem}
+        activateSurface={activateSurface}
+        surfaceFocusIntents={surfaceFocusIntents}
+      />
       <TaskEntranceLayer
         frontTabId={
           mounts.find(

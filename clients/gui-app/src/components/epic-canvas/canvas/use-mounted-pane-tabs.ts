@@ -117,6 +117,12 @@ export interface UseMountedPaneTabsInput {
   readonly activeTabId: string | null;
   /** The pane itself, for its store-resident `activationHistory`. */
   readonly pane: TilePane;
+  /**
+   * When rendering a merged single-pane view across multiple underlying panes,
+   * pass every underlying pane so each pane's `retainedPaneChatInstanceIds`
+   * window stays slotted, matching `tile-surface-membership.ts`.
+   */
+  readonly retainedPanes?: ReadonlyArray<TilePane>;
   /** The pane's resolved tab refs, in strip order. */
   readonly tabs: ReadonlyArray<EpicCanvasTileRef>;
   /** From `usePaneVisible()`: false while the keep-alive pane is hidden. */
@@ -164,7 +170,7 @@ function lruEquals(
 export function useMountedPaneTabs(
   input: UseMountedPaneTabsInput,
 ): ReadonlySet<string> {
-  const { activeTabId, pane, tabs, paneVisible } = input;
+  const { activeTabId, pane, retainedPanes, tabs, paneVisible } = input;
 
   // Terminals are pinned; chats are retained by their own policies
   // below; everything else competes for LRU slots.
@@ -202,17 +208,20 @@ export function useMountedPaneTabs(
   // chat and the second still churns. Both are strictly better than the
   // reverse - a member with no slot strands a hosted body on a disconnected
   // anchor (F1).
-  const retainedChatIds = useMemo(
-    () =>
-      new Set(
-        retainedPaneChatInstanceIds({
-          pane,
-          cap: RETAINED_PANE_CHAT_CAP,
-          tileFor: (instanceId) => tileByInstanceId.get(instanceId),
-        }),
-      ),
-    [pane, tileByInstanceId],
-  );
+  const retainedChatIds = useMemo(() => {
+    const panesToRetain = retainedPanes ?? [pane];
+    const retained = new Set<string>();
+    for (const candidate of panesToRetain) {
+      for (const instanceId of retainedPaneChatInstanceIds({
+        pane: candidate,
+        cap: RETAINED_PANE_CHAT_CAP,
+        tileFor: (id) => tileByInstanceId.get(id),
+      })) {
+        retained.add(instanceId);
+      }
+    }
+    return retained;
+  }, [pane, retainedPanes, tileByInstanceId]);
 
   const [committedLru, setCommittedLru] =
     useState<ReadonlyArray<string>>(EMPTY_LRU);

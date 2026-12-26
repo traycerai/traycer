@@ -160,7 +160,8 @@ describe("sandboxRefusalCopyFor", () => {
         expect(sandboxRefusalCopyFor(code, message)).toEqual({
           code: "SANDBOX_GUEST_NOT_CONFIGURED",
           headline: "The host runs outside its service",
-          description: "Restart it with `traycer host restart`.",
+          description:
+            "Save your work, then stop the sandbox and start it again.",
           hostDetail: null,
         });
       }

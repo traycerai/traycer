@@ -220,6 +220,7 @@ import {
   type ResourceSortOption,
 } from "@/stores/resources/resource-monitor-store";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 type NavigateFn = UseNavigateResult<string>;
 
@@ -243,10 +244,14 @@ const STICKY_SECTION_HEADER =
  * cpu/memory columns share one right edge across headers, owner rows, and
  * process rows. Icon-button sized, so hardcoding the track width is correct.
  */
-const ROW_ACTION_SLOT = "flex w-10 shrink-0 items-center justify-center";
-/** Row actions stay out of the way until the row is hovered or focused. */
-const ROW_HOVER_REVEAL =
-  "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100";
+const ROW_ACTION_SLOT =
+  "flex w-10 shrink-0 items-center justify-center pointer-coarse:w-[44px]";
+/**
+ * Row actions stay out of the way until the row is hovered or focused. A
+ * finger does neither, so on touch they always show.
+ */
+const ROW_ACTION_BUTTON =
+  "opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:min-w-[44px] pointer-coarse:opacity-100";
 
 /**
  * How this popover is opened, as a discriminated union rather than an
@@ -1503,12 +1508,15 @@ function ResourceMonitorPanel(props: {
         onClickCapture={swallowDismissedSortMenuClick}
         onKeyDownCapture={handlePanelKeyDown}
       >
-        <div className="shrink-0 border-b border-border/60 px-3.5 pb-3 pt-3">
-          <div className="flex items-center justify-between gap-3">
+        <div className="shrink-0 border-b border-border/60 px-3.5 pb-3 pt-3 pointer-coarse:pt-0.5">
+          <div className="flex items-center justify-between gap-3 pointer-coarse:min-h-[44px]">
             <h4 className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground">
               Resources
             </h4>
-            <div className="flex shrink-0 items-center gap-1">
+            <div
+              data-mobile-shell-touch-scope=""
+              className="flex shrink-0 items-center gap-1"
+            >
               {rowActions.selectionMode ? (
                 // Selection mode replaces the header controls wholesale (the
                 // sort dropdown included), mirroring the chat navigator's
@@ -1742,7 +1750,7 @@ function ResourceSearchInput(props: {
   }, [coarsePointer]);
 
   return (
-    <InputGroup className="mt-3 h-7">
+    <InputGroup className="mt-3 h-7 pointer-coarse:mt-0.5">
       <InputGroupAddon align="inline-start">
         <Search className="size-3.5" aria-hidden />
       </InputGroupAddon>
@@ -2473,13 +2481,14 @@ function ConfirmableRowAction(props: {
   if (armed) {
     // Armed confirm floats over the row's right edge as a small panel (the
     // row wrapper is `relative`), instead of squeezing beside the metrics -
-    // nothing shifts or clips while confirming.
+    // nothing shifts or clips while confirming. On touch it is as high as the
+    // row, so the buttons' larger tap areas stay within what is drawn.
     return (
       <>
         <span className={ROW_ACTION_SLOT} />
         <span
           {...{ [RESOURCE_CONFIRMATION_ATTRIBUTE]: "" }}
-          className="absolute inset-y-0 right-2 z-30 my-auto flex h-7 items-center gap-0.5 rounded-md border border-border/60 bg-popover px-1 shadow-sm"
+          className="absolute inset-y-0 right-2 z-30 my-auto flex h-7 items-center gap-0.5 rounded-md border border-border/60 bg-popover px-1 shadow-sm pointer-coarse:min-h-full"
         >
           <Button
             ref={confirmRef}
@@ -2583,7 +2592,7 @@ function RowActionTrigger(props: {
         ariaLabel={`Stop ${props.label}`}
         isPending={props.isPending}
         disabled={false}
-        className={ROW_HOVER_REVEAL}
+        className={ROW_ACTION_BUTTON}
         onStop={onArm}
       />
     );
@@ -2594,7 +2603,7 @@ function RowActionTrigger(props: {
         type="button"
         variant="muted"
         size="xs"
-        className={cn("h-6 shrink-0", ROW_HOVER_REVEAL)}
+        className={cn("h-6 shrink-0", ROW_ACTION_BUTTON)}
         aria-label={`Stop ${props.label}`}
         onClick={arm}
       >
@@ -2610,7 +2619,7 @@ function RowActionTrigger(props: {
       type="button"
       variant="destructive-ghost"
       size="xs"
-      className={cn("h-6 shrink-0", ROW_HOVER_REVEAL)}
+      className={cn("h-6 shrink-0", ROW_ACTION_BUTTON)}
       aria-label={`Kill ${props.label}`}
       onClick={arm}
     >
@@ -2693,7 +2702,7 @@ function OwnerRowActionCell(props: {
     return <span className={ROW_ACTION_SLOT} />;
   }
   return (
-    <span className={ROW_ACTION_SLOT}>
+    <span data-mobile-shell-touch-scope="" className={ROW_ACTION_SLOT}>
       <ConfirmableRowAction
         target={target}
         label={props.label}
@@ -2958,7 +2967,7 @@ function OwnerTreeRow(props: {
     <div>
       <div
         className={cn(
-          "group relative flex items-center pr-3.5 transition-colors",
+          "group relative flex items-center pr-3.5 transition-colors pointer-coarse:min-h-[44px]",
           visibleExpanded ? "sticky z-10 bg-popover" : "hover:bg-foreground/5",
           selected && !visibleExpanded && "bg-foreground/5",
         )}

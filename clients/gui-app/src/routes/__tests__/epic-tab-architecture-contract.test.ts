@@ -101,6 +101,16 @@ describe("epic tab architecture contracts", () => {
     expect(controller[1]).toMatch(/tabCommandCoordinator\.activateTab\(/);
   });
 
+  // The route adapters are part of the app's own chunk, so a static import of
+  // the shell there puts the whole task page into every start.
+  it("lets only the lazily loaded task page import its shell statically", () => {
+    expect(
+      matchingFiles(
+        /^import [^;(]*from "(?:@\/components\/epic-canvas|\.{1,2}(?:\/[\w-]+)*)\/epic-shell";/m,
+      ),
+    ).toEqual(["../../components/epic-canvas/epic-route-session-body.tsx"]);
+  });
+
   it("keeps /epics/$epicId/$tabId as the only concrete epic route", () => {
     const routeFileNames = Object.keys(routeSources);
 

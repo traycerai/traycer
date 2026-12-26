@@ -1,6 +1,7 @@
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { supportsAntigravityUsage } from "@/lib/rate-limits/antigravity-usage-capability";
 import { useCallback } from "react";
+import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ProviderId,
@@ -376,10 +377,7 @@ export function useProfileRateLimitSwitchPrompt(input: {
   const usageAllowed =
     providerId !== "antigravity" || supportsAntigravityUsage(version);
   const enabled = active && providerId !== null;
-  const query = useProvidersListForClient(client, {
-    enabled,
-    subscribed: enabled,
-  });
+  const query = useProvidersListForClient(client, useListActivity(enabled));
   const profiles: ReadonlyArray<ProviderProfile> =
     query.data?.providers.find((provider) => provider.providerId === providerId)
       ?.profiles ?? NO_PROFILES;

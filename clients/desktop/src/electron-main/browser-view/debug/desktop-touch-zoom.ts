@@ -19,6 +19,10 @@ const MIN_FOCAL_MOVE_DIP = 0.5;
 const LATE_PINCH_SPAN_DIP = 16;
 /** An embedded page leaves a pinch this soon after it answered the first move. */
 const EMBED_LEAVES_WITHIN_MS = 50;
+/** A busy one does so before its next answer, or this soon after it. */
+const EMBED_LEAVES_AFTER_ANSWER_MS = 16;
+/** The longest a lift waits for that answer: the next tap waits behind it. */
+const EMBED_ANSWER_LIMIT_MS = 500;
 const TAP_SLOP_DIP = 12;
 const DOUBLE_TAP_SLOP_DIP = 36;
 const MAX_SINGLE_TAP_DURATION_MS = 280;
@@ -116,6 +120,8 @@ interface PinchAnchor {
 /** The last step of a pinch that the embedded page has not left to the tab. */
 interface UndoneStep {
   readonly leftBy: number;
+  readonly isPinch: boolean;
+  readonly sessionId: string | undefined;
   readonly told: PromiseWithResolvers<void>;
   readonly run: () => Promise<DesktopTouchDispatchOutcome>;
 }
@@ -539,14 +545,7 @@ export class DesktopTouchZoom {
   ): Promise<DesktopTouchDispatchOutcome> {
     const step = this.undoneStep;
     if (step === null) return {};
-    if (type === "touchEnd") {
-      const timer = setTimeout(
-        step.told.resolve,
-        step.leftBy - this.port.now(),
-      );
-      await step.told.promise;
-      clearTimeout(timer);
-    }
+    if (type === "touchEnd") await this.embedTold(step);
     if (this.undoneStep !== step) return {};
     this.undoneStep = null;
     if (type !== "touchEnd" || !this.port.isEmbedPinchFree()) return {};
@@ -556,6 +555,37 @@ export class DesktopTouchZoom {
     } catch {
       return {};
     }
+  }
+
+  /**
+   * Settles once the embedded page said whose the fingers are, or had the time
+   * to. How long it needs depends on its work, so for a pinch it is asked
+   * something else too. A scroll glides on from the lift and can't wait for that.
+   */
+  private async embedTold(step: UndoneStep): Promise<void> {
+    const leftFor = step.leftBy - this.port.now();
+    const timers = [
+      setTimeout(
+        step.told.resolve,
+        step.isPinch ? EMBED_ANSWER_LIMIT_MS : leftFor,
+      ),
+    ];
+    const answered = (): void => {
+      // Fingers that moved on meanwhile have a newer step.
+      if (this.undoneStep !== step) return step.told.resolve();
+      timers.push(
+        setTimeout(
+          step.told.resolve,
+          Math.max(step.leftBy - this.port.now(), EMBED_LEAVES_AFTER_ANSWER_MS),
+        ),
+      );
+    };
+    if (step.isPinch)
+      void this.port
+        .sendCommand("Runtime.evaluate", { expression: "0" }, step.sessionId)
+        .then(answered, answered);
+    await step.told.promise;
+    for (const timer of timers) clearTimeout(timer);
   }
 
   /** What becomes of two fingers on an embedded page at a step not yet sent. */
@@ -593,7 +623,18 @@ export class DesktopTouchZoom {
     )
       return "waits";
     const span = Math.hypot(second.x - first.x, second.y - first.y) * scale;
-    if (!changesScale(this.pinch, scaleAt(this.pinch, span))) return "waits";
+    // At its limit the tab zooms no more, and the embedded page is to stand too,
+    // but not under fingers that scroll it and drift nearer on the way.
+    const isPinch =
+      changesScale(this.pinch, scaleAt(this.pinch, span)) ||
+      (changesScale(this.pinch, wantedScale(this.pinch, span)) &&
+        isMostlyPinch(
+          this.pinch,
+          span,
+          ((first.x + second.x) / 2) * scale,
+          ((first.y + second.y) / 2) * scale,
+        ));
+    if (!isPinch) return "waits";
     return this.pinch.isLandingAnswered ? "takes" : "asks";
   }
 
@@ -925,6 +966,8 @@ export class DesktopTouchZoom {
                   : {
                       leftBy:
                         activePinch.embedAnsweredAt + EMBED_LEAVES_WITHIN_MS,
+                      isPinch: isMostlyPinch(activePinch, span, midX, midY),
+                      sessionId: plan.sessionId,
                       told: Promise.withResolvers<void>(),
                       run: () =>
                         this.afterTouchDispatched(
@@ -1526,11 +1569,26 @@ export class DesktopTouchZoom {
 
 /** The scale a pinch asks for with its fingers `span` apart. */
 function scaleAt(pinch: PinchAnchor, span: number): number {
-  const wanted =
-    pinch.spanDip > 0
-      ? (pinch.anchorScale * span) / pinch.spanDip
-      : pinch.anchorScale;
-  return clamp(wanted, pinch.minScale, pinch.maxScale);
+  return clamp(wantedScale(pinch, span), pinch.minScale, pinch.maxScale);
+}
+
+function wantedScale(pinch: PinchAnchor, span: number): number {
+  return pinch.spanDip > 0
+    ? (pinch.anchorScale * span) / pinch.spanDip
+    : pinch.anchorScale;
+}
+
+/** Whether the fingers changed their distance by more than their middle went. */
+function isMostlyPinch(
+  pinch: PinchAnchor,
+  span: number,
+  midX: number,
+  midY: number,
+): boolean {
+  return (
+    Math.abs(span - pinch.spanDip) >
+    Math.hypot(midX - pinch.focalTileX, midY - pinch.focalTileY)
+  );
 }
 
 function changesScale(pinch: PinchAnchor, scale: number): boolean {

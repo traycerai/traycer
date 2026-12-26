@@ -35,6 +35,7 @@ export function HistoryToolbar(props: {
         createdSortAvailable={props.createdSortAvailable}
         relevanceAvailable={searching}
         compact={false}
+        viewItems={null}
       />
       <HistoryMoreMenu {...props.more} />
     </div>

@@ -60,6 +60,11 @@ export interface ChatFindAdapter extends TileFindAdapter {
    * match", and the step moves on.
    */
   notifyIndexReadFailed(messageId: string): void;
+  /**
+   * Focused draws no row of the record being read, so the match in it is
+   * dropped, as one the client scan does not find in rows it holds.
+   */
+  notifyIndexReadHidden(messageId: string): void;
   dispose(): void;
 }
 
@@ -825,6 +830,10 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
     this.clearReveal();
     this.cancelScheduledPaint();
     this.activeMatchDismissed = false;
+    this.dropIndexWork();
+  }
+
+  private dropIndexWork(): void {
     this.pendingIndexJump = null;
     this.awaitingOlderPage = null;
     this.cancelRead();
@@ -844,6 +853,11 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   }
 
   setIndexAnswer(answer: ChatFindIndexAnswer): void {
+    if (
+      this.indexAnswer.poolWalk !== undefined &&
+      this.indexAnswer.poolWalk !== answer.poolWalk
+    )
+      this.dropIndexWork();
     this.indexAnswer = answer;
     if (this.snapshot.query.length === 0) return;
     // Against the rows, caveat and placement the loaded scan read: they
@@ -928,9 +942,20 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   }
 
   notifyIndexReadFailed(messageId: string): void {
+    this.endReadWithoutRow(messageId, "unreadable");
+  }
+
+  notifyIndexReadHidden(messageId: string): void {
+    this.endReadWithoutRow(messageId, "dropped");
+  }
+
+  private endReadWithoutRow(
+    messageId: string,
+    verdict: "unreadable" | "dropped",
+  ): void {
     const read = this.pendingRead;
     if (read === null || read.hit.messageId !== messageId) return;
-    this.verdicts.set(messageId, "unreadable");
+    this.verdicts.set(messageId, verdict);
     this.finishRead();
     this.applyScan({
       query: this.snapshot.query,
@@ -1347,10 +1372,22 @@ class ChatFindAdapterImpl implements ChatFindAdapter {
   private publishedStatus(
     search: ChatFindSearch,
   ): TileFindStateSnapshot["status"] {
-    if (this.coverage === null || this.stops.length > 0) return "ready";
-    if (this.awaitingIndex(search)) return "searching";
     const answer = this.indexAnswer;
-    if (answer.kind !== "ready" || this.unreadHits() > 0) return "partial";
+    // Keep provisional hits navigable without reporting the loaded count as
+    // final while the pool is still searching the rest of the chat.
+    if (
+      this.coverage === null ||
+      (answer.poolWalk === undefined && this.stops.length > 0)
+    )
+      return "ready";
+    if (this.awaitingIndex(search)) return "searching";
+    if (answer.kind !== "ready") return "partial";
+    if (
+      answer.poolWalk !== undefined &&
+      (answer.loadingMore || this.pendingRead !== null)
+    )
+      return "searching";
+    if (this.unreadHits() > 0) return "partial";
     if (answer.loadingMore) return "searching";
     // Over an index still arriving, a hit can be in a row not named yet.
     return answer.more || !this.placement.complete ? "partial" : "ready";

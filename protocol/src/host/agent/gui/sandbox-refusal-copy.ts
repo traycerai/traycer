@@ -79,7 +79,7 @@ const SANDBOX_DISK_FULL_ROW: SandboxRefusalRow = {
 const OUTSIDE_SERVICE_DETAIL = "(outside-service)";
 const SANDBOX_OUTSIDE_SERVICE_ROW: SandboxRefusalRow = {
   headline: "The host runs outside its service",
-  description: "Restart it with `traycer host restart`.",
+  description: "Save your work, then stop the sandbox and start it again.",
   showsHostDetail: false,
 };
 /** The same refusal in one line, for a message that never reached the chat. */

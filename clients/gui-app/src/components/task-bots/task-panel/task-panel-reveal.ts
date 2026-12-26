@@ -7,8 +7,9 @@ import {
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { tileChatIdentity } from "@/components/task-bots/chat-authority";
 import { TILE_KIND_PUBLISHED_CHAT } from "@/stores/epics/canvas/tile-kinds";
-import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { requestPanelChatReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -80,9 +81,10 @@ export function revealChatInTaskPanel(
 
 /** A thread in the attention set is already included under My threads. */
 export function revealListedChat(tabId: string, chatId: string): void {
-  if (isMobileViewport()) {
+  if (usesModalTaskPanel(tabId)) {
     useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
     useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+    useMobileTaskPanelStore.getState().setOpen(tabId, true);
   } else {
     useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "bots");
   }

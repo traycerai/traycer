@@ -74,6 +74,7 @@ declare global {
   interface Window {
     __newTaskChat?: {
       readonly deliverChatSnapshot: () => void;
+      readonly deliverWorkingChat: (name: string, exchanges: number) => void;
       readonly transport: () => readonly string[];
       readonly storeChatDraft: (text: string) => void;
       readonly storedComposerRows: (address: ReservedChat) => Promise<{

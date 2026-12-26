@@ -18,7 +18,7 @@ import {
   resetHostConnectionRegistryForTest,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   openSandboxUsageFromCard,
@@ -42,7 +42,7 @@ function detailHeldBy(held: Promise<SandboxUsageResponse>) {
   ): SandboxUsageResponse | Promise<SandboxUsageResponse> =>
     request.page === null
       ? held
-      : taskSandboxUsageAnswer(request, {
+      : sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [],
@@ -78,7 +78,7 @@ function listCharged(dollars: readonly number[]): void {
 /** A host charged those amounts, paging and reading by id as the server does. */
 function answerFrom(dollars: readonly number[]) {
   return (request: SandboxUsageRequest): SandboxUsageResponse =>
-    taskSandboxUsageAnswer(request, {
+    sandboxUsageAnswer(request, {
       window: { fromAtMs: 0, toAtMs: 1 },
       coverage: "complete",
       sandboxes: dollars.map(usage),
@@ -148,7 +148,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     ).toBeNull();
     await act(async () => {
       pending.resolve(
-        taskSandboxUsageAnswer(FIRST_PAGE, {
+        sandboxUsageAnswer(FIRST_PAGE, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [],
@@ -180,7 +180,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     );
     await act(async () => {
       pending.resolve(
-        taskSandboxUsageAnswer(byId(handler.mock.calls), {
+        sandboxUsageAnswer(byId(handler.mock.calls), {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [
@@ -225,7 +225,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     const handler = vi
       .fn()
       .mockImplementationOnce((request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [row],
@@ -259,7 +259,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     expect(screen.queryByText("$1.25")).toBeNull();
     await act(async () => {
       pending.resolve(
-        taskSandboxUsageAnswer(FIRST_PAGE, {
+        sandboxUsageAnswer(FIRST_PAGE, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [row],
@@ -304,7 +304,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     const handler = vi
       .fn()
       .mockImplementationOnce((request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [beta, alpha],
@@ -350,7 +350,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     expect(Array.from(rows.children)).toEqual(before);
     await act(async () => {
       pending.resolve(
-        taskSandboxUsageAnswer(FIRST_PAGE, {
+        sandboxUsageAnswer(FIRST_PAGE, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [beta, alpha],
@@ -385,7 +385,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     const { rerender } = renderDialog(
       usageSummaryResponse,
       (request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: ["sandbox-a", "sandbox-b"].map((sandboxId) => ({
@@ -424,7 +424,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     });
     await screen.findByRole("heading", { name: "Sandboxes · $78.00" });
     expect(screen.queryByRole("button", { name: "Box 1" })).toBeNull();
-    await user.click(screen.getByTestId("task-sandbox-usage-show-more"));
+    await user.click(screen.getByTestId("sandbox-usage-show-more"));
     await user.click(screen.getByRole("button", { name: "Box 1" }));
     mocks.selectedSandboxId =
       useSandboxUsageNavigation.getState().request?.sandboxId ?? null;
@@ -435,7 +435,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Box 1" }),
     );
-    expect(screen.queryByTestId("task-sandbox-usage-show-more")).toBeNull();
+    expect(screen.queryByTestId("sandbox-usage-show-more")).toBeNull();
     // The two pages, then the sandbox by id: the list is not read again.
     expect(handler.mock.calls.map(([request]) => request.sandboxId)).toEqual([
       null,
@@ -469,7 +469,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
     ];
     const sandboxHandler = vi.fn((request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         sandboxes: [
@@ -546,7 +546,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       ];
       mocks.taskHosts = ["host-a"];
       renderDialog(usageSummaryResponse, (request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage,
           sandboxes: [
@@ -626,7 +626,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     const handler = vi
       .fn()
       .mockImplementationOnce((request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [row],
@@ -661,7 +661,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     ).not.toBeNull();
     await act(async () => {
       pending.resolve(
-        taskSandboxUsageAnswer(FIRST_PAGE, {
+        sandboxUsageAnswer(FIRST_PAGE, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [{ ...row, settledAmountMc: 2500 }],
@@ -708,7 +708,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     const handler = vi
       .fn()
       .mockImplementationOnce((request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [active, former],
@@ -729,7 +729,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     expect(screen.queryByText("$6.25")).toBeNull();
     await act(async () => {
       pending.resolve(
-        taskSandboxUsageAnswer(FIRST_PAGE, {
+        sandboxUsageAnswer(FIRST_PAGE, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [active],
@@ -777,14 +777,14 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     const handler = vi
       .fn()
       .mockImplementationOnce((request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [rowA],
         }),
       )
       .mockImplementationOnce((request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [rowB],
@@ -811,7 +811,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     ).toBeNull();
     await act(async () => {
       pending.resolve(
-        taskSandboxUsageAnswer(FIRST_PAGE, {
+        sandboxUsageAnswer(FIRST_PAGE, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [{ ...rowA, settledAmountMc: 3000 }],
@@ -828,7 +828,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     mocks.taskHosts = [];
     mocks.sandboxRows = [];
     const handler = vi.fn((request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         sandboxes: [
@@ -868,7 +868,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     mocks.taskHosts = ["host-old", "host-a"];
     mocks.endedTaskHosts = ["host-old"];
     renderDialog(usageSummaryResponse, (request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         sandboxes: [
@@ -907,7 +907,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     mocks.taskHosts = ["host-old"];
     mocks.endedTaskHosts = ["host-old"];
     renderDialog(usageSummaryResponse, (request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         sandboxes: [
@@ -942,7 +942,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     mocks.taskHosts = ["host-old"];
     mocks.endedTaskHosts = ["host-old"];
     renderDialog(usageSummaryResponse, (request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         sandboxes: [
@@ -978,7 +978,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       mocks.taskHostsDenied = scope === "denied";
       mocks.taskHostsResolved = scope !== "unknown";
       renderDialog(usageSummaryResponse, (request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [
@@ -1026,7 +1026,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     );
     mocks.taskHosts = listed.map((id) => `host-${id}`);
     const handler = vi.fn((request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         sandboxes: [],
@@ -1067,7 +1067,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     renderDialog(usageSummaryResponse, handler);
     await screen.findByRole("heading", { name: "Sandboxes · $78.00" });
     const first = listedNames();
-    const more = screen.getByTestId("task-sandbox-usage-show-more");
+    const more = screen.getByTestId("sandbox-usage-show-more");
     await user.click(more);
     await waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
     const second = firstArgAt(handler.mock.calls, 1);
@@ -1090,7 +1090,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     });
     await screen.findByRole("heading", { name: "Sandboxes · $90.00" });
     expect(listedNames()).toEqual(namesFor(CHARGED_TWELVE_LARGEST_FIRST));
-    expect(screen.queryByTestId("task-sandbox-usage-show-more")).toBeNull();
+    expect(screen.queryByTestId("sandbox-usage-show-more")).toBeNull();
   });
 
   it("keeps the total and Show more when every row of the first page is of a sandbox outside the task's computers", async () => {
@@ -1101,12 +1101,12 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     renderDialog(usageSummaryResponse, answerFrom(charged));
     await screen.findByRole("heading", { name: "Sandboxes · $66.00" });
     expect(screen.queryByText(/^Box /)).toBeNull();
-    const more = screen.getByTestId("task-sandbox-usage-show-more");
+    const more = screen.getByTestId("sandbox-usage-show-more");
     expect(more.hasAttribute("disabled")).toBe(false);
     await user.click(more);
     await screen.findByRole("button", { name: "Box 1" });
     expect(listedNames()).toEqual(["Box 1"]);
-    expect(screen.queryByTestId("task-sandbox-usage-show-more")).toBeNull();
+    expect(screen.queryByTestId("sandbox-usage-show-more")).toBeNull();
   });
 
   it("draws no sandbox section when every row is of a sandbox outside the task's computers and no page follows", async () => {
@@ -1138,7 +1138,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       }),
     );
     renderDialog(usageSummaryResponse, handler);
-    await user.click(await screen.findByTestId("task-sandbox-usage-show-more"));
+    await user.click(await screen.findByTestId("sandbox-usage-show-more"));
     await screen.findByRole("button", { name: "Box 18" });
     expect(listedNames()).toEqual(namesFor([30, 18, 20]));
     const moved = screen.getByRole("row", { name: /Box 20/ });
@@ -1161,7 +1161,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
           laterReads += 1;
           if (laterReads > 1) return answer(request);
           if (outcome === "is unavailable")
-            return taskSandboxUsageAnswer(request, {
+            return sandboxUsageAnswer(request, {
               window: { fromAtMs: 0, toAtMs: 1 },
               coverage: "unavailable",
               sandboxes: [],
@@ -1180,7 +1180,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       renderDialog(usageSummaryResponse, handler);
       await screen.findByRole("heading", { name: "Sandboxes · $78.00" });
       const first = listedNames();
-      const more = screen.getByTestId("task-sandbox-usage-show-more");
+      const more = screen.getByTestId("sandbox-usage-show-more");
       await user.click(more);
       expect((await screen.findByRole("alert")).textContent).toBe(
         "Couldn't load more sandboxes.",
@@ -1210,9 +1210,9 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       },
     );
     const { queryClient } = renderDialog(usageSummaryResponse, handler);
-    await user.click(await screen.findByTestId("task-sandbox-usage-show-more"));
+    await user.click(await screen.findByTestId("sandbox-usage-show-more"));
     await waitFor(() =>
-      expect(screen.queryByTestId("task-sandbox-usage-show-more")).toBeNull(),
+      expect(screen.queryByTestId("sandbox-usage-show-more")).toBeNull(),
     );
     generation = "new";
     await act(() => queryClient.invalidateQueries());
@@ -1245,15 +1245,13 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
         request: SandboxUsageRequest,
       ): SandboxUsageResponse | Promise<SandboxUsageResponse> => {
         reads += 1;
-        return reads === 1
-          ? taskSandboxUsageAnswer(request, report)
-          : held.promise;
+        return reads === 1 ? sandboxUsageAnswer(request, report) : held.promise;
       },
     );
     const answerHeld = async () => {
       await act(async () => {
         held.resolve(
-          taskSandboxUsageAnswer(firstArgAt(handler.mock.calls, -1), report),
+          sandboxUsageAnswer(firstArgAt(handler.mock.calls, -1), report),
         );
         await held.promise;
       });
@@ -1297,7 +1295,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     const answer = answerFrom(CHARGED_TWELVE);
     const handler = vi.fn((request: SandboxUsageRequest) =>
       request.page === null
-        ? taskSandboxUsageAnswer(request, {
+        ? sandboxUsageAnswer(request, {
             window: { fromAtMs: 0, toAtMs: 1 },
             coverage: "complete",
             sandboxes: [{ ...usage(7), lifetimeAwakeMinutes: 42 }],
@@ -1347,7 +1345,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     ];
     mocks.taskHosts = ["host-a"];
     renderDialog(usageSummaryResponse, (request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         sandboxes: [
@@ -1392,7 +1390,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       mocks.taskHostsResolved = state !== "unresolved";
       mocks.taskHostsDenied = state === "denied";
       const handler = vi.fn((request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [
@@ -1441,7 +1439,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
     ];
     renderDialog(usageSummaryResponse, (request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         sandboxes: [
@@ -1478,7 +1476,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       mocks.queryStaleTime = 60_000;
       mocks.taskNavigation = taskNavigation;
       const handler = vi.fn((request: SandboxUsageRequest) =>
-        taskSandboxUsageAnswer(request, {
+        sandboxUsageAnswer(request, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "complete",
           sandboxes: [],
@@ -1507,7 +1505,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
       sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
     ];
     renderDialog(usageSummaryResponse, (request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "partial",
         sandboxes: [
@@ -1543,7 +1541,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
 
     await act(async () => {
       pending.resolve(
-        taskSandboxUsageAnswer(FIRST_PAGE, {
+        sandboxUsageAnswer(FIRST_PAGE, {
           window: { fromAtMs: 0, toAtMs: 1 },
           coverage: "partial",
           sandboxes: [
@@ -1578,7 +1576,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     mocks.sandboxListFetching = false;
     mocks.sandboxListStale = false;
     const handler = vi.fn((request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "complete",
         sandboxes: [
@@ -1628,7 +1626,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
   it("does not pass lifetime minutes from an unavailable report into selected detail", async () => {
     mocks.selectedSandboxId = "sandbox-a";
     const handler = vi.fn((request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 1 },
         coverage: "unavailable",
         sandboxes: [
@@ -1658,7 +1656,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     const user = userEvent.setup();
     mocks.selectedSandboxId = "sandbox-a";
     const handler = vi.fn((request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: request.windowDays === 7 ? 100 : 200 },
         coverage: "complete",
         sandboxes: [
@@ -1736,7 +1734,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
     act(() => rerender());
     await act(async () => {
       pending.resolve(
-        taskSandboxUsageAnswer(byId(handler.mock.calls), {
+        sandboxUsageAnswer(byId(handler.mock.calls), {
           window: { fromAtMs: 0, toAtMs: 100 },
           coverage: "complete",
           sandboxes: [
@@ -1766,7 +1764,7 @@ describe("<EpicUsageDialog /> sandbox usage", () => {
   it("passes partial reporting as partial rather than a complete daily chart", async () => {
     mocks.selectedSandboxId = "sandbox-a";
     const handler = vi.fn((request: SandboxUsageRequest) =>
-      taskSandboxUsageAnswer(request, {
+      sandboxUsageAnswer(request, {
         window: { fromAtMs: 0, toAtMs: 200 },
         coverage: "partial",
         sandboxes: [

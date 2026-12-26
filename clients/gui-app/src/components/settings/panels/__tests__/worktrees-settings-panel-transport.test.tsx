@@ -493,7 +493,7 @@ describe("<WorktreesSettingsPanel /> host picker", () => {
 
     await waitFor(() => expect(listCalls.get("host-x")).toBe(1));
     expect(
-      screen.getByText("Worktrees Traycer created on Host X."),
+      screen.getByRole("button", { name: /^Settings host: Host X/ }),
     ).toBeTruthy();
     expect(screen.getByTestId("hosts-page-scope").textContent).toBe("host-x");
   });
@@ -503,6 +503,9 @@ describe("<WorktreesSettingsPanel /> host picker", () => {
     await waitFor(() => expect(listCalls.get("host-a")).toBe(1));
 
     expect(screen.queryByTestId("worktrees-host-picker")).toBeNull();
+    expect(
+      screen.getByText("Worktrees Traycer created on Host A."),
+    ).toBeTruthy();
   });
 
   it("draws the picker for one host when a host list failed, so its menu can retry", async () => {
@@ -561,7 +564,7 @@ describe("<WorktreesSettingsPanel /> a cleanup notification for a named host", (
       expect(screen.getAllByTestId("worktree-cleanup-run")).toHaveLength(2),
     );
     expect(
-      screen.getByText("Worktrees Traycer created on Host X."),
+      screen.getByRole("button", { name: /^Settings host: Host X/ }),
     ).toBeTruthy();
     const rows = screen.getAllByTestId("worktree-cleanup-run");
     expect(rows.map((row) => row.getAttribute("data-run-id"))).toEqual([

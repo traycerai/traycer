@@ -35,6 +35,8 @@ import {
   SandboxSetupLineAction,
   SandboxSetupSettledLine,
 } from "./sandbox-setup-settled-line";
+import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
+import { useTranscriptAround } from "@/stores/chats/use-transcript-on-screen";
 import { sandboxSetupCardBlockId } from "./sandbox-setup-transcript-model";
 import { SandboxSetupVersionCard } from "./sandbox-setup-version-card";
 import { SandboxSetupVersionImage } from "./sandbox-setup-version-image";
@@ -166,7 +168,11 @@ function GoToNewest(props: {
   const { versionId, versionNumber } = version;
   const read = useSandboxSetupVersion(environmentId, versionId);
   const newer = read.data?.version.replacedBy;
-  const blockId = useStore(useScopedChatSession(), (session) =>
+  const transcript = useTranscriptAround(
+    useChatAttachmentScope(),
+    useScopedChatSession(),
+  );
+  const blockId = useStore(transcript, (session) =>
     sandboxSetupCardBlockId(session, versionId),
   );
   const jump = useTranscriptJump();

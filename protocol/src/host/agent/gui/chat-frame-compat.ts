@@ -6,6 +6,7 @@ import {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
@@ -19,6 +20,7 @@ export {
   CHAT_SUBSCRIBE_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
+  CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_SECRET_SAVED_MINOR,
@@ -1978,17 +1980,18 @@ export function rowSkeletonEntriesForLine(
   entries: readonly RowSkeletonEntry[],
   negotiated: SchemaVersion | null,
 ): readonly RowSkeletonEntry[] {
-  if (chatSubscribeSupportsPersonReaction(negotiated)) return entries;
+  const withoutFocused = rowSkeletonEntriesWithoutFocused(entries, negotiated);
+  if (chatSubscribeSupportsPersonReaction(negotiated)) return withoutFocused;
   if (
-    !entries.some(
+    !withoutFocused.some(
       (entry) =>
         entry.personReaction !== undefined ||
         entry.usage?.costEstimated !== undefined,
     )
   ) {
-    return entries;
+    return withoutFocused;
   }
-  return entries.map((entry) => {
+  return withoutFocused.map((entry) => {
     const { personReaction: _personReaction, ...rest } = entry;
     if (entry.usage?.costEstimated === undefined) {
       return rest;
@@ -1996,6 +1999,50 @@ export function rowSkeletonEntriesForLine(
     const { costEstimated: _costEstimated, ...usage } = entry.usage;
     return { ...rest, usage };
   });
+}
+
+/**
+ * Below 1.72 an entry carries neither `focusedClass` nor
+ * `focusedExchangeAgentIds`. A host only stamps them on a subscription that
+ * asked for a Focused index, which a line below 1.72 cannot, so this is the
+ * guard and not the usual path.
+ */
+function rowSkeletonEntriesWithoutFocused(
+  entries: readonly RowSkeletonEntry[],
+  negotiated: SchemaVersion | null,
+): readonly RowSkeletonEntry[] {
+  if (chatSubscribeSupportsFocusedIndex(negotiated)) return entries;
+  if (
+    !entries.some(
+      (entry) =>
+        entry.focusedClass !== undefined ||
+        entry.focusedExchangeAgentIds !== undefined,
+    )
+  ) {
+    return entries;
+  }
+  return entries.map(
+    ({
+      focusedClass: _focusedClass,
+      focusedExchangeAgentIds: _focusedExchangeAgentIds,
+      ...rest
+    }) => rest,
+  );
+}
+
+/**
+ * Whether the negotiated line carries Focused view's own index
+ * (`CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR`): a client opens with `focused` only
+ * then, and a host answers `snapshot.focusedIndex` only then.
+ */
+export function chatSubscribeSupportsFocusedIndex(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR
+  );
 }
 
 /**
@@ -2540,6 +2587,27 @@ function projectToolCallStampsFrame(
   });
 }
 
+/** Below 1.72 a snapshot never says it is numbered in a Focused index. */
+function projectFocusedIndexFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (chatSubscribeSupportsFocusedIndex(negotiated)) return frame;
+  if (
+    frame.kind === "snapshot" &&
+    isRecord(frame.snapshot) &&
+    "focusedIndex" in frame.snapshot
+  ) {
+    const { focusedIndex: _focusedIndex, ...snapshot } = frame.snapshot;
+    return { ...frame, snapshot };
+  }
+  if (frame.kind === "indexChanged" && "derived" in frame) {
+    const { derived: _derived, ...rest } = frame;
+    return rest;
+  }
+  return frame;
+}
+
 function projectCodexGoalFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2609,7 +2677,10 @@ export function projectChatServerFrameForVersion(
                       projectHeldRecordsFrame(
                         projectHistoryFactFrame(
                           projectCodexGoalFrame(
-                            projectEnvironmentSecretsFrame(frame, negotiated),
+                            projectEnvironmentSecretsFrame(
+                              projectFocusedIndexFrame(frame, negotiated),
+                              negotiated,
+                            ),
                             negotiated,
                           ),
                           negotiated,

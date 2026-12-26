@@ -49,6 +49,7 @@ const DESKTOP: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: false,
 };
 
 /** The installed mobile app: no desktop bridges, push permission present. */
@@ -72,6 +73,7 @@ const MOBILE: SettingsAvailabilityContext = {
   soundtrackRecordingOffered: false,
   soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
+  tracyOn: false,
 };
 
 /** A desktop feature-settings bridge: only its presence gates Experimental. */
@@ -155,6 +157,9 @@ describe("settings search", () => {
       "general#general-prevent-sleep",
     );
     expect(labelsFor("dictation", DESKTOP)).toContain("Voice input");
+    // Voice for calls is drawn only while voices are offered, so its words
+    // land on its group.
+    expect(labelsFor("speaker", DESKTOP)).toContain("Messages & composer");
     expect(labelsFor("proxy", DESKTOP)).toContain("Variables & shells");
   });
 
@@ -451,6 +456,9 @@ describe("settings search", () => {
       expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
       expect(regionsFor("home tab", DESKTOP)).toContain("homeTab");
       expect(regionsFor("microphone", DESKTOP)).toContain("mic");
+      for (const query of ["call", "phone", "voice", "talk"]) {
+        expect(regionsFor(query, DESKTOP), query).toContain("call");
+      }
       // The old names reach the same regions through the registry's keywords,
       // which is what keeps a reader who learned the previous page's wording
       // from landing nowhere.
@@ -485,6 +493,7 @@ describe("settings search", () => {
       for (const [query, region] of cases) {
         expect(regionsFor(query, MOBILE), query).toContain(region);
       }
+      expect(regionsFor("call", MOBILE)).toContain("call");
       expect(regionsFor("microphone", MOBILE)).not.toContain("mic");
       expect(regionsFor("minimap", MOBILE)).not.toContain("minimap");
       expect(regionsFor("access", MOBILE)).not.toContain("access");
@@ -687,6 +696,13 @@ describe("settings search", () => {
         expect(anchorOf({ ...musicOn, soundtrackOffered: false })).toEqual([]);
       },
     );
+
+    it.each(["tracy", "beta"])("finds the Tracy row under %s", (query) => {
+      const hit = searchSettings(query, DESKTOP).find(
+        (result) => result.entry.anchor === "general-tracy",
+      );
+      expect(hit?.entry.section).toBe("general");
+    });
 
     it("offers the phone's push row on mobile and withholds it on desktop", () => {
       expect(labelsFor("push notifications", MOBILE)).toContain(

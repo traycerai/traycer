@@ -78,6 +78,13 @@ export default defineConfig((): UserConfig => {
   const rendererApp = normalizePath(
     resolve(__dirname, "src", "renderer-shell", "renderer-app.tsx"),
   );
+  // The pages a window can start on: a task, or the Start Page, whose code
+  // comes in two halves.
+  const firstPages = [
+    "src/components/epic-tabs/epic-surface.tsx",
+    "src/components/home/landing-draft-surface.tsx",
+    "src/providers/draft-surface-provider.tsx",
+  ].map((page) => normalizePath(resolve(guiAppRoot, page)));
   // Each root takes its static dependencies, except those already taken
   // by a higher-priority root. Keeping those trees together avoids splitting
   // cycles while giving Chromium several scripts to compile in parallel.
@@ -134,17 +141,30 @@ export default defineConfig((): UserConfig => {
             const chunks = Object.values(bundle).filter(
               (output) => output.type === "chunk",
             );
+            const chunkWith = (module: string): Rolldown.OutputChunk => {
+              const chunk = chunks.find((output) =>
+                output.moduleIds.includes(module),
+              );
+              if (chunk === undefined)
+                throw new Error(`The build has no file for ${module}`);
+              return chunk;
+            };
             const entry = chunks.find((chunk) => chunk.isEntry);
-            const app = chunks.find((chunk) =>
-              chunk.moduleIds.includes(rendererApp),
-            );
-            if (entry === undefined || app === undefined)
-              throw new Error("The build has no file for the page or its app");
+            if (entry === undefined)
+              throw new Error("The build has no file for the page");
+            const app = chunkWith(rendererApp);
             // The page has its own script and what that imports already.
             const onPage = staticFiles(bundle, entry);
-            const others = [...staticFiles(bundle, app)].filter(
-              (fileName) => fileName !== app.fileName && !onPage.has(fileName),
+            // The task or Start Page in front is wanted as soon as its tab is
+            // drawn: fetched only then, it queues behind everything the
+            // starting window does.
+            const others = new Set(
+              [app, ...firstPages.map(chunkWith)].flatMap((chunk) => [
+                ...staticFiles(bundle, chunk),
+              ]),
             );
+            for (const fileName of [app.fileName, ...onPage])
+              others.delete(fileName);
             const link = (fileName: string): HtmlTagDescriptor => ({
               tag: "link",
               attrs: {
@@ -158,13 +178,14 @@ export default defineConfig((): UserConfig => {
             // Fetched and compiled alongside preference IPC; the dynamic
             // import still runs them only after the preference store opens.
             // The page itself fetches the app's own file, and its script the
-            // files that one imports (`fetch-start-files.ts`).
+            // files that one imports and those of the first pages
+            // (`fetch-start-files.ts`).
             return [
               { ...link(app.fileName), injectTo: "head" },
               {
                 tag: "template",
                 attrs: { id: START_FILES_ID },
-                children: others.map(link),
+                children: [...others].map(link),
                 injectTo: "head",
               },
             ];

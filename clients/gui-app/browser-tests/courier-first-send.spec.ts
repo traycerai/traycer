@@ -27,6 +27,7 @@ declare global {
       readonly startRecording: () => void;
       readonly stopRecording: () => ReadonlyArray<FirstSendFrameSample>;
       readonly sample: () => FirstSendFrameSample;
+      readonly dropCall: () => void;
     };
   }
 }

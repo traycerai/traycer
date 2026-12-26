@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { bindingEntryToFolderIntent } from "@/lib/worktree/binding-to-intent";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
@@ -15,13 +15,15 @@ const LAST_KNOWN = "Last known";
 /**
  * A chat's computer and folders as this app last had them, to read only. Its
  * rows name no host client, so opening them asks no host. `folders` is `null`
- * for a chat of a task that has none.
+ * for a chat of a task that has none. `hostPicker` stands in the computer's
+ * place for whoever may move the chat.
  */
 export function LastKnownWorkspace(props: {
   readonly hostId: string;
   readonly folders: ReadonlyArray<LiveChatFolder> | null;
+  readonly hostPicker: ReactNode;
 }) {
-  const { hostId, folders } = props;
+  const { hostId, folders, hostPicker } = props;
   const hostLabel = useHostDirectoryEntry(hostId)?.label ?? null;
   const items = useMemo(() => folders?.map(lastKnownItem) ?? null, [folders]);
   return (
@@ -30,11 +32,12 @@ export function LastKnownWorkspace(props: {
       data-testid="last-known-workspace"
       className="flex w-full max-w-full min-w-0 flex-nowrap items-center gap-2 overflow-hidden text-ui-sm text-muted-foreground"
     >
-      {hostLabel === null ? null : (
-        <span className="min-w-0 max-w-[min(50cqw,50vw)] truncate px-1.5 py-1">
-          {hostLabel}
-        </span>
-      )}
+      {hostPicker ??
+        (hostLabel === null ? null : (
+          <span className="min-w-0 max-w-[min(50cqw,50vw)] truncate px-1.5 py-1">
+            {hostLabel}
+          </span>
+        ))}
       {items === null ? null : (
         <div className="min-w-0 flex-[0_1_auto] overflow-hidden">
           <WorkspaceSummaryTrigger

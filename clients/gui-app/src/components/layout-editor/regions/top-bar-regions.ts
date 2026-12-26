@@ -6,7 +6,10 @@ import {
 } from "@/components/layout-editor/regions/region-grammar";
 import { shownStateWord } from "@/components/layout-editor/regions/region-state-words";
 import { alwaysLive } from "@/components/layout-editor/regions/row-availability";
-import { alwaysAvailable } from "@/lib/settings/settings-availability";
+import {
+  alwaysAvailable,
+  isTracyTabRowAvailable,
+} from "@/lib/settings/settings-availability";
 
 /**
  * The Home tab's row on a phone, where there is no tab strip: what Shown still
@@ -42,7 +45,7 @@ export const TRACY_TAB_REGION: LayoutRegion<"tracyTab"> = {
   hint: null,
   keywords: ["tracy", "assistant", "bot", "tab"],
   rows: [],
-  shellGate: alwaysAvailable,
+  shellGate: isTracyTabRowAvailable,
   availability: alwaysLive,
   quickVerbs: SHOW_HIDE_VERBS,
   stateWord: shownStateWord,

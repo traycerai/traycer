@@ -80,6 +80,32 @@ describe("EmbedScroll", () => {
     },
   );
 
+  it.each([
+    { where: "on the tab's own page", sessionId: undefined, words: [] },
+    {
+      where: 'on a page that said "kept"',
+      sessionId: PAGE,
+      words: ["landed", "joined", "kept"],
+    },
+    {
+      where: 'on a page that said "unseen"',
+      sessionId: PAGE,
+      words: ["landed", "joined", "unseen"],
+    },
+  ])(
+    "passes no slop for two fingers $where, and tells their next move undivided",
+    ({ sessionId, words }) => {
+      const scroll = embedScroll("linux");
+      scroll.begin(sessionId, null);
+      scroll.tell("touchStart", [at(0, 100, 200), at(1, 200, 200)], 1, 2);
+      report(scroll, words);
+      const moved = [at(0, 100, 260), at(1, 200, 260)];
+
+      expect(scroll.pass(moved, { share: 0.5, leader: 0 }, 1.02, 2)).toBeNull();
+      expect(scroll.tell("touchMove", moved, 1.02, 2).points).toEqual(moved);
+    },
+  );
+
   it("divides the way from the last place told truly, on both axes", () => {
     const scroll = scrolling();
 
@@ -693,17 +719,17 @@ function pageOver<Dom extends { readonly document: object }>(
   const reports: string[] = [];
   const window = new Listeners();
   const turns: Array<() => void> = [];
-  class FakeMessageChannel {
-    readonly port1 = { onmessage: (): void => undefined };
-    readonly port2 = {
-      postMessage: (): void => {
-        turns.push(() => this.port1.onmessage());
-      },
-    };
-  }
+  const draws: Array<() => void> = [];
   const tabPage = {};
   const context = {
-    MessageChannel: FakeMessageChannel,
+    scheduler: {
+      postTask: (run: () => void, { priority }: { priority: string }) => {
+        if (priority !== "user-blocking")
+          throw new Error("A busy page's own turns would go first.");
+        turns.push(run);
+      },
+    },
+    requestAnimationFrame: (run: () => void) => draws.push(run),
     parent: tabPage,
     top: tabPage,
     performance: { timeOrigin: 1000 },
@@ -724,6 +750,10 @@ function pageOver<Dom extends { readonly document: object }>(
   /** The turn after an event, in which the script reads what became of it. */
   const turn = (): void => {
     for (const run of turns.splice(0)) run();
+  };
+  /** The page draws a frame. */
+  const draw = (): void => {
+    for (const run of draws.splice(0)) run();
   };
   const finger = ({ x, y }: Place) => [{ clientX: 200 + x, clientY: 200 + y }];
   /** A finger lands on `path` and goes `way`. */
@@ -772,6 +802,7 @@ function pageOver<Dom extends { readonly document: object }>(
     document: dom.document,
     emit,
     turn,
+    draw,
     finger,
     swipe,
     join,
@@ -786,6 +817,7 @@ const told = (what: string) => `${what} 1000 500`;
 const LANDED = told("landed");
 const TAKEN_AT = told("taken");
 const SCROLL = told("scroll");
+const STILL = told("still");
 const JOINED = told("joined");
 
 const UP = { x: 0, y: -50 };
@@ -1242,6 +1274,51 @@ describe("the script of an embedded page", () => {
     root.emit("scroll", { ...EVENT, target: list });
 
     expect(page.reports).toEqual([LANDED, LANDED]);
+  });
+
+  it("says with the sixth frame after Chromium took the finger that nothing scrolled", () => {
+    const page = embeddedPage(0, 1);
+    page.swipe([box(), page.document], UP);
+    page.emit("pointercancel", {});
+
+    for (let frame = 1; frame <= 5; frame += 1) page.draw();
+    expect(page.reports).toEqual([LANDED, TAKEN_AT]);
+    page.draw();
+
+    expect(page.reports).toEqual([LANDED, TAKEN_AT, STILL]);
+  });
+
+  it.each([1, 6])(
+    "says no such thing when a scroll comes with frame %i",
+    (scrollsWith) => {
+      const page = embeddedPage(0, 1);
+      const scroller = box();
+      page.swipe([scroller, page.document], UP);
+      page.emit("pointercancel", {});
+
+      for (let frame = 1; frame <= 6; frame += 1) {
+        if (frame === scrollsWith) page.scroll(scroller, ON);
+        page.draw();
+      }
+
+      expect(page.reports).toEqual([LANDED, TAKEN_AT, SCROLL]);
+    },
+  );
+
+  it("says it of the finger that was taken, though another has landed since", () => {
+    const page = embeddedPage(0, 1);
+    page.swipe([box(), page.document], UP);
+    page.emit("pointercancel", {});
+    page.emit("touchend", {});
+    page.emit("touchstart", {
+      touches: page.finger(ON),
+      timeStamp: 900,
+      composedPath: () => [box()],
+    });
+
+    for (let frame = 1; frame <= 6; frame += 1) page.draw();
+
+    expect(page.reports).toEqual([LANDED, TAKEN_AT, "landed 1000 900", STILL]);
   });
 
   it("listens once when it runs twice in a document", () => {

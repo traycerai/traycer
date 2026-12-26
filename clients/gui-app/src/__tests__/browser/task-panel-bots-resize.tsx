@@ -79,11 +79,12 @@ function SuspendList(props: { readonly active: boolean }): null {
   return null;
 }
 
+/** Every name but three fits one line beside its "…" at the specs' 220px. */
 function archivedTitle(index: number): string {
   const number = String(index).padStart(3, "0");
   if (index === 40 || index === 60 || index === 89)
-    return `Archived helper ${number} with a naturally wrapping title ${"for the weekly release notes ".repeat(5)}`;
-  return `Archived helper ${number}`;
+    return `Archived bot ${number} with a naturally wrapping title ${"for the weekly release notes ".repeat(5)}`;
+  return `Archived bot ${number}`;
 }
 
 function makeMeta(): EarlyMetaEpic {

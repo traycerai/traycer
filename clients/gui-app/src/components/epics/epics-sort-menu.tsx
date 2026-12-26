@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { ArrowDownUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +22,8 @@ interface EpicsSortMenuProps extends HistorySortAvailability {
   onChange: (next: HistorySortOption) => void;
   /** The trigger as an icon alone, where a row has no room for the sort's name. */
   readonly compact: boolean;
+  /** Menu items of the list's own, drawn under the sorts; `null` for none. */
+  readonly viewItems: ReactNode;
 }
 
 export function EpicsSortMenu(props: EpicsSortMenuProps) {
@@ -64,6 +67,12 @@ export function EpicsSortMenu(props: EpicsSortMenuProps) {
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        {props.viewItems === null ? null : (
+          <>
+            <DropdownMenuSeparator />
+            {props.viewItems}
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

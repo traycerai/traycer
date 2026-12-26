@@ -19,7 +19,7 @@ import {
 export type NeedsYouReason = "approval" | "reply" | "secret";
 
 /**
- * One agent prompt waiting on the person: the Notifications drawer's Needs you group, its
+ * One agent prompt waiting on the person: the notification center's Needs you group, its
  * count, and the Activity view's Needs you block all read this.
  */
 export interface NeedsYouItem {
@@ -105,6 +105,18 @@ export function needsYouItemChatId(item: NeedsYouItem): string | null {
 }
 
 /**
+ * The bot a worker's prompt says the worker was started under, as its host
+ * filed it; `null` for a bot's or thread's own prompt and where the prompt
+ * names no bot.
+ */
+export function needsYouItemWorkerBot(
+  item: NeedsYouItem,
+): { readonly chatId: string; readonly title: string } | null {
+  const sender = item.row.chatSender ?? null;
+  return sender !== null && sender.chatKind === "agent" ? sender.bot : null;
+}
+
+/**
  * The prompts grouped by the task they belong to, in the order given. An item
  * that names no task is in no group. The strip's task rows read their
  * prompts through this.
@@ -160,7 +172,8 @@ const needsYouItem = weakMapMemoize(function needsYouItem(
  * "Untitled agent". An agent's name that only repeats its task's is dropped:
  * the task already says it. A row that says who it is from names its chat as
  * the row's body does: the bot, the thread with its bot, or the worker, with
- * "Bot", "Thread" or "Worker" for one with no name of its own.
+ * "Bot", "Thread" or "Worker" for one with no name of its own. A bot keeps a
+ * name that repeats its task's: "Bot" in its place would name nobody.
  */
 export function withLiveTitles(
   item: NeedsYouItem,
@@ -197,7 +210,11 @@ function itemChatName(
   taskTitle: string,
 ): string | null {
   if (sender !== null) {
-    return hostNotificationSenderContext(sender, name, taskTitle);
+    return hostNotificationSenderContext(
+      sender,
+      name,
+      sender.chatKind === "bot" ? null : taskTitle,
+    );
   }
   // The line sits right under its task's title: it never repeats the task.
   return name === taskTitle ? null : name;

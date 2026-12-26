@@ -55,6 +55,7 @@ function contextFor(shell: Shell): LayoutFormContext {
       soundtrackRecordingOffered: false,
       soundtrackSetPiecesOffered: false,
       soundtrackOn: false,
+      tracyOn: false,
       ...shell,
     },
     facts: { voiceInputEnabled: true },
@@ -150,7 +151,7 @@ describe("the composer toolbar's lists on the phone layout", () => {
     expect(orderGroupHeaded("toolbarRight", false)).toBe(true);
   });
 
-  it("are the phone's own fixed members: Attach image, then the label-less Model chip and the microphone", () => {
+  it("are the phone's own fixed members: Attach image, then the label-less Model chip, the microphone and Call", () => {
     const context = contextFor(NARROW_BROWSER);
     expect(toolbarMembers("toolbarLeft", true, context)).toEqual([
       "attachImage",
@@ -158,6 +159,7 @@ describe("the composer toolbar's lists on the phone layout", () => {
     expect(toolbarMembers("toolbarRight", true, context)).toEqual([
       "model",
       "mic",
+      "call",
     ]);
   });
 
@@ -174,7 +176,7 @@ describe("the composer toolbar's lists on the phone layout", () => {
   it("leave the microphone out of the installed app, which refuses dictation", () => {
     expect(
       toolbarMembers("toolbarRight", true, contextFor(INSTALLED_APP)),
-    ).toEqual(["model"]);
+    ).toEqual(["model", "call"]);
   });
 });
 

@@ -3,7 +3,7 @@ import { isKnownInterviewDisplayToolName } from "@traycer/protocol/host/agent/gu
 import { isRoutingCancellationNotice } from "@/stores/chats/hidden-transcript-notices";
 import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
 import { isCourierLine } from "@/components/courier/courier-lines";
-import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
+import type { MessageSegment } from "@/stores/composer/chat-store";
 
 /**
  * # One long agent turn, drawn as several list items
@@ -268,30 +268,4 @@ export function assistantTurnPartIndexOfSegment(
     0,
     ranges.findIndex((range) => at >= range.from && at < range.to),
   );
-}
-
-/**
- * The key of the part of `message`, whose part 0 is `ownerKey`, that now
- * draws the segment a saved part key `savedKey` hangs off, when that is
- * another part: a line that came to lead the turn starts no part of its own,
- * so a part once cut after it is part of the first one now. `null` when the
- * key names no part of this turn, the turn no longer carries the segment, or
- * the part is unchanged.
- */
-export function movedAssistantTurnPartKey(
-  savedKey: string,
-  ownerKey: string,
-  message: ChatMessage,
-): string | null {
-  if (message.role !== "assistant") return null;
-  if (!savedKey.startsWith(`${ownerKey}#`)) return null;
-  const segmentId = savedKey.slice(ownerKey.length + 1);
-  const { segments } = message;
-  if (!segments.some((segment) => segment.id === segmentId)) return null;
-  const key = assistantTurnPartKey(
-    ownerKey,
-    assistantTurnPartCuts(segments),
-    assistantTurnPartIndexOfSegment(segments, segmentId),
-  );
-  return key === savedKey ? null : key;
 }

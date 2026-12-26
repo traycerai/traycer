@@ -158,6 +158,7 @@ function rigWithState(
     session,
     sink,
     getCurrentUserId: () => "viewer",
+    servingHostId: () => "host-serving",
     divergentRoomIds: () => [],
     isDisposed: () => false,
     commandIdFactory: { next: () => "adoption-command" },

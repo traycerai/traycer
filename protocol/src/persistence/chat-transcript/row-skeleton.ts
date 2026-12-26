@@ -262,5 +262,51 @@ export const rowSkeletonEntrySchemaV153 = lazySchema(() =>
     personReaction: z.literal(true).optional(),
   }),
 );
-/** An entry as the builder makes it: the 1.53 shape, flag included. */
-export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV153>;
+
+/**
+ * How Focused view treats a row, as an index entry says it on
+ * `chat.subscribe@1.72`:
+ *
+ * - `drawn`, `full`, `decoration`: the row is listed and drawn.
+ * - `pending`: listed; the app decides from the loaded row, as it does today
+ *   (a row of a turn that is still running, a card that is still settling).
+ * - `exchange`: listed; drawn only when one of `focusedExchangeAgentIds` is a
+ *   sibling bot of this chat, and hidden without a load otherwise. Who the
+ *   siblings are is the task's live state, which only the app holds.
+ * - `none`: Focused does not draw the row. Such a row is not in a Focused index
+ *   at all, except one that was listed and then settled as hidden: it keeps its
+ *   position with this class so that no position moves.
+ */
+export const ROW_SKELETON_FOCUSED_CLASSES = [
+  "drawn",
+  "full",
+  "decoration",
+  "pending",
+  "exchange",
+  "none",
+] as const;
+export type RowSkeletonFocusedClass =
+  (typeof ROW_SKELETON_FOCUSED_CLASSES)[number];
+
+/**
+ * The skeleton entry `chat.subscribe@1.72` ships: 1.53's, plus what Focused
+ * view needs to list a row without loading it. Both fields are absent on a
+ * subscription that did not ask for a Focused index, and the host strips them
+ * below 1.72 (`CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR`).
+ */
+export const rowSkeletonEntrySchemaV172 = lazySchema(() =>
+  rowSkeletonEntrySchemaV153.extend({
+    focusedClass: z.enum(ROW_SKELETON_FOCUSED_CLASSES).optional(),
+    /**
+     * The agents whose being a sibling bot of this chat makes the row drawn.
+     * Beside `exchange` that is the whole answer. It may also stand beside
+     * `decoration` and `pending` (a row that holds a reaction mark or an open
+     * question and a send to another bot): with a sibling among them the row
+     * is drawn, without one it loads as that class does. Never beside
+     * `drawn`, `full` or `none`.
+     */
+    focusedExchangeAgentIds: z.array(z.string().min(1)).optional(),
+  }),
+);
+/** An entry as the builder makes it: the 1.72 shape, optional fields included. */
+export type RowSkeletonEntry = z.infer<typeof rowSkeletonEntrySchemaV172>;

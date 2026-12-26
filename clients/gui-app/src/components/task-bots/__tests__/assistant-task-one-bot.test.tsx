@@ -206,7 +206,7 @@ function olderComputerClone(epicId: string): boolean {
   return screen.queryByTestId("chat-older-computer-clone") !== null;
 }
 
-function botMenuDelete(epicId: string): boolean {
+function botMenuIds(epicId: string): ReadonlyArray<string> {
   recordNegotiatedHostMethods("host-1", ["epic.setChatArchived"]);
   const { handle } = newEmptyEpicSession(epicId, "host-1");
   let ids: ReadonlyArray<string> = [];
@@ -233,8 +233,7 @@ function botMenuDelete(epicId: string): boolean {
       />
     </EpicSessionContext>,
   );
-  expect(ids).toContain("archive-bot");
-  return ids.includes("delete-bot");
+  return ids;
 }
 
 interface AssistantTaskEntry {
@@ -251,7 +250,14 @@ const ENTRIES: ReadonlyArray<AssistantTaskEntry> = [
     offered: subagentContinueAsChat,
   },
   { name: "Clone for an older computer", offered: olderComputerClone },
-  { name: "Delete in the bot's menu", offered: botMenuDelete },
+  {
+    name: "Archive in the bot's menu",
+    offered: (epicId) => botMenuIds(epicId).includes("archive-bot"),
+  },
+  {
+    name: "Delete in the bot's menu",
+    offered: (epicId) => botMenuIds(epicId).includes("delete-bot"),
+  },
 ];
 
 beforeEach(() => {

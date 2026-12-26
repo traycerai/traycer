@@ -1,3 +1,7 @@
+import {
+  isReplyBubble,
+  isUnreadReply,
+} from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
 import { requestStampOf } from "@/components/chat/segments/request-answer-links";
@@ -8,6 +12,7 @@ import {
   courierLineOpensRun,
   courierLocalDay,
   courierRowTime,
+  courierSegmentTime,
   laterTime,
   type CourierDayWalk,
 } from "@/components/courier/courier-transcript-projection";
@@ -33,9 +38,9 @@ import { shallow } from "zustand/shallow";
  * the bot's and the person's, carries its own time; a run that ends on a card
  * rather than a bubble shows its time under that card.
  *
- * In a chat where another person wrote too, each person's messages are their
- * own run, and every run of the bot or of another person opens with that
- * author's face.
+ * In a team environment's chat where another person wrote too, each person's
+ * messages are their own run, and every run of the bot or of another person
+ * opens with that author's face.
  */
 export interface CourierThreadMarks {
   /** List key of each message's first item that opens a day, with its label. */
@@ -51,8 +56,9 @@ export interface CourierThreadMarks {
    */
   readonly afterRunEnd: ReadonlySet<string>;
   /**
-   * Whether another person wrote in the chat: a member other than the viewer,
-   * or someone in Slack. Only then does a run show who wrote it.
+   * Whether the chat is a team environment's and another person wrote in it: a
+   * member other than the viewer, or someone in Slack. Only then, or in a
+   * conversation between two chats, does a run show who wrote it.
    */
   readonly group: boolean;
   /** List key of the item each run of the bot or of another person opens on. */
@@ -78,8 +84,8 @@ export interface CourierThreadMarks {
    *  loaded. */
   readonly unreadCount: number;
   /**
-   * Rows that are not loaded stand after everything known to be seen, so
-   * they may hold more that is new: `unreadCount` is then a floor.
+   * An unloaded row may hold a later send even when a row below it is
+   * already seen. The loaded count then gives only a lower bound.
    */
   readonly unreadMore: boolean;
 }
@@ -138,6 +144,12 @@ export interface CourierMarksContext {
   readonly unseen: CourierUnseen | null;
   /** When the greeting drawn above the first message was sent; `null` for none. */
   readonly greetedAt: number | null;
+  /**
+   * Whether a team environment owns the chat. A person's own chat is never a
+   * group chat, whoever wrote in it: a fork keeps the senders of the messages
+   * it copied.
+   */
+  readonly teamChat: boolean;
   /**
    * Whether this chat already showed another person's message, which may no
    * longer be among the rows the list holds.
@@ -230,11 +242,6 @@ function isRequestItem(segment: MessageSegment): boolean {
     default:
       return false;
   }
-}
-
-/** The text blocks a bot's turn draws as bubbles. */
-function isBubble(segment: MessageSegment): boolean {
-  return segment.kind === "text" && segment.browserSession === undefined;
 }
 
 /**
@@ -464,36 +471,23 @@ function walkTurn(
     const at = courierItemTime(segment, floor);
     floor = at;
     run.time = at;
-    run.endsOnBubble = isBubble(segment);
+    run.endsOnBubble = isReplyBubble(segment);
     run.endsOnRequest = isRequestItem(segment);
-    if (isBubble(segment)) {
+    if (isReplyBubble(segment)) {
       placeTime(
         marks.botBubbleTime,
         courierSegmentKey(message.id, segment.id),
         at,
       );
-      if (isUnseen(walk.unseen, at)) {
+      if (isUnreadReply(walk.unseen, courierSegmentTime(segment) ?? at)) {
         marks.unreadFrom ??= rowKey;
         marks.unreadCount += 1;
-      } else if (isSeen(walk.unseen, at)) {
-        marks.unreadMore = false;
       }
     }
   }
   run.messageId = message.id;
   run.running = message.runState !== null;
   run.anchor = rowKey;
-}
-
-/** Whether a bubble sent at `at` is one the person had not seen. */
-function isUnseen(unseen: CourierUnseen | null, at: number): boolean {
-  return unseen !== null && at > unseen.after && at <= unseen.upTo;
-}
-
-/** Sent by the time the person last saw the conversation: so was everything
- *  before it. */
-function isSeen(unseen: CourierUnseen | null, at: number): boolean {
-  return unseen !== null && at <= unseen.after;
 }
 
 /**
@@ -532,8 +526,9 @@ function walkPersonRow(
 }
 
 /**
- * Whether the rows are drawn as a group chat: shown as one before, a
- * conversation between two chats, or with another person's message here.
+ * Whether the rows are drawn as a group chat: a conversation between two
+ * chats, or a team environment's chat with another person's message, here or
+ * shown before.
  */
 function isGroupChat(
   rows: ReadonlyArray<TranscriptListRow>,
@@ -541,9 +536,9 @@ function isGroupChat(
   authorship: Authorship,
 ): boolean {
   return (
-    context.group ||
     context.authors !== null ||
-    rows.some((row) => isOtherPersonRow(row, authorship))
+    (context.teamChat &&
+      (context.group || rows.some((row) => isOtherPersonRow(row, authorship))))
   );
 }
 
@@ -633,7 +628,6 @@ export function courierThreadMarks(
       marks.runEnd.add(row.key);
       continue;
     }
-    if (isSeen(walk.unseen, at)) marks.unreadMore = false;
     const side = marks.group ? personSide(message, authorship) : "you";
     walkPersonRow(
       walk,

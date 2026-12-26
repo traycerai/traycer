@@ -1,3 +1,4 @@
+import { useSavedModelName } from "@/components/chat/chat-model-label";
 import { useStore } from "zustand";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
@@ -34,7 +35,14 @@ import {
   type ReasoningLevel,
   type ReasoningLevelOption,
 } from "@/components/home/data/landing-options";
-import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
+import {
+  useDeferredStart,
+  useListActivity,
+  useSurfaceActivity,
+} from "@/components/home/composer/surface-activity-hooks";
+import { ListsAskedApartContext } from "@/components/home/composer/surface-activity-context-internal";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import {
   chipModelName,
   type ComposerToolbarStore,
@@ -482,6 +490,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     embedding,
   } = props;
   const activityEnabled = useSurfaceActivity();
+  const lists = useListActivity(activityEnabled);
+  const presence = useSurfacePresence(activityEnabled);
   const paneActivationFocusIntent = usePaneActivationFocusIntent();
   const tileId = useComposerTileId();
   const hostStarting = useLandingModelPickerHostStarting(embedding, tileId);
@@ -575,12 +585,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const { openSettings } = useSystemTabModalActions();
 
   useEffect(() => {
-    if (activityEnabled || !visibleOpen) return;
-    return runAfterPaneActivationFocusIntent(
-      paneActivationFocusIntent,
-      closeOnly,
+    if (!visibleOpen) return;
+    return presence.whileAway(() =>
+      runAfterPaneActivationFocusIntent(paneActivationFocusIntent, closeOnly),
     );
-  }, [activityEnabled, closeOnly, paneActivationFocusIntent, visibleOpen]);
+  }, [closeOnly, paneActivationFocusIntent, presence, visibleOpen]);
 
   // The composer's target host, resolved ONCE here and threaded into every
   // catalog/provider read below. `useHostClientForHostId` pins a non-null id
@@ -593,14 +602,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     runTargetClient?.getActiveHostId() ??
     runTargetHostId ??
     UNKNOWN_HOST_PLACEHOLDER;
-  const harnessesQuery = useGuiHarnessesQueryForClient(runTargetClient, {
-    enabled: activityEnabled,
-    subscribed: activityEnabled,
-  });
-  const providersQuery = useProvidersListForClient(runTargetClient, {
-    enabled: activityEnabled,
-    subscribed: activityEnabled,
-  });
+  const harnessesQuery = useGuiHarnessesQueryForClient(runTargetClient, lists);
+  const providersQuery = useProvidersListForClient(runTargetClient, lists);
   const newerSignedInHarnessIds = useMemo(
     () =>
       new Set(
@@ -682,7 +685,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const createProfileClient = useHostClientForHostId(createProfileHostId);
   const createProfileProvidersQuery = useProvidersListForClient(
     createProfileClient,
-    { enabled: activityEnabled, subscribed: activityEnabled },
+    lists,
   );
   const createProfileStateByHarnessId = useMemo(
     () =>
@@ -732,8 +735,8 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     null,
     {
       profileId: selection.profileId,
-      enabled: selectedHarnessRefetchGate,
-      subscribed: activityEnabled,
+      enabled: useListActivity(selectedHarnessRefetchGate).enabled,
+      subscribed: lists.subscribed,
     },
   );
   // Traycer, OpenRouter and Hugging Face fetch their model catalogs over
@@ -782,10 +785,12 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   const selectedModelsQueryRef = useRef(selectedModelsQuery);
   const selectedCommandsQueryRef = useRef(selectedCommandsQuery);
   const selectedHarnessRefetchGateRef = useRef(selectedHarnessRefetchGate);
+  const presenceRef = useRef(presence);
   useEffect(() => {
     selectedModelsQueryRef.current = selectedModelsQuery;
     selectedCommandsQueryRef.current = selectedCommandsQuery;
     selectedHarnessRefetchGateRef.current = selectedHarnessRefetchGate;
+    presenceRef.current = presence;
   });
   // Shared by both intent effects below - a stable identity (empty deps) so
   // listing it as an effect dependency never itself retriggers them. Kept as
@@ -801,6 +806,9 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // `listCommands` does).
   const runSelectedHarnessIntentRefetch = useCallback(() => {
     if (!selectedHarnessRefetchGateRef.current) return;
+    // The gate stays open behind the screen, where a chat's saved settings can
+    // still move the selection.
+    if (!presenceRef.current.isOnScreen()) return;
     const models = selectedModelsQueryRef.current;
     if (
       harnessCatalogEntryNeedsRefresh({
@@ -928,8 +936,16 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   });
   const selectedModels = selected.models;
   const modelsPending = selected.pending;
+  const savedModelName = useSavedModelName({
+    edited: useStore(store, (s) => s.pendingSettingsEmit),
+    selection,
+    raw: useStore(store, (s) => s.values.selection),
+    target: targetHostId,
+    catalog: selectedModelsQuery.data,
+    placeholder: selectedModelsQuery.isPlaceholderData,
+  });
   const heldModelName = useStore(store, (s) =>
-    s.sandboxRunTarget === null ? "" : chipModelName(s),
+    s.sandboxRunTarget === null ? savedModelName : chipModelName(s),
   );
   const harnessesPending = harnessesQueryPending(
     readsTarget,
@@ -1847,11 +1863,62 @@ function hasNoReasoningLevels(
 }
 
 function HarnessModelPickerSurface(props: HarnessModelPickerProps) {
-  return props.presentation ? (
-    <PresentationHarnessModelPicker {...props} />
-  ) : (
-    <HarnessModelPickerImpl {...props} />
+  const askedApart = use(ListsAskedApartContext);
+  if (props.presentation) return <PresentationHarnessModelPicker {...props} />;
+  return (
+    <>
+      <HarnessModelPickerImpl {...props} />
+      {askedApart ? <HarnessModelPickerListReads {...props} /> : null}
+    </>
   );
+}
+
+/**
+ * Asks for the lists a closed picker shows, for one that only follows them
+ * (`useListActivity`); what an open one browses it asks for itself. After the
+ * picker, for the reason `ChatComposerListReads` stands after its box.
+ */
+function HarnessModelPickerListReads(props: HarnessModelPickerProps) {
+  const { store, runTargetHostId } = props;
+  const activityEnabled = useSurfaceActivity();
+  const visible = usePaneVisible();
+  const active = useDeferredStart(activityEnabled && visible);
+  const lists = { enabled: active, subscribed: active };
+  const runTargetClient = useHostClientForHostId(runTargetHostId);
+  const selection = useStore(store, (s) => s.selection);
+  const sandboxPick = useSandboxTraycerPick(store, selection.harnessId);
+  const harnesses = useGuiHarnessesQueryForClient(runTargetClient, lists);
+  useProvidersListForClient(runTargetClient, lists);
+  useProvidersListForClient(
+    useHostClientForHostId(props.createProfileHostId),
+    lists,
+  );
+  const listsHarness = embeddingSeams(props.embedding).listsHarness;
+  const selected = harnesses.data?.harnesses.find(
+    (harness) => harness.id === selection.harnessId,
+  );
+  const selectedAvailable =
+    selected?.available === true &&
+    (listsHarness === null || listsHarness(selected));
+  const readsTarget = useUnlessAsleep(
+    runTargetClient?.getActiveHostId() ??
+      runTargetHostId ??
+      UNKNOWN_HOST_PLACEHOLDER,
+    active,
+  );
+  useGuiHarnessModelsQueryForClient(
+    runTargetClient,
+    selection.harnessId,
+    null,
+    {
+      profileId: selection.profileId,
+      enabled:
+        readsTarget &&
+        hostAnswersSelectedHarness(selectedAvailable, sandboxPick),
+      subscribed: active,
+    },
+  );
+  return null;
 }
 export const HarnessModelPicker = memo(HarnessModelPickerSurface);
 

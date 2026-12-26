@@ -470,14 +470,18 @@ export function sandboxSettingsProgress(
 /** The translated setup failure, absent once settings apply or before a report. */
 export function sandboxGuestConfigFailure(
   summary: SandboxSummary,
+  canStop: boolean,
 ): string | null {
   return summary.guestConfigured === false
-    ? sandboxGuestConfigFailureReason(summary.guestConfigFailureReason)
+    ? sandboxGuestConfigFailureReason(summary.guestConfigFailureReason, canStop)
     : null;
 }
 
 /** Setup reasons are diagnostic tokens; the banner and repair result share copy. */
-export function sandboxGuestConfigFailureReason(reason: string | null): string {
+export function sandboxGuestConfigFailureReason(
+  reason: string | null,
+  canStop: boolean,
+): string {
   switch (reason) {
     case "guest-config":
       return "Sandbox settings couldn't be applied.";
@@ -488,7 +492,9 @@ export function sandboxGuestConfigFailureReason(reason: string | null): string {
     case "disk-full":
       return "This sandbox's disk is full. Agents can't start here until you free up space.";
     case "outside-service":
-      return "The host runs outside its service. Restart it with `traycer host restart`.";
+      return canStop
+        ? "The host runs outside its service. Save your work, then stop the sandbox and start it again."
+        : "The host runs outside its service.";
     default:
       return "Settings did not apply. Agents can't start here until they do.";
   }

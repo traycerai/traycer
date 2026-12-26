@@ -4,7 +4,10 @@ import type {
   GuiAgentCommandOption,
   GuiHarnessId,
 } from "@traycer/protocol/host/index";
-import { useGuiHarnessCommandsQuery } from "@/hooks/harnesses/use-gui-harness-catalog";
+import {
+  useGuiHarnessCommandsQuery,
+  type QueryActivityOptions,
+} from "@/hooks/harnesses/use-gui-harness-catalog";
 import type { HostRpcRegistry } from "@/lib/host";
 import { rankSlashCommands } from "@/lib/composer/slash-command-ranking";
 import type {
@@ -50,15 +53,23 @@ export function useSlashCommands(
   query: string,
   params: UseSlashCommandsParams,
 ): UseSlashCommandsResult {
+  return useSlashCommandsRead(query, params, {
+    enabled: params.enabled,
+    subscribed: params.enabled,
+  });
+}
+
+/** {@link useSlashCommands}, following a catalog that another reader asks for. */
+export function useSlashCommandsRead(
+  query: string,
+  params: UseSlashCommandsParams,
+  activity: QueryActivityOptions,
+): UseSlashCommandsResult {
   const commandsQuery = useGuiHarnessCommandsQuery(
     params.hostClient,
     params.harnessId,
     params.workingDirectories,
-    {
-      profileId: params.profileId,
-      enabled: params.enabled,
-      subscribed: params.enabled,
-    },
+    { profileId: params.profileId, ...activity },
   );
   const trimmed = query.trim();
   const localCommands = params.localCommands;

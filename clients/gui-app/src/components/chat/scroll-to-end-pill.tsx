@@ -9,12 +9,6 @@ import {
 import { cn } from "@/lib/utils";
 import type { ScrollToEndPillState } from "@/components/chat/chat-scroll-to-end-pill-state";
 
-/**
- * Whether the arrow carries a dot while a reply arrived below the reader.
- * Turn it off here and the arrow looks the same in every state.
- */
-const SHOW_NEW_REPLY_DOT: boolean = true;
-
 function scrollToEndPillLabel(state: ScrollToEndPillState): string {
   switch (state.kind) {
     case "streaming":
@@ -111,7 +105,7 @@ export function ScrollToEndPill({
             aria-hidden
             data-testid="scroll-to-end-pill-arrow"
           />
-          {SHOW_NEW_REPLY_DOT && state.kind === "new-reply" ? (
+          {state.kind === "new-reply" ? (
             <span
               aria-hidden
               data-testid="scroll-to-end-pill-new-reply-dot"

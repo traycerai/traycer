@@ -58,6 +58,15 @@ import {
  * computer runs an older Traycer is not, though it states its kind.
  */
 
+const assistant = vi.hoisted(() => ({ task: false }));
+vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-is-assistant-task")
+  >()),
+  useIsAssistantTask: (epicId: string | null) =>
+    assistant.task && epicId === EPIC_ID,
+}));
+
 const EPIC_ID = "epic-bubble-thread";
 const HOST = "host-bubble";
 const BOT = "bot-1";
@@ -73,6 +82,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanup();
   useChatDrafts.setState(new Map(), true);
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -160,6 +170,14 @@ describe("a bot's bubble's actions", () => {
 });
 
 describe("a bot's bubble", () => {
+  it("offers no Create thread in the assistant task", () => {
+    assistant.task = true;
+    renderBubble(null);
+
+    expect(screen.getByRole("button", { name: "Reply" })).not.toBeNull();
+    expect(offersCreateThread()).toBe(false);
+  });
+
   it("offers Create thread while the bot is a stated bot a person may write to", () => {
     renderBubble(null);
 

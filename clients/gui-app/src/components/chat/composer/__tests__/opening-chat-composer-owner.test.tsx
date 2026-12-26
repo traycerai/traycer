@@ -1,18 +1,20 @@
-import { useLayoutEffect, use, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, use, type ReactNode } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
+import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { ComposerStartupTileContext } from "../composer-startup-text-context";
-import { RestoredComposerContext } from "../restored-chat-composer-context";
+import { OpeningComposerContext } from "../opening-chat-composer-context";
 import {
   ChatComposerInSlot,
   OpeningChatComposerOwner,
   type OpeningComposerPreLive,
-} from "../restored-chat-composer";
+} from "../opening-chat-composer";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import type { ChatComposerProps } from "../chat-composer";
-import type { RestoredComposerOwner } from "../restored-chat-composer-context";
+import type { OpeningComposerOwner } from "../opening-chat-composer-context";
 
 /**
  * A new task's early message box ends for good when the live chat registers
@@ -20,14 +22,28 @@ import type { RestoredComposerOwner } from "../restored-chat-composer-context";
  * chat draws its lower rows with no box among them.
  */
 
+/** Each time the box's work with the screen started and stopped. */
+const boxWork = vi.hoisted((): string[] => []);
+
 vi.mock("../chat-composer", () => ({
-  ChatComposer: (props: ChatComposerProps) => (
-    <div
-      data-chat-composer={
-        props.activeTurnStatus === "running" ? "early" : "live"
-      }
-    />
-  ),
+  ChatComposer: (props: ChatComposerProps) => {
+    const presence = useSurfacePresence(true);
+    useEffect(
+      () =>
+        presence.during(() => {
+          boxWork.push("starts");
+          return () => boxWork.push("stops");
+        }),
+      [presence],
+    );
+    return (
+      <div
+        data-chat-composer={
+          props.activeTurnStatus === "running" ? "early" : "live"
+        }
+      />
+    );
+  },
 }));
 
 const HOST_ID = "host-opening-owner";
@@ -43,7 +59,7 @@ const PRE_LIVE: OpeningComposerPreLive = {
   workspaceControls: null,
   onSubmitMessage: null,
   topSpacing: "normal",
-  restoredDraft: undefined,
+  openingDraft: undefined,
   sendDisabled: false,
   sendDisabledHint: null,
   sendDisabledNotice: "toast",
@@ -87,10 +103,10 @@ const LIVE_INPUT: ChatComposerProps = {
   restingSandbox: null,
 };
 
-const seen: { owner: RestoredComposerOwner | null } = { owner: null };
+const seen: { owner: OpeningComposerOwner | null } = { owner: null };
 
 function OwnerProbe(): ReactNode {
-  const owner = use(RestoredComposerContext);
+  const owner = use(OpeningComposerContext);
   useLayoutEffect(() => {
     seen.owner = owner;
   });
@@ -101,8 +117,8 @@ function LiveBox(): ReactNode {
   return <ChatComposerInSlot {...LIVE_INPUT} />;
 }
 
-function mount(withLiveBox: boolean) {
-  return render(
+function openingChat(withLiveBox: boolean): ReactNode {
+  return (
     <TabHostContext value={HOST_ID}>
       <ComposerStartupTileContext value={TILE}>
         <OpeningChatComposerOwner
@@ -119,11 +135,15 @@ function mount(withLiveBox: boolean) {
           {withLiveBox ? <LiveBox /> : null}
         </OpeningChatComposerOwner>
       </ComposerStartupTileContext>
-    </TabHostContext>,
+    </TabHostContext>
   );
 }
 
-function ownerNow(): RestoredComposerOwner {
+function mount(withLiveBox: boolean) {
+  return render(openingChat(withLiveBox));
+}
+
+function ownerNow(): OpeningComposerOwner {
   if (seen.owner === null) throw new Error("the owner was not read");
   return seen.owner;
 }
@@ -142,6 +162,26 @@ afterEach(() => {
 });
 
 describe("OpeningChatComposerOwner's early box", () => {
+  it("goes on with its work as the live chat arrives, and stops when its task leaves the screen", () => {
+    boxWork.length = 0;
+    const task = (visible: boolean, live: boolean): ReactNode => (
+      <KeptSurface visible={visible} focused={visible}>
+        {openingChat(live)}
+      </KeptSurface>
+    );
+    const view = render(task(true, false));
+    view.rerender(task(true, true));
+    expect(
+      document.querySelector('[data-chat-composer="live"]'),
+    ).not.toBeNull();
+    expect(boxWork).toEqual(["starts"]);
+
+    view.rerender(task(false, true));
+    expect(boxWork).toEqual(["starts", "stops"]);
+    view.rerender(task(true, true));
+    expect(boxWork).toEqual(["starts", "stops", "starts"]);
+  });
+
   it("is drawn while nothing has ruled it out", () => {
     const { container } = mount(false);
 
@@ -152,20 +192,10 @@ describe("OpeningChatComposerOwner's early box", () => {
     const { container } = mount(false);
 
     act(() => {
-      ownerNow().settle(false);
+      ownerNow().lowerRowsDrawn();
     });
 
     expect(earlyBoxes(container)).toBe(0);
-  });
-
-  it("stays through a verdict that leaves the chat writable", () => {
-    const { container } = mount(false);
-
-    act(() => {
-      ownerNow().settle(true);
-    });
-
-    expect(earlyBoxes(container)).toBe(1);
   });
 
   it("ends for good when the live chat draws its lower rows with no box", () => {

@@ -1238,8 +1238,9 @@ export class DesktopStateStore {
 
   /**
    * The same lookup for a retired staged source. While a window write is
-   * queued or running, only an active retirement or confirmation may prove
-   * it, and only if the batch in flight saves it retired.
+   * queued or running, only a `busy-file` caller (an active retirement,
+   * confirmation or driver proof) may prove it, and only if the batch in
+   * flight saves it retired.
    */
   lookupRetiredLandingSource(
     accountId: string,

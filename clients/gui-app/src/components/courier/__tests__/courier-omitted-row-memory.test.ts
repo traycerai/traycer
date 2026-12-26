@@ -17,6 +17,7 @@ import {
   span,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { WorkerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
 
@@ -422,6 +423,7 @@ describe("extendVisibleOrdinalRangeForHydratedOmittedRows", () => {
         sandboxLineEnd: 0,
         transcript,
         dependentOmittedRowIds: new Set(["row-2", "row-4"]),
+        exchangePeers: NO_EXCHANGE_PEERS,
       }),
     ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
 
@@ -433,6 +435,7 @@ describe("extendVisibleOrdinalRangeForHydratedOmittedRows", () => {
         sandboxLineEnd: 0,
         transcript,
         dependentOmittedRowIds: new Set(["row-1", "row-2"]),
+        exchangePeers: NO_EXCHANGE_PEERS,
       }),
     ).toEqual({ fromOrdinal: 0, toOrdinal: 2 });
 
@@ -444,6 +447,7 @@ describe("extendVisibleOrdinalRangeForHydratedOmittedRows", () => {
         sandboxLineEnd: 3,
         transcript,
         dependentOmittedRowIds: new Set(),
+        exchangePeers: NO_EXCHANGE_PEERS,
       }),
     ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
 
@@ -455,8 +459,68 @@ describe("extendVisibleOrdinalRangeForHydratedOmittedRows", () => {
         sandboxLineEnd: 5,
         transcript: { ...transcript, skeleton: [], skeletonComplete: false },
         dependentOmittedRowIds: new Set(),
+        exchangePeers: NO_EXCHANGE_PEERS,
       }),
     ).toEqual({ fromOrdinal: 0, toOrdinal: 3 });
+  });
+});
+
+describe("a visible line over a row the Focused index leaves out", () => {
+  const PEERS: CourierExchangePeers = new Map([["thread-1", "thread-1"]]);
+
+  /** A line on row 0 that took in row 2's sandbox, past an unloaded row 1. */
+  function extended(
+    between: Partial<RowSkeletonEntry>,
+    focused: TranscriptWindow["focused"],
+    exchangePeers: CourierExchangePeers,
+  ) {
+    return extendVisibleOrdinalRangeForHydratedOmittedRows({
+      range: { fromOrdinal: 0, toOrdinal: 1 },
+      nextDrawnOrdinal: Number.POSITIVE_INFINITY,
+      sandboxLineEnd: 3,
+      transcript: {
+        ...windowOf({
+          rowCount: 3,
+          spans: [span(0, ["row-0"]), span(2, ["row-2"])],
+          skeleton: [
+            assistantSkeleton("row-0", "d-0", 10),
+            { ...assistantSkeleton("row-1", "d-1", 20), ...between },
+            assistantSkeleton("row-2", "d-2", 30),
+          ],
+          skeletonComplete: true,
+          invalidated: false,
+        }),
+        focused,
+      },
+      dependentOmittedRowIds: new Set(),
+      exchangePeers,
+    });
+  }
+
+  const exchange: Partial<RowSkeletonEntry> = {
+    focusedClass: "exchange",
+    focusedExchangeAgentIds: ["thread-1"],
+  };
+
+  it.each([
+    ["a `none` row", { focusedClass: "none" } as const],
+    ["an exchange with no peer", exchange],
+  ])("reaches the loaded row past %s", (_case, between) => {
+    expect(extended(between, { ruleVersion: 1 }, NO_EXCHANGE_PEERS)).toEqual({
+      fromOrdinal: 0,
+      toOrdinal: 3,
+    });
+    expect(extended(between, null, NO_EXCHANGE_PEERS)).toEqual({
+      fromOrdinal: 0,
+      toOrdinal: 1,
+    });
+  });
+
+  it("stops at an unloaded exchange with a peer, which is drawn", () => {
+    expect(extended(exchange, { ruleVersion: 1 }, PEERS)).toEqual({
+      fromOrdinal: 0,
+      toOrdinal: 1,
+    });
   });
 });
 

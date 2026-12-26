@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -36,6 +37,7 @@ import {
   NO_FIXED_SYSTEM_ITEMS,
 } from "./fixed-system-items";
 import {
+  MobileSidebarRoomContext,
   useMobileStripForm,
   type MobileStripForm,
   useSetMobileSidebarDocked,
@@ -47,6 +49,7 @@ import {
   type TabStripController,
 } from "../tab-strip-controller";
 import { TabStripIndicatorScope } from "../tab-strip-indicator-scope";
+import { PhoneStripResizeHandle } from "./phone-strip-resize-handle";
 import { SideStripFoot } from "./side-strip-foot";
 import { SideStripResizeHandle } from "./side-strip-resize-handle";
 import { SideStripRowList } from "./side-strip-row-list";
@@ -60,7 +63,6 @@ import { StripNeedsYouScope } from "./strip-needs-you-scope";
 import { StripSectionsScope } from "./strip-sections-scope";
 import type { SideTabRowVariant } from "./side-tab-row";
 import {
-  SIDE_STRIP_DEFAULT_WIDTH_PX,
   SIDE_STRIP_MAX_WIDTH_CLASS,
   SIDE_STRIP_RAIL_WIDTH_PX,
   SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS,
@@ -83,9 +85,9 @@ const NO_DRAG_REGION_CLASS = "[-webkit-app-region:no-drag]";
  * `ownsTitleBar` is true only on macOS with the strip at the left, where the
  * top block's first row is the window's title bar.
  *
- * In the phone shell the strip is open or hidden, never a rail. It is always
- * its default width and has no handle, because the width rule budgets exactly
- * that, and its toggle puts it away.
+ * In the phone shell the strip is open or hidden, never a rail, and its toggle
+ * puts it away. Its width is the width rule's answer: beside the content, the
+ * person's own width as far as the room allows, with a handle to change it.
  * The foot clears the home indicator when no status bar sits under the strip.
  */
 export function SideTabStrip(props: {
@@ -105,8 +107,8 @@ export function SideTabStrip(props: {
   );
   const collapsed = useSideStripDrawnCollapsed();
   const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
-  const widthPx =
-    mobileForm === null ? storedWidthPx : SIDE_STRIP_DEFAULT_WIDTH_PX;
+  const mobileRoom = useContext(MobileSidebarRoomContext);
+  const widthPx = mobileRoom === null ? storedWidthPx : mobileRoom.widthPx;
   const collapseOffered = useSideStripCollapseOffered();
   const clearsHomeIndicator = useStripClearsHomeIndicator();
   const variant: SideTabRowVariant = collapsed ? "collapsed" : "expanded";
@@ -150,7 +152,10 @@ export function SideTabStrip(props: {
           onTransitionCancel={widthEasing.settle}
           className={cn(
             "group/strip relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
-            collapsed ? undefined : SIDE_STRIP_MAX_WIDTH_CLASS,
+            // Docked in the phone shell, the width rule has already fitted it.
+            collapsed || mobileForm === "expanded"
+              ? undefined
+              : SIDE_STRIP_MAX_WIDTH_CLASS,
             // The rail never gets narrower than the traffic lights need,
             // and the expanded strip never narrower than the lights plus the title
             // row's controls.
@@ -232,10 +237,28 @@ export function SideTabStrip(props: {
               stopWidthEasing={widthEasing.stop}
             />
           ) : null}
+          <DockedPhoneStripHandle edge={edge} stripRef={stripRef} />
           {controller.dialogs}
         </nav>
       </HoverCardGroup>
     </ColumnEdgeContext.Provider>
+  );
+}
+
+/** The phone shell's width handle, only on the sidebar beside the content. */
+function DockedPhoneStripHandle(props: {
+  readonly edge: EdgeSide;
+  readonly stripRef: RefObject<HTMLElement | null>;
+}): ReactNode {
+  const form = useMobileStripForm();
+  const room = useContext(MobileSidebarRoomContext);
+  if (form !== "expanded" || room === null) return null;
+  return (
+    <PhoneStripResizeHandle
+      edge={props.edge}
+      stripRef={props.stripRef}
+      room={room}
+    />
   );
 }
 
