@@ -24,6 +24,13 @@ function expectInside(inner: Box, outer: Box): void {
   expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height);
 }
 
+/** Opens the page in its own font: the browser's first one is wider. */
+async function openPage(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("comm-graph-notice")}?${query}`);
+  await expect(page.getByTestId("tile")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+}
+
 /** The graph's or the office's own area, which the notice is on or above. */
 const canvas = (page: Page) => page.locator('[role="status"] + *');
 
@@ -60,8 +67,9 @@ test.describe("communication graph notice on its canvas", () => {
     test(`on a ${String(width)}px ${mode} with a ${String(font)}px font lies ${above ? "above" : "on"} the canvas, clear of its controls`, async ({
       page,
     }) => {
-      await page.goto(
-        `${fixture("comm-graph-notice")}?mode=${mode}&width=${String(width)}&font=${String(font)}`,
+      await openPage(
+        page,
+        `mode=${mode}&width=${String(width)}&font=${String(font)}`,
       );
       const tile = page.getByTestId("tile");
       const notice = page.getByTestId("comm-graph-notice");
@@ -107,9 +115,7 @@ test.describe("a wheel over the office floor and its notice", () => {
     test(`a swipe that starts on Try again, with the notice ${form} the floor, moves the floor and is not the shell's`, async ({
       page,
     }) => {
-      await page.goto(
-        `${fixture("comm-graph-notice")}?mode=office&width=${String(width)}`,
-      );
+      await openPage(page, `mode=office&width=${String(width)}`);
       const floor = canvas(page);
       const retry = page.getByRole("button", { name: "Try again" });
       const [area, button] = [await boxOf(floor), await boxOf(retry)];
@@ -139,7 +145,7 @@ test.describe("a wheel over the office floor and its notice", () => {
   }) => {
     // The notice is above the floor here, so the floor does not begin where
     // the frame around both does.
-    await page.goto(`${fixture("comm-graph-notice")}?mode=office&width=200`);
+    await openPage(page, `mode=office&width=200`);
     const area = await boxOf(canvas(page));
     // Whole pixels, as a wheel event reports its pointer.
     const pointer = {
@@ -176,8 +182,9 @@ interface Tile {
 
 /** A tile with the transport bar, the office in its view of the longest name. */
 async function openTile(page: Page, tile: Tile): Promise<void> {
-  await page.goto(
-    `${fixture("comm-graph-notice")}?mode=${tile.mode}&width=${String(tile.width)}&height=${String(tile.height)}&font=${String(tile.font)}&view=mission-control&bar`,
+  await openPage(
+    page,
+    `mode=${tile.mode}&width=${String(tile.width)}&height=${String(tile.height)}&font=${String(tile.font)}&view=mission-control&bar`,
   );
   await expect(page.locator("html")).toHaveCSS(
     "font-size",
@@ -507,8 +514,9 @@ test.describe("the limits of the graph's forms", () => {
     test(`a ${String(width)}px office ${String(height)}px high has the ${form} form`, async ({
       page,
     }) => {
-      await page.goto(
-        `${fixture("comm-graph-notice")}?width=${String(width)}&height=${String(height)}&view=mission-control`,
+      await openPage(
+        page,
+        `width=${String(width)}&height=${String(height)}&view=mission-control`,
       );
       await expect(retryButton(page)).toBeVisible();
 
@@ -531,9 +539,7 @@ test.describe("the limits of the graph's forms", () => {
     test(`a panel in a ${String(width)}px tile with a ${String(font)}px font ${lies === "covers" ? "covers the canvas" : "lies beside the canvas"}`, async ({
       page,
     }) => {
-      await page.goto(
-        `${fixture("comm-graph-notice")}?width=${String(width)}&font=${String(font)}`,
-      );
+      await openPage(page, `width=${String(width)}&font=${String(font)}`);
       await expect(page.locator("html")).toHaveCSS(
         "font-size",
         `${String(font)}px`,
@@ -831,8 +837,9 @@ async function openMessages(
   size: { readonly height: number; readonly font: number },
   extra: "&bar" | "",
 ): Promise<void> {
-  await page.goto(
-    `${fixture("comm-graph-notice")}?width=240&height=${String(size.height)}&font=${String(size.font)}&messages${extra}`,
+  await openPage(
+    page,
+    `width=240&height=${String(size.height)}&font=${String(size.font)}&messages${extra}`,
   );
   await openPanel(page, "office");
 }
@@ -974,8 +981,9 @@ async function openTalking(
   page: Page,
   tile: Pick<Tile, "mode" | "width">,
 ): Promise<void> {
-  await page.goto(
-    `${fixture("comm-graph-notice")}?mode=${tile.mode}&width=${String(tile.width)}&height=400&font=16&messages&bar`,
+  await openPage(
+    page,
+    `mode=${tile.mode}&width=${String(tile.width)}&height=400&font=16&messages&bar`,
   );
   await expect(page.getByTestId("comm-graph-notice")).toBeVisible();
 }
@@ -1390,9 +1398,7 @@ test.describe("the focus on a notice as it changes", () => {
     page: Page,
     extra: "&retry-loads" | "",
   ): Promise<void> {
-    await page.goto(
-      `${fixture("comm-graph-notice")}?width=150&height=240${extra}`,
-    );
+    await openPage(page, `width=150&height=240${extra}`);
     await change(page, "Ask for messages around a time");
   }
 
@@ -1501,8 +1507,9 @@ test.describe("the title of a panel that crosses into its low form", () => {
       test(`is mounted once with ${messages}, as its height goes from ${String(first)}px to ${String(second)}px and back`, async ({
         page,
       }) => {
-        await page.goto(
-          `${fixture("comm-graph-notice")}?width=240&height=${String(first)}&font=16${extra}`,
+        await openPage(
+          page,
+          `width=240&height=${String(first)}&font=16${extra}`,
         );
         await openPanel(page, "office");
 
@@ -1602,8 +1609,9 @@ test.describe("a message row in a narrow panel", () => {
         test(`of a ${String(width)}px tile with a ${String(font)}px font, in the panel's ${form} form, has both names and its button whole`, async ({
           page,
         }) => {
-          await page.goto(
-            `${fixture("comm-graph-notice")}?width=${String(width)}&height=${String(height)}&font=${String(font)}&messages&long-names`,
+          await openPage(
+            page,
+            `width=${String(width)}&height=${String(height)}&font=${String(font)}&messages&long-names`,
           );
           await expect(page.locator("html")).toHaveCSS(
             "font-size",
@@ -1641,9 +1649,7 @@ test.describe("the panel's handle", () => {
     test(`with a ${String(font)}px font makes the panel no narrower than ${String(least)}px`, async ({
       page,
     }) => {
-      await page.goto(
-        `${fixture("comm-graph-notice")}?width=1000&height=500&font=${String(font)}`,
-      );
+      await openPage(page, `width=1000&height=500&font=${String(font)}`);
       await expect(page.locator("html")).toHaveCSS(
         "font-size",
         `${String(font)}px`,
