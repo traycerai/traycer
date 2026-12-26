@@ -922,9 +922,10 @@ The selected computer supplies enablement and supported sections, plus the
 header's global refresh (`All providers · Checked …` + Refresh). An unknown
 enablement state appears under All only. Environment profiles, keys, variables
 and MCP remain available without a connected computer. **CLI & Args** uses the
-same candidate table and **Managed** row version-manager popover across Local,
-Personal and teams (no separate text-input pack policy box); on Personal and
-teams, version pins and auto-download changes save to the environment's
+same version-manager popover across Local, Personal and teams (no separate
+text-input pack policy box): on the candidate table's **Managed** row for
+Local and one host, and on the **Version** row for an environment. On Personal
+and teams, version pins and auto-download changes save to the environment's
 `pack_policy` item and hand over to the viewed computer, while viewers can
 still open the version menu read-only with write controls disabled. The header
 does not link to Secrets.
@@ -939,8 +940,23 @@ its editor. It shows a loading indicator while the list is pending, the host
 load error if the list failed, and an unavailable message once the list is
 ready. Without a known host name, the picker says **Host** and the host-only
 scope hint stays hidden.
-Environment rows show **Used by all N**, **Used by both**, or **Used by K of N**
-once the host list is complete. OS rows count hosts with that OS; an `any` row
+On Personal and teams, **CLI & Args** groups its settings in three cards
+(`cloud-provider-options-groups.tsx`). **Installation**, on the Environment
+view only, has the version, automatic updates and a **CLI path** row that opens
+one host. **Agents** has native subagents, memories, Claude artifacts and the
+shorter skill list, and is absent for a provider with none of them.
+**Sessions** has the session name template and the model list timeout. The
+timeout is one menu that starts with **Same for all providers**; a host does
+not offer that choice while its environment sets a timeout, because a host with
+no value of its own follows the environment. Local keeps one group per setting.
+These rows mention hosts only where they differ. On the Environment view a row
+shows **N hosts differ**, once the host list is complete, and it opens a menu
+of those hosts (`hosts-differ-menu.tsx`); picking one opens that host. A host
+that stores the environment's own value is not counted. On a host's view only
+an overridden row is marked, with **Overridden here** and **Use default**, and
+each row resets alone.
+Other environment rows show **Used by all N**, **Used by both**, or **Used by K
+of N** once the host list is complete. OS rows count hosts with that OS; an `any` row
 skips hosts that have an OS-specific row. Host changes that match the
 environment or default value remove that override, except variables: a host
 variable saved equal to the environment's value stays the host's own. **Use default** previews
@@ -956,7 +972,7 @@ refuses a person once it no longer serves that team. Antigravity's Plugins and
 Skills tabs carry the selected computer's account picker so they list and act
 on the chosen account.
 Viewers can navigate every section, inspect profiles (including disabled ones),
-open the Managed version menu and skill details, search and filter lists
+open the version menu and skill details, search and filter lists
 without changing anything. Write controls stay disabled or hidden, and
 off-provider hints omit "Turn it on" when the person cannot enable the
 provider. The Account tab shows key status without an editable field for team

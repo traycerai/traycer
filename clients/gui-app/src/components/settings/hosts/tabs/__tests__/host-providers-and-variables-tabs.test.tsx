@@ -4334,22 +4334,19 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       ).toBe("false");
     });
 
-    const memoryFrame = screen.getByTestId(
-      "cloud-provider-native-memory-group",
-    ).parentElement;
-    const modelListFrame = screen.getByTestId(
-      "cloud-provider-model-list-group",
-    ).parentElement;
-    const subagentsFrame = screen.getByTestId(
-      "cloud-provider-native-subagents-group",
-    ).parentElement;
-    if (
-      memoryFrame === null ||
-      modelListFrame === null ||
-      subagentsFrame === null
-    ) {
-      throw new Error("expected OptionGroupFrame wrappers");
-    }
+    const memoryRow = screen.getByTestId("cloud-provider-native-memory-row");
+    const timeoutRow = screen.getByTestId(
+      "cloud-provider-model-list-timeout-row",
+    );
+    const subagentsRow = screen.getByTestId(
+      "cloud-provider-native-subagents-row",
+    );
+    // Only the settings this host overrides say where their value is from.
+    expect(within(memoryRow).getByText("Overridden here")).toBeTruthy();
+    expect(within(timeoutRow).getByText("Overridden here")).toBeTruthy();
+    expect(
+      within(optionsPanel).getAllByTestId("host-value-source"),
+    ).toHaveLength(2);
     const resetDefault = async (
       frame: HTMLElement,
       confirmLabel: string,
@@ -4364,13 +4361,13 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       );
     };
     expect(
-      within(subagentsFrame).queryByRole("button", {
+      within(subagentsRow).queryByRole("button", {
         name: "Use default",
       }),
     ).toBeNull();
 
     // 1. Reset memory -> PUT remaining catalogProbeTimeoutSeconds: 120 only (never env-only fields from effective), 0 DELETEs.
-    await resetDefault(memoryFrame, "Turn on for Offline Mac");
+    await resetDefault(memoryRow, "Turn on for Offline Mac");
     await waitFor(() => {
       expect(putBodies).toHaveLength(1);
       expect(
@@ -4386,17 +4383,16 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       value: { catalogProbeTimeoutSeconds: 120 },
     });
     expect(
-      within(memoryFrame).queryByRole("button", { name: "Use default" }),
+      within(memoryRow).queryByRole("button", { name: "Use default" }),
     ).toBeNull();
     expect(
-      within(modelListFrame)
-        .getByRole("button", { name: "120 s" })
-        .getAttribute("aria-pressed"),
-    ).toBe("true");
+      within(timeoutRow).getByRole("combobox", { name: "Model list timeout" })
+        .textContent,
+    ).toBe("120 s");
 
     // 2. Reset last remaining override (timeout) -> DELETE at revision 6, plus conflict/unbound/rejection feedback first.
     deleteMode = "conflict";
-    await resetDefault(modelListFrame, "Use 60 s on Offline Mac");
+    await resetDefault(timeoutRow, "Use 60 s on Offline Mac");
     expect(
       await within(optionsPanel).findByText(
         "Changed by another member a moment ago",
@@ -4404,23 +4400,23 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     ).toBeTruthy();
 
     deleteMode = "unbound";
-    await resetDefault(modelListFrame, "Use 60 s on Offline Mac");
+    await resetDefault(timeoutRow, "Use 60 s on Offline Mac");
     expect(
       await within(optionsPanel).findByText("Couldn't save this host's value."),
     ).toBeTruthy();
 
     deleteMode = "reject";
-    await resetDefault(modelListFrame, "Use 60 s on Offline Mac");
+    await resetDefault(timeoutRow, "Use 60 s on Offline Mac");
     expect(
       await within(optionsPanel).findByText("Couldn't save this host's value."),
     ).toBeTruthy();
 
     deleteMode = "ok";
-    await resetDefault(modelListFrame, "Use 60 s on Offline Mac");
+    await resetDefault(timeoutRow, "Use 60 s on Offline Mac");
     await waitFor(() => {
       expect(deleteBodies).toHaveLength(4);
       expect(
-        within(modelListFrame).queryByRole("button", {
+        within(timeoutRow).queryByRole("button", {
           name: "Use default",
         }),
       ).toBeNull();
@@ -4429,14 +4425,14 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     expect(putBodies).toHaveLength(1);
     expect(within(optionsPanel).queryByRole("status")).toBeNull();
 
-    // 3. Paired launch fields: resetting Agents started by another agent removes BOTH launch fields while preserving claudeArtifacts, and DELETEs when only the pair remains.
+    // 3. Each setting resets alone, also the two for agents started by another
+    // agent.
     currentOverrides = [
       overrideRow({
         hostId: "host-offline",
         kind: "provider_options",
         key: "claude",
         value: {
-          claudeArtifacts: false,
           claudeAgentLaunchNativeMemory: false,
           claudeAgentLaunchLeanSkills: true,
         },
@@ -4448,80 +4444,32 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       queryKey: hostOverrideQueryKeys.environment("env-a"),
     });
     await flushQueryUpdates();
-    const launchFrame = screen.getByTestId(
-      "cloud-claude-agent-launch-group",
-    ).parentElement;
-    const artifactsFrame = screen.getByTestId(
-      "cloud-claude-artifacts-group",
-    ).parentElement;
-    if (launchFrame === null || artifactsFrame === null) {
-      throw new Error("expected Claude OptionGroupFrame wrappers");
-    }
-    await user.click(
-      await within(launchFrame).findByRole("button", { name: "Use default" }),
+    const launchMemoryRow = screen.getByTestId(
+      "cloud-claude-launch-memory-row",
     );
-    const launchDialog = await screen.findByRole("dialog", {
-      name: "Use the Acme default?",
-    });
-    expect(
-      within(launchDialog).getByTestId("use-default-current").textContent,
-    ).toContain("Use memories in agents started by another agent");
-    expect(
-      within(launchDialog).getByTestId("use-default-current").textContent,
-    ).toContain("Use a shorter skill list");
-    await user.click(
-      within(launchDialog).getByRole("button", {
-        name: "Use Acme’s settings on Offline Mac",
-      }),
+    const leanSkillsRow = screen.getByTestId(
+      "cloud-claude-launch-lean-skills-row",
     );
+    await within(launchMemoryRow).findByRole("button", { name: "Use default" });
+    await resetDefault(launchMemoryRow, "Turn on for Offline Mac");
     await waitFor(() => {
       expect(putBodies).toHaveLength(2);
       expect(
-        within(launchFrame).queryByRole("button", { name: "Use default" }),
+        within(launchMemoryRow).queryByRole("button", { name: "Use default" }),
       ).toBeNull();
     });
     expect(putBodies[1]).toEqual({
       key: "claude",
       revision: "10",
-      value: { claudeArtifacts: false },
+      value: { claudeAgentLaunchLeanSkills: true },
     });
-    expect(
-      within(artifactsFrame).getByRole("button", { name: "Use default" }),
-    ).toBeTruthy();
-
-    // Now seed ONLY the paired launch fields -> resetting them sends DELETE.
-    currentOverrides = [
-      overrideRow({
-        hostId: "host-offline",
-        kind: "provider_options",
-        key: "claude",
-        value: {
-          claudeAgentLaunchNativeMemory: false,
-          claudeAgentLaunchLeanSkills: true,
-        },
-        revision: "12",
-      }),
-    ];
-    await harness.queryClient.invalidateQueries({
-      queryKey: hostOverrideQueryKeys.environment("env-a"),
-    });
-    await flushQueryUpdates();
-    await user.click(
-      await within(launchFrame).findByRole("button", {
-        name: "Use default",
-      }),
-    );
-    await user.click(
-      await screen.findByRole("button", {
-        name: "Use Acme’s settings on Offline Mac",
-      }),
-    );
+    await resetDefault(leanSkillsRow, "Turn off for Offline Mac");
     await waitFor(() => {
       expect(deleteBodies).toHaveLength(5);
       expect(
-        within(launchFrame).queryByRole("button", { name: "Use default" }),
+        within(leanSkillsRow).queryByRole("button", { name: "Use default" }),
       ).toBeNull();
     });
-    expect(deleteBodies.at(-1)).toEqual({ key: "claude", revision: "12" });
+    expect(deleteBodies.at(-1)).toEqual({ key: "claude", revision: "11" });
   });
 });
