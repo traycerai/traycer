@@ -489,6 +489,123 @@ describe("carried rows over the successor's own lists", () => {
   });
 });
 
+describe("a chat's place before across copies and viewers", () => {
+  it("starts without a place on a higher owner epoch", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [
+        row({
+          revision: 4,
+          ownerEpoch: 1,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+          },
+        }),
+      ],
+      null,
+    );
+
+    table.applyRecords(
+      [
+        row({
+          revision: 1,
+          ownerEpoch: 2,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+      ],
+      table.ingestSeq(),
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toStrictEqual({
+      version: 1,
+      state: "unfolded",
+    });
+  });
+
+  it("does not merge a place between different owner epochs in one answer", () => {
+    const table = freshTable(OWNER);
+    table.applyRecords(
+      [
+        row({
+          revision: 4,
+          ownerEpoch: 1,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+          },
+        }),
+        row({
+          revision: 4,
+          ownerEpoch: 2,
+          oldHistory: { version: 1, state: "unfolded" },
+        }),
+      ],
+      null,
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toEqual({
+      version: 1,
+      state: "unfolded",
+    });
+  });
+
+  it("clears the held place on account change and accepts the new viewer's same-revision answer", () => {
+    let viewer = OWNER;
+    const table = createChatRecordTable({
+      getCurrentUserId: () => viewer,
+      servingHostId: () => "host-serving",
+      onBeforePublish: () => undefined,
+      now: () => 0,
+    });
+    table.applyRecords(
+      [
+        row({
+          ownerUserId: "env_team",
+          revision: 4,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: "parent-1",
+          },
+        }),
+      ],
+      null,
+    );
+
+    viewer = "user-b";
+    table.republishForCurrentUser();
+
+    expect(table.current().byId[CHAT]).toBeUndefined();
+
+    table.applyRecords(
+      [
+        row({
+          ownerUserId: "env_team",
+          origin: "own",
+          revision: 4,
+          oldHistory: {
+            version: 1,
+            state: "unfolded",
+            parentBefore: null,
+            madeNew: true,
+          },
+        }),
+      ],
+      table.ingestSeq(),
+    );
+
+    expect(table.current().byId[CHAT].oldHistory).toEqual({
+      version: 1,
+      state: "unfolded",
+      parentBefore: null,
+      madeNew: true,
+    });
+  });
+});
+
 describe("rows carried across a session replacement", () => {
   it("keep the host they were shown on, with an unknown home", () => {
     const earlier = freshTable(OWNER);

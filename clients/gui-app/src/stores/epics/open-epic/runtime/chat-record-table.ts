@@ -19,6 +19,7 @@ import type {
  * holds stand-ins for creations no record has come back for yet.
  */
 import type {
+  ChatOldHistory,
   ChatRecordFirstMessageFields,
   ChatRecordRemovalReason,
   ChatRecordRemovalReasonV112,
@@ -448,6 +449,7 @@ function preserveEqualRevisionCreatorOwnership(
       ? { archived: candidate.archived, archivedAt: candidate.archivedAt }
       : {}),
     firstMessageAt: mergeFirstMessageAt(candidate, held),
+    oldHistory: filledOldHistory(held, candidate),
     docResident: held.docResident ?? candidate.docResident,
     parentKind: restatesParentKind(candidate, held)
       ? candidate.parentKind
@@ -483,10 +485,12 @@ function preserveBatchCreatorOwnership(
     origin: isSameRevisionCreatorOwnershipChange(candidate, earlier)
       ? "own"
       : candidate.origin,
-    firstMessageAt:
-      candidate.ownerEpoch === earlier.ownerEpoch
-        ? mergeFirstMessageAt(candidate, earlier)
-        : candidate.firstMessageAt,
+    ...(candidate.ownerEpoch === earlier.ownerEpoch
+      ? {
+          firstMessageAt: mergeFirstMessageAt(candidate, earlier),
+          oldHistory: filledOldHistory(candidate, earlier),
+        }
+      : {}),
     docResident: candidate.docResident ?? earlier.docResident,
     chatKind:
       candidate.chatKind ??
@@ -655,6 +659,66 @@ function mergeFirstMessageAt(
   return incoming;
 }
 
+type PlacedOldHistory = Exclude<
+  ChatOldHistory,
+  { readonly state: "unavailable" }
+> & { readonly parentBefore: string | null };
+
+/** Whether a history fact says where the chat stood before, nowhere included. */
+function statesPlaceBefore(
+  history: ChatOldHistory | undefined,
+): history is PlacedOldHistory {
+  return (
+    history !== undefined &&
+    history.state !== "unavailable" &&
+    history.parentBefore !== undefined
+  );
+}
+
+/**
+ * `history` with where the chat stood before (`parentBefore`, `madeNew`) from
+ * `source`, another row of the same copy, when `history` does not say it. That
+ * place never changes once stated, so a row without it comes from a view that
+ * does not know it.
+ */
+function withPlaceBefore(
+  history: ChatOldHistory | undefined,
+  source: ChatOldHistory | undefined,
+): ChatOldHistory | undefined {
+  if (
+    history === undefined ||
+    history.state === "unavailable" ||
+    statesPlaceBefore(history) ||
+    !statesPlaceBefore(source)
+  ) {
+    return history;
+  }
+  const { parentBefore, madeNew } = source;
+  return { ...history, parentBefore, madeNew };
+}
+
+/**
+ * What `row` says of its history, with the place before that `source`, a row
+ * of the same copy at the same revision, adds. A row that says nothing of its
+ * history takes the whole fact, which the place cannot stand without.
+ */
+function filledOldHistory(
+  row: HeldChatRecordRow,
+  source: HeldChatRecordRow,
+): ChatOldHistory | undefined {
+  return row.oldHistory === undefined && statesPlaceBefore(source.oldHistory)
+    ? source.oldHistory
+    : withPlaceBefore(row.oldHistory, source.oldHistory);
+}
+
+function withoutPlaceBefore(
+  history: ChatOldHistory | undefined,
+): ChatOldHistory | undefined {
+  if (!statesPlaceBefore(history)) return history;
+  const { parentBefore: _parentBefore, madeNew: _madeNew, ...rest } = history;
+  return rest;
+}
+
 const THREAD_ORIGIN_FIELDS = [
   "threadOf",
   "anchorMessageId",
@@ -719,6 +783,7 @@ function fillLandedChatFacts(
     ...held,
     docResident: statesRegistryHome ? false : held.docResident,
     firstMessageAt,
+    oldHistory: filledOldHistory(held, candidate),
     parentKind: restatesParentKind(candidate, held)
       ? candidate.parentKind
       : held.parentKind,
@@ -748,6 +813,7 @@ function landedChatRow(
     ...candidate,
     parentKind: landedParentKind(candidate, held),
     firstMessageAt: mergeFirstMessageAt(candidate, held),
+    oldHistory: withPlaceBefore(candidate.oldHistory, held.oldHistory),
     chatKind:
       (held.chatKind === "thread" &&
         candidate.chatKind === "bot" &&
@@ -910,7 +976,8 @@ export function createChatRecordTable(
     refinesRemoteArchive(candidate, held) ||
     restatesParentKind(candidate, held) ||
     (candidate.revision === held.revision &&
-      mergeFirstMessageAt(candidate, held) !== held.firstMessageAt);
+      (mergeFirstMessageAt(candidate, held) !== held.firstMessageAt ||
+        filledOldHistory(held, candidate) !== held.oldHistory));
   const stampIfUnanswered = (): void => {
     if (answeredForViewer === null) answeredForViewer = getCurrentUserId();
   };
@@ -1216,6 +1283,7 @@ export function createChatRecordTable(
             ...row,
             external: undefined,
             remoteArchive: undefined,
+            oldHistory: withoutPlaceBefore(row.oldHistory),
             origin:
               row.origin === "own" && row.ownerUserId !== viewer
                 ? "foreign"

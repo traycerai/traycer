@@ -1846,6 +1846,104 @@ describe("a chat's old-history state follows its record", () => {
     expect(store.getState().chats.byId["chat-1"]).toBe(before);
     session.handle.dispose();
   });
+
+  it.each([
+    [
+      "snapshot",
+      { version: 1, state: "unfolded" },
+      { version: 1, state: "unfolded", parentBefore: null },
+    ],
+    [
+      "snapshot",
+      { version: 1, state: "unfolded", parentBefore: null },
+      { version: 1, state: "unfolded", parentBefore: "parent-1" },
+    ],
+    [
+      "snapshot",
+      { version: 1, state: "unfolded", parentBefore: "parent-1" },
+      { version: 1, state: "unfolded", parentBefore: "parent-2" },
+    ],
+    [
+      "stream",
+      { version: 1, state: "unfolded", parentBefore: "parent-1" },
+      {
+        version: 1,
+        state: "unfolded",
+        parentBefore: "parent-1",
+        madeNew: true,
+      },
+    ],
+    [
+      "stream",
+      {
+        version: 1,
+        state: "folded",
+        messageId: "her-first",
+        at: 5_000,
+        parentBefore: null,
+      },
+      {
+        version: 1,
+        state: "folded",
+        messageId: "her-first",
+        at: 5_000,
+        parentBefore: "parent-1",
+      },
+    ],
+  ] as const)(
+    "publishes place-before changes from a %s",
+    (route, beforeHistory, afterHistory) => {
+      const session = newLaneSession();
+      const { store } = session.handle;
+      store
+        .getState()
+        .applyChatRecords(
+          [recordWith({ revision: 1, oldHistory: beforeHistory })],
+          null,
+        );
+
+      const next = recordWith({ revision: 2, oldHistory: afterHistory });
+      if (route === "snapshot") {
+        store.getState().applyChatRecords([next], null);
+      } else {
+        store
+          .getState()
+          .applyChatRecordDeltas([
+            { kind: "upsert", epicId: "epic-test", record: next },
+          ]);
+      }
+
+      expect(store.getState().chats.byId["chat-1"].oldHistory).toStrictEqual(
+        afterHistory,
+      );
+      session.handle.dispose();
+    },
+  );
+
+  it("keeps the row object when a newer record repeats its place-before fact", () => {
+    const session = newLaneSession();
+    const { store } = session.handle;
+    const oldHistory = {
+      version: 1,
+      state: "unfolded",
+      parentBefore: null,
+      madeNew: true,
+    } as const;
+    store
+      .getState()
+      .applyChatRecords([recordWith({ revision: 1, oldHistory })], null);
+    const before = store.getState().chats.byId["chat-1"];
+
+    store
+      .getState()
+      .applyChatRecords(
+        [recordWith({ revision: 2, oldHistory: { ...oldHistory } })],
+        null,
+      );
+
+    expect(store.getState().chats.byId["chat-1"]).toBe(before);
+    session.handle.dispose();
+  });
 });
 
 describe("a bot's description follows its record", () => {
