@@ -1,8 +1,9 @@
 /**
  * A task served as a whole list (`epic.state.subscribe@1`) by a computer that
- * names no artifact pair. While its records stream is held, the list already
- * drawn keeps its row menu, Delete dialog, Rename draft and bulk selection,
- * and what they confirm still reaches the write queue.
+ * names no artifact pair. While either its records or its status stream is
+ * being reopened, the list already drawn keeps its row menu, Delete dialog,
+ * Rename draft and bulk selection, and what they confirm still reaches the
+ * write queue. A refusal for good replaces the panel with the task's error.
  */
 import {
   act,
@@ -15,6 +16,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
 import {
   poolHostDirectoryEntry,
   POOL_HOST_ID,
@@ -41,6 +43,11 @@ import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
+import {
+  useEpicSnapshotFetchError,
+  useEpicSnapshotLoaded,
+} from "@/lib/epic-selectors";
+import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { createProxiedInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import { laneArtifactRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
@@ -59,6 +66,12 @@ const TAB_ID = "tab-whole-list-hold";
 const USER_ID = "user-whole-list-hold";
 const AUTHORITY_EPOCH = "whole-list-authority";
 const ARTIFACT_ID = "held-spec";
+
+/** The export's archive builder and its save to disk. */
+const exporting = vi.hoisted(() => ({
+  create: vi.fn(),
+  save: vi.fn(),
+}));
 
 const pool = vi.hoisted(() => ({
   opener: null as ((hostId: string) => unknown) | null,
@@ -110,6 +123,25 @@ vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
   useSelectionAuthorityAttached: () => true,
 }));
 
+// This pool serves no artifact body lane, so the export is handed its body.
+vi.mock("@/lib/epic-replica-reads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-replica-reads")>()),
+  holdArtifactBody: () =>
+    Promise.resolve({
+      fragment: new Y.Doc().getXmlFragment("body"),
+      release: () => undefined,
+    }),
+}));
+vi.mock("@/lib/artifacts/artifact-export", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/artifacts/artifact-export")>()),
+  createArtifactExport: exporting.create,
+  serializeArtifactMarkdown: () => "# Held spec",
+}));
+vi.mock("@/lib/files/save-blob-to-disk", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/files/save-blob-to-disk")>()),
+  saveBlobToDisk: exporting.save,
+}));
+
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
 function openHandle(): OpenEpicStoreHandle {
@@ -118,13 +150,15 @@ function openHandle(): OpenEpicStoreHandle {
   return handle;
 }
 
+/** The snapshot scope the app's sidebar column feeds its panels. */
 function Sidebar(): ReactNode {
-  if (useMaybeOpenEpicHandle() === null) return null;
+  const handle = useMaybeOpenEpicHandle();
+  const snapshotLoaded = useEpicSnapshotLoaded();
+  const snapshotFetchError = useEpicSnapshotFetchError();
+  if (handle === null) return null;
   return (
     <EpicViewTabContext.Provider value={TAB_ID}>
-      <SnapshotLoadingProvider
-        value={{ snapshotLoaded: true, snapshotFetchError: null }}
-      >
+      <SnapshotLoadingProvider value={{ snapshotLoaded, snapshotFetchError }}>
         <SidebarProvider>
           <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
         </SidebarProvider>
@@ -214,6 +248,7 @@ interface ServedTask {
   readonly wire: SubscribeWatch;
   readonly status: ServedSubscription;
   readonly records: ServedSubscription;
+  readonly queries: QueryClient;
 }
 
 /** Mounts the sidebar over the pool transport and serves it the whole list. */
@@ -242,18 +277,17 @@ async function serveWholeListTask(): Promise<ServedTask> {
   pool.opener = () =>
     endpoint.openTransport(USER_ID, () => bearerSource).durableTransport;
 
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({
-          defaultOptions: { queries: { retry: false, gcTime: 0 } },
-        })
-      }
-    >
+    <QueryClientProvider client={queries}>
       <TooltipProvider>
-        <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-          <Sidebar />
-        </TestEpicSessionTab>
+        <EpicSessionLifecycleBridge>
+          <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+            <Sidebar />
+          </TestEpicSessionTab>
+        </EpicSessionLifecycleBridge>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -271,7 +305,7 @@ async function serveWholeListTask(): Promise<ServedTask> {
     records.socket.sendStreamFrame(records.streamId, wholeList(), null),
   );
   await screen.findByTestId(`epic-sidebar-item-${ARTIFACT_ID}`);
-  return { wire, status, records };
+  return { wire, status, records, queries };
 }
 
 function retryableRefusal(socket: PoolEndpointSocket, streamId: number): void {
@@ -293,6 +327,19 @@ async function holdRecords(task: ServedTask): Promise<void> {
   // A build that names no mode for this status has none to withdraw.
   await act(() => storeReaches((state) => state.artifactRecordMode === null));
   expect(task.wire.count("epic.status.subscribe")).toBe(1);
+}
+
+/** Ends the status stream alone and leaves its replacement unanswered. */
+async function holdStatus(task: ServedTask): Promise<void> {
+  const reopened = task.wire.next("epic.status.subscribe");
+  act(() => retryableRefusal(task.status.socket, task.status.streamId));
+  const replacement = await act(() => reopened);
+  expect(replacement.streamId).not.toBe(task.status.streamId);
+  await act(() =>
+    storeReaches((state) => state.hostTransportStatus === "reconnecting"),
+  );
+  await act(() => storeReaches((state) => state.artifactRecordMode === null));
+  expect(task.wire.count("epic.state.subscribe")).toBe(1);
 }
 
 /** The computer refuses the task for good: the connection reads closed. */
@@ -351,6 +398,7 @@ beforeEach(() => {
   resetNegotiatedManifests();
   useAuthStore.setState({
     status: "signed-in",
+    namedRetirementAccountId: null,
     profile: { userId: USER_ID, userName: USER_ID, email: USER_ID },
     contextMetadata: { userId: USER_ID, username: USER_ID },
   });
@@ -366,130 +414,207 @@ afterEach(() => {
   resetNegotiatedManifests();
   pool.opener = null;
   pool.client = null;
+  exporting.create.mockReset();
+  exporting.save.mockReset();
 });
 
-describe("a whole-list task's sidebar through a records-only hold", () => {
-  it("keeps an open row menu with Rename and Delete offered", async () => {
-    const task = await serveWholeListTask();
-    openRowMenu();
-    await screen.findByTestId(`epic-sidebar-rename-${ARTIFACT_ID}`);
-    const rename = menuEntry("rename");
-    const remove = menuEntry("delete");
+describe.each([
+  { stream: "records", hold: holdRecords },
+  { stream: "status", hold: holdStatus },
+])(
+  "a whole-list task's sidebar while its $stream stream reopens",
+  ({ hold }) => {
+    it("keeps an open row menu with Rename and Delete offered", async () => {
+      const task = await serveWholeListTask();
+      openRowMenu();
+      await screen.findByTestId(`epic-sidebar-rename-${ARTIFACT_ID}`);
+      const rename = menuEntry("rename");
+      const remove = menuEntry("delete");
 
-    await holdRecords(task);
+      await hold(task);
 
-    expect(menuEntry("rename")).toBe(rename);
-    expect(menuEntry("delete")).toBe(remove);
-    expect(isDisabled(rename)).toBe(false);
-    expect(isDisabled(remove)).toBe(false);
-  });
-
-  it("keeps an open Delete dialog and queues the confirmed delete", async () => {
-    const task = await serveWholeListTask();
-    openRowMenu();
-    fireEvent.click(
-      await screen.findByTestId(`epic-sidebar-delete-${ARTIFACT_ID}`),
-    );
-    const dialog = await screen.findByRole("dialog");
-
-    await holdRecords(task);
-
-    expect(screen.getByRole("dialog")).toBe(dialog);
-    const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
-      name: "Delete",
+      expect(menuEntry("rename")).toBe(rename);
+      expect(menuEntry("delete")).toBe(remove);
+      expect(isDisabled(rename)).toBe(false);
+      expect(isDisabled(remove)).toBe(false);
     });
-    expect(confirm.disabled).toBe(false);
-    expect(queuedWrites()).toBe("[]");
 
-    fireEvent.click(confirm);
+    it("keeps an open Delete dialog and queues the confirmed delete", async () => {
+      const task = await serveWholeListTask();
+      openRowMenu();
+      fireEvent.click(
+        await screen.findByTestId(`epic-sidebar-delete-${ARTIFACT_ID}`),
+      );
+      const dialog = await screen.findByRole("dialog");
 
-    await expectQueued(ARTIFACT_ID);
-  });
+      await hold(task);
 
-  it("keeps a Rename draft editable and queues it when committed", async () => {
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
+        name: "Delete",
+      });
+      expect(confirm.disabled).toBe(false);
+      expect(queuedWrites()).toBe("[]");
+
+      fireEvent.click(confirm);
+
+      await expectQueued(ARTIFACT_ID);
+    });
+
+    it("keeps a Rename draft editable and queues it when committed", async () => {
+      const task = await serveWholeListTask();
+      openRowMenu();
+      fireEvent.click(
+        await screen.findByTestId(`epic-sidebar-rename-${ARTIFACT_ID}`),
+      );
+      const draft = await screen.findByTestId<HTMLInputElement>(
+        `epic-sidebar-rename-input-${ARTIFACT_ID}`,
+      );
+      fireEvent.change(draft, { target: { value: "Draft before the hold" } });
+
+      await hold(task);
+
+      expect(
+        screen.getByTestId(`epic-sidebar-rename-input-${ARTIFACT_ID}`),
+      ).toBe(draft);
+      expect(draft.value).toBe("Draft before the hold");
+      expect(draft.readOnly).toBe(false);
+      fireEvent.change(draft, { target: { value: "Renamed while held" } });
+      expect(draft.value).toBe("Renamed while held");
+      expect(queuedWrites()).toBe("[]");
+
+      fireEvent.keyDown(draft, { key: "Enter" });
+
+      await expectQueued("Renamed while held");
+    });
+
+    it("keeps the bulk selection and its open confirmation, and queues the delete", async () => {
+      const task = await serveWholeListTask();
+      fireEvent.pointerDown(
+        await screen.findByRole("button", { name: "More artifact actions" }),
+        { button: 0, ctrlKey: false },
+      );
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Select artifacts" }),
+      );
+      fireEvent.click(screen.getByTestId(`epic-sidebar-select-${ARTIFACT_ID}`));
+      const count = screen.getByTestId("epic-sidebar-artifact-selection-count");
+      expect(count.textContent).toBe("1 selected");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Delete 1 selected artifact" }),
+      );
+      const dialog = await screen.findByRole("dialog");
+
+      await hold(task);
+
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(screen.getByTestId("epic-sidebar-artifact-selection-count")).toBe(
+        count,
+      );
+      expect(count.textContent).toBe("1 selected");
+      const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
+        name: "Delete",
+      });
+      expect(confirm.disabled).toBe(false);
+      expect(queuedWrites()).toBe("[]");
+
+      fireEvent.click(confirm);
+
+      await expectQueued(ARTIFACT_ID);
+    });
+  },
+);
+
+describe("a whole-list task refused for good", () => {
+  it("replaces the panel, its open Rename draft included, with the task's error", async () => {
     const task = await serveWholeListTask();
     openRowMenu();
     fireEvent.click(
       await screen.findByTestId(`epic-sidebar-rename-${ARTIFACT_ID}`),
     );
-    const draft = await screen.findByTestId<HTMLInputElement>(
-      `epic-sidebar-rename-input-${ARTIFACT_ID}`,
-    );
-    fireEvent.change(draft, { target: { value: "Draft before the hold" } });
-
+    await screen.findByTestId(`epic-sidebar-rename-input-${ARTIFACT_ID}`);
     await holdRecords(task);
 
-    expect(screen.getByTestId(`epic-sidebar-rename-input-${ARTIFACT_ID}`)).toBe(
-      draft,
-    );
-    expect(draft.value).toBe("Draft before the hold");
-    expect(draft.readOnly).toBe(false);
-    fireEvent.change(draft, { target: { value: "Renamed while held" } });
-    expect(draft.value).toBe("Renamed while held");
-    expect(queuedWrites()).toBe("[]");
-
-    fireEvent.keyDown(draft, { key: "Enter" });
-
-    await expectQueued("Renamed while held");
-  });
-
-  it("keeps a Rename draft editable on a closed connection and queues it", async () => {
-    const task = await serveWholeListTask();
-    openRowMenu();
-    fireEvent.click(
-      await screen.findByTestId(`epic-sidebar-rename-${ARTIFACT_ID}`),
-    );
-    const draft = await screen.findByTestId<HTMLInputElement>(
-      `epic-sidebar-rename-input-${ARTIFACT_ID}`,
-    );
-
-    await holdRecords(task);
     await closeConnection(task);
 
-    expect(screen.getByTestId(`epic-sidebar-rename-input-${ARTIFACT_ID}`)).toBe(
-      draft,
-    );
-    expect(draft.readOnly).toBe(false);
-    fireEvent.change(draft, { target: { value: "Renamed while closed" } });
-    expect(draft.value).toBe("Renamed while closed");
+    expect(
+      screen
+        .getByTestId("snapshot-error-banner")
+        .getAttribute("data-error-code"),
+    ).toBe("INTERNAL_ERROR");
+    expect(
+      screen.queryByTestId(`epic-sidebar-rename-input-${ARTIFACT_ID}`),
+    ).toBeNull();
+    expect(screen.queryByTestId(`epic-sidebar-item-${ARTIFACT_ID}`)).toBeNull();
+  });
+});
 
-    fireEvent.keyDown(draft, { key: "Enter" });
+/** Starts the open row's Markdown export and stops it inside the builder. */
+async function exportUpToTheArchive(task: ServedTask) {
+  const building = Promise.withResolvers<void>();
+  const archive = Promise.withResolvers<{
+    readonly blob: Blob;
+    readonly suggestedName: string;
+  }>();
+  exporting.create.mockImplementation(() => {
+    building.resolve();
+    return archive.promise;
+  });
+  exporting.save.mockResolvedValue(null);
+  const settled = Promise.withResolvers<string>();
+  task.queries.getMutationCache().subscribe((event) => {
+    if (event.type !== "updated") return;
+    const { type } = event.action;
+    if (type === "success" || type === "error") settled.resolve(type);
+  });
+  openRowMenu();
+  fireEvent.click(
+    await screen.findByTestId(`epic-sidebar-export-markdown-${ARTIFACT_ID}`),
+  );
+  await act(() => building.promise);
+  /** Hands the builder's archive over and answers how the export ended. */
+  return async (): Promise<string> => {
+    await act(async () => {
+      archive.resolve({
+        blob: new Blob(["# Held spec"]),
+        suggestedName: "a.md",
+      });
+      await settled.promise;
+    });
+    return settled.promise;
+  };
+}
 
-    await expectQueued("Renamed while closed");
+describe("a whole-list export whose archive is still being built", () => {
+  it.each([
+    { stream: "records", hold: holdRecords },
+    { stream: "status", hold: holdStatus },
+  ])("saves it while the $stream stream reopens", async ({ hold }) => {
+    const task = await serveWholeListTask();
+    const release = await exportUpToTheArchive(task);
+    await hold(task);
+
+    expect(await release()).toBe("success");
+    expect(exporting.save).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the bulk selection and its open confirmation, and queues the delete", async () => {
+  it("fails, and saves nothing, once the person has signed out", async () => {
     const task = await serveWholeListTask();
-    fireEvent.pointerDown(
-      await screen.findByRole("button", { name: "More artifact actions" }),
-      { button: 0, ctrlKey: false },
-    );
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Select artifacts" }),
-    );
-    fireEvent.click(screen.getByTestId(`epic-sidebar-select-${ARTIFACT_ID}`));
-    const count = screen.getByTestId("epic-sidebar-artifact-selection-count");
-    expect(count.textContent).toBe("1 selected");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Delete 1 selected artifact" }),
-    );
-    const dialog = await screen.findByRole("dialog");
-
+    const session = openHandle();
+    const release = await exportUpToTheArchive(task);
     await holdRecords(task);
 
-    expect(screen.getByRole("dialog")).toBe(dialog);
-    expect(screen.getByTestId("epic-sidebar-artifact-selection-count")).toBe(
-      count,
+    act(() =>
+      useAuthStore.setState({
+        status: "signed-out",
+        profile: null,
+        contextMetadata: null,
+        namedRetirementAccountId: USER_ID,
+      }),
     );
-    expect(count.textContent).toBe("1 selected");
-    const confirm = within(dialog).getByRole<HTMLButtonElement>("button", {
-      name: "Delete",
-    });
-    expect(confirm.disabled).toBe(false);
-    expect(queuedWrites()).toBe("[]");
+    expect(session.store.getState().writeSessionEnded).toBe(true);
 
-    fireEvent.click(confirm);
-
-    await expectQueued(ARTIFACT_ID);
+    expect(await release()).toBe("error");
+    expect(exporting.save).not.toHaveBeenCalled();
   });
 });

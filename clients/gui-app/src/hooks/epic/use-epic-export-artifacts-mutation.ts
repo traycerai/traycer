@@ -26,6 +26,10 @@ import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useFileSaveHost } from "@/hooks/files/use-file-save-host";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 
 interface ArtifactExportSelection {
   readonly id: string;
@@ -65,6 +69,41 @@ function leftOutSentence(titles: readonly string[]): string {
     : `${listed} are not in the export because they were never downloaded to this computer.`;
 }
 
+async function underWholeListAuthority(
+  { store }: OpenEpicStoreHandle,
+  run: (checkAuthority: () => void) => Promise<EpicExportArtifactsOutcome>,
+): Promise<EpicExportArtifactsOutcome> {
+  const initial = store.getState();
+  const openedOn =
+    initial.artifactRecordMode ?? initial.artifactRecordDisplayMode;
+  let interrupted = false;
+  const observe = (state: OpenEpicState): void => {
+    if (interrupted) return;
+    const mode = state.artifactRecordMode ?? state.artifactRecordDisplayMode;
+    const { poolTaskStatus } = state;
+    // A replacement can show fresh rows before it publishes a matched mode.
+    // Latch the reset so those rows cannot revive an archive of the old task.
+    interrupted =
+      !state.snapshotLoaded ||
+      state.writeSessionEnded ||
+      state.accessLost ||
+      state.epicDeleted !== null ||
+      (poolTaskStatus !== null && poolTaskStatus !== "status-ready") ||
+      !projectionDisplaysArtifactRecords(state) ||
+      mode?.authorityEpoch !== openedOn?.authorityEpoch ||
+      mode?.replicaGeneration !== openedOn?.replicaGeneration;
+  };
+  const stop = store.subscribe(observe);
+  try {
+    observe(initial);
+    return await run(() => {
+      if (interrupted) throw new Error("The export was interrupted.");
+    });
+  } finally {
+    stop();
+  }
+}
+
 export function useEpicExportArtifacts() {
   const epicHandle = useOpenEpicHandle();
   const fileSave = useFileSaveHost();
@@ -76,135 +115,136 @@ export function useEpicExportArtifacts() {
     EpicExportArtifactsInput
   >({
     mutationKey: epicMutationKeys.exportArtifacts(),
-    mutationFn: async (input) => {
-      const checkAuthority = (): void => {
-        if (!projectionDisplaysArtifactRecords(epicHandle.store.getState()))
-          throw new Error("The export was interrupted.");
-      };
-      checkAuthority();
-      const firstArtifact = input.artifacts.at(0);
-      if (firstArtifact === undefined) {
-        throw new Error("Select at least one artifact to export.");
-      }
-      // Artifact-room docs are only materialized while leased, and export is
-      // the one fragment reader with no editor mounted behind it. Take a lease
-      // per artifact for the duration of the read - without one, exporting a
-      // body nobody has opened in this session reads as "still loading".
-      //
-      // ONE lease at a time, and the body is serialized before the next is
-      // materialized. Holding them all was the byte spike the accountant
-      // exists to prevent: a lease is what keeps a room resident, so retaining
-      // every hold until the build made the whole selection hot at once, with
-      // no bound on how much a user may select. Sequential MATERIALIZATION was
-      // never the property that mattered - sequential RETENTION is.
-      const picked = arrangeArtifactExport(
-        epicHandle.store.getState(),
-        input.artifacts,
-        input.includeNested,
-      );
-      const pickedIds = new Set(input.artifacts.map((artifact) => artifact.id));
-      const titleById = new Map(
-        picked.map((artifact) => [artifact.id, artifact.title]),
-      );
-      const serialized: Array<{
-        readonly id: string;
-        readonly title: string;
-        readonly parentId: string | null;
-        readonly markdown: string;
-      }> = [];
-      const leftOut: typeof picked = [];
-      const stillLoading = (artifact: (typeof picked)[number]): Error => {
-        // The seam names the artifact by id; the user knows it by title. An
-        // artifact the export added by nesting was never picked, so its
-        // title alone would not say where it is.
-        const nestedUnder =
-          pickedIds.has(artifact.id) || artifact.parentId === null
-            ? undefined
-            : titleById.get(artifact.parentId);
-        return new Error(
-          nestedUnder === undefined
-            ? `“${artifact.title}” is still loading.`
-            : `“${artifact.title}”, nested under “${nestedUnder}”, is still loading.`,
-        );
-      };
-      for (const artifact of picked) {
+    mutationFn: (input) =>
+      underWholeListAuthority(epicHandle, async (checkAuthority) => {
         checkAuthority();
-        // A stale menu must not try to lease an object artifact as a Markdown body.
-        const records = epicHandle.store.getState().artifacts.byId;
-        if (
-          Object.hasOwn(records, artifact.id) &&
-          !isMarkdownArtifactKind(records[artifact.id].kind)
-        ) {
-          throw new Error(
-            "Only Markdown artifacts can be exported as documents.",
+        const firstArtifact = input.artifacts.at(0);
+        if (firstArtifact === undefined) {
+          throw new Error("Select at least one artifact to export.");
+        }
+        // Artifact-room docs are only materialized while leased, and export is
+        // the one fragment reader with no editor mounted behind it. Take a lease
+        // per artifact for the duration of the read - without one, exporting a
+        // body nobody has opened in this session reads as "still loading".
+        //
+        // ONE lease at a time, and the body is serialized before the next is
+        // materialized. Holding them all was the byte spike the accountant
+        // exists to prevent: a lease is what keeps a room resident, so retaining
+        // every hold until the build made the whole selection hot at once, with
+        // no bound on how much a user may select. Sequential MATERIALIZATION was
+        // never the property that mattered - sequential RETENTION is.
+        const picked = arrangeArtifactExport(
+          epicHandle.store.getState(),
+          input.artifacts,
+          input.includeNested,
+        );
+        const pickedIds = new Set(
+          input.artifacts.map((artifact) => artifact.id),
+        );
+        const titleById = new Map(
+          picked.map((artifact) => [artifact.id, artifact.title]),
+        );
+        const serialized: Array<{
+          readonly id: string;
+          readonly title: string;
+          readonly parentId: string | null;
+          readonly markdown: string;
+        }> = [];
+        const leftOut: typeof picked = [];
+        const stillLoading = (artifact: (typeof picked)[number]): Error => {
+          // The seam names the artifact by id; the user knows it by title. An
+          // artifact the export added by nesting was never picked, so its
+          // title alone would not say where it is.
+          const nestedUnder =
+            pickedIds.has(artifact.id) || artifact.parentId === null
+              ? undefined
+              : titleById.get(artifact.parentId);
+          return new Error(
+            nestedUnder === undefined
+              ? `“${artifact.title}” is still loading.`
+              : `“${artifact.title}”, nested under “${nestedUnder}”, is still loading.`,
           );
-        }
-        const hold = await holdArtifactBody(
-          epicHandle,
-          artifact.id,
-          // NO LINGER. The release below was already ordered before the next
-          // materialize, but the lease bridge answers a last release by arming
-          // the 60s cooldown - a bet that the user is coming back to this
-          // body. An export reads each body once and moves on, so that bet is
-          // known wrong here, and taking it left every already-serialized body
-          // hot behind the one this loop thought was the only resident.
-          "immediate",
-          null,
-        ).catch((cause: unknown) => {
-          if (cause instanceof ArtifactBodyUnavailableError) {
-            // Nothing more arrives for a task paused this way, so a document
-            // it never received must not hold back the ones that are here.
-            const { durabilityPauseReason } = epicHandle.store.getState();
-            if (exportIsTheRemedy(durabilityPauseReason ?? null)) return null;
-            throw stillLoading(artifact);
-          }
-          throw cause;
-        });
-        if (hold === null) {
-          leftOut.push(artifact);
-          continue;
-        }
-        try {
+        };
+        for (const artifact of picked) {
           checkAuthority();
-          serialized.push({
-            ...artifact,
-            markdown: serializeArtifactMarkdown(hold.fragment),
+          // A stale menu must not try to lease an object artifact as a Markdown body.
+          const records = epicHandle.store.getState().artifacts.byId;
+          if (
+            Object.hasOwn(records, artifact.id) &&
+            !isMarkdownArtifactKind(records[artifact.id].kind)
+          ) {
+            throw new Error(
+              "Only Markdown artifacts can be exported as documents.",
+            );
+          }
+          const hold = await holdArtifactBody(
+            epicHandle,
+            artifact.id,
+            // NO LINGER. The release below was already ordered before the next
+            // materialize, but the lease bridge answers a last release by arming
+            // the 60s cooldown - a bet that the user is coming back to this
+            // body. An export reads each body once and moves on, so that bet is
+            // known wrong here, and taking it left every already-serialized body
+            // hot behind the one this loop thought was the only resident.
+            "immediate",
+            null,
+          ).catch((cause: unknown) => {
+            checkAuthority();
+            if (cause instanceof ArtifactBodyUnavailableError) {
+              // Nothing more arrives for a task paused this way, so a document
+              // it never received must not hold back the ones that are here.
+              const { durabilityPauseReason } = epicHandle.store.getState();
+              if (exportIsTheRemedy(durabilityPauseReason ?? null)) return null;
+              throw stillLoading(artifact);
+            }
+            throw cause;
           });
-        } finally {
-          // Before the next materialize, so at most one body is resident -
-          // including on the throw path, where the loop is abandoned. The
-          // `"immediate"` retention above is the other half of that claim:
-          // ordering the release early bounds nothing on its own if the
-          // release only arms a cooldown.
-          hold.release();
+          if (hold === null) {
+            leftOut.push(artifact);
+            continue;
+          }
+          try {
+            checkAuthority();
+            serialized.push({
+              ...artifact,
+              markdown: serializeArtifactMarkdown(hold.fragment),
+            });
+          } finally {
+            // Before the next materialize, so at most one body is resident -
+            // including on the throw path, where the loop is abandoned. The
+            // `"immediate"` retention above is the other half of that claim:
+            // ordering the release early bounds nothing on its own if the
+            // release only arms a cooldown.
+            hold.release();
+          }
         }
-      }
-      const firstLeftOut = leftOut.at(0);
-      if (serialized.length === 0 && firstLeftOut !== undefined) {
-        throw stillLoading(firstLeftOut);
-      }
-      const output = await createArtifactExport({
-        artifacts: serialized,
-        format: input.format,
-        archive: input.archive,
-        archiveTitle: input.archiveTitle ?? firstArtifact.title,
-      });
-      checkAuthority();
-      // No leases are held here any more - each was released as its body was
-      // serialized - so `saveBlobToDisk` can block on native OS UI (a save
-      // dialog, a share sheet) the user leaves open for minutes without
-      // pinning a single room. That wait is why holding leases across the
-      // build was worth removing rather than merely bounding.
-      return {
-        saved: await saveBlobToDisk(
-          output.blob,
-          output.suggestedName,
-          fileSave,
-        ),
-        artifactCount: serialized.length,
-        leftOut: leftOut.map((artifact) => artifact.title),
-      };
-    },
+        checkAuthority();
+        const firstLeftOut = leftOut.at(0);
+        if (serialized.length === 0 && firstLeftOut !== undefined) {
+          throw stillLoading(firstLeftOut);
+        }
+        const output = await createArtifactExport({
+          artifacts: serialized,
+          format: input.format,
+          archive: input.archive,
+          archiveTitle: input.archiveTitle ?? firstArtifact.title,
+        });
+        checkAuthority();
+        // No leases are held here any more - each was released as its body was
+        // serialized - so `saveBlobToDisk` can block on native OS UI (a save
+        // dialog, a share sheet) the user leaves open for minutes without
+        // pinning a single room. That wait is why holding leases across the
+        // build was worth removing rather than merely bounding.
+        return {
+          saved: await saveBlobToDisk(
+            output.blob,
+            output.suggestedName,
+            fileSave,
+          ),
+          artifactCount: serialized.length,
+          leftOut: leftOut.map((artifact) => artifact.title),
+        };
+      }),
     onSuccess: ({ saved, artifactCount, leftOut }, input) => {
       if (saved !== null) {
         Analytics.getInstance().track(AnalyticsEvent.ArtifactExported, {
