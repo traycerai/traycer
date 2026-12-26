@@ -1,3 +1,6 @@
+import { rememberDrawnScreen } from "../drawn-screen";
+import { model } from "./transcript-list-rows-fixtures";
+import { transcriptListRows } from "../transcript-list-rows";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoreApi } from "zustand";
@@ -29,11 +32,15 @@ import {
   answerLastAsk,
   askAt,
   chatOf,
+  chatWithLongTexts,
   deliver,
   snapshotOf,
   weighing,
 } from "./focused-exchange-chat-fixtures";
 import {
+  hostTranscript,
+  oldTurnOf,
+  snapshot,
   hostAnswer,
   hostSkeleton,
   hostSnapshot,
@@ -125,17 +132,86 @@ function askedOrdinals(stream: FakeStream): readonly number[] {
 }
 
 describe("useFirstScreenLoaded", () => {
-  it("is true at once for a Detailed window, and asks for nothing", () => {
-    const { harness, stream } = opened(
-      "detailed",
-      chatOf(60, () => false),
-      59,
-    );
+  it.each([false, true])(
+    "reads above silent work before the first chunk and protects only the screen (heavy prefix %s)",
+    (heavy) => {
+      vi.stubGlobal("innerHeight", 844);
+      const template = oldTurnOf(hostTranscript("none", 100));
+      if (template.role !== "assistant")
+        throw new Error("Expected assistant fixture");
+      const harness = createHarness("focused", true);
+      harnesses.push(harness);
+      const stream = streamAt(harness.session, 0);
+      const tailMessages = Array.from({ length: 20 }, (_, at) => ({
+        ...template,
+        messageId: "work-" + at,
+        turnId: "turn-" + at,
+        startedAt: 100 + at,
+        timestamp: 101 + at,
+        blocks: [
+          {
+            type: "text" as const,
+            blockId: "step-" + at,
+            text: "internal",
+            status: "completed" as const,
+            timestamp: 101 + at,
+            providerNotice: null,
+          },
+        ],
+      }));
+      const frame = snapshot({
+        rowCount: 200,
+        tailFromOrdinal: 180,
+        tailMessages,
+      });
+      const tail = {
+        ...frame.snapshot.tail,
+        rowIds: tailMessages.map((m) => "assistant:" + m.turnId),
+      };
+      answer(
+        stream,
+        inIndex("focused", { ...frame, snapshot: { ...frame.snapshot, tail } }),
+      );
+      const { result } = draw(harness, AT_THE_NEWEST);
+      expect(result.current).toBe(false);
+      expect(stream.ranges).toHaveLength(1);
+      expect(stream.ranges[0]).toMatchObject({
+        fromOrdinal: 100,
+        toOrdinal: 179,
+      });
+      const earlier = heavy
+        ? chatWithLongTexts(180, (at) =>
+            at >= 100 && at < 160 ? 200 * 1024 : 20,
+          )
+        : chatOf(180, () => false);
+      act(() => answerLastAsk(stream, earlier));
+      if (heavy) {
+        expect(result.current).toBe(false);
+        expect(stream.ranges[1]).toMatchObject({
+          fromOrdinal: 160,
+          toOrdinal: 179,
+        });
+        expect(
+          harness.handle.store.getState().transcriptWindow.hydratedBytes,
+        ).toBeLessThan(8 * 1024 * 1024);
+        act(() => answerLastAsk(stream, earlier));
+      }
+      expect(stream.ranges).toHaveLength(heavy ? 2 : 1);
+      expect(result.current).toBe(true);
+      expect(
+        harness.handle.store.getState().transcriptWindow.skeletonComplete,
+      ).toBe(false);
+    },
+  );
 
-    const { renders } = draw(harness, AT_THE_NEWEST);
-
-    expect(renders[0]).toBe(true);
-    expect(stream.ranges).toEqual([]);
+  it("withholds a Detailed mount with only its newest reply until the screen is drawn", () => {
+    const chat = chatOf(60, () => false);
+    const { harness, stream } = opened("detailed", chat, 59);
+    const { result } = draw(harness, AT_THE_NEWEST);
+    expect(result.current).toBe(false);
+    expect(stream.ranges).toHaveLength(1);
+    answerWhileWaiting(stream, chat, () => !result.current);
+    expect(result.current).toBe(true);
   });
 
   it("waits for the rows of the screen above the newest one, then turns true on their answer", () => {
@@ -177,7 +253,7 @@ describe("useFirstScreenLoaded", () => {
     },
   );
 
-  it("stops waiting two seconds after the chat loaded", () => {
+  it("does not expose holes at two seconds while the screen read is in flight", () => {
     const chat = chatOf(60, () => false);
     // An empty tail: the chat counts as loaded once the newest row is in.
     const { harness, stream } = opened("focused", chat, 60);
@@ -206,6 +282,132 @@ describe("useFirstScreenLoaded", () => {
     act(() => {
       vi.advanceTimersByTime(1);
     });
+    expect(result.current).toBe(false);
+    answerWhileWaiting(stream, chat, () => !result.current);
+    expect(result.current).toBe(true);
+  });
+
+  it.each(["focused", "detailed"] as const)(
+    "draws the same %s tile's held screen on remount through repeated resets",
+    (index) => {
+      const chat = chatOf(60, () => false);
+      const { harness, stream } = opened(index, chat, 40);
+      const { store } = harness.handle;
+      const window = store.getState().transcriptWindow;
+      const identity = {
+        tileInstanceId: "tile",
+        epicId: "task",
+        chatId: "chat",
+      };
+      if (!window.screenScope) throw new Error("Expected session identity");
+      const rows = transcriptListRows({
+        window,
+        rendered: chat.entries.slice(40).map((e) => model(e.rowId)),
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      expect(rows.at(-1)?.kind).toBe("hydrated");
+      rememberDrawnScreen({
+        owner: window.screenScope,
+        stream: window.screenStream,
+        identity,
+        rows,
+        first: 54,
+        last: 59,
+        epoch: window.epoch,
+        atEnd: true,
+      });
+      for (const epoch of [2, 3]) {
+        act(() =>
+          stream.callbacks.onIndexChanged(
+            indexChanged({
+              epoch,
+              rowCount: 61,
+              indexRevision: 1,
+              changes: [{ type: "reindexed" }],
+            }),
+          ),
+        );
+        const warm = draw(harness, { ...AT_THE_NEWEST, identity });
+        expect(warm.result.current).toBe(true);
+        warm.unmount();
+      }
+      const cold = draw(harness, {
+        ...AT_THE_NEWEST,
+        identity: { ...identity, tileInstanceId: "other" },
+      });
+      act(() => {
+        vi.advanceTimersByTime(2300);
+      });
+      expect(cold.result.current).toBe(false);
+    },
+  );
+
+  it("does not let the timer expose an old host's missing Detailed bodies", () => {
+    const chat = chatOf(60, () => false);
+    const harness = createHarness("detailed", false);
+    harnesses.push(harness);
+    const stream = streamAt(harness.session, 0);
+    deliver(stream, "detailed", chat, 59);
+    const { result, rerender } = draw(harness, AT_THE_NEWEST);
+    expect(harness.handle.store.getState().transcriptReadsSettled).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(result.current).toBe(false);
+    rerender({ standing: "behind" });
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(result.current).toBe(false);
+    rerender({ standing: "current" });
+    answerWhileWaiting(stream, chat, () => !result.current);
+    expect(result.current).toBe(true);
+  });
+
+  it("rechecks the newest screen after a bodyless append to an unmounted chat", () => {
+    const { harness, stream } = opened(
+      "detailed",
+      chatOf(10, () => false),
+      0,
+    );
+    const window = harness.handle.store.getState().transcriptWindow;
+    const identity = {
+      tileInstanceId: "append",
+      epicId: "task",
+      chatId: "chat",
+    };
+    if (!window.screenScope) throw new Error("Expected session identity");
+    const chat = chatOf(11, () => false);
+    const rows = transcriptListRows({
+      window,
+      rendered: chat.entries.slice(0, 10).map((entry) => model(entry.rowId)),
+      oldHistory: null,
+      splitLongTurns: true,
+    });
+    rememberDrawnScreen({
+      owner: window.screenScope,
+      stream: window.screenStream,
+      identity,
+      rows,
+      first: 2,
+      last: 9,
+      epoch: 1,
+      atEnd: true,
+    });
+    act(() =>
+      stream.callbacks.onIndexChanged(
+        indexChanged({
+          epoch: 1,
+          rowCount: 11,
+          indexRevision: 1,
+          changes: [{ type: "appended", entries: [chat.entries[10]] }],
+        }),
+      ),
+    );
+    const { result } = draw(harness, { ...AT_THE_NEWEST, identity });
+    expect(result.current).toBe(false);
+    answerWhileWaiting(stream, chat, () => !result.current);
     expect(result.current).toBe(true);
   });
 
