@@ -703,6 +703,66 @@ describe("text typed while the window starts", () => {
       keys.bindStartupKeysToAccount(USER);
     }
 
+    it("releases the startup guards after a same-pane reorder retries the draft save", () => {
+      openChat(CHAT.chatId);
+      const { viewTabId } = restored;
+      const canvas = useEpicCanvasStore.getState();
+      canvas.openTileInTab(viewTabId, {
+        type: "chat",
+        id: OTHER_CHAT.chatId,
+        instanceId: OTHER_CHAT.tileInstanceId,
+        name: "Second",
+        hostId: "host-1",
+      });
+      const order = () => {
+        const root =
+          useEpicCanvasStore.getState().canvasByTabId[viewTabId]?.root;
+        if (root?.kind !== "pane") throw new Error("Expected one pane");
+        return root;
+      };
+      const pane = order().id;
+      canvas.setActiveTileTab(viewTabId, pane, restored.tileInstanceId);
+      const reorder = () =>
+        canvas.moveTabOnTabStrip(viewTabId, {
+          sourcePaneId: pane,
+          targetPaneId: pane,
+          targetIndex: 0,
+          tabId: OTHER_CHAT.tileInstanceId,
+        });
+      const retry = vi.fn(() => true);
+      const save = vi.fn(() => retry);
+      keys.protectStartupKeys(restored, {
+        hostId: "host-1",
+        userId: USER,
+        canSave: () => true,
+        save,
+      });
+      typeText("draft");
+      reorder();
+      expect(order().tabInstanceIds[0]).toBe(restored.tileInstanceId);
+      expect(save).toHaveBeenCalledWith("draft");
+      const remove = vi.spyOn(window, "removeEventListener");
+      try {
+        reorder();
+        expect(order().tabInstanceIds[0]).toBe(OTHER_CHAT.tileInstanceId);
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(retry).toHaveBeenCalledTimes(1);
+        expect(remove.mock.calls.map(([type]) => type)).toEqual(
+          expect.arrayContaining(["keydown", "keyup", "blur"]),
+        );
+      } finally {
+        remove.mockRestore();
+      }
+      const editor =
+        mountInRestored("draft").container.querySelector("[contenteditable]");
+      if (!editor) throw new Error("Missing editor");
+      const typed = vi.fn();
+      editor.addEventListener("keydown", typed);
+      const key = pressAt(editor, "x", {});
+      expect(typed).toHaveBeenCalledWith(key);
+      expect(key.defaultPrevented).toBe(false);
+    });
+
     it("keeps the text while the restored chat stays focused", () => {
       openChat(CHAT.chatId);
       render(<StartupKeysBridge admitted />);
