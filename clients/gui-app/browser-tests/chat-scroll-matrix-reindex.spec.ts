@@ -707,11 +707,16 @@ test("R2: a row read by its last pixels, hydrated in place, is held through a na
   page,
 }) => {
   const messageId = "assistant:turn-25";
-  await openAtRest(page, "");
+  // With 42 turns the snapshot starts at ordinal 71. The first held range
+  // (51–70) loads this reply and the rows below it together. Wheeling through
+  // a longer history can fill the request slots before reaching the reply,
+  // so its neighbors can resize in a separate pass and move the reading edge.
+  await openAtRest(page, "&turns=42");
   await page.evaluate(() => window.__chatScrollProbe.holdRanges());
   await wheelToPlaceholderEnd(page, messageId);
 
-  await settle(page, 12);
+  const parked = await settle(page, 12);
+  expect(parked.reading?.messageId).toBe(messageId);
   const cold = await rowEnd(page, messageId);
   expect(cold.placeholder, "parked on the placeholder").toBe(true);
   expect(cold.visible).toBeGreaterThan(1);
