@@ -44,10 +44,14 @@ interface ConnectPlace {
 /** The environment of a bot's own computer, and what this person may do there. */
 function useConnectPlace(hostId: string, enabled: boolean): ConnectPlace {
   const client = useHostClientForHostId(hostId);
-  const placement = useHostOwnEnvironment(client, hostId, enabled);
+  const placement = useHostOwnEnvironment(
+    client,
+    hostId,
+    enabled ? "at-once" : false,
+  );
   const { environmentId } = placement;
   const environments = useEnvironmentListQuery(
-    enabled && environmentId !== null,
+    enabled && environmentId !== null ? "at-once" : false,
   );
   const descriptor = environments.data?.environments.find(
     (entry) => entry.environmentId === environmentId,
