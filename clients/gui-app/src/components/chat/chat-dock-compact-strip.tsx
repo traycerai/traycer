@@ -395,6 +395,7 @@ export function ChatDockLineSegment(props: {
         more: 0,
         onClick: section.toggle,
       })}
+      {section.beside}
     </span>
   );
 }
@@ -510,6 +511,7 @@ function chipLineSection(
     toggle: () => {
       value.onToggle(chip.section);
     },
+    beside: null,
   };
 }
 
@@ -590,6 +592,7 @@ export function ChatDockPhoneChip(props: {
           (open ?? top).toggle();
         },
       })}
+      {top.beside}
     </span>
   );
 }

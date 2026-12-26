@@ -167,12 +167,14 @@ import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-
 import { ComposerSlotApprovalQueue } from "@/components/chat/segments/composer-slot-approval-queue";
 import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
 import {
-  ChildRequestStack,
+  ChildRequestSlot,
   OpenRequestsSheetChip,
 } from "@/components/chat/open-requests-bar";
 import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import {
   OpenRequestsShownContext,
+  standingChildIndex,
+  useOpenRequestPlace,
   useOpenRequestsShown,
   useOpenRequestsShownSlot,
   type OpenRequestsShown,
@@ -1013,7 +1015,7 @@ const ChatLowerInteractionSurfacesBody = memo(
               model={composerModel}
               layout={approvalLayout}
             />
-            <ChildRequestStackSlot shown={requestsShown} />
+            <ChildRequestSurface shown={requestsShown} />
             {/* Hidden, never unmounted, under a subagent's conversation (see
             `subagentView`) and on the focus layout: the dock holds state a remount would lose - which
             panel is open, where it is scrolled, the Background rows' own
@@ -1898,20 +1900,22 @@ function ComposerSurface(props: {
 }
 
 /**
- * The child agents' open permission cards, in a slot of their own above the
- * dock's line; none on a phone, nor while the requests' list is open, where
- * their rows in that list open them.
+ * The child agent's open permission that stands above the dock's line
+ * (`standingChildIndex`); none while the requests' list is open.
  */
-function ChildRequestStackSlot(props: {
+function ChildRequestSurface(props: {
   readonly shown: OpenRequestsShown | null;
 }): ReactNode {
   const phone = useIsMobileViewport();
+  const place = useOpenRequestPlace();
   const { shown } = props;
-  if (phone || shown === null || shown.line.list !== null) return null;
-  if (!shown.entries.some((entry) => entry.child !== null)) return null;
+  if (shown === null || shown.line.list !== null) return null;
+  const at = standingChildIndex(shown.entries, place, phone);
+  const child = at === -1 ? null : shown.entries[at].child;
+  if (child === null) return null;
   return (
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-      <ChildRequestStack entries={shown.entries} />
+      <ChildRequestSlot entry={child} />
     </ComposerSlotShell>
   );
 }

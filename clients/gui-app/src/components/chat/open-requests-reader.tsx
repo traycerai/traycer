@@ -17,8 +17,13 @@ import {
   NeedsYouDot,
   OpenRequestsAnnouncer,
   OpenRequestsList,
+  OpenRequestsStepper,
 } from "@/components/chat/open-requests-bar";
-import { OpenRequestsShownContext } from "@/components/chat/open-requests-shown";
+import {
+  OpenRequestsShownContext,
+  placeIndex,
+  useOpenRequestPlace,
+} from "@/components/chat/open-requests-shown";
 import {
   kindsText,
   openRequestsHeadline,
@@ -66,6 +71,8 @@ export function OpenRequestsReader(): ReactNode {
   const chatKey = slot === null ? "" : chatDockKey(slot.epicId, slot.chatId);
   const open = useChatDockRequestsListOpen(chatKey);
   const count = entries.length;
+  const place = useOpenRequestPlace();
+  const at = placeIndex(entries, place);
   // The list closes when the requests this reader showed are all settled,
   // not when another pane on the same chat has none to show.
   const showed = useRef(false);
@@ -81,24 +88,29 @@ export function OpenRequestsReader(): ReactNode {
   const line = useMemo<ChatDockRequestsLine | null>(() => {
     if (count === 0) return null;
     const kinds = kindsText(entries);
+    // One request open has no place to tell.
+    const stepped = at !== -1 && count > 1;
+    const words = stepped
+      ? `${at + 1} of ${count}`
+      : openRequestsHeadline(count);
     const section: ChatDockLineSection = {
       key: "requests",
       testId: "chat-dock-requests-chip",
       segmentId: requestsSegmentId(listId),
       icon: <NeedsYouDot />,
       name: "Needs you",
-      text: `${count}`,
+      text: stepped ? `${at + 1}/${count}` : `${count}`,
       caption: null,
       words: (
-        <span className="text-ui-xs font-medium whitespace-nowrap text-warning-foreground">
-          {openRequestsHeadline(count)}
+        <span className="text-ui-xs font-medium whitespace-nowrap text-warning-foreground tabular-nums">
+          {words}
         </span>
       ),
       tone: "attention",
       working: false,
       lineDeltas: null,
       awake: false,
-      label: `${openRequestsHeadline(count)}: ${kinds}`,
+      label: stepped ? `Request ${words} open: ${kinds}` : `${words}: ${kinds}`,
       detail: kinds,
       open,
       controls: open ? listId : null,
@@ -106,6 +118,7 @@ export function OpenRequestsReader(): ReactNode {
       toggle: () => {
         useChatDockOpenStore.getState().setRequestsList(chatKey, !open);
       },
+      beside: <OpenRequestsStepper entries={entries} />,
     };
     return {
       section,
@@ -119,19 +132,36 @@ export function OpenRequestsReader(): ReactNode {
         />
       ) : null,
     };
-  }, [chatKey, count, entries, listId, open]);
+  }, [at, chatKey, count, entries, listId, open]);
   // Layout, not passive: the segment stands in the commit that reads it.
   useLayoutEffect(() => {
     if (slot === null) return undefined;
-    slot.store.setState({ shown: line === null ? null : { entries, line } });
+    slot.store.setState({
+      shown: line === null ? null : { entries, line },
+    });
     return () => {
       slot.store.setState({ shown: null });
     };
   }, [slot, entries, line]);
+  // The current request keeps its place as others settle around it, so the
+  // next step after it settles goes on from where it stood. Once it has
+  // settled, a request that opens after it ends the stepping, as does the
+  // last one settling.
+  const lastCount = useRef(count);
+  useLayoutEffect(() => {
+    const opened = count > lastCount.current;
+    lastCount.current = count;
+    if (slot === null || place === null) return;
+    if (at === -1) {
+      if (opened || count === 0) slot.store.setState({ place: null });
+    } else if (place.at !== at) {
+      slot.store.setState({ place: { id: place.id, at } });
+    }
+  }, [slot, place, at, count]);
   return (
     <>
       <ChildRequestSessions chats={asking} />
-      <OpenRequestsAnnouncer count={count} />
+      <OpenRequestsAnnouncer entries={entries} />
     </>
   );
 }
