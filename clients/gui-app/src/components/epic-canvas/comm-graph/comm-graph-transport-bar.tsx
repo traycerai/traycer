@@ -185,7 +185,7 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
       data-testid="comm-graph-transport"
       className="@container w-full min-w-0 shrink-0 border-t border-border/60 bg-background px-2 py-1.5"
     >
-      <div className="flex items-center gap-2 @max-[24rem]:flex-wrap">
+      <div className="flex items-center gap-2 @max-[24rem]:flex-wrap @max-[24rem]:gap-x-1">
         <ButtonGroup>
           <Button
             type="button"
@@ -241,15 +241,13 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
           />
         )}
 
-        {/* Nothing held: no reading to hold room for. */}
-        {isEmpty ? null : <CommGraphCursorTime cursorMs={transport.cursorMs} />}
-
         {/*
-        WITH NOTHING CAPTURED THERE IS NO LIVE BADGE either: "Live" next to an
-        empty track reads as a feed that is stuck, when the truth is that there
-        has been nothing to feed. The track itself says so.
+        NOTHING HELD: no reading to hold room for. And with nothing captured
+        there is no Live badge either: "Live" next to an empty track reads as a
+        feed that is stuck, when the truth is that there has been nothing to
+        feed. The track itself says so.
       */}
-        {isEmpty ? null : <CommGraphFollowLiveButton transport={transport} />}
+        {isEmpty ? null : <CommGraphTimeAndLive transport={transport} />}
       </div>
     </div>
   );
@@ -524,7 +522,7 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       aria-valuemin={0}
       aria-valuemax={events.length - 1}
       aria-valuenow={cursorIndex}
-      aria-valuetext={transport.following ? "Live" : `Event ${cursorIndex + 1}`}
+      aria-valuetext={positionText(transport, cursorIndex)}
       data-testid="comm-graph-transport-track"
       data-following={transport.following ? "true" : "false"}
       data-empty="false"
@@ -570,6 +568,18 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       )}
     </div>
   );
+}
+
+/** The position as a screen reader says it, with the time the bar shows. */
+function positionText(
+  transport: CommGraphTransport,
+  cursorIndex: number,
+): string {
+  if (transport.following) return "Live";
+  const event = `Event ${cursorIndex + 1}`;
+  return transport.cursorMs === null
+    ? event
+    : `${event}, ${cursorTimeText(transport.cursorMs)}`;
 }
 
 interface PointerOnTrack {
@@ -740,6 +750,64 @@ function CommGraphEmptyTrack(props: {
 }
 
 /**
+ * The time and the Live badge, which share what the other controls leave of a
+ * row under a track of its own. The badge gives its label up before the time
+ * finds no room.
+ *
+ * Measured by copies of both texts that are always there, so the answer is the
+ * same whichever of its two forms the badge has.
+ */
+function CommGraphTimeAndLive(props: {
+  readonly transport: CommGraphTransport;
+}) {
+  const { transport } = props;
+  const [hasLabelRoom, setHasLabelRoom] = useState(true);
+  const groupRef = useRef<HTMLDivElement | null>(null);
+  const timeRef = useRef<HTMLSpanElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const labelBoxRef = useRef<HTMLSpanElement | null>(null);
+  const labelRef = useRef<HTMLSpanElement | null>(null);
+  useLayoutEffect(() => {
+    const [group, time, button, labelBox, label] = [
+      groupRef.current,
+      timeRef.current,
+      buttonRef.current,
+      labelBoxRef.current,
+      labelRef.current,
+    ];
+    if (group === null || time === null || button === null) return;
+    if (labelBox === null || label === null) return;
+    const read = (): void => {
+      const widthOf = (element: Element): number =>
+        element.getBoundingClientRect().width;
+      const gap = Number.parseFloat(getComputedStyle(group).columnGap) || 0;
+      const rest = widthOf(button) - widthOf(labelBox);
+      const needed = widthOf(time) + gap + rest + widthOf(label);
+      setHasLabelRoom(widthOf(group) > needed - 0.5);
+    };
+    read();
+    const observer = new ResizeObserver(read);
+    for (const element of [group, time, label]) observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div
+      ref={groupRef}
+      className="flex shrink-0 items-center gap-2 @max-[24rem]:min-w-0 @max-[24rem]:flex-1 @max-[24rem]:gap-1"
+    >
+      <CommGraphCursorTime cursorMs={transport.cursorMs} timeRef={timeRef} />
+      <CommGraphFollowLiveButton
+        transport={transport}
+        hasLabelRoom={hasLabelRoom}
+        buttonRef={buttonRef}
+        labelBoxRef={labelBoxRef}
+        labelRef={labelRef}
+      />
+    </div>
+  );
+}
+
+/**
  * WHICH MOMENT A DETACHED GRAPH IS SHOWING.
  *
  * It used to be a chip over the office floor - `Paused at 14:32:07` in the
@@ -783,8 +851,11 @@ function CommGraphEmptyTrack(props: {
  * somewhere you did not probe. {@link TRANSPORT_TIME_FORMAT} removes the
  * variance instead of chasing it - see there.
  */
-function CommGraphCursorTime(props: { readonly cursorMs: number | null }) {
-  const { cursorMs } = props;
+function CommGraphCursorTime(props: {
+  readonly cursorMs: number | null;
+  readonly timeRef: RefObject<HTMLSpanElement | null>;
+}) {
+  const { cursorMs, timeRef } = props;
   return (
     <span
       // `shrink-0` against a track that is `flex-1 min-w-0`: the readout is a
@@ -796,7 +867,7 @@ function CommGraphCursorTime(props: { readonly cursorMs: number | null }) {
       className="flex h-lh shrink-0 flex-wrap overflow-hidden text-ui-xs text-muted-foreground tabular-nums @max-[24rem]:min-w-0 @max-[24rem]:flex-1"
     >
       <span aria-hidden className="h-full w-0" />
-      <span className="relative">
+      <span ref={timeRef} className="relative">
         <span
           aria-hidden
           data-testid="comm-graph-transport-cursor-time-reserve"
@@ -891,14 +962,21 @@ const FOLLOW_LIVE_LABEL = "Follow live";
  */
 function CommGraphFollowLiveButton(props: {
   readonly transport: CommGraphTransport;
+  readonly hasLabelRoom: boolean;
+  readonly buttonRef: RefObject<HTMLButtonElement | null>;
+  /** What holds the label, or the icon in its place. */
+  readonly labelBoxRef: RefObject<HTMLSpanElement | null>;
+  /** The label at the width it takes. */
+  readonly labelRef: RefObject<HTMLSpanElement | null>;
 }) {
-  const { transport } = props;
+  const { buttonRef, hasLabelRoom, labelBoxRef, labelRef, transport } = props;
   const canReturn = transport.following && transport.returnCursor !== null;
   const label = transport.following ? "Live" : FOLLOW_LIVE_LABEL;
   const [isTooltipOpen, setIsTooltipOpen] = useState(false);
-  const labelRef = useRef<HTMLSpanElement | null>(null);
+  const shownRef = useRef<HTMLSpanElement | null>(null);
   const button = (
     <Button
+      ref={buttonRef}
       type="button"
       size="xs"
       variant="muted"
@@ -924,15 +1002,26 @@ function CommGraphFollowLiveButton(props: {
         beside it holds its own: a drag that leaves live must not narrow the
         track under the pointer.
       */}
-      <span ref={labelRef} className="truncate @max-[14rem]:sr-only">
-        <ReservedText longest={FOLLOW_LIVE_LABEL}>{label}</ReservedText>
+      <span ref={labelBoxRef} className="relative flex min-w-0 items-center">
+        <span
+          ref={shownRef}
+          className={cn("truncate", !hasLabelRoom && "@max-[24rem]:sr-only")}
+        >
+          <ReservedText longest={FOLLOW_LIVE_LABEL}>{label}</ReservedText>
+        </span>
+        {/* Beside the dot, which alone does not say what it is. */}
+        <RadioIcon
+          aria-hidden
+          className={cn("hidden", !hasLabelRoom && "@max-[24rem]:block")}
+        />
+        <span aria-hidden className="invisible absolute size-0 overflow-hidden">
+          <span
+            ref={labelRef}
+            data-text={FOLLOW_LIVE_LABEL}
+            className="block w-max whitespace-nowrap before:content-[attr(data-text)]"
+          />
+        </span>
       </span>
-      {/*
-        Under a track of their own the controls take 13.6rem with the label,
-        measured in Chrome. In less it would need a third row, and this icon
-        stands for it beside the dot, which alone does not say what it is.
-      */}
-      <RadioIcon aria-hidden className="hidden @max-[14rem]:block" />
     </Button>
   );
   return (
@@ -945,7 +1034,7 @@ function CommGraphFollowLiveButton(props: {
       align="center"
       open={isTooltipOpen}
       onOpenChange={(next) => {
-        const text = labelRef.current;
+        const text = shownRef.current;
         // The label only where the button does not show it.
         const isCut = text !== null && text.scrollWidth > text.clientWidth;
         setIsTooltipOpen(next && (canReturn || isCut));

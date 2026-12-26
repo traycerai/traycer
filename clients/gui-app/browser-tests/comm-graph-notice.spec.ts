@@ -2088,6 +2088,42 @@ test.describe("the focus on a zoom button as its room goes and comes", () => {
   }
 });
 
+test("a time reached by a press on the track is whole in a 244px tile in a wide font", async ({
+  page,
+}) => {
+  await openPage(page, "width=244&font=16&family=mono&bar");
+  await expect(page.locator("body")).toHaveCSS("font-family", /Wide Mono/);
+  const slider = page.getByRole("slider", { name: "Event timeline" });
+  const track = await boxOf(slider);
+
+  await page.mouse.click(
+    track.x + track.width * 0.6,
+    track.y + track.height / 2,
+  );
+
+  await expect(slider).toHaveAttribute(
+    "aria-valuetext",
+    /^Event \d+, \d\d:\d\d:\d\d$/,
+  );
+  await expect
+    .poll(() =>
+      page.getByTestId("comm-graph-transport-cursor-time").evaluate((time) => {
+        const words = document.createRange();
+        words.selectNodeContents(time);
+        const box = words.getBoundingClientRect();
+        const line = time.parentElement?.parentElement?.getBoundingClientRect();
+        return (
+          line !== undefined &&
+          box.left >= line.left - 0.5 &&
+          box.right <= line.right + 0.5 &&
+          box.top >= line.top - 0.5 &&
+          box.bottom <= line.bottom + 0.5
+        );
+      }),
+    )
+    .toBe(true);
+});
+
 test.describe("the notice as the interface font changes", () => {
   // The line holds the words in the interface font, and not in a monospaced one.
   const QUERY = "mode=graph&width=220&height=140";

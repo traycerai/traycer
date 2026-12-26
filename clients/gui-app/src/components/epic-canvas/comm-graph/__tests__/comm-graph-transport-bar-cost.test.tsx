@@ -527,10 +527,12 @@ describe("what a playback step costs the transport bar", () => {
 
       constructor(callback: ResizeObserverCallback) {
         this.callback = callback;
-        observers.push(this);
       }
 
-      observe(): void {}
+      // The bar observes more than its track.
+      observe(target: Element): void {
+        if (target.getAttribute("role") === "slider") observers.push(this);
+      }
 
       unobserve(): void {}
 
