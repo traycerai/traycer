@@ -1,3 +1,7 @@
+import type {
+  RemoteMcpLoginRequest,
+  RemoteMcpLoginResult,
+} from "@traycer/protocol/host/mcp-remote-login";
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
 import {
   applyHostPqKeySignal,
@@ -470,6 +474,9 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     code: string,
   ): Promise<RetainedStepUpVerifyFetchResult>;
+  readonly remoteMcpLogin?: (
+    request: RemoteMcpLoginRequest,
+  ) => Promise<RemoteMcpLoginResult>;
   openExternalLink(url: string): Promise<void>;
   getRegisteredUrlSchemes(
     schemes: readonly string[],
@@ -1035,6 +1042,9 @@ export interface DesktopRunnerHostOptions {
  * process environment, so it is already a plain string when we read it here.
  */
 export class DesktopRunnerHost implements IRunnerHost {
+  readonly remoteMcpLogin?: (
+    request: RemoteMcpLoginRequest,
+  ) => Promise<RemoteMcpLoginResult>;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
   readonly environmentTransport = fetchEnvironmentTransport;
@@ -1112,6 +1122,8 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
+    if (options.bridge.remoteMcpLogin)
+      this.remoteMcpLogin = options.bridge.remoteMcpLogin;
     this.signInUrl = options.signInUrl;
     this.authnBaseUrl = options.bridge.authnBaseUrl;
     this.relayBaseUrl = options.bridge.relayBaseUrl;

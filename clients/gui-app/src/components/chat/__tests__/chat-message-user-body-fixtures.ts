@@ -143,6 +143,7 @@ export const MARKS: CourierThreadMarks = {
   authorStart: new Set(),
   otherPersonRows: new Map(),
   unreadFrom: null,
+  unreadReply: null,
   unreadCount: 0,
   unreadMore: false,
 };

@@ -560,7 +560,6 @@ function fromShippedRecords(
   const rateLimits = recordOrEmpty(statusBar.rateLimits);
   const composer = recordOrEmpty(layout.composer);
   const overrides = {
-    homeTab: { shown: shownIf(settings.homeTabEnabled) },
     usageLimits: carriedUsageLimits(statusBar),
     resourceMonitor: carriedResourceMonitor(statusBar, settings),
     minimap: {

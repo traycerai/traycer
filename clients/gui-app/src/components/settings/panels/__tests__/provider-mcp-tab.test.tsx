@@ -8,9 +8,12 @@ import {
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useMcpPendingAuthStore } from "@/stores/settings/mcp-pending-auth-store";
 import { useProvidersWorkspaceSelectionStore } from "@/stores/settings/providers-workspace-selection-store";
 import {
@@ -106,6 +109,10 @@ const folderActionMocks = vi.hoisted(() => ({
 // thing on screen - so the failure is reported as a toast. Captured here
 // because the real helper reaches a sonner instance this suite does not mount.
 const toastMocks = vi.hoisted(() => ({ errors: [] as string[] }));
+const hostMocks = vi.hoisted(() => ({
+  activeHostId: "host-1",
+  localHostId: "host-1",
+}));
 
 vi.mock("@/lib/reportable-error-toast", () => ({
   reportableErrorToast: (message: string) => {
@@ -115,18 +122,22 @@ vi.mock("@/lib/reportable-error-toast", () => ({
 }));
 
 vi.mock("@/hooks/host/use-addressable-host-id", () => ({
-  useAddressableHostId: () => "host-1",
+  useAddressableHostId: () => hostMocks.activeHostId,
 }));
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => ({
-    getActiveHostId: () => "host-1",
+    getActiveHostId: () => hostMocks.activeHostId,
   }),
   useHostBinding: () => ({
     hostClient: {
-      getActiveHostId: () => "host-1",
+      getActiveHostId: () => hostMocks.activeHostId,
     },
   }),
+}));
+
+vi.mock("@/lib/host/local-host-id-snapshot", () => ({
+  readLocalHostIdSnapshot: () => hostMocks.localHostId,
 }));
 
 vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
@@ -207,6 +218,7 @@ vi.mock("@/hooks/providers/use-providers-mcp-list-query", () => ({
 vi.mock("@/hooks/providers/use-providers-mcp-mutate-mutation", () => ({
   useProvidersMcpMutate: () => ({
     mutate: mcpMocks.mutate,
+    reset: vi.fn(),
     mutateAsync: mcpMocks.mutateAsync,
     isPending: mcpMocks.mutateIsPending,
   }),
@@ -408,6 +420,8 @@ function chooseScopeOption(name: RegExp): void {
 
 describe("<ProviderMcpTab />", () => {
   beforeEach(() => {
+    hostMocks.activeHostId = "host-1";
+    hostMocks.localHostId = "host-1";
     // Same factory as the initial value, so a reset can never re-narrow what
     // the mock is able to represent.
     mcpMocks.listResult = emptyListQueryMock();
@@ -1290,6 +1304,71 @@ describe("<ProviderMcpTab />", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /Add server/ }));
     expect(screen.getByText(/valid http\(s\) URL/)).toBeDefined();
     expect(mcpMocks.mutate).not.toHaveBeenCalled();
+  });
+
+  it("offers Sign in after adding remote OAuth config without starting auth", async () => {
+    hostMocks.activeHostId = "remote-host";
+    const remoteMcpLogin = vi.fn(() => Promise.resolve("done" as const));
+    const runnerHost = Object.assign(
+      new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "https://authn.traycer.invalid",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      }),
+      { remoteMcpLogin },
+    );
+    mcpMocks.mutate.mockImplementation(
+      (_variables: unknown, options: { onSuccess: () => void }) => {
+        mcpMocks.listResult.data = {
+          servers: [
+            connectedServer({
+              name: "remote-oauth",
+              status: "config_only",
+              configOnly: true,
+              tools: [],
+              transport: {
+                type: "http",
+                url: "https://oauth.example.test/mcp",
+                auth: null,
+              },
+            }),
+          ],
+        };
+        options.onSuccess();
+      },
+    );
+    render(
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <ProviderMcpTab
+          providerId="codex"
+          capabilities={FULL_CAPS}
+          providerLabel="codex"
+          cliBinaryResolved
+        />
+      </RunnerHostProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Add MCP server/ }));
+    const dialog = screen.getByTestId("provider-mcp-add-dialog");
+    fireEvent.change(within(dialog).getByPlaceholderText("context7"), {
+      target: { value: "remote-oauth" },
+    });
+    fireEvent.change(
+      within(dialog).getByPlaceholderText("https://mcp.example.com"),
+      { target: { value: "https://oauth.example.test/mcp" } },
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "OAuth" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /Add server/ }));
+
+    await waitFor(() => expect(mcpMocks.mutate).toHaveBeenCalledTimes(1));
+    expect(mcpMocks.authMutate).not.toHaveBeenCalled();
+    expect(remoteMcpLogin).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("provider-mcp-add-dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeDefined();
   });
 
   it("offers Sign in and Re-authenticate for a server that needs authentication", () => {

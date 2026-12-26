@@ -64,6 +64,7 @@ import {
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { serveComputer } from "@/lib/host/test-support/serving-computer";
@@ -85,6 +86,7 @@ import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
 import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { setMobileApp } from "@/lib/mobile-app";
 import { useMcpPendingAuthStore } from "@/stores/settings/mcp-pending-auth-store";
 
 const OWN_TITLE = "Couldn't load MCP servers";
@@ -150,6 +152,7 @@ afterEach(() => {
   hostMock.activeHostId = "host-a";
   hostMock.localHostId = "host-a";
   linkMock.openLink.mockReset();
+  setMobileApp(false);
 });
 
 interface AuthScenarioOptions {
@@ -158,6 +161,20 @@ interface AuthScenarioOptions {
   readonly methods?: readonly string[];
   readonly startResult?: NativeAuthResult;
   readonly awaitResults?: readonly NativeAuthResult[];
+  readonly serverStatus?: ProviderMcpServer["status"];
+  readonly serverConfigOnly?: boolean;
+  readonly runnerHostAvailable?: boolean;
+  readonly remoteMcpLoginResult?:
+    | "done"
+    | "denied"
+    | "busy"
+    | "oldHost"
+    | "unsupported"
+    | "failed"
+    | "timeout"
+    | "other";
+  readonly remoteMcpLoginAvailable?: boolean;
+  readonly authActions?: ProviderMcpCapabilities["authActions"];
 }
 
 function renderAuthScenario(options: AuthScenarioOptions) {
@@ -182,7 +199,8 @@ function renderAuthScenario(options: AuthScenarioOptions) {
     };
   }> = [];
   let listReads = 0;
-  let serverStatus: ProviderMcpServer["status"] = "needs_auth";
+  let serverStatus: ProviderMcpServer["status"] =
+    options.serverStatus ?? "needs_auth";
   const results = [...(options.awaitResults ?? [])];
   const startResult = options.startResult ?? { kind: "pending" as const };
   const handlers: MockHandlerMap<HostRpcRegistry> = {
@@ -193,7 +211,17 @@ function renderAuthScenario(options: AuthScenarioOptions) {
         native: {
           ok: true as const,
           kind: "mcp" as const,
-          servers: [{ ...DOCS_SERVER, status: serverStatus }],
+          servers: [
+            {
+              ...DOCS_SERVER,
+              status: serverStatus,
+              configOnly: options.serverConfigOnly ?? DOCS_SERVER.configOnly,
+              transport:
+                options.serverConfigOnly === true
+                  ? { ...DOCS_SERVER.transport, auth: { type: "oauth" } }
+                  : DOCS_SERVER.transport,
+            },
+          ],
         },
       });
     },
@@ -208,7 +236,7 @@ function renderAuthScenario(options: AuthScenarioOptions) {
     },
   };
   hostMock.client = buildEnvironmentClient({
-    hostId: "host-a",
+    hostId,
     handlers,
   }).client;
   recordNegotiatedHostMethods(hostId, [
@@ -221,32 +249,71 @@ function renderAuthScenario(options: AuthScenarioOptions) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  const runnerHost = new MockRunnerHost({
-    signInUrl: "https://auth.traycer.invalid/sign-in",
-    authnBaseUrl: "https://authn.traycer.invalid",
-    localHost: null,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
-    traycerCli: undefined,
-  });
+  const runnerHost =
+    options.runnerHostAvailable === false
+      ? null
+      : new MockRunnerHost({
+          signInUrl: "https://auth.traycer.invalid/sign-in",
+          authnBaseUrl: "https://authn.traycer.invalid",
+          localHost: null,
+          hosts: [],
+          workspaceFolderPickerPaths: undefined,
+          hasLocalHost: undefined,
+          traycerCli: undefined,
+        });
+  const remoteCalls: Array<{
+    hostId: string;
+    providerId: string;
+    context: {
+      scope: string;
+      workspaceRoot: string | null;
+      serverName: string;
+    };
+    action: "login" | "logout" | "forceReauth";
+  }> = [];
+  let remoteLoginPromise: Promise<
+    NonNullable<AuthScenarioOptions["remoteMcpLoginResult"]>
+  > | null = null;
+  if (runnerHost !== null && options.remoteMcpLoginAvailable === true) {
+    Object.assign(runnerHost, {
+      remoteMcpLogin: (request: (typeof remoteCalls)[number]) => {
+        remoteCalls.push(request);
+        remoteLoginPromise = Promise.resolve(
+          options.remoteMcpLoginResult ?? "done",
+        );
+        return remoteLoginPromise;
+      },
+    });
+  }
+  const tab = (
+    <ProviderMcpTab
+      providerId="codex"
+      capabilities={{
+        ...AUTH_CAPS,
+        authActions: options.authActions ?? AUTH_CAPS.authActions,
+      }}
+      providerLabel="Codex"
+      cliBinaryResolved
+    />
+  );
   const tree = (
     <QueryClientProvider client={queryClient}>
-      <RunnerHostProvider runnerHost={runnerHost}>
-        <ProviderMcpTab
-          providerId="codex"
-          capabilities={AUTH_CAPS}
-          providerLabel="Codex"
-          cliBinaryResolved
-        />
-      </RunnerHostProvider>
+      {runnerHost === null ? (
+        tab
+      ) : (
+        <RunnerHostProvider runnerHost={runnerHost}>{tab}</RunnerHostProvider>
+      )}
     </QueryClientProvider>
   );
   return {
     awaitCalls,
     authCalls,
+    remoteCalls,
     queryClient,
     render: () => render(tree),
+    waitForRemoteLogin: async (): Promise<void> => {
+      await remoteLoginPromise;
+    },
     enqueueAwaitResult: (result: NativeAuthResult): void => {
       results.push(result);
     },
@@ -260,6 +327,146 @@ function renderAuthScenario(options: AuthScenarioOptions) {
 }
 
 describe("<ProviderMcpTab /> host MCP auth polling", () => {
+  it.each([
+    {
+      name: "another computer",
+      hostId: "remote-personal",
+      action: "login" as const,
+      button: "Sign in",
+      authActions: ["login"] as const,
+      remoteMcpLoginAvailable: true,
+      remoteMcpLoginResult: "denied" as const,
+      serverStatus: undefined,
+      serverConfigOnly: false,
+    },
+    {
+      name: "another computer",
+      hostId: "remote-personal",
+      action: "forceReauth" as const,
+      button: "Re-authenticate",
+      authActions: ["login", "forceReauth"] as const,
+      remoteMcpLoginAvailable: true,
+      serverStatus: undefined,
+      serverConfigOnly: false,
+    },
+    {
+      name: "own cloud computer",
+      hostId: "cloud-host",
+      action: "login" as const,
+      button: "Sign in",
+      authActions: ["login"] as const,
+      serverStatus: "config_only" as const,
+      serverConfigOnly: true,
+      remoteMcpLoginAvailable: true,
+    },
+    {
+      name: "own cloud computer",
+      hostId: "cloud-host",
+      action: "forceReauth" as const,
+      button: "Re-authenticate",
+      authActions: ["login", "forceReauth"] as const,
+      serverStatus: "needs_auth" as const,
+      serverConfigOnly: false,
+      remoteMcpLoginAvailable: true,
+    },
+  ])("routes $action to $name through the runner host", async (entry) => {
+    const scenario = renderAuthScenario({
+      hostId: entry.hostId,
+      authActions: [...entry.authActions],
+      remoteMcpLoginResult: entry.remoteMcpLoginResult ?? "done",
+      serverStatus: entry.serverStatus,
+      serverConfigOnly: entry.serverConfigOnly,
+      remoteMcpLoginAvailable: entry.remoteMcpLoginAvailable,
+    });
+    scenario.render();
+    const button = await screen.findByRole("button", { name: entry.button });
+    const readsBeforeAuth = scenario.listReads;
+    fireEvent.click(button);
+    await scenario.waitForRemoteLogin();
+    await waitFor(() =>
+      expect(useMcpPendingAuthStore.getState().entries).toEqual({}),
+    );
+
+    expect(scenario.remoteCalls).toEqual([
+      {
+        hostId: entry.hostId,
+        providerId: "codex",
+        context: {
+          scope: "global",
+          workspaceRoot: null,
+          serverName: "docs-server",
+        },
+        action: entry.action,
+      },
+    ]);
+    expect(scenario.authCalls).toHaveLength(0);
+    expect(scenario.awaitCalls).toHaveLength(0);
+    expect(useMcpPendingAuthStore.getState().entries).toEqual({});
+    expect(scenario.listReads).toBeGreaterThan(readsBeforeAuth);
+  });
+
+  it.each([
+    {
+      result: "busy" as const,
+      reason: "Another app is using the sign-in port. Close it and try again.",
+    },
+    {
+      result: "oldHost" as const,
+      reason: "Update Traycer on that computer to sign in.",
+    },
+    {
+      result: "other" as const,
+      reason: "Sign in from Traycer on that computer.",
+    },
+  ])(
+    "shows the remote sign-in refusal for $result and clears pending state",
+    async (entry) => {
+      const scenario = renderAuthScenario({
+        hostId: "remote-personal",
+        remoteMcpLoginAvailable: true,
+        remoteMcpLoginResult: entry.result,
+      });
+      scenario.render();
+
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+      await scenario.waitForRemoteLogin();
+      await waitFor(() =>
+        expect(useMcpPendingAuthStore.getState().entries).toEqual({}),
+      );
+
+      expect(await screen.findByText(entry.reason)).toBeTruthy();
+      expect(scenario.authCalls).toHaveLength(0);
+      expect(scenario.awaitCalls).toHaveLength(0);
+      expect(useMcpPendingAuthStore.getState().entries).toEqual({});
+    },
+  );
+
+  it.each([
+    {
+      name: "another computer",
+      hostId: "remote-personal",
+      reason: "Sign in from Traycer on that computer.",
+    },
+    {
+      name: "a cloud computer",
+      hostId: "cloud-host",
+      reason: "This sign-in isn't available on cloud computers.",
+    },
+  ])("keeps the $name refusal on mobile", async (entry) => {
+    setMobileApp(true);
+    const scenario = renderAuthScenario({
+      hostId: entry.hostId,
+      remoteMcpLoginAvailable: true,
+    });
+    scenario.render();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+
+    expect(screen.getByText(entry.reason)).toBeTruthy();
+    expect(scenario.remoteCalls).toHaveLength(0);
+    expect(scenario.authCalls).toHaveLength(0);
+  });
+
   it("uses the same tuple, opens a delayed URL once across reads and navigation, and refreshes after done", async () => {
     vi.useFakeTimers();
     const scenario = renderAuthScenario({
@@ -451,6 +658,7 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
         "providers.awaitMcpAuth",
       ],
       reason: "Sign in from Traycer on that computer.",
+      runnerHostAvailable: false,
     },
     {
       name: "a cloud computer",
@@ -462,6 +670,7 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
         "providers.awaitMcpAuth",
       ],
       reason: "This sign-in isn't available on cloud computers.",
+      runnerHostAvailable: false,
     },
     {
       name: "a computer without auth polling",
@@ -469,6 +678,7 @@ describe("<ProviderMcpTab /> host MCP auth polling", () => {
       localHostId: "host-a",
       methods: ["providers.list", "providers.mcpAuth"],
       reason: "Update Traycer on this computer to sign in.",
+      runnerHostAvailable: true,
     },
   ])("refuses sign-in on $name without starting auth", async (entry) => {
     const scenario = renderAuthScenario(entry);

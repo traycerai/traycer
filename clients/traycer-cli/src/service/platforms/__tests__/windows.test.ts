@@ -1,4 +1,4 @@
-import { fixturePid } from "./windows-fixture-pid";
+import { fixturePid } from "./fixture-pid";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { asWindowsHostStopWorker } from "../../../host/windows-host-stop-handoff";
 import { WINDOWS_RESTORE_UNCONFIRMED } from "../../windows-task-restoration";
@@ -648,7 +648,19 @@ function convergingTableRunner(rows: readonly TableRowInput[]): {
   return { runner, calls };
 }
 
+// These synthetic process tables omit the caller unless a test stages one.
+// Keep the worker out of the table so self-protection cannot hide a target.
+function useUnrelatedCaller() {
+  const original = Object.getOwnPropertyDescriptor(process, "pid");
+  if (!original) throw new Error("Missing process.pid");
+  Object.defineProperty(process, "pid", { value: 2_000_000_000 });
+  return () => {
+    Object.defineProperty(process, "pid", original);
+  };
+}
+
 describe("Windows service stale host cleanup", () => {
+  beforeEach(useUnrelatedCaller);
   beforeEach(() => {
     mocks.readHostPidMetadata.mockReset();
     mocks.readHostPidMetadata.mockResolvedValue(null);
@@ -1323,6 +1335,7 @@ describe("Windows service stale host cleanup", () => {
 // covered above; these pin the ROUND STRUCTURE around it: a bounded
 // scan-then-kill loop that stops the moment a scan comes back empty.
 describe("killHostProcessTree convergence loop", () => {
+  beforeEach(useUnrelatedCaller);
   beforeEach(() => {
     mocks.readHostPidMetadata.mockReset();
     mocks.readHostPidMetadata.mockResolvedValue(null);
@@ -3547,6 +3560,7 @@ describe("killHostProcessTree convergence loop", () => {
 // SAME (processId, created) identity, or for all of them when the scan
 // itself could not be read.
 describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next scan", () => {
+  beforeEach(useUnrelatedCaller);
   beforeEach(() => {
     mocks.readHostPidMetadata.mockReset();
     mocks.readHostPidMetadata.mockResolvedValue(null);
@@ -4103,6 +4117,7 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
 // more fixture weight for the same chunking behaviour. `probeProcessesGone`
 // itself is private, so there is no more direct path.
 describe("the probe chunks like the kill (WINDOWS_KILL_TARGETS_PER_SCRIPT per script)", () => {
+  beforeEach(useUnrelatedCaller);
   beforeEach(() => {
     mocks.readHostPidMetadata.mockReset();
     mocks.readHostPidMetadata.mockResolvedValue(null);
@@ -4343,6 +4358,7 @@ describe("the probe chunks like the kill (WINDOWS_KILL_TARGETS_PER_SCRIPT per sc
 // cannot run here, so these pin the script's TEXT and the loop's use of it;
 // the live Windows run is what proves the two creation-time sources agree.
 describe("handle-bound kill script", () => {
+  beforeEach(useUnrelatedCaller);
   beforeEach(() => {
     mocks.readHostPidMetadata.mockReset();
     mocks.readHostPidMetadata.mockResolvedValue(null);
@@ -8479,6 +8495,12 @@ describe("Windows controller — installService fact: /Create's XML is built fre
   });
 });
 
+const SLOT_HOST = {
+  processId: fixturePid(401),
+  parentProcessId: fixturePid(1),
+  slot: true,
+};
+
 // Adapted from main (#2169): the guard in front of this ask
 // (`askHostToStandDown`'s own slot scan, the cooperative-shutdown guard tests below) now runs
 // BEFORE `requestCooperativeShutdownReporting` on every non-forced site, so a
@@ -10147,13 +10169,16 @@ describe("Windows cooperative stop", () => {
   // of the call awaits lock verification, and a host published during that
   // await has to be read.
   describe("a restart's stop confirmed for one host process", () => {
-    const CONFIRMED_HOST = { pid: 4242, startIdentity: "windows:boot-a 4242" };
+    const CONFIRMED_HOST = {
+      pid: fixturePid(4242),
+      startIdentity: "windows:boot-a 4242",
+    };
 
     // A record naming an instance that is neither the confirmed host nor
     // running. Classifying it takes a liveness probe, and a replacement can
     // publish while that probe runs.
     const STALE_INSTANCE = {
-      pid: 31337,
+      pid: fixturePid(31337),
       startIdentity: "windows:boot-z 31337",
     };
 
@@ -10361,9 +10386,7 @@ describe("Windows cooperative stop", () => {
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "busy",
     });
-    const { runner, calls } = convergingTableRunner([
-      { processId: 401, parentProcessId: 1, slot: true },
-    ]);
+    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
@@ -10375,16 +10398,14 @@ describe("Windows cooperative stop", () => {
         (call) => call.command === "schtasks" && call.args[0] === "/End",
       ),
     ).toBe(true);
-    expect(killedPids(calls)).toEqual([401]);
+    expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
   });
 
   it("transferred uninstall refuses a busy host before deregistration or process cleanup", async () => {
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "busy",
     });
-    const { runner, calls } = convergingTableRunner([
-      { processId: 401, parentProcessId: 1, slot: true },
-    ]);
+    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
@@ -10401,9 +10422,7 @@ describe("Windows cooperative stop", () => {
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "busy",
     });
-    const { runner, calls } = convergingTableRunner([
-      { processId: 401, parentProcessId: 1, slot: true },
-    ]);
+    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
     const controller = createWindowsController(runner, noTimingDeps);
 
     await asWindowsHostStopWorker(() =>
@@ -10415,7 +10434,7 @@ describe("Windows cooperative stop", () => {
         (call) => call.command === "schtasks" && call.args[0] === "/Delete",
       ),
     ).toBe(true);
-    expect(killedPids(calls)).toEqual([401]);
+    expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
   });
 
   it.each(["stop", "restart"] as const)(
@@ -10456,9 +10475,7 @@ describe("Windows cooperative stop", () => {
     async (outcome) => {
       for (const operation of ["stop", "restart"] as const) {
         mocks.requestCooperativeShutdownReporting.mockResolvedValue(outcome);
-        const { runner, calls } = convergingTableRunner([
-          { processId: 401, parentProcessId: 1, slot: true },
-        ]);
+        const { runner, calls } = convergingTableRunner([SLOT_HOST]);
         const controller = createWindowsController(runner, noTimingDeps);
 
         if (operation === "stop") {
@@ -10478,7 +10495,7 @@ describe("Windows cooperative stop", () => {
             args: ["/End", "/TN", "\\Traycer\\Host-Staging"],
           },
         );
-        expect(killedPids(calls)).toEqual([401]);
+        expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
       }
     },
   );
@@ -10486,9 +10503,7 @@ describe("Windows cooperative stop", () => {
   it.each(["stop", "restart"] as const)(
     "%s with force never asks the host and goes straight to the task end and kill",
     async (operation) => {
-      const { runner, calls } = convergingTableRunner([
-        { processId: 401, parentProcessId: 1, slot: true },
-      ]);
+      const { runner, calls } = convergingTableRunner([SLOT_HOST]);
       const controller = createWindowsController(runner, noTimingDeps);
 
       if (operation === "stop") {
@@ -10506,7 +10521,7 @@ describe("Windows cooperative stop", () => {
         command: "schtasks",
         args: ["/End", "/TN", "\\Traycer\\Host-Staging"],
       });
-      expect(killedPids(calls)).toEqual([401]);
+      expect(killedPids(calls)).toEqual([SLOT_HOST.processId]);
     },
   );
 });
@@ -10633,9 +10648,7 @@ describe("Windows controller — spawn-edge placement", () => {
       verifyTimeoutMs: 5_000,
       verifyPollMs: 1,
     });
-    const { runner } = convergingTableRunner([
-      { processId: 401, parentProcessId: 1, slot: true },
-    ]);
+    const { runner } = convergingTableRunner([SLOT_HOST]);
     const { log, publish } = makeSharedLog();
     const wrappedRunner: ProcessRunner = async (command, args, options) => {
       log.push(
@@ -10715,9 +10728,7 @@ describe("Windows controller — spawn-edge placement", () => {
 
   it("restart: a refused publication issues /End (no /Run), and rejects with the exact SERVICE_CONTROL_FAILED stopped-host wording", async () => {
     stageEvidenceForImmediateStart();
-    const { runner } = convergingTableRunner([
-      { processId: 401, parentProcessId: 1, slot: true },
-    ]);
+    const { runner } = convergingTableRunner([SLOT_HOST]);
     const calls: RecordedCall[] = [];
     const wrappedRunner: ProcessRunner = async (command, args, options) => {
       calls.push({ command, args });

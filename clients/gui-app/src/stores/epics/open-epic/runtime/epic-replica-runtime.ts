@@ -2901,6 +2901,7 @@ export function createEpicReplicaRuntime(
       artifactId,
       docGuid,
       sessions,
+      heldSince,
     }) => {
       const readReceipts = () =>
         disposed || transportDetached || installedArm !== "lanes"
@@ -2912,12 +2913,14 @@ export function createEpicReplicaRuntime(
         artifactId,
         docGuid,
         sessions,
+        heldSince,
       );
       // An answer says what one opening of the document holds. Another opening
       // reads again.
       if (readReceipts() !== asked) return { records: [] };
       return {
         records: [...asked, ...answer.records],
+        ...(answer.opening === undefined ? {} : { opening: answer.opening }),
         ...(answer.askAgain === true ? { askAgain: true as const } : {}),
         ...(answer.unreadableEntry === true
           ? { unreadableEntry: true as const }

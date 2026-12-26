@@ -1,5 +1,5 @@
 /**
- * `useCurrentTasks` through the real query cache. Home's Pinned group is the
+ * `useCurrentTasks` through the real query cache. The Start Page's Pinned group is the
  * ordered `epic.listPinned` read; History's first page supplies every other
  * group and is the Pinned source only when the host cannot answer that read.
  *

@@ -10,7 +10,6 @@ import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { systemTabModalApiFixture } from "@/stores/tabs/__tests__/system-tab-modal-api-fixture";
 import { tabNavigationController } from "@/lib/tab-navigation";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import {
   LINEAR_ADMIN_NEEDED,
@@ -282,15 +281,12 @@ describe("New bot on Linear's row", () => {
   });
 
   it.each([
-    { from: "the task that is open", taskOpen: true, home: "hidden" },
-    { from: "Home, with no task open", taskOpen: false, home: "shown" },
+    { from: "the task that is open", taskOpen: true },
     {
-      from: "the start page, with no Home tab",
+      from: "the start page",
       taskOpen: false,
-      home: "hidden",
     },
-  ] as const)("leaves Settings for $from", async ({ taskOpen, home }) => {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: home });
+  ] as const)("leaves Settings for $from", async ({ taskOpen }) => {
     const close = vi.fn();
     setSystemTabModalApi({
       ...systemTabModalApiFixture(() => undefined),
@@ -324,10 +320,9 @@ describe("New bot on Linear's row", () => {
     fireEvent.click(button);
 
     expect(close).toHaveBeenCalledTimes(1);
-    const landing = home === "shown" ? "/home" : "/";
     await vi.waitFor(() =>
       expect(router.state.location.pathname).toBe(
-        tabId === null ? landing : `/epics/task-open/${tabId}`,
+        tabId === null ? "/" : `/epics/task-open/${tabId}`,
       ),
     );
     expect(useNewConversationModalOpenStore.getState().request).toEqual(

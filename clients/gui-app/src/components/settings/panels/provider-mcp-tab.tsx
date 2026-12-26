@@ -1,3 +1,7 @@
+import type { RemoteMcpLoginResult } from "@traycer/protocol/host/mcp-remote-login";
+import type { NativeAuthResult } from "@traycer/protocol/host/provider-native-schemas";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import { isMobileApp } from "@/lib/mobile-app";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
@@ -166,12 +170,22 @@ function isCurrentMcpConfirmation(args: {
   return currentRow?.remedy?.id === target.remedy.id;
 }
 
+const REMOTE_SIGN_IN_FAILED = "Couldn't finish signing in. Try again.";
+
+function remoteResult(result: RemoteMcpLoginResult): NativeAuthResult {
+  if (result === "done" || result === "denied") return { kind: "done" };
+  const reasons = {
+    busy: "Another app is using the sign-in port. Close it and try again.",
+    oldHost: "Update Traycer on that computer to sign in.",
+    unsupported: "This server can't sign in from here.",
+    timeout: "Sign-in timed out. Try again.",
+    other: "Sign in from Traycer on that computer.",
+    failed: REMOTE_SIGN_IN_FAILED,
+  };
+  return { kind: "unsupported", reason: reasons[result] };
+}
+
 function mcpSignInUnavailable(hostId: string): string | null {
-  if (hostId !== readLocalHostIdSnapshot()) {
-    return isSandboxHostId(hostId)
-      ? "This sign-in isn't available on cloud computers."
-      : "Sign in from Traycer on that computer.";
-  }
   if (
     readNegotiatedMethodVersion(hostId, "providers.mcpAuth") === false ||
     readNegotiatedMethodVersion(hostId, "providers.awaitMcpAuth") === false
@@ -417,6 +431,10 @@ function ProviderMcpTabBody(props: {
   const confirmationMutate = useProvidersMcpApplyRemedy();
   const discover = useProvidersMcpDiscover();
   const auth = useProvidersMcpAuth();
+  const runner = useRunnerHostOrNull();
+  const [addedForLogin, setAddedForLogin] = useState(
+    () => new Map<string, string>(),
+  );
 
   const existingNames = useMemo(() => servers.map((s) => s.name), [servers]);
 
@@ -707,25 +725,45 @@ function ProviderMcpTabBody(props: {
       const store = useMcpPendingAuthStore.getState();
       if (Object.hasOwn(store.entries, id)) return;
       clearRowError(serverName);
-      const reason = action === "logout" ? null : mcpSignInUnavailable(hostId);
-      if (reason !== null) return setRowError(serverName, reason);
-      const start = auth
-        .mutateAsync({
-          hostId,
-          providerId,
-          context,
-          action,
-        })
-        .then(
-          ({ result }) => result,
-          () => ({
-            kind: "unsupported" as const,
-            reason:
-              action === "logout"
-                ? "Couldn't sign out."
-                : "Couldn't start sign-in. Try again.",
-          }),
-        );
+      let start: Promise<NativeAuthResult>;
+      if (action !== "logout" && hostId !== readLocalHostIdSnapshot()) {
+        if (runner === null || isMobileApp())
+          return setRowError(
+            serverName,
+            isSandboxHostId(hostId)
+              ? "This sign-in isn't available on cloud computers."
+              : "Sign in from Traycer on that computer.",
+          );
+        if (!runner.remoteMcpLogin)
+          return setRowError(
+            serverName,
+            "Update Traycer on this computer to sign in.",
+          );
+        start = runner
+          .remoteMcpLogin({ hostId, providerId, context, action })
+          .then(remoteResult, () => remoteResult("failed"));
+      } else {
+        const reason =
+          action === "logout" ? null : mcpSignInUnavailable(hostId);
+        if (reason !== null) return setRowError(serverName, reason);
+        start = auth
+          .mutateAsync({
+            hostId,
+            providerId,
+            context,
+            action,
+          })
+          .then(
+            ({ result }) => result,
+            () => ({
+              kind: "unsupported" as const,
+              reason:
+                action === "logout"
+                  ? "Couldn't sign out."
+                  : "Couldn't start sign-in. Try again.",
+            }),
+          );
+      }
       store.replace(id, undefined, {
         hostId,
         key,
@@ -737,6 +775,7 @@ function ProviderMcpTabBody(props: {
     },
     [
       auth,
+      runner,
       setRowError,
       clearRowError,
       effectiveScope,
@@ -766,6 +805,12 @@ function ProviderMcpTabBody(props: {
             );
           }
         },
+        onSuccess: () =>
+          setAddedForLogin((previous) => {
+            const next = new Map(previous);
+            next.delete(rowKey(name));
+            return next;
+          }),
         onSettled: () => {
           markPending(name, false);
           setDeleteTarget(null);
@@ -775,6 +820,7 @@ function ProviderMcpTabBody(props: {
   }, [
     clearRowError,
     deleteTarget,
+    rowKey,
     markPending,
     mutate,
     scopeTuple,
@@ -813,12 +859,24 @@ function ProviderMcpTabBody(props: {
   }, []);
 
   const handleAdded = useCallback(
-    (args: { name: string; requiresAuth: boolean }) => {
-      if (args.requiresAuth && canAuth) {
-        handleAuth(args.name, "login");
+    ({ name, oauthUrl }: { name: string; oauthUrl: string | null }) => {
+      if (!canAuth) return;
+      if (
+        isMobileApp() ||
+        runner === null ||
+        hostId === readLocalHostIdSnapshot()
+      ) {
+        if (oauthUrl !== null) handleAuth(name, "login");
+        return;
       }
+      setAddedForLogin((previous) => {
+        const next = new Map(previous);
+        if (oauthUrl === null) next.delete(rowKey(name));
+        else next.set(rowKey(name), oauthUrl);
+        return next;
+      });
     },
-    [canAuth, handleAuth],
+    [canAuth, handleAuth, hostId, rowKey, runner],
   );
 
   const canAddEffective = canAdd && accountReady && !blockingNoRows;
@@ -951,6 +1009,15 @@ function ProviderMcpTabBody(props: {
         canApplyRemedy={canApplyRemedy}
         canDiscover={canDiscover}
         canAuth={canAuth}
+        offerRemoteLogin={(server) =>
+          runner !== null &&
+          !isMobileApp() &&
+          hostId !== readLocalHostIdSnapshot() &&
+          server.status === "config_only" &&
+          server.transport.type !== "stdio" &&
+          (server.transport.auth?.type === "oauth" ||
+            addedForLogin.get(rowKey(server.name)) === server.transport.url)
+        }
         toolsReadOnly={toolsReadOnly}
         onRefresh={handleRefresh}
         onToggleServer={handleToggleServer}
@@ -1265,6 +1332,7 @@ function McpServerList(props: {
   readonly canToggleServer: boolean;
   readonly canApplyRemedy: boolean;
   readonly canDiscover: boolean;
+  readonly offerRemoteLogin: (server: ProviderMcpServer) => boolean;
   readonly canAuth: boolean;
   readonly toolsReadOnly: boolean;
   readonly onRefresh: (serverName: string) => void;
@@ -1399,6 +1467,7 @@ function McpServerList(props: {
                 canApplyRemedy={props.canApplyRemedy}
                 canDiscover={props.canDiscover}
                 canAuth={props.canAuth}
+                offerRemoteLogin={props.offerRemoteLogin(server)}
                 toolsReadOnly={props.toolsReadOnly}
                 markTarget={props.markTarget}
                 onRefresh={() => {
@@ -1531,13 +1600,16 @@ function serverRowFlags(
   server: ProviderMcpServer,
   capabilities: ProviderMcpCapabilities,
   canAuth: boolean,
+  offerRemoteLogin: boolean,
 ) {
   // Auth action buttons require both the action in authActions and the
   // selected scope advertising auth support (actionScopes.auth).
   const showLogin =
     canAuth &&
     capabilities.authActions.includes("login") &&
-    (server.status === "needs_auth" || server.status === "error");
+    (offerRemoteLogin ||
+      server.status === "needs_auth" ||
+      server.status === "error");
   const showLogout =
     canAuth &&
     capabilities.authActions.includes("logout") &&
@@ -1604,6 +1676,7 @@ function McpServerRow(props: {
   readonly canToggleServer: boolean;
   readonly canApplyRemedy: boolean;
   readonly canDiscover: boolean;
+  readonly offerRemoteLogin: boolean;
   readonly canAuth: boolean;
   readonly toolsReadOnly: boolean;
   /** Where the row's Personal mark reads from (`PersonalEntryMark`). */
@@ -1646,7 +1719,7 @@ function McpServerRow(props: {
 
   const statusLabel = statusLabelFor(server);
   const { showLogin, showLogout, showForceReauth, toolsListable } =
-    serverRowFlags(server, capabilities, canAuth);
+    serverRowFlags(server, capabilities, canAuth, props.offerRemoteLogin);
   // One of the person's settings: the host forwards only Remove and the
   // tool switches for it, so turning the server on or off is the dashboard's.
   const personal = usePersonalEntryApplied(
