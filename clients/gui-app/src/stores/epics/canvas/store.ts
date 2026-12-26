@@ -110,6 +110,7 @@ import {
   openTileInSidePane,
   openTileInBotsPane,
   seedBotTabs,
+  withFixedChatPane,
   withLegacyTaskPaneRoles,
   evictTileWithoutClosing,
   promotePreviewTile,
@@ -619,6 +620,12 @@ export interface EpicCanvasStore {
   stampLegacyTaskPanesInTab: (
     tabId: string,
     roleOfChat: (chatId: string) => TilePaneRole | null,
+  ) => void;
+  /** Put the chat `node` names in the tab's fixed pane (`withFixedChatPane`). */
+  fixChatPaneInTab: (
+    tabId: string,
+    node: EpicCanvasTileRef,
+    isBot: (chatId: string) => boolean,
   ) => void;
   prepareOpenTileInTabFocusTarget: (
     tabId: string,
@@ -2922,6 +2929,14 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           set((state) =>
             updateTabCanvas(state, tabId, (canvas) =>
               withLegacyTaskPaneRoles(canvas, roleOfChat),
+            ),
+          );
+        },
+
+        fixChatPaneInTab: (tabId, node, isBot) => {
+          set((state) =>
+            updateTabCanvas(state, tabId, (canvas) =>
+              withFixedChatPane(canvas, node, isBot),
             ),
           );
         },

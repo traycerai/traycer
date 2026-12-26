@@ -1,0 +1,887 @@
+/**
+ * The assistant task's fixed chat pane on the ordinary desktop view, over the
+ * real canvas, store, record list and open paths. Only tile bodies and host
+ * reads are faked.
+ */
+import "../../../../__tests__/test-browser-apis";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { artifactProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
+import {
+  commitResolvedCanvasDrop,
+  resolveCanvasDropPreview,
+} from "@/components/epic-canvas/dnd/root-dnd-commits";
+import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
+import { openInBotsPaneOnLeft } from "@/lib/bots-in-tasks/open-task-pane";
+import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import { duplicateEpicTab } from "@/lib/commands/actions/duplicate-tab";
+import {
+  dispatchAction,
+  type KeybindingRouter,
+} from "@/lib/keybindings/dispatch";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
+import { epicCanvasKey } from "@/lib/persist";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  group,
+  pane,
+  SPEC_A,
+  SPEC_B,
+  TEST_HOST_ID,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
+import {
+  collectPanes,
+  type TileLayoutNode,
+  type TilePane,
+} from "@/stores/epics/canvas/tile-tree";
+import type {
+  EpicCanvasState,
+  EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
+import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
+import {
+  listedChatRecord,
+  type LaneServedSession,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  clearOpeningSends,
+  recordOpeningSend,
+} from "@/stores/sandboxes/opening-send-store";
+import {
+  MESSAGE_CONTENT,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+
+const USER_ID = "user-1";
+const ASSISTANT_ID = assistantTaskIdFor(USER_ID);
+const ORDINARY_ID = "epic-ordinary";
+const TAB_ID = "tab-fixed";
+
+function chatTile(id: string, name: string): EpicCanvasTileRef {
+  return {
+    type: "chat",
+    id,
+    instanceId: `${id}-tile`,
+    name,
+    hostId: TEST_HOST_ID,
+    ownerUserId: USER_ID,
+  };
+}
+
+const BOT = chatTile("bot-1", "Tracy");
+const OLD_BOT = chatTile("bot-0", "Old Tracy");
+const WORKER = chatTile("worker-1", "Worker");
+const SIDE = chatTile("side-1", "Aside");
+
+const opens = vi.hoisted(() => ({
+  next: null as TileOpenIntent | null,
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useMatch: () => undefined,
+  useNavigate: () => () => Promise.resolve(),
+  useRouter: () => ({
+    history: {},
+    navigate: () => Promise.resolve(),
+    state: { location: { pathname: "/", search: {} } },
+  }),
+}));
+
+vi.mock("@/lib/persistent-history", () => ({
+  getHistoryController: () => null,
+}));
+
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+
+vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
+  useCanvasHostId: () => "host-test",
+}));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/chats/use-cloud-chat-queries")
+  >()),
+  useCloudChatList: () => ({
+    data: { chats: [] },
+    isEnabled: true,
+    isSuccess: true,
+    isError: false,
+    isPending: false,
+    isFetching: false,
+    error: null,
+  }),
+  useCloudChatHasCloudAuthorization: () => true,
+}));
+
+vi.mock("@/hooks/environment/use-environment-arms", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/environment/use-environment-arms")
+  >()),
+  useEnvironmentArmChatState: () => ({ chats: [], settled: true }),
+}));
+
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
+  useEpicArtifact: (id: string) => ({ id }),
+  useEpicSnapshotLoaded: () => true,
+  useEpicShown: () => true,
+}));
+
+vi.mock(
+  "@/components/epic-canvas/snapshots/snapshot-loading-context-value",
+  () => ({
+    useSnapshotLoading: () => ({
+      snapshotLoaded: true,
+      snapshotFetchError: null,
+    }),
+    useSnapshotShown: () => true,
+  }),
+);
+
+// Reads the task's sandbox through a host runtime this harness doesn't mount.
+vi.mock("@/components/sandboxes/rested-task-message-line", () => ({
+  RestedTaskMessageLine: () => null,
+}));
+
+// A drag is under way, so every pane that takes a drop draws its drop zone.
+vi.mock("@/components/epic-canvas/dnd/dnd-store", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/epic-canvas/dnd/dnd-store")
+  >()),
+  useEpicDndCanvasDragActive: () => true,
+}));
+
+vi.mock("@/components/epic-canvas/renderers/epic-node-tile", () => ({
+  EpicNodeTile: (props: { readonly node: EpicCanvasTileRef }) => (
+    <FakeBody tile={props.node} />
+  ),
+}));
+
+// A blank tab's body: the opener, which needs the command palette's providers.
+vi.mock("@/components/epic-canvas/canvas/pane-opener", () => ({
+  PaneOpener: () => null,
+}));
+
+// Chats are drawn by the hosted surface, which this slot stands in for.
+vi.mock("@/components/epic-canvas/surface-host/tile-surface-slot", () => ({
+  TileSurfaceSlot: (props: { readonly node: EpicCanvasTileRef }) => (
+    <FakeBody tile={props.node} />
+  ),
+}));
+
+function FakeBody(props: { readonly tile: EpicCanvasTileRef }): ReactNode {
+  const { openTile } = useEpicTileNavigation();
+  return (
+    <div data-testid={`body-${props.tile.id}`}>
+      <button
+        type="button"
+        onClick={() => {
+          if (opens.next !== null) openTile(opens.next, "user");
+        }}
+      >
+        Open next
+      </button>
+    </div>
+  );
+}
+
+const ROUTER: KeybindingRouter = {
+  getPathname: () => `/epics/${ASSISTANT_ID}/${TAB_ID}`,
+  navigateHome: () => undefined,
+  navigateSettings: () => undefined,
+  navigateSettingsSection: () => undefined,
+  navigateToEpic: () => undefined,
+  navigateToEpicList: () => undefined,
+  navigateToEpicTab: () => undefined,
+  navigateToTabIntent: () => undefined,
+  isHistoryNavAvailable: () => false,
+  canGoBack: () => false,
+  canGoForward: () => false,
+  goBack: () => undefined,
+  goForward: () => undefined,
+};
+
+let session: LaneServedSession | null = null;
+
+interface Listed {
+  readonly tile: EpicCanvasTileRef;
+  readonly parentId: string | null;
+  readonly archived: boolean;
+}
+
+const BOT_ROW: Listed = { tile: BOT, parentId: null, archived: false };
+const WORKER_ROW: Listed = { tile: WORKER, parentId: BOT.id, archived: false };
+const BOT_AND_WORKER: ReadonlyArray<Listed> = [BOT_ROW, WORKER_ROW];
+
+/** The task's chat records arrive, as one `listChatRecords` answer. */
+function recordsArrive(rows: ReadonlyArray<Listed>): void {
+  const opened = session;
+  if (opened === null) throw new Error("expected a session");
+  act(() => {
+    const state = opened.handle.store.getState();
+    state.applyChatRecords(
+      rows.map((row) => ({
+        ...listedChatRecord({
+          chatId: row.tile.id,
+          ownerUserId: USER_ID,
+          originHostId: TEST_HOST_ID,
+          title: row.tile.name,
+          parentChatId: row.parentId,
+          docResident: false,
+        }),
+        revision: row.archived ? 2 : 1,
+        archived: row.archived,
+        archivedAt: row.archived ? 1 : null,
+      })),
+      null,
+    );
+    state.markChatRecordListAuthoritative();
+  });
+}
+
+function canvas(): EpicCanvasState {
+  const current = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+  if (current === undefined) throw new Error("expected a canvas");
+  return current;
+}
+
+/** Each pane's chat or artifact ids, left to right. */
+function layout(): ReadonlyArray<ReadonlyArray<string | undefined>> {
+  const current = canvas();
+  return collectPanes(current.root).map((each) =>
+    each.tabInstanceIds.map((id) => current.tilesByInstanceId[id]?.id),
+  );
+}
+
+function rootSizes(): ReadonlyArray<number> | undefined {
+  const { root, sizesByGroupId } = canvas();
+  return root === null ? undefined : sizesByGroupId[root.id];
+}
+
+function fixedPaneId(): string {
+  const found = collectPanes(canvas().root).find((each) => each.fixed === true);
+  if (found === undefined) throw new Error("expected a fixed pane");
+  return found.id;
+}
+
+function paneOf(id: string): HTMLElement {
+  const found = screen.getByTestId(`body-${id}`).closest("[data-group-id]");
+  if (!(found instanceof HTMLElement)) throw new Error("expected a pane");
+  return found;
+}
+
+function Sync(props: { readonly epicId: string }): null {
+  useEpicRouteSynchronization({
+    epicId: props.epicId,
+    tabId: TAB_ID,
+    focusedAt: undefined,
+    focusArtifactId: undefined,
+    focusAgentPublicId: undefined,
+    focusThreadId: undefined,
+    focusPaneId: undefined,
+    focusTileInstanceId: undefined,
+  });
+  return null;
+}
+
+/** Mounts the task's canvas and route sync, before any record has arrived. */
+function mount(epicId: string): void {
+  const opened = newEmptyEpicSessionForUser(epicId, TEST_HOST_ID, USER_ID);
+  session = opened;
+  // The open sweep closes a tile whose artifact the task doesn't hold.
+  opened.handle.store.setState({
+    artifacts: {
+      allIds: [SPEC_A.id, SPEC_B.id],
+      byId: {
+        [SPEC_A.id]: artifactProjection(SPEC_A.id),
+        [SPEC_B.id]: artifactProjection(SPEC_B.id),
+      },
+    },
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TooltipProvider>
+        <EpicSessionContext value={opened.handle}>
+          <Sync epicId={epicId} />
+          <TileCanvas epicId={epicId} tabId={TAB_ID} />
+        </EpicSessionContext>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function openTab(epicId: string): void {
+  useEpicCanvasStore.getState().openEpicTabWithId(TAB_ID, epicId, "Task");
+}
+
+/** A layout as an earlier window left it, before the task is opened. */
+function seed(epicId: string, saved: EpicCanvasState): void {
+  openTab(epicId);
+  useEpicCanvasStore.setState({ canvasByTabId: { [TAB_ID]: saved } });
+}
+
+/** A task opened for the first time, with her chat fixed. */
+function openAssistant(): void {
+  openTab(ASSISTANT_ID);
+  mount(ASSISTANT_ID);
+  recordsArrive(BOT_AND_WORKER);
+}
+
+/** Presses a control in her chat that opens `intent`. */
+async function openFromChat(intent: TileOpenIntent): Promise<void> {
+  opens.next = intent;
+  await userEvent.click(
+    within(screen.getByTestId(`body-${BOT.id}`)).getByRole("button", {
+      name: "Open next",
+    }),
+  );
+}
+
+function artifactIntent(node: EpicCanvasTileRef): TileOpenIntent {
+  return tileIntent(node, { tabId: TAB_ID }, "explicit", "direct_ui");
+}
+
+function dispatch(action: Parameters<typeof dispatchAction>[0]): void {
+  act(() => {
+    dispatchAction(action, ROUTER);
+  });
+}
+
+/** A saved layout; `tiles` are the ones its panes name. */
+function saved(
+  root: TileLayoutNode,
+  activePaneId: string,
+  tiles: ReadonlyArray<EpicCanvasTileRef>,
+): EpicCanvasState {
+  return {
+    root,
+    activePaneId,
+    tilesByInstanceId: Object.fromEntries(
+      tiles.map((tile) => [tile.instanceId, tile]),
+    ),
+    sizesByGroupId: root.kind === "group" ? { [root.id]: [0.6, 0.4] } : {},
+  };
+}
+
+function fixedPane(instanceIds: ReadonlyArray<string>): TilePane {
+  return { ...pane("p-chat", instanceIds), role: "bots", fixed: true };
+}
+
+/** An earlier build's layout: no pane has a role or is fixed. */
+function earlierLayout(): EpicCanvasState {
+  return saved(
+    group("g-root", "horizontal", [
+      pane("p-main", [BOT.instanceId, SPEC_A.instanceId]),
+      pane("p-side", [WORKER.instanceId]),
+    ]),
+    "p-side",
+    [BOT, SPEC_A, WORKER],
+  );
+}
+
+/** Saves `saved` to local storage and reads it back through the persist parser. */
+async function restart(): Promise<void> {
+  const blob = window.localStorage.getItem(epicCanvasKey(null));
+  if (blob === null) throw new Error("expected a saved layout");
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  window.localStorage.setItem(epicCanvasKey(null), blob);
+  await useEpicCanvasStore.persist.rehydrate();
+}
+
+beforeEach(() => {
+  opens.next = null;
+  window.localStorage.clear();
+  useEpicCanvasStore.persist.setOptions({ name: epicCanvasKey(null) });
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  // The keyboard dispatch acts on the tab the header has in front.
+  useTabsStore.setState({
+    items: [
+      {
+        kind: "tab",
+        id: `tab:epic:${TAB_ID}`,
+        ref: { kind: "epic", id: TAB_ID },
+      },
+    ],
+    activeItemId: `tab:epic:${TAB_ID}`,
+  });
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: USER_ID, userName: "Person", email: "person@example.test" },
+      { userId: USER_ID, username: "Person" },
+      [],
+    );
+});
+
+afterEach(() => {
+  cleanup();
+  clearOpeningSends();
+  __getOpenEpicRegistryForTests().disposeAll();
+  session?.handle.dispose();
+  session = null;
+  useAuthStore.getState().setSignedOut();
+});
+
+describe("the assistant task's fixed chat pane", () => {
+  it("fills the canvas with no tab strip, shares it half and half, and takes it back", async () => {
+    openAssistant();
+    const chat = screen.getByTestId(`body-${BOT.id}`);
+    expect(layout()).toEqual([[BOT.id]]);
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByTestId("tab-strip")).toBeNull();
+
+    await openFromChat(artifactIntent(SPEC_A));
+    expect(layout()).toEqual([[BOT.id], [SPEC_A.id]]);
+    expect(rootSizes()).toEqual([0.5, 0.5]);
+    expect(screen.getByTestId(`body-${BOT.id}`)).toBe(chat);
+    expect(within(paneOf(BOT.id)).queryByRole("tab")).toBeNull();
+    expect(within(paneOf(SPEC_A.id)).getAllByRole("tab")).toHaveLength(1);
+
+    await openFromChat(artifactIntent(SPEC_B));
+    expect(layout()).toEqual([[BOT.id], [SPEC_A.id, SPEC_B.id]]);
+
+    dispatch("tab.close");
+    dispatch("tab.close");
+    expect(layout()).toEqual([[BOT.id]]);
+    expect(screen.getByTestId(`body-${BOT.id}`)).toBe(chat);
+    expect(screen.queryByTestId("split-resize-handle")).toBeNull();
+  });
+
+  it.each([
+    "tab.close",
+    "tab.close-all",
+    "group.split.horizontal",
+    "group.split.vertical",
+    "group.split-right",
+  ] as const)("leaves the canvas as it was on %s", async (action) => {
+    openAssistant();
+    await openFromChat(artifactIntent(SPEC_A));
+    await userEvent.click(screen.getByTestId(`body-${BOT.id}`));
+    expect(canvas().activePaneId).toBe(fixedPaneId());
+    const before = canvas();
+
+    dispatch(action);
+
+    expect(canvas()).toBe(before);
+  });
+
+  it("takes a drop nowhere and cannot be dragged out", async () => {
+    openAssistant();
+    await openFromChat(artifactIntent(SPEC_A));
+    const zones = (id: string) =>
+      within(paneOf(id)).queryAllByTestId("pane-drop-zone");
+    expect(zones(SPEC_A.id)).toHaveLength(1);
+    expect(zones(BOT.id)).toHaveLength(0);
+    const before = canvas();
+    const [chat, side] = collectPanes(before.root);
+
+    for (const x of [200, 390]) {
+      drop(tabDrag(chat.id, chat.tabInstanceIds[0]), bodyOf(side.id), x);
+    }
+
+    expect(canvas().root).toBe(before.root);
+  });
+
+  it.each<[string, number]>([
+    ["in its middle", 200],
+    ["on its left edge", 10],
+    ["on its right edge", 390],
+  ])("lands a task panel row dropped %s to the right of her chat", (_at, x) => {
+    openAssistant();
+
+    drop(
+      {
+        kind: "sidebar-node",
+        epicId: ASSISTANT_ID,
+        viewTabId: TAB_ID,
+        hostId: TEST_HOST_ID,
+        nodeId: SPEC_B.id,
+        ownerUserId: null,
+        chatRow: false,
+        mentionOnly: false,
+        rowKind: null,
+        title: null,
+      },
+      bodyOf(fixedPaneId()),
+      x,
+    );
+
+    expect(layout()).toEqual([[BOT.id], [SPEC_B.id]]);
+  });
+
+  it.each<[string, (paneId: string) => DropTarget]>([
+    ["middle", bodyOf],
+    ["tab strip", stripOf],
+  ])(
+    "takes no open tab dropped on the %s of her pane",
+    async (_where, targetOf) => {
+      openAssistant();
+      await openFromChat(artifactIntent(SPEC_A));
+      const [, side] = collectPanes(canvas().root);
+      const before = canvas();
+
+      drop(
+        tabDrag(side.id, side.tabInstanceIds[0]),
+        targetOf(fixedPaneId()),
+        200,
+      );
+
+      expect(canvas().root).toBe(before.root);
+    },
+  );
+
+  it.each([
+    ["left", 10],
+    ["right", 390],
+  ])(
+    "puts an open tab dropped on her chat's %s edge to its right",
+    async (_edge, x) => {
+      openAssistant();
+      await openFromChat(artifactIntent(SPEC_A));
+      await openFromChat(artifactIntent(SPEC_B));
+      const [, side] = collectPanes(canvas().root);
+
+      drop(tabDrag(side.id, side.tabInstanceIds[1]), bodyOf(fixedPaneId()), x);
+
+      expect(layout()).toEqual([[BOT.id], [SPEC_A.id], [SPEC_B.id]]);
+    },
+  );
+
+  it.each<[string, string, () => Promise<void> | void]>([
+    [
+      "a preview click",
+      SPEC_A.id,
+      () => openFromChat({ ...artifactIntent(SPEC_A), gesture: "single" }),
+    ],
+    [
+      "a middle-click",
+      SPEC_A.id,
+      () =>
+        openFromChat({
+          ...artifactIntent(SPEC_A),
+          gesture: "single",
+          modifiers: { shift: false, alt: false, middle: true },
+        }),
+    ],
+    [
+      "a host push",
+      SPEC_A.id,
+      () => openFromChat({ ...artifactIntent(SPEC_A), gesture: "host" }),
+    ],
+    [
+      "a side chat",
+      SIDE.id,
+      () =>
+        openFromChat({
+          ...artifactIntent(SIDE),
+          placement: {
+            kind: "beside",
+            paneId: fixedPaneId(),
+            category: "side-chat",
+          },
+        }),
+    ],
+    [
+      "a tile history restores while her chat is active",
+      SIDE.id,
+      () =>
+        act(() => {
+          useEpicCanvasStore
+            .getState()
+            .restoreClosedTilePreview(TAB_ID, null, SIDE);
+        }),
+    ],
+    [
+      "a bot opened in the bots pane",
+      SIDE.id,
+      () => act(() => openInBotsPaneOnLeft(ASSISTANT_ID, SIDE)),
+    ],
+  ])("puts %s beside her chat", async (_name, landed, open) => {
+    openAssistant();
+
+    await open();
+
+    expect(layout()).toEqual([[BOT.id], [landed]]);
+  });
+
+  it("groups a middle-clicked chat with another chat's pane, not with hers", async () => {
+    const root = group("g-root", "horizontal", [
+      fixedPane([BOT.instanceId]),
+      pane("p-spec", [SPEC_A.instanceId]),
+      pane("p-worker", [WORKER.instanceId]),
+    ]);
+    seed(ASSISTANT_ID, saved(root, "p-chat", [BOT, SPEC_A, WORKER]));
+    mount(ASSISTANT_ID);
+    recordsArrive(BOT_AND_WORKER);
+
+    await openFromChat({
+      ...artifactIntent(SIDE),
+      gesture: "single",
+      modifiers: { shift: false, alt: false, middle: true },
+    });
+
+    expect(layout()).toEqual([[BOT.id], [SPEC_A.id], [WORKER.id, SIDE.id]]);
+  });
+
+  it("puts a new blank tab beside her chat", () => {
+    openAssistant();
+
+    dispatch("tab.new");
+
+    expect(layout()).toHaveLength(2);
+    expect(layout()[0]).toEqual([BOT.id]);
+    expect(rootSizes()).toEqual([0.5, 0.5]);
+  });
+
+  it("leaves no empty pane when the phone lets go of the last tile beside her chat", async () => {
+    openAssistant();
+    await openFromChat(artifactIntent(SPEC_A));
+    await userEvent.click(screen.getByTestId(`body-${BOT.id}`));
+    const [, side] = collectPanes(canvas().root);
+    const hold = useEpicCanvasStore.getState().setMobileSecondaryTile;
+
+    act(() => {
+      hold(TAB_ID, { instanceId: side.tabInstanceIds[0], transient: true });
+      hold(TAB_ID, null);
+    });
+
+    expect(layout()).toEqual([[BOT.id]]);
+  });
+
+  it("keeps the pane fixed in a duplicate of the task's tab", async () => {
+    openAssistant();
+    await openFromChat(artifactIntent(SPEC_A));
+
+    const copy = duplicateEpicTab(TAB_ID);
+
+    const cloned =
+      useEpicCanvasStore.getState().canvasByTabId[copy?.tabId ?? ""];
+    expect(
+      collectPanes(cloned?.root ?? null).map((each) => each.fixed === true),
+    ).toEqual([true, false]);
+  });
+});
+
+describe("the fixed pane as the task's records arrive", () => {
+  it("draws no chat until they name the bot, and never a worker's as hers", () => {
+    seed(
+      ASSISTANT_ID,
+      saved(pane("p-main", [WORKER.instanceId]), "p-main", [WORKER]),
+    );
+    mount(ASSISTANT_ID);
+    expect(screen.queryByTestId(/^body-/)).toBeNull();
+
+    recordsArrive([WORKER_ROW]);
+    expect(screen.queryByTestId(/^body-/)).toBeNull();
+
+    recordsArrive(BOT_AND_WORKER);
+    expect(layout()).toEqual([[BOT.id], [WORKER.id]]);
+    expect(fixedPaneId()).toBe(collectPanes(canvas().root)[0].id);
+  });
+
+  it("draws a chat this window just sent while the records don't name the bot", () => {
+    const opening: EpicCanvasTileRef = {
+      type: "chat-opening",
+      id: "opening-chat",
+      instanceId: "opening-tile",
+      name: "New chat",
+      hostId: TEST_HOST_ID,
+    };
+    const root = pane("p-opening", [opening.instanceId]);
+    seed(ASSISTANT_ID, saved(root, "p-opening", [opening]));
+    recordOpeningSend({
+      sendId: "send-opening",
+      epicId: ASSISTANT_ID,
+      instanceId: "opening-tile",
+      content: MESSAGE_CONTENT,
+      settings: PICKED_SETTINGS,
+      createdAt: 1_000,
+      typed: null,
+      selection: null,
+    });
+
+    mount(ASSISTANT_ID);
+
+    expect(screen.getByTestId("tab-group")).toBeTruthy();
+    expect(screen.queryByTestId("canvas-skeleton")).toBeNull();
+  });
+
+  it("swaps the published copy in her pane for the live chat, though that is open beside it", () => {
+    const copy = makePublishedChatTileRef({
+      taskId: ASSISTANT_ID,
+      chatId: BOT.id,
+      ownerUserId: USER_ID,
+      ownerHostId: TEST_HOST_ID,
+      name: BOT.name,
+      hostId: TEST_HOST_ID,
+    });
+    const root = group("g-root", "horizontal", [
+      fixedPane([copy.instanceId]),
+      pane("p-side", [BOT.instanceId]),
+    ]);
+    seed(ASSISTANT_ID, saved(root, "p-side", [copy, BOT]));
+    mount(ASSISTANT_ID);
+
+    expect(layout()[0]).toEqual([BOT.id]);
+  });
+
+  it("waits for the whole record list before taking a chat for the bot", () => {
+    openTab(ASSISTANT_ID);
+    mount(ASSISTANT_ID);
+
+    act(() => {
+      session?.handle.store.getState().applyChatRecords(
+        [
+          listedChatRecord({
+            chatId: OLD_BOT.id,
+            ownerUserId: USER_ID,
+            originHostId: TEST_HOST_ID,
+            title: OLD_BOT.name,
+            parentChatId: null,
+            docResident: false,
+          }),
+        ],
+        null,
+      );
+    });
+
+    expect(screen.queryByTestId(/^body-/)).toBeNull();
+    expect(layout().flat()).toEqual([]);
+  });
+
+  it("replaces an archived bot's chat in the fixed pane with the current bot's", () => {
+    openTab(ASSISTANT_ID);
+    mount(ASSISTANT_ID);
+    const old: Listed = { tile: OLD_BOT, parentId: null, archived: false };
+    recordsArrive([old]);
+    expect(layout()).toEqual([[OLD_BOT.id]]);
+
+    recordsArrive([{ ...old, archived: true }, BOT_ROW]);
+
+    expect(layout()).toEqual([[BOT.id]]);
+    expect(screen.getByTestId(`body-${BOT.id}`)).toBeTruthy();
+    expect(screen.queryByTestId(`body-${OLD_BOT.id}`)).toBeNull();
+  });
+
+  it("fixes her chat at the left of an earlier build's layout and keeps the rest", async () => {
+    seed(ASSISTANT_ID, earlierLayout());
+    await restart();
+    mount(ASSISTANT_ID);
+    recordsArrive(BOT_AND_WORKER);
+
+    expect(layout()).toEqual([[BOT.id], [SPEC_A.id], [WORKER.id]]);
+    expect(fixedPaneId()).toBe(collectPanes(canvas().root)[0].id);
+    expect(rootSizes()).toEqual([0.5, 0.3, 0.2]);
+    expect(canvas().activePaneId).toBe("p-side");
+  });
+
+  it("comes back from a restart with its fixed pane", async () => {
+    openAssistant();
+    await openFromChat(artifactIntent(SPEC_A));
+    const id = fixedPaneId();
+    cleanup();
+
+    await restart();
+
+    expect(fixedPaneId()).toBe(id);
+    expect(layout()).toEqual([[BOT.id], [SPEC_A.id]]);
+  });
+
+  it.each([
+    ["holds a worker's chat", [WORKER.instanceId]],
+    ["holds two tiles", [SPEC_B.instanceId, SPEC_A.instanceId]],
+  ])(
+    "gives her chat a pane to itself when the saved fixed pane %s",
+    async (_how, held) => {
+      const tiles = [WORKER, SPEC_A, SPEC_B];
+      seed(ASSISTANT_ID, saved(fixedPane(held), "p-chat", tiles));
+      await restart();
+      mount(ASSISTANT_ID);
+      recordsArrive(BOT_AND_WORKER);
+
+      expect(layout()[0]).toEqual([BOT.id]);
+    },
+  );
+
+  it("gives an ordinary task no fixed pane, and its chat tab closes", async () => {
+    seed(ORDINARY_ID, earlierLayout());
+    mount(ORDINARY_ID);
+    recordsArrive(BOT_AND_WORKER);
+
+    expect(collectPanes(canvas().root).map((each) => each.id)).toEqual([
+      "p-main",
+      "p-side",
+    ]);
+
+    await userEvent.click(
+      within(paneOf(BOT.id)).getByRole("button", { name: /Close Tracy/ }),
+    );
+    expect(layout().flat()).toEqual([SPEC_A.id, WORKER.id]);
+  });
+});
+
+type Drop = Parameters<typeof resolveCanvasDropPreview>[0];
+type DropTarget = Drop["target"];
+
+function tabDrag(sourceGroupId: string, instanceId: string): Drop["source"] {
+  return {
+    kind: "artifact-tab",
+    epicId: ASSISTANT_ID,
+    viewTabId: TAB_ID,
+    sourceGroupId,
+    tabId: instanceId,
+    isPreview: false,
+  };
+}
+
+function bodyOf(paneId: string): DropTarget {
+  return {
+    kind: "artifact-tab-group-body",
+    viewTabId: TAB_ID,
+    groupId: paneId,
+    tabCount: 1,
+  };
+}
+
+function stripOf(paneId: string): DropTarget {
+  return {
+    kind: "artifact-tab-strip-end",
+    viewTabId: TAB_ID,
+    groupId: paneId,
+    index: 1,
+  };
+}
+
+/** Releases a drag on `target`, `x` pixels into a 400 px wide one. */
+function drop(source: Drop["source"], target: DropTarget, x: number): void {
+  const preview = resolveCanvasDropPreview({
+    source,
+    target,
+    activeRect: null,
+    targetRect: { left: 0, top: 0, width: 400, height: 400 },
+    targetElement: null,
+    point: { x, y: 200 },
+  });
+  act(() => {
+    commitResolvedCanvasDrop(
+      { source, target, preview },
+      (_epicId, _tabId, prepare) => prepare(),
+    );
+  });
+}
