@@ -54,6 +54,8 @@ export type PendingThreadChange =
       readonly editedAt: number;
       /** The comment's `updatedAt` when the edit was sent. */
       readonly listedUpdatedAt: number | null;
+      /** The submitted text belongs back in the edit box. */
+      readonly returned: boolean;
     })
   | (ChangeBase & {
       readonly kind: "resolve";

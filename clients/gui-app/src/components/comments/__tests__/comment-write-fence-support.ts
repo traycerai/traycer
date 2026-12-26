@@ -8,7 +8,11 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
-import type { ReplyToCommentThreadResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CreateCommentThreadResponse,
+  EditCommentResponse,
+  ReplyToCommentThreadResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createDeferred, type Deferred } from "./comment-submit-test-support";
@@ -25,6 +29,10 @@ export interface CommentHost {
   holdReplies: boolean;
   readonly replyKeys: readonly (string | null)[];
   readonly replies: Deferred<ReplyToCommentThreadResponse>[];
+  holdCommentEdits: boolean;
+  readonly commentEdits: Deferred<EditCommentResponse>[];
+  holdCreates: boolean;
+  readonly creates: Deferred<CreateCommentThreadResponse>[];
   /** While set, element edits stay unanswered; answer them through `edits`. */
   holdEdits: boolean;
   readonly edits: Deferred<EpicEditArtboardResponse>[];
@@ -42,6 +50,8 @@ export function writtenElementId(): EpicEditArtboardResponse {
 export function createCommentHost(): CommentHost {
   const sent: SentWrite[] = [];
   const replies: Deferred<ReplyToCommentThreadResponse>[] = [];
+  const commentEdits: Deferred<EditCommentResponse>[] = [];
+  const creates: Deferred<CreateCommentThreadResponse>[] = [];
   const edits: Deferred<EpicEditArtboardResponse>[] = [];
   const record = (method: string, params: unknown): { ok: true } => {
     sent.push({ method, params });
@@ -59,12 +69,23 @@ export function createCommentHost(): CommentHost {
         replies.push(answer);
         return answer.promise;
       },
-      "epic.editComment": (request) => record("edit", request),
+      "epic.editComment": (request) => {
+        const ok = record("edit", request);
+        if (!host.holdCommentEdits) return ok;
+        const answer = createDeferred<EditCommentResponse>();
+        commentEdits.push(answer);
+        return answer.promise;
+      },
       "epic.setCommentThreadResolved": (request) => record("resolve", request),
       "epic.deleteComment": (request) => record("deleteComment", request),
       "epic.deleteCommentThread": (request) => record("deleteThread", request),
       "epic.createCommentThread": (request) => {
         record("create", request);
+        if (host.holdCreates) {
+          const answer = createDeferred<CreateCommentThreadResponse>();
+          creates.push(answer);
+          return answer.promise;
+        }
         return {
           threadId: request.ids?.threadId ?? "thread-new",
           commentId: request.ids?.commentId ?? "comment-new",
@@ -107,6 +128,10 @@ export function createCommentHost(): CommentHost {
         .map(({ idempotencyKey }) => idempotencyKey);
     },
     edits,
+    holdCommentEdits: false,
+    commentEdits,
+    holdCreates: false,
+    creates,
     holdEdits: false,
   };
   return host;

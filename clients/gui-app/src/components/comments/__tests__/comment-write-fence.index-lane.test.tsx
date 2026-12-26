@@ -558,7 +558,7 @@ describe("the comments panel while the task's index is held", () => {
     await settle();
   }
 
-  it("sends a reply that reached its turn during a hold once standing returns", async () => {
+  it("sends a reply that reached its turn during a hold when standing returns before its pin answers", async () => {
     await replyBehindAnother();
     holdAndRender();
 
@@ -567,8 +567,13 @@ describe("the comments panel while the task's index is held", () => {
     expect(sent()).toEqual(["reply"]);
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     host.holdReplies = false;
+    rig.lane.mode = "queued";
     act(() => rig.lane.setIndexConfirmed(true));
+    const current =
+      getEpicSessionController().readArtifactIndexSession(EPIC_ID);
+    expect(current?.pinAnswerConfirmed("doc")).toBe(false);
     await waitFor(() => expect(sent()).toEqual(["reply", "reply"]));
+    expect(current?.pinAnswerConfirmed("doc")).toBe(false);
     await settle();
     expect(sent()).toHaveLength(2);
     expect(JSON.stringify(host.sent[1].params)).toContain("reply B");
@@ -679,7 +684,7 @@ describe("the comments panel while the task's index is held", () => {
     expect(sent()).toEqual(["reply"]);
   });
 
-  it("drops an unsent edit once the authority is replaced, and sends nothing", async () => {
+  it("returns an unsent edit to its box once the authority is replaced", async () => {
     await openThread();
     await openEdit(" kept edit");
     act(() => {
@@ -692,12 +697,42 @@ describe("the comments panel while the task's index is held", () => {
 
     await replaceAuthority();
 
-    await waitFor(() =>
-      expect(screen.queryByText("kept edit", { exact: false })).toBeNull(),
-    );
+    await waitFor(() => expect(composerEditors()).toHaveLength(2));
+    expect(composerEditorAt(0).getText()).toContain("kept edit");
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(toasts).toContain("Couldn't update comment.");
     expect(sent()).toEqual([]);
+  });
+
+  it("returns the edit's text after an authority reset and a lost reply", async () => {
+    await openThread();
+    host.holdCommentEdits = true;
+    await openEdit(" edit whose answer was lost");
+    fireEvent.click(button(/^Save/));
+    await waitFor(() => expect(sent()).toEqual(["edit"]));
+
+    await replaceAuthority();
+    await act(async () => {
+      host.commentEdits[0].reject(
+        new HostRequestAbortedError({
+          method: "epic.editComment",
+          requestId: "edit-with-lost-answer",
+          message: "The reply did not come back",
+          mayHaveDispatched: true,
+        }),
+      );
+      await host.commentEdits[0].promise.catch(() => undefined);
+    });
+
+    await waitFor(() => expect(composerEditors()).toHaveLength(2));
+    expect(composerEditorAt(0).getText()).toContain(
+      "edit whose answer was lost",
+    );
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(sent()).toEqual(["edit"]);
+    host.holdCommentEdits = false;
+    fireEvent.click(button(/^Save/));
+    await waitFor(() => expect(sent()).toEqual(["edit", "edit"]));
   });
 
   it("gives a reply waiting its turn back to its box in a later session of the task, and sends nothing", async () => {

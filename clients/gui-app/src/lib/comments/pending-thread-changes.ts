@@ -1,7 +1,6 @@
-import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
-import { holdRegisteredArtifactPin } from "@/lib/registries/registered-artifact-pin";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type {
@@ -229,9 +228,9 @@ function setStatus(
     epicId,
     readPendingThreadChanges(epicId).map((change) => {
       if (change.id === id)
-        return change.kind === "reply"
-          ? { ...change, status, returned }
-          : { ...change, status };
+        return change.kind === "resolve"
+          ? { ...change, status }
+          : { ...change, status, returned };
       // A failed reply has no comment for the replies behind it to wait for.
       return status === "failed" && change.kind === "reply"
         ? { ...change, ahead: change.ahead.filter((ahead) => ahead !== id) }
@@ -256,7 +255,7 @@ const repliesWithUnknownOutcome = new WeakSet<object>();
 
 function waitForThreadStanding(change: PendingThreadChange): Promise<void> {
   const { variables } = change;
-  const { epicId, artifactId } = variables;
+  const { epicId } = variables;
   return new Promise((resolve) => {
     const ready = (): void => {
       if (isPending(change) && threadWriteHeld(variables)) return;
@@ -264,7 +263,6 @@ function waitForThreadStanding(change: PendingThreadChange): Promise<void> {
       resolve();
     };
     const stops = [
-      holdRegisteredArtifactPin(epicId, artifactId, ready),
       subscribeToRegisteredEpics(getOpenEpicRegistry(), [epicId], ready),
       getEpicSessionController().subscribe(ready),
       usePendingThreadChangeStore.subscribe(ready),
@@ -273,12 +271,6 @@ function waitForThreadStanding(change: PendingThreadChange): Promise<void> {
   });
 }
 
-const rpcMethods = {
-  reply: "epic.replyToCommentThread",
-  edit: "epic.editComment",
-  resolve: "epic.setCommentThreadResolved",
-} as const;
-
 /** Returns true when the queue should try this same request after a hold. */
 function handleThreadWriteFailure(
   change: PendingThreadChange,
@@ -286,19 +278,20 @@ function handleThreadWriteFailure(
   error: unknown,
 ): boolean {
   const { kind, variables } = change;
-  const outcome = hostWriteFailureOutcome(
-    toHostRpcError(error, rpcMethods[kind]),
-    origin.handle?.hostId ?? null,
-  );
+  const outcome =
+    error instanceof HostRpcError
+      ? hostWriteFailureOutcome(error, origin.handle?.hostId ?? null)
+      : "unknown";
   const interruptedByHold = consumeThreadWriteHold(variables);
   const ended = !commentOriginStands(origin);
   if (outcome === "not-sent" && interruptedByHold && !ended) return true;
   if (kind === "reply" && outcome === "unknown")
     repliesWithUnknownOutcome.add(variables);
-  // A reply's text is returned only when no attempt can have saved it.
-  if (kind === "resolve" || (ended && kind === "edit"))
-    discardPendingThreadChange(change);
+  if (kind === "resolve") discardPendingThreadChange(change);
+  else if (kind === "edit")
+    setStatus(change, "failed", ended || outcome === "unknown");
   else
+    // Only an unsent reply can be composed again under a new key.
     setStatus(
       change,
       "failed",
@@ -453,6 +446,7 @@ export function sendPendingEdit(
       variables,
       editedAt: Date.now(),
       listedUpdatedAt,
+      returned: false,
     },
     save,
   );

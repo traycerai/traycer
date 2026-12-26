@@ -32,7 +32,11 @@ import {
   type LaneSessionDriver,
   servePagedTask,
 } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import { savePendingComment } from "@/lib/comments/pending-comment-sender";
+import {
+  retryPendingComment,
+  savePendingComment,
+} from "@/lib/comments/pending-comment-sender";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -284,12 +288,12 @@ describe("a background comment across a hold of the task's index", () => {
 });
 
 /** A surface that can show the artifact's draft box. */
-function showsDraftBox(): () => void {
+function showsDraftBox(commentCardId: string | undefined): () => void {
   return registerCommentEditor({
     epicId: EPIC_ID,
     artifactId: "doc",
-    tileId: "tile-1",
-    draftOwner: { tileId: "tile-1" },
+    tileId: commentCardId ?? "tile-1",
+    draftOwner: { tileId: "tile-1", commentCardId },
     isActive: true,
     reveal: () => true,
   });
@@ -306,11 +310,14 @@ describe("a background comment whose task session ends before it leaves", () => 
   /** A press that the index is withdrawn from in the same turn. */
   async function pressIntoHold(): Promise<string> {
     await openTask(null);
-    return pressAndHold(true);
+    return pressAndHold(true, undefined);
   }
 
-  async function pressAndHold(showBox: boolean): Promise<string> {
-    if (showBox) showsDraftBox();
+  async function pressAndHold(
+    showBox: boolean,
+    commentCardId: string | undefined,
+  ): Promise<string> {
+    if (showBox) showsDraftBox(commentCardId);
     const pressed: Promise<Saved>[] = [];
     act(() => {
       pressed.push(
@@ -319,6 +326,7 @@ describe("a background comment whose task session ends before it leaves", () => 
           pendingDraft({
             artifactId: "doc",
             artifactType: "canvas",
+            commentCardId,
             anchor: { kind: "artifact" },
           }),
           CONTENT,
@@ -419,7 +427,7 @@ describe("a background comment whose task session ends before it leaves", () => 
       return opened;
     };
     await openTask(() => servePagedTask(task(), "epoch-1"));
-    const threadId = await pressAndHold(true);
+    const threadId = await pressAndHold(true, undefined);
     const handle = getOpenEpicRegistry().peek(EPIC_ID);
     if (handle === null) throw new Error("the task is not open");
 
@@ -451,7 +459,7 @@ describe("a background comment whose task session ends before it leaves", () => 
     "returns to a remounted draft owner when the composer is $composer",
     async ({ newerDraft }) => {
       await openTask(null);
-      const threadId = await pressAndHold(false);
+      const threadId = await pressAndHold(false, undefined);
 
       await replaceAuthority();
 
@@ -466,7 +474,7 @@ describe("a background comment whose task session ends before it leaves", () => 
 
       let release: () => void = () => undefined;
       act(() => {
-        release = showsDraftBox();
+        release = showsDraftBox(undefined);
       });
       try {
         if (newerDraft) {
@@ -484,6 +492,85 @@ describe("a background comment whose task session ends before it leaves", () => 
       }
     },
   );
+
+  it("returns an unsent draft only to the card that pressed it", async () => {
+    await openTask(null);
+    const threadId = await pressAndHold(false, "card-a");
+    await replaceAuthority();
+    await waitFor(() =>
+      expect(readPendingComment(EPIC_ID, threadId)?.status.state).toBe(
+        "failed",
+      ),
+    );
+
+    const releaseOther = showsDraftBox("card-b");
+    try {
+      expect(draft()).toBeUndefined();
+      expect(readPendingComment(EPIC_ID, threadId)?.status.state).toBe(
+        "failed",
+      );
+
+      const releaseOriginal = showsDraftBox("card-a");
+      try {
+        expect(draft()).toMatchObject({
+          commentCardId: "card-a",
+          content: CONTENT,
+        });
+        expect(readPendingComment(EPIC_ID, threadId)).toBeNull();
+      } finally {
+        releaseOriginal();
+      }
+    } finally {
+      releaseOther();
+    }
+    expect(host.sent).toEqual([]);
+  });
+
+  it("retries a possibly saved new comment in the current epoch with the original create ids", async () => {
+    await openTask(null);
+    host.holdCreates = true;
+    const saved = await act(() =>
+      savePendingComment(
+        EPIC_ID,
+        pendingDraft({
+          artifactId: "doc",
+          artifactType: "canvas",
+          anchor: { kind: "artifact" },
+        }),
+        CONTENT,
+        null,
+      ),
+    );
+    if (saved === null || saved === "page-changed")
+      throw new Error("the comment was not taken");
+    await waitFor(() => expect(host.sent).toHaveLength(1));
+    const original = host.sent[0];
+    await replaceAuthority();
+    await act(async () => {
+      host.creates[0].reject(
+        new HostRequestAbortedError({
+          method: "epic.createCommentThread",
+          requestId: "create-with-lost-answer",
+          message: "The reply did not come back",
+          mayHaveDispatched: true,
+        }),
+      );
+      await host.creates[0].promise.catch(() => undefined);
+    });
+    await waitFor(
+      () =>
+        expect(readPendingComment(EPIC_ID, saved.threadId)?.status).toEqual({
+          state: "failed",
+          reason: "unconfirmed",
+        }),
+      { timeout: 3_000 },
+    );
+    expect(draft()).toBeUndefined();
+
+    host.holdCreates = false;
+    act(() => retryPendingComment(saved.threadId));
+    await waitFor(() => expect(host.sent).toEqual([original, original]));
+  });
 
   it("stays on screen, failed, where a newer draft is open", async () => {
     const threadId = await pressIntoHold();
@@ -590,7 +677,7 @@ describe("a background comment queued on a task that lists all its artifacts", (
   /** Presses a comment on an open task, which waits. */
   async function pressWaiting() {
     const session = await openTaskLanes();
-    showsDraftBox();
+    showsDraftBox(undefined);
 
     // The comment waits for the change to its board's file.
     const file = Promise.withResolvers<StampInsertion | StampFailure>();

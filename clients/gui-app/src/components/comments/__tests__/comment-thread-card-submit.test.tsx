@@ -669,7 +669,7 @@ describe("<CommentThreadCard /> edit submit", () => {
     await saveEdit(" with more");
     await waitFor(() => expect(edits).toHaveLength(1));
 
-    editAt(0).answer.reject(new Error("network error"));
+    editAt(0).answer.reject(writeNotStartedWireAnswer("epic.editComment"));
 
     expect((await screen.findByRole("alert")).textContent).toBe(
       SAVE_COMMENT_FAILED,
@@ -683,17 +683,18 @@ describe("<CommentThreadCard /> edit submit", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("keeps an edit the pool could not confirm on screen as failed", async () => {
+  it("returns an edit the pool could not confirm to its composer", async () => {
     hostClient = poolHostClient;
     unknownMethod = "epic.editComment";
     await renderExpandedCard(thread, false);
 
     await saveEdit(" (pool edit)");
 
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      SAVE_COMMENT_FAILED,
-    );
-    expect(screen.getByText(/\(pool edit\)/)).toBeDefined();
+    await waitFor(() => expect(composerEditors()).toHaveLength(2));
+    expect(composerEditorAt(0).getText()).toBe("original comment (pool edit)");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByText("original comment")).toBeDefined();
     expect(
       messenger.calls.find((call) => call.method === "epic.editComment")
         ?.authority.endpoint.hostId,

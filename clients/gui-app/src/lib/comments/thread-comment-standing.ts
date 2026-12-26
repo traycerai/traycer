@@ -8,6 +8,7 @@ import {
 } from "@/lib/comments/comment-write-origin";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 const pressedWithStanding = new WeakSet<CommentWriteTarget>();
 
@@ -25,18 +26,31 @@ export function rememberThreadWriteStanding(target: CommentWriteTarget): void {
     pressedWithStanding.add(target);
 }
 
-/** Whether a thread write must wait for the index to answer on its own task. */
+/** Whether a pressed thread write must wait for the index to stand again. */
 export function threadWriteHeld(target: CommentWriteTarget): boolean {
   if (!pressedWithStanding.has(target)) return false;
-  const { epicId, artifactId } = target;
+  const { epicId } = target;
   const handle = getOpenEpicRegistry().peek(epicId);
   return (
     handle !== null &&
     commentOriginStands(commentOriginOf(target, handle)) &&
-    getEpicSessionController()
-      .readArtifactIndexSession(epicId)
-      ?.pinAnswerConfirmed(artifactId) !== true
+    getEpicSessionController().readArtifactIndexSession(epicId) === null
   );
+}
+
+/** A pressed write can leave on standing alone unless a current pin refuses it. */
+export function threadWriteTargetStands(
+  handle: OpenEpicStoreHandle | null,
+  target: CommentWriteTarget,
+): boolean {
+  if (pressedWithStanding.has(target)) {
+    const session = getEpicSessionController().readArtifactIndexSession(
+      target.epicId,
+    );
+    if (session !== null && !session.pinAnswerConfirmed(target.artifactId))
+      return true;
+  }
+  return commentTargetStands(handle, target);
 }
 
 // Dispatch can decline during a hold that ends before the mutation settles.

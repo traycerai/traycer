@@ -6,10 +6,7 @@ import {
   commentOriginStands,
 } from "@/lib/comments/comment-write-origin";
 import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
-import {
-  commentTargetStands,
-  type CommentWriteTarget,
-} from "./use-comment-target-stands";
+import type { CommentWriteTarget } from "./use-comment-target-stands";
 import type {
   CommentAnchor,
   CreateCommentThreadRequest,
@@ -32,6 +29,7 @@ import { toastFromHostError } from "@/lib/host-error-toast";
 import { toastIndeterminateHostWrite } from "@/lib/owner-host-write-error-toast";
 import {
   markThreadWriteHeldAtDispatch,
+  threadWriteTargetStands,
   threadWriteWasHeldAtDispatch,
 } from "@/lib/comments/thread-comment-standing";
 import { writeKeyForVariables } from "@/lib/host/write-retry-keys";
@@ -217,7 +215,7 @@ function useCommentWriteLifecycle(
   /** Whether the write may leave: in its own session, on a target that stands. */
   const maySend = (variables: CommentWriteTarget): boolean =>
     commentOriginStands(originOf(variables)) &&
-    commentTargetStands(handleOf(variables), variables);
+    threadWriteTargetStands(handleOf(variables), variables);
   return {
     invalidate,
     // Read as the request leaves each queue and retry, so a write pressed on

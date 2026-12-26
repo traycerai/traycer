@@ -360,7 +360,11 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                     isPending || change !== null ? null : currentUserId
                   }
                   writesBlocked={writesBlocked}
-                  isEditing={editingComment?.commentId === comment.commentId}
+                  isEditing={
+                    editingComment === null
+                      ? change?.kind === "edit" && change.returned
+                      : editingComment.commentId === comment.commentId
+                  }
                   change={change}
                   sharedDraft={sharedComposerDraft(
                     sharedStore,
@@ -382,8 +386,12 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                         },
                       });
                   }}
-                  onCancelEdit={closeEdit}
+                  onCancelEdit={() => {
+                    discardReturnedEdit(change);
+                    closeEdit();
+                  }}
                   onSubmitEdit={(next) => {
+                    discardReturnedEdit(change);
                     sendPendingEdit(
                       {
                         epicId,
@@ -559,6 +567,11 @@ function CommentThreadFooter(props: ThreadActionsProps) {
   );
 }
 
+function discardReturnedEdit(change: PendingThreadChange | null): void {
+  if (change?.kind === "edit" && change.returned)
+    discardPendingThreadChange(change);
+}
+
 type CommentEntryData = CommentThreadWire["comments"][number];
 
 interface CommentEntryProps {
@@ -586,7 +599,8 @@ function ThreadChangeNotice(props: {
   readonly onRetry: (change: PendingThreadChange) => void;
 }) {
   const { change } = props;
-  if (change.status === "saved") return null;
+  if (change.status === "saved" || (change.kind === "edit" && change.returned))
+    return null;
   if (change.status === "saving")
     return (
       <p role="status" className="text-ui-xs text-muted-foreground">
@@ -715,7 +729,11 @@ function CommentEntry(props: CommentEntryProps) {
           ref={editBox}
           epicId={epicId}
           hostClient={hostClient}
-          initialContent={comment.content}
+          initialContent={
+            change?.kind === "edit" && change.returned
+              ? change.variables.content
+              : comment.content
+          }
           sharedDraft={props.sharedDraft}
           placeholder="Edit comment…"
           focusOnMount={props.sharedDraft === undefined}

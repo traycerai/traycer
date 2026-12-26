@@ -124,8 +124,8 @@ interface Delivery extends CommentWriteTarget {
   /** Waits for what came before it on its board. */
   queued: boolean;
   leaveBoard: (changed: boolean) => void;
-  /** The task session of the press, the only one the comment goes out in. */
-  readonly origin: CommentWriteOrigin;
+  /** The task session of the press, rebound only by an explicit Retry. */
+  origin: CommentWriteOrigin;
   /** Serves the sends after the task's last tab is closed. */
   lastClient: HostClient<HostRpcRegistry>;
   readonly pressedAt: number;
@@ -409,6 +409,19 @@ export async function savePendingComment(
 export function retryPendingComment(threadId: string): void {
   const delivery = deliveries.get(threadId);
   if (delivery === undefined) return;
+  const status = readStatus(delivery);
+  if (status?.state !== "failed" || status.reason !== "unconfirmed") return;
+  const { epicId } = delivery;
+  const handle = getOpenEpicRegistry().peek(epicId);
+  const origin =
+    handle === null ? delivery.origin : captureCommentOrigin(handle, epicId);
+  if (
+    origin.userId !== delivery.origin.userId ||
+    !commentOriginStands(origin) ||
+    !commentTargetStands(handle, delivery)
+  )
+    return;
+  delivery.origin = origin;
   setStatus(delivery, { state: "saving" });
   start(delivery);
 }
@@ -882,12 +895,12 @@ function returnUnsentDraft(delivery: Delivery): void {
   const entry = readPendingComment(epicId, threadId);
   if (
     entry === null ||
-    commentDraftOwner(epicId, artifactId, entry.draft) === null
+    commentDraftOwner(epicId, artifactId, entry.draft, "origin") === null
   )
     return;
   delivery.returnDraft = false;
   if (useAnchoredDraftStore.getState().byEpicId[epicId] === undefined)
-    editPendingComment(epicId, threadId);
+    editPendingComment(epicId, threadId, "origin");
 }
 
 function waitForConnection(delivery: Delivery): void {
