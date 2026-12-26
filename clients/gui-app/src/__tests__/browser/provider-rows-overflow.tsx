@@ -7,13 +7,18 @@ import {
   createRouter,
 } from "@tanstack/react-router";
 import { QueryClientProvider } from "@tanstack/react-query";
+import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
 import type { HostOverrideRow } from "@traycer-clients/shared/environment/host-overrides";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
+import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type {
+  ProviderMcpCapabilities,
   ProviderMcpServer,
   ProviderPlugin,
   ProviderSkill,
@@ -26,7 +31,15 @@ import { HostSkillsSegment } from "@/components/settings/hosts/tabs/providers/ho
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
 import { ProviderPluginsTab } from "@/components/settings/panels/provider-plugins-tab";
 import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-tab";
+import {
+  PersonalPageContext,
+  type PersonalPageContextValue,
+} from "@/components/settings/personal/personal-page-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  environmentStatusFixture,
+  itemStatusFixture,
+} from "@/lib/environment/__tests__/environment-test-support";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,
@@ -49,8 +62,11 @@ import { createPageQueryClient } from "./page-query-client";
 const ENVIRONMENT_ID = "env-a";
 const ENVIRONMENT_NAME =
   "Synthetic environment with a name much longer than any row has room for";
+const HOST_NAME =
+  "A computer whose name is also longer than any row has room for";
 const LONG_NAME = "long-name-".repeat(11);
 const LONG_PATH = `/synthetic/home/.traycer/${"nested-folder/".repeat(12)}1.9.0`;
+const LONG_VERSION = "1.9.0-nightly.20261226+4616546c798c57216808444843b779ef";
 const LONG_TEXT = "A description that goes on. ".repeat(12);
 
 const LOCAL_HOST: LocalHostSnapshot = {
@@ -63,6 +79,50 @@ const LOCAL_HOST: LocalHostSnapshot = {
   availability: "available",
 };
 
+/** The team this computer serves, whose editor may add a server to it. */
+const SERVED_TEAM = {
+  ownerKind: "organization",
+  environmentId: ENVIRONMENT_ID,
+  ownerId: "team-a",
+  roomId: "room-a",
+  label: ENVIRONMENT_NAME,
+  effectiveRole: "editor",
+} as const;
+
+// What the marks beside a server and a skill read, and "Add to" beside them.
+recordNegotiatedHostManifest(LOCAL_HOST.hostId, {
+  "environment.status": { major: 1, minor: 1 },
+  "environment.host.read": { major: 1, minor: 1 },
+  "providers.list": { major: 1, minor: 0 },
+  "providers.nativeMutate": { major: 1, minor: 3 },
+});
+
+const STATUS = environmentStatusFixture({
+  principal: { kind: "team", teamName: ENVIRONMENT_NAME },
+  items: [
+    itemStatusFixture({
+      kind: "mcp_server",
+      key: LONG_NAME,
+      appliedAs: { entryKind: "mcp", name: LONG_NAME },
+    }),
+    itemStatusFixture({
+      kind: "skill",
+      key: LONG_NAME,
+      appliedAs: { entryKind: "skills", name: LONG_NAME },
+    }),
+  ],
+});
+
+const PERSONAL_PAGE: PersonalPageContextValue = {
+  section: "providers",
+  pick: { kind: "personal" },
+  state: { kind: "ready", status: STATUS },
+  hostName: HOST_NAME,
+  hostId: LOCAL_HOST.hostId,
+  client: null,
+  notices: [],
+};
+
 const TRAYCER_SKILLS = [LONG_NAME, "short-skill"].map((name) => ({
   name,
   description: LONG_TEXT,
@@ -70,7 +130,52 @@ const TRAYCER_SKILLS = [LONG_NAME, "short-skill"].map((name) => ({
   off: null,
 }));
 
+const EPOCH = new Date(0);
+const TEAM_MEMBER = createAuthenticatedUserFixture({
+  teamSubscriptions: [
+    {
+      id: "sub-team",
+      userID: null,
+      orgID: null,
+      teamID: SERVED_TEAM.ownerId,
+      customerId: "cus-team",
+      createdAt: EPOCH,
+      updatedAt: EPOCH,
+      subscriptionExpiry: null,
+      trialEndsAt: null,
+      hasPaymentMethod: true,
+      rechargeRateSeconds: 60,
+      subscriptionStatus: "ULTRA_1X_V3",
+      isInTrial: false,
+      totalPlanCredits: 0,
+      hasActiveBundle: false,
+      bundleSummary: { bundleTotal: 0, bundleConsumed: 0, bundleRemaining: 0 },
+      team: {
+        id: SERVED_TEAM.ownerId,
+        slug: SERVED_TEAM.ownerId,
+        avatarUrl: null,
+        privacyMode: false,
+        createdAt: EPOCH,
+        updatedAt: EPOCH,
+      },
+    },
+  ],
+});
+
 class RowsRunner extends ConnectorPageRunner {
+  override validateAuthTokenIdentity(): Promise<AuthIdentityValidationResult> {
+    return Promise.resolve({ kind: "valid", user: TEAM_MEMBER });
+  }
+
+  override listEnvironments(): Promise<EnvironmentDirectoryResult> {
+    return Promise.resolve({
+      kind: "ok",
+      list: {
+        environments: [{ ...SERVED_TEAM, kind: "team", providerHandle: null }],
+      },
+    });
+  }
+
   override skillsRequest(): Promise<SkillsRequestResult> {
     return Promise.resolve({
       kind: "answered",
@@ -84,31 +189,46 @@ class RowsRunner extends ConnectorPageRunner {
   }
 }
 
+const SETTINGS_SUMMARY = {
+  version: 1,
+  summaries: [
+    {
+      environmentId: ENVIRONMENT_ID,
+      hostCount: 1,
+      effectiveRole: SERVED_TEAM.effectiveRole,
+      memberCount: 1,
+    },
+  ],
+};
+const ENVIRONMENT_SERVERS = {
+  servers: ["inherited", "overridden"].map((id) => ({
+    id,
+    name: `${id}-${LONG_NAME}`,
+    transport: "http",
+    url: "https://tools.example.invalid/mcp",
+    command: null,
+    args: [],
+    env: [],
+    toolToggles: {},
+    credentials: {
+      pat: { present: false, secretId: null },
+      customHeaders: { present: false, secretId: null },
+      oauth: { present: false },
+    },
+  })),
+};
+
 const runner = new RowsRunner({
   localHost: LOCAL_HOST,
-  onRequest: (request) =>
-    request.url.endsWith("/mcp-servers")
-      ? {
-          status: 200,
-          text: JSON.stringify({
-            servers: ["inherited", "overridden"].map((id) => ({
-              id,
-              name: `${id}-${LONG_NAME}`,
-              transport: "http",
-              url: "https://tools.example.invalid/mcp",
-              command: null,
-              args: [],
-              env: [],
-              toolToggles: {},
-              credentials: {
-                pat: { present: false, secretId: null },
-                customHeaders: { present: false, secretId: null },
-                oauth: { present: false },
-              },
-            })),
-          }),
-        }
-      : null,
+  onRequest: ({ url }) => {
+    if (url.endsWith("/settings-summary")) {
+      return { status: 200, text: JSON.stringify(SETTINGS_SUMMARY) };
+    }
+    if (url.endsWith("/mcp-servers")) {
+      return { status: 200, text: JSON.stringify(ENVIRONMENT_SERVERS) };
+    }
+    return null;
+  },
   answerBots: () => Promise.reject(new Error("No bot settings here.")),
 });
 const queryClient = createPageQueryClient();
@@ -121,7 +241,7 @@ function plugin(name: string, source: string): ProviderPlugin {
   return {
     id: `${name}@fixture-marketplace`,
     name,
-    version: "1.9.0",
+    version: LONG_VERSION,
     enabled: true,
     source,
     readOnly: false,
@@ -144,8 +264,11 @@ const SKILLS: ProviderSkill[] = [LONG_NAME, "short-skill"].map((name) => ({
   conflict: true,
 }));
 
-const MCP_SERVERS: ProviderMcpServer[] = [LONG_NAME, "short-server"].map(
-  (name) => ({
+function mcpServer(
+  name: string,
+  overrides: Partial<ProviderMcpServer>,
+): ProviderMcpServer {
+  return {
     name,
     enabled: true,
     transport: { type: "stdio", command: LONG_PATH, env: null },
@@ -164,8 +287,26 @@ const MCP_SERVERS: ProviderMcpServer[] = [LONG_NAME, "short-server"].map(
       inherited: true,
       editable: false,
     },
+    ...overrides,
+  };
+}
+const MCP_SERVERS: ProviderMcpServer[] = [
+  // One of the team's own, so its row carries the team's name.
+  mcpServer(LONG_NAME, {}),
+  // On this computer only, with every control a row can hold at once.
+  mcpServer(`every-control-${LONG_NAME}`, {
+    status: "needs_auth",
+    origin: {
+      scope: "global",
+      label: LONG_PATH,
+      path: LONG_PATH,
+      inherited: false,
+      editable: true,
+    },
+    remedy: { id: "trust", label: "Trust this folder", confirmation: "" },
   }),
-);
+  mcpServer("short-server", {}),
+];
 
 function override(
   kind: HostOverrideRow["kind"],
@@ -197,8 +338,23 @@ const OVERRIDES: HostOverrideRow[] = [
   }),
 ];
 
+function withEveryAction(
+  capabilities: ProviderMcpCapabilities | null,
+): ProviderMcpCapabilities | null {
+  return capabilities === null
+    ? null
+    : {
+        ...capabilities,
+        authActions: ["login", "logout", "forceReauth"],
+        actionScopes: {
+          ...capabilities.actionScopes,
+          auth: ["global"],
+          applyRemedy: ["global"],
+        },
+      };
+}
 const MCP_STATE = providerState("claude-code", ["global"]);
-const MCP_CAPABILITIES = MCP_STATE.nativeCapabilities.mcp;
+const MCP_CAPABILITIES = withEveryAction(MCP_STATE.nativeCapabilities.mcp);
 const STATE: ProviderCliState = {
   ...MCP_STATE,
   nativeCapabilities: {
@@ -251,6 +407,15 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         updatesExternallyManaged: null,
         previousExit: null,
         recordsHub: false,
+      }),
+      "environment.status": () => STATUS,
+      "environment.host.read": () => ({
+        hostId: LOCAL_HOST.hostId,
+        environment: SERVED_TEAM,
+        explicit: true,
+        enrolledByUserId: "user-a",
+        canUnbind: false,
+        sharingGeneration: null,
       }),
       "host.notifications.indicatorState": () => ({
         epics: {},
@@ -345,19 +510,21 @@ function Lists(props: {
       <ScrollBox testId="provider-plugins">
         <ProviderPluginsTab state={STATE} />
       </ScrollBox>
-      <ScrollBox testId="provider-skills">
-        <ProviderSkillsTab state={STATE} />
-      </ScrollBox>
-      <ScrollBox testId="provider-connectors">
-        {MCP_CAPABILITIES === null ? null : (
-          <ProviderMcpTab
-            providerId="claude-code"
-            providerLabel="Claude Code"
-            capabilities={MCP_CAPABILITIES}
-            cliBinaryResolved
-          />
-        )}
-      </ScrollBox>
+      <PersonalPageContext.Provider value={PERSONAL_PAGE}>
+        <ScrollBox testId="provider-skills">
+          <ProviderSkillsTab state={STATE} />
+        </ScrollBox>
+        <ScrollBox testId="provider-connectors">
+          {MCP_CAPABILITIES === null ? null : (
+            <ProviderMcpTab
+              providerId="claude-code"
+              providerLabel="Claude Code"
+              capabilities={MCP_CAPABILITIES}
+              cliBinaryResolved
+            />
+          )}
+        </ScrollBox>
+      </PersonalPageContext.Provider>
     </main>
   );
 }

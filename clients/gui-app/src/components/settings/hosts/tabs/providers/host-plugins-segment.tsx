@@ -393,9 +393,10 @@ function HostPluginRow(props: {
             {title}
           </span>
           {plugin.version !== null ? (
-            <span className="text-ui-xs text-muted-foreground">
-              {plugin.version}
-            </span>
+            <TruncatedTextWithTooltip
+              text={plugin.version}
+              className="truncate text-ui-xs text-muted-foreground"
+            />
           ) : null}
           {pending ? (
             <AgentSpinningDots

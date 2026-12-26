@@ -97,6 +97,7 @@ import {
 } from "./provider-list-search";
 import { useProviderNativeScope } from "./use-provider-native-scope";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
@@ -1818,13 +1819,13 @@ function McpServerRow(props: {
   );
 
   return (
-    <li className="rounded-lg border border-border/60">
+    <li className="@container rounded-lg border border-border/60">
       <Collapsible open={open} onOpenChange={setOpen}>
         <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
           <CollapsibleTrigger asChild>
             <button
               type="button"
-              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              className="flex min-w-[min(10rem,100%)] flex-1 items-center gap-2 text-left"
               aria-label={
                 open ? `Collapse ${server.name}` : `Expand ${server.name}`
               }
@@ -1838,9 +1839,11 @@ function McpServerRow(props: {
                 <span className="truncate text-ui-sm font-medium text-foreground">
                   {server.name}
                 </span>
-                <StatusDot status={server.status} pending={pending} />
-                <span className="truncate text-ui-xs text-muted-foreground">
-                  {statusLabel}
+                <span className="flex min-w-0 items-center gap-2">
+                  <StatusDot status={server.status} pending={pending} />
+                  <span className="truncate text-ui-xs text-muted-foreground">
+                    {statusLabel}
+                  </span>
                 </span>
                 {server.tools.length > 0 ? (
                   <span className="text-ui-xs text-muted-foreground">
@@ -1940,11 +1943,14 @@ function ServerRowBadges(props: {
       {server.origin !== null && server.origin !== undefined ? (
         <>
           <Badge variant="muted" className="h-4 max-w-full" size="xs">
-            <span className="truncate">
-              {server.origin.inherited && server.origin.scope === "global"
-                ? "From global"
-                : server.origin.label}
-            </span>
+            <TruncatedTextWithTooltip
+              text={
+                server.origin.inherited && server.origin.scope === "global"
+                  ? "From global"
+                  : server.origin.label
+              }
+              className="truncate"
+            />
           </Badge>
           {!server.origin.editable ? (
             <Badge variant="muted" className="h-4" size="xs">
@@ -1990,7 +1996,7 @@ function ServerRowActions(props: {
   readonly onRemedy: () => void;
 }): ReactNode {
   return (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
       {props.pending ? <MutedAgentSpinner /> : null}
       {props.showLogin ? (
         <Button
