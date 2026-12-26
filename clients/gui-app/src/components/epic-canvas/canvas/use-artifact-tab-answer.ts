@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useIndexAuthorityEpoch } from "@/hooks/epic/use-drawn-index-answer";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   projectionDisplaysArtifactRecords,
@@ -14,6 +15,16 @@ import {
   useArtifactPinOn,
   type ArtifactPinView,
 } from "@/stores/epics/artifact-index/use-artifact-pin";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+
+type AnsweredPinState = Exclude<ArtifactPinView["state"], "pending">;
+
+interface TabPinAnswer {
+  readonly session: ArtifactIndexSession;
+  readonly epoch: string | null;
+  readonly id: string;
+  readonly state: AnsweredPinState;
+}
 
 /**
  * What the task can confirm about a tab's artifact. A pending record cannot
@@ -41,29 +52,69 @@ export function useArtifactTabAnswer(
   protection: ArtifactTabProtection,
 ): ArtifactTabAnswer | null {
   const isArtifact = isEpicArtifactKind(tab.type);
-  const active = useArtifactIndexSession();
-  const display = useArtifactIndexDisplaySession();
-  const view = useArtifactPinOn(display, isArtifact ? tab.id : null, "row");
+  const { pin, hasSource, confirmed } = useArtifactTabPin(
+    isArtifact ? tab.id : null,
+  );
   const projected = useMaybeEpicStore(
     projectionDisplaysArtifactRecords,
     projectionDisplaysArtifactRecords(null),
   );
   const shown = usePreviouslyShownArtifact(
     tab.id,
-    isArtifact && (protection.projectedPresent || view?.state === "live"),
+    isArtifact &&
+      (pin === "live" || (projected && protection.projectedPresent)),
   );
   const whileLoading =
     shown || protection.isPendingCreate || protection.bodyHeld
       ? "present"
       : "pending";
-  if (view === null) return isArtifact && !projected ? whileLoading : null;
-  // The store keeps old answers for drawing even after they lose standing.
+  if (pin !== null) return answeredArtifactTab(pin, protection);
+  if (!hasSource) return isArtifact && !projected ? whileLoading : null;
+  return projected && confirmed ? "present" : whileLoading;
+}
+
+function useArtifactTabPin(id: string | null): {
+  readonly pin: AnsweredPinState | null;
+  readonly hasSource: boolean;
+  readonly confirmed: boolean;
+} {
+  const active = useArtifactIndexSession();
+  const display = useArtifactIndexDisplaySession();
+  const view = useArtifactPinOn(display, id, "row");
   const confirmed =
+    id !== null &&
     active !== null &&
-    (projectionHasArtifactRecords(null) || active.pinAnswerConfirmed(tab.id));
-  if (!confirmed) return whileLoading;
-  if (view.state === "pending") return projected ? "present" : whileLoading;
-  return answeredArtifactTab(view, protection);
+    active === display &&
+    (projectionHasArtifactRecords(null) || active.pinAnswerConfirmed(id));
+  const state = view?.state;
+  const pin = useDrawnTabPin(
+    display,
+    id,
+    confirmed && state !== undefined && state !== "pending" ? state : null,
+  );
+  return { pin, hasSource: view !== null, confirmed };
+}
+
+/** Keeps a drawn answer while the same index is held or its pin is pending. */
+function useDrawnTabPin(
+  session: ArtifactIndexSession | null,
+  id: string | null,
+  state: AnsweredPinState | null,
+): AnsweredPinState | null {
+  const epoch = useIndexAuthorityEpoch(session);
+  const [held, setHeld] = useState<TabPinAnswer | null>(null);
+  const samePin =
+    held !== null &&
+    held.session === session &&
+    held.epoch === epoch &&
+    held.id === id;
+  const previous = samePin ? held.state : null;
+  if (session !== null && id !== null && state !== null) {
+    if (state !== previous) setHeld({ session, epoch, id, state });
+    return state;
+  }
+  if (!samePin && held !== null) setHeld(null);
+  return previous;
 }
 
 /** A warm tab keeps its tile across the handoff between record sources. */
@@ -74,10 +125,10 @@ function usePreviouslyShownArtifact(id: string, present: boolean): boolean {
 }
 
 function answeredArtifactTab(
-  view: Exclude<ArtifactPinView, { readonly state: "pending" }>,
+  state: AnsweredPinState,
   protection: ArtifactTabProtection,
 ): ArtifactTabAnswer {
-  switch (view.state) {
+  switch (state) {
     case "deleted":
       return protection.isSelfDeleted || protection.isPendingCreate
         ? "present"

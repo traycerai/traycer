@@ -161,6 +161,71 @@ describe("useArtifactTabAnswer", () => {
     await waitFor(() => expect(answer()).toBe("deleted"));
   });
 
+  it("keeps the deleted notice through a hold until the restored row is confirmed", async () => {
+    const row = entryOf("doc", {});
+    const lane = indexLaneWith([row]);
+    renderAnswer("doc", UNPROTECTED, "spec");
+    await waitFor(() => expect(answer()).toBe("present"));
+    act(() => lane.remove([markerOf("doc")]));
+    await waitFor(() => expect(answer()).toBe("deleted"));
+
+    act(() => lane.setIndexConfirmed(false));
+    expect(answer()).toBe("deleted");
+
+    act(() => {
+      lane.upsert([row]);
+      lane.setIndexConfirmed(true);
+      lane.session.hold();
+    });
+    const controller = getEpicSessionController();
+    await waitFor(() =>
+      expect(
+        controller
+          .readArtifactIndexSession(TASK_EPIC_ID)
+          ?.pinAnswerConfirmed("doc"),
+      ).toBe(false),
+    );
+    expect(answer()).toBe("deleted");
+
+    act(() => lane.session.resume());
+    await waitFor(() => expect(answer()).toBe("present"));
+  });
+
+  it("shows a newly opened tile as pending while the prior live pin waits for confirmation", async () => {
+    const lane = indexLaneWith([entryOf("doc", {})]);
+    await attachIndexLane(lane);
+    const controller = getEpicSessionController();
+    const index = controller.readArtifactIndexSession(TASK_EPIC_ID);
+    if (index === null) throw new Error("expected the active index");
+    const release = index.acquirePin("doc", "row");
+    try {
+      await waitFor(() => expect(index.pinAnswerConfirmed("doc")).toBe(true));
+      act(() => {
+        lane.setIndexConfirmed(false);
+        lane.remove([markerOf("doc")]);
+        lane.mode = "queued";
+        lane.setIndexConfirmed(true);
+      });
+      expect(controller.readArtifactIndexSession(TASK_EPIC_ID)).toBe(index);
+      expect(index.pinAnswerConfirmed("doc")).toBe(false);
+      expect(indexPinOf(index.store.getState(), "doc")?.answer?.state).toBe(
+        "live",
+      );
+
+      renderAnswer("doc", UNPROTECTED, "spec");
+
+      expect(answer()).toBe("pending");
+
+      act(() => {
+        lane.mode = "sync";
+        lane.flush();
+      });
+      await waitFor(() => expect(answer()).toBe("deleted"));
+    } finally {
+      release();
+    }
+  });
+
   it("answers nothing for a chat tab, which the projection decides, and takes no pin for it", async () => {
     const lane = indexLaneWith([entryOf("chat-1", {})]);
     await attachIndexLane(lane);
