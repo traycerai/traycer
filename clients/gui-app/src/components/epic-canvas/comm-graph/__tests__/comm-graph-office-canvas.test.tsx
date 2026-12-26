@@ -984,11 +984,7 @@ describe("CommGraphOfficeCanvas", () => {
       withQueryClient(
         officeElement(new Set([ORCHESTRATOR.id, REVIEWER.id]), STATIC_OFFICE, {
           modeToggle: (
-            <CommGraphViewModeToggle
-              mode="office"
-              onModeChange={vi.fn()}
-              className={undefined}
-            />
+            <CommGraphViewModeToggle mode="office" onModeChange={vi.fn()} />
           ),
         }),
       ),
@@ -2425,41 +2421,6 @@ describe("CommGraphOfficeCanvas", () => {
         AGENT_HOVER_TOOLTIP_TRIGGER_ONLY,
       );
     }
-  });
-
-  it("caps the controls row to the pane with fluid opposing insets and lets it wrap, pointer-events-auto punched through per control (Findings 32 and 33)", () => {
-    // Codex: at the 240px minimum split the floor is only ~168px wide, and
-    // the view-picker group plus the mode-toggle buttons no longer fit on one
-    // line - pinned only to the right the row overflowed LEFT and, under the
-    // container's overflow-hidden, clipped the view picker itself. The
-    // cap is opposing spacing-token insets (`inset-x-2`), never a raw-rem
-    // max-width, per the GUI fluid-sizing rule. jsdom lays nothing out, so
-    // this asserts the utility classes rather than measured geometry - the
-    // established pattern for Tailwind layout classes.
-    render(
-      withQueryClient(
-        officeElement(new Set([ORCHESTRATOR.id, REVIEWER.id]), STATIC_OFFICE, {
-          modeToggle: (
-            <button type="button" data-testid="office-mode-toggle-probe">
-              Mode
-            </button>
-          ),
-        }),
-      ),
-    );
-
-    const modeProbe = screen.getByTestId("office-mode-toggle-probe");
-    const modeWrapper = modeProbe.parentElement;
-    if (modeWrapper === null) throw new Error("mode toggle has no wrapper");
-    expect(modeWrapper.className).toContain("pointer-events-auto");
-
-    const row = modeWrapper.parentElement;
-    if (row === null) throw new Error("mode toggle wrapper has no parent row");
-    expect(row.className).toContain("inset-x-2");
-    // No raw-rem cap on this layout surface.
-    expect(row.className).not.toContain("max-w-[calc");
-    expect(row.className).toContain("flex-wrap");
-    expect(row.className).toContain("pointer-events-none");
   });
 
   it("leaves nothing read-only in the bottom-left corner for a gesture to snag on (Finding 36)", () => {

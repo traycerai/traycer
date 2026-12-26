@@ -789,23 +789,30 @@ function CommGraphCursorTime(props: { readonly cursorMs: number | null }) {
     <span
       // `shrink-0` against a track that is `flex-1 min-w-0`: the readout is a
       // fixed handful of digits and the track is what should give up width.
-      className="relative shrink-0 text-ui-xs text-muted-foreground tabular-nums"
+      //
+      // Under a track of its own it takes what the buttons leave of their row,
+      // and never a row more: a time that does not fit there wraps below the
+      // strut, where this one line cuts it off. So it is shown whole or not.
+      className="flex h-lh shrink-0 flex-wrap overflow-hidden text-ui-xs text-muted-foreground tabular-nums @max-[24rem]:min-w-0 @max-[24rem]:flex-1"
     >
-      <span
-        aria-hidden
-        data-testid="comm-graph-transport-cursor-time-reserve"
-        className="invisible"
-      >
-        {RESERVED_TIME_TEXT}
-      </span>
-      {cursorMs === null ? null : (
+      <span aria-hidden className="h-full w-0" />
+      <span className="relative">
         <span
-          data-testid="comm-graph-transport-cursor-time"
-          className="absolute inset-0 whitespace-nowrap"
+          aria-hidden
+          data-testid="comm-graph-transport-cursor-time-reserve"
+          className="invisible"
         >
-          {cursorTimeText(cursorMs)}
+          {RESERVED_TIME_TEXT}
         </span>
-      )}
+        {cursorMs === null ? null : (
+          <span
+            data-testid="comm-graph-transport-cursor-time"
+            className="absolute inset-0 whitespace-nowrap"
+          >
+            {cursorTimeText(cursorMs)}
+          </span>
+        )}
+      </span>
     </span>
   );
 }

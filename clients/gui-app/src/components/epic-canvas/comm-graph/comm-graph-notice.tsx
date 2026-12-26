@@ -31,7 +31,7 @@ import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
  * corners both canvases keep their controls in. In a canvas too narrow for that
  * it is a row of its own above it, and in one that is too short as well, one
  * line. It is that line too above a detail panel that covers the canvas
- * (`styles/comm-graph.css`).
+ * (`styles/comm-graph.css`), where the two rows are those of `CommGraphBody`.
  */
 export function CommGraphNoticeFrame(
   props: Omit<ComponentProps<"div">, "className"> & {
@@ -44,7 +44,7 @@ export function CommGraphNoticeFrame(
     <div
       {...frame}
       data-comm-graph-frame=""
-      className="peer/comm-graph-frame relative flex h-full min-h-0 w-full min-w-0 flex-1 flex-col [container:comm-graph-canvas/size]"
+      className="relative row-span-full flex h-full min-h-0 w-full min-w-0 flex-1 flex-col [container:comm-graph-canvas/size] comm-graph-narrow:has-[~[data-comm-graph-detail-panel]]:col-span-full comm-graph-narrow:has-[~[data-comm-graph-detail-panel]]:grid comm-graph-narrow:has-[~[data-comm-graph-detail-panel]]:grid-cols-[minmax(0,1fr)] comm-graph-narrow:has-[~[data-comm-graph-detail-panel]]:grid-rows-subgrid comm-graph-narrow:has-[~[data-comm-graph-detail-panel]]:[container-type:normal]"
     >
       {notice}
       <CommGraphCoveredContext value={!isUncovered}>
@@ -74,7 +74,7 @@ export function CommGraphNotice(props: CommGraphNoticeProps) {
     // The region stays mounted, so a screen reader hears the line change.
     <div
       role="status"
-      className="pointer-events-none z-10 shrink-0 comm-graph-roomy:absolute comm-graph-roomy:inset-x-2 comm-graph-roomy:bottom-2 comm-graph-covered:inset-x-0 comm-graph-covered:top-0 comm-graph-covered:bottom-auto"
+      className="pointer-events-none z-10 shrink-0 comm-graph-roomy:absolute comm-graph-roomy:inset-x-2 comm-graph-roomy:bottom-2"
     >
       {text === null ? null : (
         <div className="flex justify-center p-1 comm-graph-roomy:px-[max(2.5rem,40px)] comm-graph-roomy:py-0 comm-graph-line:p-0">

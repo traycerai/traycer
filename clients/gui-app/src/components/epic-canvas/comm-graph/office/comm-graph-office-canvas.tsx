@@ -70,6 +70,10 @@ import {
   isDefaultCommGraphView,
 } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
+import {
+  CommGraphBody,
+  CommGraphCanvasControls,
+} from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { OFFICE_ENVELOPE_TINTS } from "@/components/epic-canvas/comm-graph/office/office-envelope-tints";
@@ -2657,41 +2661,28 @@ function usePrefersReducedMotion(): boolean {
 }
 
 /**
- * The top-right chrome, in reading order: what is beside the floor, what the
- * floor IS, and which renderer draws it.
- *
- * Its own component so the office component is not also a toolbar: the row is
- * three controls and one branch, and none of it depends on anything the canvas
- * knows.
+ * The top-right chrome, in reading order: what the floor IS, and which renderer
+ * draws it. In one line at every width: beside the toggle's icons the view's
+ * name gives way.
  */
-function OfficeChromeRow(props: {
+function OfficeChrome(props: {
   readonly viewPicker: ReactNode;
   readonly modeToggle: ReactNode;
 }) {
   return (
-    // Anchored on BOTH sides (opposing insets), not a fixed-width cap, and
-    // allowed to wrap. At the 240px minimum split the floor is only ~168px wide
-    // and the group plus the mode buttons no longer fit on one line; pinned only
-    // to the right, the row would overflow LEFT and, under the container's
-    // `overflow-hidden`, clip the directory toggle and view picker - the very
-    // controls a person needs to escape that split. `inset-x-2` holds it inside
-    // the pane fluidly (spacing tokens, no fixed layout width) and `flex-wrap`
-    // drops the mode buttons to a second line instead of clipping; `justify-end`
-    // keeps them hugging the right. The frame is `pointer-events-none` (each
-    // control re-enables its own) so the full-width transparent frame does not
-    // swallow a pan. A short canvas has no height for that second line: there
-    // the toggle is its icons, and the view's name gives way to them.
-    <div className="pointer-events-none absolute inset-x-2 top-2 z-10 flex flex-wrap items-center justify-end gap-1 comm-graph-short:flex-nowrap">
+    <>
       <div
         className={cn(
-          "pointer-events-auto flex min-w-0 items-center gap-0.5 rounded-md",
+          "flex min-w-0 items-center gap-0.5 rounded-md",
           "border border-border bg-popover p-0.5 shadow-xs",
         )}
       >
         {props.viewPicker}
       </div>
-      <div className="pointer-events-auto">{props.modeToggle}</div>
-    </div>
+      <div className="shrink-0 comm-graph-slim:**:data-[comm-graph-mode-name]:sr-only">
+        {props.modeToggle}
+      </div>
+    </>
   );
 }
 
@@ -4487,7 +4478,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const openAgentById = useCommGraphOpenAgentById(epicAgents, onOpenAgent);
 
   return (
-    <div className="relative flex h-full min-h-0 w-full min-w-0 [container:comm-graph-tile/inline-size]">
+    <CommGraphBody>
       <CommGraphNoticeFrame
         ref={frameRef}
         notice={notice}
@@ -4527,12 +4518,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
             role="img"
             aria-label="Office view of the communication graph"
           />
-          {/*
-          The mode toggle is passed in already positioned for this row by the
-          tile - it pins itself to the corner in the node graph, which has no
-          row to sit in.
-        */}
-          <OfficeChromeRow viewPicker={viewPicker} modeToggle={modeToggle} />
           {hoverCard === null || hoveredAgent === null ? null : (
             <OfficeAgentHover
               epicId={epicId}
@@ -4559,7 +4544,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
               onLeave={clearHover}
             />
           )}
-          <OfficeLegend />
           {/*
           The keyboard and assistive-tech route to every character on the floor,
           and the only handle a test has on a canvas. Same select handler as the
@@ -4579,7 +4563,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
               </li>
             ))}
           </ul>
-          {/*
+          <CommGraphCanvasControls
+            top={
+              <OfficeChrome viewPicker={viewPicker} modeToggle={modeToggle} />
+            }
+          >
+            <OfficeLegend />
+            {/*
           NOTHING BUT THE BUTTONS SITS HERE ANY MORE. Three chips have stood in
           this corner and all three are gone: Auto's measurement and the zoom
           band went first ("the text at the bottom left is too
@@ -4592,43 +4582,44 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           settling is not a state worth spending the corner on. Do not add a
           fourth chip here without asking.
         */}
-          <div
-            className={cn(
-              "absolute bottom-2 left-2 z-10 flex flex-col gap-0.5 comm-graph-short:flex-row",
-              "rounded-md border border-border bg-popover p-0.5 shadow-xs",
-            )}
-          >
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="outline"
-              aria-label="Zoom in"
-              data-testid="comm-graph-office-zoom-in"
-              onClick={handleZoomIn}
+            <div
+              className={cn(
+                "absolute bottom-2 left-2 flex flex-col gap-0.5 comm-graph-room-low:flex-row comm-graph-room-none:hidden",
+                "rounded-md border border-border bg-popover p-0.5 shadow-xs",
+              )}
             >
-              <Plus aria-hidden />
-            </Button>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="outline"
-              aria-label="Zoom out"
-              data-testid="comm-graph-office-zoom-out"
-              onClick={handleZoomOut}
-            >
-              <Minus aria-hidden />
-            </Button>
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="outline"
-              aria-label="Fit the office floor"
-              data-testid="comm-graph-office-fit"
-              onClick={handleFit}
-            >
-              <Maximize aria-hidden />
-            </Button>
-          </div>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="outline"
+                aria-label="Zoom in"
+                data-testid="comm-graph-office-zoom-in"
+                onClick={handleZoomIn}
+              >
+                <Plus aria-hidden />
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="outline"
+                aria-label="Zoom out"
+                data-testid="comm-graph-office-zoom-out"
+                onClick={handleZoomOut}
+              >
+                <Minus aria-hidden />
+              </Button>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="outline"
+                aria-label="Fit the office floor"
+                data-testid="comm-graph-office-fit"
+                onClick={handleFit}
+              >
+                <Maximize aria-hidden />
+              </Button>
+            </div>
+          </CommGraphCanvasControls>
         </div>
       </CommGraphNoticeFrame>
       {selectedPair === null ? null : (
@@ -4668,6 +4659,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         onOpenAgent={onOpenAgent}
         onClose={closeDetail}
       />
-    </div>
+    </CommGraphBody>
   );
 }

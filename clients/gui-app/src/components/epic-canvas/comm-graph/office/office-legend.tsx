@@ -106,14 +106,14 @@ export function OfficeLegend() {
   const isCovered = use(CommGraphCoveredContext);
   if (isCovered && open) setOpen(false);
   return (
-    <div className="absolute right-2 bottom-2 z-10 flex flex-col items-end gap-1">
+    <div className="absolute right-2 bottom-2 flex max-h-[calc(100%-0.5rem)] flex-col items-end gap-1 comm-graph-room-none:hidden">
       {!open ? null : (
         <div
           className={cn(
             // Capped against the TILE and the viewport, never a fixed width:
             // the key floats over a floor that is itself resizable, and a
             // 16rem card is wider than the tile on a split canvas.
-            "max-h-80 max-w-[min(100%,30vw)] overflow-y-auto",
+            "max-h-80 min-h-0 max-w-[min(100%,30vw)] overflow-y-auto",
             "rounded-md border border-border",
             "bg-popover p-2",
             "text-popover-foreground shadow-md",

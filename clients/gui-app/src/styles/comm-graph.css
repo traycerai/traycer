@@ -1,26 +1,28 @@
 /* The communication graph's forms by the size of its canvas, which is the
    container `comm-graph-canvas` (`CommGraphNoticeFrame`).
 
-   Every limit is what the canvas's own controls take, measured in Chrome with
-   the longest view name. In rem, as they grow with the text, and at least what
-   that is at 16px, as React Flow's controls do not.
+   A limit here only chooses between two forms. No form counts on one to keep the
+   controls apart: they are laid out one after the other, in any font, and what
+   finds no room is not shown (`comm-graph-layout.tsx`).
 
-   From top to bottom, with 0.5rem to each edge and 0.25rem between:
-   - the view picker and the mode toggle: 1.9rem in one row, which takes 17.5rem
-     of width, or 4rem in two
-   - the zoom buttons in a column: 5.9rem
-   - in a canvas under 13rem wide, the notice above it in up to five lines:
-     5.25rem
+   The limits are in rem, as the controls grow with the text, and at least what
+   that is at 16px, as React Flow's do not. */
 
-   So the full forms need 9.25rem of height, 11.25rem where the first row is two,
-   and 16.5rem where the notice is above the canvas too. */
-
-/* Too short for the full forms: the notice in one line above the canvas, the
-   zoom buttons in a row, the mode toggle with its icons alone. */
+/* Too short for the full forms: the notice in one line above the canvas and the
+   mode toggle with its icons alone. */
 @custom-variant comm-graph-short (@container comm-graph-canvas (height < max(9.25rem, 148px)) or ((width < max(17.5rem, 280px)) and (height < max(11.25rem, 180px))) or ((width < max(13rem, 208px)) and (height < max(16.5rem, 264px))));
 
 /* Room for the full notice on the canvas, between the controls in its corners. */
 @custom-variant comm-graph-roomy (@container comm-graph-canvas ((width >= max(17.5rem, 280px)) and (height >= max(9.25rem, 148px))) or ((width >= max(13rem, 208px)) and (height >= max(11.25rem, 180px))));
+
+/* Too narrow for the names of the modes beside the office's view picker. */
+@custom-variant comm-graph-slim (@container comm-graph-canvas (width < 17.5rem));
+
+/* The room a canvas has left below its upper controls. Under the first limit its
+   three buttons do not fit in a column and stand in a row, and under the second
+   not even one of them fits. */
+@custom-variant comm-graph-room-low (@container comm-graph-room (height < max(6.5rem, 100px)));
+@custom-variant comm-graph-room-none (@container comm-graph-room (height < max(2.75rem, 36px)));
 
 /* A tile whose half is narrower than the narrowest panel, so that an open panel,
    which leaves the canvas at least half, covers it instead. */
@@ -35,8 +37,7 @@
   }
 }
 
-/* Where the notice is one line: too short a canvas, or a panel on it. The line
-   is 1.75rem high, which is where the panel begins below it. */
+/* Where the notice is one line: too short a canvas, or a panel on it. */
 @custom-variant comm-graph-line {
   @variant comm-graph-short {
     @slot;
@@ -46,10 +47,8 @@
   }
 }
 
-/* A detail panel (the container `comm-graph-panel`) too low for its header, the
-   heading of a message and the two lines of its preview, one below the other:
-   2.6rem, 3.6rem and 2.5rem, measured in Chrome. The header and the heading stay
-   in view and would leave less than that to read in. Instead the title scrolls
-   with the messages, no heading stays, and the panel's buttons stand beside the
-   list, as it opens at its end, far from its start. */
+/* A detail panel (the container `comm-graph-panel`) too low for a header above
+   the list that leaves room to read in. Instead the title scrolls with the
+   messages, no heading stays, and the panel's buttons stand beside the list, as
+   it opens at its end, far from its start. */
 @custom-variant comm-graph-panel-short (@container comm-graph-panel (height < 8.75rem));

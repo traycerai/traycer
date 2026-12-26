@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
+import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
 import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/comm-graph-view-mode-toggle";
@@ -175,13 +176,7 @@ function NoticeOnCanvas(): ReactNode {
     playing: false,
     pulse: null,
     pulseKey: null,
-    modeToggle: (
-      <CommGraphViewModeToggle
-        mode={mode}
-        onModeChange={noop}
-        className={mode === "office" ? "static" : undefined}
-      />
-    ),
+    modeToggle: <CommGraphViewModeToggle mode={mode} onModeChange={noop} />,
     notice: <CommGraphNotice epicId={EPIC_ID} held={held} />,
     view: { ...DEFAULT_COMM_GRAPH_VIEW, mode },
     onCameraChange: setCamera,
@@ -198,7 +193,6 @@ function NoticeOnCanvas(): ReactNode {
     <>
       <div
         data-testid="tile"
-        className="flex flex-col"
         style={{ height, width }}
         // What the desktop shell reads of a swipe where it starts.
         onWheelCapture={(event) =>
@@ -213,26 +207,25 @@ function NoticeOnCanvas(): ReactNode {
             notice={canvasProps.notice}
           />
         ) : (
-          <>
-            <div className="min-h-0 min-w-0 flex-1">
-              {mode === "graph" ? (
-                <CommGraphCanvas {...canvasProps} />
-              ) : (
-                <CommGraphOfficeCanvas
-                  {...canvasProps}
-                  officeView={OFFICE_VIEWS[view]}
-                  ready
-                  onRegisterFlush={noop}
-                  viewPicker={
-                    <OfficeViewPicker choice={view} onChoose={noop} />
-                  }
-                />
-              )}
-            </div>
-            {hasBar ? (
-              <CommGraphTransportBar epicId={EPIC_ID} held={held} />
-            ) : null}
-          </>
+          <CommGraphTileLayout
+            bar={
+              hasBar ? (
+                <CommGraphTransportBar epicId={EPIC_ID} held={held} />
+              ) : null
+            }
+          >
+            {mode === "graph" ? (
+              <CommGraphCanvas {...canvasProps} />
+            ) : (
+              <CommGraphOfficeCanvas
+                {...canvasProps}
+                officeView={OFFICE_VIEWS[view]}
+                ready
+                onRegisterFlush={noop}
+                viewPicker={<OfficeViewPicker choice={view} onChoose={noop} />}
+              />
+            )}
+          </CommGraphTileLayout>
         )}
       </div>
       {[16, 20].map((size) => (

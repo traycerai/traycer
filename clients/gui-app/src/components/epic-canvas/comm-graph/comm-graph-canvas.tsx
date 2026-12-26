@@ -64,6 +64,10 @@ import {
   CommGraphEdgeView,
   type CommGraphFlowEdge,
 } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
+import {
+  CommGraphBody,
+  CommGraphCanvasControls,
+} from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
@@ -692,10 +696,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
   return (
     // The canvas fills the tile: the timeline lives in the epic sidebar now, so
     // the only thing sharing this row is the edge click-through.
-    <div
-      className="relative flex h-full min-h-0 w-full min-w-0 [container:comm-graph-tile/inline-size]"
-      data-history-gesture-owner=""
-    >
+    <CommGraphBody data-history-gesture-owner="">
       <CommGraphNoticeFrame notice={notice}>
         <div
           ref={canvasRef}
@@ -764,14 +765,15 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             aria-label="Communication graph"
           >
             <Background />
-            <Controls
-              showInteractive={false}
-              // A row on a short canvas, as `orientation="horizontal"` draws it.
-              // Important, as React Flow's own styles are in no layer.
-              className="comm-graph-short:flex-row! comm-graph-short:[&>button]:border-b-0! comm-graph-short:[&>button:not(:last-child)]:border-r! comm-graph-short:[&>button]:border-border!"
-            />
+            <CommGraphCanvasControls top={modeToggle}>
+              <Controls
+                showInteractive={false}
+                // A row in low room, as `orientation="horizontal"` draws it.
+                // Important, as React Flow's own styles are in no layer.
+                className="comm-graph-room-low:m-2! comm-graph-room-low:flex-row! comm-graph-room-none:hidden! comm-graph-room-low:[&>button]:border-b-0! comm-graph-room-low:[&>button:not(:last-child)]:border-r! comm-graph-room-low:[&>button]:border-border!"
+              />
+            </CommGraphCanvasControls>
           </ReactFlow>
-          {modeToggle}
         </div>
       </CommGraphNoticeFrame>
       {selectedPair === null ? null : (
@@ -817,6 +819,6 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
         onOpenAgent={onOpenAgent}
         onClose={closeDetail}
       />
-    </div>
+    </CommGraphBody>
   );
 }

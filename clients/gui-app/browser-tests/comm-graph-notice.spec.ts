@@ -80,28 +80,56 @@ test.describe("communication graph notice on its canvas", () => {
         `${String(font)}px`,
       );
 
-      const [outer, area, line, button] = [
-        await boxOf(tile),
-        await boxOf(canvas(page)),
-        await boxOf(notice),
-        await boxOf(retry),
-      ];
-      expectInside(line, outer);
-      expectInside(button, outer);
-      if (above) {
-        expect(line.y + line.height).toBeLessThanOrEqual(area.y);
-      } else {
-        expectInside(line, area);
-      }
-      for (const control of await others.all()) {
-        const box = await boxOf(control);
-        expect(overlaps(line, box), control.toString()).toBe(false);
-        expect(overlaps(button, box), control.toString()).toBe(false);
-      }
+      // Laid out again as the page's own font arrives.
+      await expect(async () => {
+        const [outer, area, line, button] = [
+          await boxOf(tile),
+          await boxOf(canvas(page)),
+          await boxOf(notice),
+          await boxOf(retry),
+        ];
+        expectInside(line, outer);
+        expectInside(button, outer);
+        if (above) {
+          expect(line.y + line.height).toBeLessThanOrEqual(area.y);
+        } else {
+          expectInside(line, area);
+        }
+        for (const control of await others.all()) {
+          const box = await boxOf(control);
+          expect(overlaps(line, box), control.toString()).toBe(false);
+          expect(overlaps(button, box), control.toString()).toBe(false);
+        }
+      }).toPass();
 
       await retry.click();
 
       await expect(page.getByLabel("Retries")).toHaveText("1");
+    });
+  }
+});
+
+test.describe("the empty part of the row of upper controls", () => {
+  for (const mode of ["office", "graph"] as const) {
+    test(`lets a wheel and a drag through to the ${mode}`, async ({ page }) => {
+      await openPage(page, `mode=${mode}&width=600`);
+      // Level with the view modes, which stand at the row's other end.
+      const toggle = await boxOf(modeButton(page, mode));
+      const at = {
+        x: (await boxOf(canvas(page))).x + 30,
+        y: toggle.y + toggle.height / 2,
+      };
+      await page.mouse.move(at.x, at.y);
+      const before = await cameraText(page).innerText();
+
+      await page.mouse.wheel(40, 30);
+      const wheeled = await cameraAfter(page, before);
+      const wheeledText = await cameraText(page).innerText();
+      await page.mouse.down();
+      await page.mouse.move(at.x + 80, at.y + 60, { steps: 5 });
+      await page.mouse.up();
+
+      expect(await cameraAfter(page, wheeledText)).not.toEqual(wheeled);
     });
   }
 });
@@ -117,8 +145,13 @@ test.describe("a wheel over the office floor and its notice", () => {
       await openPage(page, `mode=office&width=${String(width)}`);
       const floor = canvas(page);
       const retry = page.getByRole("button", { name: "Try again" });
+      await expect
+        .poll(async () => {
+          const [area, button] = [await boxOf(floor), await boxOf(retry)];
+          return button.y + button.height <= area.y;
+        })
+        .toBe(form === "above");
       const [area, button] = [await boxOf(floor), await boxOf(retry)];
-      expect(button.y + button.height <= area.y).toBe(form === "above");
       // A first swipe on the floor leaves the camera in the person's hands.
       await expect(cameraText(page)).toHaveText("null");
       await pointAt(page, area);
@@ -145,13 +178,12 @@ test.describe("a wheel over the office floor and its notice", () => {
     // The notice is above the floor here, so the floor does not begin where
     // the frame around both does.
     await openPage(page, `mode=office&width=200`);
-    const area = await boxOf(canvas(page));
+    const opened = await boxOf(canvas(page));
     // Whole pixels, as a wheel event reports its pointer.
     const pointer = {
-      x: Math.round(area.x + area.width / 4),
-      y: Math.round(area.y + area.height / 4),
+      x: Math.round(opened.x + opened.width / 4),
+      y: Math.round(opened.y + opened.height / 4),
     };
-    const point = { x: pointer.x - area.x, y: pointer.y - area.y };
     await page.mouse.move(pointer.x, pointer.y);
     await page.mouse.wheel(10, 0);
     const before = await cameraAfter(page, "null");
@@ -163,6 +195,10 @@ test.describe("a wheel over the office floor and its notice", () => {
 
     const after = await cameraAfter(page, beforeText);
     expect(after.zoom).toBeGreaterThan(before.zoom);
+    // Where the floor was at the wheel: the notice above it can have been
+    // laid out again in the page's own font since the page opened.
+    const area = await boxOf(canvas(page));
+    const point = { x: pointer.x - area.x, y: pointer.y - area.y };
     for (const axis of ["x", "y"] as const) {
       expect((point[axis] - after[axis]) / after.zoom).toBeCloseTo(
         (point[axis] - before[axis]) / before.zoom,
@@ -307,37 +343,58 @@ async function hasWords(button: Locator): Promise<boolean> {
   return (await boxOf(button.locator(".truncate"))).width > 1;
 }
 
-async function zoomLie(page: Page): Promise<"row" | "column" | "neither"> {
+type ZoomLie = "row" | "column" | "gone" | "neither";
+
+async function zoomLie(page: Page): Promise<ZoomLie> {
   const [zoomIn, zoomOut] = [
-    await boxOf(page.getByRole("button", { name: /^zoom in$/i })),
-    await boxOf(page.getByRole("button", { name: /^zoom out$/i })),
+    await page.locator('[aria-label="zoom in" i]').boundingBox(),
+    await page.locator('[aria-label="zoom out" i]').boundingBox(),
   ];
+  if (zoomIn === null || zoomOut === null) {
+    return zoomIn === zoomOut ? "gone" : "neither";
+  }
   if (Math.abs(zoomIn.y - zoomOut.y) < 1) return "row";
   return Math.abs(zoomIn.x - zoomOut.x) < 1 ? "column" : "neither";
 }
 
-async function expectForm(page: Page, form: "short" | "full"): Promise<void> {
-  const full = form === "full";
-  expect({
-    office: await hasWords(modeButton(page, "office")),
-    graph: await hasWords(modeButton(page, "graph")),
-    retry: await hasWords(retryButton(page)),
-    zoom: await zoomLie(page),
-  }).toEqual({
-    office: full,
-    graph: full,
-    retry: full,
-    zoom: full ? "column" : "row",
-  });
+/** What of the graph's controls has its full form. */
+interface Form {
+  /** Whether the two view modes show their names. */
+  readonly names: boolean;
+  /** Whether Try again shows its words. */
+  readonly retry: boolean;
+  readonly zoom: ZoomLie;
+}
+
+const SHORT: Form = { names: false, retry: false, zoom: "row" };
+const FULL: Form = { names: true, retry: true, zoom: "column" };
+
+async function expectForm(page: Page, form: Form): Promise<void> {
+  await expect
+    .poll(async () => ({
+      office: await hasWords(modeButton(page, "office")),
+      graph: await hasWords(modeButton(page, "graph")),
+      retry: await hasWords(retryButton(page)),
+      zoom: await zoomLie(page),
+    }))
+    .toEqual({
+      office: form.names,
+      graph: form.names,
+      retry: form.retry,
+      zoom: form.zoom,
+    });
 }
 
 async function expectWhole(
   page: Page,
   controls: ReadonlyArray<string>,
 ): Promise<void> {
-  const { shown, faults } = await inspect(page);
-  expect(faults).toEqual([]);
-  expect([...shown].sort()).toEqual([...controls].sort());
+  await expect
+    .poll(async () => {
+      const { shown, faults } = await inspect(page);
+      return { faults, shown: [...shown].sort() };
+    })
+    .toEqual({ faults: [], shown: [...controls].sort() });
 }
 
 async function expectPanel(
@@ -345,17 +402,19 @@ async function expectPanel(
   mode: Tile["mode"],
   lies: "covers" | "beside",
 ): Promise<void> {
-  const [tile, area, side] = [
-    await boxOf(page.getByTestId("tile")),
-    await boxOf(areaOf(page, mode)),
-    await boxOf(panel(page)),
-  ];
-  if (lies === "covers") {
-    expect(side.x).toBeCloseTo(tile.x, 0);
-    expect(side.width).toBeCloseTo(tile.width, 0);
-  } else {
-    expect(side.x).toBeGreaterThanOrEqual(area.x + area.width - 0.5);
-  }
+  await expect(async () => {
+    const [tile, area, side] = [
+      await boxOf(page.getByTestId("tile")),
+      await boxOf(areaOf(page, mode)),
+      await boxOf(panel(page)),
+    ];
+    if (lies === "covers") {
+      expect(side.x).toBeCloseTo(tile.x, 0);
+      expect(side.width).toBeCloseTo(tile.width, 0);
+    } else {
+      expect(side.x).toBeGreaterThanOrEqual(area.x + area.width - 0.5);
+    }
+  }).toPass();
 }
 
 const CANVAS_CONTROLS = {
@@ -377,6 +436,18 @@ const CANVAS_CONTROLS = {
   ],
 };
 const PANEL_CONTROLS = ["Open agent", "Close details"];
+/** The office's and the graph's, and the office's legend with them. */
+const ZOOM_AND_LEGEND = [
+  "Zoom in",
+  "Zoom out",
+  "Fit the office floor",
+  "What the office signals mean",
+  "Zoom In",
+  "Zoom Out",
+  "Fit View",
+];
+const withoutZoom = (controls: ReadonlyArray<string>): string[] =>
+  controls.filter((control) => !ZOOM_AND_LEGEND.includes(control));
 const NOTICE_TEXT = "Messages couldn't be loaded.";
 /** A notice cut off at the end of its line is a button, at 240px with 20px text. */
 const cutNotice = (font: number) => (font === 20 ? [NOTICE_TEXT] : []);
@@ -398,7 +469,7 @@ test.describe("every control of a graph tile with its bar", () => {
         await openTile(page, { mode, width: 240, height: 240, font });
         const bar = ["Try again", ...cutNotice(font), ...BAR_CONTROLS];
         await expectWhole(page, [...bar, ...CANVAS_CONTROLS[mode]]);
-        await expectForm(page, "short");
+        await expectForm(page, SHORT);
 
         await openPanel(page, mode);
 
@@ -413,10 +484,13 @@ test.describe("every control of a graph tile with its bar", () => {
       }) => {
         await openTile(page, { mode, width: 240, height: 195, font });
         const bar = ["Try again", ...cutNotice(font), ...BAR_CONTROLS];
-        // The office's controls have no room at 20px with its panel closed.
-        if (mode === "graph" || font === 16) {
-          await expectWhole(page, [...bar, ...CANVAS_CONTROLS[mode]]);
-        }
+        // At 20px no room is left for the zoom buttons or the legend's.
+        await expectWhole(page, [
+          ...bar,
+          ...(font === 20
+            ? withoutZoom(CANVAS_CONTROLS[mode])
+            : CANVAS_CONTROLS[mode]),
+        ]);
 
         await openPanel(page, mode);
 
@@ -439,44 +513,86 @@ test.describe("every control of a graph tile with its bar", () => {
           ...CANVAS_CONTROLS[mode],
         ];
         await expectWhole(page, controls);
-        await expectForm(page, "full");
+        await expectForm(page, FULL);
 
         await openPanel(page, mode);
 
         await expectWhole(page, [...controls, ...PANEL_CONTROLS]);
         await expectPanel(page, mode, "beside");
-        await expectForm(page, "full");
+        await expectForm(page, FULL);
       });
     }
   }
 });
 
 test.describe("the limits of the graph's forms", () => {
-  // At a 16px font the canvas is too short under 148px, or under 180px where
-  // it is narrower than 280px, or under 264px where it is narrower than 208px.
-  for (const { width, height, form, notice } of [
-    { width: 300, height: 146, form: "short", notice: [] },
-    { width: 300, height: 150, form: "full", notice: [] },
-    { width: 240, height: 178, form: "short", notice: [] },
-    { width: 240, height: 182, form: "full", notice: [] },
+  // At a 16px font a canvas is short under 148px, or under 180px where it is
+  // narrower than 280px, or under 264px where it is narrower than 208px: Try
+  // again is then its icon, and so are the view modes, which in the office are
+  // too where it is narrower than 280px. The zoom buttons stand in a row where
+  // under 104px are left below the upper controls, and go under 44px.
+  interface Size extends Form {
+    readonly mode: Tile["mode"];
+    readonly width: number;
+    readonly height: number;
+    readonly notice: ReadonlyArray<string>;
+  }
+  const officeSizes: ReadonlyArray<
+    Form & { readonly width: number; readonly height: number }
+  > = [
+    { width: 300, height: 146, ...SHORT },
+    { width: 300, height: 150, ...FULL },
+    { width: 240, height: 178, names: false, retry: false, zoom: "column" },
+    { width: 240, height: 182, names: false, retry: true, zoom: "column" },
+    { width: 279, height: 384, names: false, retry: true, zoom: "column" },
+    { width: 281, height: 384, ...FULL },
+    { width: 240, height: 172, ...SHORT },
+    { width: 240, height: 176, names: false, retry: false, zoom: "column" },
+    { width: 240, height: 112, names: false, retry: false, zoom: "gone" },
+    { width: 240, height: 116, ...SHORT },
+  ];
+  const sizes: ReadonlyArray<Size> = [
+    ...officeSizes.map((size): Size => ({
+      ...size,
+      mode: "office",
+      notice: [],
+    })),
     // One line in 200px cuts the notice off.
-    { width: 200, height: 262, form: "short", notice: [NOTICE_TEXT] },
-    { width: 200, height: 266, form: "full", notice: [] },
-  ] as const) {
-    test(`a ${String(width)}px office ${String(height)}px high has the ${form} form`, async ({
+    {
+      mode: "office",
+      width: 200,
+      height: 262,
+      names: false,
+      retry: false,
+      zoom: "column",
+      notice: [NOTICE_TEXT],
+    },
+    {
+      mode: "office",
+      width: 200,
+      height: 266,
+      names: false,
+      retry: true,
+      zoom: "column",
+      notice: [],
+    },
+    { mode: "graph", width: 279, height: 384, ...FULL, notice: [] },
+  ];
+  for (const { mode, width, height, names, retry, zoom, notice } of sizes) {
+    test(`a ${String(width)}x${String(height)} ${mode} has ${names ? "the names" : "the icons"} of its view modes, ${retry ? "the words" : "the icon"} of Try again and its zoom buttons ${zoom === "gone" ? "gone" : `in a ${zoom}`}`, async ({
       page,
     }) => {
       await openPage(
         page,
-        `width=${String(width)}&height=${String(height)}&view=mission-control`,
+        `mode=${mode}&width=${String(width)}&height=${String(height)}&view=mission-control&font=16`,
       );
-      await expect(retryButton(page)).toBeVisible();
 
-      await expectForm(page, form);
+      await expectForm(page, { names, retry, zoom });
+      const controls = CANVAS_CONTROLS[mode];
       await expectWhole(page, [
         "Try again",
         ...notice,
-        ...CANVAS_CONTROLS.office,
+        ...(zoom === "gone" ? withoutZoom(controls) : controls),
       ]);
     });
   }
@@ -935,6 +1051,55 @@ async function openTalking(
   );
   await expect(page.getByTestId("comm-graph-notice")).toBeVisible();
 }
+
+test.describe("a panel the transport bar leaves no room for its buttons", () => {
+  const play = (page: Page) =>
+    page.getByRole("button", { name: "Play timeline" });
+  const setTileHeight = (page: Page, height: number) =>
+    page.getByTestId("tile").evaluate(
+      (tile: HTMLElement, to: string) => {
+        tile.style.height = to;
+      },
+      `${String(height)}px`,
+    );
+  const tall = { mode: "office", width: 240, height: 300, font: 16 } as const;
+  const LOW = 130;
+
+  test("covers the bar until the tile is taller again or it closes", async ({
+    page,
+  }) => {
+    await openTile(page, tall);
+    await openPanel(page, "office");
+    await expect(play(page)).toBeVisible();
+
+    await setTileHeight(page, LOW);
+
+    // No control of the bar is left, to press or to reach by Tab.
+    await expect(play(page)).toHaveCount(0);
+    await expectWhole(page, ["Try again", ...PANEL_CONTROLS]);
+
+    await setTileHeight(page, tall.height);
+    await expect(play(page)).toBeVisible();
+
+    await setTileHeight(page, LOW);
+    await expect(play(page)).toHaveCount(0);
+    await closePanel(page);
+
+    await expect(play(page)).toBeVisible();
+  });
+
+  test("takes the focus from the bar to Close as it covers it", async ({
+    page,
+  }) => {
+    await openTile(page, tall);
+    await openPanel(page, "office");
+    await tabTo(page, play(page));
+
+    await setTileHeight(page, LOW);
+
+    await expect(closeButton(page)).toBeFocused();
+  });
+});
 
 test.describe("the focus as a panel opens and closes", () => {
   const openers = [

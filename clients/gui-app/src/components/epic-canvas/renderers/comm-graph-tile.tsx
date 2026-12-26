@@ -45,6 +45,7 @@ import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-co
 import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
 import {
   CommGraphNotice,
@@ -594,10 +595,6 @@ export function CommGraphTile(props: CommGraphTileProps) {
       <CommGraphViewModeToggle
         mode={node.view.mode}
         onModeChange={handleModeChange}
-        // The office lays its chrome out as one ROW and places this in it; the
-        // node graph has no row, so there the toggle keeps pinning itself to
-        // the canvas's top-right corner.
-        className={node.view.mode === "office" ? "static" : undefined}
       />
     ),
     notice,
@@ -616,28 +613,27 @@ export function CommGraphTile(props: CommGraphTileProps) {
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-      <div className="min-h-0 min-w-0 flex-1">
-        {node.view.mode === "office" ? (
-          <CommGraphOfficeCanvas
-            key={canvasKey}
-            {...canvasProps}
-            onCameraChange={handleOfficeCameraChange}
-            officeView={OFFICE_VIEWS[resolvedViewId]}
-            ready={drawReady}
-            onRegisterFlush={registerOfficeFlush}
-            viewPicker={
-              <OfficeViewPicker
-                choice={choice}
-                onChoose={handleOfficeViewChange}
-              />
-            }
-          />
-        ) : (
-          <CommGraphCanvas {...canvasProps} />
-        )}
-      </div>
-      <CommGraphTransportBar epicId={node.epicId} held={held} />
-    </div>
+    <CommGraphTileLayout
+      bar={<CommGraphTransportBar epicId={node.epicId} held={held} />}
+    >
+      {node.view.mode === "office" ? (
+        <CommGraphOfficeCanvas
+          key={canvasKey}
+          {...canvasProps}
+          onCameraChange={handleOfficeCameraChange}
+          officeView={OFFICE_VIEWS[resolvedViewId]}
+          ready={drawReady}
+          onRegisterFlush={registerOfficeFlush}
+          viewPicker={
+            <OfficeViewPicker
+              choice={choice}
+              onChoose={handleOfficeViewChange}
+            />
+          }
+        />
+      ) : (
+        <CommGraphCanvas {...canvasProps} />
+      )}
+    </CommGraphTileLayout>
   );
 }
