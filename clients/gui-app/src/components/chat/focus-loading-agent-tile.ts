@@ -14,8 +14,6 @@ import {
   type MountedChatTileBinding,
 } from "@/lib/chats/chat-tile-surface-owner";
 import type { TileOpenModifiers } from "@/lib/canvas/tile-open/intent";
-import { canvasOfChat } from "@/lib/bots-in-tasks/assistant-screen";
-import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
@@ -237,8 +235,8 @@ export function pendingAgentTileIn(
 
 function stillSelected(target: LoadingFocusTarget): boolean {
   const state = useEpicCanvasStore.getState();
+  const canvas = state.canvasByTabId[target.tabId];
   const { occurrence } = target.binding;
-  const canvas = canvasOfChat(state, target.tabId, occurrence.chatId);
   if (
     state.activeTabId !== target.tabId ||
     !state.openTabOrder.includes(target.tabId) ||
@@ -342,7 +340,7 @@ export function observeOpenedAgentTile(
   };
   const read = () => {
     const state = useEpicCanvasStore.getState();
-    const canvas = canvasOfChat(state, tabId, agent.identity.chatId);
+    const canvas = state.canvasByTabId[tabId];
     const focused =
       canvas === undefined ? null : getCurrentNestedFocusTarget(canvas);
     if (state.activeTabId !== tabId || focused?.tileInstanceId !== instanceId) {
@@ -378,10 +376,7 @@ function isRepeatedSelection(
   );
 }
 
-/**
- * Selects an existing live occurrence with the same command as its pane tab.
- * The assistant's chats are not tabs of a pane: the open places them.
- */
+/** Selects an existing live occurrence with the same command as its pane tab. */
 export function focusLoadingAgentTile(args: {
   readonly agent: ReferencedAgent;
   readonly task: OpenEpicStoreHandle | null;
@@ -390,12 +385,7 @@ export function focusLoadingAgentTile(args: {
   readonly navigate: NavigateNestedFocus;
 }): boolean {
   const { agent, task, canvasHostId, modifiers, navigate } = args;
-  if (
-    agent.publicId === null ||
-    task === null ||
-    agent.identity.taskId === readAssistantTaskId() ||
-    opensWithModifier(modifiers)
-  )
+  if (agent.publicId === null || task === null || opensWithModifier(modifiers))
     return false;
   const taskHostId = getEpicSessionHandleHostId(task) ?? canvasHostId;
   if (taskHostId === null) return false;

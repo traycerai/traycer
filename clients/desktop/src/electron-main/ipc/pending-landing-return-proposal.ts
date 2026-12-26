@@ -4,6 +4,7 @@ import { pendingLandingIntroAdmitted } from "@/lib/sandboxes/pending-landing-mar
 import { pendingLandingSetup } from "./pending-landing-setup";
 import {
   pendingLandingRowMatch,
+  pendingLandingSandbox,
   type PendingLandingRowMatch,
 } from "./pending-landing-row-match";
 import { pendingLandingRunExpectation } from "./pending-landing-run-match";
@@ -29,11 +30,7 @@ export function pendingLandingReturnProposal(
   const returnedSandbox =
     record.target === null
       ? null
-      : parseJsonValue({
-          target: record.target,
-          clientRequestId: record.clientRequestId,
-          userId: record.accountId,
-        });
+      : parseJsonValue(pendingLandingSandbox(record));
   const setup = pendingLandingSetup(record.raw);
   if (
     content === undefined ||

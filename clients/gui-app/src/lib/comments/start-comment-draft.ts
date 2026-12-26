@@ -6,8 +6,7 @@ import {
 } from "@/stores/comments/comment-threads-store";
 import { captureDraftRelativeRange } from "./draft-body-projection";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
-import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
-import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
+import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 
 export interface StartCommentDraftResult {
   /** True when a non-empty selection produced a draft range and the store
@@ -63,9 +62,10 @@ export function startCommentDraft(
   // Per-tab, in-memory - recomputes on full reload.
   const leftPanel = useLeftPanelStore.getState();
   leftPanel.revealCommentsPanel(target.tabId);
-  if (usesModalTaskPanel(target.tabId)) {
+  if (readEpicTabInTopLevelSplit(target.tabId)) {
+    // Keep the modal task panel closed so it does not cover the floating draft
+    // popover over the document, and preserve the ungrouped collapsed state.
     leftPanel.setActivePanelId(target.tabId, "comments");
-    useMobileTaskPanelStore.getState().setOpen(target.tabId, true);
   } else {
     leftPanel.setActivePanelIdAndExpand(target.tabId, "comments");
   }

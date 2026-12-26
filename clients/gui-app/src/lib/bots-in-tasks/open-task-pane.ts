@@ -1,7 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
 import { readHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
-import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import {
   commitWithoutNavigation,
   MANUAL_TILE_OPEN,
@@ -281,27 +279,6 @@ export function openInMobileTile(
 }
 
 /**
- * Opens `node` where the assistant's screen shows it, and says whether `taskId`
- * is the assistant's: that screen is one chat with no pane to open beside it,
- * and the central open decides what comes over it.
- */
-function openOnAssistantScreen(
-  taskId: string,
-  node: EpicCanvasTileRef,
-): boolean {
-  if (taskId !== readAssistantTaskId()) return false;
-  const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(taskId);
-  if (tabId !== null) {
-    openTileWithNavigation(
-      tileIntent(node, { tabId }, "explicit", "direct_ui"),
-      readNestedFocusNavigation() ?? commitWithoutNavigation,
-      { ...MANUAL_TILE_OPEN, provenance: "user" },
-    );
-  }
-  return true;
-}
-
-/**
  * Open `node` as a tab in the task's side pane, creating that pane when
  * the task has none. An id already open anywhere is focused where it is.
  *
@@ -311,7 +288,6 @@ function openOnAssistantScreen(
  * only while the URL has no nested focus of its own.
  */
 export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
-  if (openOnAssistantScreen(taskId, node)) return;
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
   if (tabId === null) return;
@@ -362,7 +338,6 @@ export function openInBotsPaneOnLeft(
   taskId: string,
   node: EpicCanvasTileRef,
 ): void {
-  if (openOnAssistantScreen(taskId, node)) return;
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
   if (tabId === null) return;

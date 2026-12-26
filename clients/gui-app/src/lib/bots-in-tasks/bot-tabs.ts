@@ -6,9 +6,10 @@ import {
   classifiableChat,
   classifyTaskChat,
   isSettledBot,
+  settledBotsForPane,
+  type ClassifiableTaskChat,
   type TaskChatCensus,
 } from "./classify-task-chat";
-import { newestSettledBotId } from "./newest-settled-bot";
 import { taskChatTileRef } from "./open-task-pane";
 
 /**
@@ -25,13 +26,21 @@ export function landingBotTiles(args: {
   readonly census: TaskChatCensus;
   readonly sessionHostId: string;
 }): ReadonlyArray<EpicCanvasTileRef> {
-  const botId = newestSettledBotId(args.chats, args.census);
-  if (botId === null) return [];
-  const chat = args.chats.byId[botId];
+  const { census } = args;
+  const records: ClassifiableTaskChat[] = [];
+  for (const id of args.chats.allIds) {
+    if (!Object.hasOwn(args.chats.byId, id)) continue;
+    records.push(classifiableChat(args.chats.byId[id]));
+  }
+  const newest = settledBotsForPane(records, census).find((bot) =>
+    Object.hasOwn(args.chats.byId, bot.id),
+  );
+  if (newest === undefined) return [];
+  const chat = args.chats.byId[newest.id];
   return [
     taskChatTileRef({
       taskId: args.taskId,
-      chatId: botId,
+      chatId: newest.id,
       name: displayTitle(chat.title, "bot"),
       ownerHostId: chat.hostId,
       ownerUserId: chat.userId,

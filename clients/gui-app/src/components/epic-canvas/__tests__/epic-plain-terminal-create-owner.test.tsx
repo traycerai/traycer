@@ -402,41 +402,6 @@ describe("<EpicPlainTerminalCreateOwner />", () => {
     ).toBe(true);
   });
 
-  it("recovers the create of a new terminal that is only in the tab's modal", async () => {
-    const store = useEpicCanvasStore.getState();
-    const tabId = store.openEpicTab(EPIC_ID, "Epic");
-    const ref = mintNewEpicTerminalTile({
-      hostId: HOST_ID,
-      cwd: "/repo",
-      epicId: EPIC_ID,
-    });
-    store.placeTileInModalFromSource(tabId, ref, "direct_ui", undefined);
-    // No job left: the pending tile is all the owner can create it from.
-    resetEpicTerminalDurableCreatesForTests();
-    hostRequest.mockImplementation((method) => {
-      if (method === "terminal.plain.create") {
-        return Promise.resolve({ terminal: runningProjection(ref.id) });
-      }
-      return Promise.reject(new Error(`unexpected ${method}`));
-    });
-    authorityState.capability = "capable";
-    authorityState.canMutate = true;
-
-    renderOwner();
-
-    await waitFor(() =>
-      expect(hostCreateCalls("terminal.plain.create")).toEqual([
-        {
-          terminalId: ref.id,
-          scope: SCOPE,
-          cwd: "/repo",
-          cols: 80,
-          rows: 24,
-        },
-      ]),
-    );
-  });
-
   it("settles a failed job when the durable row appears without the sidebar", async () => {
     const terminalId = "term-lost-response";
     acceptEpicTerminalDurableCreate({

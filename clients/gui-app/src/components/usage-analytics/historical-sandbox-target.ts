@@ -23,7 +23,7 @@ export function historicalSelection(
     | readonly { readonly sandboxId: string; readonly label: string }[]
     | null,
 ) {
-  if (selected === "all" || roster === null) return null;
+  if (roster === null) return null;
   const matches = roster.filter((row) => row.sandboxId === selected);
   if (matches.length !== 1) return null;
   const row = matches[0];

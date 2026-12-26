@@ -126,10 +126,7 @@ function legacyRef(id: string, instanceId: string): EpicTerminalRef {
 
 function HookHarness(props: { readonly instanceId: string }) {
   const node = useEpicCanvasStore((state) =>
-    [
-      ...Object.values(state.canvasByTabId),
-      ...Object.values(state.modalCanvasByTabId),
-    ]
+    Object.values(state.canvasByTabId)
       .flatMap((canvas) =>
         canvas === undefined
           ? []
@@ -152,7 +149,6 @@ function Controller(props: { readonly node: EpicTerminalRef }) {
       data-ref-authority={controller.refAuthority}
       data-capability={controller.capability}
       data-can-mutate={String(controller.canMutate)}
-      data-migration-pending={String(controller.migrationPending)}
       data-migration-error={controller.migrationError?.message ?? ""}
     />
   );
@@ -235,37 +231,6 @@ describe("useEpicTerminalAuthority", () => {
     expect(after?.root).toBe(before?.root);
     expect(after?.sizesByGroupId).toBe(before?.sizesByGroupId);
     expect(after?.activePaneId).toBe(before?.activePaneId);
-  });
-
-  it("ends migration for a legacy ref that is only in the tab's modal", async () => {
-    const ref = legacyRef("terminal-modal", "instance-modal");
-    const winner = projection({ terminalId: ref.id });
-    authorityState.importLegacy.mockImplementation(() => {
-      authorityState.terminalsById[ref.id] = winner;
-      return Promise.resolve({ status: "existing", terminal: winner });
-    });
-    const store = useEpicCanvasStore.getState();
-    const viewTabId = store.openEpicTab("epic-1", "Epic");
-    const { placement } = store.placeTileInModalFromSource(
-      viewTabId,
-      ref,
-      "direct_ui",
-      undefined,
-    );
-    if (placement.kind !== "created") throw new Error("expected a modal tile");
-    const { instanceId } = placement;
-
-    const rendered = render(<HookHarness instanceId={instanceId} />);
-
-    await waitFor(() => {
-      const data = rendered.getByTestId(`authority-${instanceId}`).dataset;
-      expect(data.refAuthority).toBe("host");
-      expect(data.migrationPending).toBe("false");
-    });
-    expect(
-      useEpicCanvasStore.getState().modalCanvasByTabId[viewTabId]
-        ?.tilesByInstanceId[instanceId],
-    ).toMatchObject({ id: ref.id, authority: "host" });
   });
 
   it("keeps legacy evidence untouched when import fails", async () => {

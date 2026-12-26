@@ -7,29 +7,19 @@ import {
   INSTANCE,
   MISMATCH,
   OTHER_OWNER,
-  HOST,
   OWNER,
-  PENDING_AGENT,
-  TASK,
   baselineArrives,
   clickToPendingTile,
   expectNothingOpenedOrFiled,
   listAs,
-  makeAssistantTask,
   mountHiddenTile,
-  mountModalTile,
   selectedTargetInstance,
-  sendBaseline,
   showSpec,
   tile,
 } from "./agent-reference-chip-loading-tile-harness";
 import { act, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
-import {
-  focusLoadingAgentTile,
-  observeOpenedAgentTile,
-} from "@/components/chat/focus-loading-agent-tile";
 
 describe("a chip for an agent whose tile in the visible header has no current baseline", () => {
   it.each(["loading", "reconnecting"] as const)(
@@ -152,41 +142,4 @@ describe("a chip for an agent whose tile is open in the visible header but was n
       expect(toastError).not.toHaveBeenCalled();
     },
   );
-});
-
-describe("an agent's chat on the assistant's screen", () => {
-  it("is still checked once opened in the modal, and says when it is another owner's", async () => {
-    const { handle, stream, instanceId } = await mountModalTile();
-    act(() => observeOpenedAgentTile(handle, PENDING_AGENT, instanceId));
-    expect(screen.queryByText(MISMATCH)).toBeNull();
-
-    sendBaseline(stream, OTHER_OWNER);
-
-    expect(await screen.findByText(MISMATCH)).toBeDefined();
-  });
-
-  it("is left to the ordinary open, though a matching chat is loading on the tab's canvas", async () => {
-    const { handle } = await mountHiddenTile({
-      state: "loading",
-      behind: "pane",
-    });
-    const navigate = vi.fn(() => null);
-    const focus = (): boolean =>
-      focusLoadingAgentTile({
-        agent: PENDING_AGENT,
-        task: handle,
-        canvasHostId: HOST,
-        modifiers: { shift: false, alt: false, middle: false },
-        navigate,
-      });
-
-    makeAssistantTask(TASK);
-    expect(focus()).toBe(false);
-    expect(navigate).not.toHaveBeenCalled();
-
-    // The same chat is one to select in any other task.
-    makeAssistantTask(null);
-    expect(focus()).toBe(true);
-    expect(navigate).toHaveBeenCalledOnce();
-  });
 });

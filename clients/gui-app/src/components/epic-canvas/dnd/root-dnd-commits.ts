@@ -102,7 +102,6 @@ import {
   droppedTaskChatTileRef,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
-import { isAssistantTab } from "@/lib/bots-in-tasks/assistant-screen";
 import { copyEpicSidebarTabState } from "@/lib/epics/copy-epic-sidebar-tab-state";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
@@ -131,7 +130,7 @@ export function isCanvasDropCompatible(
     );
   }
   if (source.viewTabId !== target.viewTabId) return false;
-  return !isAssistantTab(target.viewTabId);
+  return true;
 }
 
 export function canDropOnHeaderStrip(
@@ -157,7 +156,7 @@ export function canDropOnHeaderStrip(
   // sidebar nodes / workspace files: collision already offers them the header
   // slot (via EPIC_CANVAS_DND_SOURCE_TYPES -> CANVAS_TARGET_KINDS), so omitting
   // either would leave the header strip a silent dead zone.
-  // The assistant's task has one screen, which no second tab of it can add to.
+  // The assistant's task has one tab, so nothing of it tears off into a second.
   return (
     source !== null &&
     source.kind !== LEFT_PANEL_RAIL_ITEM_DND_TYPE &&

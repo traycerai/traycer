@@ -576,6 +576,37 @@ describe("applyChatRecordDeltas pushes into the same table the poll fills", () =
     session.handle.dispose();
   });
 
+  it("takes the retraction back when a confirmed write brings a newer copy of the chat", () => {
+    const session = newLaneSession();
+    const store = session.handle.store;
+    store
+      .getState()
+      .applyChatRecords([record({ chatId: "back", revision: 1 })], null);
+    store.getState().applyChatRecordDeltas([
+      {
+        kind: "remove",
+        epicId: "epic-test",
+        chatId: "back",
+        ownerUserId: "user-a",
+        originHostId: "host-1",
+        ownerEpoch: 0,
+        reason: "deleted",
+      },
+    ]);
+    expect(store.getState().chatRetractions).toEqual({
+      back: { "host-1": { "user-a": "deleted" } },
+    });
+
+    store.getState().applyConfirmedChatMutation({
+      kind: "upsert",
+      record: record({ chatId: "back", revision: 2, ownerEpoch: 1 }),
+    });
+
+    expect(store.getState().chats.allIds).toEqual(["back"]);
+    expect(store.getState().chatRetractions).toEqual({});
+    session.handle.dispose();
+  });
+
   it("is absorbing: neither a later upsert nor a stale poll resurrects the row", () => {
     // Ablation: drop the retraction check from `applyChatRecords` and the
     // in-flight poll below puts the chat straight back, seconds after its tab

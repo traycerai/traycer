@@ -19,7 +19,6 @@ import {
   type ChatTileWaitIdentity,
 } from "@/stores/chats/chat-tile-load-waits";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tabTile } from "@/stores/epics/canvas/tile-modal";
 import type { ChatLoadWait } from "./chat-pre-content";
 
 // A substituted copy has its own synthetic ref, but the original tab still
@@ -230,8 +229,8 @@ export function useChatTileLoadWait(input: {
   useLayoutEffect(() => {
     if (episode === null) return;
     // Standalone renderers have no canvas membership to own a retained wait.
-    const state = useEpicCanvasStore.getState();
-    if (tabTile(state, viewTabId, instanceId) === undefined) return;
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+    if (canvas?.tilesByInstanceId[instanceId] === undefined) return;
     recordChatTileLoadEpisode({ instanceId, epicId, chatId, hostId }, episode);
   }, [episode, instanceId, epicId, chatId, hostId, viewTabId]);
 

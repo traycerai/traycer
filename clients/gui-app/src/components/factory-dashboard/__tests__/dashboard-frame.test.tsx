@@ -40,7 +40,10 @@ import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 
-afterEach(resetTaskDashboard);
+afterEach(() => {
+  resetTaskDashboard();
+  vi.restoreAllMocks();
+});
 
 const RELEASES = ownTab("releases", "Releases", []);
 
@@ -71,6 +74,24 @@ async function choose(
   await openMenu(dashboard);
   await dashboard.user.click(screen.getByRole("menuitem", { name }));
 }
+
+/**
+ * Gives the dashboard's row of tabs and controls a width, which jsdom never
+ * lays out. Set it before the dashboard is drawn.
+ */
+function rowWidth(px: number): void {
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(
+    function (this: Element): number {
+      const row = this.querySelector(
+        ':scope > [data-testid="dashboard-tab-row"]',
+      );
+      return row === null ? 0 : px;
+    },
+  );
+}
+
+const inRow = (name: string) => screen.queryByRole("button", { name });
+const inMenu = () => screen.queryByRole("menuitem", { name: "Open in panel" });
 
 /** The edits sent to the computer, one list per request. */
 function watchEdits(dashboard: RenderedTaskDashboard) {
@@ -158,7 +179,6 @@ describe("the dashboard menu", () => {
       "Reset all tabs to default",
       "Copy image",
       "Download image",
-      "Open as tile",
       "Account usage",
     ]);
     await dashboard.user.keyboard("{Escape}");
@@ -173,10 +193,66 @@ describe("the dashboard menu", () => {
       "Reset all tabs to default",
       "Copy image",
       "Download image",
-      "Open as tile",
       "Account usage",
     ]);
   });
+
+  it("holds Open in panel once a dialog's row is compact, and the row does not", async () => {
+    rowWidth(511);
+    const dashboard = await open([builtInTab("work")], "work");
+    expect(inRow("Open in panel")).toBeNull();
+
+    await openMenu(dashboard);
+
+    expect(entries()).toEqual([
+      "Change dashboard",
+      "New tab",
+      "Filter by label",
+      "Rename tab",
+      "Move tab",
+      "Remove tab",
+      "Reset this tab to default",
+      "Reset all tabs to default",
+      "Copy image",
+      "Download image",
+      "Open in panel",
+      "Account usage",
+    ]);
+  });
+
+  it("leaves Open in panel to the row where a dialog's row is wide enough", async () => {
+    rowWidth(512);
+    const dashboard = await open(BUILT_IN_TABS, null);
+    expect(inRow("Open in panel")).not.toBeNull();
+
+    await openMenu(dashboard);
+
+    expect(inMenu()).toBeNull();
+  });
+
+  it.each([
+    { width: 448, state: "wide", changeButtons: 1 },
+    { width: 447, state: "compact", changeButtons: 0 },
+  ])(
+    "offers no Open in panel in a $state tile, $width px wide",
+    async ({ width, changeButtons }) => {
+      rowWidth(width);
+      const dashboard = await renderTaskDashboard({
+        ...DASHBOARD_DEFAULTS,
+        tabs: BUILT_IN_TABS,
+        surface: { kind: "tile", dashboardTabId: null },
+      });
+      // A compact row has no "Change dashboard" of its own.
+      expect(
+        screen.queryAllByRole("button", { name: "Change dashboard" }),
+      ).toHaveLength(changeButtons);
+      expect(inRow("Open in panel")).toBeNull();
+
+      await openMenu(dashboard);
+
+      expect(inMenu()).toBeNull();
+    },
+  );
 
   it("turns off Move left on the first tab, and sends the new place for Right", async () => {
     const dashboard = await open(BUILT_IN_TABS, null);

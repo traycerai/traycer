@@ -80,7 +80,11 @@ vi.mock(
   }),
 );
 vi.mock("@/components/composer/use-staged-sandbox-send", () => ({
-  useStagedSandboxSend: () => ({ intercept: () => false, line: null }),
+  useStagedSandboxSend: () => ({
+    intercept: () => false,
+    preparation: null,
+    line: null,
+  }),
   useStagedSandboxHandoff: () => undefined,
 }));
 vi.mock("@/components/composer/pool-composer-actions", () => ({

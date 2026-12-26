@@ -55,6 +55,7 @@ import {
 } from "@/components/task-bots/task-panel/task-thread-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -438,6 +439,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         true,
   ).length;
   const addBot = useAddBotAction(task.id);
+  const assistantTask = useIsAssistantTask(task.id);
   const botsReachable = useTaskPanelViewReachable("bots");
   const openPanel = (): void => {
     task.onOpen();
@@ -495,6 +497,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
             taskId={task.id}
             bot={bot}
             startsThreads={
+              !assistantTask &&
               botStartsThreads(bot.chat.hostId, props.sessionHostId) &&
               powers === "full" &&
               bot.ordinaryTeamChat !== true
@@ -531,7 +534,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         />
       ) : null}
       {/* A thread waiting on the person already reads Needs you on its bot's row. */}
-      {unread > 0 && botsReachable ? (
+      {unread > 0 && botsReachable && !assistantTask ? (
         <CardLinkRow
           icon={
             <ThreadGlyph

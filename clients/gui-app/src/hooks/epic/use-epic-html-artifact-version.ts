@@ -10,7 +10,6 @@ import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tabTile } from "@/stores/epics/canvas/tile-modal";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
@@ -87,7 +86,7 @@ export function useEpicHtmlArtifactVersion(props: {
     // Renumber the pin the tab holds now, and only while it is still this
     // version: a pick made since this render keeps the version it chose.
     const store = useEpicCanvasStore.getState();
-    const kept = tabTile(store, viewTabId, instanceId);
+    const kept = store.canvasByTabId[viewTabId]?.tilesByInstanceId[instanceId];
     if (
       kept?.type !== "html" ||
       kept.htmlVersion === undefined ||

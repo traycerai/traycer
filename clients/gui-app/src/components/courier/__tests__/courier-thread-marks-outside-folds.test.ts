@@ -131,6 +131,13 @@ describe("courierThreadMarks around an outside fold", () => {
     ({ open, unread }) => {
       const marks = courierThreadMarks(
         [
+          {
+            kind: "placeholder",
+            key: "unloaded",
+            ordinal: 0,
+            entry: null,
+            provenance: "index",
+          },
           row(
             "fold",
             outside(1, null),
@@ -149,6 +156,7 @@ describe("courierThreadMarks around an outside fold", () => {
         },
       );
 
+      expect(marks.unreadMore).toBe(true);
       expect({ from: marks.unreadFrom, count: marks.unreadCount }).toEqual(
         unread,
       );

@@ -124,8 +124,9 @@ describe("epic left panel registry", () => {
     ).toBe(false);
   });
 
-  it("leaves the folder and sharing panels out of the assistant task, whatever is true or checked", () => {
+  it("leaves the Bots, folder and sharing panels out of the assistant task, whatever is true or checked", () => {
     const missing: ReadonlyArray<RailPanelId> = [
+      "bots",
       "simulators",
       "git-diff",
       "pull-requests",
@@ -133,7 +134,6 @@ describe("epic left panel registry", () => {
       "sharing",
     ];
     const kept: ReadonlyArray<RailPanelId> = [
-      "bots",
       "artifacts",
       "terminals",
       "browsers",
@@ -160,6 +160,7 @@ describe("epic left panel registry", () => {
 
     expect(visibleIn(true)).toEqual(kept);
     expect(visibleIn(false)).toEqual([...missing, ...kept]);
+    expect(resolveDisplayedPanelId(visibleIn(true), "bots")).toBe("artifacts");
   });
 
   describe("visibility overrides", () => {

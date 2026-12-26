@@ -8507,7 +8507,7 @@ export function provenRangePart(
 ): ProvenRange {
   const answer = withSeatedMessages(window, response);
   const ordinals = skeletonOrdinalByRowId(window.skeleton);
-  const isProven = rowProof(window, answer, ordinals);
+  const isProven = rowProof(window, answer, ordinals, null);
   let seated = 0;
   let writing = 0;
   let best = { from: 0, to: 0 };
@@ -8572,15 +8572,172 @@ function withSeatedMessages(
   };
 }
 
+type CachedPage = Pick<
+  BodyProofServe,
+  "rowIds" | "rowContext" | "messages" | "events"
+>;
+
+/**
+ * A steer can replace the original assistant with another message ID.
+ * The renderer joins both by turn key until a host serve retires the old
+ * one. Include all candidate pages before accepting any of them. Two
+ * answers can name different assistants for the same indexed turn.
+ */
+function heldAssistantIds(
+  window: TranscriptWindow,
+  pages: readonly CachedPage[],
+): ReadonlyMap<string, readonly string[]> {
+  const turns = new Map<string, string[]>();
+  const add = (message: OpenMessage): void => {
+    if (message.role !== "assistant") return;
+    const key = assistantTurnKey(message);
+    const ids = turns.get(key);
+    if (ids === undefined) turns.set(key, [message.messageId]);
+    else ids.push(message.messageId);
+  };
+  for (const message of window.liveMessages) add(message);
+  for (const entry of window.records.messages.values()) add(entry.record);
+  for (const page of pages) for (const message of page.messages) add(message);
+  return turns;
+}
+
+/**
+ * Reuse an accepted page's records in a gap after eviction or a new index.
+ * A cache hit proves neither placement nor freshness. Re-project the bodies
+ * against this index as for a late range. Only add missing rows: this is not
+ * a new serve, and cannot retire live records, stamp witnesses or clear fences.
+ */
+export function reuseCachedRows(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+  pages: readonly CachedPage[],
+  writingTurnId: string | null,
+): TranscriptWindow {
+  if (!pages.length || window.invalidated || !window.skeletonComplete)
+    return window;
+  const ordinals = skeletonOrdinalByRowId(window.skeleton);
+  if (ordinals.size !== window.rowCount) return window;
+  const unavailable = new Set(window.unavailableRowIds);
+  const live = new Set(window.liveMessages.map((message) => message.messageId));
+  const liveEvents = new Set(window.liveEvents.map((event) => event.eventId));
+  const held = heldAssistantIds(window, pages);
+  let result = window;
+  for (const page of pages) {
+    const isProven = rowProof(window, page, ordinals, held);
+    const positions = page.rowIds.flatMap((id) => {
+      const at = ordinals.get(id);
+      return at !== undefined &&
+        at >= range.fromOrdinal &&
+        at < range.toOrdinal &&
+        !isOrdinalSeated(window, at) &&
+        !unavailable.has(id) &&
+        !id.startsWith("setup-card:") &&
+        isProven(id, at, writingTurnId)
+        ? [at]
+        : [];
+    });
+    for (let i = 0; i < positions.length;) {
+      const start = i++;
+      while (i < positions.length && positions[i] === positions[i - 1] + 1) i++;
+      const fromOrdinal = positions[start];
+      const rowIds = positions
+        .slice(start, i)
+        .map((at) => window.skeleton[at]?.rowId ?? "");
+      result = insertCachedRun(
+        result,
+        page,
+        { fromOrdinal, rowIds },
+        { live, liveEvents },
+      );
+    }
+  }
+  if (result === window) return window;
+  return retireCoveredStaleSpans({
+    ...result,
+    hydratedBytes: transcriptWindowChargedBytes(result),
+  });
+}
+
+/** Leave all passive follow fences intact. A host read alone clears them. */
+function insertCachedRun(
+  window: TranscriptWindow,
+  page: CachedPage,
+  { fromOrdinal, rowIds }: Pick<HydratedSpan, "fromOrdinal" | "rowIds">,
+  {
+    live,
+    liveEvents,
+  }: { live: ReadonlySet<string>; liveEvents: ReadonlySet<string> },
+): TranscriptWindow {
+  const { messages, events } = recordsForRowIds(
+    page.messages,
+    page.events,
+    { fromOrdinal, rowIds },
+    NO_SETUP_EVENTS,
+  );
+  // Never replace an existing copy, even if only fields outside the digest differ.
+  if (
+    messages.some(
+      (m) =>
+        live.has(m.messageId) ||
+        window.retainedAssistantSiblings.has(m.messageId) ||
+        (window.records.messages.has(m.messageId) &&
+          window.records.messages.get(m.messageId)?.record !== m),
+    ) ||
+    events.some(
+      (e) =>
+        liveEvents.has(e.eventId) ||
+        (window.records.events.has(e.eventId) &&
+          window.records.events.get(e.eventId)?.record !== e),
+    )
+  )
+    return window;
+  const rowContext = Object.fromEntries(
+    rowIds
+      .filter((id) => Object.hasOwn(page.rowContext, id))
+      .map((id) => [id, page.rowContext[id]]),
+  );
+  const clock = window.clock + 1;
+  const records = seatLedgerRecords(
+    window.records,
+    messages.filter((m) => !window.records.messages.has(m.messageId)),
+    events.filter((e) => !window.records.events.has(e.eventId)),
+    clock,
+  );
+  const { spans } = insertSpan(
+    records,
+    new Set(window.unsettledByteMessageIds),
+    window.spans,
+    {
+      fromOrdinal,
+      rowIds,
+      rowContext,
+      contextBytes: contextByteLength(rowContext),
+      messageIds: messages.map((m) => m.messageId),
+      eventIds: events.map((e) => e.eventId),
+    },
+  );
+  return { ...window, records, spans, clock };
+}
+
 /** Whether the index describes a served row's body, for one answer. */
 function rowProof(
   window: TranscriptWindow,
-  answer: OpenChatRangeResponse,
+  answer: CachedPage & Partial<Pick<BodyProofServe, "incompleteRowIds">>,
   ordinals: ReadonlyMap<string, number>,
+  held: ReadonlyMap<string, readonly string[]> | null,
 ): (rowId: string, ordinal: number, writingTurnId: string | null) => boolean {
   const incomplete = new Set(answer.incompleteRowIds);
   const projected = projectRangeRecordRows(answer.messages, answer.events);
   const byRowId = new Map(projected.map((row) => [row.rowId, row]));
+  if (held !== null && byRowId.size !== projected.length) return () => false;
+  const served =
+    held === null
+      ? null
+      : new Set(
+          answer.messages
+            .filter((message) => message.role === "assistant")
+            .map((message) => message.messageId),
+        );
   const provenTurns = new Map<string, boolean>();
   let digests: ReadonlyMap<string, string> | null = null;
   const matches = (rowId: string): boolean => {
@@ -8617,6 +8774,7 @@ function rowProof(
     if (turnKey === writingTurnId) return false;
     let proven = provenTurns.get(turnKey);
     if (proven === undefined) {
+      if (held?.get(turnKey)?.some((id) => !served?.has(id))) return false;
       proven = servedTurnMatchesIndex(window, answer, {
         turnRows: projected.filter(
           (row) =>
@@ -8724,7 +8882,7 @@ function doubtedRowOffsets(
  */
 function servedTurnMatchesIndex(
   window: TranscriptWindow,
-  response: OpenChatRangeResponse,
+  response: CachedPage & Partial<Pick<BodyProofServe, "fromOrdinal">>,
   turn: {
     readonly turnRows: readonly TranscriptRowDescriptor[];
     /** One of the turn's rows, and where the answer served it. */
@@ -8754,7 +8912,8 @@ function servedTurnMatchesIndex(
   // seating all of it, and every row left out downloads the turn again.
   if (
     servedRowsOnly &&
-    (fromOrdinal < response.fromOrdinal ||
+    (response.fromOrdinal === undefined ||
+      fromOrdinal < response.fromOrdinal ||
       toOrdinal > response.fromOrdinal + response.rowIds.length)
   )
     return false;
@@ -10497,6 +10656,50 @@ function staleRowDrawnIn(
       window.skeleton[oldOrdinal] === undefined
     );
   };
+}
+
+/**
+ * While the new index streams, request the first part of a gap that lacks
+ * even a carried row. Use current positions for rows the index has moved.
+ */
+export function firstGapWithoutCarry(
+  window: TranscriptWindow,
+  range: OrdinalRange,
+  visible: OrdinalRange | null,
+): OrdinalRange | null {
+  if (window.skeletonComplete || window.staleSpans.length === 0) return range;
+  // The planner normally stops at the first gap. A carried first gap
+  // must not delay a later visible gap on the other side of a fresh span.
+  const later =
+    visible !== null && range.toOrdinal < visible.toOrdinal
+      ? transcriptHydrationGaps(window, {
+          fromOrdinal: Math.max(range.toOrdinal, visible.fromOrdinal),
+          toOrdinal: visible.toOrdinal,
+        })
+      : [];
+  const drawn = staleRowDrawnIn(window, window.staleSpans, {
+    fromOrdinal: range.fromOrdinal,
+    toOrdinal: Math.max(range.toOrdinal, visible?.toOrdinal ?? range.toOrdinal),
+  });
+  const named = skeletonOrdinalByRowId(window.skeleton);
+  const covered = new Set<number>();
+  for (const span of window.staleSpans) {
+    const includes = drawn(span);
+    span.rowIds.forEach((id, offset) => {
+      if (includes(id, offset))
+        covered.add(named.get(id) ?? span.fromOrdinal + offset);
+    });
+  }
+  for (const gap of [range, ...later]) {
+    let fromOrdinal = gap.fromOrdinal;
+    while (fromOrdinal < gap.toOrdinal && covered.has(fromOrdinal))
+      fromOrdinal++;
+    if (fromOrdinal === gap.toOrdinal) continue;
+    let toOrdinal = fromOrdinal + 1;
+    while (toOrdinal < gap.toOrdinal && !covered.has(toOrdinal)) toOrdinal++;
+    return { fromOrdinal, toOrdinal };
+  }
+  return null;
 }
 
 /**

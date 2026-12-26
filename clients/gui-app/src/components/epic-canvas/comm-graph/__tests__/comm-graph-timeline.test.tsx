@@ -1300,10 +1300,10 @@ describe("comm-graph agent detail", () => {
     await renderTile();
     deliverSnapshot([message({ id: 1, timestamp: 100 })]);
     await waitFor(() => {
-      expect(screen.getByTestId(`rf__node-${CHAT_ID}`)).toBeDefined();
+      expect(screen.getByTestId(`rf__node-agent:${CHAT_ID}`)).toBeDefined();
     });
 
-    const wrapper = screen.getByTestId(`rf__node-${CHAT_ID}`);
+    const wrapper = screen.getByTestId(`rf__node-agent:${CHAT_ID}`);
     // Guard the mechanism itself: if this ever renders pointer-inert again, the
     // click below would be dead in a browser even though jsdom still dispatches
     // it. React Flow only sets an inline `pointer-events` when it wants none.
@@ -1326,10 +1326,10 @@ describe("comm-graph agent detail", () => {
     await renderTile();
     deliverSnapshot([message({ id: 1, timestamp: 100 })]);
     await waitFor(() => {
-      expect(screen.getByTestId(`rf__node-${CHAT_ID}`)).toBeDefined();
+      expect(screen.getByTestId(`rf__node-agent:${CHAT_ID}`)).toBeDefined();
     });
 
-    const wrapper = screen.getByTestId(`rf__node-${CHAT_ID}`);
+    const wrapper = screen.getByTestId(`rf__node-agent:${CHAT_ID}`);
     expect(wrapper.getAttribute("tabindex")).toBeNull();
     // Still clickable - turning focus off must not have taken pointers with it.
     expect(wrapper.style.pointerEvents).not.toBe("none");

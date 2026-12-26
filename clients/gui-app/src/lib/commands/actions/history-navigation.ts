@@ -28,6 +28,7 @@ import { getAppHostClientSnapshot } from "@/lib/host/runtime";
 import { queryClient } from "@/lib/query-client";
 import { rejectClosedPlainTerminalRestore } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import {
+  cloudChatListAnswered,
   cloudChatViewerIdSnapshot,
   readCloudKnownChatIds,
 } from "@/lib/chats/cloud-chat-list-cache";
@@ -40,6 +41,14 @@ import {
   clearMovedChatStreamFailures,
   recordChatMovedOwner,
 } from "@/lib/chats/chat-live-move-state";
+import {
+  chatAnswerIsComing,
+  chatFactClosesTab,
+  chatGoneFact,
+  whenChatAnswered,
+  type ChatGoneFact,
+  type ChatLookupSession,
+} from "@/lib/chats/ensure-chats-held";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 /**
@@ -133,17 +142,65 @@ export function resolveEligibleHistoryTarget(
   return { index: target, key: controller.getEntryKeys()[target] ?? null };
 }
 
+interface HistoryStep {
+  readonly offset: number;
+  /** The entry it leaves and the one it lands on, by their stable keys. */
+  readonly sourceKey: string | null;
+  readonly targetKey: string | null;
+  readonly href: string;
+}
+
+/** The step asked for last. One that waited is taken only while it is this. */
+let latestStep: HistoryStep | null = null;
+
 function navigateHistory(router: HistoryNavRouter, direction: -1 | 1): void {
-  const controller = getHistoryController(router.history);
-  if (controller === null) {
+  if (getHistoryController(router.history) === null) {
     stepPlainHistory(router.history, direction);
     return;
   }
-  const target = resolveEligibleHistoryTarget(router, direction);
-  if (target === null) {
+  const step = resolveStep(router, direction);
+  if (step === null) {
     return;
   }
-  const landingHref = controller.getEntries()[target.index];
+  latestStep = step;
+  const awaited = landingAwaitsChat(step.href);
+  if (awaited === null) {
+    takeStep(router, direction, step);
+    return;
+  }
+  void whenChatAnswered(awaited.session, awaited.chatId).then(() => {
+    // Neither after another step, nor from or to another entry. The entries
+    // may have been renumbered meanwhile.
+    if (latestStep !== step) return;
+    const now = resolveStep(router, direction);
+    if (now?.sourceKey !== step.sourceKey || now.targetKey !== step.targetKey) {
+      return;
+    }
+    takeStep(router, direction, now);
+  });
+}
+
+function resolveStep(
+  router: HistoryNavRouter,
+  direction: -1 | 1,
+): HistoryStep | null {
+  const controller = getHistoryController(router.history);
+  const target = resolveEligibleHistoryTarget(router, direction);
+  if (controller === null || target === null) return null;
+  const index = controller.getIndex();
+  return {
+    offset: target.index - index,
+    sourceKey: controller.getEntryKeys()[index] ?? null,
+    targetKey: target.key,
+    href: controller.getEntries()[target.index],
+  };
+}
+
+function takeStep(
+  router: HistoryNavRouter,
+  direction: -1 | 1,
+  step: HistoryStep,
+): void {
   // No focus-intent claim here, deliberately. `observeNestedFocusTraversals`
   // reads the destination the history actually committed to, and it is
   // subscribed before the router's own loader, so on this backend - whose
@@ -151,9 +208,44 @@ function navigateHistory(router: HistoryNavRouter, direction: -1 | 1): void {
   // reacts. A prediction alongside it would be a second answer to one
   // question, and a prediction cannot tell a clamped or refused step from a
   // real one.
-  reopenClosedTilePreview(landingHref);
-  router.history.go(target.index - controller.getIndex());
+  reopenClosedTilePreview(step.href);
+  router.history.go(step.offset);
   trackHistoryNavigationUsed(direction === -1 ? "back" : "forward");
+}
+
+/**
+ * Whether a step waits before it lands: it would reopen a closed chat tab, and
+ * a read by id is about to say whether the chat is gone. A surface that shows
+ * the landing ahead of the step asks this too.
+ */
+export function historyStepWaits(
+  router: HistoryNavRouter,
+  direction: -1 | 1,
+): boolean {
+  const step = resolveStep(router, direction);
+  return step !== null && landingAwaitsChat(step.href) !== null;
+}
+
+/** A chat a read by id is about to answer for. */
+export interface AwaitedChat {
+  readonly session: ChatLookupSession;
+  readonly chatId: string;
+}
+
+function landingAwaitsChat(href: string): AwaitedChat | null {
+  const closed = closedTileAt(href);
+  const state = useEpicCanvasStore.getState();
+  if (
+    closed === null ||
+    state.selfDeletedArtifactIds.has(closed.preserved.node.id)
+  ) {
+    return null;
+  }
+  return preservedTileAwaitsChat(
+    closed.preserved,
+    closed.epicId,
+    state.pendingCreateArtifactIds,
+  );
 }
 
 /**
@@ -204,6 +296,44 @@ export function preservedTileRecordIsLive(
   epicId: string,
   pendingCreateArtifactIds: ReadonlySet<string>,
 ): boolean {
+  return preservedTileIsLive(
+    preserved,
+    epicId,
+    pendingCreateArtifactIds,
+    chatGoneFact,
+  );
+}
+
+/**
+ * The chat whose answer decides whether a preserved chat tile is live, `null`
+ * when nothing on its way decides that.
+ */
+export function preservedTileAwaitsChat(
+  preserved: ClosedTilePayload,
+  epicId: string,
+  pendingCreateArtifactIds: ReadonlySet<string>,
+): AwaitedChat | null {
+  const session = getOpenEpicRegistry().peek(epicId);
+  const chatId = preserved.node.id;
+  return session !== null &&
+    preserved.node.type === "chat" &&
+    chatAnswerIsComing(session, chatId) &&
+    !preservedTileIsLive(
+      preserved,
+      epicId,
+      pendingCreateArtifactIds,
+      () => "absent",
+    )
+    ? { session, chatId }
+    : null;
+}
+
+function preservedTileIsLive(
+  preserved: ClosedTilePayload,
+  epicId: string,
+  pendingCreateArtifactIds: ReadonlySet<string>,
+  goneFact: (session: ChatLookupSession, chatId: string) => ChatGoneFact | null,
+): boolean {
   if (preserved.pendingCreate) return true;
   const epicHandle = getOpenEpicRegistry().peek(epicId);
   const indexSession =
@@ -237,16 +367,23 @@ export function preservedTileRecordIsLive(
     (epicHandle === null ? null : getEpicSessionHandleHostId(epicHandle)) ??
     getAppHostClientSnapshot()?.getActiveHostId() ??
     null;
-  const recordState = epicHandle?.store.getState();
-  const recordListAuthorizesChatAbsence =
-    recordState?.chatRecordListAuthoritative ?? false;
+  const cloudList = {
+    hostId: activeHostId,
+    viewerUserId: cloudChatViewerIdSnapshot(),
+    taskId: epicId,
+  };
   return isTileRefRecordLive(
     preserved.node,
     pendingCreateArtifactIds,
     {
       hasLiveRecord,
-      isCloudKnown: cloudKnownPredicate(activeHostId, epicId),
-      recordListAuthorizesChatAbsence,
+      isCloudKnown: cloudKnownPredicate(cloudList),
+      isChatGone: (id) =>
+        epicHandle !== null &&
+        chatFactClosesTab(
+          goneFact(epicHandle, id),
+          cloudChatListAnswered(queryClient, cloudList),
+        ),
     },
     activeHostId,
   );
@@ -272,15 +409,12 @@ export function preservedTileRecordIsLive(
  * `hasLiveRecord` already follows two lines up, where neither "no live session"
  * nor "snapshot not loaded yet" is allowed to prove a record gone.
  */
-function cloudKnownPredicate(
-  activeHostId: string | null,
-  epicId: string,
-): (id: string) => boolean {
-  const cloudKnownIds = readCloudKnownChatIds(queryClient, {
-    hostId: activeHostId,
-    viewerUserId: cloudChatViewerIdSnapshot(),
-    taskId: epicId,
-  });
+function cloudKnownPredicate(cloudList: {
+  readonly hostId: string | null;
+  readonly viewerUserId: string;
+  readonly taskId: string;
+}): (id: string) => boolean {
+  const cloudKnownIds = readCloudKnownChatIds(queryClient, cloudList);
   if (cloudKnownIds === null) return () => true;
   return (id: string) => cloudKnownIds.has(id);
 }
@@ -381,44 +515,59 @@ function showRestoredTile(
   state.restoreClosedTilePreview(tabId, preferredPaneId, node);
 }
 
-function reopenClosedTilePreview(href: string): void {
+interface ClosedTile {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly paneId: string;
+  readonly preserved: ClosedTilePayload;
+}
+
+/** The closed tile an entry names under an open Task, if it is preserved. */
+function closedTileAt(href: string): ClosedTile | null {
   const epicTab = parseEpicTabHref(href);
   if (epicTab === null) {
-    return;
+    return null;
   }
+  const { epicId, tabId } = epicTab;
   const nestedTarget = parseNestedFocusTargetFromHref(href);
   if (nestedTarget === null || nestedTarget.tileInstanceId === undefined) {
-    return;
+    return null;
   }
+  const { paneId, tileInstanceId } = nestedTarget;
   const state = useEpicCanvasStore.getState();
-  if (!state.openTabOrder.includes(epicTab.tabId)) {
-    return;
+  if (!state.openTabOrder.includes(tabId)) {
+    return null;
   }
-  const canvas = state.canvasByTabId[epicTab.tabId];
+  const canvas = state.canvasByTabId[tabId];
   const alreadyResolves =
     canvas !== undefined &&
     resolveNestedFocusTarget(canvas, nestedTarget) !== null;
   if (alreadyResolves) {
+    return null;
+  }
+  const preserved = state.closedTilePayloadsByTabId[tabId]?.[tileInstanceId];
+  if (preserved === undefined || isTileInstanceUnrestorable(tileInstanceId)) {
+    return null;
+  }
+  return { epicId, tabId, paneId, preserved };
+}
+
+function reopenClosedTilePreview(href: string): void {
+  const closed = closedTileAt(href);
+  if (closed === null) {
     return;
   }
-  const preserved =
-    state.closedTilePayloadsByTabId[epicTab.tabId]?.[
-      nestedTarget.tileInstanceId
-    ];
-  if (
-    preserved === undefined ||
-    isTileInstanceUnrestorable(nestedTarget.tileInstanceId)
-  ) {
-    return;
-  }
+  const { epicId, tabId, paneId, preserved } = closed;
+  const state = useEpicCanvasStore.getState();
+  const { instanceId } = preserved.node;
   if (state.selfDeletedArtifactIds.has(preserved.node.id)) {
-    state.discardClosedTilePayload(epicTab.tabId, nestedTarget.tileInstanceId);
+    state.discardClosedTilePayload(tabId, instanceId);
     return;
   }
   if (
     rejectClosedPlainTerminalRestore({
       queryClient,
-      epicId: epicTab.epicId,
+      epicId,
       node: preserved.node,
     })
   ) {
@@ -427,23 +576,23 @@ function reopenClosedTilePreview(href: string): void {
   if (
     !preservedTileRecordIsLive(
       preserved,
-      epicTab.epicId,
+      epicId,
       state.pendingCreateArtifactIds,
     )
   ) {
-    state.discardClosedTilePayload(epicTab.tabId, nestedTarget.tileInstanceId);
+    state.discardClosedTilePayload(tabId, instanceId);
     return;
   }
+  const canvas = state.canvasByTabId[tabId];
   const preferredPaneId =
-    canvas !== undefined &&
-    findPaneById(canvas.root, nestedTarget.paneId) !== null
-      ? nestedTarget.paneId
+    canvas !== undefined && findPaneById(canvas.root, paneId) !== null
+      ? paneId
       : null;
   showRestoredTile(
-    epicTab.tabId,
+    tabId,
     preferredPaneId,
     preserved.node,
-    resolveRestoredTileNode(epicTab.epicId, epicTab.tabId, preserved),
+    resolveRestoredTileNode(epicId, tabId, preserved),
   );
 }
 

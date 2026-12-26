@@ -229,6 +229,10 @@ function buildFakeBridge(
       kind: "network-error" as const,
       detail: "test",
     }),
+    answerVoiceCard: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
     endVoiceSession: async () => ({
       kind: "network-error" as const,
       detail: "test",

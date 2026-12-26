@@ -1,11 +1,6 @@
 import { use, useMemo } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type {
-  ChatSearchMessageMatch,
-  ChatSearchRoleFilter,
-  ChatSearchTier,
-} from "@traycer/protocol/host/chat-search/schemas";
-import { useChatSearchServesPersonView } from "@/hooks/chats/use-chat-search-host";
+import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import {
   useChatSearchMessageHitsIn,
   type ChatSearchMessageHitsStatus,
@@ -58,27 +53,6 @@ export interface TaskBotsSearch {
 
 const NO_MESSAGES: ReadonlyArray<ChatSearchMessageMatch> = [];
 
-interface ConversationSearch {
-  readonly tiers: ReadonlyArray<ChatSearchTier>;
-  readonly roleFilter: ChatSearchRoleFilter;
-}
-
-/**
- * A bot's and a thread's chat as the bots view draws it: what the person
- * wrote and what the bot sent them. Never the bot's own prose, tool output,
- * or what other agents sent it.
- */
-const PERSON_VIEW: ConversationSearch = {
-  tiers: ["user", "reply"],
-  roleFilter: "person",
-};
-
-/**
- * The same chats on a host that cannot search the bot's replies: the text
- * the person wrote, as before that host learned to.
- */
-const OWN_WORDS: ConversationSearch = { tiers: ["user"], roleFilter: "any" };
-
 /**
  * The open task's chats matching `query`: titles here, from one character,
  * and message text on the task's own session host, from two. Messages are
@@ -100,16 +74,11 @@ export function useTaskBotsSearch(input: {
     () => ({ kind: "current-task", epicId }),
     [epicId],
   );
-  const conversation = useChatSearchServesPersonView(sessionHostId)
-    ? PERSON_VIEW
-    : OWN_WORDS;
   const ownWords = useChatSearchMessageHitsIn({
     client,
     hostId: sessionHostId,
     query,
     scope,
-    tiers: conversation.tiers,
-    roleFilter: conversation.roleFilter,
     // Titles are matched here, over what the panel lists.
     lists: "messages",
   });

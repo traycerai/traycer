@@ -12,11 +12,13 @@ const PEEK_PX = 72;
 const SLACK_PX = 2;
 /** Five new replies of six paragraphs each: far taller than the transcript. */
 const TALL = "botSends=8&botSendLines=6&unseenSends=5";
+const TALL_UNSEEN = { first: 3, last: 7 };
 /** Two new one-line replies: both fit on the screen at the end. */
 const SHORT = "botSends=3&botSendLines=1&unseenSends=2";
 /** 25 new replies under a tail snapshot that holds less than a screen. */
 const PAST_THE_TAIL =
   "botSends=30&botSendLines=6&unseenSends=25&tailBytes=3000";
+const PAST_THE_TAIL_UNSEEN = { first: 5, last: 29 };
 const FIRST_UNSEEN_ROW = "assistant:turn-bot-send-5";
 /** The person's message the saved place names, and its top under the view's. */
 const SAVED_ROW = "message-20";
@@ -75,6 +77,52 @@ async function expectLandedOnNewLine(page: Page): Promise<void> {
 
 const chip = (page: Page) => page.locator("[data-chat-unread-chip]");
 
+interface Sends {
+  readonly first: number;
+  readonly last: number;
+}
+
+/** What the chip says, the new replies that are loaded, and whether every row
+ *  of the conversation is. */
+function readChip(page: Page, sends: Sends) {
+  return page.evaluate(({ first, last }) => {
+    const probe = window.__chatScrollProbe;
+    const range = probe.hydratedRange();
+    const loaded = (at: number | null): boolean =>
+      at !== null &&
+      (range?.spans ?? []).some(
+        (span) => at >= span.fromOrdinal && at < span.toOrdinal,
+      );
+    return {
+      label: document.querySelector("[data-chat-unread-chip]")?.textContent,
+      loadedRows: Array.from(
+        { length: last - first + 1 },
+        (_unused, offset) =>
+          `assistant:turn-bot-send-${String(first + offset)}`,
+      ).filter((row) => loaded(probe.ordinalOf(row))),
+      everyRow:
+        range !== null &&
+        Array.from({ length: range.rowCount }, (_unused, at) => at).every(
+          loaded,
+        ),
+    };
+  }, sends);
+}
+
+/**
+ * The chip counts the new replies that are loaded. While any row is not
+ * loaded it says there may be more, wherever that row stands: an earlier
+ * turn can hold a later send.
+ */
+async function expectChipCountsLoaded(page: Page, sends: Sends): Promise<void> {
+  await expect(async () => {
+    const { label, loadedRows, everyRow } = await readChip(page, sends);
+    expect(label).toBe(
+      `${String(loadedRows.length)}${everyRow ? "" : "+"} new`,
+    );
+  }).toPass({ timeout: 10_000 });
+}
+
 for (const view of ["bots", "detailed"]) {
   test(`${view} opens at the newest reply and follows the end until a chip press`, async ({
     page,
@@ -83,7 +131,8 @@ for (const view of ["bots", "detailed"]) {
       `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&${TALL}`,
     );
     const above = page.locator('[data-chat-unread-chip="above"]');
-    await expect(above).toHaveText("5 new");
+    await expect(above).toHaveText(/^5\+? new$/);
+    await expectChipCountsLoaded(page, TALL_UNSEEN);
     const atEnd = await settle(page, 12);
     expect(atEnd.mode).toBe("following-end");
     expect(atEnd.fromEnd).toBeLessThanOrEqual(1);
@@ -123,7 +172,8 @@ test("after a jump to the latest, the chip takes the reader back to the New line
   expect(atEnd.fromEnd).toBeLessThanOrEqual(1);
   const above = page.locator('[data-chat-unread-chip="above"]');
   await expect(above).toBeVisible();
-  await expect(above).toHaveText("5 new");
+  await expect(above).toHaveText(/^5\+? new$/);
+  await expectChipCountsLoaded(page, TALL_UNSEEN);
 
   await above.click();
 
@@ -151,7 +201,8 @@ test("a saved scrolled-up place is kept, with the chip pointing down to the New 
 
   const below = page.locator('[data-chat-unread-chip="below"]');
   await expect(below).toBeVisible();
-  await expect(below).toHaveText("5 new");
+  await expect(below).toHaveText(/^5\+? new$/);
+  await expectChipCountsLoaded(page, TALL_UNSEEN);
   const view = await settle(page, 12);
   expect(view.mode).toBe("free-scrolling");
   const rowTop = await page.evaluate(
@@ -205,8 +256,8 @@ test("when the loaded replies fit, loading earlier ones keeps the end until a ch
   expect(beforePress.mode).toBe("following-end");
   expect(beforePress.fromEnd).toBeLessThanOrEqual(1);
   await page.evaluate(() => window.__chatScrollProbe.holdRanges());
-  const knownCount = Number.parseInt(await chip(page).innerText(), 10);
-  const knownRow = `assistant:turn-bot-send-${String(30 - knownCount)}`;
+  // The loaded replies can stand in two runs with a gap between them.
+  const [knownRow] = (await readChip(page, PAST_THE_TAIL_UNSEEN)).loadedRows;
   await chip(page).click();
 
   const lineRow = () =>
@@ -229,36 +280,7 @@ test("when the loaded replies fit, loading earlier ones keeps the end until a ch
     .toBe("following-end");
   await settle(page, 12);
   await expect(chip(page)).toBeVisible();
-  // The count covers loaded rows, so what the label may claim depends on
-  // whether any row from the first new reply on is still not loaded.
-  const atEnd = await page.evaluate((row) => {
-    const probe = window.__chatScrollProbe;
-    const range = probe.hydratedRange();
-    return {
-      from: probe.ordinalOf(row),
-      rowCount: range?.rowCount ?? 0,
-      spans: range?.spans ?? [],
-      label: document.querySelector("[data-chat-unread-chip]")?.textContent,
-    };
-  }, FIRST_UNSEEN_ROW);
-  const loaded = (at: number): boolean =>
-    atEnd.spans.some((span) => at >= span.fromOrdinal && at < span.toOrdinal);
-  const from = atEnd.from ?? Number.NaN;
-  const allLoaded = Array.from(
-    { length: atEnd.rowCount - from },
-    (_unused, offset) => from + offset,
-  ).every(loaded);
-  test.info().annotations.push({
-    type: "chip",
-    description: `${String(atEnd.label)}, all loaded ${String(allLoaded)}, spans ${JSON.stringify(atEnd.spans)}`,
-  });
-  const floor = Number(/^(\d+)\+ new$/.exec(atEnd.label ?? "")?.[1]);
-  expect(
-    allLoaded
-      ? atEnd.label === "25 new"
-      : Number.isInteger(floor) && floor >= 1 && floor < 25,
-    `label ${String(atEnd.label)}, all loaded ${String(allLoaded)}`,
-  ).toBe(true);
+  await expectChipCountsLoaded(page, PAST_THE_TAIL_UNSEEN);
 });
 
 const LONG_CHAT =

@@ -18,8 +18,6 @@ import {
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
-import { isAssistantTab } from "@/lib/bots-in-tasks/assistant-screen";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { electronTabBinding } from "@/lib/browser-view/sessions/electron-tab-directory";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
@@ -325,20 +323,13 @@ function canPlacePendingTile(
   target: TileOpenTarget,
   modifiers: TileOpenModifiers,
 ): boolean {
-  if (opensAsPip(modifiers) || floatsOverOneChat(target)) return false;
+  if (opensAsPip(modifiers)) return false;
   if (modifiers.middle) {
     if (!("tabId" in target)) return false;
     const canvas = useEpicCanvasStore.getState().canvasByTabId[target.tabId];
     return canvas !== undefined && canvas.root !== null;
   }
   return true;
-}
-
-/** The assistant's screen has no tab to wait in: the page floats once open. */
-function floatsOverOneChat(target: TileOpenTarget): boolean {
-  return "tabId" in target
-    ? isAssistantTab(target.tabId)
-    : target.epicId === readAssistantTaskId();
 }
 
 function opensAsPip(modifiers: TileOpenModifiers): boolean {

@@ -14,6 +14,7 @@ import {
 } from "vitest";
 import type { HttpOptions } from "@capacitor/core";
 import type { StoredCredentials } from "@traycer-clients/shared/platform/runner-host";
+import type { VoiceAnswerRequest } from "@traycer-clients/shared/host-client/voice-sessions";
 import { MobileRunnerHost } from "../src/mobile-runner-host";
 
 const nativeMocks = vi.hoisted(() => ({
@@ -221,6 +222,17 @@ function host(options: {
 
 const ID = "00000000-0000-4000-8000-000000000001";
 
+const VOICE_ANSWER = {
+  card: {
+    kind: "approval",
+    title: "Run the tests",
+    fields: [],
+    summary: null,
+    candidate: null,
+  },
+  said: "yes",
+} as const satisfies VoiceAnswerRequest;
+
 /** Every traycer-server call the host makes, by method. */
 const SERVER_CALLS: ReadonlyArray<{
   readonly name: string;
@@ -250,6 +262,10 @@ const SERVER_CALLS: ReadonlyArray<{
         voice: null,
         voicePolicy: null,
       }),
+  },
+  {
+    name: "answerVoiceCard",
+    call: (h) => h.answerVoiceCard(BEARER, ID, VOICE_ANSWER),
   },
   { name: "endVoiceSession", call: (h) => h.endVoiceSession(BEARER, ID) },
   {
@@ -408,6 +424,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+describe("a phone's answer to a voice card", () => {
+  it("POSTs the card and words to the session's answer route with the bearer", async () => {
+    await host({ staging: false }).answerVoiceCard(BEARER, ID, VOICE_ANSWER);
+
+    const sent = wire.serverRequests();
+    expect(sent.map((request) => request.url)).toEqual([
+      `${PRODUCTION_SERVER}/api/voice/sessions/${ID}/answer`,
+    ]);
+    expect(sent[0]?.headers.get("authorization")).toBe(`Bearer ${BEARER}`);
+    expect(JSON.parse(sent[0]?.body ?? "null")).toEqual(VOICE_ANSWER);
+  });
 });
 
 describe("a staging phone's traycer-server calls", () => {

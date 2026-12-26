@@ -160,26 +160,6 @@ function showInMobileSecondary(
     : TILE_AUTHORITY_REFUSED;
 }
 
-function showInModal(
-  plan: Extract<TileOpenPlan, { kind: "show-in-modal" }>,
-  args: Pick<
-    ExecuteTileOpenArgs,
-    "node" | "source" | "store" | "adoptHtmlVersion" | "addressAuthority"
-  >,
-): TilePlacement {
-  const { placement } = args.store.placeTileInModalFromSource(
-    plan.tabId,
-    args.node,
-    args.source,
-    args.addressAuthority,
-  );
-  if (placement.kind === "created" || placement.kind === "focused-existing") {
-    adoptIntentHtmlVersion(args, plan.tabId, placement.instanceId);
-    markTileOpenRequested(placement.instanceId);
-  }
-  return placement;
-}
-
 function selectMobileSecondary(
   plan: Extract<TileOpenPlan, { kind: "show-in-mobile-secondary" }>,
   args: Pick<ExecuteTileOpenArgs, "store" | "addressAuthority">,
@@ -294,33 +274,6 @@ function notePersonOpening(
   return target;
 }
 
-function floatBrowserTab(
-  args: Pick<ExecuteTileOpenArgs, "epicId" | "node" | "pipOrigin">,
-): void {
-  const { epicId, node, pipOrigin } = args;
-  if (
-    epicId === null ||
-    !isBrowserSessionTileRef(node) ||
-    node.pending !== undefined
-  )
-    return;
-  convertBrowserTabToPip({
-    epicId,
-    hostId: node.hostId,
-    sessionId: node.sessionId,
-    tabId: node.tabId,
-    origin: pipOrigin,
-    onReady: () => {},
-    onError: (message) => {
-      // Silent for a host push by design: a failed auto-PiP leaves the tab
-      // reachable in the sidebar instead of toasting about background
-      // automation.
-      if (pipOrigin === "agent") return;
-      toast.error(message);
-    },
-  });
-}
-
 function runTileOpen(
   args: ExecuteTileOpenArgs,
   report: PlacementReport | null,
@@ -338,7 +291,27 @@ function runTileOpen(
   if (plan.kind === "noop") return null;
 
   if (plan.kind === "pip") {
-    floatBrowserTab(args);
+    if (
+      epicId === null ||
+      !isBrowserSessionTileRef(node) ||
+      node.pending !== undefined
+    )
+      return null;
+    convertBrowserTabToPip({
+      epicId,
+      hostId: node.hostId,
+      sessionId: node.sessionId,
+      tabId: node.tabId,
+      origin: args.pipOrigin,
+      onReady: () => {},
+      onError: (message) => {
+        // Silent for a host push by design: a failed auto-PiP leaves the tab
+        // reachable in the sidebar instead of toasting about background
+        // automation.
+        if (args.pipOrigin === "agent") return;
+        toast.error(message);
+      },
+    });
     return null;
   }
 
@@ -355,14 +328,8 @@ function runTileOpen(
     }
   };
 
-  if (
-    plan.kind === "show-in-modal" ||
-    plan.kind === "show-in-mobile-secondary"
-  ) {
-    const placement =
-      plan.kind === "show-in-modal"
-        ? showInModal(plan, args)
-        : showInMobileSecondary(plan, args);
+  if (plan.kind === "show-in-mobile-secondary") {
+    const placement = showInMobileSecondary(plan, args);
     markAcceptedIntent(placement);
     report?.(placement);
     return null;

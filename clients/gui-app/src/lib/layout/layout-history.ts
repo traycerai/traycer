@@ -237,6 +237,11 @@ function rebaseArrangement(
       previous.taskTitleActions,
       next.taskTitleActions,
     ),
+    sideTabView: pick(
+      entry.sideTabView,
+      previous.sideTabView,
+      next.sideTabView,
+    ),
     taskTabLayout: pick(
       entry.taskTabLayout,
       previous.taskTabLayout,

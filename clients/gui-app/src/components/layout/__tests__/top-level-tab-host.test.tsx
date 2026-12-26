@@ -206,6 +206,20 @@ vi.mock(
   }),
 );
 
+// What the owner does with its tabs is `task-chat-owners.test.tsx`'s; here only
+// which tasks' tabs the host hands it.
+vi.mock("@/components/layout/task-chat-owners", () => ({
+  TaskChatOwners: (props: { readonly tabs: ReadonlyArray<HeaderTab> }) => (
+    <output data-testid="task-chat-owners">
+      {props.tabs
+        .flatMap((tab) =>
+          tab.kind === "epic" ? [`${tab.epicId}/${tab.id}`] : [],
+        )
+        .join(" ")}
+    </output>
+  ),
+}));
+
 vi.mock("@/components/epic-tabs/epic-surface", async () => {
   const React = await import("react");
   const { usePaneActivationFocusIntent } =
@@ -743,6 +757,17 @@ describe("<TopLevelTabHost />", () => {
     expect(surfaceRef(left).className).toContain("flex-col");
     expect(surfaceRef(right).dataset.visible).toBe("true");
     expect(surfaceRef(right).dataset.focused).toBe("false");
+  });
+
+  it("hands the task chat owner every open task's tab, in front or not", () => {
+    seedSources([EPIC_A, EPIC_B]);
+    setSingle(EPIC_A, [EPIC_A, EPIC_B]);
+
+    render(<TopLevelTabHost />);
+
+    expect(screen.getByTestId("task-chat-owners").textContent).toBe(
+      "epic-a/epic-a epic-b/epic-b",
+    );
   });
 
   it("keeps tab content mounted while window default-host readiness is unavailable", () => {
@@ -1867,6 +1892,20 @@ describe("TopLevelTabHost: a draft whose Send is pending", () => {
     if (reservation === undefined) throw new Error("expected a reservation");
     return { kind: "epic", id: reservation.tabId };
   }
+
+  it("hands the task chat owner the tab of a task still being created", () => {
+    seedSources([SENDING]);
+    setSingle(SENDING, [SENDING]);
+    const task = sendDraft();
+    const record = useEpicCanvasStore.getState().tabsById[task.id];
+    if (record === undefined) throw new Error("expected a reserved tab");
+
+    render(<TopLevelTabHost />);
+
+    expect(screen.getByTestId("task-chat-owners").textContent).toBe(
+      `${record.epicId}/${task.id}`,
+    );
+  });
 
   it("shows the task in the draft's slot at once, the draft mounted hidden, and keeps the task's node", async () => {
     seedSources([SENDING]);

@@ -837,7 +837,10 @@ export function useSetupLineFacts(
       ) ?? null;
     return {
       canPrepare:
-        configuration.kind === "personal" &&
+        (configuration.kind === "personal" ||
+          user?.teamSubscriptions.some(
+            ({ team }) => team.id === configuration.teamId,
+          ) === true) &&
         price !== null &&
         !stageNeedsCredits(
           stageBalanceMc(user, configuration, teamBalanceMc),

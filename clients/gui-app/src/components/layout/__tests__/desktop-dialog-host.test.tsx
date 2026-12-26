@@ -475,6 +475,7 @@ function createBaseRunnerHost(): IRunnerHost {
         voiceSelection: null,
       }),
     mintVoiceSession: () => Promise.resolve({ kind: "dormant" as const }),
+    answerVoiceCard: () => Promise.resolve({ kind: "unavailable" as const }),
     endVoiceSession: () =>
       Promise.resolve({ kind: "ok" as const, closedAt: null }),
     setVoiceSessionLive: () => Promise.resolve(),
@@ -724,6 +725,8 @@ function createDirtyEpicHandle(
     },
     applyChatRecordDeltas: () => undefined,
     applyChatRecordRefDeltas: () => undefined,
+    refusesChatRow: () => false,
+    applyChatRowsReadById: () => undefined,
     applyConfirmedChatMutation: () => undefined,
     republishChatRecordsForCurrentUser: () => undefined,
     beginPendingChatCreation: () => undefined,

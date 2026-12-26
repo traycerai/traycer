@@ -49,19 +49,19 @@ import {
   thread,
 } from "./task-panel-bots-list-test-fixture";
 
+const startFreshThreadSpy = vi.hoisted(() => vi.fn());
+const privacy = vi.hoisted(() => ({
+  setVisibility: vi.fn(),
+  toast: vi.fn(),
+  collaborators: 1,
+}));
+
 const assistant = vi.hoisted(() => ({ task: false }));
 vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-is-assistant-task")
   >()),
   useIsAssistantTask: () => assistant.task,
-}));
-
-const startFreshThreadSpy = vi.hoisted(() => vi.fn());
-const privacy = vi.hoisted(() => ({
-  setVisibility: vi.fn(),
-  toast: vi.fn(),
-  collaborators: 1,
 }));
 
 /** The account service as the Skills entry asks it, for a signed-in person. */
@@ -242,7 +242,6 @@ function markSetAside(chatId: string): void {
 }
 
 beforeEach(() => {
-  assistant.task = false;
   resetBotsListBeforeEach();
   startFreshThreadSpy.mockReset();
   resetNegotiatedManifests();
@@ -254,6 +253,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  assistant.task = false;
   cleanupBotsListAfterEach();
   resetNegotiatedManifests();
 });
@@ -346,6 +346,16 @@ describe("a bot row's three-dot and right-click menu", () => {
 
     expect(entryLabels()).toEqual(["Edit bot", "Skills", "Archive", "Delete"]);
     expect(screen.queryByTestId("task-panel-bot-new-thread-a")).toBeNull();
+  });
+
+  it("offers no New thread in the assistant task, and keeps Edit bot", async () => {
+    assistant.task = true;
+    mountBotsList([bot("a", 20), bot("b", 10)]);
+
+    await openMore("a");
+
+    expect(entryLabels()).toContain("Edit bot");
+    expect(entryLabels()).not.toContain("New thread");
   });
 
   it("offers New thread once the bot's host is reached, with no chat changing", async () => {

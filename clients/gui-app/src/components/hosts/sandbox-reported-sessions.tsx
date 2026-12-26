@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode, type RefCallback } from "react";
 import { flushSync } from "react-dom";
 import { useNavigate } from "@tanstack/react-router";
 import type { HostStatusSessions } from "@traycer/protocol/host/status/contracts";
+import { LabelledStatusDot } from "@/components/notifications/status-dot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -164,9 +165,13 @@ function ReportedSessionItem(props: {
   const navigate = useNavigate();
   const target = useSessionTarget(session, hostId);
   return (
-    <li ref={itemRef} tabIndex={-1} className="text-ui-sm wrap-anywhere">
+    <li
+      ref={itemRef}
+      tabIndex={-1}
+      className="flex min-w-0 items-center gap-1.5 text-ui-sm wrap-anywhere"
+    >
       {target === null ? (
-        session.name
+        <span className="min-w-0">{session.name}</span>
       ) : (
         <Button
           type="button"
@@ -187,7 +192,28 @@ function ReportedSessionItem(props: {
           {session.name}
         </Button>
       )}
+      <SessionStateDot session={session} />
     </li>
+  );
+}
+
+/**
+ * An agent's state after its name, as the dot the side strip's agent rows
+ * end with: filled in a turn, a ring for background work only. A terminal
+ * has no dot.
+ */
+function SessionStateDot(props: {
+  readonly session: NamedHostSession;
+}): ReactNode {
+  if (props.session.kind === "terminal") return null;
+  return (
+    <span className="ml-auto inline-flex size-3.5 shrink-0 items-center justify-center">
+      <LabelledStatusDot
+        status={props.session.working ? "running" : "background"}
+        label={props.session.working ? "Working" : "Waiting"}
+        testId="host-session-state-dot"
+      />
+    </span>
   );
 }
 

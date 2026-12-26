@@ -14,17 +14,12 @@ import {
 import type { TaskMoveAcceptTarget } from "@/stores/task-move/task-move-dialog-store";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 
-/**
- * Verifies an open `Team -> Person` request for its recipient.
- * `checking` turns false as soon as the server confirms the open request, allowing
- * `Decline` to be enabled immediately while Personal computers and preview load.
- */
+/** Verify an outstanding request before allowing its recipient to decline. */
 export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   readonly checking: boolean;
   readonly startedByViewer: boolean;
   readonly closedLine: string | null;
   readonly teamName: string | null;
-  readonly personalEnvironmentId: string | null;
   readonly askedBy: string | null;
   readonly expiresAt: number | null;
 } {
@@ -42,16 +37,12 @@ export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
     failed: readGaveUp(read),
     teamName: team?.label ?? null,
   });
-  const personal = environments.find(
-    (environment) => environment.kind === "personal",
-  );
   const open = move?.state === "requested" && closedLine === null;
   return {
     checking: !open && closedLine === null && !startedByViewer,
     startedByViewer,
     closedLine,
     teamName: team?.label ?? null,
-    personalEnvironmentId: personal?.environmentId ?? null,
     ...askedOf(move, members),
   };
 }

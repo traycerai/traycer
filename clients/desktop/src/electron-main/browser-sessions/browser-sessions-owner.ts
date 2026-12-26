@@ -1468,6 +1468,8 @@ class BrowserSessionsStream {
       tabs: this.deps.tabs,
       connectionId: () => this.connectionId,
       sendsFingerPairs: () => this.client?.sendsFingerPairs() ?? false,
+      answersTypedAddresses: () =>
+        this.client?.supportsTypedAddressLogins() ?? false,
       forgetLedgerAcked: () =>
         this.connectionId === null
           ? 0
@@ -2466,6 +2468,7 @@ class BrowserSessionsStream {
     }
     switch (frame.kind) {
       case "createElectronTab":
+      case "electronTabSeedResult":
       case "electronTabAccepted":
       case "releaseElectronTab":
       case "cdpRequest":
@@ -3326,7 +3329,8 @@ class BrowserSessionsStream {
    * count a host that acked an empty-handed frame.
    *
    * `behindBarrierFor` is the host's own ask and the final capture: the read
-   * is taken behind any whole-jar barrier and holds the serializer's lease
+   * is taken behind any whole-jar barrier and the single-site writes asked for
+   * before it (`readBehindBarrier`), and holds the serializer's lease
    * through it, so the jar it reads is whole - unbounded for the host, for
    * the shutdown budget at close or quit, where a barrier still held at the
    * end of it means nothing is read and `not-sent`. `now` is main's own

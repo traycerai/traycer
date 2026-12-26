@@ -68,7 +68,6 @@ import {
   useEpicCanvasStore,
   type EpicCanvasStore,
 } from "@/stores/epics/canvas/store";
-import { tabTiles } from "@/stores/epics/canvas/tile-modal";
 import {
   isUnsupportedEpicTerminalRef,
   type EpicCanvasTileRef,
@@ -163,20 +162,19 @@ function pushHostEpicPresentationId(args: {
  */
 function epicTombstonePresentationTokenForHost(
   tombstonedIdentities: ReadonlySet<string>,
-  state: Pick<
-    EpicCanvasStore,
-    "canvasByTabId" | "modalCanvasByTabId" | "closedTilePayloadsByTabId"
-  >,
+  state: Pick<EpicCanvasStore, "canvasByTabId" | "closedTilePayloadsByTabId">,
 ): string {
   if (tombstonedIdentities.size === 0) return "";
   const ids: string[] = [];
-  for (const tabId of Object.keys(state.canvasByTabId)) {
-    for (const ref of tabTiles(state, tabId)) {
+  for (const [tabId, canvas] of Object.entries(state.canvasByTabId)) {
+    for (const [instanceId, ref] of Object.entries(
+      canvas?.tilesByInstanceId ?? {},
+    )) {
       pushHostEpicPresentationId({
         ids,
         prefix: "live",
         tabId,
-        instanceId: ref.instanceId,
+        instanceId,
         ref,
         tombstonedIdentities,
       });

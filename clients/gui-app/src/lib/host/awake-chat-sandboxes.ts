@@ -6,7 +6,6 @@ import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tabTiles } from "@/stores/epics/canvas/tile-modal";
 import {
   isPublishedChatTileRef,
   type EpicCanvasTileRef,
@@ -71,7 +70,6 @@ export function createAwakeChatSandboxes(input: {
       const stopCanvas = useEpicCanvasStore.subscribe((state, previous) => {
         if (
           state.canvasByTabId !== previous.canvasByTabId ||
-          state.modalCanvasByTabId !== previous.modalCanvasByTabId ||
           state.openTabOrder !== previous.openTabOrder
         )
           check();
@@ -86,11 +84,13 @@ export function createAwakeChatSandboxes(input: {
 }
 
 function openChatHostIds(): ReadonlySet<string> {
-  const state = useEpicCanvasStore.getState();
+  const { openTabOrder, canvasByTabId } = useEpicCanvasStore.getState();
   const hostIds = new Set<string>();
   // A closed task tab keeps its canvas, to be opened again as it was.
-  for (const tabId of state.openTabOrder) {
-    for (const tile of tabTiles(state, tabId)) {
+  for (const tabId of openTabOrder) {
+    const tiles = canvasByTabId[tabId]?.tilesByInstanceId ?? {};
+    for (const tile of Object.values(tiles)) {
+      if (tile === undefined) continue;
       const hostId = chatOwnerHostId(tile);
       if (hostId !== null) hostIds.add(hostId);
     }

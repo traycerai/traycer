@@ -84,7 +84,6 @@ export function subscribeHostNotificationPresence(
     if (
       state.activeTabId !== previous.activeTabId ||
       state.canvasByTabId !== previous.canvasByTabId ||
-      state.modalCanvasByTabId !== previous.modalCanvasByTabId ||
       state.tabsById !== previous.tabsById
     ) {
       sendPresence();
@@ -157,12 +156,8 @@ function readActiveHostNotificationPresence(): FocusedHostNotificationPresence |
   const activeTab =
     state.activeTabId === null ? null : state.tabsById[state.activeTabId];
   if (activeTab === null || activeTab === undefined) return null;
-  const active = activeCanvasTile(
-    // What the modal shows is read over the canvas under it.
-    state.modalCanvasByTabId[activeTab.tabId] ??
-      state.canvasByTabId[activeTab.tabId] ??
-      EMPTY_CANVAS,
-  );
+  const canvas = state.canvasByTabId[activeTab.tabId] ?? EMPTY_CANVAS;
+  const active = activeCanvasTile(canvas);
   if (active?.type === "chat" && readingHistory.has(active.instanceId)) {
     return {
       originHostId: active.hostId,

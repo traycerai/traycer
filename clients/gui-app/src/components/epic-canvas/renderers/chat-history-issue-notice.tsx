@@ -7,7 +7,6 @@ import {
   useResolvedChatHistoryFact,
   type PublishedCloudChatHistoryInfo,
 } from "@/components/courier/chat-history-fact";
-import { useUnderChatCorner } from "@/components/epic-canvas/assistant/chat-corner";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -19,9 +18,6 @@ import { chatNoun } from "@/lib/display-title";
 import { hostNameFromLabel, UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { cn } from "@/lib/utils";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-
-const NOTICE_ROW =
-  "flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/30 bg-warning/10 px-4 py-2 text-ui-sm";
 
 function resolvePendingHistoryRetry(input: {
   readonly isLiveSession: boolean;
@@ -59,7 +55,6 @@ function renderPendingHistoryNotice(input: {
   readonly computerLabel: string;
   readonly onRetry: (() => void) | undefined;
   readonly retryPending: boolean;
-  readonly underCorner: boolean;
 }): ReactNode {
   if (input.isOlderLiveHost) {
     return (
@@ -69,7 +64,7 @@ function renderPendingHistoryNotice(input: {
         data-state="older-host"
         hidden={input.keyboardUp}
         data-mobile-shell-touch-scope=""
-        className={cn(NOTICE_ROW, input.underCorner && "pr-12")}
+        className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/30 bg-warning/10 px-4 py-2 text-ui-sm"
       >
         <span className="min-w-0 flex-1 text-warning-foreground">
           {`Couldn't confirm this ${input.noun}'s earlier history because ${input.computerLabel} runs an older Traycer. Update Traycer there.`}
@@ -85,7 +80,7 @@ function renderPendingHistoryNotice(input: {
       data-state="pending"
       hidden={input.keyboardUp}
       data-mobile-shell-touch-scope=""
-      className={cn(NOTICE_ROW, input.underCorner && "pr-12")}
+      className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/30 bg-warning/10 px-4 py-2 text-ui-sm"
     >
       <span
         className={cn(
@@ -130,7 +125,6 @@ function VisibleChatHistoryIssueNotice(props: {
   const chatKind = use(ChatTitleKindContext);
   const cloudContext = use(PublishedCloudChatHistoryContext);
   const keyboardUp = useSoftwareKeyboardOpen();
-  const underCorner = useUnderChatCorner();
   const liveHistory = useStore(props.handle.store, (s) => s.history);
   const historyFactProtocolSupported = useStore(
     props.handle.store,
@@ -184,7 +178,6 @@ function VisibleChatHistoryIssueNotice(props: {
       ),
       onRetry,
       retryPending: props.isLiveSession && retryingFromRevision !== null,
-      underCorner,
     });
   }
 
@@ -195,7 +188,7 @@ function VisibleChatHistoryIssueNotice(props: {
       data-state="unavailable"
       hidden={keyboardUp}
       data-mobile-shell-touch-scope=""
-      className={cn(NOTICE_ROW, underCorner && "pr-12")}
+      className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 border-b border-warning/30 bg-warning/10 px-4 py-2 text-ui-sm"
     >
       <span className="min-w-0 flex-1 text-warning-foreground max-md:basis-full">
         {`Couldn't verify this ${noun}'s earlier history. Its messages stay readable here, and it can't be forked or cloned.`}

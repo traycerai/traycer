@@ -11,6 +11,7 @@ import {
   __setHostAgentActivityStateForTests,
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
+import { NO_DRAWN_FAILURES } from "../task-failures";
 import { TaskFailedRead, TaskSummaryIdleLine } from "../task-summary-bots";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
@@ -211,6 +212,29 @@ describe("the selected row's line for the bot that moved last", () => {
   });
 });
 
+it.each([
+  { said: true, drawnFlag: "nothing" },
+  { said: false, drawnFlag: "flag" },
+])(
+  "draws $drawnFlag for an uncounted flag when a drawn row says failed: $said",
+  ({ said, drawnFlag }) => {
+    const { container } = render(
+      <TaskFailedRead
+        taskId={TASK}
+        fallback
+        drawn={{ chats: NO_DRAWN_FAILURES.chats, said }}
+      >
+        {(failed) => {
+          if (failed === null) return "nothing";
+          return failed.counted ? "count" : "flag";
+        }}
+      </TaskFailedRead>,
+    );
+
+    expect(container.textContent).toBe(drawnFlag);
+  },
+);
+
 it("does not rebuild the failed read for unrelated or own-host activity ticks", () => {
   warm(["worker"]);
   __setHostAgentActivityStateForTests(
@@ -222,7 +246,7 @@ it("does not rebuild the failed read for unrelated or own-host activity ticks", 
 
   let childRenders = 0;
   const { container } = render(
-    <TaskFailedRead taskId={TASK} fallback={false}>
+    <TaskFailedRead taskId={TASK} fallback={false} drawn={NO_DRAWN_FAILURES}>
       {(failed) => {
         childRenders += 1;
         return <span>{failed?.count ?? 0}</span>;

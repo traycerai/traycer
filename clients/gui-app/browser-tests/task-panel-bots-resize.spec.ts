@@ -91,9 +91,9 @@ interface LiveReturnFrame {
   readonly powers: string | null;
   readonly activity: string | null;
   readonly fit: string | null;
-  readonly chip: boolean;
-  readonly chipVisible: boolean;
-  readonly chipContained: boolean;
+  readonly ping: boolean;
+  readonly pingVisible: boolean;
+  readonly pingContained: boolean;
   readonly hits: ReadonlyArray<string | null>;
   readonly trustedWheel: boolean;
 }
@@ -156,32 +156,32 @@ test("a returning live bot and its successor keep their gutter after a failure c
         inner.bottom <= outer.bottom &&
         inner.left >= outer.left &&
         inner.right <= outer.right;
-      const chipState = (row: HTMLElement, rowBox: DOMRect) => {
+      const pingState = (row: HTMLElement, rowBox: DOMRect) => {
         const marks = row.querySelector<HTMLElement>(
           '[data-testid="bot-state-marks"]',
         );
         if (marks === null) throw new Error("no status line");
-        const chip = marks.querySelector<HTMLElement>(
-          '[data-testid="side-tab-failed-chip"]:not([inert] *)',
+        const ping = marks.querySelector<HTMLElement>(
+          '[data-testid="bot-failed-ping"]:not([inert] *)',
         );
-        if (chip === null)
+        if (ping === null)
           return {
             fit: marks.dataset.marksFit ?? null,
-            chip: false,
-            chipVisible: false,
-            chipContained: false,
+            ping: false,
+            pingVisible: false,
+            pingContained: false,
           };
-        const chipBox = chip.getBoundingClientRect();
+        const pingBox = ping.getBoundingClientRect();
         return {
           fit: marks.dataset.marksFit ?? null,
-          chip: true,
-          chipVisible: chip.checkVisibility({
+          ping: true,
+          pingVisible: ping.checkVisibility({
             checkOpacity: true,
             checkVisibilityCSS: true,
           }),
-          chipContained:
-            inside(chipBox, marks.getBoundingClientRect()) &&
-            inside(chipBox, rowBox),
+          pingContained:
+            inside(pingBox, marks.getBoundingClientRect()) &&
+            inside(pingBox, rowBox),
         };
       };
       const hitRow = (
@@ -238,7 +238,7 @@ test("a returning live bot and its successor keep their gutter after a failure c
           activity:
             first.querySelector('[data-testid="bot-activity-word"]')
               ?.textContent ?? null,
-          ...chipState(first, a),
+          ...pingState(first, a),
           hits: [
             hitRow(first, top, bottom, portBox),
             hitRow(second, top, bottom, portBox),
@@ -260,7 +260,7 @@ test("a returning live bot and its successor keep their gutter after a failure c
   expect(warm.powers).toBe("full");
   expect(warm.activity).toBe("Idle");
   expect(warm.fit).toBe("full");
-  expect(warm.chip).toBe(false);
+  expect(warm.ping).toBe(false);
   expect(warm.gap).toBeCloseTo(1, 0);
   expect(warm.hits).toEqual([targetId, successorId]);
   const returnTop = warm.scrollTop;
@@ -340,9 +340,9 @@ test("a returning live bot and its successor keep their gutter after a failure c
       expect(frame.powers).toBe("full");
       expect(frame.activity).toBe("Idle");
       expect(frame.fit).toBe("full");
-      expect(frame.chip).toBe(failed);
-      expect(frame.chipVisible).toBe(failed);
-      expect(frame.chipContained).toBe(failed);
+      expect(frame.ping).toBe(failed);
+      expect(frame.pingVisible).toBe(failed);
+      expect(frame.pingContained).toBe(failed);
       expect(frame.targetHeight).toBeCloseTo(warm.targetHeight, 0);
       expect(frame.successorHeight).toBeCloseTo(warm.successorHeight, 0);
       expect(frame.gap).toBeCloseTo(warm.gap, 0);

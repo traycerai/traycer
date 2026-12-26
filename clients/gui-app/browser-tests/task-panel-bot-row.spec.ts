@@ -16,7 +16,7 @@ import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 // plain text, so a press there opens the bot too. Hit testing and focus order are the claims, so every press is real
 // input by coordinates. The fixture is the real `TaskPanelBotsTab` over an
 // idle bot, a working bot and a bot whose last turn failed, which carries the
-// Failed chip as a chat that failed does.
+// Failed ping as a chat that failed does.
 //
 // Two more bots carry a reason while the task's chats are updated: one that
 // could not be checked still opens and says why; one set aside opens nothing
@@ -236,31 +236,32 @@ test('Tab reaches the idle bot\'s open control, then its "…"', async () => {
   );
 });
 
-test("a failed bot's row carries the Failed chip beside its resting words, with no time of its own, and opens the bot", async () => {
+test("a failed bot's row carries the Failed ping beside its resting words, with no time of its own, and opens the bot", async () => {
   const page = getPage();
   const testInfo = test.info();
   const row = rowOf(page, FAILED_BOT_ID);
   // The marks lay out hidden copies of themselves to measure; only the drawn one counts.
-  const chip = row.locator('[data-testid="side-tab-failed-chip"]:visible');
-  await expect(chip).toBeVisible();
-  await expect(chip).toHaveText("Failed");
+  const ping = row.locator('[data-testid="bot-failed-ping"]:visible');
+  await expect(ping).toBeVisible();
+  await expect(ping).toHaveAttribute("data-ping-count", "1");
+  await expect(ping.locator(".sr-only")).toHaveText("Failed");
   await expect(row.getByTestId("bot-activity-word")).toHaveText("Idle");
   await expect(row.getByTestId("bot-activity-time")).toHaveText(/^\u00b7 \S/);
   await expect(row).not.toContainText("Stopped");
   await expect(row).not.toContainText("Failed \u00b7");
-  const look = await chip.evaluate((node) => {
+  const look = await ping.locator("[aria-hidden]").evaluate((node) => {
     const probe = document.createElement("span");
-    probe.className = "text-destructive";
+    probe.className = "bg-destructive";
     document.body.append(probe);
-    const destructive = getComputedStyle(probe).color;
+    const destructive = getComputedStyle(probe).backgroundColor;
     probe.remove();
-    return { text: getComputedStyle(node).color, destructive };
+    return { fill: getComputedStyle(node).backgroundColor, destructive };
   });
-  expect(look.text, "the chip is in the failure colour").toBe(look.destructive);
+  expect(look.fill, "the ping is in the failure colour").toBe(look.destructive);
 
   await pictureOf(row, testInfo, "task-panel-bot-row-failed");
 
-  const point = await centreOf(chip);
+  const point = await centreOf(ping);
   await page.mouse.click(point.x, point.y);
   await expect.poll(() => openedBotIds(page)).toEqual([FAILED_BOT_ID]);
 });

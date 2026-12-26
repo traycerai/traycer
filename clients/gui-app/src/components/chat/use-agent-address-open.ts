@@ -56,7 +56,6 @@ import {
   conflictingChatOpenNotice,
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
-import { canvasOfChat } from "@/lib/bots-in-tasks/assistant-screen";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useSharedSessionAttempt } from "@/lib/host/use-durable-stream-transport";
@@ -430,7 +429,7 @@ export function useAgentAddressOpen(args: {
               );
             }
             if (joinConnection) return false;
-            const canvas = canvasOfChat(canvasState, tabId, address.chatId);
+            const canvas = canvasState.canvasByTabId[tabId];
             return (
               listed === "same" &&
               canvas !== undefined &&

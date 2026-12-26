@@ -18,6 +18,7 @@ import {
   remoteSpeaking,
   appendedTexts,
   callbacksOf,
+  closeForGood,
   chatStreamClient,
   okMint,
   openChat,
@@ -81,6 +82,7 @@ import {
   CONFIRM_WINDOW_MS,
   MAX_DELIVERY_ATTEMPTS,
 } from "@/lib/voice/scheduler";
+import { LATE_WORD_WAIT_MS } from "@/lib/voice/utterance-boundary";
 import {
   __resetAgentActivityStoreForTests,
   __setAgentActivityPlaneAnsweringForTests,
@@ -139,26 +141,6 @@ async function replaceSession(server: ChatServer): Promise<void> {
 
 function session() {
   return getChatSessionRegistry().peek(CALL.epicId, CALL.chatId, CALL.hostId);
-}
-
-function closeForGood(server: ChatServer): void {
-  act(() =>
-    callbacksOf(server).onConnectionStatus(
-      "closed",
-      {
-        kind: "fatalError",
-        signInVerdict: null,
-        details: {
-          code: "CHAT_INVALID",
-          reason: "The chat could not be read.",
-          incompatibleMethods: null,
-          upgradeGuidance: null,
-        },
-      },
-      null,
-      null,
-    ),
-  );
 }
 
 beforeEach(setUpCall);
@@ -943,7 +925,8 @@ onBothLists("words said while the chat reconnects ($list)", ({ focused }) => {
     await advance(10_000);
     await say("another");
 
-    await advance(CALL_AWAY_LIMIT_MS - 10_000 - 1);
+    // "another" took the wait for its last word as well.
+    await advance(CALL_AWAY_LIMIT_MS - 10_000 - LATE_WORD_WAIT_MS - 1);
     expect(track.enabled).toBe(true);
     await advance(1);
     expect(track.enabled).toBe(false);

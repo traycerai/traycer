@@ -6,24 +6,22 @@ import {
   useEpicCanvasStore,
   type EpicCanvasStore,
 } from "@/stores/epics/canvas/store";
-import { tabTiles } from "@/stores/epics/canvas/tile-modal";
 import { isUnsupportedEpicTerminalRef } from "@/stores/epics/canvas/types";
 
 function supportedEpicTerminalHostIdsForEpic(
   epicId: string,
   state: Pick<
     EpicCanvasStore,
-    | "tabsById"
-    | "canvasByTabId"
-    | "modalCanvasByTabId"
-    | "closedTilePayloadsByTabId"
+    "tabsById" | "canvasByTabId" | "closedTilePayloadsByTabId"
   >,
 ): readonly string[] {
   const hostIds = new Set<string>();
   for (const tab of Object.values(state.tabsById)) {
     if (tab?.epicId !== epicId) continue;
-    for (const ref of tabTiles(state, tab.tabId)) {
-      if (ref.type === "terminal" && !isUnsupportedEpicTerminalRef(ref)) {
+    for (const ref of Object.values(
+      state.canvasByTabId[tab.tabId]?.tilesByInstanceId ?? {},
+    )) {
+      if (ref?.type === "terminal" && !isUnsupportedEpicTerminalRef(ref)) {
         hostIds.add(ref.hostId);
       }
     }
@@ -43,18 +41,17 @@ function epicPresentationSignatureForEpic(
   epicId: string,
   state: Pick<
     EpicCanvasStore,
-    | "tabsById"
-    | "canvasByTabId"
-    | "modalCanvasByTabId"
-    | "closedTilePayloadsByTabId"
+    "tabsById" | "canvasByTabId" | "closedTilePayloadsByTabId"
   >,
 ): string {
   const ids: string[] = [];
   for (const tab of Object.values(state.tabsById)) {
     if (tab?.epicId !== epicId) continue;
-    for (const ref of tabTiles(state, tab.tabId)) {
-      if (ref.type === "terminal" && !isUnsupportedEpicTerminalRef(ref)) {
-        ids.push(`live:${tab.tabId}:${ref.instanceId}:${ref.hostId}:${ref.id}`);
+    for (const [instanceId, ref] of Object.entries(
+      state.canvasByTabId[tab.tabId]?.tilesByInstanceId ?? {},
+    )) {
+      if (ref?.type === "terminal" && !isUnsupportedEpicTerminalRef(ref)) {
+        ids.push(`live:${tab.tabId}:${instanceId}:${ref.hostId}:${ref.id}`);
       }
     }
     for (const [instanceId, payload] of Object.entries(

@@ -1,29 +1,21 @@
+import type { ChatSearchOpenTarget } from "@/lib/chat-search/chat-search-results";
 import {
   routeNotificationForHost,
   type NotificationNavigate,
 } from "@/lib/notifications";
 
-export interface ChatSearchResultTarget {
+export interface ChatSearchResultTarget extends ChatSearchOpenTarget {
   /** The host that answered the search: results are host-local. */
   readonly hostId: string;
-  readonly epicId: string;
-  readonly chatId: string;
-  /** The row to land on; `null` opens the chat where the reader left it. */
-  readonly messageId: string | null;
 }
 
 /**
  * Opens a search result through the chat-notification route. A bot chat's
  * result takes that route's bot branch and opens no chat tile.
  *
- * For an Epic chat this is the route a chat notification with a message
- * anchor already takes, reused rather than restated: it focuses an open tile
- * of that chat on the host that answered the search, or opens one bound to
- * that host, and, when the result has a message id, parks a `message` jump in
- * `useChatTranscriptJumpStore` keyed by `(hostId, chatId)`. The chat tile
- * consumes it, and when the row is cold - an assistant record, whose rows are
- * turn-keyed - asks the host where it is through `useChatLocateRowAnswer` with
- * the same `message` locator, then centers the row.
+ * The route parks the jump for the answering host and chat. On a cold
+ * open, useChatLocateRowAnswer locates the record. For a reply the tile
+ * then targets the particular send that matched within that record.
  *
  * `target.hostId` is the host that answered the search and
  * `context.effectiveHostId` the host the window addresses; a caller may pass
@@ -47,6 +39,10 @@ export function openChatSearchResult(
       eventId: undefined,
     },
     context.now,
-    { originHostId: target.hostId, effectiveHostId: context.effectiveHostId },
+    {
+      originHostId: target.hostId,
+      effectiveHostId: context.effectiveHostId,
+      searchReply: target.replyTarget,
+    },
   );
 }

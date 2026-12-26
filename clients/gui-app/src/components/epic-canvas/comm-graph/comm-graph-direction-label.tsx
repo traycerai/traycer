@@ -23,7 +23,6 @@
  */
 import { ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { commGraphAgentLabel } from "@/lib/comm-graph/comm-graph-labels";
 
 /**
  * What one endpoint does when clicked. `onOpen: null` renders plain text;
@@ -36,9 +35,8 @@ export interface CommGraphEndpointAction {
 }
 
 export interface CommGraphDirectionLabelProps {
-  readonly senderAgentId: string | null;
-  readonly receiverAgentId: string | null;
-  readonly agentNames: ReadonlyMap<string, string>;
+  readonly senderLabel: string;
+  readonly receiverLabel: string;
   readonly className: string | undefined;
   readonly senderAction: CommGraphEndpointAction;
   readonly receiverAction: CommGraphEndpointAction;
@@ -79,16 +77,13 @@ function CommGraphEndpoint(props: {
 
 export function CommGraphDirectionLabel(props: CommGraphDirectionLabelProps) {
   const {
-    agentNames,
     className,
     receiverAction,
-    receiverAgentId,
+    receiverLabel,
     senderAction,
-    senderAgentId,
+    senderLabel,
     testIdPrefix,
   } = props;
-  const senderLabel = commGraphAgentLabel(senderAgentId, agentNames);
-  const receiverLabel = commGraphAgentLabel(receiverAgentId, agentNames);
   return (
     <span className={cn("flex min-w-0 items-center gap-1", className)}>
       <CommGraphEndpoint

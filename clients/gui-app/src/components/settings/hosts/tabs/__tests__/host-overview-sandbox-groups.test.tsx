@@ -709,6 +709,37 @@ describe("Running on the Overview", () => {
     );
   });
 
+  it("lists a working agent first, each agent with its state's dot", () => {
+    renderWithProviders(
+      overview(null, {
+        agents: [
+          agentSessionFixture({ sessionId: "c1", name: "Planner" }),
+          agentSessionFixture({ sessionId: "c2", name: "Builder" }),
+          agentSessionFixture({ sessionId: "c3", name: "Reviewer" }),
+          agentSessionFixture({
+            sessionId: "c4",
+            name: "Tester",
+            working: true,
+          }),
+        ],
+        terminals: [],
+      }),
+    );
+    const group = screen.getByTestId("host-overview-running");
+    expect(
+      within(group)
+        .getAllByRole("listitem")
+        .map((item) => [
+          item.textContent,
+          within(item).getByRole("status").getAttribute("aria-label"),
+        ]),
+    ).toEqual([
+      ["Tester", "Working"],
+      ["Planner", "Waiting"],
+      ["Builder", "Waiting"],
+    ]);
+  });
+
   it.each([
     null,
     { agents: [agentSessionFixture({ name: null })], terminals: [] },

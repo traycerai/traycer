@@ -15,11 +15,11 @@ export interface CommGraphFindNode {
 export interface CommGraphFindRenderer {
   readonly getNodes: () => ReadonlyArray<CommGraphFindNode>;
   readonly showMatches: (
-    agentIds: ReadonlySet<string>,
+    nodeIds: ReadonlySet<string>,
     requestId: number,
   ) => void;
-  readonly frameMatches: (agentIds: ReadonlySet<string>) => void;
-  readonly focusMatch: (agentId: string) => void;
+  readonly frameMatches: (nodeIds: ReadonlySet<string>) => void;
+  readonly focusMatch: (nodeId: string) => void;
   readonly clear: () => void;
 }
 

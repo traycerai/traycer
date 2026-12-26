@@ -299,6 +299,9 @@ function useReturnedSandboxStage(
       staged.report(surfaceKey, {
         clientRequestId: returned.clientRequestId,
         keptCreateRequestId: returned.clientRequestId,
+        ...(returned.createTaskId === undefined
+          ? {}
+          : { createTaskId: returned.createTaskId }),
       });
     markReturnedSandboxRestored(surfaceKey, returned);
   }, [read, returned, setup, surfaceKey, teardowns]);

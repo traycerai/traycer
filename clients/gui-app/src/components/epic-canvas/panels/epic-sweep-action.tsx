@@ -15,6 +15,7 @@ import {
 } from "@/components/epics/sweep-host-model";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useTaskWorktreeMetadataForClient } from "@/hooks/worktree/use-task-worktree-metadata-query";
@@ -30,7 +31,8 @@ const EMPTY_ENTRIES: readonly WorktreeHostEntryV12[] = [];
  * Host-backed, so it is mounted only under a live session with its snapshot
  * loaded, and its boundary keeps a host error from taking the menu down. The flow it
  * opens is {@link EpicSweepMenuFlow}, mounted outside the menu so it outlives
- * the menu closing.
+ * the menu closing. The assistant task has no folders, so no worktrees and
+ * neither control.
  */
 export function EpicSweepAction(props: {
   readonly surface: TaskActionSurface;
@@ -38,6 +40,7 @@ export function EpicSweepAction(props: {
   readonly tabId: string;
   readonly onSelect: () => void;
 }): ReactNode {
+  if (useIsAssistantTask(props.epicId)) return null;
   return (
     <StatusRowChromeBoundary label="sweep action">
       <EpicSweepActionBody
@@ -110,6 +113,7 @@ export function EpicSweepLabelledButton(props: {
   readonly tabId: string;
   readonly onSelect: () => void;
 }): ReactNode {
+  if (useIsAssistantTask(props.epicId)) return null;
   return (
     <StatusRowChromeBoundary label="sweep button">
       <EpicSweepLabelledButtonBody

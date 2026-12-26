@@ -20,6 +20,8 @@ import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-g
 
 export interface CommGraphThreadPanelProps {
   readonly edge: CommGraphAggregatedEdge;
+  /** The names of the edge's two ends, by the ids the edge gives them. */
+  readonly endNames: ReadonlyMap<string, string>;
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
   readonly initialHistoryCaughtUp: boolean;
@@ -45,6 +47,7 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
     canJumpToCreated,
     canJumpToSender,
     edge,
+    endNames,
     epicId,
     initialHistoryCaughtUp,
     onClose,
@@ -59,9 +62,9 @@ export function CommGraphThreadPanel(props: CommGraphThreadPanelProps) {
       testId="comm-graph-thread-panel"
       title={
         <>
-          {commGraphAgentLabel(edge.agentAId, agentNames)}
+          {commGraphAgentLabel(edge.agentAId, endNames)}
           {" ⇄ "}
-          {commGraphAgentLabel(edge.agentBId, agentNames)}
+          {commGraphAgentLabel(edge.agentBId, endNames)}
         </>
       }
       actions={null}

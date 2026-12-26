@@ -10,6 +10,8 @@ import { spokenInteger } from "./spoken-numbers";
 export interface TextReading {
   /** Hears the next piece of the transcript, which may end inside a word. */
   readonly hear: (piece: string) => void;
+  /** How many of the text's words were read, as {@link countSpokenWords} counts them. */
+  readonly wordsRead: () => number;
   /** Whether the text was read through, to its last word. */
   readonly isOver: () => boolean;
 }
@@ -21,7 +23,7 @@ interface Place {
 }
 
 export function createTextReading(text: string): TextReading {
-  const words = spokenWords(text);
+  const words = spokenWords(text).map(canonicalWord);
   let place: Place = { read: 0, ofNumber: 0 };
   /** The word the transcript ends in, which its next piece may go on with. */
   let unfinished = "";
@@ -29,13 +31,15 @@ export function createTextReading(text: string): TextReading {
   const after = ({ read, ofNumber }: Place, said: string): Place => {
     if (read === words.length) return { read, ofNumber };
     const next: Place = { read: read + 1, ofNumber: 0 };
-    if (said === words[read]) return next;
+    if (canonicalWord(said) === words[read]) return next;
     const number = numberWords(words[read]);
     if (said !== number[ofNumber]) return { read, ofNumber: 0 };
     return ofNumber + 1 === number.length
       ? next
       : { read, ofNumber: ofNumber + 1 };
   };
+
+  const wordsRead = (): number => after(place, unfinished).read;
 
   return {
     hear: (piece) => {
@@ -46,9 +50,9 @@ export function createTextReading(text: string): TextReading {
         : "";
       place = said.reduce(after, place);
     },
-    isOver: () =>
-      // A text of no words has nothing to follow.
-      words.length > 0 && after(place, unfinished).read === words.length,
+    wordsRead,
+    // A text of no words has nothing to follow.
+    isOver: () => words.length > 0 && wordsRead() === words.length,
   };
 }
 
@@ -74,11 +78,16 @@ export function canonicalWord(word: string): string {
   return WORD_ALIASES.get(word) ?? word;
 }
 
-/** A text's words as they are compared: lowercased, with no apostrophe or dash. */
+export function countSpokenWords(text: string): number {
+  return spokenWords(text).length;
+}
+
+/** A text's words: lowercased, with no apostrophe or dash. */
 function spokenWords(text: string): string[] {
-  const words = text
-    .toLowerCase()
-    .replace(/['’]/gu, "")
-    .match(SPOKEN_WORD_RE);
-  return (words ?? []).map(canonicalWord);
+  return (
+    text
+      .toLowerCase()
+      .replace(/['’]/gu, "")
+      .match(SPOKEN_WORD_RE) ?? []
+  );
 }

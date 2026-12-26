@@ -254,6 +254,7 @@ function setupWithFingerPairs(
     tabs,
     connectionId,
     sendsFingerPairs,
+    answersTypedAddresses: () => false,
     forgetLedgerAcked: () => 0,
     primaryJarGate: () => ({
       userId: null,
@@ -345,6 +346,7 @@ function setupWithNativeCapture(
     tabs,
     connectionId,
     sendsFingerPairs: () => false,
+    answersTypedAddresses: () => false,
     forgetLedgerAcked: () => 0,
     primaryJarGate: () => ({
       userId: null,
@@ -1010,6 +1012,7 @@ describe("createElectronTabs", () => {
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
       onNativeTabStatusChange: () => () => undefined,
       onNativeTabTransferred: () => () => undefined,
+      onTypedAddress: () => () => undefined,
     };
     const released: BrowserViewNativeTabCapability[] = [];
     const wrapped: BrowserSessionsTabPort = {
@@ -1120,6 +1123,7 @@ describe("createElectronTabs", () => {
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
       onNativeTabStatusChange: () => () => undefined,
       onNativeTabTransferred: () => () => undefined,
+      onTypedAddress: () => () => undefined,
     };
     const { sent, electronTabs } = setup(tabs, () => "connection-1");
     electronTabs.handleFrame(CREATE);
@@ -1162,6 +1166,7 @@ describe("createElectronTabs", () => {
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
       onNativeTabStatusChange: () => () => undefined,
       onNativeTabTransferred: () => () => undefined,
+      onTypedAddress: () => () => undefined,
     };
     const { sent, electronTabs } = setup(tabs, () => "connection-1");
 
@@ -1212,6 +1217,7 @@ describe("createElectronTabs", () => {
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
       onNativeTabStatusChange: () => () => undefined,
       onNativeTabTransferred: () => () => undefined,
+      onTypedAddress: () => () => undefined,
     };
     const { sent, electronTabs } = setup(tabs, () => "connection-1");
     electronTabs.handleFrame(CREATE);
@@ -1286,6 +1292,7 @@ describe("createElectronTabs", () => {
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
       onNativeTabStatusChange: () => () => undefined,
       onNativeTabTransferred: () => () => undefined,
+      onTypedAddress: () => () => undefined,
     };
     const { sent, electronTabs } = setup(tabs, () => "connection-1");
     electronTabs.handleFrame(CREATE);
@@ -1939,6 +1946,7 @@ describe("createElectronTabs", () => {
         Promise.resolve({ width: 1, height: 1, dpr: 1 }),
       onNativeTabStatusChange: () => () => undefined,
       onNativeTabTransferred: () => () => undefined,
+      onTypedAddress: () => () => undefined,
     };
     const { sent, electronTabs } = setup(tabs, () => "connection-1");
     electronTabs.handleFrame(CREATE);
@@ -2321,34 +2329,34 @@ describe("releasing a guest the stream holds no birth for", () => {
   });
 });
 
+const capabilityOf = (
+  registrationId: string,
+): BrowserViewNativeTabCapability => ({
+  hostId: "host-1",
+  sessionId: CREATE.sessionId,
+  tabId: CREATE.tabId,
+  registrationId,
+});
+
+const provisionedRegistration = async (
+  sent: readonly BrowserSessionsClientFrame[],
+  index: number,
+): Promise<string> => {
+  await vi.waitFor(() =>
+    expect(provisionedFrames(sent).length).toBeGreaterThan(index),
+  );
+  const frame = provisionedFrames(sent).at(index);
+  if (frame?.kind !== "electronTabProvisioned") {
+    throw new Error("no provisioned frame");
+  }
+  return frame.registrationId;
+};
+
 describe("a guest this desktop closed for a jar it switched or wiped", () => {
   afterEach(() => {
     for (const tabs of activeElectronTabs) tabs.dispose();
     activeElectronTabs.clear();
   });
-
-  const capabilityOf = (
-    registrationId: string,
-  ): BrowserViewNativeTabCapability => ({
-    hostId: "host-1",
-    sessionId: CREATE.sessionId,
-    tabId: CREATE.tabId,
-    registrationId,
-  });
-
-  const provisionedRegistration = async (
-    sent: readonly BrowserSessionsClientFrame[],
-    index: number,
-  ): Promise<string> => {
-    await vi.waitFor(() =>
-      expect(provisionedFrames(sent).length).toBeGreaterThan(index),
-    );
-    const frame = provisionedFrames(sent).at(index);
-    if (frame?.kind !== "electronTabProvisioned") {
-      throw new Error("no provisioned frame");
-    }
-    return frame.registrationId;
-  };
 
   const guestClosedFrames = (sent: readonly BrowserSessionsClientFrame[]) =>
     sent.filter((frame) => frame.kind === "electronTabGuestClosed");
@@ -2548,6 +2556,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       tabs: recorder.port,
       connectionId: () => "connection-1",
       sendsFingerPairs: () => false,
+      answersTypedAddresses: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,
@@ -2615,6 +2624,162 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
     });
   });
 
+  describe("an address typed in a remote home's tab", () => {
+    const TYPED = "https://typed.example/inbox";
+    const SID = {
+      name: "sid",
+      value: "secret",
+      domain: "typed.example",
+      path: "/",
+      expires: -1,
+      httpOnly: true,
+      secure: true,
+      sameSite: "Lax" as const,
+      partitionKey: null,
+    };
+    const HOME_PARTITION = {
+      userId: "user-1",
+      forgetUnanswered: false,
+      forgetEpoch: 3,
+      unansweredRemovalSites: [],
+      unsentRemovalSites: [],
+      removalGeneration: 7,
+    };
+
+    async function acceptedTab(route: {
+      readonly remoteRoute: boolean;
+      readonly answersTypedAddresses: boolean;
+      readonly profile: "primary" | "isolated";
+    }) {
+      const recorder = createTabRecorder();
+      const sent: BrowserSessionsClientFrame[] = [];
+      const gates = { acked: 4 };
+      const electronTabs = createElectronTabs({
+        hostId: "host-1",
+        windowId: "window-1",
+        remoteRoute: route.remoteRoute,
+        canAcceptCreate: () => true,
+        tabs: recorder.port,
+        connectionId: () => "connection-1",
+        sendsFingerPairs: () => false,
+        answersTypedAddresses: () => route.answersTypedAddresses,
+        forgetLedgerAcked: () => gates.acked,
+        primaryJarGate: () => ({
+          userId: "user-1",
+          unansweredRemovalSites: null,
+          unsentRemovalSites: [],
+          removalGeneration: 0,
+        }),
+        homePartitionGate: () => HOME_PARTITION,
+        sendFrame: (frame) => sent.push(frame),
+        onTabBound: () => undefined,
+        onTabReleased: () => undefined,
+        flushPrimaryRelease: async () => undefined,
+        onReleaseSettled: () => undefined,
+        onDemandChanged: () => undefined,
+        nativeCapture: null,
+      });
+      activeElectronTabs.add(electronTabs);
+      electronTabs.handleFrame({ ...CREATE, profile: route.profile });
+      const registrationId = await provisionedRegistration(sent, 0);
+      electronTabs.handleFrame(acceptedFrame(registrationId));
+      const tab = capabilityOf(registrationId);
+      const requests = () =>
+        sent.filter((frame) => frame.kind === "electronTabSeedRequest");
+      return { recorder, electronTabs, tab, requests, gates };
+    }
+
+    const REMOTE = {
+      remoteRoute: true,
+      answersTypedAddresses: true,
+      profile: "primary",
+    } as const;
+
+    it("asks its home, and hands the cookies on for that address behind the gates of the answer", async () => {
+      const { recorder, electronTabs, tab, requests, gates } =
+        await acceptedTab(REMOTE);
+      const logins = recorder.typeAddress(tab, TYPED);
+      gates.acked = 5;
+      const [request] = requests();
+      expect(request).toMatchObject({
+        sessionId: tab.sessionId,
+        tabId: tab.tabId,
+        registrationId: tab.registrationId,
+        url: TYPED,
+      });
+
+      electronTabs.handleFrame({
+        kind: "electronTabSeedResult",
+        hasBinaryPayload: false,
+        requestId: request?.requestId ?? "",
+        seedStorageState: { cookies: [SID], origins: [] },
+      });
+
+      await expect(logins).resolves.toEqual({
+        hostId: tab.hostId,
+        sessionId: tab.sessionId,
+        tabId: tab.tabId,
+        requestedUrl: TYPED,
+        profile: "primary",
+        remoteRoute: true,
+        seedStorageState: {
+          cookies: [SID],
+          origins: [],
+          forgetLedgerAcked: 5,
+          primaryJar: {
+            userId: "user-1",
+            unansweredRemovalSites: null,
+            unsentRemovalSites: [],
+            removalGeneration: 0,
+          },
+          homePartition: HOME_PARTITION,
+        },
+        connectionId: "connection-1",
+      });
+    });
+
+    it("lets the page load without logins once the connection is gone", async () => {
+      const { recorder, electronTabs, tab } = await acceptedTab(REMOTE);
+      const logins = recorder.typeAddress(tab, TYPED);
+      electronTabs.disconnect();
+      await expect(logins).resolves.toBeNull();
+      expect(recorder.typeAddress(tab, TYPED)).toBeNull();
+    });
+
+    it("lets the page load without logins when its home stays silent", async () => {
+      const { recorder, tab } = await acceptedTab(REMOTE);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const logins = recorder.typeAddress(tab, TYPED);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await expect(logins).resolves.toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["this machine's own host", { ...REMOTE, remoteRoute: false }],
+      ["a home below 2.15", { ...REMOTE, answersTypedAddresses: false }],
+      ["an isolated tab", { ...REMOTE, profile: "isolated" }],
+    ] as const)("does not ask %s", async (_label, route) => {
+      const { recorder, tab, requests } = await acceptedTab(route);
+      expect(recorder.typeAddress(tab, TYPED)).toBeNull();
+      expect(requests()).toEqual([]);
+    });
+
+    it("does not ask for a guest it no longer holds", async () => {
+      const { recorder, tab, requests } = await acceptedTab(REMOTE);
+      expect(
+        recorder.typeAddress(
+          { ...tab, registrationId: "registration-old" },
+          TYPED,
+        ),
+      ).toBeNull();
+      expect(requests()).toEqual([]);
+    });
+  });
+
   it("refuses createElectronTab with native_unavailable when unaccepted", async () => {
     const recorder = createTabRecorder();
     const sent: BrowserSessionsClientFrame[] = [];
@@ -2626,6 +2791,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       tabs: recorder.port,
       connectionId: () => "connection-1",
       sendsFingerPairs: () => false,
+      answersTypedAddresses: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,
@@ -2672,6 +2838,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       tabs,
       connectionId: () => "conn-a",
       sendsFingerPairs: () => false,
+      answersTypedAddresses: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,
@@ -2696,6 +2863,7 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
       tabs,
       connectionId: () => "conn-b",
       sendsFingerPairs: () => false,
+      answersTypedAddresses: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,

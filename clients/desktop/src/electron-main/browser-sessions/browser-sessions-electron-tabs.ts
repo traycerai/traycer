@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   BROWSER_DIALOG_URL_MAX_CHARS,
@@ -7,6 +8,7 @@ import {
   type BrowserCdpResult,
   type BrowserSessionsClientFrame,
   type BrowserSessionsServerFrame,
+  type BrowserStorageState,
   type BrowserViewportGeometry,
   type ElectronTabGuestClosedReason,
 } from "@traycer/protocol/host/browser/contracts";
@@ -24,6 +26,8 @@ import type {
   BrowserViewNativeTabTransfer,
   BrowserViewOrphanTabRelease,
   BrowserViewPrimaryJarGate,
+  BrowserViewSeed,
+  BrowserViewTypedAddressLogins,
 } from "../browser-view/browser-view-port";
 import { describeLogError, log } from "../app/logger";
 import { isViewerWheel } from "../browser-view/debug/viewer-wheel";
@@ -41,6 +45,12 @@ import {
   type NativeCaptureStreamHandlers,
 } from "./native-capture/native-capture-coordinator";
 
+/**
+ * How long a typed address waits for the home's answer. The home may itself
+ * wait for this desktop's jar, 4 s at most, on the first page of a connection.
+ */
+const TYPED_ADDRESS_LOGINS_TIMEOUT_MS = 5_000;
+
 type CreateElectronTabFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "createElectronTab" }
@@ -48,6 +58,10 @@ type CreateElectronTabFrame = Extract<
 type ElectronTabAcceptedFrame = Extract<
   BrowserSessionsServerFrame,
   { readonly kind: "electronTabAccepted" }
+>;
+type ElectronTabSeedResultFrame = Extract<
+  BrowserSessionsServerFrame,
+  { readonly kind: "electronTabSeedResult" }
 >;
 type ReleaseElectronTabFrame = Extract<
   BrowserSessionsServerFrame,
@@ -106,6 +120,7 @@ export interface BrowserSessionsTabPort {
   onNativeTabTransferred(
     listener: (transfer: BrowserViewNativeTabTransfer) => void,
   ): () => void;
+  onTypedAddress(source: BrowserViewTypedAddressLogins): () => void;
 }
 
 /**
@@ -175,6 +190,8 @@ export interface ElectronTabsOptions {
   readonly connectionId: () => string | null;
   /** Read as each command arrives: another host can answer the next stream. */
   readonly sendsFingerPairs: () => boolean;
+  /** Whether the home answers `electronTabSeedRequest` on the live connection. */
+  readonly answersTypedAddresses: () => boolean;
   /**
    * The forget-ledger revision the live connection has acked, 0 off it. Read
    * as a create arrives and carried on its seed: see `BrowserViewSeed`.
@@ -352,6 +369,12 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
   let disposeStatusSubscription: (() => void) | null = null;
   let disposeTransferSubscription: (() => void) | null = null;
   let disposeCaptureSubscriptions: (() => void) | null = null;
+  let disposeTypedAddressSource: (() => void) | null = null;
+  /** The typed addresses whose load waits for the home, by request id. */
+  const waitingAddresses = new Map<
+    string,
+    (answer: ElectronTabSeedResultFrame | null) => void
+  >();
   const nativeCapture = options.nativeCapture;
 
   const captureKeyFor = (
@@ -655,6 +678,88 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     );
   };
 
+  /** The gates are read as the home's frame arrives: see `BrowserViewSeed`. */
+  const gatedSeed = (state: BrowserStorageState): BrowserViewSeed => ({
+    ...state,
+    forgetLedgerAcked: options.forgetLedgerAcked(),
+    primaryJar: options.primaryJarGate(),
+    homePartition: options.homePartitionGate(),
+  });
+
+  /**
+   * The saved logins of an address the person typed in one of this stream's
+   * tabs. A tab on this machine's own host needs none: it lives in the jar
+   * the logins are in.
+   */
+  const typedAddressLogins: BrowserViewTypedAddressLogins = (tab, url) => {
+    if (
+      disposed ||
+      !connected ||
+      !options.remoteRoute ||
+      tab.hostId !== options.hostId ||
+      !options.answersTypedAddresses()
+    ) {
+      return null;
+    }
+    const birth = findProvisionedBirth(
+      birthByRequestId.values(),
+      options.hostId,
+      tab.sessionId,
+      tab.tabId,
+    );
+    if (
+      birth === null ||
+      birth.create.profile !== "primary" ||
+      acceptedProvisioning(birth)?.registrationId !== tab.registrationId
+    ) {
+      return null;
+    }
+    const requestId = randomUUID();
+    const { promise, resolve } =
+      Promise.withResolvers<BrowserViewEnsureTab | null>();
+    const timer = setTimeout(() => {
+      waitingAddresses.get(requestId)?.(null);
+    }, TYPED_ADDRESS_LOGINS_TIMEOUT_MS);
+    waitingAddresses.set(requestId, (answer) => {
+      waitingAddresses.delete(requestId);
+      clearTimeout(timer);
+      const state = answer?.seedStorageState ?? null;
+      resolve(
+        state === null || state.cookies.length === 0
+          ? null
+          : {
+              hostId: options.hostId,
+              sessionId: tab.sessionId,
+              tabId: tab.tabId,
+              requestedUrl: url,
+              profile: "primary",
+              remoteRoute: options.remoteRoute,
+              // The page's script half is a birth's alone.
+              seedStorageState: gatedSeed({
+                cookies: state.cookies,
+                origins: [],
+              }),
+              connectionId: options.connectionId(),
+            },
+      );
+    });
+    options.sendFrame({
+      kind: "electronTabSeedRequest",
+      hasBinaryPayload: false,
+      requestId,
+      sessionId: tab.sessionId,
+      tabId: tab.tabId,
+      registrationId: tab.registrationId,
+      url,
+    });
+    return promise;
+  };
+
+  /** Lets every waiting address load without its logins. */
+  const releaseWaitingAddresses = (): void => {
+    for (const settle of Array.from(waitingAddresses.values())) settle(null);
+  };
+
   const activateAcceptedBirth = (birth: ElectronTabBirth): void => {
     const provisioned = acceptedProvisioning(birth);
     if (birth.activated || provisioned === null) return;
@@ -732,6 +837,8 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
     }
     ensureStatusSubscription();
     ensureTransferSubscription();
+    disposeTypedAddressSource ??=
+      options.tabs.onTypedAddress(typedAddressLogins);
 
     const birth: ElectronTabBirth = {
       create: frame,
@@ -746,12 +853,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
           seedStorageState:
             frame.profile === "isolated" || frame.seedStorageState === null
               ? null
-              : {
-                  ...frame.seedStorageState,
-                  forgetLedgerAcked: options.forgetLedgerAcked(),
-                  primaryJar: options.primaryJarGate(),
-                  homePartition: options.homePartitionGate(),
-                },
+              : gatedSeed(frame.seedStorageState),
           connectionId: options.connectionId(),
         })
         .then((provisioned) => {
@@ -1206,6 +1308,11 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
         case "electronTabAccepted":
           if (connected && !disposed) handleAccepted(frame);
           return;
+        case "electronTabSeedResult":
+          if (connected && !disposed) {
+            waitingAddresses.get(frame.requestId)?.(frame);
+          }
+          return;
         case "cdpRequest":
           handleCdpFrame(frame);
           return;
@@ -1324,6 +1431,7 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       connected = false;
       connectionGeneration += 1;
       coordinator?.retireAll();
+      releaseWaitingAddresses();
       retireEveryBirth();
       closedPrimaryRegistrationIds.clear();
       guestsClosedBeforeAccept.clear();
@@ -1341,6 +1449,9 @@ export function createElectronTabs(options: ElectronTabsOptions): ElectronTabs {
       coordinator?.dispose();
       disposeCaptureSubscriptions?.();
       disposeCaptureSubscriptions = null;
+      disposeTypedAddressSource?.();
+      disposeTypedAddressSource = null;
+      releaseWaitingAddresses();
       retireEveryBirth();
       closedPrimaryRegistrationIds.clear();
       guestsClosedBeforeAccept.clear();

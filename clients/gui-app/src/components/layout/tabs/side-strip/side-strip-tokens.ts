@@ -294,8 +294,6 @@ export const STRIP_AGENT_ROW_CLASS = cn(
 export const STRIP_AGENT_ON_SCREEN_CLASS = "text-foreground";
 /** An expanded task shows this many agents, then "Show N more". */
 export const STRIP_AGENT_VISIBLE_MAX = 5;
-/** The trailing text never truncates: the name gives way first. */
-export const STRIP_AGENT_TRAILING_CLASS = "shrink-0 tabular-nums";
 /** Nested rows fade in over 120ms with no height slide; reduced motion drops it. */
 export const STRIP_AGENT_FADE_IN_CLASS =
   "animate-in fade-in-0 duration-120 ease-out motion-reduce:animate-none";

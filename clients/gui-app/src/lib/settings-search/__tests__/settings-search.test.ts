@@ -467,6 +467,9 @@ describe("settings search", () => {
       expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
       expect(regionsFor("home tab", DESKTOP)).toContain("homeTab");
       expect(regionsFor("microphone", DESKTOP)).toContain("mic");
+      for (const query of ["call", "phone", "voice", "talk"]) {
+        expect(regionsFor(query, DESKTOP), query).toContain("call");
+      }
       // The old names reach the same regions through the registry's keywords,
       // which is what keeps a reader who learned the previous page's wording
       // from landing nowhere.
@@ -501,6 +504,7 @@ describe("settings search", () => {
       for (const [query, region] of cases) {
         expect(regionsFor(query, MOBILE), query).toContain(region);
       }
+      expect(regionsFor("call", MOBILE)).toContain("call");
       expect(regionsFor("microphone", MOBILE)).not.toContain("mic");
       expect(regionsFor("minimap", MOBILE)).not.toContain("minimap");
       expect(regionsFor("access", MOBILE)).not.toContain("access");

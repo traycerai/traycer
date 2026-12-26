@@ -13,7 +13,6 @@ import { useChatPeer, type ChatPeerState } from "@/lib/chats/chat-peer-state";
 import { usePublishedChatOwner } from "@/lib/chats/published-chat-owner";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import { taskRefusesAccess } from "@/stores/epics/open-epic/task-access";
 import {
   clearChatOwnerRetry,
@@ -799,11 +798,13 @@ function dropTileSessionAddresses(
 function watchCanvasForTileSessions(): void {
   if (canvasWatchInstalled) return;
   canvasWatchInstalled = true;
-  useEpicCanvasStore.subscribe(() => {
+  useEpicCanvasStore.subscribe((state) => {
     if (tileSessionAddresses.size === 0) return;
-    dropTileSessionAddresses(
-      (instanceId) => !isEpicCanvasTileInstanceLive(instanceId),
-    );
+    const onCanvas = (instanceId: string): boolean =>
+      Object.values(state.canvasByTabId).some(
+        (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
+      );
+    dropTileSessionAddresses((instanceId) => !onCanvas(instanceId));
   });
 }
 
@@ -1051,7 +1052,12 @@ function useRememberChatReader(
     const scope = { epicId, chatId, hostId, instanceId, ownerUserId };
     if (usePool) {
       // A standalone renderer has no canvas eviction to end the hold.
-      if (isEpicCanvasTileInstanceLive(instanceId)) {
+      const canvases = useEpicCanvasStore.getState().canvasByTabId;
+      if (
+        Object.values(canvases).some(
+          (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
+        )
+      ) {
         recordPoolReader(scope, viewer, true);
       }
       return;

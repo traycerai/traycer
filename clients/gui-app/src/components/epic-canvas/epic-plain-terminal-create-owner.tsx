@@ -16,7 +16,6 @@ import {
   type EpicTerminalDurableCreateRequest,
 } from "@/lib/terminals/epic-terminal-durable-create-coordinator";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { tabTiles } from "@/stores/epics/canvas/tile-modal";
 import {
   failedCreateHasAuthoritativeRow,
   hasTerminalPendingCreate,
@@ -54,7 +53,9 @@ function recoverAcceptedCreatesFromCanvas(epicId: string): void {
   const state = useEpicCanvasStore.getState();
   for (const tab of Object.values(state.tabsById)) {
     if (tab?.epicId !== epicId) continue;
-    const live = tabTiles(state, tab.tabId);
+    const live = Object.values(
+      state.canvasByTabId[tab.tabId]?.tilesByInstanceId ?? {},
+    );
     const closed = Object.values(
       state.closedTilePayloadsByTabId[tab.tabId] ?? {},
     ).map((payload) => payload?.node);

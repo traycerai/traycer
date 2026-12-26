@@ -27,7 +27,7 @@ import {
   hostBucket,
   response as usageSummaryResponse,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
-import { taskSandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import { EpicUsageDialog } from "@/components/epic-canvas/panels/epic-usage-dialog";
 import {
   Dialog,
@@ -225,7 +225,7 @@ const usageClient =
         null,
         CHARGED
           ? (request) =>
-              taskSandboxUsageAnswer(request, {
+              sandboxUsageAnswer(request, {
                 window: { fromAtMs: 0, toAtMs: 1 },
                 coverage: "complete",
                 sandboxes: ROWS.map((row) => ({

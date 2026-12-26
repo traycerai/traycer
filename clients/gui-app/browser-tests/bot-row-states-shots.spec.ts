@@ -151,7 +151,7 @@ function rowOf(page: Page, chatId: string): Locator {
 
 /** The parts of a bot's marks that are drawn, not the hidden copies it measures with. */
 const DRAWN_PART =
-  '[data-testid="bot-activity-word"], [data-testid="bot-activity-time"], [data-testid="bot-needs-you-label"], [data-testid="side-tab-failed-chip"], [data-testid="bot-failed-glyph"]';
+  '[data-testid="bot-activity-word"], [data-testid="bot-activity-time"], [data-testid="bot-needs-you-label"], [data-testid="bot-failed-ping"]';
 
 interface MarksReading {
   readonly fit: string | null;
@@ -161,8 +161,7 @@ interface MarksReading {
   readonly timeShown: boolean | null;
   readonly timeUnseen: boolean | null;
   readonly needsYouWordShown: boolean | null;
-  readonly chips: number;
-  readonly glyphs: number;
+  readonly pings: number;
   readonly dots: number;
   readonly partsOutside: ReadonlyArray<string>;
   readonly marksInsideRow: boolean;
@@ -190,9 +189,7 @@ function readMarks(row: Locator): Promise<MarksReading> {
     const word = drawn('[data-testid="bot-activity-word"]').at(0);
     const time = drawn('[data-testid="bot-activity-time"]').at(0);
     const needsYou = drawn('[data-testid="bot-needs-you-label"]').at(0);
-    const failure = drawn(
-      '[data-testid="side-tab-failed-chip"], [data-testid="bot-failed-glyph"]',
-    ).at(0);
+    const failure = drawn('[data-testid="bot-failed-ping"]').at(0);
     const failureGeometry = (): {
       aligned: boolean | null;
       inside: boolean | null;
@@ -240,8 +237,7 @@ function readMarks(row: Locator): Promise<MarksReading> {
         time === undefined ? null : !time.classList.contains("sr-only"),
       timeUnseen: time === undefined ? null : unseen(time),
       needsYouWordShown: needsYou === undefined ? null : needsYouWordShown,
-      chips: drawn('[data-testid="side-tab-failed-chip"]').length,
-      glyphs: drawn('[data-testid="bot-failed-glyph"]').length,
+      pings: drawn('[data-testid="bot-failed-ping"]').length,
       dots: drawn(".working-dots").length,
       partsOutside: outside,
       marksInsideRow:
@@ -288,8 +284,7 @@ function expectFold(
     expect(reading.timeShown, `${label}: the time, while it fits`).toBe(
       expected.time ? true : null,
     );
-    expect(reading.chips, label).toBe(expected.failed ? 1 : 0);
-    expect(reading.glyphs, label).toBe(0);
+    expect(reading.pings, label).toBe(expected.failed ? 1 : 0);
     if (expected.needsYou) {
       expect(reading.needsYouWordShown, `${label}: Needs you in words`).toBe(
         true,
@@ -306,8 +301,7 @@ function expectFold(
         `${label}: and is left for a screen reader`,
       ).toBe(true);
     }
-    expect(reading.chips, label).toBe(expected.failed ? 1 : 0);
-    expect(reading.glyphs, label).toBe(0);
+    expect(reading.pings, label).toBe(expected.failed ? 1 : 0);
     if (expected.needsYou) {
       expect(reading.needsYouWordShown, `${label}: Needs you in words`).toBe(
         true,
@@ -319,8 +313,9 @@ function expectFold(
   if (expected.time) {
     expect(reading.timeShown, `${label}: the time folded`).toBe(false);
   }
-  expect(reading.chips, `${label}: the chip is its icon`).toBe(0);
-  expect(reading.glyphs, label).toBe(expected.failed ? 1 : 0);
+  expect(reading.pings, `${label}: the ping is the same`).toBe(
+    expected.failed ? 1 : 0,
+  );
   if (expected.needsYou) {
     expect(reading.needsYouWordShown, `${label}: Needs you as its dot`).toBe(
       false,
@@ -370,7 +365,8 @@ for (const form of FORMS) {
         expect(reading.dots, `${expected.id}: its typing dots`).toBe(
           expected.dots ? 1 : 0,
         );
-        // No count, and no digit on the line but a resting bot's time.
+        // No count, and no digit on the line but the failed ping's one and a
+        // resting bot's time.
         await expect(row).not.toContainText(/workers?/i);
         const digits = await row.evaluate((rowElement, drawnPart) => {
           const marks = rowElement.querySelector(
@@ -381,12 +377,19 @@ for (const form of FORMS) {
             .filter((part) => part.closest("[inert]") === null)
             .filter(
               (part) =>
-                part.getAttribute("data-testid") !== "bot-activity-time",
+                part.getAttribute("data-testid") !== "bot-activity-time" &&
+                part.getAttribute("data-testid") !== "bot-failed-ping",
             )
             .map((part) => part.textContent)
             .filter((text) => /\d/.test(text));
         }, DRAWN_PART);
         expect(digits, `${expected.id} has no digit but its time`).toEqual([]);
+        if (expected.failed) {
+          await expect(row.getByTestId("bot-failed-ping")).toHaveAttribute(
+            "data-ping-count",
+            "1",
+          );
+        }
         expectFold(reading, expected, form.name);
         // At the desktop column nothing needs to fold.
         if (form.name === "1280") {
@@ -413,7 +416,7 @@ for (const form of FORMS) {
       }
     });
 
-    test("the marks' hidden measuring copy draws Failed in the same box as the drawn chip", async ({
+    test("the marks' hidden measuring copy draws Failed in the same box as the drawn ping", async ({
       page,
     }, testInfo) => {
       test.skip(form.name === "360", "measured at 1280 and 390");
@@ -430,19 +433,18 @@ for (const form of FORMS) {
           ) {
             return null;
           }
-          const chip = marks.querySelector<HTMLElement>(
-            '[data-testid="side-tab-failed-chip"]',
+          const disc = marks.querySelector<HTMLElement>(
+            '[data-testid="bot-failed-ping"] > [aria-hidden]',
           );
           const copy = marks
             .querySelector("[inert]")
-            ?.children.item(0)
-            ?.querySelector<HTMLElement>('[data-slot="badge"]');
-          if (chip === null || copy === null || copy === undefined) {
-            throw new Error("the marks have no drawn chip or measured badge");
+            ?.children.item(0)?.lastElementChild;
+          if (disc === null || !(copy instanceof HTMLElement)) {
+            throw new Error("the marks have no drawn ping or measured disc");
           }
-          const look = (badge: HTMLElement) => {
-            const style = getComputedStyle(badge);
-            const box = badge.getBoundingClientRect();
+          const look = (mark: HTMLElement) => {
+            const style = getComputedStyle(mark);
+            const box = mark.getBoundingClientRect();
             return {
               width: box.width,
               height: box.height,
@@ -461,7 +463,7 @@ for (const form of FORMS) {
               fontSize: style.fontSize,
             };
           };
-          return { drawn: look(chip), measured: look(copy) };
+          return { drawn: look(disc), measured: look(copy) };
         });
         if (reading !== null) readings.push({ id: expected.id, ...reading });
       }
@@ -471,7 +473,7 @@ for (const form of FORMS) {
       ).toBeGreaterThan(0);
       for (const reading of readings) {
         testInfo.annotations.push({
-          type: `failed-chip-box ${form.name} ${reading.id}`,
+          type: `failed-ping-box ${form.name} ${reading.id}`,
           description: JSON.stringify(reading),
         });
         expect(
@@ -539,7 +541,9 @@ test.describe("a bot row in a 256 wide desktop list, its name focused", () => {
       if (expected.failed && reading.fit !== null) failedFits.add(reading.fit);
       expectFold(reading, expected, "256, name focused");
     }
-    expect(failedFits.has("glyphs")).toBe(true);
+    // The list is narrow enough that a failed row folds: the ping is one size,
+    // so the time gives way before the word.
+    expect(failedFits.has("no-time")).toBe(true);
     await rowOf(page, IDS.workingBoth).locator("button").first().focus();
     await nextFrames(page, 2);
     await rowOf(page, IDS.workingBoth).screenshot({
@@ -1088,5 +1092,5 @@ test("bolds only bot and thread names with unread replies", async ({
   await expect(bot).toHaveCSS("font-weight", "700");
   await expect(thread).toHaveCSS("font-weight", "700");
   await expect(release).toHaveCSS("font-weight", "400");
-  await expect(botRow.getByTestId("side-tab-failed-chip")).toBeVisible();
+  await expect(botRow.getByTestId("bot-failed-ping")).toBeVisible();
 });

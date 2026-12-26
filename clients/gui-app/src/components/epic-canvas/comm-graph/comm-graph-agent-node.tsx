@@ -85,8 +85,7 @@ export interface CommGraphLocalAgentNodeData extends Record<string, unknown> {
  */
 export interface CommGraphPeerTaskNodeData extends Record<string, unknown> {
   readonly variant: "peer-task";
-  /** The foreign agent's id; the node id. */
-  readonly agentId: string;
+  readonly nodeId: string;
   readonly peerEpicId: string;
   /** The id-prefix label, used whenever the task's title is not known here. */
   readonly name: string;
@@ -138,7 +137,7 @@ function CommGraphPeerTaskNode(props: {
           undefined,
         )
       }
-      data-testid={`comm-graph-peer-task-node-${data.agentId}`}
+      data-testid={`comm-graph-peer-task-node-${data.nodeId}`}
       data-peer-epic-id={data.peerEpicId}
       data-pulsing={data.pulsing ? "true" : "false"}
       data-search-match={data.searchMatched ? "true" : "false"}

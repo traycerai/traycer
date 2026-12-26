@@ -357,12 +357,10 @@ describe("a thread from a message in the assistant task", () => {
     app.startThreadFrom("m-1", "hello");
 
     const { useEpicCanvasStore } = await import("@/stores/epics/canvas/store");
-    const { tileModalView } = await import("@/stores/epics/canvas/tile-modal");
-    const canvas = useEpicCanvasStore.getState();
-    const tabId = canvas.resolveTabIdForEpic(TASK_ID);
-    if (tabId === null) throw new Error("expected the task to have a tab");
-    expect(tileModalView(canvas.modalCanvasByTabId[tabId])?.tile).toMatchObject(
-      { type: "chat", id: THREAD_ID },
+    const tiles =
+      useEpicCanvasStore.getState().canvasByTabId[app.tabId]?.tilesByInstanceId;
+    expect(Object.values(tiles ?? {})).toContainEqual(
+      expect.objectContaining({ type: "chat", id: THREAD_ID }),
     );
     expect(await errorToasts()).toEqual([]);
   });

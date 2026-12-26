@@ -88,6 +88,18 @@ describe("createTextReading", () => {
       pieces: ["It’s done, isn’t it?"],
       over: true,
     },
+    {
+      said: "okay cut after its first two letters",
+      text: "Okay, got it.",
+      pieces: ["Ok", "ay, got it."],
+      over: true,
+    },
+    {
+      said: "okay for OK, cut after its first two letters",
+      text: "OK.",
+      pieces: ["Ok", "ay."],
+      over: true,
+    },
   ])("$said: over is $over", ({ text, pieces, over }) => {
     const reading = createTextReading(text);
 
