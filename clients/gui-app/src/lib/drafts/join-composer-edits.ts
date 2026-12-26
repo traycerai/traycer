@@ -195,16 +195,29 @@ function canSlideInsertionLeft(slide: InsertionSlide, shift: number): boolean {
   );
 }
 
-function insertionShift(slide: InsertionSlide): number {
-  if (slide.baseFrom !== slide.baseTo) return 0;
+function matchingInsertionShift(slide: InsertionSlide): number | null {
   let shift = 0;
-  while (
-    slide.baseFrom - shift > slide.start &&
-    canSlideInsertionLeft(slide, shift)
-  ) {
+  for (;;) {
+    const local = slide.ours.slice(
+      slide.mineFrom - shift,
+      slide.mineTo - shift,
+    );
+    const saved = slide.theirs.slice(
+      slide.otherFrom - shift,
+      slide.otherTo - shift,
+    );
+    const shorter = local.length < saved.length ? local : saved;
+    const longer = shorter === local ? saved : local;
+    if (sameReplacement(shorter, longer, slide.before[slide.baseTo - shift]))
+      return shift;
+    if (
+      slide.baseFrom !== slide.baseTo ||
+      slide.baseFrom - shift <= slide.start ||
+      !canSlideInsertionLeft(slide, shift)
+    )
+      return null;
     shift++;
   }
-  return shift;
 }
 
 // Two identical edits of a word count once, even when one writer has
@@ -223,7 +236,7 @@ function withSharedEdits(before: Unit[], ours: Unit[], theirs: Unit[]): Unit[] {
   for (const change of mine) {
     const other = peer.get(change.baseFrom);
     if (!other || other.baseTo !== change.baseTo) continue;
-    const shift = insertionShift({
+    const shift = matchingInsertionShift({
       before,
       start,
       baseFrom: change.baseFrom,
@@ -235,13 +248,12 @@ function withSharedEdits(before: Unit[], ours: Unit[], theirs: Unit[]): Unit[] {
       otherFrom: other.from,
       otherTo: other.to,
     });
+    if (shift === null) continue;
     const baseFrom = change.baseFrom - shift;
     const baseTo = change.baseTo - shift;
     const local = ours.slice(change.from - shift, change.to - shift);
     const saved = theirs.slice(other.from - shift, other.to - shift);
     const shorter = local.length < saved.length ? local : saved;
-    const longer = shorter === local ? saved : local;
-    if (!sameReplacement(shorter, longer, before[baseTo])) continue;
     for (let i = start; i < baseFrom; i++) result.push(before[i]);
     const stripMarks = baseFrom === baseTo && local.length !== saved.length;
     for (const part of shorter)

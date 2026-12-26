@@ -120,6 +120,20 @@ const collapseCases: PairCase[] = [
     expected: "hello world",
   },
   {
+    name: "shared final letter before a longer insertion",
+    base: "hello",
+    first: "hello go",
+    second: "hello go to",
+    expected: "hello go to",
+  },
+  {
+    name: "shared final letter before a longer continuation",
+    base: "run",
+    first: "run again",
+    second: "run again soon",
+    expected: "run again soon",
+  },
+  {
     name: "middle of sentence",
     base: "start end",
     first: "start fix it end",
