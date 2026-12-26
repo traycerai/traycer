@@ -836,7 +836,8 @@ interface PendingScrollRequestLanding {
   /** Keep a cold New target resident only for the life of this request. */
   readonly unread?: {
     readonly blockId: string;
-    readonly release?: () => void;
+    readonly showing: CourierUnreadLine["showing"];
+    readonly holdAt?: (ordinal: number | null) => void;
   };
   readonly kind: "message" | "boundary";
   /**
@@ -881,6 +882,22 @@ function requestTargetKey(
   );
 }
 
+// The reply survives an index replacement, but the number used to load it
+// does not. Settlement and cancellation both release the most recent hold.
+function holdUnreadReply(
+  hold: NonNullable<ChatMessagesProps["holdTranscriptOrdinal"]>,
+  initial: number,
+): (ordinal: number | null) => void {
+  let ordinal: number | null = initial;
+  let release: (() => void) | undefined = hold(initial);
+  return (next) => {
+    if (ordinal === next) return;
+    ordinal = next;
+    release?.();
+    release = next === null ? undefined : hold(next);
+  };
+}
+
 function unreadLanding(
   line: CourierUnreadLine,
   rows: readonly TranscriptListRow[],
@@ -900,11 +917,15 @@ function unreadLanding(
   if (line.pending) return { ...base, waitingForUnread: line.showing };
   const row = rows.find((candidate) => candidate.key === id);
   const blockId = line.target?.firstBlockId;
-  if (row?.kind === "hydrated")
-    return blockId ? { ...base, unread: { blockId } } : base;
-  const ordinal = row?.ordinal ?? line.target?.ordinal ?? null;
-  if (ordinal === null || !hold || !blockId) return null;
-  return { ...base, unread: { blockId, release: hold(ordinal) } };
+  if (!blockId) return row?.kind === "hydrated" ? base : null;
+  const unread = { blockId, showing: line.showing };
+  if (row?.kind === "hydrated") return { ...base, unread };
+  const ordinal = row?.ordinal ?? line.target.ordinal;
+  if (ordinal === null || !hold) return null;
+  return {
+    ...base,
+    unread: { ...unread, holdAt: holdUnreadReply(hold, ordinal) },
+  };
 }
 
 export type ChatMessageScrollRequest =
@@ -5138,7 +5159,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const pending = pendingScrollRequestLandingRef.current;
       if (pending === null || pending.requestId !== requestId) return;
       pendingScrollRequestLandingRef.current = null;
-      pending.unread?.release?.();
+      pending.unread?.holdAt?.(null);
       if (pending.kind === "message")
         findLandingSettledRef.current(pending.messageId, outcome);
       if (pending.source === "owner")
@@ -7266,6 +7287,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         isStillSettling: () => false,
         validate: () =>
           !lastSettleTimedOut &&
+          // A reindexed reply can be aligned against the old row sizes.
+          // Hand it to the reader only when the list can take its anchor.
+          (!request.unread || !list.getState().readerAnchorCaptureBlocked) &&
           (landedOnHydratedRow() || landedOnGlideBlock()),
         reissue: () => {
           glideSuperseded = true;
@@ -8169,23 +8193,48 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(() => {
     if (unreadLine === null) return;
     const pending = pendingScrollRequestLandingRef.current;
+    if (!pending?.unread) return;
+    const { unread, messageId } = pending;
     if (
-      pending?.unread &&
-      (pending.messageId !== unreadLine.target?.firstRowId ||
-        transcriptWindow?.unavailableRowIds.includes(pending.messageId))
-    )
+      unread.showing !== unreadLine.showing ||
+      transcriptWindow?.unavailableRowIds.includes(messageId)
+    ) {
       dropUnreadLineLanding();
+      return;
+    }
+    // A fresh index also renews the count. A provisional divider cannot
+    // replace the identified reply while the new answer is in flight.
+    if (unreadLine.pending || transcriptWindow?.invalidated) {
+      unread.holdAt?.(null);
+      return;
+    }
+    const target = unreadLine.target;
+    if (
+      target?.firstRowId !== messageId ||
+      target.firstBlockId !== unread.blockId
+    ) {
+      dropUnreadLineLanding();
+      return;
+    }
+    unread.holdAt?.(
+      skeletonOrdinalByRowId(rowSkeleton).get(messageId) ?? target.ordinal,
+    );
+  }, [
+    unreadLine,
+    rowSkeleton,
+    transcriptWindow?.invalidated,
+    transcriptWindow?.unavailableRowIds,
+    dropUnreadLineLanding,
+  ]);
+  useLayoutEffect(() => {
+    if (unreadLine === null) return;
+    const pending = pendingScrollRequestLandingRef.current;
     if (pending?.waitingForUnread && !unreadLine.pending) {
       dropUnreadLineLanding();
       if (pending.waitingForUnread === unreadLine.showing)
         landOnUnreadLine(unreadLine);
     }
-  }, [
-    unreadLine,
-    transcriptWindow?.unavailableRowIds,
-    dropUnreadLineLanding,
-    landOnUnreadLine,
-  ]);
+  }, [unreadLine, dropUnreadLineLanding, landOnUnreadLine]);
   // Remember the showing across gaps in hydration. Losing the last loaded
   // unread bubble removes the divider, but does not start a new showing.
   const lastUnreadLineRef = useRef<CourierUnreadLine | null>(null);

@@ -2091,9 +2091,6 @@ async function firstUnread(
   request: ChatUnreadRepliesRequest,
 ): Promise<ChatUnreadRepliesResponse> {
   host.log.push("unreadReplies");
-  const delay = Number(params.get("answerMs") ?? 0);
-  if (delay > 0)
-    await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
   if (params.has("unknownUnread"))
     return { count: null, firstRowId: null, firstBlockId: null };
   const offset = params.has("holdUnread")

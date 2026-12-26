@@ -664,10 +664,14 @@ test("a press before the count arrives waits for the first unread reply", async 
 }) => {
   await open(
     page,
-    "exactUnread=1&answerMs=1500&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
+    "exactUnread=1&holdUnread=1&focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
   );
   await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
   await chip(page).click();
+  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
   await expect(
     page.locator(
       '[data-row-key="assistant:turn-bot-send-50"] [data-unread-divider]',
@@ -693,10 +697,14 @@ test("switching views before the answer keeps the opening receipt", async ({
 }) => {
   await open(
     page,
-    "exactUnread=1&answerMs=1500&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
+    "exactUnread=1&holdUnread=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000",
   );
   await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.waitForFunction(() => window.__unreadProbe.queued() === 1);
   await page.evaluate(() => window.__burstProbe.setView("detailed"));
+  expect((await settle(page, 12)).fromEnd).toBeLessThanOrEqual(1);
+  await expect(chip(page)).toHaveText(/^\d+\+ new$/);
+  await page.evaluate(() => window.__unreadProbe.answer(0));
   await expect(chip(page)).toHaveText("450 new");
   expect((await settle(page, 12)).mode).toBe("following-end");
   await chip(page).click();
@@ -826,3 +834,61 @@ for (const when of ["before", "after"]) {
     ).not.toContain(at);
   });
 }
+
+async function moveFirstUnreadDuringJump(
+  page: Page,
+  view: string,
+): Promise<void> {
+  await page.goto(
+    `${fixture("chat-scroll-model")}?line=windowed&view=${view}&turns=20&exactUnread=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000${view === "bots" ? "&focusedIndex=1" : ""}`,
+  );
+  await expect(chip(page)).toHaveText("450 new");
+  await settle(page, 12);
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+  await chip(page).click();
+  await page.waitForFunction(() => window.__unreadProbe.held().includes(90));
+  // Removing the first turn moves the same reply back two positions.
+  // Neither the original read nor its replacement has answered yet.
+  await page.evaluate(() => window.__chatScrollProbe.dropTurn(0));
+  await page.waitForFunction(
+    (row) => window.__chatScrollProbe.ordinalOf(row) === 88,
+    COLD_ROW,
+  );
+  await expect(chip(page)).toHaveText("450 new");
+  await expect
+    .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+    .toEqual([88]);
+}
+
+for (const view of ["bots", "detailed"]) {
+  test(`${view} follows the first unread reply when its ordinal changes during the jump`, async ({
+    page,
+  }) => {
+    await moveFirstUnreadDuringJump(page, view);
+    await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+    await expectLandedOnNewLine(page);
+    await expect(
+      page.locator(
+        '[data-row-key="assistant:turn-bot-send-50"] [data-unread-divider]',
+      ),
+    ).toHaveCount(1);
+    await expect
+      .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+      .toEqual([]);
+  });
+}
+
+test("cancelling after the ordinal changes releases the replacement hold", async ({
+  page,
+}) => {
+  await moveFirstUnreadDuringJump(page, "bots");
+  await page.keyboard.press("PageUp");
+  await expect
+    .poll(() => page.evaluate(() => window.__unreadProbe.held()))
+    .toEqual([]);
+  const reader = await settle(page, 12);
+  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  const after = await settle(page, 12);
+  expect(Math.abs(after.fromEnd - reader.fromEnd)).toBeLessThanOrEqual(1);
+  await expect(chip(page)).toHaveText("450 new");
+});
