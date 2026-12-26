@@ -82,9 +82,25 @@ it("keeps window center when the layout only arrives later", () => {
   useLeftPanelStore.getState().setSidebarWidthPx(400);
   expect(view.gate().style.translate).toBe("");
 });
-it("leaves a folded window centered and uses the second window's separate right panel", () => {
+it.each([
+  ["left", null, "1.5rem"],
+  ["right", null, "-1.5rem"],
+  ["left", { side: "right", width: 240 }, "calc(-120px + 1.5rem)"],
+  ["right", { side: "left", width: 240 }, "calc(120px - 1.5rem)"],
+  ["left", { side: "left", width: 60 }, "calc(30px + 1.5rem)"],
+  ["right", { side: "right", width: 60 }, "calc(-30px - 1.5rem)"],
+] as const)(
+  "uses the folded %s rail with strip %j through the gate",
+  (side, strip, offset) => {
+    vi.stubGlobal("innerWidth", 1280);
+    const view = start({ side, folded: true, width: 400, strip });
+    expect(view.node.style.translate).toBe(offset);
+    expect(view.gate().style.translate).toBe(offset);
+  },
+);
+it("uses the second window's own panel after a folded first window", () => {
   const folded = start({ ...panel, folded: true });
-  expect(folded.node.style.translate).toBe("");
+  expect(folded.node.style.translate).toBe("1.5rem");
   folded.close();
   expect(
     start({ ...panel, side: "right", width: 400 }).node.style.translate,
@@ -145,7 +161,7 @@ it("centers the mark between side tabs and the task panel on restart", () => {
     folded: true,
     strip: { side: "left", width: 60 },
   });
-  expect(folded.node.style.translate).toBe("30px");
+  expect(folded.node.style.translate).toBe("calc(30px - 1.5rem)");
   folded.close();
   expect(
     start({ ...panel, strip: { side: "right", width: 240 } }).node.style

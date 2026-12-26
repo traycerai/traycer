@@ -1,3 +1,4 @@
+import { FOLDED_TASK_RAIL_WIDTH_REM } from "@/lib/layout/rail-content-width";
 import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import type { LaunchPanel } from "@/lib/windows/types";
 import {
@@ -49,11 +50,25 @@ export class WindowLaunch {
         ((edge === "left" ? 1 : -1) *
           Math.min(width, window.innerWidth * fraction)) /
         2;
-      const rail = panel.folded ? 0 : half(panel.side, panel.width, 0.5);
+      if (isMobileViewport()) {
+        node.style.translate = "";
+        return;
+      }
       const tabs = panel.strip
         ? half(panel.strip.side, panel.strip.width, 0.4)
         : 0;
-      const x = isMobileViewport() ? 0 : rail + tabs;
+      if (panel.folded) {
+        // Let CSS resolve the same rem width as the folded column before
+        // the column mounts. The saved expanded width no longer applies.
+        const offset = FOLDED_TASK_RAIL_WIDTH_REM / 2;
+        const left = panel.side === "left";
+        node.style.translate =
+          tabs === 0
+            ? (left ? offset : -offset) + "rem"
+            : `calc(${tabs}px ${left ? "+" : "-"} ${offset}rem)`;
+        return;
+      }
+      const x = half(panel.side, panel.width, 0.5) + tabs;
       node.style.translate = x === 0 ? "" : x + "px";
     };
     place();
