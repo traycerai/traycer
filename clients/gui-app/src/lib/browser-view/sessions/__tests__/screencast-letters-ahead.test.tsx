@@ -23,6 +23,15 @@ function mirrored(numbered: boolean): MountedController {
   });
 }
 
+/** A field whose host queues long typing for every tab. */
+function longMirrored(): MountedController {
+  return readyMirroredField({
+    readHostIsMac: () => null,
+    readNumberedKeys: () => true,
+    readLongTyping: () => true,
+  });
+}
+
 /** A finger's tap on the picture the person sees. */
 function tapPicture(mounted: MountedController): void {
   const { controller, overlay } = mounted;
@@ -150,8 +159,29 @@ function refused(
   sample(mounted, text, { appliedSeq, refusedSeq, targetToken: "field-1" });
 }
 
+const ALPHABET = "abcdefghijklmnopqrstuvwxyz";
+
+/** The letters whose presses left, in order. */
+function pressed(sent: readonly BrowserScreencastClientFrame[]): string {
+  return sent
+    .flatMap((frame) =>
+      frame.kind === "keyboard" && frame.type === "char" ? [frame.key] : [],
+    )
+    .join("");
+}
+
+/** The most frames within one second, by the `times` of all of them. */
+function mostInOneSecond(times: readonly number[]): number {
+  return Math.max(
+    ...times.map(
+      (from) => times.filter((at) => at >= from && at < from + 1_000).length,
+    ),
+  );
+}
+
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -495,5 +525,151 @@ describe("letters that leave ahead of their answers", () => {
     refused(mounted, "abcd", 0, 1);
 
     expect(operations(sent.slice(typed))).toEqual(numberedLetter("e", 1));
+  });
+
+  it.each([
+    { where: "another document", documentToken: "document-2", told: 1 },
+    { where: "the same field", documentToken: "document-1", told: 0 },
+  ])(
+    "for a refused letter sent ahead with the refusal on $where, tells $told time(s)",
+    ({ documentToken, told }) => {
+      const mounted = mirrored(true);
+      typeWord(mounted, "ab");
+
+      mounted.controller.noteTextField(
+        field({
+          documentToken,
+          text: "ab",
+          selectionStart: 2,
+          selectionEnd: 2,
+          appliedSeq: 1,
+          refusedSeq: 2,
+          sampleSeq: 2,
+        }),
+      );
+
+      expect(timesTold(mounted.fieldConflicts)).toBe(told);
+    },
+  );
+
+  it("tells nothing of a key's read still out when another document's field is shown", () => {
+    const mounted = mirrored(true);
+    typeWord(mounted, "a");
+
+    mounted.controller.noteTextField(field({ documentToken: "document-2" }));
+
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it.each([
+    { host: "before 2.14", long: false, sentLetters: "abcdef", told: 1 },
+    { host: "from 2.14 on", long: true, sentLetters: "abcdefghij", told: 0 },
+  ])(
+    "has sent '$sentLetters' of ten unanswered letters to a host $host when the page loads another document, telling $told time(s)",
+    ({ long, sentLetters, told }) => {
+      const mounted = long ? longMirrored() : mirrored(true);
+      typeWord(mounted, "abcdefghij");
+
+      mounted.controller.noteTextField(field({ documentToken: "document-2" }));
+
+      expect(pressed(mounted.sent)).toBe(sentLetters);
+      expect(timesTold(mounted.fieldConflicts)).toBe(told);
+    },
+  );
+
+  it("holds the twenty-fifth unanswered letter for a host that queues long typing", () => {
+    const mounted = longMirrored();
+
+    typeWord(mounted, ALPHABET);
+
+    expect(pressed(mounted.sent)).toBe(ALPHABET.slice(0, 24));
+    expect(mounted.imeInput.value).toBe(ALPHABET);
+  });
+
+  it.each([
+    { host: "before 2.14", long: false },
+    { host: "from 2.14 on", long: true },
+  ])(
+    "sends forty held letters to a host $host in order, never over 90 frames in a second",
+    async ({ long }) => {
+      vi.useFakeTimers();
+      const mounted = long ? longMirrored() : mirrored(true);
+      const { sent } = mounted;
+      const typed = ALPHABET + ALPHABET.slice(0, 14);
+      typeWord(mounted, typed);
+      await vi.advanceTimersByTimeAsync(1_000);
+      const typedAtOnce = sent.length;
+      const times: number[] = sent.map(() => -1_000);
+      let answered = 0;
+      // A quick page: every read is answered 10 ms after it left.
+      for (let at = 0; at < 4_000; at += 10) {
+        const done = pressed(sent).length;
+        if (done > answered) {
+          answered = done;
+          applied(mounted, typed.slice(0, done), done);
+        }
+        while (times.length < sent.length) times.push(at);
+        await vi.advanceTimersByTimeAsync(10);
+        while (times.length < sent.length) times.push(at + 10);
+      }
+
+      expect(pressed(sent)).toBe(typed);
+      expect(mounted.imeInput.value).toBe(typed);
+      expect(mostInOneSecond(times.slice(typedAtOnce))).toBeLessThanOrEqual(90);
+      expect(timesTold(mounted.fieldConflicts)).toBe(0);
+    },
+  );
+
+  it("keeps sixty held letters within what the host takes in a second when the first of them arrive late", async () => {
+    vi.useFakeTimers();
+    const mounted = longMirrored();
+    const { sent } = mounted;
+    const typed = ALPHABET.repeat(3).slice(0, 60);
+    typeWord(mounted, typed);
+    const arrivals: number[] = sent.map(() => 100);
+    let answered = 0;
+    for (let at = 0; at < 4_000; at += 10) {
+      while (arrivals.length < sent.length) arrivals.push(at);
+      const done = pressed(
+        sent.filter((_, index) => arrivals[index] <= at),
+      ).length;
+      if (done > answered) {
+        answered = done;
+        applied(mounted, typed.slice(0, done), done);
+      }
+      await vi.advanceTimersByTimeAsync(10);
+    }
+
+    expect(pressed(sent)).toBe(typed);
+    // The host leaves a read out of its count.
+    const counted = arrivals.filter(
+      (_, index) => sent[index]?.kind !== "textRead",
+    );
+    expect(mostInOneSecond(counted)).toBeLessThanOrEqual(120);
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
+  });
+
+  it("sends twenty-three letters behind a refused one again, in order, once the frames before leave room", async () => {
+    vi.useFakeTimers();
+    const mounted = longMirrored();
+    const { sent } = mounted;
+    const typed = ALPHABET.slice(0, 24);
+    typeWord(mounted, typed);
+    const before = sent.length;
+
+    refused(mounted, "a", 0, 1);
+    expect(mounted.imeInput.value).toBe(typed);
+    expect(pressed(sent.slice(before))).toBe("");
+    await vi.advanceTimersByTimeAsync(1_250);
+    expect(sent.length - before).toBeLessThanOrEqual(90);
+    await vi.advanceTimersByTimeAsync(1_250);
+
+    expect(pressed(sent.slice(before))).toBe(typed.slice(1));
+    expect(
+      sent
+        .slice(before)
+        .flatMap((frame) => (frame.kind === "textRead" ? [frame.editSeq] : [])),
+    ).toEqual(Array.from({ length: 23 }, (_, index) => index + 1));
+    expect(timesTold(mounted.fieldConflicts)).toBe(0);
   });
 });

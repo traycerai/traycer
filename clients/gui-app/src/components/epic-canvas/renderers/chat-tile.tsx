@@ -1,3 +1,4 @@
+import { unreadSource } from "@/components/courier/unread-reply";
 import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
@@ -2271,7 +2272,6 @@ function LiveChatTile(props: ChatTileProps) {
         chatId={node.id}
         tabId={viewTabId}
       />
-      <SandboxReadyLineForChat chatId={node.id} />
       <TileRemovedProfiles hostId={tabHostId}>
         <ChatSandboxLineContext value={sandbox.line !== null}>
           <ChatSandboxFooterBlocksComposerContext
@@ -3885,10 +3885,8 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const { openTile } = useEpicTileNavigation();
   const { issuedScrollRequest, setIssuedScrollRequest } = props;
   const transcriptEpoch = view.transcriptWindow?.epoch ?? 0;
-  const focusedLocate = useFocusedLocate(
-    view.transcriptWindow,
-    useStore(transcriptSession, (s) => s.transcriptBaselineEpoch),
-  );
+  const stream = useStore(transcriptSession, (s) => s.transcriptBaselineEpoch);
+  const focusedLocate = useFocusedLocate(view.transcriptWindow, stream);
   const backgroundScrollRequestIdRef = useRef(0);
   const nextScrollRequestId = useCallback((): number => {
     backgroundScrollRequestIdRef.current += 1;
@@ -4967,7 +4965,23 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       <ChatSurfaceAttentionContext value={view.surfaceAttention}>
         <ChatSendOffReasonContext value={view.sendOffReason}>
           <ChatHoldDetailedRowContext value={holdRowInDetailed}>
-            <ChatUnreadScope chatId={view.node.id} bot={courierChat}>
+            <ChatUnreadScope
+              chatId={view.node.id}
+              bot={courierChat}
+              source={unreadSource({
+                bot: courierChat,
+                transcript: view.transcriptWindow,
+                currentSnapshot,
+                canAskHost,
+                live: props.isLiveSession,
+                peer: readerSession,
+                client: tabHostClient,
+                chatId: view.node.id,
+                epicId: view.currentEpicId,
+                focused: focusedLocate,
+                stream,
+              })}
+            >
               {tile}
             </ChatUnreadScope>
           </ChatHoldDetailedRowContext>
@@ -9212,6 +9226,10 @@ function ContextUsageChipForChat(props: {
 export function ChatSessionMessagesSurface(
   props: ChatSessionMessagesSurfaceProps,
 ): ReactNode {
+  const sandboxHeader = useMemo(
+    () => <SandboxReadyLineForChat chatId={props.node.id} />,
+    [props.node.id],
+  );
   const reader = props.readerSession?.store;
   const instanceId = props.node.instanceId;
   const visible = useTileBodyVisible();
@@ -9275,6 +9293,7 @@ export function ChatSessionMessagesSurface(
           // The conversation and the full transcript list different rows, so a
           // switch between them starts a fresh list rather than reconciling one.
           key={courierSkin ? "courier" : "transcript"}
+          firstMessageHeader={sandboxHeader}
           taskTitle={props.taskTitle}
           taskId={props.node.id}
           epicId={props.epicId}
