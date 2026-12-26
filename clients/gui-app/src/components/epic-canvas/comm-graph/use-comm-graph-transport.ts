@@ -7,8 +7,8 @@
  *
  * THE CURSOR IS WHAT IS ASKED FOR. It moves at once, and every step counts from
  * it. A step onto a message that is not held yet waits for it, so no press is
- * lost while messages load. What is drawn is the held feed's `position`, which
- * follows once they are held.
+ * lost while messages load, and is dropped if they cannot be. What is drawn is
+ * the held feed's `position`, which follows once they are held.
  *
  * LIVE IS `cursor === null`, not a flag beside the cursor, and a place of its
  * own after the newest message: being held on that message is not live.
@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef } from "react";
 import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldFeed,
+  type CommGraphHeldState,
 } from "@/lib/comm-graph/held-feed";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import {
@@ -128,18 +129,23 @@ export function useCommGraphTransport(
   }, [cursor, epicId, held]);
 
   // Counted from the position they were pressed at, so that anything else which
-  // moves it cancels them: another tile, or play.
+  // moves it cancels them: another tile, or play. A failed load drops them too:
+  // trying again must lead to the position asked for, not to one that presses
+  // added up to meanwhile.
   const stepBy = useCallback(
     (steps: number) => {
       const from = readCommGraphTimelineEpicState(epicId).cursor;
-      const waiting = waitingRef.current;
+      const canWait = !hasLoadFailed(heldRef.current.state);
+      const waiting = canWait ? waitingRef.current : null;
       const earlier = waiting?.from === from ? waiting.steps : 0;
       const walk = commGraphWalk(heldRef.current, from, earlier + steps);
       if (walk.to !== from) {
         useCommGraphTimelineStore.getState().jumpToCursor(epicId, walk.to);
       }
       waitingRef.current =
-        walk.waiting === 0 ? null : { from: walk.to, steps: walk.waiting };
+        canWait && walk.waiting !== 0
+          ? { from: walk.to, steps: walk.waiting }
+          : null;
     },
     [epicId],
   );
@@ -243,6 +249,12 @@ export function useCommGraphTransport(
     stepForward,
     stepBackward,
   };
+}
+
+function hasLoadFailed(state: CommGraphHeldState): boolean {
+  return (
+    state === "failed" || state === "unsupported" || state === "unavailable"
+  );
 }
 
 function commGraphCursorKey(cursor: CommGraphTimeCursor): string {

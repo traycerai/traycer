@@ -611,6 +611,52 @@ describe("comm-graph steps that wait for messages", () => {
     expect(asked()).toEqual(to);
   });
 
+  const LOADING = { ...MIDDLE, state: "loading" as const };
+
+  it.each(["failed", "unsupported", "unavailable"] as const)(
+    "drops the waiting steps once the load is %s",
+    (state) => {
+      const { result, rerender } = mountTransport(LOADING);
+      act(() => result.current.moveTo(at(2)));
+      act(() => result.current.stepForward());
+      act(() => result.current.stepForward());
+      const jumpsBefore = jumps();
+
+      // Even with the awaited messages held, a failed feed takes no waiting step.
+      rerender(heldFeedOf({ events: EVENTS, state }));
+      rerender(LOADING);
+      rerender(heldFeedOf({ events: EVENTS }));
+
+      expect(asked()).toEqual(at(2));
+      expect(jumps()).toBe(jumpsBefore);
+    },
+  );
+
+  it("takes only the steps pressed since the load was tried again", () => {
+    const failed = { ...MIDDLE, state: "failed" as const };
+    const { result, rerender } = mountTransport(LOADING);
+    act(() => result.current.moveTo(at(2)));
+    act(() => result.current.stepForward());
+    rerender(failed);
+    act(() => result.current.stepForward());
+    act(() => result.current.stepForward());
+
+    rerender(LOADING);
+    act(() => result.current.stepForward());
+    rerender(heldFeedOf({ events: EVENTS }));
+
+    expect(asked()).toEqual(at(3));
+  });
+
+  it("steps onto a held message while the load is failed", () => {
+    const { result } = mountTransport({ ...MIDDLE, state: "failed" });
+    act(() => result.current.moveTo(at(6)));
+
+    act(() => result.current.stepForward());
+
+    expect(asked()).toEqual(at(7));
+  });
+
   it("counts a step taken late as one jump", () => {
     const { result, rerender } = mountTransport(MIDDLE);
     act(() => result.current.moveTo(null));
