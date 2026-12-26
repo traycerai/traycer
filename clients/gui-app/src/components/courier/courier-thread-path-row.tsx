@@ -45,8 +45,8 @@ interface PathPress {
  * threads between the bot and the one it came from, that thread, then this
  * one. The bot opens as the header's bot button opens it, and a thread as its
  * Bots list row opens it, an archived one included. A set-aside thread is
- * named and opens nothing. `current` is this thread's mark and title; `trailing` is what the
- * line holds after them, its deleted-message note.
+ * named and opens nothing. `current` is this thread's mark and title;
+ * `trailing` is what the line holds after them, its deleted-message note.
  *
  * The labels take the room left by the marks, chevrons and "•••": the bot's
  * name takes at most two fifths of the path; while this thread is named, the
@@ -160,8 +160,8 @@ function PathBot(props: {
 
 /**
  * The thread this one was started from: a button that opens it, or its name
- * alone, dimmed, when it is set aside or still being converted. `capped` while this thread
- * is named after it; otherwise it takes the rest of the line.
+ * alone, dimmed, when it is set aside or still being converted. `capped` while
+ * this thread is named after it; otherwise it takes the rest of the line.
  */
 function PathSource(props: {
   readonly press: PathPress;
