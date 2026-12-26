@@ -188,7 +188,7 @@ export function searchSettings(
  *
  * The section alone is not unique (a page contributes many entries) and the
  * label alone is not either — "Diagnostics" is two different pages, and
- * "Terminal" is a group in both Customization and Opening behavior. Section +
+ * "Terminal" is a group in both Appearance and Opening behavior. Section +
  * anchor is unique by construction, and the label closes the remaining gap for
  * the anchorless entries that share a page (Providers' seven concept rows).
  */

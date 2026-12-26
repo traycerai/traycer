@@ -47,7 +47,7 @@ function renderPage(): void {
 }
 
 function topTab(name: string): HTMLElement {
-  return within(sectionList("Customization")).getByRole("tab", { name });
+  return within(sectionList("Appearance")).getByRole("tab", { name });
 }
 
 function sectionList(name: string): HTMLElement {
@@ -233,7 +233,7 @@ const TABS = [
   },
 ] as const;
 
-describe("Customization sections", () => {
+describe("Appearance sections", () => {
   beforeEach(() => {
     resetSettingsPage();
     letLandingsEnd();

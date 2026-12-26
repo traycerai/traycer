@@ -85,7 +85,7 @@ content, not by taste.
   Browser, Alerts, Opening behavior and most others.
 - **The rail** (`settings-master-detail.tsx`) is for a page that is a
   collection of like things (Providers, Model routing) or too long to scan in one scroll
-  (Customization). It shows one area at a time, so it costs a click per
+  (Appearance). It shows one area at a time, so it costs a click per
   area and a third column beside the settings sidebar. On a short page that is
   all cost: General on a rail would be a rail entry per row.
 
@@ -283,7 +283,7 @@ predicates; it never imports the assembled index or the search consumer.
 generates a search entry for each region from the region registry, with its
 surface as group. `settings-search-entries.ts` appends these entries to the
 collections. A region result carries a region target rather than an anchor;
-selecting it opens Customization's Layout tab, selects the corresponding
+selecting it opens Appearance's Layout tab, selects the corresponding
 section, opens the row and reveals it. Only **Customize layout** opens the
 editor. `region-entries.test.ts` checks the targets against the registry.
 
@@ -587,7 +587,7 @@ to join.
   modifier legend under the page goes with it. Tile placement stays.
 - **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks, Buttons by the task title and Readings on agent rows, Conversation's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
   The installed mobile app is the phone layout at every width, so nothing can make them apply there.
-  A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Customization, below).
+  A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Appearance, below).
 - **The exception: Layout's "Status bar on small screens" ROW is keyed on the phone LAYOUT, not the build** (`isMobileFooterRowAvailable = phoneLayout`, L-51, U1).
   It is the switch the phone layout's footer mounts from (`useStatusBarVisible`), so it exists wherever that layout is drawn - the installed app, and a browser tab below 768px - and the desktop app (window floor 960px) never shows it.
   `SettingsAvailabilityContext.phoneLayout` is `useIsMobileViewport()`, so the row, its search entry and the footer read one predicate.
@@ -693,7 +693,7 @@ Supporting pieces, all viewport-agnostic where possible:
   control wrapper and the control is one level down - a percentage width
   there has no definite containing block and shrink-wraps to the content it
   was meant to widen.
-  Customization's theme tiles use a container query: at `md` and up, two
+  Appearance's theme tiles use a container query: at `md` and up, two
   columns begin at 28.75rem; phones and narrower sections use one. The tile's
   picker truncates long names; its list wraps names between words and truncates
   a single unbroken word.
@@ -1004,7 +1004,7 @@ computer it sits under the host picker; if it follows you it sits under
 Personal; if it is about your account rather than your settings it sits under
 Account; the rest is the app itself.
 
-- **Application** - General, Customization, Browser, Opening behavior, Sounds
+- **Application** - General, Appearance, Browser, Opening behavior, Sounds
   (only in a build with a soundtrack), Alerts, Keybindings,
   Diagnostics.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
@@ -2222,7 +2222,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     (`voice-settings-section.tsx`), Quote reply on text selection, Steer with
     Cmd/Ctrl+Enter (toggles the fixed chord's mid-turn-steering semantics -
     stays out of Keybindings, which is for rebinding). `Pin context usage breakdown` used to sit here and now
-    lives in **Customization › Layout › Conversation** - it places a panel rather than changing what
+    lives in **Appearance › Layout › Conversation** - it places a panel rather than changing what
     the composer does.
     - **Default permission mode** is no longer here: the row moved to
       Permissions ▸ Modes; its search vocabulary moved with it. General keeps
@@ -2244,7 +2244,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`,
       hidden in the mobile app - see "Two different mobile questions"). The
       two resource-visibility toggles that used to sit beside it are gone. Both
-      answers now come from ONE switch, Customization ▸ Layout ▸ Usage and resources ▸ Resource monitor
+      answers now come from ONE switch, Appearance ▸ Layout ▸ Usage and resources ▸ Resource monitor
       ▸ Shown (L-48, L-60): off means no status-bar segment, no header button,
       no sidebar or task-navigator chips, and no `resources.subscribe` stream
       at all. The sidebar chips have no control of their own and never moved
@@ -2596,7 +2596,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   to all categories, including browsers; browser-specific controls live in
   Browser. `settings-enum-select.tsx` supplies the shared accessible select.
   Existing store keys and their legacy migrations remain unchanged.
-- `Customization` (`panels/appearance-settings-panel.tsx`, `/settings/appearance`)
+- `Appearance` (`panels/appearance-settings-panel.tsx`, `/settings/appearance`)
   has three tabs and a master-detail section list (`settings-master-detail.tsx`).
   Look holds Theme, Text and size, Motion and pointer, and Icon colors;
   Layout holds Layout presets, Task tabs, Sidebar, Conversation, Agent, Composer,
@@ -5196,7 +5196,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
         the page and keeps the edit and the drafts already taken:
         - leaving Permissions for another section, as Judge's own "Open
           Providers" link does
-        - the theme editor (Customization ▸ Look ▸ Theme ▸ Create theme), which flips the
+        - the theme editor (Appearance ▸ Look ▸ Theme ▸ Create theme), which flips the
           modal to non-modal, and Radix remounts the modal's content
         - widening a window past the phone width, which turns the phone's
           Settings page into the modal
@@ -5762,7 +5762,7 @@ aria-live="polite"` carrying the equivalent text for
       renders with `role="alert"`, so the failure state reaches assistive tech
       the same instant it reaches the eye. A ghost `RotateCcw` reset button
       occupies the same reserved `size-7` left gutter as the font-size rows in
-      Customization, appears whenever the ACTIVE DRAFT differs from the default -
+      Appearance, appears whenever the ACTIVE DRAFT differs from the default -
       not just the saved value, so it stays available to cancel a pending or
       invalid in-progress edit even before anything has been committed - and
       on click cancels any pending debounce, writes the default immediately,

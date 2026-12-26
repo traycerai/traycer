@@ -61,7 +61,7 @@ const TAB_DETAILS: Readonly<Record<AppearanceTabId, string>> = {
 };
 
 /**
- * Customization: three tabs, and in each a list of sections beside the
+ * Appearance: three tabs, and in each a list of sections beside the
  * open one (`MasterDetailSections`), so a person goes to the few settings they
  * came to change.
  */

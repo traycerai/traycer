@@ -728,6 +728,11 @@ describe("closing the Settings overlay over a populated strip", () => {
 
     history.back();
 
-    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    const { drafts } = useLandingDraftStore.getState();
+    expect(drafts).toHaveLength(1);
+    expect(history.currentPathname()).toBe(draftPathname(drafts[0].id));
+    expect(focusedRefKey()).toBe(
+      tabRefKey({ kind: "draft", id: drafts[0].id }),
+    );
   });
 });

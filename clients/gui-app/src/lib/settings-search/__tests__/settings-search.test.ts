@@ -418,7 +418,7 @@ describe("settings search", () => {
     );
   });
 
-  it("lands wallpaper-effect vocabulary on the Start page group, not the Customization page", () => {
+  it("lands wallpaper-effect vocabulary on the Start page group, not the Appearance page", () => {
     // These rows contribute to the Start page group. They used to contribute
     // to the page, so a search opened Appearance on Themes, where none of
     // them is.
@@ -509,8 +509,8 @@ describe("settings search", () => {
       expect(regionsFor("access", MOBILE)).not.toContain("access");
     });
 
-    it("finds the page by appearance, a word its name does not carry", () => {
-      expect(labelsFor("appearance", DESKTOP)).toContain("Customization");
+    it("finds the Appearance page by its previous name", () => {
+      expect(labelsFor("customization", DESKTOP)).toContain("Appearance");
     });
 
     it("answers layout with Layout presets, before the rows that share the word", () => {

@@ -1902,7 +1902,7 @@ export class TabNavigationController {
     const routed = routedTabTarget(location.pathname);
     if (routed === null) {
       if (isLandingPath(location.pathname)) {
-        if (historyStep) this.resolveSteppedLanding();
+        if (historyStep) this.resolveSteppedLanding(location, navigate);
         return;
       }
       this.issueLandingCorrection(location, navigate);
@@ -2301,8 +2301,11 @@ export class TabNavigationController {
    * that draft instead of stacking a new draft per press; only a session that
    * has never had one mints, through the same activation `/draft/new` runs.
    */
-  private resolveSteppedLanding(): void {
-    this.activateExternalTarget({
+  private resolveSteppedLanding(
+    location: TabNavigationLocation,
+    navigate: NavigateFn,
+  ): void {
+    const activation = this.activateExternalTarget({
       kind: "draft",
       draftId: resumableLandingDraftId(),
       // Same as `/draft/new`: a minted draft reads its settings from the
@@ -2310,6 +2313,8 @@ export class TabNavigationController {
       settings: null,
       create: true,
     });
+    // Desktop can only persist a populated strip at its backing tab's URL.
+    if (activation !== null) this.issueLandingCorrection(location, navigate);
   }
 
   private resolveDraftEntry(
