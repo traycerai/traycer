@@ -67,17 +67,24 @@ function InstalledSkillsOn(props: {
         hosts.some((other) => other.hostId !== host.hostId);
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-3">
-        <p className="max-w-[72ch] min-w-0 text-ui-sm text-pretty text-muted-foreground sm:flex-1">
-          Skills your providers read from folders on{" "}
-          {host === null || picks ? "a computer" : host.name}, outside of
-          projects. Traycer lists them and changes none.
-        </p>
+      <p className="max-w-[72ch] min-w-0 text-ui-sm text-pretty text-muted-foreground">
+        Skills your providers read from folders on{" "}
+        {host === null || picks ? "a computer" : host.name}, outside of
+        projects. Traycer lists them and changes none.
+      </p>
+      {/* The picker stands beside the table's search and is not part of it:
+          the table goes while another computer is read, and the picker that
+          has the keyboard then has to stay. */}
+      <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-4">
         {picks ? <InstalledComputerPicker scope={scope} hosts={hosts} /> : null}
+        <HostScopeGate
+          scope={scope}
+          skeleton={<Reading />}
+          loading={<Reading />}
+        >
+          <ComputerSkills scope={scope} />
+        </HostScopeGate>
       </div>
-      <HostScopeGate scope={scope} skeleton={<Reading />} loading={<Reading />}>
-        <ComputerSkills scope={scope} />
-      </HostScopeGate>
     </div>
   );
 }

@@ -41,7 +41,7 @@ export function InstalledComputerPicker(props: {
               hostId: null,
             }),
         }}
-        surface="field"
+        surface="toolbar"
         intent="view"
         consequence={{ heading: "Show skills on", hint: "" }}
         disabled={false}

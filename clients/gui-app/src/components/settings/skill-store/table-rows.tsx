@@ -22,8 +22,6 @@ export function TableRowsTools<Row>(props: {
   readonly table: TableRows<Row>;
   readonly searchLabel: string;
   readonly countedAs: CountedAs;
-  /** What stands before the search; null for nothing. */
-  readonly before: ReactNode;
   /** What stands in the right corner, after the count; null for nothing. */
   readonly after: ReactNode;
 }): ReactNode {
@@ -31,7 +29,6 @@ export function TableRowsTools<Row>(props: {
   return (
     <>
       <TableToolbar>
-        {props.before}
         <TableSearch
           field={table.searchField}
           label={props.searchLabel}

@@ -153,7 +153,6 @@ function HistoryTable(props: {
         table={table}
         searchLabel="Search history"
         countedAs={{ one: "entry", many: "entries" }}
-        before={null}
         after={null}
       />
       <TableBox label="History" rowCount={table.rowCount}>

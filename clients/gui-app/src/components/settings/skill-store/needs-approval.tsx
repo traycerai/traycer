@@ -277,7 +277,6 @@ function WaitingTable(props: {
         table={table}
         searchLabel="Search changes"
         countedAs={{ one: "skill", many: "skills" }}
-        before={null}
         after={
           decides && chosen.length === 0 && table.shown.length > 0
             ? review(table.shown)

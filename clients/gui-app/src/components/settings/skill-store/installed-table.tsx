@@ -40,6 +40,7 @@ const COLUMNS_UNDER_PROVIDERS: TableColumns = {
   count: 2,
 };
 
+/** The table, a line of its own under its search, beside which the computer's picker has room. */
 export function InstalledTable(props: {
   readonly skills: readonly InstalledSkill[];
 }): ReactNode {
@@ -57,43 +58,48 @@ export function InstalledTable(props: {
     : ["Skill", "Found by", "Folder"];
   return (
     <>
-      <TableRowsTools
-        table={table}
-        searchLabel="Search installed skills"
-        countedAs={{ one: "skill", many: "skills" }}
-        before={null}
-        after={null}
-      />
-      <TableBox label="Installed skills" rowCount={table.rowCount}>
-        <div className="@max-xl/skills:sr-only">
-          <TableHeads columns={columns}>
-            {heads.map((head) => (
-              <span key={head} role="columnheader">
-                {head}
-              </span>
-            ))}
-          </TableHeads>
-        </div>
-        {/* Narrow, only a screen reader has the heads, so the line over what comes first goes under the box's own. */}
-        <div className="@max-xl/skills:-mt-px">
-          <TableRowsBody
-            table={table}
-            columns={columns}
-            noneMatch="No skills match."
-            renderRow={(skill, rowIndex) => (
-              <InstalledRow
-                key={skill.path}
-                skill={skill}
-                rowIndex={rowIndex}
-                columns={columns}
-                foundBy={
-                  underProviders ? null : <FoundBy providers={skill.foundBy} />
-                }
-              />
-            )}
-          />
-        </div>
-      </TableBox>
+      <div className="flex min-w-0 basis-full flex-col gap-4 sm:flex-1">
+        <TableRowsTools
+          table={table}
+          searchLabel="Search installed skills"
+          countedAs={{ one: "skill", many: "skills" }}
+          after={null}
+        />
+      </div>
+      <div className="w-full">
+        <TableBox label="Installed skills" rowCount={table.rowCount}>
+          <div className="@max-xl/skills:sr-only">
+            <TableHeads columns={columns}>
+              {heads.map((head) => (
+                <span key={head} role="columnheader">
+                  {head}
+                </span>
+              ))}
+            </TableHeads>
+          </div>
+          {/* Narrow, only a screen reader has the heads, so the line over what comes first goes under the box's own. */}
+          <div className="@max-xl/skills:-mt-px">
+            <TableRowsBody
+              table={table}
+              columns={columns}
+              noneMatch="No skills match."
+              renderRow={(skill, rowIndex) => (
+                <InstalledRow
+                  key={skill.path}
+                  skill={skill}
+                  rowIndex={rowIndex}
+                  columns={columns}
+                  foundBy={
+                    underProviders ? null : (
+                      <FoundBy providers={skill.foundBy} />
+                    )
+                  }
+                />
+              )}
+            />
+          </div>
+        </TableBox>
+      </div>
     </>
   );
 }
