@@ -3,7 +3,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   useCloudChatList,
   useCloudChatViewerId,
@@ -15,13 +14,11 @@ import {
   type EnvironmentHostLists,
 } from "@/hooks/environment/use-environment-host-lists-query";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
-import { useHostEnvironmentBindings } from "@/hooks/environment/use-host-environment-bindings-query";
 import {
   useEpicCollaboratorsQuery,
   type EpicCollaboratorsView,
 } from "@/hooks/epics/use-epic-collaborators-query";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
-import { useHostLeases } from "@/hooks/host/use-host-lease";
 import {
   useTaskMoveSourceComputers,
   useTaskMoveTargetComputers,
@@ -82,7 +79,6 @@ function computeSourceLabels(input: {
   readonly teamHosts: ReadonlyArray<{ readonly hostId: string }> | null;
   readonly chats: ReadonlyArray<CloudChatSummary>;
   readonly direction: MoveInputs["direction"];
-  readonly viewerUserId: string;
   readonly environmentId: string;
   readonly sourceTeamHosts: ReadonlyArray<EnvironmentHostSummary>;
   readonly names: ReadonlyMap<string, string>;
@@ -91,10 +87,7 @@ function computeSourceLabels(input: {
   return sourceLabelsOf({
     chats: input.chats,
     direction: input.direction,
-    destinationOwnerId:
-      input.direction === "team-to-person"
-        ? input.viewerUserId
-        : input.environmentId,
+    destinationOwnerId: input.environmentId,
     sourceTeamHosts: input.sourceTeamHosts,
     names: input.names,
   });
@@ -106,10 +99,7 @@ function computeSourceLabels(input: {
  * destination computers, destination secrets/connectors, active turns/shells,
  * and collaborator display names.
  */
-export function useTaskMoveReads(
-  target: TaskMoveDialogTarget,
-  toPerson: boolean,
-): {
+export function useTaskMoveReads(target: TaskMoveDialogTarget): {
   readonly inputs: MoveInputs;
   readonly loading: boolean;
   readonly recheckingSources: boolean;
@@ -123,8 +113,8 @@ export function useTaskMoveReads(
     taskId: target.taskId,
     enabled: true,
   });
-  const viewerUserId = useCloudChatViewerId();
-  const owner = useTaskMoveOwner(target, toPerson);
+
+  const owner = useTaskMoveOwner(target);
   const { direction, names, teamHosts, sourceTeamHosts } = owner;
   const directory = useHostDirectoryList().data ?? [];
   const listedChats = chatList.data?.chats ?? NO_CHATS;
@@ -137,7 +127,6 @@ export function useTaskMoveReads(
     teamHosts,
     chats: listedChats,
     direction,
-    viewerUserId,
     environmentId: target.environmentId,
     sourceTeamHosts,
     names,
@@ -154,13 +143,9 @@ export function useTaskMoveReads(
     askedHostIds,
   );
   const targets = useTaskMoveTargetComputers(teamHosts ?? EMPTY_HOSTS);
-  const local = useComputersNotInPersonal(
-    direction === "team-to-person" && targets.length === 0,
-    directory,
-  );
   const destinationSetup = useTaskMoveDestinationSetup({
     environmentId: target.environmentId,
-    destinationKind: toPerson ? "personal" : "team",
+    destinationKind: "team",
     enabled: true,
   });
   const activityTiers = useRegisteredEpicAgentActivityTiers(target.taskId);
@@ -177,10 +162,8 @@ export function useTaskMoveReads(
     chats,
     sources,
     targets,
-    viewerUserId,
     preview: null,
     names,
-    notInPersonal: local.labels,
     activeTurnChatIds,
     runningShellChatIds,
     destinationAccess: destinationSetup.access,
@@ -188,8 +171,7 @@ export function useTaskMoveReads(
     secretsReachComputers: destinationSetup.secretsReachComputers,
     destinationConnectors: destinationSetup.connectors,
   };
-  const waiting =
-    chatList.data === undefined || sourceLabels === null || !local.answered;
+  const waiting = chatList.data === undefined || sourceLabels === null;
   const failed = owner.failed || readGaveUp(chatList);
   return {
     inputs,
@@ -216,40 +198,6 @@ function runningManagedShellChatIds(taskId: string): ReadonlySet<string> {
     if (hasShell) running.add(handle.chatId);
   }
   return running;
-}
-
-function useComputersNotInPersonal(
-  asked: boolean,
-  directory: ReadonlyArray<HostDirectoryEntry>,
-): { readonly labels: ReadonlyArray<string>; readonly answered: boolean } {
-  const leases = useHostLeases();
-  const on = new Set(
-    leases
-      .filter(
-        (lease) => lease.status === "ready" || lease.status === "degraded",
-      )
-      .map((lease) => lease.hostId),
-  );
-  const computers = asked
-    ? directory.filter((entry) => entry.kind !== "pool" && on.has(entry.hostId))
-    : [];
-  const bindings = useHostEnvironmentBindings(
-    computers.map((entry) => entry.hostId),
-    asked,
-  );
-  const local = new Set(bindings.ownSettingsHostIds);
-  const failed = new Set(bindings.failedHostIds);
-  return {
-    labels: computers
-      .filter((entry) => local.has(entry.hostId))
-      .map((entry) => entry.label),
-    answered: computers.every(
-      (entry) =>
-        local.has(entry.hostId) ||
-        failed.has(entry.hostId) ||
-        bindings.byHostId.has(entry.hostId),
-    ),
-  };
 }
 
 function resolveOwnerHostState(input: {
@@ -297,10 +245,7 @@ function resolveOwnerHostState(input: {
   };
 }
 
-function useTaskMoveOwner(
-  target: TaskMoveDialogTarget,
-  toPerson: boolean,
-): {
+function useTaskMoveOwner(target: TaskMoveDialogTarget): {
   readonly direction: MoveDirection;
   readonly names: ReadonlyMap<string, string>;
   readonly teamHosts: ReadonlyArray<EnvironmentHostSummary> | null;
@@ -323,7 +268,6 @@ function useTaskMoveOwner(
   const { direction, sourceEnvironmentId, outsideOwner } = ownerOf(
     collaborators.data,
     environmentList?.environments,
-    toPerson,
   );
   const listedEnvironmentIds =
     sourceEnvironmentId === null
@@ -399,7 +343,6 @@ type Environments = EnvironmentListResponseV11["environments"];
 function ownerOf(
   collaborators: EpicCollaboratorsView | undefined,
   environmentList: Environments | undefined,
-  toPerson: boolean,
 ): {
   readonly direction: MoveDirection;
   readonly sourceEnvironmentId: string | null;
@@ -417,9 +360,6 @@ function ownerOf(
     environmentList !== undefined &&
     sourceTeamId !== null &&
     sourceEnvironmentId === null;
-  if (toPerson) {
-    return { direction: "team-to-person", sourceEnvironmentId, outsideOwner };
-  }
   return {
     direction: sourceTeamId === null ? "personal-to-team" : "team-to-team",
     sourceEnvironmentId,

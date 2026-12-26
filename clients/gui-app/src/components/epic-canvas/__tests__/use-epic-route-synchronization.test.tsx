@@ -135,6 +135,9 @@ import {
 import {
   attachChatLookupSender,
   ensureChatsHeld,
+  subscribeChatLookups,
+  chatLookupVerdict,
+  chatLookupRevision,
   noteChatListAnswered,
 } from "@/lib/chats/ensure-chats-held";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
@@ -6399,6 +6402,7 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
             seq: 0,
             viewerGeneration: 0,
           },
+          refusesChatRow: () => false,
           applyChatRowsReadById: takeRows,
         };
         return state;
@@ -6421,7 +6425,7 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
     resetStores();
   });
 
-  /** The tabs, with their chats wanted as `useTabChatLookups` wants them. */
+  /** The tabs, with their chats wanted as `useHoldTaskChats` wants them. */
   function openTabs(...tabs: readonly EpicCanvasTileRef[]): void {
     setSinglePaneCanvas(PANE, tabs, tabs[0].instanceId);
     mounted.push(
@@ -6450,31 +6454,42 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
       .mocked(testState.canvasStore.closeCanvasTab)
       .mock.calls.map((call) => String(call[2]));
 
-  /** Lets an answer already given be taken and swept on. */
-  async function taken(): Promise<void> {
-    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
-  }
-
-  function answerWith(reply: LookupReply): void {
-    computer.answer = () => reply;
-  }
-
-  function holdAnswers(): (reply: LookupReply) => Promise<void> {
-    let release: (reply: LookupReply) => void = () => undefined;
+  /**
+   * Holds each read until it is released. A release ends once the reader has
+   * taken that answer, and what follows from it has been swept.
+   */
+  function holdAnswers(): (
+    reply: LookupReply | Promise<LookupReply>,
+  ) => Promise<void> {
+    let give: (reply: LookupReply | Promise<LookupReply>) => void = () =>
+      undefined;
     computer.answer = () =>
       new Promise<LookupReply>((resolve) => {
-        release = resolve;
+        give = resolve;
       });
     return async (reply) => {
-      release(reply);
-      await taken();
+      const session = openTaskHandle();
+      const before = chatLookupRevision(session);
+      await act(
+        () =>
+          new Promise<void>((resolve) => {
+            const off = subscribeChatLookups(session, () => {
+              if (chatLookupRevision(session) === before) return;
+              off();
+              resolve();
+            });
+            give(reply);
+          }),
+      );
     };
   }
 
   const read = async (count: number): Promise<void> => {
     await waitFor(() => expect(computer.requests).toHaveLength(count));
-    await taken();
   };
+
+  const verdict = (chatId: string) =>
+    chatLookupVerdict(openTaskHandle(), chatId, LOOKUP_HOST_ID);
 
   it("keeps the tab until the read by id answers, and closes it on absent", async () => {
     const release = holdAnswers();
@@ -6506,21 +6521,22 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
   });
 
   it("keeps an undecided chat's tab, and closes it when a moved stamp leads to absent", async () => {
-    answerWith(rowsAnswer({ undecided: ["left-out"], absent: ["control"] }));
-    noteChatListAnswered(openTaskHandle(), STAMP, true);
+    const release = holdAnswers();
+    noteChatListAnswered(openTaskHandle(), STAMP, []);
     openTabs(
       chatTile("left-out", LOOKUP_HOST_ID),
       chatTile("control", LOOKUP_HOST_ID),
     );
     mountSweep();
     await read(1);
+    await release(rowsAnswer({ undecided: ["left-out"], absent: ["control"] }));
     expect(closed()).not.toContain("inst-left-out");
-    answerWith(rowsAnswer({ absent: ["left-out"] }));
 
     act(() => {
-      noteChatListAnswered(openTaskHandle(), { ...STAMP, revision: 4 }, false);
+      noteChatListAnswered(openTaskHandle(), { ...STAMP, revision: 4 }, null);
     });
     await read(2);
+    await release(rowsAnswer({ absent: ["left-out"] }));
 
     expect(closed()).toContain("inst-left-out");
   });
@@ -6585,31 +6601,39 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
     "keeps both on absent while the cloud list %s",
     async (_label, arrange) => {
       arrange();
+      const release = holdAnswers();
       openAndSaved();
 
       mountSweep();
       await read(1);
+      await release(rowsAnswer({ absent: ["left-out"] }));
 
+      expect(verdict("left-out")).toBe("absent");
       expect(closed()).toEqual([]);
       expect(saved()).toEqual(["inst-closed-copy"]);
     },
   );
 
   it.each([
-    ["undecided", () => rowsAnswer({ undecided: ["left-out"] })],
+    [
+      "undecided",
+      "undecided",
+      () => Promise.resolve(rowsAnswer({ undecided: ["left-out"] })),
+    ],
     [
       "a failed read",
-      (): LookupReply => {
-        throw lookupFailure("FORBIDDEN");
-      },
+      "failed",
+      () => Promise.reject(lookupFailure("FORBIDDEN")),
     ],
-  ])("keeps both on %s", async (_label, answer) => {
-    computer.answer = answer;
+  ])("keeps both on %s", async (_label, kind, answer) => {
+    const release = holdAnswers();
     openAndSaved();
 
     mountSweep();
     await read(1);
+    await release(answer());
 
+    expect(verdict("left-out")).toBe(kind);
     expect(closed()).toEqual([]);
     expect(saved()).toEqual(["inst-closed-copy"]);
   });
@@ -6883,6 +6907,7 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
 
   it("reads no chat for an artifact link while its pin is pending", async () => {
     testState.useRealResolver = true;
+    const release = holdAnswers();
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "queued" });
     const session = indexSessionOnLane(EPIC_ID, lane);
     mounted.push(() => session.dispose());
@@ -6901,11 +6926,18 @@ describe("useEpicRouteSynchronization - chats the task's list leaves out", () =>
     await waitFor(() =>
       expect(indexPinOf(session.store.getState(), "linked")).not.toBeNull(),
     );
-    await taken();
-    expect(computer.requests).toEqual([]);
+    mounted.push(
+      ensureChatsHeld(openTaskHandle(), ["control"], LOOKUP_HOST_ID),
+    );
+    await read(1);
+    await release(rowsAnswer({ absent: ["control"] }));
+    expect(verdict("control")).toBe("absent");
+    expect(computer.asked()).toEqual([["control"]]);
 
     act(() => lane.flush());
 
-    await waitFor(() => expect(computer.asked()).toEqual([["linked"]]));
+    await waitFor(() =>
+      expect(computer.asked()).toEqual([["control"], ["linked"]]),
+    );
   });
 });

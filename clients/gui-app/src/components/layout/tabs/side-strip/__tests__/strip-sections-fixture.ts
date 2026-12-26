@@ -69,6 +69,11 @@ export function cloudRow(input: {
     | {
         readonly kind: "approval.requested" | "interview.requested";
         readonly agentTitle: string;
+        /** The bot the asking chat is a worker of, as its row states it. */
+        readonly workerBot?: {
+          readonly chatId: string;
+          readonly title: string;
+        };
       }
     | { readonly kind: "agent.stopped"; readonly failed: boolean };
 }): HostNotificationsCloudFeedRowV17 {
@@ -105,6 +110,15 @@ export function cloudRow(input: {
       presentation,
     };
   }
+  const sender =
+    entry.workerBot === undefined
+      ? {}
+      : {
+          sender: {
+            chatKind: "agent" as const,
+            bot: { ...entry.workerBot, appearance: null },
+          },
+        };
   return {
     entryId,
     originHostId: "host-a",
@@ -124,6 +138,7 @@ export function cloudRow(input: {
               chatTitle: entry.agentTitle,
               taskTitle: epicId,
               approvalId: entryId,
+              ...sender,
             }
           : {
               kind: "interview",
@@ -132,6 +147,7 @@ export function cloudRow(input: {
               chatTitle: entry.agentTitle,
               taskTitle: epicId,
               interviewBlockId: "block-1",
+              ...sender,
             },
     },
     presentation: { epicTitle: epicId, chatTitle: entry.agentTitle },

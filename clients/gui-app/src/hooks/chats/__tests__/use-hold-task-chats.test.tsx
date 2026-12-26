@@ -1,12 +1,14 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import { useTabChatLookups } from "@/hooks/chats/use-tab-chat-lookups";
+import { useHoldTaskChats } from "@/hooks/chats/use-hold-task-chats";
 import {
   LOOKUP_EPIC_ID,
   LOOKUP_HOST_ID,
   LOOKUP_VIEWER,
   lookupComputer,
+  lookupRow,
   negotiateChatList,
   openLookupSession,
   rowsAnswer,
@@ -15,8 +17,11 @@ import {
 } from "@/lib/chats/__tests__/chat-lookup-fixture";
 import {
   attachChatLookupSender,
+  chatWantSeq,
   noteChatListAnswered,
+  rowsBesideList,
 } from "@/lib/chats/ensure-chats-held";
+import { noteRecordStream } from "@/lib/chats/record-stream-coverage";
 import {
   recordClosedHeaderTab,
   resetTabRecoveryHistory,
@@ -60,6 +65,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
+  noteRecordStream(LOOKUP_HOST_ID, false);
   detach();
   session.dispose();
   resetNegotiatedManifests();
@@ -107,7 +113,7 @@ function save(epicId: string, ...tiles: readonly EpicCanvasTileRef[]): void {
 
 /** Mounts the hook and lets what it wants be asked for. */
 async function mountLookups() {
-  const hook = renderHook(() => useTabChatLookups(LOOKUP_EPIC_ID));
+  const hook = renderHook(() => useHoldTaskChats(session));
   await act(async () => {
     await Promise.resolve();
   });
@@ -118,7 +124,7 @@ function asked(): string[] {
   return computer.asked().flat().sort();
 }
 
-describe("useTabChatLookups", () => {
+describe("useHoldTaskChats", () => {
   it("reads the chats of the task's tabs, open, closed and saved", async () => {
     const store = useEpicCanvasStore.getState();
     const tabId = store.openEpicTab(LOOKUP_EPIC_ID, "Task");
@@ -142,12 +148,12 @@ describe("useTabChatLookups", () => {
 
     await mountLookups();
 
-    expect(asked()).toEqual(["closed", "open", "saved"]);
+    expect(asked()).toEqual(["closed", "elsewhere", "open", "saved"]);
   });
 
   it("wants them no longer once unmounted", async () => {
     computer.answer = (ids) => rowsAnswer({ undecided: [...ids] });
-    noteChatListAnswered(session, STAMP, true);
+    noteChatListAnswered(session, STAMP, []);
     const store = useEpicCanvasStore.getState();
     store.openTileInTab(
       store.openEpicTab(LOOKUP_EPIC_ID, "Task"),
@@ -157,19 +163,103 @@ describe("useTabChatLookups", () => {
     hook.unmount();
 
     await act(async () => {
-      noteChatListAnswered(session, { ...STAMP, revision: 4 }, false);
+      noteChatListAnswered(session, { ...STAMP, revision: 4 }, null);
       await Promise.resolve();
     });
 
     expect(asked()).toEqual(["open"]);
   });
+});
 
-  it("reads nothing outside a task", async () => {
-    mounted.session = null;
-    save(LOOKUP_EPIC_ID, chatTile("saved"));
+describe("useHoldTaskChats, the chats above a named one", () => {
+  const agentUnder = (chatId: string, parentChatId: string) =>
+    lookupRow(chatId, {
+      chatKind: "agent",
+      parentChatId,
+      parentKind: "chat",
+    });
 
-    await mountLookups();
+  /** A tab of `chatId`, which the task's list has answered with `listed`. */
+  async function openTabOf(chatId: string, listed: ChatRecordSummaryV116[]) {
+    await act(async () => {
+      session.store.getState().applyChatRecords(listed, null);
+      await session.flush();
+    });
+    const store = useEpicCanvasStore.getState();
+    store.openTileInTab(
+      store.openEpicTab(LOOKUP_EPIC_ID, "Task"),
+      chatTile(chatId),
+    );
+    return mountLookups();
+  }
+
+  it("ends on a chain that comes back to itself", async () => {
+    await openTabOf("a", [agentUnder("a", "b"), agentUnder("b", "a")]);
 
     expect(asked()).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a bot",
+      lookupRow("top", {
+        chatKind: "bot",
+        parentChatId: "beyond",
+        parentKind: "chat",
+      }),
+    ],
+    [
+      "a thread",
+      lookupRow("top", {
+        chatKind: "thread",
+        threadOf: "beyond",
+        parentChatId: "beyond",
+        parentKind: "chat",
+      }),
+    ],
+    [
+      "an artifact's chat",
+      lookupRow("top", {
+        chatKind: "agent",
+        parentChatId: "beyond",
+        parentKind: "artifact",
+      }),
+    ],
+  ])("wants nothing above %s", async (_label, top) => {
+    await openTabOf("w", [agentUnder("w", "top"), top]);
+
+    expect(asked()).toEqual([]);
+  });
+
+  it("goes on wanting every level once all are held", async () => {
+    const chain = [
+      agentUnder("w3", "w2"),
+      agentUnder("w2", "w1"),
+      agentUnder("w1", "bot"),
+    ];
+    computer.answer = (ids) =>
+      rowsAnswer({ chats: chain.filter((row) => ids.includes(row.chatId)) });
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    noteChatListAnswered(session, STAMP, []);
+    await openTabOf("w3", [lookupRow("bot", { chatKind: "bot" })]);
+    await vi.waitFor(() => {
+      expect(session.store.getState().chats.allIds).toHaveLength(4);
+    });
+    const read = asked();
+
+    for (let poll = 0; poll < 2; poll += 1) {
+      const sent = {
+        wantSeq: chatWantSeq(session),
+        refsSeq: session.store.getState().chatRecordRefs.seq,
+      };
+      expect(rowsBesideList(session, null, sent).ended).toEqual([]);
+      await act(async () => {
+        noteChatListAnswered(session, STAMP, null);
+        await Promise.resolve();
+      });
+    }
+
+    expect(read).toEqual(["w1", "w2", "w3"]);
+    expect(asked()).toEqual(read);
   });
 });

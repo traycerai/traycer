@@ -973,6 +973,7 @@ import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicListHtmlArtifactVersionsV10 } from "@traycer/protocol/host/epic/html-artifact-versions";
 import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
+import { epicReadDeletedChatsV10 } from "@traycer/protocol/host/epic/deleted-chats";
 import {
   chatMcpAppCallToolV10,
   chatMcpAppReadResourceV10,
@@ -1043,10 +1044,13 @@ import {
   epicGetTaskContextsV17,
   epicGetTaskContextsUpgradeV15ToV16,
   epicGetTaskContextsUpgradeV16ToV17,
+  epicGetArtifactShareV10,
   epicGrantAccessV10,
   epicGrantAccessV11,
   epicGrantAccessUpgradeV10ToV11,
+  epicChatBackupStatusUpgradeV10ToV11,
   epicChatBackupStatusV10,
+  epicChatBackupStatusV11,
   epicChatReplicaReadV10,
   epicListChatRecordsV17,
   epicListChatRecordsV18,
@@ -1071,6 +1075,8 @@ import {
   epicListChatRecordsV116,
   epicListChatRecordsUpgradeV116ToV117,
   epicListChatRecordsV117,
+  epicListChatRecordsUpgradeV117ToV118,
+  epicListChatRecordsV118,
   epicSetChatAppearanceV10,
   epicSetChatDescriptionV10,
   epicReadThreadStartsUpgradeV10ToV11,
@@ -1174,6 +1180,7 @@ import {
   epicSubscribeV14,
   epicSubscribeV15,
   epicSubscribeV16,
+  epicUpdateArtifactShareV10,
   epicUpdateArtifactStatusV10,
   epicUpdateTitleV10,
   epicArtifactVersionsListV10,
@@ -1319,6 +1326,7 @@ import {
   browserScreencastV211,
   browserScreencastV212,
   browserScreencastV213,
+  browserScreencastV214,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1636,6 +1644,7 @@ import {
   hostChatRecordsSubscribeV113,
   hostChatRecordsSubscribeV114,
   hostChatRecordsSubscribeV115,
+  hostChatRecordsSubscribeV116,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -11057,6 +11066,32 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "epic.getArtifactShare": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicGetArtifactShareV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "epic.updateArtifactShare": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicUpdateArtifactShareV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.createCommentThread": {
     degrade: { kind: "unsupported" },
     1: {
@@ -11512,6 +11547,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
     },
     degrade: { kind: "unsupported" },
   },
+  "epic.readDeletedChats": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: epicReadDeletedChatsV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
   "epic.readCloudChatPart": {
     1: {
       latestMinor: 0,
@@ -11610,13 +11658,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // Optional local observability. Older hosts omit the quiet sidebar signal;
   // there is no cloud fallback because publication lag belongs to the machine
   // whose durable store and publisher are being compared.
+  // @1.1 names only the chats that are behind or halted, and says when each was
+  // last written (`updatedAt`).
   "epic.chatBackupStatus": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicChatBackupStatusV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicChatBackupStatusV11,
+          upgradeFromPreviousVersion: epicChatBackupStatusUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -11662,9 +11716,11 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // required); a @1.15 peer's rows upgrade with `unconfirmed`.
   // @1.17 adds the request's `select`, which reads chats by id, and the reply
   // arm that answers it.
+  // @1.18 adds the select of the list without agents, and `appliedSelect` on
+  // the reply that answers it.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 17,
+      latestMinor: 18,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11720,6 +11776,12 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           // 1.17 caller can send: an older caller's request upgrades with none,
           // and is answered `snapshot` or `unchanged`.
           responseGrowthProjectionGated: true,
+        },
+        18: {
+          contract: epicListChatRecordsV118,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV117ToV118,
+          // No `responseGrowthProjectionGated`: `appliedSelect` answers a
+          // select that only a 1.18 caller can send.
         },
       },
       downgradePathsFromLatest: {},
@@ -17614,7 +17676,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -17644,6 +17706,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         11: { contract: browserScreencastV211 },
         12: { contract: browserScreencastV212 },
         13: { contract: browserScreencastV213 },
+        14: { contract: browserScreencastV214 },
       },
     },
   },
@@ -17998,9 +18061,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // evidence of writing without a known time.
   // @1.15 says what the chat's parent is (`parentKind`, required), a key an
   // older subscriber's schema strips.
+  // @1.16 states the stamp of the list without agents beside the whole list's,
+  // and `evicted` on the row, each a key an older subscriber's schema strips.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 15,
+      latestMinor: 16,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -18016,6 +18081,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         13: { contract: hostChatRecordsSubscribeV113 },
         14: { contract: hostChatRecordsSubscribeV114 },
         15: { contract: hostChatRecordsSubscribeV115 },
+        16: { contract: hostChatRecordsSubscribeV116 },
       },
     },
   },

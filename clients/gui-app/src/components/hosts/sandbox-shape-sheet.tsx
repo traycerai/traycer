@@ -6,7 +6,7 @@ import type {
   SandboxOs,
   SandboxShapeRung,
 } from "@traycer/protocol/host/sandbox-control";
-import { AddCreditsLink } from "@/components/composer/consequences-block";
+import { AddCreditsLink } from "@/components/composer/add-credits-link";
 import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
 import { SandboxSizeOption } from "@/components/hosts/sandbox-size-option";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -49,7 +49,9 @@ import {
   type SandboxPeriodKind,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
-  consequenceClauses,
+  shapeDisclosures,
+  priceClause,
+  type ShapeSheetContext,
   defaultShapeRung,
   rememberedOrConfigurationStageShape,
   selectableStageRungs,
@@ -62,8 +64,6 @@ import {
   stageProviderForShape,
   stageQuotedSize,
   stageRungForSize,
-  type ConsequenceClauseKind,
-  type ConsequencesInput,
   type SandboxConfigurationDefaults,
   type StageConfiguration,
   type StagePrice,
@@ -92,24 +92,10 @@ import { cn } from "@/lib/utils";
 const MB_PER_GIB = 1024;
 const NAME_MAX_LENGTH = 191;
 
-/** The block's sentences this dialog says under its title, in order. */
-const DISCLOSURES: readonly ConsequenceClauseKind[] = [
-  "team",
-  "audience",
-  "reach",
-  "move",
-];
-
-/** What the sheet repeats of the block: everything but what it computes. */
-export type ShapeSheetContext = Pick<
-  ConsequencesInput,
-  "audience" | "reachHost" | "unmovedComputer"
->;
-
 /**
  * The New row's gear (and the staged chip's): the staged create's shape,
- * name, region and idle and resting periods, with what it costs and the
- * consequences block repeated. `Use these settings` writes the stage and the
+ * name, region and idle and resting periods, costs and access.
+ * `Use these settings` writes the stage and the
  * person's remembered pick for this configuration; nothing is created, and
  * the configuration's shared defaults are never written from here.
  */
@@ -598,17 +584,13 @@ function ShapeSheetForm(props: {
   const price = stagePrice(catalogue, shape ?? offeredShape);
   const balance = stageBalanceMc(user, configuration, teamBalanceMc);
   const needsCredits = stageNeedsCredits(balance, price);
-  const clauses = consequenceClauses({
+  const cost = priceClause({
     configuration,
     price,
     needsCredits,
-    billingStarted: false,
     shortfallMc: stageCreditShortfallMc(balance, price),
-    ...props.context,
   });
-  const disclosures = DISCLOSURES.flatMap((kind) =>
-    clauses.filter((clause) => clause.kind === kind),
-  );
+  const disclosures = shapeDisclosures(configuration, props.context);
   const readiness = (
     <SizeReadiness
       configuration={configuration}
@@ -629,12 +611,12 @@ function ShapeSheetForm(props: {
       <div className={cn(ROWS_CLASS, disclosures.length > 0 && "-mt-3")}>
         {disclosures.length === 0 ? null : (
           <div className="col-span-full flex flex-col gap-1 pb-1">
-            {disclosures.map((clause) => (
+            {disclosures.map((text) => (
               <p
-                key={clause.kind}
+                key={text}
                 className="text-ui-sm leading-relaxed text-muted-foreground"
               >
-                {clause.text}
+                {text}
               </p>
             ))}
           </div>
@@ -748,9 +730,7 @@ function ShapeSheetForm(props: {
                   : "text-muted-foreground",
               )}
             >
-              <span>
-                {clauses.find((clause) => clause.kind === "price")?.text}
-              </span>
+              <span>{cost}</span>
               {needsCredits ? (
                 <AddCreditsLink
                   configuration={configuration}

@@ -10,7 +10,7 @@ import type { CourierThreadMarks } from "@/components/courier/courier-thread-mar
 import {
   ChatUnreadScope,
   CourierThreadProvider,
-  type CourierUnreadLine,
+  type CourierUnreadReport,
 } from "@/components/courier/courier-thread-provider";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
@@ -66,7 +66,7 @@ const session = openStoreForTest({
   writeCommand: null,
 });
 
-const report = vi.fn<(line: CourierUnreadLine | null) => void>();
+const report = vi.fn<(report: CourierUnreadReport) => void>();
 
 function tree(messages: ReadonlyArray<ChatMessage>, shown: boolean): ReactNode {
   return (

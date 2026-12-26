@@ -1004,6 +1004,7 @@ describe("RunnerIpcBridge", () => {
           // The voice routes, for the same CORS reason.
           RunnerHostInvoke.getVoiceAvailability,
           RunnerHostInvoke.mintVoiceSession,
+          RunnerHostInvoke.answerVoiceCard,
           RunnerHostInvoke.endVoiceSession,
           RunnerHostInvoke.setVoiceSessionLive,
           RunnerHostInvoke.setVoiceSessionIndicator,

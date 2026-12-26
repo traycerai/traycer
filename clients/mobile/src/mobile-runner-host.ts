@@ -239,9 +239,12 @@ import {
   type NotificationEntryStatesFetchResult,
 } from "@traycer-clients/shared/host-client/notification-entry-states";
 import {
+  voiceSessionsAnswerViaHttp,
   voiceSessionsAvailabilityViaHttp,
   voiceSessionsEndViaHttp,
   voiceSessionsMintViaHttp,
+  type VoiceAnswerFetchResult,
+  type VoiceAnswerRequest,
   type VoiceAvailabilityFetchResult,
   type VoiceSessionEndFetchResult,
   type VoiceSessionIndicator,
@@ -1597,6 +1600,20 @@ export class MobileRunnerHost implements IRunnerHost {
       this.serverBaseUrl,
       bearerToken,
       await this.iapProxyToken(),
+      request,
+    );
+  }
+
+  async answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult> {
+    return voiceSessionsAnswerViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      await this.iapProxyToken(),
+      voiceSessionId,
       request,
     );
   }
