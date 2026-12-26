@@ -609,6 +609,9 @@ export function useEpicSyncChatRecords(
       return dispatch;
     },
     mapResponse: ({ response, requestContext }) => {
+      if (response.kind === "rows") {
+        throw new Error("A read of the chat list was answered by id.");
+      }
       nextRecordAnswerSequence += 1;
       const context = requestContext ?? null;
       const version = answerVersion(context, hostId);
