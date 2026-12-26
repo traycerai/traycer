@@ -1,5 +1,10 @@
-import { useCallback, useRef, useState, type RefObject } from "react";
-import { flushSync } from "react-dom";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import {
   focusInGraph,
   graphTileOf,
@@ -32,6 +37,7 @@ export function useCommGraphDetail(
 ): CommGraphDetailSelection {
   const [detail, setDetail] = useState<CommGraphDetail | null>(null);
   const openerRef = useRef<Element | null>(null);
+  const isClosingRef = useRef(false);
 
   const open = useCallback((next: CommGraphDetail, opener: Element | null) => {
     openerRef.current = opener;
@@ -53,12 +59,17 @@ export function useCommGraphDetail(
     [open],
   );
   const closeDetail = useCallback(() => {
-    // A canvas the panel covered can take the focus only once the panel is gone.
-    flushSync(() => setDetail(null));
-    if (canvas.current === null) return;
+    isClosingRef.current = true;
+    setDetail(null);
+  }, []);
+  // A canvas the panel covered can take the focus only once the panel is gone.
+  useLayoutEffect(() => {
+    const isClosing = isClosingRef.current;
+    isClosingRef.current = false;
+    if (!isClosing || detail !== null || canvas.current === null) return;
     if (document.activeElement !== document.body) return;
     focusInGraph(graphTileOf(canvas.current), [openerRef.current]);
-  }, [canvas]);
+  }, [canvas, detail]);
 
   return { detail, pressDetail, showDetail, closeDetail };
 }
