@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { settle } from "./support/chat-scroll-oracle";
 import { fixture } from "./support/fixtures";
+import { installFrameReader } from "./support/painted-frames";
 
 /**
  * A bot's chat that comes on screen with replies the person has not seen: the
@@ -371,3 +372,52 @@ for (const width of [390, 900]) {
     await loadEarlierReplies(page, 1);
   });
 }
+
+test("folding earlier skills keeps both replies under New still in every paint", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, LONG_CHAT + "&mixedSends");
+  await page.waitForFunction(
+    () =>
+      "__chatScrollProbe" in window &&
+      window.__chatScrollProbe.windowState()?.skeletonComplete,
+  );
+  await page.evaluate(() => {
+    window.__chatScrollProbe.holdRanges();
+    window.__chatScrollProbe.mountNow();
+  });
+  await expectLandedOnNewLine(page);
+  const skills = page.locator("[data-courier-skill-line]");
+  await expect(skills.filter({ hasText: "notes-484" })).toHaveCount(1);
+  await installFrameReader(page);
+  const shifts = await page.evaluate(async () => {
+    // The first reply loses its divider. The second must not spend a frame
+    // below a gap while the list catches up to the first reply's new height.
+    const tops = () =>
+      [485, 486].map(
+        (id) =>
+          document
+            .querySelector(
+              `[data-row-key="assistant:turn-bot-send-${String(id)}"] p`,
+            )
+            ?.getBoundingClientRect().top ?? NaN,
+      );
+    const before = tops();
+    const frames: number[] = [];
+    const stop = window.__inEveryFrame((frame) => {
+      frames[frame] = Math.max(
+        ...tops().map((y, i) => Math.abs(y - before[i])),
+      );
+    });
+    const probe = window.__chatScrollProbe;
+    probe.releaseRanges();
+    probe.holdRanges();
+    for (let i = 0; i < 16; i++) await new Promise(requestAnimationFrame);
+    stop();
+    return frames.slice(1);
+  });
+  await expect(skills.filter({ hasText: "5 skills" }).first()).toBeAttached();
+  expect(shifts.length).toBeGreaterThan(1);
+  expect(Math.max(...shifts)).toBeLessThanOrEqual(1);
+});

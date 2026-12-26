@@ -8104,6 +8104,22 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     lastUnreadLineRef.current = unreadLine;
     const { rowKey } = unreadLine;
     if (previous?.showing === unreadLine.showing) {
+      // When New moves to an older page the former row shrinks immediately.
+      // Legend List defers web shrink measurements by a frame, leaving a gap
+      // below that row. Publish its new size in this same layout pass.
+      const list = chatTimelineRef.current;
+      if (previous.rowKey !== rowKey && list !== null) {
+        const state = list.getState();
+        const index = state.indexByKey(previous.rowKey);
+        const row: unknown =
+          index === undefined ? null : state.elementAtIndex(index);
+        if (row instanceof HTMLElement) {
+          const { height, width } = row.getBoundingClientRect();
+          if (height > 0 && width > 0)
+            list.setItemSize(previous.rowKey, { height, width });
+        }
+      }
+
       // A page arriving before the opening decision can refine its target.
       // Once placed, following each earlier divider would load another page
       // and pull the reader backwards again. Only the chip can take them there.
