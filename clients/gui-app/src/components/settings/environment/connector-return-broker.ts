@@ -1,3 +1,5 @@
+import { teamsConnectionKey } from "@/hooks/environment/use-teams-connection";
+import type { TeamsConnection } from "@traycer/protocol/environment/connector-teams-app";
 import {
   onConnectorServicesRead,
   pollConnectorServices,
@@ -142,6 +144,8 @@ interface GithubTarget {
 
 /** The bot that a trip to Discord's page completes. */
 export interface DiscordTrip {
+  /** Settings remembers which servers already had this bot before the press. */
+  readonly priorServers?: ReadonlyMap<string, boolean>;
   readonly bot: ConnectorBotKey;
   readonly waitingId: string;
   /** Its name on the page. */
@@ -485,8 +489,33 @@ async function restoreRecord(
     app,
   );
   spendRetries(key);
+  owners.get(key)?.remove();
   owners.set(key, owner);
   await owner.restore(record);
+}
+
+/** The offer records the state before Connect, including after a restart. */
+function firstConnection(
+  origin: Origin,
+  { part, offer }: Attempt["selection"],
+) {
+  if (part === "person") return false;
+  if (
+    part === "tools"
+      ? offer.tools === "connected"
+      : offer.events === "connected"
+  )
+    return false;
+  switch (origin.kind) {
+    case "teams":
+      return origin.botAddress === null && origin.approval === "full";
+    case "service":
+      return !origin.reconnect && !origin.person && origin.discord === null;
+    case "github":
+      return !origin.trip.linkId && !origin.trip.accountLogin;
+    case "custom":
+      return false;
+  }
 }
 
 /**
@@ -1281,42 +1310,70 @@ class Connection {
   private watchService(attempt: Attempt): void {
     this.stopReadingServices?.();
     this.stopReadingServices = undefined;
-    const { catalogueId, offer, part } = attempt.selection;
+    const { catalogueId } = attempt.selection;
     const { origin } = this.subject;
+    if (catalogueId === null || !firstConnection(origin, attempt.selection))
+      return;
+    const { client, scope } = this.app;
+    const teamsKey = teamsConnectionKey(this.environmentId, scope.userId);
     if (
-      catalogueId === null ||
-      part === "person" ||
-      origin.kind === "teams" ||
-      (origin.kind === "service" &&
-        (origin.person || origin.discord !== null)) ||
-      (origin.kind === "github" &&
-        (origin.trip.linkId || origin.trip.accountLogin)) ||
-      (part === "tools"
-        ? offer.tools === "connected"
-        : offer.events === "connected")
+      origin.kind === "teams" &&
+      client.getQueryData<TeamsConnection>(teamsKey)?.state === "connected"
     )
       return;
 
-    this.stopReadingServices = onConnectorServicesRead(
+    const connected = () => {
+      if (!this.live() || this.cancelling) return;
+      if (
+        this.view.state.kind === "failed" ||
+        this.view.state.kind === "rereading"
+      ) {
+        this.remove();
+      } else if (
+        this.attempt === attempt &&
+        this.view.state.kind === "waiting" &&
+        !this.view.busy
+      ) {
+        this.end("connected");
+      }
+    };
+    const stopList = onConnectorServicesRead(
       (client, environment, viewer, services) => {
         if (
           client !== this.app.client ||
           environment !== this.environmentId ||
-          viewer !== this.app.scope.userId ||
-          !this.live() ||
-          this.attempt !== attempt ||
-          this.view.state.kind !== "waiting" ||
-          this.view.busy ||
-          this.cancelling
+          viewer !== this.app.scope.userId
         )
           return;
         const row = services.connectors.find(
           (service) => service.catalogueId === catalogueId,
         );
-        if (row && connectorServiceConnection(row) === "connected")
-          this.end("connected");
+        if (row && connectorServiceConnection(row) === "connected") connected();
       },
     );
+    // Teams' own apps have their own read under the services key.
+    const cache = client.getQueryCache();
+    const stopTeams =
+      catalogueId === "teams"
+        ? cache.subscribe((event) => {
+            if (
+              event.type !== "updated" ||
+              event.action.type !== "success" ||
+              event.action.manual
+            )
+              return;
+            if (
+              event.query === cache.find({ queryKey: teamsKey, exact: true }) &&
+              client.getQueryData<TeamsConnection>(teamsKey)?.state ===
+                "connected"
+            )
+              connected();
+          })
+        : undefined;
+    this.stopReadingServices = () => {
+      stopList();
+      stopTeams?.();
+    };
   }
 
   private retain(attempt: Attempt): void {
@@ -1336,9 +1393,11 @@ class Connection {
     this.inherited = null;
     publish();
   }
-  private forget(): void {
-    this.stopReadingServices?.();
-    this.stopReadingServices = undefined;
+  private forget(keepWatching: boolean): void {
+    if (!keepWatching) {
+      this.stopReadingServices?.();
+      this.stopReadingServices = undefined;
+    }
     window.clearTimeout(this.recheck);
     window.clearTimeout(this.retirement);
     this.retirement = undefined;
@@ -1499,7 +1558,7 @@ class Connection {
   }
   remove(): void {
     if (owners.get(this.key) !== this) return;
-    this.forget();
+    this.forget(false);
     this.firstAttemptId = null;
     this.queuedReceipt = null;
     owners.delete(this.key);
@@ -1520,7 +1579,9 @@ class Connection {
     const teams = attempt?.provider === "teams";
     if (attempt) this.rememberEnded(attempt, attempt.expiresAtMs);
     if (this.gaveWay()) return;
-    this.forget();
+    // The credential and retry timer end here. The failure line remains
+    // until dismissed or a fresh read shows the service has connected.
+    this.forget(true);
     this.queuedReceipt = null;
     let line: string;
     if (this.github) line = githubRefusalLine(code, failure, this.boundLogin);
@@ -1865,7 +1926,7 @@ class Connection {
     )
       return false;
     const attempt: Attempt = { ...first, ...next, phaseId: null, copies: 0 };
-    this.forget();
+    this.forget(false);
     this.queuedReceipt = null;
     this.retain(attempt);
     this.firstAttemptId ??= first.attemptId;
@@ -2004,7 +2065,7 @@ class Connection {
       const next = unifiedConnectStep(continuation);
       if (next.kind === "start") {
         this.firstAttemptId = null;
-        this.forget();
+        this.forget(false);
         this.queuedReceipt = null;
         this.prepared = false;
         this.second = true;
@@ -2818,6 +2879,18 @@ export function returnActions(view: ReturnView) {
     return owner?.live() && owner.view.phase === view.phase ? owner : null;
   };
   return {
+    /** A Discord add visible on the server needs no second add from this page. */
+    discordArrived: () => {
+      const owner = current();
+      if (
+        owner?.view === view &&
+        view.discord?.serverId === null &&
+        !view.busy &&
+        !view.cancelling &&
+        (view.state.kind === "waiting" || view.state.kind === "failed")
+      )
+        owner.remove();
+    },
     cancel: () => current()?.cancel(),
     cancelAndWait: (): Promise<boolean> => {
       const owner = current();
@@ -2892,6 +2965,7 @@ function beginOwner(
   run: (owner: Connection) => Promise<void>,
 ): Promise<void> {
   spendRetries(owner.key);
+  owners.get(owner.key)?.remove();
   owners.set(owner.key, owner);
   publish();
   return runConnectorOperation(app.client, () => run(owner));

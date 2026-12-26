@@ -22,6 +22,7 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
+import { teamsConnectionKey } from "@/hooks/environment/use-teams-connection";
 import { authnMcpServer } from "./team-environment-cloud-handlers";
 import { declaredServer } from "./mcp-skills-test-support";
 import {
@@ -5111,8 +5112,9 @@ describe("Try again after the app restarted", () => {
     service: EnvironmentConnectorSummary,
     part: "events" | "combined",
     events: "connected" | "disconnected",
+    statusResult: unknown,
   ) {
-    const test = harness({ row: service, statusResult: DENIED });
+    const test = harness({ row: service, statusResult });
     const saved = slackRecord(ATTEMPT_ID, expiry());
     test.store.records.set(ATTEMPT_ID, {
       ...saved,
@@ -5138,20 +5140,33 @@ describe("Try again after the app restarted", () => {
   ] as const)(
     "starts a reconnect again though Slack reads as connected: $part",
     async ({ part, service }) => {
-      const test = await retried(service, part, "connected");
+      const test = await retried(service, part, "connected", DENIED);
 
       await waitForBroker(() => expect(sentTo(test, "/start")).toHaveLength(1));
       expect(sentTo(test, "/prepare")).toHaveLength(1);
     },
   );
 
-  it("starts nothing for a first connection that has happened since", async () => {
-    const test = await retried(BOTS, "events", "disconnected");
+  it.each([
+    { name: "failed", result: DENIED },
+    {
+      name: "expired",
+      result: {
+        kind: "refused",
+        code: "connector_state_expired",
+        reason: null,
+      },
+    },
+  ])(
+    "lets a fresh first connection replace a $name plain attempt",
+    async ({ result }) => {
+      const test = await retried(BOTS, "events", "disconnected", result);
 
-    expect(sentTo(test, "/prepare")).toEqual([]);
-    expect(sentTo(test, "/start")).toEqual([]);
-    expect(returnView(key)).toBeNull();
-  });
+      expect(sentTo(test, "/prepare")).toEqual([]);
+      expect(sentTo(test, "/start")).toEqual([]);
+      expect(returnView(key)).toBeNull();
+    },
+  );
 });
 
 describe("waiting bots and followers on an open attempt", () => {
@@ -5671,6 +5686,36 @@ describe("a trip for bots' own Teams apps", () => {
     );
     expect(sentTo(test, "/prepare")).toEqual([]);
   });
+
+  it.each([
+    { from: "Settings", botAddress: null },
+    { from: "a bot", botAddress: BOT_ADDRESS },
+  ])(
+    "reconciles a fresh Teams connection with the trip from $from",
+    async ({ botAddress }) => {
+      const { test, press } = teamsTrip(true, { kind: "waiting" });
+      await beginConnector(
+        { ...press, target: { kind: "teams", approval: "full", botAddress } },
+        test.runtime,
+      );
+      expect(returnView(TEAMS_KEY)?.state.kind).toBe("waiting");
+
+      await test.runtime.client.fetchQuery({
+        queryKey: teamsConnectionKey(ENVIRONMENT_ID, VIEWER_ID),
+        queryFn: () =>
+          Promise.resolve({
+            state: "connected",
+            access: "full",
+            organization: "Contoso",
+            fullAsked: null,
+            signIn: null,
+          }),
+      });
+
+      if (botAddress === null) expect(returnView(TEAMS_KEY)).toBeNull();
+      else expect(returnView(TEAMS_KEY)?.state.kind).toBe("waiting");
+    },
+  );
 
   it.each([
     {

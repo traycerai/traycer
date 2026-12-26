@@ -527,6 +527,32 @@ describe("connecting Discord from the list", () => {
     });
   });
 
+  it("shows only the connected server after a first trip expires in the background", async () => {
+    await mountPage("editor");
+
+    choose(connectorsNamed("Discord")[0], "Connect");
+    await pickBot("Checkout Reviewer");
+    await waitFor(() => expect(discordPage.starts).toHaveLength(1));
+    const { trip } = discordPage.starts[0];
+
+    // Discord is connected outside this window while its first Connect trip
+    // is still open. The failed trip is what the window learns on its next
+    // background check; there is no focus-driven refresh here.
+    discord.join(ACME, 1, {});
+    discordPage.attempt = {
+      ...failedTrip({ discord: trip }),
+      failure: {
+        code: "connector_state_expired",
+        reason: null,
+        approvalUrl: null,
+      },
+    };
+    act(() => discordPage.starts[0].onEnd("attempt_failed"));
+
+    await rowSaying("Connected · Acme HQ · 1 bot");
+    expect(standings()).toEqual(["Connected · Acme HQ · 1 bot"]);
+  });
+
   it("stores the picture of a bot whose task is not open, then adds it", async () => {
     discord.join(ACME, 1, {});
     const appearance = {
