@@ -74,6 +74,7 @@ interface DeriveOverrides {
   readonly overrideClient: HostClient<HostRpcRegistry> | null | undefined;
   readonly hasRequestAuthority: boolean | undefined;
   readonly listsResolved: boolean | undefined;
+  readonly awaitsFirstListing: boolean | undefined;
 }
 
 function derive(overrides: Partial<DeriveOverrides>): HostScopeStatus {
@@ -88,6 +89,7 @@ function derive(overrides: Partial<DeriveOverrides>): HostScopeStatus {
     hasRequestAuthority: overrides.hasRequestAuthority ?? true,
     listsResolved: overrides.listsResolved ?? true,
     listedOffline: false,
+    awaitsFirstListing: overrides.awaitsFirstListing ?? false,
   });
 }
 

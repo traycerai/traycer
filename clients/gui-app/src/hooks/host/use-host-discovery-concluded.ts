@@ -65,6 +65,20 @@ export function useHostDiscoveryFailed(): boolean {
   return useDirectoryFlag(binding?.directory ?? null, failedOf);
 }
 
+/**
+ * Whether this shell still waits for its first list of computers
+ * (`HostDirectoryService.awaitsFirstListing()`). Until it arrives, a computer
+ * that is missing or reads offline is not known to be either.
+ */
+export function useAwaitsFirstListing(): boolean {
+  const binding = useHostBinding();
+  return useDirectoryFlag(binding?.directory ?? null, awaitsFirstListingOf);
+}
+
+function awaitsFirstListingOf(directory: HostDirectoryService): boolean {
+  return directory.awaitsFirstListing();
+}
+
 function concludedOf(directory: HostDirectoryService): boolean {
   return directory.hasConcludedDiscovery();
 }

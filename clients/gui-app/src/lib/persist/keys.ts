@@ -145,6 +145,11 @@ export const draftPlaceKey = (
 export const lastLocalHostIdKey = (): string =>
   persistKey("last-local-host-id");
 
+// The account's computers as last listed, for a shell with no local host
+// (remembered-hosts.ts). Scoped: the rows are one account's.
+export const rememberedHostsKey = (identity: string): string =>
+  scopedPersistKey("remembered-hosts", scopeBucket(identity));
+
 // The installed mobile app's window identity (browser-tab-identity.ts).
 // Identity-free like the key above: it names the device, not who is signed in,
 // the way a desktop window's bridge id does.
