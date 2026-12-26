@@ -9,6 +9,7 @@ import {
 } from "react";
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
 import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
 import {
@@ -20,11 +21,17 @@ import {
   TaskPanelDrawerContext,
   TaskPanelDrawerFrontItemsContext,
 } from "@/components/task-bots/task-panel/task-panel-drawer-context";
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import {
+  Sheet,
+  SheetContent,
+  SheetRegionContent,
+  SheetTitle,
+} from "@/components/ui/sheet";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipsOnVisibleFocusContext } from "@/components/ui/tooltip-wrapper";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
@@ -35,6 +42,11 @@ import {
   drawerPanelForTaskPanelView,
   useTaskPanelStore,
 } from "@/stores/task-bots/task-panel-store";
+
+export interface TaskPanelDrawerRegion {
+  readonly container: HTMLElement | null;
+  readonly side: EdgeSide;
+}
 
 interface MobileTaskPanelDrawerProps {
   readonly epicId: string;
@@ -60,29 +72,39 @@ interface MobileTaskPanelDrawerProps {
     readonly hostId: string;
     readonly instanceId: string;
   } | null;
+  /**
+   * When set (desktop side-by-side view), the drawer portals into this task's
+   * own container region instead of the full window, sliding from `side` over
+   * only that task pane.
+   */
+  readonly region?: TaskPanelDrawerRegion;
 }
 
 /**
- * The task's panel on a phone: the desktop's "In this task" panel, as it is,
- * in a drawer from the right over the task. It opens wherever the desktop
- * opens the panel (`showTaskPanel`), and closes on its own close, a tap beside
- * it, once something it opened takes the screen, and once another task does.
- * Its menu also switches the chat behind it to or from Detailed view, and
- * closes the drawer on it so the person sees the chat change.
+ * The task's panel as a modal drawer: the "In this task" panel in a drawer
+ * over the task (from the window edge on mobile, or scoped in front of the
+ * task pane in desktop side-by-side view). It opens wherever the app opens
+ * the panel (`showTaskPanel`, shortcut, or trigger button), and closes on its
+ * own close, a click beside it, once something it opened takes the screen, and
+ * once the task leaves view.
  */
 export function MobileTaskPanelDrawer(
   props: MobileTaskPanelDrawerProps,
 ): ReactNode {
-  // The sheet portals out of the task's box, so a task kept mounted behind
-  // another would otherwise draw its panel over that one.
-  const presented = useTabPresented(props.tabId);
+  // In mobile mode the sheet portals out of the task's box to document.body,
+  // so only the focused tab presents it. In side-by-side mode both halves of
+  // the split are visible on screen simultaneously, so presentation follows
+  // pane visibility and closes whenever the split group leaves view.
+  const tabPresented = useTabPresented(props.tabId);
+  const paneVisible = usePaneVisible();
+  const presented = props.region !== undefined ? paneVisible : tabPresented;
   return presented ? <PresentedTaskPanelDrawer {...props} /> : null;
 }
 
 function PresentedTaskPanelDrawer(
   props: MobileTaskPanelDrawerProps,
 ): ReactNode {
-  const { epicId, tabId, slot, frontChat } = props;
+  const { epicId, tabId, slot, frontChat, region } = props;
   const open = useMobileTaskPanelStore(
     (state) =>
       state.openTabId === tabId && (state.openedFrom ?? "primary") === slot,
@@ -125,6 +147,78 @@ function PresentedTaskPanelDrawer(
   const [content, setContent] = useState<HTMLDivElement | null>(null);
   // On a phone's side the keyboard leaves room for the list alone.
   const typing = useKeyboardFocusLayoutWithin(content);
+
+  const sharedContentProps = {
+    "data-testid": "mobile-task-panel-drawer",
+    inert: readOnly,
+    ref: setContent,
+    // Escape in a text field with text in it is the field's: it clears
+    // the field, and the drawer stays. Radix hears the key on the document
+    // before the field does, so the field cannot stop it on its own.
+    onEscapeKeyDown: (event: KeyboardEvent) => {
+      if (isFieldWithText(event.target)) event.preventDefault();
+    },
+    // The drawer itself takes the focus: the first control in it is the
+    // panel's menu, whose tooltip would open with the drawer.
+    onOpenAutoFocus: (event: Event) => {
+      if (content === null) return;
+      event.preventDefault();
+      content.focus({ preventScroll: true });
+    },
+    onFocusReturnComplete: () => {
+      const then = afterClose.current;
+      afterClose.current = null;
+      then?.();
+    },
+  };
+
+  const body = (
+    <>
+      <SheetTitle className="sr-only">In this task</SheetTitle>
+      <TaskPanelDrawerContext value={close}>
+        <TaskPanelDrawerFrontItemsContext
+          value={
+            frontChat === null ? null : (
+              <DetailedViewMenuItem chat={frontChat} onSwitched={close} />
+            )
+          }
+        >
+          {/* A tap that closes a menu hands the focus back to its button,
+              whose label would open with it and stay up over the list. */}
+          <TooltipsOnVisibleFocusContext value>
+            {/* Not a column: its menus open under their buttons. */}
+            <ColumnEdgeContext.Provider value={null}>
+              <SidebarProvider
+                defaultOpen
+                // On mobile the keyboard covers the home indicator, whose room
+                // is then the list's.
+                className={
+                  region !== undefined
+                    ? "h-full min-h-0 w-full flex-col"
+                    : "h-full min-h-0 w-full flex-col mb-[max(0px,calc(var(--spacing-safe-bottom)-var(--keyboard-inset)))]"
+                }
+              >
+                <MobileTileOpenTargetContext value={pickTarget}>
+                  <TaskPanelDrawerCloseThenContext value={closeThen}>
+                    {sessionReady || handoff !== null ? (
+                      <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
+                    ) : (
+                      <TaskPanelLoading
+                        key={epicId}
+                        epicId={epicId}
+                        tabId={tabId}
+                      />
+                    )}
+                  </TaskPanelDrawerCloseThenContext>
+                </MobileTileOpenTargetContext>
+              </SidebarProvider>
+            </ColumnEdgeContext.Provider>
+          </TooltipsOnVisibleFocusContext>
+        </TaskPanelDrawerFrontItemsContext>
+      </TaskPanelDrawerContext>
+    </>
+  );
+
   return (
     <Sheet
       open={open}
@@ -132,73 +226,27 @@ function PresentedTaskPanelDrawer(
         setOpen(tabId, next);
       }}
     >
-      <SheetContent
-        side="right"
-        showCloseButton={false}
-        className="group/task-drawer gap-0 data-[side=right]:w-[87%]"
-        data-typing={typing}
-        data-testid="mobile-task-panel-drawer"
-        inert={readOnly}
-        data-mobile-shell-touch-scope=""
-        ref={setContent}
-        // Escape in a text field with text in it is the field's: it clears
-        // the field, and the drawer stays. Radix hears the key on the document
-        // before the field does, so the field cannot stop it on its own.
-        onEscapeKeyDown={(event) => {
-          if (isFieldWithText(event.target)) event.preventDefault();
-        }}
-        // The drawer itself takes the focus: the first control in it is the
-        // panel's menu, whose tooltip would open with the drawer.
-        onOpenAutoFocus={(event) => {
-          if (content === null) return;
-          event.preventDefault();
-          content.focus({ preventScroll: true });
-        }}
-        onFocusReturnComplete={() => {
-          const then = afterClose.current;
-          afterClose.current = null;
-          then?.();
-        }}
-      >
-        <SheetTitle className="sr-only">In this task</SheetTitle>
-        <TaskPanelDrawerContext value={close}>
-          <TaskPanelDrawerFrontItemsContext
-            value={
-              frontChat === null ? null : (
-                <DetailedViewMenuItem chat={frontChat} onSwitched={close} />
-              )
-            }
-          >
-            {/* A tap that closes a menu hands the focus back to its button,
-                whose label would open with it and stay up over the list. */}
-            <TooltipsOnVisibleFocusContext value>
-              {/* Not a column: its menus open under their buttons. */}
-              <ColumnEdgeContext.Provider value={null}>
-                <SidebarProvider
-                  defaultOpen
-                  // The keyboard covers the home indicator, whose room is then
-                  // the list's.
-                  className="h-full min-h-0 w-full flex-col mb-[max(0px,calc(var(--spacing-safe-bottom)-var(--keyboard-inset)))]"
-                >
-                  <MobileTileOpenTargetContext value={pickTarget}>
-                    <TaskPanelDrawerCloseThenContext value={closeThen}>
-                      {sessionReady || handoff !== null ? (
-                        <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
-                      ) : (
-                        <TaskPanelLoading
-                          key={epicId}
-                          epicId={epicId}
-                          tabId={tabId}
-                        />
-                      )}
-                    </TaskPanelDrawerCloseThenContext>
-                  </MobileTileOpenTargetContext>
-                </SidebarProvider>
-              </ColumnEdgeContext.Provider>
-            </TooltipsOnVisibleFocusContext>
-          </TaskPanelDrawerFrontItemsContext>
-        </TaskPanelDrawerContext>
-      </SheetContent>
+      {region !== undefined ? (
+        <SheetRegionContent
+          container={region.container}
+          side={region.side}
+          aria-describedby={undefined}
+          {...sharedContentProps}
+        >
+          {body}
+        </SheetRegionContent>
+      ) : (
+        <SheetContent
+          side="right"
+          showCloseButton={false}
+          className="group/task-drawer gap-0 data-[side=right]:w-[87%]"
+          data-typing={typing}
+          data-mobile-shell-touch-scope=""
+          {...sharedContentProps}
+        >
+          {body}
+        </SheetContent>
+      )}
     </Sheet>
   );
 }

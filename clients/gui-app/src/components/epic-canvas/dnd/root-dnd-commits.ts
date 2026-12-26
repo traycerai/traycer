@@ -105,6 +105,7 @@ import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { isAssistantTab } from "@/lib/bots-in-tasks/assistant-screen";
 import { copyEpicSidebarTabState } from "@/lib/epics/copy-epic-sidebar-tab-state";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
+import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 
 export interface ResolvedEpicCanvasDrop {
@@ -388,6 +389,16 @@ export function resolveCanvasDropPreview(
       index: getArtifactTabDropIndexFromPoint(target, targetRect, point.x) ?? 0,
     };
   }
+  if (
+    target.kind === "artifact-tab-group-body" &&
+    readEpicTabInTopLevelSplit(target.viewTabId)
+  ) {
+    return {
+      kind: "artifact-tab-group-body",
+      groupId: target.groupId,
+      position: "center",
+    };
+  }
   return getEpicCanvasDropPreview(
     target,
     targetRect,
@@ -517,7 +528,8 @@ function commitArtifactTabDrop(
   }
   if (
     preview.kind === "artifact-tab-group-body" &&
-    preview.position === "center"
+    (preview.position === "center" ||
+      readEpicTabInTopLevelSplit(source.viewTabId))
   ) {
     navigateNested(
       source.epicId,
