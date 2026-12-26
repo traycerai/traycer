@@ -15,7 +15,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useTaskListsThreads } from "@/hooks/epic/use-task-lists-threads";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { DEFAULT_SORT_MODE } from "@/lib/epic-sort";
 import {
@@ -41,9 +40,9 @@ function keepMenuOpen(event: Event): void {
 
 /**
  * The Bots panel's filter: the statuses to list, with none ticked for every
- * chat; where the task lists threads, which are listed under each bot, the
- * person's own or every one; and whether its archived bots are listed. A
- * stored "Archived only" reads as shown.
+ * chat; which threads are listed under each bot, the person's own or every
+ * one; and whether its archived bots are listed. A stored "Archived only"
+ * reads as shown.
  */
 function BotsFilterMenu(props: {
   readonly epicId: string;
@@ -57,7 +56,6 @@ function BotsFilterMenu(props: {
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const threadFilter = useTaskThreadFilter(tabId);
-  const listsThreads = useTaskListsThreads(epicId);
   const { counts, filter, setFilter } = use(AttentionContext);
   // A ticked status stays listed with no chat left in it, so it can be unticked.
   const listed = tones.filter(
@@ -101,34 +99,30 @@ function BotsFilterMenu(props: {
           );
         })}
         {listed.length === 0 ? null : <DropdownMenuSeparator />}
-        {listsThreads ? (
-          <>
-            <DropdownMenuRadioGroup
-              value={threadFilter}
-              onValueChange={(value) => {
-                if (value === "mine" || value === "all") {
-                  useTaskPanelStore.getState().setThreadFilter(tabId, value);
-                }
-              }}
-            >
-              <DropdownMenuRadioItem
-                value="mine"
-                onSelect={keepMenuOpen}
-                className={TOUCH_ROW_CLASS}
-              >
-                My threads
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem
-                value="all"
-                onSelect={keepMenuOpen}
-                className={TOUCH_ROW_CLASS}
-              >
-                All threads
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-          </>
-        ) : null}
+        <DropdownMenuRadioGroup
+          value={threadFilter}
+          onValueChange={(value) => {
+            if (value === "mine" || value === "all") {
+              useTaskPanelStore.getState().setThreadFilter(tabId, value);
+            }
+          }}
+        >
+          <DropdownMenuRadioItem
+            value="mine"
+            onSelect={keepMenuOpen}
+            className={TOUCH_ROW_CLASS}
+          >
+            My threads
+          </DropdownMenuRadioItem>
+          <DropdownMenuRadioItem
+            value="all"
+            onSelect={keepMenuOpen}
+            className={TOUCH_ROW_CLASS}
+          >
+            All threads
+          </DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
         <DropdownMenuCheckboxItem
           className={TOUCH_ROW_CLASS}
           checked={showArchived}
@@ -158,8 +152,7 @@ function BotsFilterMenu(props: {
 function useBotsFilterCount(epicId: string, tabId: string): number {
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const listsThreads = useTaskListsThreads(epicId);
-  const allThreads = useTaskThreadFilter(tabId) === "all" && listsThreads;
+  const allThreads = useTaskThreadFilter(tabId) === "all";
   const { filter } = use(AttentionContext);
   return filter.length + Number(showArchived) + Number(allThreads);
 }

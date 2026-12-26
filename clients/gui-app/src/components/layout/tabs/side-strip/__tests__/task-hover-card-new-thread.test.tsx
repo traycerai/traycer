@@ -458,23 +458,6 @@ describe("the hover card's links to the task's column panels", () => {
     expect(screen.getByText("Threads")).not.toBeNull();
   });
 
-  it.each([
-    { task: "an ordinary task", assistantTask: false },
-    { task: "the assistant task", assistantTask: true },
-  ])(
-    "offers New thread under a bot outside the assistant task alone: $task",
-    ({ assistantTask }) => {
-      assistant.task = assistantTask;
-      openTaskWithMoreBotsAndAThread();
-      renderCard(OPEN_TASK);
-
-      expect(screen.getByText("1 more bot")).not.toBeNull();
-      expect(
-        screen.queryAllByRole("button", { name: "New thread" }).length > 0,
-      ).toBe(!assistantTask);
-    },
-  );
-
   it("keeps every link when a stored layout hides Bots, which the rail always draws", () => {
     openTaskWithMoreBotsAndAThread();
     switchOff("railBots");

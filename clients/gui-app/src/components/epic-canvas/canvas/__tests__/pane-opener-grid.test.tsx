@@ -26,18 +26,8 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
 import { readSyncItems } from "@/lib/commands/__tests__/source-test-utils";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
-import {
-  chatProjection,
-  coolAllEpics,
-  warmEpic,
-} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import {
-  __getOpenEpicRegistryForTests,
-  EpicSessionContext,
-} from "@/lib/registries/epic-session-registry";
 import {
   backButton,
   resetOpenerFixture,
@@ -55,16 +45,6 @@ vi.mock("@/lib/commands/actions", async (importOriginal) => {
       spies.openTileIntoTargetGroup(args),
   };
 });
-
-const EPIC_ID = "epic-1";
-const assistant = vi.hoisted(() => ({ task: false }));
-vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/epic/use-is-assistant-task")
-  >()),
-  useIsAssistantTask: (epicId: string | null) =>
-    assistant.task && epicId === EPIC_ID,
-}));
 
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => "host-1",
@@ -96,18 +76,8 @@ vi.mock("@/lib/commands/registry", async () => {
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
 import { resetPaneOpenerFocusForTests } from "@/lib/canvas/focus-pane-opener";
 
-/** The task whose chats say whether there is a thread to list. */
-function InTask(props: { readonly children: ReactNode }): ReactNode {
-  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  return (
-    <EpicSessionContext value={handle}>{props.children}</EpicSessionContext>
-  );
-}
-
 afterEach(() => {
-  assistant.task = false;
   cleanup();
-  coolAllEpics();
   resetPaneOpenerFocusForTests();
   resetOpenerFixture();
   vi.useRealTimers();
@@ -136,8 +106,7 @@ describe("PaneOpener categorized root", () => {
 
   function renderRoot(tabId: string, groupId: string) {
     return render(
-      <PaneOpener epicId={EPIC_ID} tabId={tabId} groupId={groupId} active />,
-      { wrapper: InTask },
+      <PaneOpener epicId="epic-1" tabId={tabId} groupId={groupId} active />,
     );
   }
 
@@ -183,57 +152,6 @@ describe("PaneOpener categorized root", () => {
     expect(screen.queryByText("Agents")).toBeNull();
     expect(screen.queryByText("Agent office")).toBeNull();
   });
-
-  it.each([
-    {
-      task: "an ordinary task",
-      assistantTask: false,
-      threads: 0,
-      kindStated: true,
-    },
-    {
-      task: "the assistant task",
-      assistantTask: true,
-      threads: 0,
-      kindStated: true,
-    },
-    {
-      task: "the assistant task",
-      assistantTask: true,
-      threads: 1,
-      kindStated: true,
-    },
-    {
-      task: "the assistant task",
-      assistantTask: true,
-      threads: 1,
-      kindStated: false,
-    },
-  ])(
-    "lists Threads where the task lists threads: $task with $threads, kind stated: $kindStated",
-    ({ assistantTask, threads, kindStated }) => {
-      assistant.task = assistantTask;
-      warmEpic(
-        EPIC_ID,
-        threads === 0
-          ? []
-          : [
-              chatProjection(
-                "thread-1",
-                kindStated ? { chatKind: "thread" } : { threadOf: "bot-1" },
-              ),
-            ],
-      );
-
-      renderRoot("tab-threads", "group-threads");
-
-      expect(optionNames()).toEqual(
-        ROOT_ORDER.filter(
-          (name) => name !== "Threads" || !assistantTask || threads > 0,
-        ),
-      );
-    },
-  );
 
   it("ends Workspace at Artifacts, with nothing relocated, when recovery is unsupported", () => {
     spies.deletedArtifactsAvailable = false;
