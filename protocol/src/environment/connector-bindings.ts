@@ -172,6 +172,10 @@ export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
 /** Sent on the usage read by a caller that reads `more`, for the same reason. */
 export const CONNECTOR_USAGE_MORE_CAPABILITY = "connector-usage-more";
 
+/** Only callers that opt in can read the number of triggers Disconnect ends in Jira. */
+export const CONNECTOR_USAGE_JIRA_DISCONNECT_TRIGGERS_CAPABILITY =
+  "connector-usage-jira-disconnect-triggers";
+
 /** Sent on a bot's channels read by a caller that reads `mayChange`. */
 export const CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY =
   "connector-channels-may-change";
@@ -347,6 +351,8 @@ export const connectorUsageResponseSchema = lazySchema(() =>
   z.strictObject({
     environmentId: identifier,
     installs: z.array(usageInstall),
+    /** Running triggers that Disconnect ends in Jira. Absent when unknown. */
+    jiraDisconnectTriggers: z.number().int().nonnegative().optional(),
     /** The bots that have a webhook here. A webhook is a bot's, with no install. */
     webhooks: z
       .discriminatedUnion("complete", [

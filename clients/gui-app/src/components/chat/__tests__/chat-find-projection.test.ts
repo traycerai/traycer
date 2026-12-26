@@ -3012,6 +3012,40 @@ describe("chat find projection of what came from a place outside", () => {
     ).toContain("Priya Shah · acme/web #42");
   });
 
+  it("finds the full Jira post on a stamped permission card", () => {
+    const question = "Post on HELP-42?";
+    const text = "x".repeat(1_100) + " last line";
+    expect(
+      unitTexts({
+        ...makeMessage(2, "assistant"),
+        segments: [
+          {
+            id: "approval",
+            kind: "approval",
+            toolName: "mcp__traycer_a2a__traycer_post",
+            description: `${question}\n\n${text}`,
+            inputSummary: null,
+            inputDetail: null,
+            decision: null,
+            request: {
+              ...stampOf("post-request", null, null),
+              change: {
+                provider: "jira",
+                question,
+                subject: "HELP-42",
+                url: null,
+                always: {
+                  action: `public:12345:${"a".repeat(64)}`,
+                  label: "Always post",
+                },
+              },
+            },
+          },
+        ],
+      }),
+    ).toEqual([question, text]);
+  });
+
   it("reads what a request to hear more asks for", () => {
     expect(
       unitTexts({

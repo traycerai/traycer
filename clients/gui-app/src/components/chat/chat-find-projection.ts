@@ -737,7 +737,7 @@ function requestCard(
       texts:
         change === undefined
           ? permissionCardFindTexts(requestId, subject, settlement)
-          : changeCardFindTexts(requestId, change),
+          : changeCardFindTexts(requestId, change, subject),
     };
   }
   if (segment.kind === "file_change" && segment.request !== undefined) {

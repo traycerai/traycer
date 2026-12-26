@@ -32,6 +32,22 @@ const binding = {
 } as const;
 
 describe("connector binding wire schemas", () => {
+  it("reads a Jira disconnect count even without a shared installation", () => {
+    const usage = { environmentId: binding.environmentId, installs: [] };
+    for (const jiraDisconnectTriggers of [0, 3]) {
+      const answer = { ...usage, jiraDisconnectTriggers };
+      expect(connectorUsageResponseSchema.parse(answer)).toEqual(answer);
+    }
+    for (const jiraDisconnectTriggers of [-1, 1.5]) {
+      expect(
+        connectorUsageResponseSchema.safeParse({
+          ...usage,
+          jiraDisconnectTriggers,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
   it("distinguishes complete usage from unknown counts and rejects partial lists", () => {
     const {
       taskId,
