@@ -30,12 +30,11 @@ function renderRemoval(listed: boolean) {
     (props: { readonly listed: boolean }) =>
       tabRemoval(
         useArtifactTabAnswer(
-          { id: "doc", type: "spec" },
+          { id: "doc", instanceId: "doc-tab", type: "spec" },
           {
             isSelfDeleted: false,
             isPendingCreate: false,
             bodyHeld: false,
-            projectedPresent: props.listed,
           },
         ),
         !props.listed,

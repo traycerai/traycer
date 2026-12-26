@@ -3447,7 +3447,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isSelfDeleted,
     isPendingCreate,
     bodyHeld: heldRecordIds.has(activeTab.id),
-    projectedPresent: liveArtifact !== null,
   });
   const removal = tabRemoval(artifactTabAnswer, projectedRemoteDeleted);
   const isRemoteDeleted = removal === "deleted";

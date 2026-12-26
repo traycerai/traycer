@@ -50,16 +50,16 @@ const UNPROTECTED: ArtifactTabProtection = {
   isSelfDeleted: false,
   isPendingCreate: false,
   bodyHeld: false,
-  projectedPresent: false,
 };
 
 function Answer(props: {
   readonly id: string;
+  readonly instanceId: string;
   readonly type: TabKind;
   readonly protection: ArtifactTabProtection;
 }): ReactElement {
   const answer = useArtifactTabAnswer(
-    { id: props.id, type: props.type },
+    { id: props.id, instanceId: props.instanceId, type: props.type },
     props.protection,
   );
   return <p role="status">{String(answer)}</p>;
@@ -89,10 +89,31 @@ function renderAnswer(
 ): void {
   render(
     <InIndexLaneTask>
-      <Answer id={id} type={type} protection={protection} />
+      <Answer
+        id={id}
+        instanceId="artifact-tab"
+        type={type}
+        protection={protection}
+      />
     </InIndexLaneTask>,
   );
 }
+
+/** A phone slot keeps its body mounted as different tab instances take it. */
+function slot(tab: Pick<EpicCanvasTileRef, "id" | "instanceId" | "type">) {
+  return (
+    <InIndexLaneTask>
+      <Answer {...tab} protection={UNPROTECTED} />
+    </InIndexLaneTask>
+  );
+}
+
+const ARTIFACT_TAB = {
+  id: "doc",
+  instanceId: "first-tab",
+  type: "spec",
+} as const;
+const CHAT_TAB = { id: "chat", instanceId: "chat-tab", type: "chat" } as const;
 
 beforeEach(resetIndexLaneTask);
 afterEach(() => {
@@ -224,6 +245,58 @@ describe("useArtifactTabAnswer", () => {
     } finally {
       release();
     }
+  });
+
+  it("draws a second instance of the same artifact as pending in a reused slot", async () => {
+    const lane = indexLaneWith([entryOf("doc", {})]);
+    await attachIndexLane(lane);
+    const index =
+      getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
+    if (index === null) throw new Error("expected the active index");
+    const release = index.acquirePin("doc", "row");
+    try {
+      const { rerender } = render(slot(ARTIFACT_TAB));
+      await waitFor(() => expect(answer()).toBe("present"));
+      rerender(slot(CHAT_TAB));
+      expect(answer()).toBe("null");
+
+      act(() => {
+        lane.setIndexConfirmed(false);
+        lane.remove([markerOf("doc")]);
+        lane.mode = "queued";
+        lane.setIndexConfirmed(true);
+      });
+      expect(
+        getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID),
+      ).toBe(index);
+      expect(index.pinAnswerConfirmed("doc")).toBe(false);
+
+      rerender(slot({ ...ARTIFACT_TAB, instanceId: "second-tab" }));
+      expect(answer()).toBe("pending");
+
+      act(() => {
+        lane.mode = "sync";
+        lane.flush();
+      });
+      await waitFor(() => expect(answer()).toBe("deleted"));
+    } finally {
+      release();
+    }
+  });
+
+  it("draws the same instance's deleted notice when it returns to a reused slot during a hold", async () => {
+    const lane = indexLaneWith([entryOf("doc", {})]);
+    const { rerender } = render(slot(ARTIFACT_TAB));
+    await waitFor(() => expect(answer()).toBe("present"));
+    act(() => lane.remove([markerOf("doc")]));
+    await waitFor(() => expect(answer()).toBe("deleted"));
+
+    rerender(slot(CHAT_TAB));
+    expect(answer()).toBe("null");
+    act(() => lane.setIndexConfirmed(false));
+    rerender(slot(ARTIFACT_TAB));
+
+    expect(answer()).toBe("deleted");
   });
 
   it("answers nothing for a chat tab, which the projection decides, and takes no pin for it", async () => {

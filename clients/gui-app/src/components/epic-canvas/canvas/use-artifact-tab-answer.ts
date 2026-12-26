@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect } from "react";
 import { useIndexAuthorityEpoch } from "@/hooks/epic/use-drawn-index-answer";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
@@ -11,20 +11,13 @@ import {
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import {
-  useArtifactPinOn,
-  type ArtifactPinView,
-} from "@/stores/epics/artifact-index/use-artifact-pin";
+import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-
-type AnsweredPinState = Exclude<ArtifactPinView["state"], "pending">;
-
-interface TabPinAnswer {
-  readonly session: ArtifactIndexSession;
-  readonly epoch: string | null;
-  readonly id: string;
-  readonly state: AnsweredPinState;
-}
+import {
+  readDrawnTabPin,
+  rememberDrawnTabPin,
+  type AnsweredPinState,
+} from "@/stores/epics/canvas/artifact-tab-pin-cache";
 
 /**
  * What the task can confirm about a tab's artifact. A pending record cannot
@@ -40,7 +33,6 @@ export interface ArtifactTabProtection {
   readonly isPendingCreate: boolean;
   /** Its body is held for this user across a change of session. */
   readonly bodyHeld: boolean;
-  readonly projectedPresent: boolean;
 }
 
 /**
@@ -48,32 +40,29 @@ export interface ArtifactTabProtection {
  * projection can answer. A deletion marker ends a held body's protection.
  */
 export function useArtifactTabAnswer(
-  tab: Pick<EpicCanvasTileRef, "id" | "type">,
+  tab: Pick<EpicCanvasTileRef, "id" | "instanceId" | "type">,
   protection: ArtifactTabProtection,
 ): ArtifactTabAnswer | null {
   const isArtifact = isEpicArtifactKind(tab.type);
   const { pin, hasSource, confirmed } = useArtifactTabPin(
+    tab.instanceId,
     isArtifact ? tab.id : null,
   );
   const projected = useMaybeEpicStore(
     projectionDisplaysArtifactRecords,
     projectionDisplaysArtifactRecords(null),
   );
-  const shown = usePreviouslyShownArtifact(
-    tab.id,
-    isArtifact &&
-      (pin === "live" || (projected && protection.projectedPresent)),
-  );
   const whileLoading =
-    shown || protection.isPendingCreate || protection.bodyHeld
-      ? "present"
-      : "pending";
+    protection.isPendingCreate || protection.bodyHeld ? "present" : "pending";
   if (pin !== null) return answeredArtifactTab(pin, protection);
   if (!hasSource) return isArtifact && !projected ? whileLoading : null;
   return projected && confirmed ? "present" : whileLoading;
 }
 
-function useArtifactTabPin(id: string | null): {
+function useArtifactTabPin(
+  instanceId: string,
+  id: string | null,
+): {
   readonly pin: AnsweredPinState | null;
   readonly hasSource: boolean;
   readonly confirmed: boolean;
@@ -89,39 +78,29 @@ function useArtifactTabPin(id: string | null): {
   const state = view?.state;
   const pin = useDrawnTabPin(
     display,
+    instanceId,
     id,
     confirmed && state !== undefined && state !== "pending" ? state : null,
   );
   return { pin, hasSource: view !== null, confirmed };
 }
 
-/** Keeps a drawn answer while the same index is held or its pin is pending. */
+/** Keeps the same tab's answer while its display session is held. */
 function useDrawnTabPin(
   session: ArtifactIndexSession | null,
+  instanceId: string,
   id: string | null,
   state: AnsweredPinState | null,
 ): AnsweredPinState | null {
   const epoch = useIndexAuthorityEpoch(session);
-  const [held, setHeld] = useState<TabPinAnswer | null>(null);
-  const samePin =
-    held !== null &&
-    held.session === session &&
-    held.epoch === epoch &&
-    held.id === id;
-  const previous = samePin ? held.state : null;
-  if (session !== null && id !== null && state !== null) {
-    if (state !== previous) setHeld({ session, epoch, id, state });
-    return state;
-  }
-  if (!samePin && held !== null) setHeld(null);
-  return previous;
-}
+  useLayoutEffect(() => {
+    if (session !== null && id !== null && state !== null) {
+      rememberDrawnTabPin(instanceId, session, { epoch, id, state });
+    }
+  }, [session, instanceId, epoch, id, state]);
 
-/** A warm tab keeps its tile across the handoff between record sources. */
-function usePreviouslyShownArtifact(id: string, present: boolean): boolean {
-  const [lastPresent, setLastPresent] = useState<string | null>(null);
-  if (present && lastPresent !== id) setLastPresent(id);
-  return present || lastPresent === id;
+  if (session === null || id === null) return null;
+  return state ?? readDrawnTabPin(instanceId, session, epoch, id);
 }
 
 function answeredArtifactTab(
