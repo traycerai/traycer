@@ -67,6 +67,12 @@ export interface CommGraphKnownAgents {
    */
   readonly nodes: ReadonlyArray<CommGraphAgentNode>;
   /**
+   * The ones of `nodes` that can have a place: whoever has a record, or a card
+   * on a message of the picture. With a card on older messages alone an agent
+   * has none, or a position would show others once those are held.
+   */
+  readonly placeableNodes: ReadonlyArray<CommGraphAgentNode>;
+  /**
    * The ones drawn only while a message drawn names them: the workers, and
    * whoever the app holds no record of.
    */
@@ -372,5 +378,9 @@ export function useCommGraphKnownAgents(
     ),
     sameIds,
   );
-  return { nodes, namedOnlyIds, foreignEndOf };
+  const placeableNodes = useMemo(
+    () => nodes.filter((node) => localIds.has(node.id)),
+    [localIds, nodes],
+  );
+  return { nodes, placeableNodes, namedOnlyIds, foreignEndOf };
 }

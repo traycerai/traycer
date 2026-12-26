@@ -45,12 +45,19 @@ import {
   useCommGraphAgents,
   useCommGraphKnownAgents,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
+import {
+  useCommGraphPictureRows,
+  useCommGraphTimelineProjection,
+} from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import { useAgentsOfChatList } from "@/components/epic-canvas/comm-graph/__tests__/use-agents-of-chat-list";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import type { StretchChat } from "@/lib/comm-graph/held-stretch";
 import {
   commGraphMessageOf,
   heldChatsOf,
+  heldFeedOf,
   stretchCardOf,
 } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
@@ -448,3 +455,113 @@ function setThreadOf(chatId: string, botId: string): void {
     },
   }));
 }
+
+/** The agents and the picture of them, composed as the tile composes them. */
+function useTilePicture(held: CommGraphHeldFeed) {
+  const rows = useCommGraphPictureRows(held);
+  const known = useCommGraphKnownAgents(useCommGraphAgents(), held, {
+    placedEvents: rows.placedEvents,
+    readsModels: false,
+  });
+  const projection = useCommGraphTimelineProjection(EPIC_ID, held, rows, {
+    nodes: known.placeableNodes,
+    namedOnlyIds: known.namedOnlyIds,
+    foreignEndOf: known.foreignEndOf,
+  });
+  return { rows, known, projection };
+}
+
+describe("the picture of a long feed", () => {
+  const CARD_ID = "card-chat";
+
+  /** A message to another task, of which neither end is told. */
+  function across(id: number): CommGraphEvent {
+    return commGraphMessageOf({
+      id,
+      senderAgentId: CARD_ID,
+      receiverAgentId: "far-away",
+      peerEpicId: "epic-peer",
+    });
+  }
+  const OLDEST = across(1);
+  const AT_POSITION = across(5_000);
+  // More than a picture is drawn from, so it starts after the oldest of these.
+  const HELD_WITHOUT_OLDEST = [
+    ...Array.from({ length: 2_200 }, (_unused, index) =>
+      commGraphMessageOf({
+        id: index + 2,
+        senderAgentId: "stranger",
+        receiverAgentId: "other-stranger",
+      }),
+    ),
+    AT_POSITION,
+  ];
+
+  /**
+   * The picture paused on `AT_POSITION`, over `events`, the sender's card
+   * being on the messages of `carded` alone.
+   */
+  async function pictureOver(
+    events: ReadonlyArray<CommGraphEvent>,
+    carded: ReadonlyArray<CommGraphEvent>,
+  ) {
+    const card = stretchCardOf({
+      chatId: CARD_ID,
+      taskId: EPIC_ID,
+      title: "Carded",
+    });
+    const held = heldFeedOf({
+      events,
+      position: commGraphCursorForEvent(AT_POSITION),
+      endOf: (event, end) => ({
+        isInOtherTask: null,
+        chat: end === "sender" && carded.includes(event) ? card : null,
+      }),
+    });
+    const { result, unmount } = renderHook(() => useTilePicture(held), {
+      wrapper,
+    });
+    await waitFor(() => {
+      expect(result.current.projection.placedAgents.length).toBeGreaterThan(1);
+    });
+    const picture = {
+      placed: result.current.projection.placedAgents
+        .map((agent) => agent.id)
+        .sort(),
+      visible: [...result.current.projection.visibleAgentIds].sort(),
+      carded: result.current.known.nodes.find((node) => node.id === CARD_ID),
+      drawn: result.current.rows.drawnEvents,
+    };
+    unmount();
+    return picture;
+  }
+
+  it("shows and places the same agents once an older message brings a card", async () => {
+    const without = await pictureOver(HELD_WITHOUT_OLDEST, [OLDEST]);
+    const withOlder = await pictureOver(
+      [OLDEST, ...HELD_WITHOUT_OLDEST],
+      [OLDEST],
+    );
+
+    // The position has not moved, and the older message is before its Start.
+    expect(withOlder.drawn).toEqual(without.drawn);
+    expect(withOlder.drawn).not.toContain(OLDEST);
+    expect(withOlder.placed).toEqual(without.placed);
+    expect(withOlder.visible).toEqual(without.visible);
+    expect(without.placed).not.toContain(CARD_ID);
+    expect(withOlder.carded?.name).toBe("Carded");
+  });
+
+  it("places an agent whose card is on a message of the picture, older ones held or not", async () => {
+    const without = await pictureOver(HELD_WITHOUT_OLDEST, [AT_POSITION]);
+    const withOlder = await pictureOver(
+      [OLDEST, ...HELD_WITHOUT_OLDEST],
+      [OLDEST, AT_POSITION],
+    );
+
+    expect(without.placed).toContain(CARD_ID);
+    expect(without.visible).toContain(CARD_ID);
+    expect(withOlder.placed).toEqual(without.placed);
+    expect(withOlder.visible).toEqual(without.visible);
+  });
+});

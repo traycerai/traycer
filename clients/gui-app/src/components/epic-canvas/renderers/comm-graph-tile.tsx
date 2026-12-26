@@ -314,9 +314,10 @@ export function CommGraphTile(props: CommGraphTileProps) {
   // whatever this is, so a benched office is the office. `null` in production,
   // where the whole thing folds away. The SUBSCRIPTIONS stay on the real epic's
   // hosts: a synthetic agent's host is a label, not a machine to dial.
-  const epicAgents = officeBenchOverride() ?? known.nodes;
+  const bench = officeBenchOverride();
+  const epicAgents = bench ?? known.nodes;
   const projection = useCommGraphTimelineProjection(node.epicId, held, rows, {
-    nodes: epicAgents,
+    nodes: bench ?? known.placeableNodes,
     namedOnlyIds: known.namedOnlyIds,
     foreignEndOf: known.foreignEndOf,
   });
