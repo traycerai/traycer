@@ -48,15 +48,18 @@ export interface EnvironmentArmScope {
   readonly supported: ReadonlySet<EnvironmentArmMethod>;
 }
 
+// A supported directory request can still produce the first team lane.
+// Other pending states keep data unsettled without blocking the first view.
+type ChatDiscovery = boolean | "directory";
 let publishedArmState: {
   readonly scope: EnvironmentArmScope | null;
-  readonly chatsPending: boolean;
+  readonly chatsPending: ChatDiscovery;
 } = { scope: null, chatsPending: false };
 const scopeListeners = new Set<() => void>();
 
 export function publishEnvironmentArmScope(
   scope: EnvironmentArmScope | null,
-  chatsPending: boolean,
+  chatsPending: ChatDiscovery,
 ): void {
   if (
     publishedArmState.scope === scope &&
@@ -283,7 +286,7 @@ export function useEnvironmentArmChatState(taskId: string): ChatsState {
         (!chatsPending && states.every((state) => state.settled)),
       chats: states.flatMap((state) => state.chats),
       interrupted:
-        (chatsPending && states.length === 0) ||
+        (chatsPending === true && states.length === 0) ||
         states.some((state) => state.interrupted),
     }),
     [chatsPending, states, taskId],
