@@ -26,6 +26,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import type { EpicIndexSearchTitlesResponse } from "@traycer/protocol/host/epic/index-questions";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
 import {
@@ -194,14 +195,18 @@ beforeEach(() => {
     entryOf("p-1", { kind: "spec", title: "Parent" }),
     entryOf(TARGET, { kind: "ticket", title: "Far ticket", parentId: "p-1" }),
   ]);
-  rig.questions.answer("summarizeSubtrees", {
+  rig.questions.answer("summarizeSubtrees", ({ selection }) => ({
     kind: "answer",
-    subtrees: [{ artifactId: TARGET, subtreeToken: "token-far", selected: 1 }],
+    subtrees: selection.include.map((artifactId) => ({
+      artifactId,
+      subtreeToken: "token-far",
+      selected: 1,
+    })),
     notLive: [],
-    selectedByKind: { ...NO_DESCENDANTS, ticket: 1 },
+    selectedByKind: { ...NO_DESCENDANTS, ticket: selection.include.length },
     descendantsByKind: NO_DESCENDANTS,
     nextCursor: null,
-  });
+  }));
   rig.questions.answer("deleteSubtree", {
     outcome: "deleted",
     descendantsByKind: NO_DESCENDANTS,
@@ -221,7 +226,7 @@ afterEach(() => {
 });
 
 describe("the phone's Delete on a result row", () => {
-  async function drawResult(find: () => void): Promise<void> {
+  async function drawResult(find: () => void, id: string): Promise<void> {
     if (handle === null) throw new Error("no store");
     find();
     render(
@@ -234,15 +239,15 @@ describe("the phone's Delete on a result row", () => {
       </EpicSessionContext.Provider>,
       { wrapper: rig.Wrapper },
     );
-    const row = await screen.findByTestId(`switcher-artifact-row-${TARGET}`);
+    const row = await screen.findByTestId(`switcher-artifact-row-${id}`);
     await waitFor(() => expect(isDisabled(row)).toBe(false));
   }
 
-  async function openDelete(): Promise<void> {
-    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${TARGET}`), {
+  async function openDelete(id: string): Promise<void> {
+    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${id}`), {
       button: 0,
     });
-    fireEvent.click(await screen.findByTestId(`switcher-delete-${TARGET}`));
+    fireEvent.click(await screen.findByTestId(`switcher-delete-${id}`));
     await screen.findByRole("dialog");
     await waitFor(() => expect(isDisabled(confirmButton())).toBe(false));
   }
@@ -261,10 +266,10 @@ describe("the phone's Delete on a result row", () => {
   ])(
     "sends one checked delete for $from on the summary alone, before the row's pin has an answer",
     async ({ find, title }) => {
-      await drawResult(find);
+      await drawResult(find, TARGET);
       act(() => rig.lane.session.hold());
 
-      await openDelete();
+      await openDelete(TARGET);
       expect(rig.lane.session.deliveredOfKind("pins")).toEqual([]);
       within(screen.getByRole("dialog")).getByText(title);
       fireEvent.click(confirmButton());
@@ -289,10 +294,10 @@ describe("the phone's Delete on a result row", () => {
         }),
       ]),
     );
-    await drawResult(searchFinds);
+    await drawResult(searchFinds, TARGET);
     act(() => rig.lane.session.hold());
 
-    await openDelete();
+    await openDelete(TARGET);
     within(screen.getByRole("dialog")).getByText("Delete selected item?");
     act(() => rig.lane.session.resume());
 
@@ -318,7 +323,7 @@ describe("the phone's Delete on a result row", () => {
   ])(
     "names no title for a Type result kept from before a hold until $from answered, with Delete enabled before and after",
     async ({ supply }) => {
-      await drawResult(typeFilterFinds);
+      await drawResult(typeFilterFinds, TARGET);
       act(() => rig.lane.setIndexConfirmed(false));
       const type = rig.questions.holdNext("searchTitles");
       act(() => {
@@ -334,7 +339,7 @@ describe("the phone's Delete on a result row", () => {
       });
       await type.requested;
 
-      await openDelete();
+      await openDelete(TARGET);
       within(screen.getByRole("dialog")).getByText("Delete selected item?");
       act(() => supply(type));
 
@@ -345,14 +350,58 @@ describe("the phone's Delete on a result row", () => {
     },
   );
 
+  it("names no title for a browse row whose level has moved until it is read again, and leaves the row as it was drawn", async () => {
+    await drawResult(() => undefined, "p-1");
+    rig.lane.mode = "queued";
+    act(() =>
+      rig.lane.upsert([
+        entryOf("p-1", { kind: "spec", title: "Renamed parent" }),
+      ]),
+    );
+
+    await openDelete("p-1");
+    within(screen.getByRole("dialog")).getByText("Delete selected item?");
+    const row = screen.getByTestId("switcher-artifact-row-p-1");
+    within(row).getByText("Parent");
+    act(() => rig.lane.flush());
+
+    await within(screen.getByRole("dialog")).findByText(
+      'Delete "Renamed parent"?',
+    );
+  });
+
+  it("asks for a pending checked delete's receipt again after the row's pin says it is gone, and closes on its answer", async () => {
+    const wait = Promise.withResolvers<void>();
+    const sleep = vi
+      .spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep")
+      .mockReturnValueOnce(wait.promise)
+      .mockReturnValue(new Promise(() => undefined));
+    const first = rig.questions.holdNext("deleteSubtree");
+    await drawResult(searchFinds, TARGET);
+    await openDelete(TARGET);
+    fireEvent.click(confirmButton());
+    await first.requested;
+    act(() => first.release({ outcome: "pending" }));
+    await waitFor(() => expect(sleep).toHaveBeenCalledTimes(1));
+
+    act(() => rig.lane.remove([markerOf(TARGET)]));
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    act(() => wait.resolve());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const [sent, ...again] = rig.questions.requests("deleteSubtree");
+    expect(again).toEqual([sent]);
+    expect(toasts.messages).toEqual([]);
+  });
+
   it("waits for an unchecked delete's reply when the row's pin says it is gone first, and reports nothing unconfirmed", async () => {
     act(() =>
       recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
         "epic.deleteArtifact",
       ]),
     );
-    await drawResult(searchFinds);
-    await openDelete();
+    await drawResult(searchFinds, TARGET);
+    await openDelete(TARGET);
     const reply = rig.questions.holdNext("deleteArtifact");
     fireEvent.click(confirmButton());
     await reply.requested;

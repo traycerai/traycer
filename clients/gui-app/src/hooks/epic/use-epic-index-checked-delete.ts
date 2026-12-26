@@ -71,12 +71,17 @@ interface CheckedDelete {
   readonly mayEdit: () => boolean;
   readonly identityIsCurrent: (() => boolean) | undefined;
   firstSend: ReceiptStart | null;
+  /** Set once the computer may have the action, so a send asks for its receipt. */
+  awaitingReceipt: boolean;
 }
 
 interface CheckedTarget {
   readonly artifactId: EpicIndexDeleteSubtreeRequest["artifactId"];
   readonly subtreeToken: EpicIndexDeleteSubtreeRequest["subtreeToken"];
-  /** Read as a checked delete leaves. */
+  /**
+   * Read as a checked delete first leaves. Its own effect can end the row, so
+   * an ask for its receipt does not read it.
+   */
   readonly identityIsCurrent?: () => boolean;
 }
 
@@ -132,7 +137,7 @@ const dispatchOptions: Omit<
       if (
         !canSend(attempt) ||
         !attempt.mayEdit() ||
-        attempt.identityIsCurrent?.() === false
+        (!attempt.awaitingReceipt && attempt.identityIsCurrent?.() === false)
       )
         return false;
       startReceiptWindow(attempt);
@@ -145,13 +150,12 @@ function checkedDeleteFailure(
   cause: unknown,
   hostId: string,
   attempt: CheckedDelete,
-  awaitingReceipt: boolean,
 ): EpicIndexCheckedDeleteResult | null {
   if (!canSend(attempt)) return PENDING;
   const error = toHostRpcError(cause, DELETE_SUBTREE);
   const outcome = hostWriteFailureOutcome(error, hostId);
   const unknown = outcome === "unknown";
-  if (!awaitingReceipt && !unknown) {
+  if (!attempt.awaitingReceipt && !unknown) {
     return outcome === "not-sent" && !attempt.mayEdit()
       ? { outcome: "changed" }
       : { outcome: "refused", error };
@@ -183,11 +187,11 @@ async function sendCheckedDelete(
     mayEdit: batch.mayEdit,
     identityIsCurrent: target.identityIsCurrent,
     firstSend: null,
+    awaitingReceipt: false,
   };
-  let awaitingReceipt = false;
   while (canSend(attempt)) {
     // A refused dispatch would otherwise be asked again until the receipt ends.
-    if (awaitingReceipt && !attempt.mayEdit()) return PENDING;
+    if (attempt.awaitingReceipt && !attempt.mayEdit()) return PENDING;
     try {
       const response = await dispatchHostMutation(dispatchOptions, attempt, {
         write: batch.press,
@@ -196,15 +200,10 @@ async function sendCheckedDelete(
       if (!attempt.isCurrent()) return PENDING;
       if (response.outcome !== "pending") return response;
     } catch (cause: unknown) {
-      const terminal = checkedDeleteFailure(
-        cause,
-        batch.hostId,
-        attempt,
-        awaitingReceipt,
-      );
+      const terminal = checkedDeleteFailure(cause, batch.hostId, attempt);
       if (terminal !== null) return terminal;
     }
-    awaitingReceipt = true;
+    attempt.awaitingReceipt = true;
     startReceiptWindow(attempt);
     await DEFAULT_TRANSPORT_RETRY_POLICY.sleep(
       DEFAULT_TRANSPORT_RETRY_POLICY.maxDelayMs,

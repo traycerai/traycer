@@ -108,7 +108,11 @@ interface Mounted {
   /** What the hook offers now: `null` for a press that is no longer current. */
   readonly deleteSubtrees: (
     authority: EpicIndexSummaryAuthority,
-    targets: readonly { artifactId: string; subtreeToken: string }[],
+    targets: readonly {
+      artifactId: string;
+      subtreeToken: string;
+      identityIsCurrent?: () => boolean;
+    }[],
     picked: KnownDeleteRows,
     selectionIsCurrent: () => boolean,
   ) => CheckedAction | null;
@@ -345,6 +349,21 @@ describe("useEpicIndexCheckedDelete", () => {
     ]);
 
     expect(results).toEqual([reply]);
+  });
+
+  it("sends nothing for a root whose row has ended before its first send", async () => {
+    rig.questions.answer("deleteSubtree", { outcome: "changed" });
+    const mounted = await mount();
+    const started = mounted.deleteSubtrees(
+      authorityOf(mounted.session),
+      [{ ...target("a-1"), identityIsCurrent: () => false }],
+      NO_PICKS,
+      () => true,
+    );
+    if (started === null) throw new Error("the confirmation had moved");
+
+    expect(await started.results).toMatchObject([{ outcome: "refused" }]);
+    expect(deleteRequests()).toHaveLength(0);
   });
 
   it("sends nothing once the confirmation the summary was read under has moved", async () => {

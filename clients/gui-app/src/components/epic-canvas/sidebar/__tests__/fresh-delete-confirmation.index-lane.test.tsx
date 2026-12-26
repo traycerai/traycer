@@ -1652,6 +1652,61 @@ describe("a Delete dialog whose summary cannot be loaded", () => {
     await confirmEnabled();
   });
 
+  it("says so when the roots it deleted make the next request too long, and asks for the level without them once reopened", async () => {
+    // IDs have no length limit, so ten can outgrow the 256 KiB a request may take.
+    const roots = Array.from(
+      { length: 10 },
+      (_, n) => `b-${n}-${"x".repeat(30_000)}`,
+    );
+    const pageOf = (ids: readonly string[], nextCursor: string | null) => ({
+      kind: "answer" as const,
+      subtrees: ids.map((id) => ({
+        artifactId: id,
+        subtreeToken: "token",
+        selected: 1,
+      })),
+      notLive: [],
+      selectedByKind: { ...NO_DESCENDANTS, spec: ids.length },
+      descendantsByKind: NO_DESCENDANTS,
+      nextCursor,
+    });
+    await startSelecting();
+    fireEvent.click(await screen.findByText("Select all"));
+    const press = screen.getByTestId("epic-sidebar-delete-selected-artifacts");
+    rig.questions.answer("summarizeSubtrees", ({ cursor }) =>
+      cursor === null
+        ? pageOf(["a-3", ...roots.slice(0, 5)], "rest")
+        : pageOf(roots.slice(5), null),
+    );
+    rig.questions.answer("deleteSubtree", ({ artifactId }) =>
+      artifactId === "a-3" ? { outcome: "changed" } : DELETE_OK,
+    );
+    await pressDelete(press);
+    const read = () => rig.questions.requests("summarizeSubtrees");
+    const wholeLevel = {
+      positions: [{ kind: "root" }],
+      include: [],
+      exclude: [],
+    };
+
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(reason()).toBe(REASON));
+    expect(sentIds()).toHaveLength(11);
+    expect(isDisabled(confirmButton())).toBe(true);
+    expect(read().map(({ selection }) => selection)).toEqual([
+      wholeLevel,
+      wholeLevel,
+    ]);
+    fireEvent.click(within(dialog()).getByText("Cancel"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    await pressDelete(press);
+    await confirmEnabled();
+    expect(reason()).toBeNull();
+    expect(read().at(2)?.selection).toEqual(wholeLevel);
+  });
+
   it.each(DIALOGS)(
     "says so for the $kind only once an index that was loading is loading at the second ask too",
     async ({ findDelete }) => {

@@ -669,6 +669,7 @@ function IndexedSwitcherTreeItem(
               </div>
             }
             onSelect={() => props.openArtifact(row.row.artifact.id)}
+            nameUnconfirmed={!row.current}
           />
         )}
       </SwitcherTreeRow>
