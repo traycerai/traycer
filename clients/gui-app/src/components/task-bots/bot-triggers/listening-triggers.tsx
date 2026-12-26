@@ -2,9 +2,8 @@ import type { ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
-import { levelLabel } from "@/components/task-bots/bot-channels/listening/listening-levels";
-import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
 import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
+import { ListeningRow } from "@/components/task-bots/bot-channels/listening/listening-row";
 import { ServiceTitle } from "@/components/task-bots/bot-triggers/bot-trigger-service";
 import type { PlacesProvider } from "@/hooks/bot-connectors/use-bot-places";
 
@@ -20,7 +19,6 @@ export function ListeningTriggers(props: {
   const { bot, rows } = props;
   if (rows.length === 0) return null;
   const service = connectorProviderLabel(props.provider);
-  const words = listeningWords(props.provider);
   return (
     <div
       role="group"
@@ -33,12 +31,12 @@ export function ListeningTriggers(props: {
           <ListeningRow
             key={JSON.stringify([row.place, row.thread])}
             bot={bot}
+            provider={props.provider}
             row={row}
-            words={words}
             dense={false}
           >
             <span className="shrink-0 text-ui-xs text-muted-foreground">
-              {levelLabel(words, row, row.level)}
+              {listeningWords(props.provider).levels[row.level]}
             </span>
           </ListeningRow>
         ))}

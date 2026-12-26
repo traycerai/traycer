@@ -318,6 +318,7 @@ function DiscordRowEnd(props: DiscordRowProps): ReactNode {
               ? `@${row.name}`
               : `@${row.name} · ${row.server}`
           }
+          setButton={undefined}
           actions={[
             {
               icon: null,

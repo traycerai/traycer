@@ -2,13 +2,13 @@ import { useState, type ReactNode } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
 import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { levelChoices } from "@/components/task-bots/bot-channels/listening/listening-levels";
 import {
-  levelChoices,
-  levelLabel,
-} from "@/components/task-bots/bot-channels/listening/listening-levels";
-import { ignoreTypedLetter } from "@/components/task-bots/ignore-typed-letter";
-import { fullRowName } from "@/components/task-bots/bot-channels/listening/listening-names";
+  fullRowName,
+  namedThread,
+} from "@/components/task-bots/bot-channels/listening/listening-names";
 import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
+import { ignoreTypedLetter } from "@/components/task-bots/ignore-typed-letter";
 import {
   Select,
   SelectContent,
@@ -43,7 +43,6 @@ export function ListeningLevelSelect(props: {
   readonly locked: boolean;
 }): ReactNode {
   const { mentionsOnly, row } = props;
-  const words = listeningWords(props.provider);
   const phone = useBotEditorSheet();
   const save = useBotPlaceLevelSave(
     props.bot,
@@ -61,6 +60,7 @@ export function ListeningLevelSelect(props: {
     mentionsOnly ? ["everything", "mentions"] : props.offered,
     row.level,
   );
+  const { levels } = listeningWords(props.provider);
   function pick(value: string): void {
     const picked = choices.find((choice) => choice === value);
     if (picked === undefined) return;
@@ -82,7 +82,7 @@ export function ListeningLevelSelect(props: {
       >
         <SelectTrigger
           size={phone ? "sm" : "xs"}
-          aria-label={`What it hears in ${fullRowName(row, words)}`}
+          aria-label={`What it hears in ${namedThread(row, props.provider) ?? fullRowName(row)}`}
           // Not `disabled`, which would drop the focus of whoever just picked.
           aria-disabled={saving}
           className="shrink-0 pointer-coarse:min-h-11"
@@ -95,13 +95,13 @@ export function ListeningLevelSelect(props: {
             mentionsOnly && choice !== "mentions" ? (
               <SelectItem key={choice} value={choice} align="start" disabled>
                 <span className="flex flex-col">
-                  {levelLabel(words, row, choice)}
+                  {levels[choice]}
                   <span className="text-ui-xs">Not allowed by Discord</span>
                 </span>
               </SelectItem>
             ) : (
               <SelectItem key={choice} value={choice}>
-                {levelLabel(words, row, choice)}
+                {levels[choice]}
               </SelectItem>
             ),
           )}

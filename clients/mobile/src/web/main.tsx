@@ -50,6 +50,7 @@ import {
 import { installNativeHttpToken } from "./native-http-token";
 import { installManualRedirectFetch } from "../manual-redirect-fetch";
 import { AuthSession, MobileAuthSheet } from "../auth-sheet";
+import { MobileAppLinks } from "../app-links";
 import { MobileConnectorReturns } from "../connector-returns";
 import { readPackagedIapKey } from "../iap-key";
 import { MobileRunnerHost } from "../mobile-runner-host";
@@ -58,7 +59,6 @@ import { attachBuildAndPhoneDetails, sentryInitOptions } from "../sentry";
 import { MobileDeviceDescriber } from "../device-describer";
 import { MobileFileSave, supportsDirectDownload } from "../file-save";
 import { MobileLinkCodeScanner } from "../link-code-scanner";
-import { MobileChatLinks } from "../chat-links";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
 import { MobileWebhookLinks } from "../webhook-links";
 import { MobileHaptics, TouchFeedback } from "../haptics";
@@ -336,14 +336,13 @@ function bootstrap(): void {
   const webhookLinks = Capacitor.isNativePlatform()
     ? new MobileWebhookLinks(config.returnScheme)
     : null;
-  const chatLinks =
-    pushRegistration === null
-      ? null
-      : new MobileChatLinks(config.returnScheme, (link) =>
-          pushRegistration.emitClick(link),
-        );
+  const appLinks = Capacitor.isNativePlatform()
+    ? new MobileAppLinks(config.returnScheme, (link) =>
+        pushRegistration?.emitClick(link),
+      )
+    : null;
   linkLoginDeepLinks?.start(
-    [webhookLinks, chatLinks, connectorReturns].filter(
+    [webhookLinks, appLinks, connectorReturns].filter(
       (taker) => taker !== null,
     ),
   );
@@ -355,6 +354,7 @@ function bootstrap(): void {
     linkLoginDeepLinks,
     webhookLinks,
     connectorReturns,
+    appLinks,
   });
 }
 
@@ -373,6 +373,7 @@ async function mount(input: {
   readonly linkLoginDeepLinks: MobileLinkLoginDeepLinks | null;
   readonly webhookLinks: MobileWebhookLinks | null;
   readonly connectorReturns: MobileConnectorReturns | null;
+  readonly appLinks: MobileAppLinks | null;
 }): Promise<void> {
   const { pushRegistration, linkLoginDeepLinks } = input;
   // The stylesheet that matches `setPhoneLayoutOnly` above: the installed
@@ -443,6 +444,7 @@ async function mount(input: {
     linkLoginDeepLinks,
     webhookLinks: input.webhookLinks,
     connectorReturns: input.connectorReturns,
+    connectorAppLinks: input.appLinks,
     // Native-only, like the two above: the share sheet is the OS surface a
     // phone user saves through, and neither plugin has a web implementation
     // worth preferring over the browser save APIs gui-app already falls back

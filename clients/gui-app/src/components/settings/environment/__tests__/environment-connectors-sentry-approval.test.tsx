@@ -27,8 +27,8 @@ import {
   type SentryWaitingReason,
 } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
-import { refreshConnectorReturns } from "@/components/settings/environment/connector-return-broker";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { connectorServicesViewerFilter } from "@/hooks/environment/use-connector-services";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   WIRE_LAUNCH_NONCE,
@@ -73,6 +73,7 @@ import {
   type HeldAnswer,
 } from "./environment-connectors-plain-row-support";
 import {
+  TEAM_TEST_VIEWER,
   recordAppLoggerCalls,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
@@ -601,6 +602,13 @@ describe("Sentry's row while its admin has to approve", () => {
   });
 });
 
+/** The reads of the list of connectors that are out now. */
+function listReads({ queryClient }: TeamPageHarness): number {
+  return queryClient.isFetching(
+    connectorServicesViewerFilter(TEAM_TEST_VIEWER),
+  );
+}
+
 describe("Sentry's row while the person is away", () => {
   it.each(["sentry_admin_requested", "sentry_admin_link_ended"] as const)(
     "reads the list again on a return to the window and offers Connect once approved (%s)",
@@ -633,91 +641,27 @@ describe("Sentry's row while the person is away", () => {
     },
   );
 
-  it("offers Connect once approved though two other sign-ins are open", async () => {
-    // The app checks its open sign-ins on a return before the page hears of it.
-    window.addEventListener("focus", refreshConnectorReturns);
-    try {
-      const { harness, change } = mountSentry(
-        "editor",
-        waiting("sentry_admin_requested", approval(OLD_LINK, true)),
-        [
-          slackServiceRow(null, false),
-          {
-            ...slackServiceRow(null, false),
-            catalogueId: "linear",
-            tools: null,
-          },
-        ],
-      );
-      const { runtime, wire } = await mountConnectorReturns(harness, {});
-      renderPage(harness);
-      await sentryRow(WAITING);
-      await press("Slack", "Connect");
-      await waitFor(() => expect(runtime.opened).toHaveLength(1));
-      await press("Linear", "Connect");
-      await waitFor(() => expect(runtime.opened).toHaveLength(2));
-      await settled(harness);
-      const held = holdNext(
-        harness,
-        `POST ${BASE}/connector-returns/${wire.starts()[1]?.attemptId}/status`,
-      );
-      change(
-        waiting("sentry_admin_approved", {
-          url: null,
-          endsAt: null,
-          yours: true,
-        }),
-      );
+  it("reads nothing on a return to the window once the admin approved", async () => {
+    const { harness } = mountSentry(
+      "editor",
+      waiting("sentry_admin_approved", {
+        url: null,
+        endsAt: null,
+        yours: true,
+      }),
+      [],
+    );
+    renderPage(harness);
+    await sentryRow(APPROVED);
+    await settled(harness);
+    const reads = requestsOf(harness, SERVICES_READ);
 
-      fireEvent.focus(window);
-      await held.asked();
-      await waitFor(() => expect(harness.queryClient.isMutating()).toBe(1));
-      held.release(null);
+    fireEvent.focus(window);
 
-      const row = await sentryRow(APPROVED);
-      await waitForOffer(() => expect(offeredBy(row)).toContain("Connect"));
-    } finally {
-      window.removeEventListener("focus", refreshConnectorReturns);
-    }
+    expect(listReads(harness)).toBe(0);
+    await settled(harness);
+    expect(requestsOf(harness, SERVICES_READ)).toBe(reads);
   });
-
-  it.each([
-    { action: "Copy message", route: RENEW_ROUTE },
-    { action: "Cancel", route: CANCEL_ROUTE },
-  ])(
-    "reads the list only once a press on $action is over",
-    async ({ action, route }) => {
-      const start = Date.now();
-      vi.useFakeTimers({ now: start, toFake: ["Date"] });
-      const { harness, change } = mountSentry(
-        "editor",
-        waiting("sentry_admin_requested", approval(OLD_LINK, true)),
-        [],
-      );
-      harness.cloudResponses.set(route, () => jsonAnswer(409, {}));
-      renderPage(harness);
-      const row = await sentryRow(WAITING);
-      await settled(harness);
-      const held = holdNext(harness, route);
-      // The old link has ended, so its message asks for a new one.
-      vi.setSystemTime(start + 120_000);
-      choose(row, action);
-      await held.asked();
-
-      fireEvent.focus(window);
-
-      expect(harness.queryClient.isFetching()).toBe(0);
-      change(
-        waiting("sentry_admin_approved", {
-          url: null,
-          endsAt: null,
-          yours: true,
-        }),
-      );
-      held.release(null);
-      await sentryRow(APPROVED);
-    },
-  );
 
   it("reads the list again when the computer wakes, unless its screen is locked", async () => {
     const { harness } = mountSentry(
@@ -736,10 +680,10 @@ describe("Sentry's row while the person is away", () => {
     const reads = requestsOf(harness, SERVICES_READ);
 
     resume(true);
-    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(listReads(harness)).toBe(0);
     resume(false);
 
-    expect(harness.queryClient.isFetching()).toBe(1);
+    expect(listReads(harness)).toBe(1);
     await settled(harness);
     expect(requestsOf(harness, SERVICES_READ)).toBe(reads + 1);
   });

@@ -1,74 +1,65 @@
-import type { ConnectorPlaceRow } from "@traycer/protocol/environment/connector-places";
-import { postsIn24h } from "@/components/chat/external-sender-label";
-import type { PlacesProvider } from "@/hooks/bot-connectors/use-bot-places";
-import {
-  CHANNEL_LEVELS,
-  LINEAR_LEVELS,
-  type ServiceLevels,
-} from "./listening-levels";
-import { threadPlace } from "./listening-names";
+import type { ListeningLevel } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 
-/** How one service's list of what a bot hears speaks. */
-export interface ListeningWords extends ServiceLevels {
-  /** The panel's own title. Null: "Listening in <service>". */
-  readonly title: string | null;
-  /** A thread's title is its first message, so it is quoted. */
-  readonly quotesThreads: boolean;
-  /** A thread the service gave no title. */
-  readonly unnamedThread: string;
-  /** The receiver of a thread that has a Traycer thread of its own. */
-  readonly traycerThread: string;
-  /** What a row shows after its receiver. */
-  readonly besideReceiver: (row: ConnectorPlaceRow) => string | null;
-  /** A row says who set its level. */
-  readonly namesSetter: boolean;
-  /** What the bot hears wherever nobody set a level. */
-  readonly elsewhere: string;
-  /** The last row names the bot, as the rows over it name their receivers. */
-  readonly elsewhereNamesBot: boolean;
-  /** Under the places: how many there are in all, and the way to them. */
-  readonly countsAll: boolean;
+/** How the app speaks of one chat service: its places, and what a bot hears there. */
+export interface ListeningWords {
+  /** Heads the panel of the places. */
+  readonly title: string;
+  readonly levels: Readonly<Record<ListeningLevel, string>>;
+  /** What the bot hears where nobody set a level. */
+  readonly unset: string;
+  readonly places: string;
+  readonly search: { readonly placeholder: string; readonly label: string };
+  /** A conversation with one person. */
+  readonly direct: string;
+  /** One message of it. */
+  readonly directMessage: string;
+  /** Between a place and the chat it was given to. */
+  readonly givenTo: string;
+  /**
+   * Between a place and a thread of it, where threads have names. Null where a
+   * thread is known by the words that began it.
+   */
+  readonly threadOf: string | null;
+  /** The thread of the bot's that gets what a thread there brings. */
+  readonly receiverThread: string;
 }
 
-function counted({ posts }: ConnectorPlaceRow): string | null {
-  return posts === null
-    ? null
-    : `${posts.count.toLocaleString()}${posts.more ? "+" : ""}`;
-}
-
-const CHANNEL_WORDS: ListeningWords = {
-  title: null,
-  ...CHANNEL_LEVELS,
-  quotesThreads: true,
-  unnamedThread: "a thread",
-  traycerThread: "A Traycer thread",
-  besideReceiver: (row) => {
-    const inPlace = threadPlace(row);
-    if (inPlace !== null) return `in ${inPlace}`;
-    return row.posts === null ? null : postsIn24h(row.posts);
+const COMMON: Omit<ListeningWords, "title"> = {
+  levels: {
+    everything: "Everything",
+    replies: "People’s replies",
+    mentions: "Mentions",
   },
-  namesSetter: true,
-  elsewhere: "Mentions, direct messages, threads it follows",
-  elsewhereNamesBot: false,
-  countsAll: true,
+  unset: "Mentions, direct messages, threads it follows",
+  places: "Channels",
+  search: { placeholder: "Search", label: "Search channels and threads" },
+  direct: "direct message",
+  directMessage: "a direct message",
+  givenTo: "→",
+  threadOf: null,
+  receiverThread: "A Traycer thread",
 };
 
-const LINEAR_WORDS: ListeningWords = {
-  title: "Linear",
-  ...LINEAR_LEVELS,
-  quotesThreads: false,
-  unnamedThread: "an issue",
-  traycerThread: "Its own thread",
-  besideReceiver: (row) => {
-    const posts = counted(row);
-    return posts === null ? null : `${posts} today`;
+const TELEGRAM: ListeningWords = {
+  title: "Telegram",
+  levels: {
+    everything: "All messages",
+    replies: "Every reply",
+    mentions: "Mentions only",
   },
-  namesSetter: false,
-  elsewhere: "Mentions and replies",
-  elsewhereNamesBot: true,
-  countsAll: false,
+  unset: "Mentions, direct messages, replies",
+  places: "Groups",
+  search: { placeholder: "Search groups", label: "Search groups" },
+  direct: "private chat",
+  directMessage: "a message in a private chat",
+  givenTo: "›",
+  threadOf: "›",
+  receiverThread: "Its own thread",
 };
 
-export function listeningWords(provider: PlacesProvider): ListeningWords {
-  return provider === "linear" ? LINEAR_WORDS : CHANNEL_WORDS;
+export function listeningWords(provider: string): ListeningWords {
+  return provider === "telegram"
+    ? TELEGRAM
+    : { ...COMMON, title: `Listening in ${connectorProviderLabel(provider)}` };
 }

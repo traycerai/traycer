@@ -43,6 +43,7 @@ import { RequestChangeCard } from "@/components/chat/segments/request-change-car
 import {
   denialNote,
   listeningAsk,
+  permissionKind,
   listeningVolume,
   requestCardFindUnitId,
   toolPermissionText,
@@ -242,7 +243,7 @@ function OpenPermissionCard(props: {
     <RequestShell
       find={find}
       label="Permission request from the agent"
-      kind="Permission"
+      kind={permissionKind(props.subject)}
       askedAt={approval?.card.requestedAt ?? null}
       aside={forChildAside(forChild)}
       footer={answer}
@@ -303,7 +304,7 @@ function SettledPermissionCard(props: {
     <RequestShell
       find={find}
       label="Permission request from the agent"
-      kind="Permission"
+      kind={permissionKind(subject)}
       askedAt={null}
       aside={null}
       settled={{

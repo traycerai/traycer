@@ -1,4 +1,3 @@
-import { use, useEffect, useRef } from "react";
 import {
   queryOptions,
   useQuery,
@@ -14,22 +13,9 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
-import { RunnerHostContext } from "@/providers/runner-host-context";
-
-/** How often the read is sent again while a pressed Telegram Connect waits. */
-const TELEGRAM_CLAIM_POLL_MS = 3_000;
-
-/** Telegram is offered but this bot has no Telegram bot yet. */
-function awaitsTelegram(
-  channels: ReadonlyArray<BotChannel> | undefined,
-): boolean {
-  return (channels ?? []).some(
-    (channel) =>
-      channel.provider === "telegram" && channel.state === "not_connected",
-  );
-}
 
 /** What the server answers of a bot's channels, as every reader holds it. */
 export interface BotChannelsRead {
@@ -41,12 +27,10 @@ export interface BotChannelsRead {
 function botChannelsQueryOptions(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
-  telegramPressed: boolean,
 ) {
-  const { userId } = viewer;
   return queryOptions<BotChannelsRead>({
     queryKey: botConnectorQueryKeys.channels(viewer, bot),
-    meta: signInReadMeta(userId, null),
+    meta: signInReadMeta(viewer.userId, null),
     queryFn: async () => {
       const { channels, mayChange } = await sendBotConnectorRead(viewer, {
         op: "channels.list",
@@ -56,18 +40,8 @@ function botChannelsQueryOptions(
     },
     enabled: viewer.ready,
     retry: retryBotConnectorRead,
-    staleTime: (query) =>
-      awaitsTelegram(query.state.data?.channels) ? 0 : 60 * 1_000,
-    // Telegram's Connect is confirmed in Telegram, outside this window: keep
-    // polling while the person is in Telegram or on their phone, and read
-    // again when the window or mobile shell comes back.
-    refetchOnWindowFocus: (query) =>
-      awaitsTelegram(query.state.data?.channels) ? "always" : false,
-    refetchInterval: (query) =>
-      telegramPressed && awaitsTelegram(query.state.data?.channels)
-        ? TELEGRAM_CLAIM_POLL_MS
-        : false,
-    refetchIntervalInBackground: true,
+    // Someone else may connect or remove a service meanwhile.
+    staleTime: 0,
   });
 }
 
@@ -82,7 +56,7 @@ function channelsOf({ channels }: BotChannelsRead): ReadonlyArray<BotChannel> {
  */
 export function useMayChangeBotChannels(bot: ConnectorBotKey): boolean {
   const { data } = useQuery({
-    ...botChannelsQueryOptions(useBotConnectorViewer(), bot, false),
+    ...botChannelsQueryOptions(useBotConnectorViewer(), bot),
     enabled: false,
     select: ({ mayChange }) => mayChange,
   });
@@ -96,55 +70,12 @@ export function useMayChangeBotChannels(bot: ConnectorBotKey): boolean {
  */
 export function useBotChannelsQuery(
   bot: ConnectorBotKey,
-  /** A Telegram Connect was pressed in this window for this bot. */
-  telegramPressed: boolean,
 ): UseQueryResult<ReadonlyArray<BotChannel>> {
   const viewer = useBotConnectorViewer();
-  const runner = use(RunnerHostContext);
-  const result = useQuery({
-    ...botChannelsQueryOptions(viewer, bot, telegramPressed),
+  const query = useQuery({
+    ...botChannelsQueryOptions(viewer, bot),
     select: channelsOf,
   });
-  const waiting = viewer.ready && awaitsTelegram(result.data);
-  const { refetch } = result;
-
-  useEffect(() => {
-    if (!waiting) return;
-    const refresh = (): void => {
-      void refetch();
-    };
-    window.addEventListener("focus", refresh);
-    const resumed = runner?.onSystemResumed((event) => {
-      if (!event.screenLocked) refresh();
-    });
-    return () => {
-      resumed?.dispose();
-      window.removeEventListener("focus", refresh);
-    };
-  }, [waiting, runner, refetch]);
-
-  const identity = `${viewer.userId ?? ""}:${bot.taskId}:${bot.botOwnerKey}:${bot.botChatId}`;
-  const activeClaim = useRef<{
-    readonly client: BotConnectorViewer["client"];
-    readonly identity: string;
-  } | null>(null);
-  useEffect(() => {
-    if (telegramPressed && waiting) {
-      activeClaim.current = { client: viewer.client, identity };
-      return;
-    }
-    const prior = activeClaim.current;
-    activeClaim.current = null;
-    if (
-      !telegramPressed &&
-      waiting &&
-      prior !== null &&
-      prior.client === viewer.client &&
-      prior.identity === identity
-    ) {
-      void refetch();
-    }
-  }, [telegramPressed, waiting, viewer.client, identity, refetch]);
-
-  return result;
+  useReadOnReturn(query.refetch, viewer.ready);
+  return query;
 }

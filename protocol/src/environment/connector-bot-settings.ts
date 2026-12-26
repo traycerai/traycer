@@ -514,22 +514,6 @@ export const CONNECTOR_BINDING_STALE = "CONNECTOR_BINDING_STALE";
 /** 400: a trigger filter the service doesn't take. `error` is the sentence for the person. */
 export const CONNECTOR_FILTER_REFUSED = "CONNECTOR_FILTER_REFUSED";
 
-/**
- * `POST /api/connector-bindings/channels/telegram/claim` answers the link
- * that asks Telegram to make this bot its own Telegram bot; the person
- * confirms in Telegram. Only a Telegram link is followed.
- */
-export const botTelegramClaimAnswerSchema = lazySchema(() =>
-  z.strictObject({
-    url: z.url({ protocol: /^https$/, hostname: /^t\.me$/ }).max(2_048),
-  }),
-);
-export const botTelegramClaimAnswerReaderSchema = lazySchema(() =>
-  z.object({
-    url: botTelegramClaimAnswerSchema.shape.url,
-  }),
-);
-
 const unnamedBotChoiceSchema = lazySchema(() =>
   z.strictObject({
     bot: connectorBotKeySchema,

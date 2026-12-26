@@ -2,7 +2,7 @@ import {
   queryOptions,
   useQuery,
   useQueryClient,
-  type QueryClient,
+  type UseQueryResult,
 } from "@tanstack/react-query";
 import { useState } from "react";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
@@ -18,8 +18,8 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { useBotServiceRereads } from "@/hooks/bot-connectors/use-bot-service-rereads";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
+import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
@@ -89,38 +89,21 @@ function empty(stamp: string): Draft {
   return { stamp, changes: new Map(), labels: new Map(), open: null };
 }
 
-/** Hides the automatic names a rename has retired, whose new ones are still to
- * come. Custom names outlive it. */
+/** Hides the automatic names a rename has retired. Custom names outlive it. */
 function withoutRetiredNames(
   services: readonly MentionService[],
-  rename: BotRename | null,
+  rename: BotRename,
   readAt: number,
 ): readonly MentionService[] {
-  if (rename === null) return services;
-  return services.map((service) => {
-    const workspaces = service.workspaces.filter(
+  return services.map((service) => ({
+    ...service,
+    workspaces: service.workspaces.filter(
       (workspace) =>
         workspace.followsDisplayName !== true ||
         (readAt >= rename.at &&
           nameFollowsTitle(workspace.mentionName, rename.title)),
-    );
-    return {
-      ...service,
-      workspaces,
-      naming: service.naming || workspaces.length < service.workspaces.length,
-    };
-  });
-}
-
-function missingMentionName(listing: MentionListing | undefined): boolean {
-  return [...(listing?.mentions ?? []), ...(listing?.chatMentions ?? [])].some(
-    (choice) => !choice.names?.length,
-  );
-}
-
-function configuredStaleTime(client: QueryClient): number {
-  const configured = client.getDefaultOptions().queries?.staleTime;
-  return typeof configured === "number" ? configured : 0;
+    ),
+  }));
 }
 
 /** What the answer says for the whole tab. Until it is here, nothing is refused. */
@@ -144,8 +127,22 @@ export function botMentionsQueryOptions(
     meta: signInReadMeta(viewer.userId, null),
     enabled: viewer.ready && enabled,
     retry: retryBotConnectorRead,
-    queryFn: (): Promise<MentionListing> =>
-      sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
+    queryFn: async (): Promise<MentionListing> => {
+      const {
+        mentions,
+        gitlabProjects,
+        chatMentions,
+        gitlabConnected,
+        canEdit,
+      } = await sendBotConnectorRead(viewer, { op: "mentions.list", bot });
+      return {
+        mentions,
+        gitlabProjects,
+        chatMentions,
+        gitlabConnected,
+        canEdit,
+      };
+    },
   });
 }
 
@@ -165,7 +162,7 @@ function connectorRight(
  * reads it, for a surface that offers nothing until that has answered.
  */
 export function useBotConnectorRight(bot: ConnectorBotKey): BotConnectorRight {
-  return useMentionReads(bot).right;
+  return useMentionReads(bot, false).right;
 }
 
 /** The mentions read follows the services', so both are waited for. */
@@ -176,7 +173,22 @@ function rightUnread(
   return services.isPending || (services.isSuccess && mentions.isPending);
 }
 
-function useMentionReads(bot: ConnectorBotKey) {
+/** Not found offers no Retry, so coming back is what makes the read again. */
+function useNotFoundOnReturn(
+  { refetch, error }: Pick<UseQueryResult, "refetch" | "error">,
+  readsAgain: boolean,
+): void {
+  useReadOnReturn(
+    refetch,
+    readsAgain && botConnectorRefusal(error) === "not_found",
+  );
+}
+
+function useMentionReads(
+  bot: ConnectorBotKey,
+  /** Whether a read that was not found is made again on return to the window. */
+  readsAgain: boolean,
+) {
   const viewer = useBotConnectorViewer();
   const client = useQueryClient();
   const descriptors = useBotTriggerDescriptorsQuery(bot, true);
@@ -191,25 +203,23 @@ function useMentionReads(bot: ConnectorBotKey) {
     ) === true;
   // Read whatever the services are: `canEdit` comes with it, and a viewer's
   // services may be ones that take no mentions.
-  const mentions = useQuery({
-    ...botMentionsQueryOptions(viewer, bot, descriptors.isSuccess),
-    staleTime: (query) =>
-      missingMentionName(query.state.data) ? 0 : configuredStaleTime(client),
-  });
+  const mentions = useQuery(
+    botMentionsQueryOptions(viewer, bot, descriptors.isSuccess),
+  );
+  useNotFoundOnReturn(descriptors, readsAgain);
+  useNotFoundOnReturn(mentions, readsAgain);
   const rows =
     descriptors.isSuccess && supported && mentions.isSuccess
       ? mentionServices(descriptors.data.providers, mentions.data)
       : [];
-  const unread = rightUnread(descriptors, mentions);
+  const canEditUnread = rightUnread(descriptors, mentions);
   const rename = useRecentBotRename(bot.taskId, bot.botChatId);
+  const live = rows ?? [];
+  const failed =
+    descriptors.isError || (supported && mentions.isError) || rows === null;
   const pending =
     descriptors.isFetching ||
     (supported && (mentions.isPending || mentions.isFetching));
-  // One read can know of a service just connected before the other does.
-  const failed =
-    descriptors.isError ||
-    (supported && mentions.isError) ||
-    (rows === null && !pending);
   return {
     viewer,
     client,
@@ -217,11 +227,14 @@ function useMentionReads(bot: ConnectorBotKey) {
     queryKey,
     stamp,
     failed,
-    right: connectorRight(unread, mentions.data),
-    facts: { ...factsOf(mentions.data), canEditUnread: unread },
+    right: connectorRight(canEditUnread, mentions.data),
+    facts: { ...factsOf(mentions.data), canEditUnread },
     refusal: botConnectorRefusal(descriptors.error ?? mentions.error),
     pending,
-    live: withoutRetiredNames(rows ?? [], rename, mentions.dataUpdatedAt),
+    live:
+      rename === null
+        ? live
+        : withoutRetiredNames(live, rename, mentions.dataUpdatedAt),
   };
 }
 
@@ -296,7 +309,7 @@ export function useBotMentions(
     refusal,
     pending,
     live,
-  } = useMentionReads(bot);
+  } = useMentionReads(bot, canEdit);
   const editable = canEdit && viewer.ready && !failed && !pending;
   const ready = useLiveFlag(editable);
   const { draft, update, valid, services, installed, active } = useMentionDraft(
@@ -335,20 +348,6 @@ export function useBotMentions(
     ready,
     currentRows,
   });
-  useBotServiceRereads(
-    viewer,
-    bot,
-    [
-      !viewer.ready,
-      failed,
-      pending,
-      live.length === 0,
-      names.editing !== null,
-      names.pending,
-      names.dirty,
-      draft.changes.size > 0,
-    ].includes(true),
-  );
   // A conflict outlives a failed list refresh. Only the same installation
   // and still-covered workspace target can restore the editable surface.
   const restore = names.editingService?.identity;

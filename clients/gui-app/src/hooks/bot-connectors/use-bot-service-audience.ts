@@ -94,7 +94,9 @@ async function readAudience(
     });
     return ofService(audience);
   } catch (error: unknown) {
-    if (!isFailure(error, "unsupported")) throw error;
+    // Telegram's choice is its own: it is never shown or saved as the bot's.
+    if (provider === "telegram" || !isFailure(error, "unsupported"))
+      throw error;
     const { audience } = await sendBotConnectorRead(viewer, {
       op: "audience.get",
       bot,
