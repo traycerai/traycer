@@ -420,6 +420,22 @@ describe("the floating box of a comment on a document", () => {
       notify.mockRestore();
     }
   });
+  async function replaceFloatingAuthority(): Promise<void> {
+    act(() => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.lane.upsert([entryOf("doc", { kind: "spec", title: "Design doc" })]);
+      rig.serveCurrentEpoch();
+      rig.lane.setIndexConfirmed(true);
+    });
+    await waitFor(() =>
+      expect(
+        getEpicSessionController()
+          .readArtifactIndexSession(EPIC_ID)
+          ?.store.getState().authorityEpoch,
+      ).toBe("epoch-2"),
+    );
+  }
+
   it("posts the unchanged draft when pressed again after a refused save and an authority change", async () => {
     const notify = vi.spyOn(toast, "error").mockReturnValue("");
     try {
@@ -437,21 +453,7 @@ describe("the floating box of a comment on a document", () => {
       expect(sent()).toEqual([]);
       expect(composerEditorAt(0).getText()).toBe(TEXT);
 
-      act(() => {
-        rig.lane.changeAuthorityEpoch("epoch-2");
-        rig.lane.upsert([
-          entryOf("doc", { kind: "spec", title: "Design doc" }),
-        ]);
-        rig.serveCurrentEpoch();
-        rig.lane.setIndexConfirmed(true);
-      });
-      await waitFor(() =>
-        expect(
-          getEpicSessionController()
-            .readArtifactIndexSession(EPIC_ID)
-            ?.store.getState().authorityEpoch,
-        ).toBe("epoch-2"),
-      );
+      await replaceFloatingAuthority();
 
       fireEvent.click(commentButton());
       await waitFor(() => {
@@ -461,6 +463,71 @@ describe("the floating box of a comment on a document", () => {
         ).toBeFalsy();
       });
       expect(notify).toHaveBeenCalledOnce();
+    } finally {
+      notify.mockRestore();
+    }
+  });
+  it("keeps an uncertain submission on its original authority after later refused presses", async () => {
+    const first = host;
+    const replacement = createCommentHost();
+    let requester = first.client;
+    const send: CommentHost["client"]["requestWithOptions"] = (
+      method,
+      params,
+      options,
+    ) => {
+      const pressed = requester;
+      return pressed
+        .requestWithOptions(method, params, options)
+        .then((answer) => {
+          if (
+            method === "epic.createCommentThread" &&
+            pressed === first.client
+          ) {
+            throw new HostRequestAbortedError({
+              method,
+              requestId: "lost-floating-comment",
+              message: "The reply was lost",
+              mayHaveDispatched: true,
+            });
+          }
+          return answer;
+        });
+    };
+    const client = new Proxy(first.client, {
+      get(target, property) {
+        if (property === "requestWithOptions") return send;
+        const value: unknown = Reflect.get(target, property);
+        return value;
+      },
+    });
+    const notify = vi.spyOn(toast, "error").mockReturnValue("");
+    try {
+      await openFloatingBox(client);
+      fireEvent.click(commentButton());
+      await waitFor(() => {
+        expect(sent()).toEqual(["create"]);
+        expect(commentButton().disabled).toBe(false);
+      });
+      expect(composerEditorAt(0).getText()).toBe(TEXT);
+
+      await replaceFloatingAuthority();
+      requester = replacement.client;
+
+      fireEvent.click(commentButton());
+      await waitFor(() =>
+        expect(notify).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't post comment.",
+        ),
+      );
+      expect(replacement.sent).toEqual([]);
+      await waitFor(() => expect(commentButton().disabled).toBe(false));
+
+      fireEvent.click(commentButton());
+      await waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+      expect(replacement.sent).toEqual([]);
+      expect(sent()).toEqual(["create"]);
+      expect(composerEditorAt(0).getText()).toBe(TEXT);
     } finally {
       notify.mockRestore();
     }
