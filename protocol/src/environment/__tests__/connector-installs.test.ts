@@ -7,6 +7,7 @@ import {
   connectorInstallStatusSchema,
   connectorInstallSummarySchema,
   connectorServiceConnection,
+  endedToolsServerId,
   CONNECTOR_ACCESS_ENDED,
   sentryWaitingReason,
   sentryConnectorInstallStartResponseSchema,
@@ -637,6 +638,57 @@ describe("credential-free combined environment connector response", () => {
   });
 });
 
+describe("an install whose sign-in the service ended", () => {
+  it("keeps the ended access on the row, still connected", () => {
+    const connector = {
+      ...slackConnector,
+      events: {
+        status: "connected",
+        installs: [{ ...slackInstall, access: "ended" }],
+      },
+    } as const;
+
+    expect(
+      environmentConnectorsResponseReaderSchema.parse({
+        connectors: [connector],
+      }),
+    ).toEqual({ connectors: [connector] });
+    const list = { installs: connector.events.installs };
+    expect(connectorInstallListResponseReaderSchema.parse(list)).toEqual(list);
+  });
+
+  it("drops a later server's access, which the writer refuses, and keeps the list", () => {
+    const later = { ...slackInstall, access: "revoked" };
+    const list = { installs: [later] };
+    const services = {
+      connectors: [
+        {
+          ...slackConnector,
+          events: { status: "connected", installs: [later] },
+        },
+      ],
+    };
+
+    expect(connectorInstallListResponseSchema.safeParse(list).success).toBe(
+      false,
+    );
+    expect(
+      environmentConnectorsResponseSchema.safeParse(services).success,
+    ).toBe(false);
+    expect(connectorInstallListResponseReaderSchema.parse(list)).toEqual({
+      installs: [slackInstall],
+    });
+    expect(environmentConnectorsResponseReaderSchema.parse(services)).toEqual({
+      connectors: [
+        {
+          ...slackConnector,
+          events: { status: "connected", installs: [slackInstall] },
+        },
+      ],
+    });
+  });
+});
+
 describe("the Teams row's add-to-team link", () => {
   const row = {
     catalogueId: "teams",
@@ -1122,6 +1174,34 @@ describe("how much of a service is connected", () => {
       expect(connectorServiceConnection(summary)).toBe(expected);
     },
   );
+});
+
+describe("the tools server that waits with an ended connection", () => {
+  const ENDED = { ...slackInstall, access: "ended" };
+  const REVOKED = {
+    ...slackInstall,
+    status: "disconnected",
+    statusReason: "credential_revoked",
+  };
+  const DISCONNECTED = { ...REVOKED, statusReason: null };
+  const SIGNED_IN = { status: "connected", serverId: MCP_SERVER_ID };
+
+  it.each([
+    ["GitLab ended", "gitlab", null, ENDED, MCP_SERVER_ID],
+    ["Linear revoked", "linear", null, REVOKED, MCP_SERVER_ID],
+    ["GitLab connected", "gitlab", null, slackInstall, null],
+    ["Linear disconnected here", "linear", null, DISCONNECTED, null],
+    ["tools signed in on their own", "gitlab", SIGNED_IN, ENDED, null],
+    ["Slack, whose tools can be", "slack", null, REVOKED, null],
+  ])("%s", (_name, catalogueId, tools, install, expected) => {
+    const summary = environmentConnectorSummarySchema.parse({
+      catalogueId,
+      tools,
+      events: { status: install.status, installs: [install] },
+      actionSnapshot: { tools: toolsSnapshot, install: installSnapshot },
+    });
+    expect(endedToolsServerId(summary)).toBe(expected);
+  });
 });
 
 describe("what the GitHub Unlink question says it ends", () => {

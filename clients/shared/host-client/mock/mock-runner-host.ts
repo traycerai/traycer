@@ -1219,6 +1219,10 @@ export class MockRunnerHost implements IRunnerHost {
     return { dispose: () => undefined };
   }
 
+  onConnectorLink(): Disposable {
+    return { dispose: () => undefined };
+  }
+
   onConnectorAppLink(): Disposable {
     return { dispose: () => undefined };
   }

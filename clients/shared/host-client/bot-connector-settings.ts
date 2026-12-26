@@ -181,12 +181,21 @@ import {
   connectorMentionsResponseSchema,
   connectorMentionUpdateSchema,
   type ConnectorChatMention,
-  type ConnectorGitlabConnected,
   type ConnectorMentionChoice,
-  type ConnectorMentionProject,
   type ConnectorMentionNameResponse,
   type ConnectorMentionUpdate,
 } from "@traycer/protocol/environment/connector-mentions";
+import {
+  GITLAB_NAME_INVALID,
+  GITLAB_UNAVAILABLE,
+  gitlabBotAddSchema,
+  gitlabBotMentionsSchema,
+  gitlabBotQuerySchema,
+  gitlabBotRenameSchema,
+  gitlabBotResponseReaderSchema,
+  gitlabNameTakenSchema,
+  type GitlabBotResponse,
+} from "@traycer/protocol/environment/gitlab-bots";
 import {
   connectorWebhookAnswerReaderSchema,
   connectorWebhookConflictBodySchema,
@@ -500,6 +509,17 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     op: z.literal("descriptors.list"),
     bot: connectorBotKeySchema,
   }),
+  z.strictObject({ op: z.literal("gitlab.get"), bot: gitlabBotQuerySchema }),
+  z.strictObject({ op: z.literal("gitlab.add"), write: gitlabBotAddSchema }),
+  z.strictObject({
+    op: z.literal("gitlab.rename"),
+    write: gitlabBotRenameSchema,
+  }),
+  z.strictObject({
+    op: z.literal("gitlab.mentions"),
+    write: gitlabBotMentionsSchema,
+  }),
+  z.strictObject({ op: z.literal("gitlab.remove"), bot: gitlabBotQuerySchema }),
   z.strictObject({
     op: z.literal("in-use.list"),
     query: connectorInUseQuerySchema,
@@ -736,12 +756,8 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "mentions.list";
       readonly mentions: readonly ConnectorMentionChoice[];
-      /** Null when this server cannot connect a project from here. */
-      readonly gitlabProjects: readonly ConnectorMentionProject[] | null;
       /** Null when this server's bots do not answer by name in chat. */
       readonly chatMentions: readonly ConnectorChatMention[] | null;
-      /** Null when this server does not list the connected projects. */
-      readonly gitlabConnected: readonly ConnectorGitlabConnected[] | null;
       /** The services where the bot's name is still being registered. */
       readonly waitingNames: readonly string[];
       /** False for a bot's owner who may not change what it is connected to. */
@@ -809,6 +825,11 @@ export type BotConnectorSettingsAnswer =
       readonly op: "descriptors.list";
       readonly descriptors: ConnectorTriggerDescriptors;
     }
+  | { readonly op: "gitlab.get"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.add"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.rename"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.mentions"; readonly gitlab: GitlabBotResponse }
+  | { readonly op: "gitlab.remove"; readonly gitlab: GitlabBotResponse }
   | {
       readonly op: "in-use.list";
       readonly items: ReadonlyArray<ConnectorInUseItem>;
@@ -860,6 +881,9 @@ export type BotConnectorSettingsAnswer =
  *                         accepts, or too large (400, 413 on a picture call).
  *  - `unsupported`      — an older server, which holds one audience for the
  *                         whole bot and none for a service (400 on that read).
+ *  - `gitlab_name_taken`   — somebody on GitLab has `username` (409).
+ *  - `gitlab_name_invalid` — GitLab takes this name from nobody (422).
+ *  - `gitlab_unavailable`  — GitLab didn't answer (503). Retryable.
  *  - `unavailable`      — transport, timeout, 5xx, or an answer this build
  *                         cannot read. Retryable.
  */
@@ -882,6 +906,9 @@ export type BotConnectorSettingsFailure =
     }
   | { readonly kind: "invalid" }
   | { readonly kind: "unsupported" }
+  | { readonly kind: "gitlab_name_taken"; readonly username: string }
+  | { readonly kind: "gitlab_name_invalid" }
+  | { readonly kind: "gitlab_unavailable" }
   | { readonly kind: "unavailable" };
 
 export type BotConnectorSettingsResult =
@@ -1454,6 +1481,33 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
+    case "gitlab.get":
+    case "gitlab.remove":
+      return {
+        root: "connector-bindings",
+        method: request.op === "gitlab.get" ? "GET" : "DELETE",
+        path: "gitlab",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "gitlab.add":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "gitlab",
+        query: null,
+        body: request.write,
+      };
+    case "gitlab.rename":
+    case "gitlab.mentions":
+      return {
+        root: "connector-bindings",
+        method: "PUT",
+        path:
+          request.op === "gitlab.rename" ? "gitlab/name" : "gitlab/mentions",
+        query: null,
+        body: request.write,
+      };
     case "in-use.list": {
       const { botChatId, ...owner } = request.query;
       return {
@@ -1769,21 +1823,13 @@ function answerOf(
     case "mentions.list": {
       const parsed = connectorMentionsResponseSchema.safeParse(body);
       if (!parsed.success) return null;
-      const {
-        mentions,
-        gitlabProjects,
-        chatMentions,
-        gitlabConnected,
-        waitingNames,
-      } = parsed.data;
+      const { mentions, chatMentions, waitingNames } = parsed.data;
       return new Set(mentions.map((choice) => choice.provider)).size ===
         mentions.length
         ? {
             op: request.op,
             mentions,
-            gitlabProjects: gitlabProjects ?? null,
             chatMentions: chatMentions ?? null,
-            gitlabConnected: gitlabConnected ?? null,
             waitingNames: waitingNames ?? [],
             canEdit: parsed.data.canEdit !== false,
           }
@@ -1875,6 +1921,14 @@ function answerOf(
         ? { op: request.op, descriptors: parsed.data }
         : null;
     }
+    case "gitlab.get":
+    case "gitlab.add":
+    case "gitlab.rename":
+    case "gitlab.mentions":
+    case "gitlab.remove": {
+      const parsed = gitlabBotResponseReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, gitlab: parsed.data } : null;
+    }
     case "in-use.list": {
       const parsed = connectorInUseResponseReaderSchema.safeParse(body);
       const { botChatId } = request.query;
@@ -1952,6 +2006,42 @@ function parsedText(text: string | null): unknown {
   }
 }
 
+/** The conflicts only GitLab answers. */
+function gitlabConflictOf(
+  request: BotConnectorSettingsRequest,
+  body: unknown,
+): BotConnectorSettingsFailure | null {
+  if (request.op !== "gitlab.rename") return null;
+  const taken = gitlabNameTakenSchema.safeParse(body);
+  if (taken.success)
+    return {
+      kind: "gitlab_name_taken",
+      username: taken.data.details.username,
+    };
+  return z.object({ code: z.literal(CONNECTOR_MENTION_STALE) }).safeParse(body)
+    .success
+    ? { kind: "stale" }
+    : null;
+}
+
+/** The conflicts only Telegram answers. */
+function telegramConflictOf(
+  request: BotConnectorSettingsRequest,
+  body: unknown,
+): BotConnectorSettingsFailure | null {
+  if (request.op === "telegram.claim") {
+    const limit = telegramBotLimitBodySchema.safeParse(body);
+    if (limit.success)
+      return { kind: "telegram_limit", count: limit.data.details.count };
+  }
+  if (
+    (request.op === "telegram.claim" || request.op === "telegram.attach") &&
+    telegramConnectedBodySchema.safeParse(body).success
+  )
+    return { kind: "telegram_connected" };
+  return request.op === "telegram.remove" ? { kind: "stale" } : null;
+}
+
 function conflictOf(
   request: BotConnectorSettingsRequest,
   body: unknown,
@@ -1971,21 +2061,10 @@ function conflictOf(
     )
       return { kind: "stale" };
   }
-  if (request.op === "telegram.claim") {
-    const limit = telegramBotLimitBodySchema.safeParse(body);
-    if (limit.success)
-      return { kind: "telegram_limit", count: limit.data.details.count };
-  }
-  if (
-    (request.op === "telegram.claim" || request.op === "telegram.attach") &&
-    telegramConnectedBodySchema.safeParse(body).success
-  )
-    return { kind: "telegram_connected" };
-  if (
-    request.op === "telegram.remove" ||
-    staleBodySchema.safeParse(body).success
-  )
-    return { kind: "stale" };
+  const own =
+    gitlabConflictOf(request, body) ?? telegramConflictOf(request, body);
+  if (own !== null) return own;
+  if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
   if (request.op === "places.update") {
     const refused = connectorPlaceRefusalBodySchema.safeParse(body);
     if (refused.success)
@@ -2015,6 +2094,24 @@ function conflictOf(
     return { kind: "channel_refused", code: refusal.data.code };
   }
   return { kind: "unavailable" };
+}
+
+const gitlabFailureBodySchema = z.object({
+  code: z.enum([GITLAB_NAME_INVALID, GITLAB_UNAVAILABLE]),
+});
+
+function gitlabFailureOf(
+  status: number,
+  body: unknown,
+): BotConnectorSettingsFailure | null {
+  const parsed = gitlabFailureBodySchema.safeParse(body);
+  if (!parsed.success) return null;
+  const { code } = parsed.data;
+  if (status === 422 && code === GITLAB_NAME_INVALID)
+    return { kind: "gitlab_name_invalid" };
+  return status === 503 && code === GITLAB_UNAVAILABLE
+    ? { kind: "gitlab_unavailable" }
+    : null;
 }
 
 function isPictureCall(request: BotConnectorSettingsRequest): boolean {
@@ -2057,7 +2154,7 @@ function failureOf(
     case 409:
       return conflictOf(request, body);
     default:
-      return { kind: "unavailable" };
+      return gitlabFailureOf(status, body) ?? { kind: "unavailable" };
   }
 }
 
