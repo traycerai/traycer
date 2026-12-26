@@ -386,10 +386,6 @@ function telegramLine(): string {
   return standingOf(connectorNamed("Telegram"));
 }
 
-function codeDrawn(): Promise<HTMLElement> {
-  return screen.findByRole("img", { name: SCAN });
-}
-
 async function pickFrom(button: HTMLElement, bot: RegExp): Promise<void> {
   await setupConnectorUser().click(button);
   const menu = screen.getByRole("menu", { name: "Add Telegram to a bot" });
