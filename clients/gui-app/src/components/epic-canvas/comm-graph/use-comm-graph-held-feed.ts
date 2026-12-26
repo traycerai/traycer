@@ -4,11 +4,13 @@ import {
   type CommGraphHistoryState,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import type {
-  CommGraphHeldEnd,
-  CommGraphHeldFeed,
-  CommGraphHeldState,
+import {
+  COMM_GRAPH_FIRST_POSITION,
+  type CommGraphHeldEnd,
+  type CommGraphHeldFeed,
+  type CommGraphHeldState,
 } from "@/lib/comm-graph/held-feed";
+import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
 
 /** The task's messages, held whole, at the position asked for. */
@@ -22,7 +24,15 @@ export function useCommGraphHeldFeed(
     hostIds,
     tabHostId,
   );
-  const position = useCommGraphCursor(epicId);
+  const asked = useCommGraphCursor(epicId);
+  const first = snapshot.events.at(0);
+  const position = useMemo(
+    () =>
+      asked === COMM_GRAPH_FIRST_POSITION && first !== undefined
+        ? commGraphCursorForEvent(first)
+        : asked,
+    [asked, first],
+  );
   return useMemo(
     () => ({
       position,
