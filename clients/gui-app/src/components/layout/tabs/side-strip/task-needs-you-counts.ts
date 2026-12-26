@@ -15,11 +15,14 @@ import type {
   ChatsSlice,
 } from "@/stores/epics/open-epic/types";
 import {
+  needsYouItemChatId,
   needsYouItemEpicId,
+  needsYouItemWorkerBot,
   useFiledNeedsYouItems,
   type NeedsYouItem,
 } from "@/stores/notifications/needs-you-items";
 import {
+  useNeedsYouItemsStillWaiting,
   useNeedsYouPrompts,
   type NeedsYouPrompt,
 } from "@/stores/task-bots/needs-you-prompts";
@@ -178,8 +181,9 @@ export function useOpenTaskAncestries(
  * an agent a bot or thread started counts as that conversation's, and one the
  * panel lists no conversation for (an archived bot's) counts for nothing. A
  * request whose chat is not placed yet (the task is not open in this window,
- * or still loading) counts its chat once: a near count, as a worker not yet
- * placed under its bot counts apart from it. A task with a filed request is
+ * or still loading) counts under the bot its row says its worker was started
+ * under, else its own chat: a near count only for a thread's worker, which
+ * counts under its bot until its task is open. A task with a filed request is
  * counted even when none of its requests waits (each answered by its own
  * chat's live session): a known zero, which no indicator flag overrides.
  */
@@ -210,7 +214,7 @@ function needsYouConversationsByEpic(
       const place = placeOf(prompt.chatId, ancestry);
       if (place.kind === "conversation") conversations.add(place.id);
       if (place.kind === "unplaced") {
-        conversations.add(`unplaced:${prompt.chatId}`);
+        conversations.add(`unplaced:${prompt.workerBotId ?? prompt.chatId}`);
       }
     }
     counts.set(epicId, conversations.size);
@@ -218,10 +222,130 @@ function needsYouConversationsByEpic(
   return counts;
 }
 
+/** One bot or thread waiting on the person, or a request that names no chat. */
+export interface NeedsYouConversation {
+  /**
+   * The row it draws: its newest request, which a press opens, named for the
+   * bot or thread it is counted under and saying how many requests it holds.
+   */
+  readonly item: NeedsYouItem;
+  /** Every request it holds, the newest first. */
+  readonly items: ReadonlyArray<NeedsYouItem>;
+}
+
+/**
+ * The conversations `items` wait in, in the order their first request is
+ * given, counted as the task rows count them
+ * (`needsYouConversationsByEpic`): the bell's number and the rows of its
+ * Needs you group are this one list. A request that names no task or no chat
+ * stands alone.
+ */
+export function needsYouConversations(
+  items: ReadonlyArray<NeedsYouItem>,
+  ancestries: TaskAncestries,
+): ReadonlyArray<NeedsYouConversation> {
+  const byKey = new Map<
+    string,
+    { readonly name: string | null; readonly items: NeedsYouItem[] }
+  >();
+  for (const item of items) {
+    const found = conversationOfItem(item, ancestries);
+    if (found === null) continue;
+    const group = byKey.get(found.key);
+    if (group === undefined) {
+      byKey.set(found.key, { name: found.name, items: [item] });
+    } else group.items.push(item);
+  }
+  return [...byKey.values()].map((group) => ({
+    item: conversationRow(group.items, group.name),
+    items: group.items,
+  }));
+}
+
+function conversationRow(
+  items: ReadonlyArray<NeedsYouItem>,
+  name: string | null,
+): NeedsYouItem {
+  const newest = items[0];
+  if (items.length === 1 && name === null) return newest;
+  return {
+    ...newest,
+    ask:
+      items.length === 1
+        ? newest.ask
+        : `${String(items.length)} requests waiting`,
+    agentTitle: name ?? newest.agentTitle,
+  };
+}
+
+/**
+ * The conversation a request counts toward, or `null` for one the panel lists
+ * no conversation for. `name` is the bot's or thread's own where a worker
+ * under it asked, so the row names what it is counted under, by the task's
+ * chats where it is open here and by the request's own sender where not;
+ * `null` keeps the name the request was filed with.
+ */
+function conversationOfItem(
+  item: NeedsYouItem,
+  ancestries: TaskAncestries,
+): { readonly key: string; readonly name: string | null } | null {
+  const epicId = needsYouItemEpicId(item);
+  const chatId = needsYouItemChatId(item);
+  if (epicId === null || chatId === null) {
+    return { key: `request:${item.row.feedId}`, name: null };
+  }
+  const place = placeOf(chatId, ancestries.get(epicId));
+  if (place.kind === "hidden") return null;
+  if (place.kind === "unplaced") {
+    const bot = needsYouItemWorkerBot(item);
+    return bot === null
+      ? { key: `${epicId}:${chatId}`, name: null }
+      : { key: `${epicId}:${bot.chatId}`, name: nameOrNull(bot.title) };
+  }
+  return {
+    key: `${epicId}:${place.id}`,
+    name: place.id === chatId ? null : nameOrNull(place.title),
+  };
+}
+
+function nameOrNull(title: string): string | null {
+  return title.length === 0 ? null : title;
+}
+
+/**
+ * {@link needsYouConversations} for `items`, read against the tasks open in
+ * this window and less the requests a live session here has answered.
+ */
+export function useNeedsYouConversations(
+  items: ReadonlyArray<NeedsYouItem>,
+): ReadonlyArray<NeedsYouConversation> {
+  const waiting = useNeedsYouItemsStillWaiting(items, true);
+  const epicIds = useMemo(
+    () => [
+      ...new Set(
+        waiting.flatMap((item) => {
+          const epicId = needsYouItemEpicId(item);
+          return epicId === null ? [] : [epicId];
+        }),
+      ),
+    ],
+    [waiting],
+  );
+  const ancestries = useOpenTaskAncestries(epicIds);
+  return useMemo(
+    () => needsYouConversations(waiting, ancestries),
+    [waiting, ancestries],
+  );
+}
+
 /** Where a chat of a task stands in its panel. */
 type ChatPlace =
   /** It counts toward `id`, a bot or thread the panel lists. */
-  | { readonly kind: "conversation"; readonly id: string }
+  | {
+      readonly kind: "conversation";
+      readonly id: string;
+      readonly title: string;
+    }
   /** The panel lists no conversation it counts toward. */
   | { readonly kind: "hidden" }
   /** The task's chats do not say where it belongs yet. */
@@ -242,7 +366,7 @@ function placeOf(
   const id = conversationOf(chatId, chats, census);
   if (Object.hasOwn(chats, id)) {
     return isListedConversation(chats[id], chats, census)
-      ? { kind: "conversation", id }
+      ? { kind: "conversation", id, title: chats[id].title }
       : HIDDEN;
   }
   return ancestry.chatsListed ? HIDDEN : UNPLACED;

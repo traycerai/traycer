@@ -12,6 +12,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { HostNotificationEntry } from "@traycer/protocol/host/notifications/contracts";
 import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -29,7 +30,7 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
-import { useNeedsYouTaskCountStore } from "@/stores/notifications/needs-you-task-count-store";
+import { holdWaitingPrompts } from "@/stores/notifications/__tests__/waiting-prompts-fixture";
 import { DEFAULT_NOTIFICATION_NOTIFY } from "@/lib/notifications/notification-notify";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useNotificationsPopoverStore } from "@/stores/notifications/notifications-popover-store";
@@ -260,7 +261,6 @@ describe("NotificationsBell", () => {
     cleanup();
     useNotificationsPopoverStore.getState().setOpen(false);
     useTitleBarDragStore.setState({ suppressors: new Set() });
-    useNeedsYouTaskCountStore.setState({ count: 0 });
     useSettingsStore.setState({
       notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
     });
@@ -385,7 +385,7 @@ describe("NotificationsBell", () => {
     expect(document.activeElement).not.toBe(heading);
   });
 
-  it("draws the Needs you task count in amber, and with no task waiting the failures' red count", () => {
+  it("draws the Needs you count in amber, and with nothing waiting the failures' red count", () => {
     const runnerHost = createRunnerHost();
     mountBell(runnerHost, undefined);
 
@@ -397,9 +397,9 @@ describe("NotificationsBell", () => {
       });
     });
 
-    // 150 to attend to and no task waiting on the person: the failures keep
-    // their red count, capped at 99+ like every badge; amber would claim a
-    // task is waiting.
+    // 150 to attend to and nobody waiting on the person: the failures keep
+    // their red count, capped at 99+ like every badge; amber would claim
+    // someone is waiting.
     const failures = screen.getByTestId("notifications-attention-badge");
     expect(failures.textContent).toBe("99+");
     expect(failures.classList.contains("bg-destructive")).toBe(true);
@@ -412,7 +412,7 @@ describe("NotificationsBell", () => {
     ).toBeTruthy();
 
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: 2 });
+      holdWaitingPrompts(2, { unreadCount: 0, attentionCount: 150 });
     });
 
     const badge = screen.getByTestId("notifications-needs-you-badge");
@@ -427,6 +427,125 @@ describe("NotificationsBell", () => {
     ).toBeTruthy();
   });
 
+  it("says how many need you in the tooltip while the mark is amber, else Notifications", async () => {
+    mountBell(createRunnerHost(), undefined);
+    act(() => {
+      holdWaitingPrompts(2, { unreadCount: 0, attentionCount: 0 });
+    });
+
+    fireEvent.focus(screen.getByTestId("notifications-bell"));
+    expect((await screen.findByRole("tooltip")).textContent).toBe("2 need you");
+
+    act(() => {
+      holdWaitingPrompts(0, { unreadCount: 0, attentionCount: 0 });
+    });
+
+    // The chord follows the name, spelled for the platform.
+    expect(screen.getByRole("tooltip").textContent).toMatch(
+      /^Notifications( \(.+\))?$/,
+    );
+  });
+
+  it("counts in amber the rows of the center's Needs you group, one per waiting chat", async () => {
+    const prompt = (
+      id: string,
+      chatId: string,
+      updatedAt: number,
+    ): HostNotificationEntry => ({
+      id,
+      updatedAt,
+      readAt: null,
+      kind: "approval.requested",
+      sourceRef: id,
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId,
+      payload: {
+        kind: "approval",
+        epicId: "epic-1",
+        chatId,
+        chatTitle: "Deploy checkout fix",
+        taskTitle: "Checkout notifications",
+        approvalId: id,
+      },
+    });
+    const entries = [
+      prompt("first-chat-newer", "chat-1", 300),
+      prompt("first-chat-older", "chat-1", 200),
+      prompt("second-chat", "chat-2", 100),
+    ];
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries, nextCursor: null },
+      recent: { entries, nextCursor: null },
+      summary: { unreadCount: 3, attentionCount: 3 },
+    });
+    mountBell(createRunnerHost(), undefined);
+
+    fireEvent.click(screen.getByTestId("notifications-bell"));
+
+    const rows = await screen.findAllByTestId("needs-you-item");
+    expect(rows.map((row) => row.dataset.notificationId)).toEqual([
+      "host:first-chat-newer",
+      "host:second-chat",
+    ]);
+    expect(
+      screen.getByTestId("notifications-needs-you-count").textContent,
+    ).toBe(String(rows.length));
+  });
+
+  it("counts two workers of one bot in an unopened task once, in one row named for the bot", async () => {
+    const workerAsk = (
+      id: string,
+      chatId: string,
+      updatedAt: number,
+    ): HostNotificationEntry => ({
+      id,
+      updatedAt,
+      readAt: null,
+      kind: "approval.requested",
+      sourceRef: id,
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId,
+      payload: {
+        kind: "approval",
+        epicId: "epic-1",
+        chatId,
+        chatTitle: "Link checker",
+        taskTitle: "Checkout notifications",
+        approvalId: id,
+        sender: {
+          chatKind: "agent",
+          bot: { chatId: "docs-bot", title: "Docs bot", appearance: null },
+        },
+      },
+    });
+    const entries = [
+      workerAsk("first-worker", "worker-1", 200),
+      workerAsk("second-worker", "worker-2", 100),
+    ];
+    useHostNotificationsStore.getState().applySnapshot({
+      attention: { entries, nextCursor: null },
+      recent: { entries, nextCursor: null },
+      summary: { unreadCount: 2, attentionCount: 2 },
+    });
+    mountBell(createRunnerHost(), undefined);
+
+    fireEvent.click(screen.getByTestId("notifications-bell"));
+
+    const rows = await screen.findAllByTestId("needs-you-item");
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain("2 requests waiting");
+    expect(rows[0].textContent).toContain("Docs bot");
+    expect(
+      screen.getByTestId("notifications-needs-you-count").textContent,
+    ).toBe("1");
+  });
+
   it("hides the amber Needs you mark when Needs action is switched off", () => {
     useSettingsStore.setState({
       notificationNotify: {
@@ -434,7 +553,7 @@ describe("NotificationsBell", () => {
         needs_action: false,
       },
     });
-    useNeedsYouTaskCountStore.setState({ count: 4 });
+    holdWaitingPrompts(4, { unreadCount: 0, attentionCount: 0 });
     mountBell(createRunnerHost(), undefined);
     expect(screen.queryByTestId("notifications-needs-you-badge")).toBeNull();
     expect(screen.queryByTestId("notifications-attention-badge")).toBeNull();
@@ -450,7 +569,7 @@ describe("NotificationsBell", () => {
       [1000, "99+"],
     ] as const) {
       act(() => {
-        useNeedsYouTaskCountStore.setState({ count });
+        holdWaitingPrompts(count, { unreadCount: 0, attentionCount: 0 });
       });
       const badge = screen.getByTestId("notifications-needs-you-badge");
       expect({
@@ -469,7 +588,7 @@ describe("NotificationsBell", () => {
     ).toMatch(/^Notifications, 1000 need you/);
 
     act(() => {
-      useNeedsYouTaskCountStore.setState({ count: 0 });
+      holdWaitingPrompts(0, { unreadCount: 0, attentionCount: 0 });
     });
 
     // `AnimatePresence` holds an exiting child until its exit resolves. This
@@ -550,7 +669,7 @@ describe("NotificationsBell", () => {
         mountBell(createRunnerHost(), undefined);
 
         const bell = screen.getByRole("button", { name: label });
-        // No task needs the person, so no line makes an amber number.
+        // Nothing waits on the person, so no line makes an amber number.
         expect(
           within(bell).queryByTestId("notifications-needs-you-badge"),
         ).toBeNull();
@@ -595,14 +714,9 @@ describe("NotificationsBell", () => {
       expect(screen.getByTestId("notifications-quiet-dot")).toBeTruthy();
     });
 
-    it("counts only the tasks in amber when lines wait beside them", () => {
+    it("counts only the waiting prompts in amber when lines wait beside them", () => {
       seedSkillBell(SKILL_BELL_USER_ID, { decisions: 0, notices: 2 });
-      useNeedsYouTaskCountStore.setState({ count: 3 });
-      useHostNotificationsStore.getState().applySnapshot({
-        attention: { entries: [], nextCursor: null },
-        recent: { entries: [], nextCursor: null },
-        summary: { unreadCount: 0, attentionCount: 0 },
-      });
+      holdWaitingPrompts(3, { unreadCount: 0, attentionCount: 0 });
       mountBell(createRunnerHost(), undefined);
 
       const bell = screen.getByRole("button", {

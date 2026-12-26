@@ -10,6 +10,7 @@ import type {
 import {
   needsYouItemChatId,
   needsYouItemEpicId,
+  needsYouItemWorkerBot,
   needsYouReasonOfRequest,
   useFiledNeedsYouItems,
   type NeedsYouItem,
@@ -21,6 +22,12 @@ export interface NeedsYouPrompt {
   readonly epicId: string;
   readonly chatId: string | null;
   readonly reason: NeedsYouReason;
+  /**
+   * The bot a worker's request says it was started under, which places the
+   * request while its task is not open here. `null` for a bot's or thread's
+   * own request, and where the request does not say.
+   */
+  readonly workerBotId: string | null;
 }
 
 /** What a chat's live session says waits on the person: a reason, or `null` for nothing. */
@@ -270,6 +277,7 @@ function needsYouPromptsOf(
       epicId,
       chatId: needsYouItemChatId(item),
       reason: item.reason,
+      workerBotId: needsYouItemWorkerBot(item)?.chatId ?? null,
     });
   }
   for (const answer of answers.values()) {
@@ -278,6 +286,7 @@ function needsYouPromptsOf(
       epicId: answer.epicId,
       chatId: answer.chatId,
       reason: answer.reason,
+      workerBotId: null,
     });
   }
   return prompts;
