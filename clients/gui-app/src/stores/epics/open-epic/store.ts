@@ -1145,10 +1145,11 @@ export interface OpenEpicState {
    */
   carryPendingChatCreations: (creations: readonly unknown[]) => void;
   /**
-   * Shows the chat rows a session this one replaced in place was showing, until
-   * this session's own first list answer, so the agents list is never empty
-   * across the swap. Real rows and pending
-   * creations win over them. A later carry replaces the earlier one.
+   * Shows the chat rows a session this one replaced in place was showing, each
+   * until this session hears of that chat, so the agents list is never empty
+   * across the swap - see `runtime/provisional-record-rows.ts`. Real rows and
+   * pending creations win over them. A later carry replaces the earlier one,
+   * and none is taken once this session's own list has answered.
    * `standIns` is the replaced session's own, so its pending creations are not
    * carried this way and its provisional rows keep their source host.
    */
