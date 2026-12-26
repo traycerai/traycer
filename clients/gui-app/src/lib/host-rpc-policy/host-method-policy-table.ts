@@ -1393,6 +1393,15 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // Optional host capability, read-only: what a role change would do. Never
+  // polled: asked when a person opens the choice, and again after a reconnect.
+  "epic.previewChatRoleChange": { ...LATEST_SCHEDULING, poll: null },
+  // Changing a chat's role writes chats, and an undo must follow its change.
+  "epic.changeChatRole": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // Optional host capability, read-only: does the source chat's publication
   // cover a chosen fork boundary? Asked when the fork dialog OPENS, and only
   // when the account has a host other than the source, so a single-host user
