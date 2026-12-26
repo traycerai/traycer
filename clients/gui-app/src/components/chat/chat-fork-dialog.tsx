@@ -128,10 +128,7 @@ import {
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { usePrimaryActionShortcut } from "@/hooks/use-primary-action-shortcut";
-import {
-  useInTaskSandboxStagingSurface,
-  type SandboxStagingSurface,
-} from "@/components/composer/use-sandbox-staging";
+import { useInTaskSandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
 import {
   handPendingSandboxSend,
   pickedRunSettings,
@@ -234,7 +231,7 @@ export interface ChatForkDialogTarget {
   readonly onlyHostIds: ReadonlySet<string> | null;
   /**
    * A New sandbox the chat host chip picked (the sandboxes redesign): the
-   * dialog opens with it staged, its consequences under the host list, and
+   * dialog opens with it staged, and
    * Fork creates it, waits for the agent there and forks onto it. `null`
    * stages nothing; `initialHostId` and `onlyHostIds` are `null` with it.
    */
@@ -441,16 +438,10 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
     epicId,
     forkSurfaceKey,
     null,
-    null,
+    "fork",
   );
   const teamOnly = target !== null && target.onlyHostIds !== null;
-  const sandboxStaging = useMemo<SandboxStagingSurface | null>(
-    () =>
-      teamOnly || sandboxStagingSurface === null
-        ? null
-        : { ...sandboxStagingSurface, stageAction: "fork" },
-    [teamOnly, sandboxStagingSurface],
-  );
+  const sandboxStaging = teamOnly ? null : sandboxStagingSurface;
   // A staged fork refused at Fork, said in the dialog as the stage's check
   // reads now, so it follows the pick; any other host pick or stage, or the
   // dialog closing, retires it.

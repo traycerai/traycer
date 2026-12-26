@@ -20,7 +20,7 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
  * `launchTarget` unifies both paths so callers only ever handle one shape.
  *
  * A picked New sandbox row stages a create (the sandboxes redesign): the
- * folder list gives way to the consequences block, and `Open terminal`
+ * folder list gives way to the setup line, and `Open terminal`
  * creates the sandbox and settles with the setup line here. The launch on
  * the new host is the tab's (`NewTerminalStagedHandoff`), so it happens
  * whether or not this popover is still open.
@@ -53,7 +53,6 @@ import { isBrowsable } from "@/lib/worktree/worktree-row-browsable";
 import { withoutResolvedMissingRows } from "@/lib/worktree/worktree-row-resolved-missing";
 import type { TerminalLaunchTarget } from "@/components/epic-canvas/sidebar/new-terminal-tile-ref";
 import { usePrimaryActionShortcut } from "@/hooks/use-primary-action-shortcut";
-import { ConsequencesBlock } from "@/components/composer/consequences-block";
 import {
   useSandboxStaging,
   useSandboxStagingTask,
@@ -66,7 +65,6 @@ import {
 } from "@/components/composer/use-staged-sandbox-send";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
 import { OPEN_TERMINAL } from "@/lib/sandboxes/sandbox-strings";
-import type { ConsequencesInput } from "@/lib/sandboxes/sandbox-stage-model";
 import {
   readStagedSandbox,
   retireTerminalRequest,
@@ -180,13 +178,12 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
     },
     [onLaunch],
   );
-  const { staging, stage, consequences, stagedSend, chooseAnotherHostLabel } =
-    useTerminalStagedLaunch({
-      epicId,
-      surfaceKey,
-      resolvedHostId: pin.resolvedHostId,
-      onLaunch: launchOnce,
-    });
+  const { staging, stage, stagedSend } = useTerminalStagedLaunch({
+    epicId,
+    surfaceKey,
+    resolvedHostId: pin.resolvedHostId,
+    onLaunch: launchOnce,
+  });
   const handleLaunch = useCallback(() => {
     if (stagedSend.intercept(null)) return;
     if (launchTarget !== null) launchOnce(launchTarget);
@@ -241,7 +238,7 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
           defaultHostId={defaultHostId}
           composer={staging === null ? null : staging.composer}
         />
-        {consequences === null ? (
+        {stage === null ? (
           <TerminalFolderList
             noFolders={hasLoadedNoRows}
             defaultFolder={folderlessCwd}
@@ -254,18 +251,10 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
             autoFocusSearch={autoFocusSearch}
             emptyMessage="No folders available. Add a folder to this task first."
           />
-        ) : (
-          <div className="flex flex-col gap-2 p-2.5">
-            {stagedSend.line}
-            <ConsequencesBlock
-              input={consequences}
-              onMoveFirst={null}
-              onOpenTerminalInstead={null}
-              onChooseAnotherHost={staging?.chooseAnotherHost}
-              chooseAnotherHostLabel={chooseAnotherHostLabel}
-            />
-          </div>
-        )}
+        ) : null}
+        {stage !== null && stagedSend.line !== null ? (
+          <div className="flex flex-col gap-2 p-2.5">{stagedSend.line}</div>
+        ) : null}
         {staging?.sheet}
       </div>
       <div className="flex items-center justify-between gap-3 border-t border-border/60 bg-muted/20 px-2.5 py-2.5">
@@ -408,20 +397,16 @@ function useTerminalStagedLaunch(input: {
 }): {
   readonly staging: SandboxStaging | null;
   readonly stage: StagedSandbox | null;
-  readonly consequences: ConsequencesInput | null;
   readonly stagedSend: StagedSandboxSend;
-  readonly chooseAnotherHostLabel: string;
 } {
   const { onLaunch, surfaceKey } = input;
   useTaskTerminalRequest(surfaceKey);
   const hostOptions = useHostOptions();
   const task = useSandboxStagingTask(input.epicId);
-  // The picker's own action is the terminal: no `Open terminal instead`.
   const surface = useMemo<SandboxStagingSurface>(
     () => ({
       surfaceKey,
       task,
-      openTerminalInstead: null,
       stageAction: "terminal",
     }),
     [surfaceKey, task],
@@ -458,9 +443,7 @@ function useTerminalStagedLaunch(input: {
   return {
     staging,
     stage: staging === null ? null : staging.stage,
-    consequences: staging === null ? null : staging.consequences,
     stagedSend,
-    chooseAnotherHostLabel,
   };
 }
 

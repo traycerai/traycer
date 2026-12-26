@@ -369,8 +369,8 @@ function shouldAnchorLandingTerminalToDraft(
 }
 
 /**
- * A terminal asked for on the landing composer's stage: the panel's `+` and
- * the staged block's `Open terminal instead`. The stage takes it as its first
+ * A terminal requested from the landing panel or an agent refusal.
+ * The stage takes it as its first
  * action, and the start page's terminal panel opens it on the sandbox once it
  * is awake (`handOff`); a sandbox that is up already opens it there now. The
  * same credit checks as a send, and no agent sign-in.
@@ -406,7 +406,7 @@ export function openLandingStagedTerminal(
   return ask;
 }
 
-/** {@link openLandingStagedTerminal} for the landing composer's staged block. */
+/** Open a terminal when the selected agent cannot run. */
 export function useOpenLandingStagedTerminal(surfaceKey: string): () => void {
   const runner = useStagedSandboxRunner();
   const windowSurfaceKey = useComposerSurfaceHostKey();
@@ -811,11 +811,8 @@ export function useSetupLineFacts(
           configuration: stage.target.configuration,
           price: existingPrice,
           needsCredits: false,
-          billingStarted: false,
-          audience: "private",
-          reachHost: null,
-          unmovedComputer: null,
-        }).text,
+          shortfallMc: null,
+        }),
         regionLabel: "",
         shapeLabel: "",
         smallerShapeAffordable: false,
@@ -850,11 +847,8 @@ export function useSetupLineFacts(
         configuration,
         price,
         needsCredits: false,
-        billingStarted: false,
-        audience: "private",
-        reachHost: null,
-        unmovedComputer: null,
-      }).text,
+        shortfallMc: null,
+      }),
       readinessLine,
       // A region the catalogue does not name is left unsaid, never its id.
       regionLabel: region === null ? "" : region.label,

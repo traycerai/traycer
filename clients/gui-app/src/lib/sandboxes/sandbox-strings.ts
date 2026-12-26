@@ -1,8 +1,6 @@
 /**
  * Every user-facing sandbox string the redesign's spec fixes, spelled once.
- * The pickers, the consequences block, the setup line, the hover card and
- * Settings › Sandboxes import from here and never retype a sentence; the
- * environments pages import {@link moveClause} and {@link LOCAL_SUB_LINE}.
+ * Shared by the pickers, setup line, hover card and Settings › Sandboxes.
  *
  * Amounts are millicredits; a credit is a dollar, so a price reads `$0.12`.
  */
@@ -25,13 +23,6 @@ import {
   formatCreditsRequired,
   formatMemory,
 } from "@/lib/sandboxes/sandbox-pricing";
-
-/**
- * The version of the consequences block's wording. A full render is recorded
- * as shown against it, so changing a clause's words re-opens the block for
- * everyone once.
- */
-export const CONSEQUENCES_WORDING_VERSION = 4;
 
 export const WAITING_FOR_CAPACITY = "Waiting for room";
 
@@ -60,9 +51,6 @@ export function sandboxStoppedFromAwakeByFailure(
 
 export const WINDOWS_SANDBOX_LIMITATION =
   "Windows sandboxes have no desktop or Computer Use.";
-
-export const SANDBOX_SETUP_CHARGES =
-  "Running the sandbox is charged separately from build work. Build work is charged once, even if the build fails. Keeping the result is charged as storage for as long as you keep it.";
 
 /** The control plane's code for a stop that the deletion of the sandbox's node caused. */
 export const SANDBOX_NODE_DELETED_CODE = "node-deleted";
@@ -417,7 +405,7 @@ export function onceTeamHasCreditsLine(teamName: string): string {
 export const TEAM_CREDITS_DONT_COVER_AN_HOUR =
   "The team's credits don't cover an hour of this sandbox.";
 
-// ── The consequences block ────────────────────────────────────────────────
+// ── Sandbox access ──────────────────────────────────────────────────────
 
 /** The audience clause: the task has or may gain readers beyond the person. */
 export function audienceClause(
@@ -449,21 +437,6 @@ export function reachRemedyLine(teamName: string): string {
 export function teamAccessClause(teamName: string): string {
   return `Everyone in ${teamName} can use it; another member's agent can read what yours can.`;
 }
-
-export const RESTING_STORAGE_CLAUSE =
-  "Storage while it's suspended or stopped, on the same credits.";
-export function restingStorageClause(): string {
-  return RESTING_STORAGE_CLAUSE;
-}
-
-/** The move clause: `computer` still holds settings not in Personal yet. */
-export function moveClause(computer: string): string {
-  return `Starts with Personal's settings. ${computer}'s are not in Personal yet.`;
-}
-export const MOVE_THEM_FIRST = "Move them first";
-
-export const WHAT_THIS_MEANS = "What this means";
-export const SHOW_LESS = "Show less";
 
 // ── Wake strings and resting ──────────────────────────────────────────────
 
