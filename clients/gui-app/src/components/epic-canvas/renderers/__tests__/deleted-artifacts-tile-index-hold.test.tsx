@@ -18,14 +18,17 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { DeletedArtifactsTile } from "@/components/epic-canvas/renderers/deleted-artifacts-tile";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   createAttestedIndexLaneRig,
   disposeIndexLaneRig,
-  type IndexLaneRig,
+  type AttestedIndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
@@ -55,12 +58,26 @@ const host = vi.hoisted(() => ({
   onRevive: null as (() => void) | null,
   /** While set, a first-page read is not answered until it settles. */
   holdFirstPage: null as Promise<void> | null,
+  /** While set, a restore waits in the requester's queue until it settles. */
+  restoreQueue: null as Promise<void> | null,
+  /** What each restore that left the requester named. */
+  sentRestores: [] as unknown[],
+  previewReads: 0,
+  failPreview: false,
+  /** Mounts the tile as soon as the task opens, confirmed index or not. */
+  mountOnOpen: false,
 }));
 
 const hostClient = vi.hoisted(() => {
+  interface Params {
+    readonly cursor?: string | null;
+    readonly artifactId?: string;
+    readonly deleteId?: string | null;
+  }
   const send = (
     method: string,
-    params: { readonly cursor?: string | null },
+    params: Params,
+    dispatchSignal: AbortSignal | null,
   ): Promise<unknown> => {
     if (method === "epic.deletedArtifacts.list") {
       const cursor = params.cursor ?? null;
@@ -73,10 +90,28 @@ const hostClient = vi.hoisted(() => {
         ...host.pages.get(cursor),
       }));
     }
-    // A restore stays unanswered, so its button stays pending.
     if (method === "epic.deletedArtifacts.revive") {
       host.onRevive?.();
-      return new Promise(() => undefined);
+      // As the transport does, the caller's dispatch check is read when the
+      // request leaves the queue. A restore that leaves stays unanswered, so
+      // its button stays pending.
+      const leave = (): Promise<unknown> => {
+        if (!hostDispatchIsCurrent(dispatchSignal))
+          return Promise.reject(new Error("withdrawn before dispatch"));
+        host.sentRestores.push({
+          artifactId: params.artifactId,
+          deleteId: params.deleteId,
+        });
+        return new Promise(() => undefined);
+      };
+      return host.restoreQueue === null
+        ? leave()
+        : host.restoreQueue.then(leave);
+    }
+    if (method === "epic.deletedArtifacts.read") {
+      host.previewReads += 1;
+      if (host.failPreview)
+        return Promise.reject(new Error("preview read failed"));
     }
     return Promise.resolve({
       source: "records",
@@ -87,8 +122,14 @@ const hostClient = vi.hoisted(() => {
   return {
     getActiveHostId: () => "host-a",
     getRequestContextUserId: () => "user-a",
-    request: send,
-    requestWithSignal: send,
+    request: (method: string, params: Params) => send(method, params, null),
+    requestWithSignal: (method: string, params: Params) =>
+      send(method, params, null),
+    requestWithOptions: (
+      method: string,
+      params: Params,
+      options: { readonly dispatchSignal?: AbortSignal },
+    ) => send(method, params, options.dispatchSignal ?? null),
   };
 });
 
@@ -132,16 +173,22 @@ const entry = (title: string, minutesAgo: number): Entry => ({
 });
 
 const NEWEST = entry("Newest", 1);
+/** What a restore of `NEWEST` names on the wire. */
+const RESTORE_NEWEST = {
+  artifactId: NEWEST.artifactId,
+  deleteId: NEWEST.deleteId,
+};
 const OLDER = entry("Older", 2);
 const FRESH = entry("Fresh", 3);
 
-let rig: IndexLaneRig;
+let rig: AttestedIndexLaneRig;
 
 /**
  * Mounts the tile only once the index session is published, so no read is
  * made off the lane before the case starts.
  */
 function Tile(): ReactNode {
+  const task = useMaybeOpenEpicHandle();
   const active = useArtifactIndexSession();
   const displayed = useArtifactIndexDisplaySession();
   let index = "none";
@@ -152,7 +199,7 @@ function Tile(): ReactNode {
   return (
     <>
       <output data-testid="index-state">{index}</output>
-      {mounted ? (
+      {mounted || (host.mountOnOpen && task !== null) ? (
         <PaneVisibilityContext value>
           <TabBodySelectedContext value>
             <DeletedArtifactsTile
@@ -206,6 +253,49 @@ function nextList(): Promise<string | null> {
   });
 }
 
+const restoreButtons = (): HTMLButtonElement[] =>
+  screen.queryAllByRole<HTMLButtonElement>("button", {
+    name: /Restore artifact/,
+  });
+
+/** Lets whatever the last step queued run. */
+async function settle(): Promise<void> {
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+}
+
+/** Cached Deleted lists that name no generation of deletions yet hold data. */
+function unscopedListData(): unknown[] {
+  return rig.queryClient
+    .getQueryCache()
+    .getAll()
+    .filter(
+      (query) =>
+        query.queryKey.includes("epic.deletedArtifacts.list") &&
+        typeof query.queryKey.at(-1) !== "string",
+    )
+    .flatMap((query) =>
+      query.state.data === undefined ? [] : [query.queryKey],
+    );
+}
+
+/** One page on screen under the confirmed index. */
+async function openOnePage(): Promise<void> {
+  host.pages.set(null, { entries: [NEWEST], nextCursor: null });
+  render(
+    <rig.Wrapper>
+      <Tile />
+    </rig.Wrapper>,
+  );
+  await findPreview("Newest");
+  expect(indexState()).toBe("active");
+}
+
+function loseAccess(): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("the task is not open");
+  act(() => handle.store.setState({ accessLost: true }));
+}
+
 /**
  * Both pages on screen, the second page's entry selected and its restore
  * out, with the computer's later reads counted from here.
@@ -247,6 +337,11 @@ beforeEach(() => {
   host.onList = null;
   host.onRevive = null;
   host.holdFirstPage = null;
+  host.restoreQueue = null;
+  host.sentRestores = [];
+  host.previewReads = 0;
+  host.failPreview = false;
+  host.mountOnOpen = false;
   resetNegotiatedManifests();
   recordNegotiatedHostManifest(HOST_ID, {
     "epic.deletedArtifacts.list": { major: 2, minor: 0 },
@@ -342,39 +437,173 @@ describe("the Deleted tile while a paged task's index is held", () => {
     expect(host.listCursors).toEqual([null]);
   });
 
-  it("draws none of the pages it held while another epoch's first page is unanswered", async () => {
+  it("reads nothing between epochs, and reads the new epoch's pages once its index is confirmed", async () => {
     await openTwoPages();
     await act(async () => {
       rig.lane.setIndexConfirmed(false);
       await Promise.resolve();
     });
     host.pages.set(null, { entries: [FRESH], nextCursor: null });
-    const answer = Promise.withResolvers<void>();
-    host.holdFirstPage = answer.promise;
 
-    const reread = nextList();
-    await act(async () => {
-      rig.lane.changeAuthorityEpoch("epoch-2");
-      await reread;
-    });
+    act(() => rig.lane.changeAuthorityEpoch("epoch-2"));
+    await settle();
 
     expect(indexState()).toBe("none");
-    expect(host.listCursors).toEqual([null]);
+    expect(host.listCursors).toEqual([]);
+    expect(unscopedListData()).toEqual([]);
     expect(screen.queryAllByRole("button", { name: previewName })).toEqual([]);
-    expect(
-      screen.queryAllByRole("button", { name: /Restore artifact/ }),
-    ).toEqual([]);
+    expect(restoreButtons()).toEqual([]);
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-    expect(screen.queryByText(NEWEST.title)).toBeNull();
-    expect(screen.queryByText(OLDER.title)).toBeNull();
 
-    await act(async () => {
-      answer.resolve();
-      await answer.promise;
+    act(() => {
+      rig.serveCurrentEpoch();
+      rig.lane.setIndexConfirmed(true);
     });
     await findPreview("Fresh");
 
+    expect(indexState()).toBe("active");
     expect(listedTitles()).toEqual(["Fresh"]);
     expect(host.listCursors).toEqual([null]);
+    expect(unscopedListData()).toEqual([]);
+  });
+
+  it.each(["while the index stands", "while the index is held"])(
+    "reads no list once access is lost %s",
+    async (when) => {
+      await openTwoPages();
+      if (when === "while the index is held")
+        act(() => rig.lane.setIndexConfirmed(false));
+      host.pages.set(null, { entries: [FRESH], nextCursor: null });
+
+      loseAccess();
+      await settle();
+
+      expect(indexState()).toBe("none");
+      expect(host.listCursors).toEqual([]);
+      expect(unscopedListData()).toEqual([]);
+      expect(restoreButtons().filter((button) => !button.disabled)).toEqual([]);
+    },
+  );
+
+  it("reads nothing when mounted before the index first stands", async () => {
+    host.mountOnOpen = true;
+    host.pages.set(null, { entries: [NEWEST], nextCursor: null });
+    rig.lane.setIndexConfirmed(false);
+    render(
+      <rig.Wrapper>
+        <Tile />
+      </rig.Wrapper>,
+    );
+    await screen.findByTestId("deleted-artifacts-tile");
+    await settle();
+
+    expect(indexState()).toBe("none");
+    expect(host.listCursors).toEqual([]);
+    expect(unscopedListData()).toEqual([]);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    await findPreview("Newest");
+
+    expect(host.listCursors).toEqual([null]);
+    expect(unscopedListData()).toEqual([]);
+  });
+
+  it("sends no restore when standing is lost in the turn of the click, and one for a confirmed click", async () => {
+    await openOnePage();
+
+    await act(async () => {
+      fireEvent.click(restoreButton("Newest"));
+      rig.lane.setIndexConfirmed(false);
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(indexState()).toBe("held");
+    expect(host.sentRestores).toEqual([]);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    await waitFor(() => expect(restoreButton("Newest").disabled).toBe(false));
+    await act(async () => {
+      fireEvent.click(restoreButton("Newest"));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(host.sentRestores).toEqual([RESTORE_NEWEST]);
+  });
+
+  it.each([
+    { name: "nothing changed", page: null, sent: [RESTORE_NEWEST] },
+    { name: "the list dropped its deletion", page: [FRESH], sent: [] },
+  ])("decides a queued restore when $name", async ({ page, sent }) => {
+    await openOnePage();
+    const queue = Promise.withResolvers<void>();
+    host.restoreQueue = queue.promise;
+    const queued = new Promise<void>((resolve) => {
+      host.onRevive = resolve;
+    });
+    await act(async () => {
+      fireEvent.click(restoreButton("Newest"));
+      await queued;
+    });
+
+    if (page !== null) {
+      host.pages.set(null, { entries: page, nextCursor: null });
+      await act(async () => {
+        rig.lane.touchDeletions();
+        await Promise.resolve();
+      });
+      await findPreview("Fresh");
+    }
+    await act(async () => {
+      queue.resolve();
+      await queue.promise;
+    });
+    await settle();
+
+    expect(host.sentRestores).toEqual(sent);
+  });
+
+  it("does not retry a failed preview while held, and reads it once on Retry after", async () => {
+    // The read's one automatic retry is taken at once.
+    const defaults = rig.queryClient.getDefaultOptions();
+    rig.queryClient.setDefaultOptions({
+      ...defaults,
+      queries: { ...defaults.queries, retryDelay: 0 },
+    });
+    host.failPreview = true;
+    await openOnePage();
+    const pane = screen.getByRole("region", {
+      name: "Deleted artifact preview",
+    });
+    await within(pane).findByRole("button", { name: "Retry" });
+    act(() => rig.lane.setIndexConfirmed(false));
+    const held = host.previewReads;
+
+    await act(async () => {
+      fireEvent.click(within(pane).getByRole("button", { name: "Retry" }));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(indexState()).toBe("held");
+    expect(host.previewReads).toBe(held);
+
+    // Still failing as the index returns, so the Retry stays to be pressed.
+    act(() => rig.lane.setIndexConfirmed(true));
+    await settle();
+    const retry = (): HTMLButtonElement =>
+      within(pane).getByRole<HTMLButtonElement>("button", { name: "Retry" });
+    await waitFor(() => expect(retry().disabled).toBe(false));
+    host.failPreview = false;
+    const returned = host.previewReads;
+
+    await act(async () => {
+      fireEvent.click(retry());
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(host.previewReads).toBe(returned + 1);
   });
 });

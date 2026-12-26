@@ -14,6 +14,7 @@ export interface IndexDeletionsGeneration {
    * apart from every other session's, since each counts from 0.
    */
   readonly key: string;
+  readonly cue: number;
   /**
    * Whether the lane has stated the task's deletions yet. It always does
    * once its first `standing` arrives; until then no read is current.
@@ -70,6 +71,7 @@ export function useDisplayedIndexDeletionsGeneration(
         : {
             sessionKey: `deletions:${serial}`,
             key: `deletions:${serial}:${drawnCue}`,
+            cue: drawnCue,
             stated: drawnCue > 0,
           },
     [serial, drawnCue],
