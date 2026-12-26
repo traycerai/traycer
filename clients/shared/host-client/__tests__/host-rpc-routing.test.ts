@@ -336,7 +336,7 @@ describe("host RPC routing table", () => {
     expect(hostRpcRouteOf("not.a.method")).toBeNull();
   });
 
-  it("routes the five pool-only streams, the team guide, a computer's drafts and cloud drafts' files to the pool", () => {
+  it("routes the five pool-only streams, the environment graph's pages, the team guide, a computer's drafts and cloud drafts' files to the pool", () => {
     const poolOnly = [
       ...Object.entries(HOST_UNARY_RPC_ROUTES),
       ...Object.entries(HOST_STREAM_RPC_ROUTES),
@@ -352,6 +352,7 @@ describe("host RPC routing table", () => {
       "drafts.saveForHost",
       "drafts.subscribeChanges",
       "environment.chats.subscribe",
+      "environment.communicationGraph.readPage",
       "environment.communicationGraph.subscribe",
       "environment.configuration.guide.get",
       "environment.configuration.guide.reset",
@@ -751,6 +752,7 @@ describe("decideHostRpcDispatch", () => {
       "epic.setPinned",
       "epic.updateArtifactStatus",
       "epic.updateTitle",
+      "host.communicationGraph.readPage",
       "host.communicationGraph.readPairPage",
       "host.factory.dashboard.edit",
       "host.factory.dashboard.get",

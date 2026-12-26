@@ -553,6 +553,13 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // One page of a task's graph feed. Never polled: new rows reach an open graph
+  // through the feed the page from the head resumes.
+  "host.communicationGraph.readPage": { ...LATEST_SCHEDULING, poll: null },
+  "environment.communicationGraph.readPage": {
+    ...LATEST_SCHEDULING,
+    poll: null,
+  },
   // One page of a pair's messages. Never polled: new messages reach an open
   // conversation through the feed the first page resumes.
   "host.communicationGraph.readPairPage": { ...LATEST_SCHEDULING, poll: null },
