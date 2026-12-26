@@ -454,11 +454,16 @@ export function TaskList(props: {
       sectionWeightsByKey,
     ],
   );
+  const revealedFor = useRef(controller.activeItemId);
   useLayoutEffect(() => {
+    // A switch to another task is the scroller's own reveal.
+    const switched = revealedFor.current !== controller.activeItemId;
+    revealedFor.current = controller.activeItemId;
+    if (switched) return;
     if (listNode !== null && selectedVisualPositionKey !== null) {
       revealSelectedMember(listNode, VERTICAL_STRIP_AXIS);
     }
-  }, [listNode, selectedVisualPositionKey]);
+  }, [controller.activeItemId, listNode, selectedVisualPositionKey]);
 
   useSectionFocusKept(listNode, drawn);
   const draggedItemId = useActiveHeaderTab()?.stripItemId ?? null;
