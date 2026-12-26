@@ -123,12 +123,15 @@ export function useFirstScreenLoaded(
         return NOTHING_TO_LOAD;
       if (standing === "unknown") return notHereYet(false);
       const screen = firstScreenOf(state, view, held);
-      if (state.connectionStatus === "open") {
-        // The timeout may fall back to a complete previous picture, never
-        // to an empty slot. Old hosts do not report Focused read progress.
-        if (standing === "behind") return notHereYet(screen.loaded);
-        if (!screen.loaded) return { ...screen, chatLoaded: false };
-      }
+      if (standing === "behind" && state.connectionStatus === "open")
+        return notHereYet(screen.loaded);
+      // A lost connection may end the wait for an initial page. It cannot
+      // make a partial page a replacement for a readable one.
+      if (
+        !screen.loaded &&
+        (view.replaces || state.connectionStatus === "open")
+      )
+        return { ...screen, chatLoaded: false };
       return screen;
     },
     sameFirstScreen,
@@ -307,7 +310,7 @@ function openingReadStart(
 
 function firstScreenOf(
   state: ChatSessionState,
-  { index, opening }: FirstScreenView,
+  { index, opening, replaces }: FirstScreenView,
   held: OldestHeld | null,
 ): FirstScreen {
   const { snapshotLoaded: chatLoaded, transcriptWindow: transcript } = state;
@@ -317,6 +320,7 @@ function firstScreenOf(
     window: transcript,
     index,
     opening,
+    replaces,
     screenHeightPx: window.innerHeight,
     exchangePeers: transcript.exchangePeers,
   });

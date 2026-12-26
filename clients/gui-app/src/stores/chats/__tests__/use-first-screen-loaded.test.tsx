@@ -143,46 +143,67 @@ function askedOrdinals(stream: FakeStream): readonly number[] {
 }
 
 describe("useFirstScreenLoaded", () => {
+  function silentTail(): SnapshotFrame {
+    const template = oldTurnOf(hostTranscript("none", 100));
+    if (template.role !== "assistant")
+      throw new Error("Expected assistant fixture");
+    const tailMessages = Array.from({ length: 20 }, (_, at) => ({
+      ...template,
+      messageId: "work-" + at,
+      turnId: "turn-" + at,
+      startedAt: 100 + at,
+      timestamp: 101 + at,
+      blocks: [
+        {
+          type: "text" as const,
+          blockId: "step-" + at,
+          text: "internal",
+          status: "completed" as const,
+          timestamp: 101 + at,
+          providerNotice: null,
+        },
+      ],
+    }));
+    const frame = snapshot({
+      rowCount: 200,
+      tailFromOrdinal: 180,
+      tailMessages,
+    });
+    const tail = {
+      ...frame.snapshot.tail,
+      rowIds: tailMessages.map((m) => "assistant:" + m.turnId),
+    };
+    return { ...frame, snapshot: { ...frame.snapshot, tail } };
+  }
+
+  it("keeps Detailed while its loaded work would leave Focused empty", () => {
+    const harness = createHarness("detailed", true);
+    harnesses.push(harness);
+    const stream = streamAt(harness.session, 0);
+    answer(stream, silentTail());
+    const { result } = drawView(harness.handle.store, {
+      index: "focused",
+      opening: AT_THE_NEWEST,
+      replaces: true,
+    });
+    expect(result.current).toBe(false);
+    act(() =>
+      answerLastAsk(
+        stream,
+        chatOf(180, () => false),
+      ),
+    );
+    expect(result.current).toBe(true);
+  });
+
   it.each([false, true])(
     "reads above silent work before the first chunk and protects only the screen (heavy prefix %s)",
     (heavy) => {
       vi.stubGlobal("innerHeight", 844);
-      const template = oldTurnOf(hostTranscript("none", 100));
-      if (template.role !== "assistant")
-        throw new Error("Expected assistant fixture");
       const harness = createHarness("focused", true);
       harnesses.push(harness);
       const stream = streamAt(harness.session, 0);
-      const tailMessages = Array.from({ length: 20 }, (_, at) => ({
-        ...template,
-        messageId: "work-" + at,
-        turnId: "turn-" + at,
-        startedAt: 100 + at,
-        timestamp: 101 + at,
-        blocks: [
-          {
-            type: "text" as const,
-            blockId: "step-" + at,
-            text: "internal",
-            status: "completed" as const,
-            timestamp: 101 + at,
-            providerNotice: null,
-          },
-        ],
-      }));
-      const frame = snapshot({
-        rowCount: 200,
-        tailFromOrdinal: 180,
-        tailMessages,
-      });
-      const tail = {
-        ...frame.snapshot.tail,
-        rowIds: tailMessages.map((m) => "assistant:" + m.turnId),
-      };
-      answer(
-        stream,
-        inIndex("focused", { ...frame, snapshot: { ...frame.snapshot, tail } }),
-      );
+      answer(stream, inIndex("focused", silentTail()));
       const { result } = draw(harness, AT_THE_NEWEST);
       expect(result.current).toBe(false);
       expect(stream.ranges).toHaveLength(1);

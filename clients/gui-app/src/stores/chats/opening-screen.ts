@@ -41,6 +41,7 @@ export interface ViewOpening {
 
 interface OpeningScreenInput {
   readonly window: TranscriptWindow;
+  readonly replaces?: boolean;
   /** The view that opens. */
   readonly index: TranscriptIndex;
   readonly opening: ViewOpening;
@@ -108,11 +109,11 @@ function pendingClassifications({
   window,
   index,
   opening,
+  replaces,
 }: OpeningScreenInput) {
   if (
     index !== "focused" ||
-    !window.focused ||
-    window.skeletonComplete ||
+    (window.focused ? window.skeletonComplete : !replaces) ||
     opening.oldHistory?.state === "unfolded"
   )
     return null;
@@ -164,7 +165,14 @@ export function openingScreenOrdinals(
     height < screenHeightPx && ordinals.length < EAGER_TAIL_ROW_COUNT;
   const place = (ordinal: number): void => {
     const entry = window.skeleton[ordinal] ?? null;
-    if (entry === null && ordinal !== row.needed && omitted?.(ordinal)) return;
+    // A full index can stand in for Focused during a switch. Its loaded
+    // work rows have bodies but disappear when the view changes.
+    if (
+      (entry === null || !window.focused) &&
+      ordinal !== row.needed &&
+      omitted?.(ordinal)
+    )
+      return;
     if (
       window.focused !== null &&
       entry !== null &&
