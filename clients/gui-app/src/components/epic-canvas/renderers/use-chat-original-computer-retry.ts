@@ -45,7 +45,7 @@ import {
   type ChatOwnerRetryScope,
   type ChatTileWaitIdentity,
 } from "@/stores/chats/chat-tile-load-waits";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { isEpicCanvasTileInstanceLive } from "@/stores/epics/canvas/tile-instance-liveness";
 import {
   hostDoorStateFor,
   useHostDoorState,
@@ -83,11 +83,9 @@ export function useChatOriginalComputerRetryAction(
     return () => {
       // Hosted bodies can disappear while their canvas occurrence is live.
       // A standalone renderer has no such lifetime to own the attempt.
-      const canvases = useEpicCanvasStore.getState().canvasByTabId;
-      const retained = Object.values(canvases).some(
-        (canvas) => canvas?.tilesByInstanceId[instanceId] !== undefined,
-      );
-      if (!retained) evictChatOwnerRetry(instanceId);
+      if (!isEpicCanvasTileInstanceLive(instanceId)) {
+        evictChatOwnerRetry(instanceId);
+      }
     };
   }, [instanceId, ownerUserId]);
   return useMemo(

@@ -338,6 +338,7 @@ export function Fixture(): ReactElement {
               <CourierSkinContext value={skin}>
                 <ChatSessionMessagesSurface
                   oldHistory={null}
+                  teamChat={false}
                   workerSkillChanges={NO_WORKER_SKILL_CHANGES}
                   snapshotLoaded={state.snapshotLoaded}
                   messageInput

@@ -86,6 +86,18 @@ vi.mock("@/hooks/environment/use-environment-arms", async (importActual) => ({
   useEnvironmentArmChats: () => teamList.chats,
 }));
 
+/** `env_team` is the one team environment the viewer is in. */
+vi.mock(
+  "@/hooks/environment/use-team-environment-ownership",
+  async (importActual) => ({
+    ...(await importActual<
+      typeof import("@/hooks/environment/use-team-environment-ownership")
+    >()),
+    useTeamEnvironmentOwnership: (ownerUserId: string | null) =>
+      ownerUserId === "env_team" ? "team" : "other",
+  }),
+);
+
 let shell: SkillStoreShell;
 
 beforeEach(() => {
@@ -410,6 +422,45 @@ describe("a bot's chat the task has no record of", () => {
     await settleLegendList();
     expect(transcriptList()).toBe(list);
     expect(drawn()).toBe("detailed");
+  });
+});
+
+describe("who wrote each message of a bot's conversation", () => {
+  it.each([
+    ["shows a teammate's face in a team's chat", TEAM, true, 1],
+    ["shows it where only the chat's session names the team", TEAM, false, 1],
+    ["shows no face in a colleague's own chat", COLLEAGUE, true, 0],
+    // As in a fork, which keeps the senders of the messages it copied.
+    [
+      "shows no face in the viewer's own chat with a colleague's message",
+      VIEWER,
+      true,
+      0,
+    ],
+  ])("%s", async (_what, owner, tagged, faces) => {
+    hostState.firstSenderUserId = COLLEAGUE;
+    openChatOf(owner, {
+      tagged,
+      list: () => Promise.resolve(listed(owner, {})),
+    });
+    await settleLegendList();
+    // The task keeps a record of the viewer's own chats only.
+    if (owner === VIEWER) {
+      publishChat(
+        { ownerUserId: VIEWER, oldHistory: { version: 1, state: "new" } },
+        1,
+      );
+    }
+    await settleLegendList();
+
+    expect(drawn()).toBe("conversation");
+    const list = transcriptList();
+    expect(list.querySelectorAll('[data-testid="person-avatar"]')).toHaveLength(
+      faces,
+    );
+    expect(
+      list.querySelectorAll('[data-courier-author="person"]'),
+    ).toHaveLength(faces);
   });
 });
 

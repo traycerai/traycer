@@ -139,7 +139,7 @@ export interface BrowserViewportPresentation {
    */
   readonly agentHoldsInput: boolean;
   readonly inputDisabled: boolean;
-  /** A streamed opening's Fit claim went out and has not landed or ended. */
+  /** The page is covered until a streamed opening's Fit claim lands or ends. */
   readonly openingPending: boolean;
   /** The layout the list reports applied for that claim, once it has one. */
   readonly openingLayout: BrowserViewportGeometry | null;
@@ -490,12 +490,13 @@ export function useBrowserViewport(
       settling: boolean,
     ): void => {
       const previous = lastShapeReportRef.current;
+      const isWatched = isOpeningHeldBack();
       endOpening();
       cancelMeasurement();
       if (opening && canAskFit()) {
         lastReported = geometry;
         sendMeasurement(geometry, "fit");
-        noteOpeningClaim(geometry);
+        noteOpeningClaim(geometry, !isWatched);
         return;
       }
       if ((!nativeShape && reporting) || reason === "release") {
@@ -643,6 +644,7 @@ export function useBrowserViewport(
     activationPending,
     setOpening,
     holdBackOpening,
+    isOpeningHeldBack,
     dropLostOpening,
   ]);
 
@@ -837,7 +839,7 @@ export function useBrowserViewport(
       agentHoldsSize,
       agentHoldsInput,
       inputDisabled: input.disabled || agentHoldsInput,
-      openingPending: openingClaim.pending,
+      openingPending: openingClaim.covers,
       openingLayout: openingClaim.layout,
       endOpening: openingClaim.end,
       retryOpeningFit: null,
@@ -871,7 +873,7 @@ export function useBrowserViewport(
     agentHoldsSize,
     agentHoldsInput,
     inputDisabled: input.disabled || agentHoldsInput,
-    openingPending: openingClaim.pending,
+    openingPending: openingClaim.covers,
     openingLayout: openingClaim.layout,
     endOpening: openingClaim.end,
     retryOpeningFit: openingClaim.retry,
@@ -1290,6 +1292,11 @@ interface OpeningClaim {
   readonly from: BrowserViewportGeometry | null;
   /** The size the claim asked for. */
   readonly sent: BrowserViewportGeometry;
+  /**
+   * Whether the tile covers the page until the claim lands. A Fit held back by
+   * the agent's step does not: the person has been watching the page.
+   */
+  readonly covers: boolean;
 }
 
 interface OpeningClaimView {
@@ -1312,8 +1319,9 @@ interface OpeningClaimView {
 function useOpeningClaim(view: OpeningClaimView): {
   readonly retry: BrowserViewportPresentation["retryOpeningFit"];
   readonly pending: boolean;
+  readonly covers: boolean;
   readonly layout: BrowserViewportGeometry | null;
-  readonly note: (sent: BrowserViewportGeometry) => void;
+  readonly note: (sent: BrowserViewportGeometry, covers: boolean) => void;
   readonly end: () => void;
 } {
   const [claim, setClaim] = useState<OpeningClaim | null>(null);
@@ -1328,7 +1336,7 @@ function useOpeningClaim(view: OpeningClaimView): {
   const ended = claim !== null && openingClaimEnded(claim, view, target);
   if (ended) setClaim(null);
   const note = useCallback(
-    (sent: BrowserViewportGeometry) => {
+    (sent: BrowserViewportGeometry, covers: boolean) => {
       const current = stateRef.current;
       if (target === null || current === null) return;
       setClaim({
@@ -1337,6 +1345,7 @@ function useOpeningClaim(view: OpeningClaimView): {
         revision: current.revision,
         from: current.applied,
         sent,
+        covers,
       });
     },
     [target],
@@ -1345,7 +1354,14 @@ function useOpeningClaim(view: OpeningClaimView): {
     setClaim(null);
   }, []);
   if (claim === null || ended)
-    return { pending: false, layout: null, note, end, retry: null };
+    return {
+      pending: false,
+      covers: false,
+      layout: null,
+      note,
+      end,
+      retry: null,
+    };
   // A holder echo can precede a successful write or be followed by another
   // null layout on failure. Neither confirms a size. Explicit retry bypasses
   // size deduplication and the ordinary claim's already-owned check.
@@ -1371,6 +1387,7 @@ function useOpeningClaim(view: OpeningClaimView): {
   const applied = state?.fitOwnerId === viewerId ? state.applied : null;
   return {
     pending: true,
+    covers: claim.covers,
     layout: claimedLayout(claim, applied),
     note,
     end,
@@ -1404,6 +1421,13 @@ function openingClaimEnded(
 ): boolean {
   const { state } = view;
   if (claim.target !== target || view.agentHoldsSize || state === null)
+    return true;
+  // The tile ends a claim it covers the page for, once the layout is on screen.
+  if (
+    !claim.covers &&
+    state.fitOwnerId === view.viewerId &&
+    claimedLayout(claim, state.applied) !== null
+  )
     return true;
   if (state.fitOwnerId !== view.viewerId)
     return (

@@ -453,7 +453,11 @@ import {
 } from "@/stores/chats/rendered-messages";
 import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
-import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
+import {
+  useChatOwnerCopyFacts,
+  useTeamEnvironmentOwnership,
+} from "@/hooks/environment/use-team-environment-ownership";
+import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -3273,6 +3277,18 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
   );
 }
 
+/** Whether a team environment owns the chat, by its session's owner where the tile names none. */
+function useIsTeamChat(
+  owner: TileChatOwner,
+  sessionOwnerUserId: string | null,
+): boolean {
+  const ownership = useTeamEnvironmentOwnership(
+    owner.userId ?? sessionOwnerUserId,
+    owner.hostId,
+  );
+  return ownership === "team";
+}
+
 /** Reads what a view of the chat opens on, as its list does when it mounts. */
 function useReadViewOpening(
   props: Pick<ChatTileSessionViewProps, "currentEpicId" | "node">,
@@ -3589,6 +3605,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
   const viewHandle = view.handle;
   // The header's thread path is drawn only for the owner the session names.
   const sessionOwnerUserId = useStore(viewHandle.store, sessionSnapshotOwner);
+  const teamChat = useIsTeamChat(tileChatOwner, sessionOwnerUserId);
   const readSessionOwnerUserId = useCallback(
     () => sessionSnapshotOwner(viewHandle.store.getState()),
     [viewHandle],
@@ -4501,6 +4518,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                                       <ChatSessionMessagesSurface
                                         readerSession={readerSession}
                                         oldHistory={oldHistory}
+                                        teamChat={teamChat}
                                         workerSkillChanges={
                                           view.workerSkillChanges
                                         }
@@ -8897,6 +8915,8 @@ export interface ChatSessionMessagesSurfaceProps {
    * `null` when it draws none.
    */
   readonly oldHistory: ChatOldHistory | null;
+  /** Whether a team environment owns the chat (`CourierTeamChatContext`). */
+  readonly teamChat: boolean;
   /** What the chat's workers changed, which `messages` hold. */
   readonly workerSkillChanges: WorkerSkillChangesByTurn;
   /** Whether the chat's message box takes a person's message: the tile's answer. */
@@ -9077,7 +9097,9 @@ export function ChatSessionMessagesSurface(
   );
   const messagesView = (
     <TranscriptFadeTargetContext value={fadeTarget}>
-      {transcript}
+      <CourierTeamChatContext value={props.teamChat}>
+        {transcript}
+      </CourierTeamChatContext>
     </TranscriptFadeTargetContext>
   );
   return (
