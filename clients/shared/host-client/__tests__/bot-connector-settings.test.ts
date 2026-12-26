@@ -127,6 +127,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
   it("reads environment usage through the connector-bindings usage route", async () => {
     const usage: ConnectorUsageResponse = {
       environmentId: "env_01J0000000000000000000000A",
+      jiraDisconnectTriggers: 3,
       installs: [
         {
           provider: "slack",
@@ -159,7 +160,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       Authorization: `Bearer ${BEARER}`,
       Accept: "application/json",
       "x-traycer-host-capabilities":
-        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-triggers,connector-usage-paused,connector-usage-computer,connector-trigger-answers",
+        "connector-usage-appearance,connector-usage-more,connector-usage-webhooks,connector-usage-jira-disconnect-triggers,connector-usage-triggers,connector-usage-paused,connector-usage-computer,connector-trigger-answers",
     });
   });
 

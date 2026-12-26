@@ -71,6 +71,9 @@ class JiraClient implements BotConnectorSettingsClient {
   /** Those on the shared connection's triggers; null fails that read. */
   onShared: readonly ConnectorUsageBot[] | null = null;
 
+  jiraUsage: Pick<ConnectorUsageResponse, "jiraDisconnectTriggers"> | null =
+    null;
+
   constructor(readonly world: JiraAppWorld) {}
 
   subscribe(): () => void {
@@ -91,6 +94,18 @@ class JiraClient implements BotConnectorSettingsClient {
     this.requests.push(request);
     if (this.botsFail && request.op === "jira-apps.list")
       return Promise.resolve({ kind: "unavailable" });
+    if (this.jiraUsage !== null && request.op === "usage.list")
+      return Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: "usage.list",
+          usage: {
+            environmentId: request.environmentId,
+            installs: [],
+            ...this.jiraUsage,
+          },
+        },
+      });
     if (this.onShared !== null && request.op === "usage.list")
       return Promise.resolve({
         kind: "ok",
@@ -855,48 +870,71 @@ describe("Atlassian with bots in Jira", () => {
     expect(body).not.toHaveProperty("selection.continueTo");
   });
 
-  it("names the bots and what Disconnect costs, and disconnects once", async () => {
-    const page = await mountAtlassian({
-      row: {
-        jiraBots: { count: 2, siteUrls: [SITE] },
-        tools: "none",
-        shared: "none",
-      },
-      world: worldWithBots([SITE, SITE]),
-      role: "editor",
-    });
-    const user = userEvent.setup();
-    page.harness.cloudResponses.set(disconnectRoute("atlassian"), () => ({
-      status: 200,
-      text: JSON.stringify({ status: "disconnected" }),
-    }));
-    await waitFor(() => {
-      expect(menuOf(connectorNamed(ROW))).toContain("Open Jira's apps");
-    });
-    const disconnect = menuOf(connectorNamed(ROW)).find((label) =>
-      label.startsWith("Disconnect"),
-    );
-    if (disconnect === undefined) throw new Error("no Disconnect");
+  it.each([
+    { scenario: "a failed usage read", usage: null, clause: "" },
+    { scenario: "an older server", usage: {}, clause: "" },
+    {
+      scenario: "no triggers",
+      usage: { jiraDisconnectTriggers: 0 },
+      clause: "",
+    },
+    {
+      scenario: "one trigger",
+      usage: { jiraDisconnectTriggers: 1 },
+      clause: ", and 1 trigger stops",
+    },
+    {
+      scenario: "several triggers",
+      usage: { jiraDisconnectTriggers: 3 },
+      clause: ", and 3 triggers stop",
+    },
+  ])(
+    "names the cost and disconnects once with $scenario",
+    async ({ usage, clause }) => {
+      const page = await mountAtlassian({
+        row: {
+          jiraBots: { count: 2, siteUrls: [SITE] },
+          tools: "none",
+          shared: "none",
+        },
+        world: worldWithBots([SITE, SITE]),
+        role: "editor",
+      });
+      page.client.jiraUsage = usage;
+      await act(() => page.harness.queryClient.invalidateQueries());
+      const user = userEvent.setup();
+      page.harness.cloudResponses.set(disconnectRoute("atlassian"), () => ({
+        status: 200,
+        text: JSON.stringify({ status: "disconnected" }),
+      }));
+      await waitFor(() => {
+        expect(menuOf(connectorNamed(ROW))).toContain("Open Jira's apps");
+      });
+      const disconnect = menuOf(connectorNamed(ROW)).find((label) =>
+        label.startsWith("Disconnect"),
+      );
+      if (disconnect === undefined) throw new Error("no Disconnect");
 
-    await press(ROW, disconnect);
-    const asked = await screen.findByRole("dialog", {
-      name: /^Disconnect Jira/u,
-    });
-    expect(asked.textContent).toContain(
-      "Reviewer and Triage stop answering in Jira now. Their names stay in Jira's @ list until a Jira admin uninstalls them.",
-    );
-    await user.dblClick(
-      within(asked).getByRole("button", { name: "Disconnect" }),
-    );
+      await press(ROW, disconnect);
+      const asked = await screen.findByRole("dialog", {
+        name: /^Disconnect Jira/u,
+      });
+      expect(asked.textContent).toContain(
+        `Reviewer and Triage stop answering in Jira now${clause}. Their names stay in Jira's @ list until a Jira admin uninstalls them.`,
+      );
+      await user.dblClick(
+        within(asked).getByRole("button", { name: "Disconnect" }),
+      );
 
-    await settled(page.harness);
-    expect(
-      page.harness.cloudRequests.filter(
-        (request) =>
-          request.method === "POST" && request.url.includes("disconnect"),
-      ),
-    ).toHaveLength(1);
-  });
+      await settled(page.harness);
+      expect(
+        page.harness.cloudRequests.filter(
+          (request) =>
+            request.method === "POST" && request.url.includes("disconnect"),
+        ),
+      ).toHaveLength(1);
+    },
+  );
 
   it("disables Add a bot while Atlassian is disconnecting", async () => {
     const page = await mountAtlassian({

@@ -41,6 +41,7 @@ import {
   useJiraAppBotsQuery,
   type JiraAppBot,
 } from "@/hooks/bot-connectors/use-jira-app-bots-query";
+import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { chatMascot } from "@/lib/task-bots/mascot-mark";
 import { useConfigurationIsPersonal } from "./configuration-source";
@@ -377,6 +378,7 @@ function AddingBotFooter(props: {
 
 /** What Disconnect ends while bots are in Jira under their own names. */
 export function DisconnectJiraDialog(props: {
+  readonly usage: ConnectorUsageRead;
   readonly service: EnvironmentConnectorSummary;
   readonly environmentId: string;
   /** The connector as its row names it. */
@@ -394,7 +396,11 @@ export function DisconnectJiraDialog(props: {
   const names = apps.flatMap(({ jiraApp }) =>
     jiraApp.state === "connected" ? [jiraApp.name] : [],
   );
-  const cost = JIRA_APP_COPY.leaving(names, jiraBotsOf(service)?.count ?? 0);
+  const cost = JIRA_APP_COPY.leaving(
+    names,
+    jiraBotsOf(service)?.count ?? 0,
+    props.usage === "loading" ? undefined : props.usage?.jiraDisconnectTriggers,
+  );
   const reach =
     connectorServiceConnection(service) === "not_connected"
       ? null
