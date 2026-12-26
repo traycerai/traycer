@@ -27,7 +27,7 @@ import {
 } from "@/lib/host/resolve-index-artifact-path";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import type { EpicIndexResolvedPath } from "@traycer/protocol/host/epic/index-questions";
@@ -175,6 +175,17 @@ function indexSourceForLinkEpic(
     : null;
 }
 
+/**
+ * Whether the session has ended, or its task is gone or no longer this
+ * person's. Its last artifact list may still be drawn, and opens nothing.
+ */
+export function linkSessionEnded(handle: OpenEpicStoreHandle): boolean {
+  const state = handle.store.getState();
+  return (
+    state.writeSessionEnded || state.accessLost || state.epicDeleted !== null
+  );
+}
+
 /** Whether a same-task link is waiting for the task's first usable artifact records. */
 export function artifactLinkAwaitingRecords(
   handle: OpenEpicStoreHandle,
@@ -183,7 +194,8 @@ export function artifactLinkAwaitingRecords(
   return (
     targetEpicId !== null &&
     targetEpicId === handle.epicId &&
-    !projectionHasArtifactRecords(handle.store.getState()) &&
+    !linkSessionEnded(handle) &&
+    !projectionDisplaysArtifactRecords(handle.store.getState()) &&
     getEpicSessionController().readArtifactIndexSession(targetEpicId) === null
   );
 }
@@ -367,13 +379,26 @@ export function openResolvedArtifact(
   const { artifact, target } = resolved;
   const { artifactEpicId, resolveHostId } = target;
   if (artifactEpicId === deps.openEpicId) {
+    // The session may have ended while the path was resolved. One that
+    // replaced it in place still opens the artifact.
+    if (
+      linkSessionEnded(
+        getOpenEpicRegistry().peek(artifactEpicId) ?? deps.epicHandle,
+      )
+    ) {
+      lifecycle.onAsyncFailure();
+      return;
+    }
     const reportUnopened = (timedOut: boolean): void => {
       if (lifecycle.isDisposed() || !lifecycle.isCurrent(target.clickToken))
         return;
       lifecycle.setPendingProjectedOpenCancel(null);
       const handle =
         getOpenEpicRegistry().peek(artifactEpicId) ?? deps.epicHandle;
-      if (timedOut && !projectionHasArtifactRecords(handle.store.getState())) {
+      if (
+        timedOut &&
+        !projectionDisplaysArtifactRecords(handle.store.getState())
+      ) {
         lifecycle.onArtifactLoading?.();
       } else {
         lifecycle.onAsyncFailure();
@@ -529,7 +554,11 @@ function resolveAndOpenArtifactLink(
 ): void {
   const { artifactEpicId, filePath, clickToken, onMiss } = link;
   const resolveHostId = deps.activeHostId;
-  if (resolveHostId === null) {
+  if (
+    resolveHostId === null ||
+    (artifactEpicId === deps.epicHandle.epicId &&
+      linkSessionEnded(deps.epicHandle))
+  ) {
     lifecycle.onAsyncFailure();
     return;
   }

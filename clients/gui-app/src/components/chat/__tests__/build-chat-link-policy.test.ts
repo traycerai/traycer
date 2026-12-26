@@ -1,5 +1,9 @@
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import {
+  openStoreForTest,
+  type OpenedStoreForTest,
+} from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
   afterEach,
   beforeEach,
@@ -222,7 +226,16 @@ function makeDeps(overrides: Partial<ChatLinkPolicyDeps>): ChatLinkPolicyDeps {
     activeHostId: ACTIVE_HOST_ID,
     openEpicId: OPEN_EPIC_ID,
     // The builder only forwards these opaquely; the mocked modules ignore them.
-    epicHandle: { store: { getState: vi.fn(), subscribe: vi.fn() } } as never,
+    epicHandle: {
+      store: {
+        getState: () => ({
+          writeSessionEnded: false,
+          accessLost: false,
+          epicDeleted: null,
+        }),
+        subscribe: vi.fn(),
+      },
+    } as never,
     queryClient: {} as never,
     client: DEFAULT_CLIENT,
     workspaceClient: WORKSPACE_CLIENT,
@@ -312,6 +325,115 @@ it.each(["at the click", "when the records wait expires"] as const)(
     }
     expect(onArtifactLoading).toHaveBeenCalledOnce();
     expect(onAsyncFailure).not.toHaveBeenCalled();
+    expect(openTile).not.toHaveBeenCalled();
+  },
+);
+
+it("follows a same-task artifact link from a whole list whose task status is held", async () => {
+  taskSelection.enabled = true;
+  const handle = openStoreForTest({
+    epicId: OPEN_EPIC_ID,
+    userId: "owner",
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  onTestFinished(() => {
+    taskSelection.enabled = false;
+    handle.dispose();
+  });
+  handle.projection.apply({ artifactRecordMode: WHOLE_LIST_MODE }, 1);
+  handle.projection.apply({ artifactRecordMode: null }, 1);
+  const onArtifactLoading = vi.fn();
+  mocks.resolveArtifactByPath.mockResolvedValueOnce({
+    artifactId: "artifact",
+    kind: "spec",
+  });
+  const pending = nextProjectionWait();
+
+  buildChatLinkPolicy(makeDeps({ epicHandle: handle }))(
+    fileLink({ path: SAME_EPIC_ARTIFACT_PATH }),
+    { ...lifecycle, onArtifactLoading },
+  );
+  expect(onArtifactLoading).not.toHaveBeenCalled();
+  const wait = await pending;
+  expect(wait.nodeId).toBe("artifact");
+
+  wait.onTimeout?.();
+  expect(onAsyncFailure).toHaveBeenCalledOnce();
+  expect(onArtifactLoading).not.toHaveBeenCalled();
+});
+
+const SESSION_ENDS = [
+  {
+    end: "its session ends",
+    apply: (task: OpenedStoreForTest) => task.dispose(),
+  },
+  {
+    end: "access to it is lost",
+    apply: (task: OpenedStoreForTest) =>
+      task.projection.apply({ accessLost: true }, 1),
+  },
+  {
+    end: "it is deleted",
+    apply: (task: OpenedStoreForTest) =>
+      task.projection.apply(
+        {
+          epicDeleted: {
+            deletedByTraycerUserId: null,
+            deletedByDisplayName: null,
+          },
+        },
+        1,
+      ),
+  },
+];
+
+it.each(
+  SESSION_ENDS.flatMap((end) => [
+    { ...end, when: "before the click" as const },
+    { ...end, when: "while the path is resolved" as const },
+  ]),
+)(
+  "opens nothing from a same-task artifact link when $end $when, with its whole list still held",
+  async ({ apply, when }) => {
+    taskSelection.enabled = true;
+    const handle = openStoreForTest({
+      epicId: OPEN_EPIC_ID,
+      userId: "owner",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      taskSelection.enabled = false;
+      handle.dispose();
+    });
+    handle.projection.apply({ artifactRecordMode: WHOLE_LIST_MODE }, 1);
+    handle.projection.apply({ artifactRecordMode: null }, 1);
+    const onArtifactLoading = vi.fn();
+    const resolution =
+      Promise.withResolvers<ResolveArtifactByPathResult | null>();
+    mocks.resolveArtifactByPath.mockReturnValueOnce(resolution.promise);
+    const failed = nextLinkFailure();
+    if (when === "before the click") apply(handle);
+
+    buildChatLinkPolicy(makeDeps({ epicHandle: handle }))(
+      fileLink({ path: SAME_EPIC_ARTIFACT_PATH }),
+      { ...lifecycle, onArtifactLoading },
+    );
+    if (when === "while the path is resolved") {
+      expect(mocks.resolveArtifactByPath).toHaveBeenCalledOnce();
+      apply(handle);
+      resolution.resolve({ artifactId: "artifact", kind: "spec" });
+    } else {
+      expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
+    }
+
+    await failed;
+    expect(onAsyncFailure).toHaveBeenCalledOnce();
+    expect(onArtifactLoading).not.toHaveBeenCalled();
+    expect(
+      mocks.openProjectedSidebarNodeInTabWhenAvailable,
+    ).not.toHaveBeenCalled();
     expect(openTile).not.toHaveBeenCalled();
   },
 );

@@ -74,6 +74,9 @@ const EPIC_HANDLE = {
   store: {
     getState: () => ({
       artifactRecordMode: WHOLE_LIST_MODE,
+      writeSessionEnded: false,
+      accessLost: false,
+      epicDeleted: null,
       artifacts: {
         byId: Object.fromEntries(
           PROJECTED_ARTIFACTS.map((artifact) => [artifact.id, artifact]),

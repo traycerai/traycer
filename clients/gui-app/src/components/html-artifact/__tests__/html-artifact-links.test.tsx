@@ -359,6 +359,54 @@ describe("HtmlArtifactLinks", () => {
     expectToastOnly("Couldn't open link");
   });
 
+  it.each([
+    { source: "a whole list", pair: "state1" as const, opens: true },
+    { source: "an index", pair: "state2Index1" as const, opens: false },
+  ])(
+    "opens from the list already drawn while the status of a task read as $source is held: $opens",
+    ({ pair, opens }) => {
+      openEpic.projection.apply(
+        { artifactRecordMode: { ...WHOLE_LIST_MODE, pair } },
+        1,
+      );
+      openEpic.projection.apply({ artifactRecordMode: null }, 1);
+      const open = mountFrame(IN_EPIC_TAB);
+
+      open(linkOn("../sibling/"));
+
+      if (opens) expectOpened("sibling");
+      else expectToastOnly("Loading artifacts…");
+    },
+  );
+
+  it.each([
+    { end: "its session ends", apply: () => openEpic.dispose() },
+    {
+      end: "access to it is lost",
+      apply: () => openEpic.projection.apply({ accessLost: true }, 1),
+    },
+    {
+      end: "it is deleted",
+      apply: () =>
+        openEpic.projection.apply(
+          {
+            epicDeleted: {
+              deletedByTraycerUserId: null,
+              deletedByDisplayName: null,
+            },
+          },
+          1,
+        ),
+    },
+  ])("opens nothing from a task's last list once $end", ({ apply }) => {
+    const open = mountFrame(IN_EPIC_TAB);
+
+    apply();
+    open(linkOn("../sibling/"));
+
+    expectToastOnly("Couldn't open link");
+  });
+
   it("keeps the page the pane is previewing open when its link opens another artifact", () => {
     // The real tile opening, without the route write.
     const openForReal = (

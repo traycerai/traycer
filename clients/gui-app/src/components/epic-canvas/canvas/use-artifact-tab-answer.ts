@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import {
+  projectionDisplaysArtifactRecords,
+  projectionHasArtifactRecords,
+} from "@/lib/registries/artifact-index-seam";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
@@ -42,8 +45,8 @@ export function useArtifactTabAnswer(
   const display = useArtifactIndexDisplaySession();
   const view = useArtifactPinOn(display, isArtifact ? tab.id : null, "row");
   const projected = useMaybeEpicStore(
-    projectionHasArtifactRecords,
-    projectionHasArtifactRecords(null),
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
   );
   const shown = usePreviouslyShownArtifact(
     tab.id,
