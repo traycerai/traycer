@@ -12,8 +12,16 @@ export function EpicPage(props: {
   readonly tabId: string;
 }): ReactNode {
   const loaded = epicSurface.useLoaded();
+  const { visible, focused } = useTabSurfaceActivity();
   return (
     <>
+      {/* The pending screen is silent, and the task cannot say it is loading
+          until its code is here. */}
+      {!loaded && visible && focused ? (
+        <span role="status" className="sr-only">
+          Loading task…
+        </span>
+      ) : null}
       <PagePendingScreen loaded={loaded} />
       <epicSurface.Component epicId={props.epicId} tabId={props.tabId} />
     </>
