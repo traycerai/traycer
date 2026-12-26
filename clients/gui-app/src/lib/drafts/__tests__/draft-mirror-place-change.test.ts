@@ -11,6 +11,13 @@ import { createElement } from "react";
 import type { Editor } from "@tiptap/core";
 import type { DraftDocument, DraftWrite } from "@traycer/protocol/host";
 import type { StreamFrameEnvelope } from "@traycer-clients/shared/host-transport/i-stream-session";
+import { reconcile } from "@/lib/composer/landing-image-gc";
+import {
+  getImageBytes,
+  releaseSession,
+  startImageWrite,
+} from "@/lib/composer/landing-image-store";
+import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image-roots";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import {
@@ -617,29 +624,93 @@ describe("an open composer while its draft is being listed", () => {
     if (stored === null) throw new Error("the cloud lost the composer draft");
     expect(COMPOSER.textOf(stored)).toBe("start wolf new end");
   });
-  it("finishes the open word before installing the new draft", async () => {
+  it("finishes the open word before installing the new draft and keeps its image rooted", async () => {
     const { editor, session } = await openEditor();
+    const imageWrite = startImageWrite();
+    const imageBytes = new Uint8Array([19, 23, 29, 31]);
+    const hash = await imageWrite
+      .put(imageBytes)
+      .finally(() => imageWrite.end());
+    const listed = COMPOSER.document("draft-edit-race", 2, "one new two three");
+    if (listed.kind !== "chat-composer") {
+      throw new Error("expected the listed draft to be a chat composer");
+    }
+    cloud.put({
+      ...listed,
+      portable: {
+        ...listed.portable,
+        blobHashes: [hash],
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "one new two three" },
+                {
+                  type: "imageAttachment",
+                  attrs: {
+                    id: "image-b",
+                    hash,
+                    fileName: "local.png",
+                    mimeType: "image/png",
+                    size: imageBytes.byteLength,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
     editor.view.dom.dispatchEvent(
       new CompositionEvent("compositionstart", { bubbles: true }),
     );
     expect(editor.view.composing).toBe(true);
     typeAtEnd(editor, "好");
-    cloud.put(COMPOSER.document("draft-edit-race", 2, "one new two three"));
     await act(async () => {
       await session.refresh();
     });
     expect(editor.state.doc.textContent).toBe("one two three好");
     expect(cloud.saves).toEqual([]);
+    releaseSession(hash);
+    await reconcile();
+    expect(Array.from((await getImageBytes(hash)) ?? [])).toEqual(
+      Array.from(imageBytes),
+    );
+    expect(pendingIngestImageHashRoots()).toContain(hash);
+
     typeAtEnd(editor, "吗");
     await act(async () => {
       editor.view.dom.dispatchEvent(
         new CompositionEvent("compositionend", { bubbles: true }),
       );
-      await vi.advanceTimersByTimeAsync(60000);
+      await vi.advanceTimersByTimeAsync(60_000);
     });
+
     expect(editor.state.doc.textContent).toBe("one new two three好吗");
-    expect(cloud.saves.map(({ draft }) => COMPOSER.textOf(draft))).toEqual([
-      "one new two three好吗",
+    expect(JSON.stringify(editor.getJSON())).toContain(hash);
+    expect(pendingIngestImageHashRoots()).not.toContain(hash);
+    expect(cloud.saves).toMatchObject([
+      {
+        draft: {
+          portable: {
+            blobHashes: [hash],
+            content: {
+              content: [
+                {
+                  content: [
+                    { text: "one new two three" },
+                    { type: "imageAttachment", attrs: { hash } },
+                    { text: "好吗" },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
     ]);
   });
 

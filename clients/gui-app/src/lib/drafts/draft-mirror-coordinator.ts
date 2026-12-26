@@ -883,19 +883,29 @@ const sink: DraftMirrorSink = {
       if (stillCurrent() && composerBoundHostId(address) === hostId)
         reconcileComposerDraft(address, draftId, document);
     };
-    if (!document) {
-      if (!waitForDraftWord(address, install)) install();
-      return;
-    }
-    const holder = holdDocumentBlobs(document);
+    const holder = document && holdDocumentBlobs(document);
+    const release = () => {
+      if (holder !== null) releasePendingIngestImageHashes(holder);
+    };
+    let deferred = false;
     try {
       if (
+        document &&
         (await prefetchDocumentBlobs(document, 0, stillCurrent)) !== "continue"
       )
         return;
-      if (!waitForDraftWord(address, install)) install();
+      // Until the keyboard finishes, the draft itself does not yet own
+      // these bytes. Hand the hold to the callback that installs the edit.
+      deferred = waitForDraftWord(address, () => {
+        try {
+          install();
+        } finally {
+          release();
+        }
+      });
+      if (!deferred) install();
     } finally {
-      if (holder !== null) releasePendingIngestImageHashes(holder);
+      if (!deferred) release();
     }
   },
   heldDraftIds() {
