@@ -69,6 +69,7 @@ export type ChatSandboxState =
   | {
       readonly kind: "unreachable";
       readonly sandbox: SandboxSummary;
+      readonly configuration: StageConfiguration | null;
       /** When the directory last saw it, epoch ms; `null` when it never has. */
       readonly lastSeenAt: number | null;
     };
@@ -213,9 +214,27 @@ export function resolveChatSandbox(
           state,
           allowsPoolActions: true,
         },
-        composer: { kind: "ordinary" },
+        composer: connectedComposer(state, viewer),
       };
   }
+}
+
+/** The whole box with Send off until Traycer is connected, for whoever may send there. */
+function connectedComposer(
+  { sandbox, configuration }: UnreachableChatSandbox,
+  viewer: ChatSandboxViewer,
+): ChatSandboxComposer {
+  return configuration === null || !mayWake(viewer)
+    ? { kind: "ordinary" }
+    : {
+        kind: "waiting",
+        sandbox: {
+          kind: "waiting",
+          sandbox,
+          configuration,
+          until: "connected",
+        },
+      };
 }
 
 function slotLine(state: ChatSandboxState, text: string): ChatSandboxView {

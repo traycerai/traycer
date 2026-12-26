@@ -67,7 +67,9 @@ import {
 } from "@/stores/agent-activity-store";
 import { toast } from "sonner";
 import {
+  forgetEndedSandboxes,
   forgetListedSandboxStates,
+  recordEndedSandboxes,
   useListedSandboxStatesStore,
 } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -446,6 +448,7 @@ beforeEach(() => {
   );
   fixture = createRoutingFixture();
   forgetListedSandboxStates();
+  forgetEndedSandboxes();
   vi.mocked(toast.success).mockClear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
 });
@@ -555,33 +558,18 @@ function setRemoteLease(status: "connecting" | "dead"): void {
 
 /** The task's hosts, as its panels last read them, with the remote destroyed. */
 function answerDestroyedSandbox(): void {
-  fixture.queryClient.setQueryData(
-    [
-      ...hostQueryKeys.method<HostRpcRegistry, "epic.listTaskHosts">(
-        LOCAL.hostId,
-        "epic.listTaskHosts",
-        { taskId: EPIC_ID },
-      ),
-      VIEWER_ID,
-    ],
+  recordEndedSandboxes([
     {
-      hosts: [
-        {
-          hostId: REMOTE.hostId,
-          label: "build-box",
-          principal: { kind: "user", id: VIEWER_ID },
-          reach: "same_principal",
-          sandboxEnd: {
-            state: "destroyed",
-            destroyedAt: 1,
-            cause: "verb",
-            actor: "you",
-            idleMinutes: null,
-          },
-        },
-      ],
+      hostId: REMOTE.hostId,
+      sandboxEnd: {
+        state: "destroyed",
+        destroyedAt: 1,
+        cause: "verb",
+        actor: "you",
+        idleMinutes: null,
+      },
     },
-  );
+  ]);
 }
 
 function mountSubtreeDelete(remoteIsDead: boolean) {
@@ -1101,9 +1089,13 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     );
   });
 
-  it.each(["suspended", "destroyed"] as const)(
-    "deletes a whole subtree through this computer when its sandbox is %s",
-    async (state) => {
+  it.each([
+    ["suspended", "connecting"],
+    ["destroyed", "dead"],
+    ["destroyed", "connecting"],
+  ] as const)(
+    "deletes a whole subtree through this computer when its sandbox is %s and its lease reads %s",
+    async (state, lease) => {
       const { result } = await mountRemoteSubtree(false);
       if (state === "destroyed") {
         answerDestroyedSandbox();
@@ -1113,13 +1105,12 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
           "local",
           null,
         );
-        act(() => setRemoteLease("dead"));
       } else {
         useListedSandboxStatesStore.setState({
           byHostId: { [REMOTE.hostId]: state },
         });
-        act(() => setRemoteLease("connecting"));
       }
+      act(() => setRemoteLease(lease));
 
       let complete: boolean | null = null;
       await act(async () => {
@@ -1145,6 +1136,38 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
       );
     },
   );
+
+  it("keeps the parent when a child turns out to have moved to a computer that still has to delete it", async () => {
+    const { result } = await mountRemoteSubtree(false);
+    useListedSandboxStatesStore.setState({
+      byHostId: { [REMOTE.hostId]: "suspended" },
+    });
+    act(() => setRemoteLease("connecting"));
+    const child = fixture.viewerForeign.find(
+      (row) => row.chatId === SUBTREE_CHILD_ID,
+    );
+    if (child === undefined) throw new Error("expected the child's row");
+    child.originHostId = "host-moved-to";
+
+    const answer = await act(() =>
+      result.current.deleteSubtree(
+        SUBTREE_PARENT_ID,
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      ),
+    );
+
+    expect(answer).toEqual({
+      complete: false,
+      deletedIds: new Set([SUBTREE_CHILD_ID]),
+    });
+    expect(fixture.deleteChatCalls).toEqual([
+      {
+        hostId: LOCAL.hostId,
+        params: { epicId: EPIC_ID, chatId: SUBTREE_CHILD_ID },
+      },
+    ]);
+  });
 
   it("says to connect a computer when none can delete for a sleeping sandbox", async () => {
     const { result } = await mountRemoteSubtree(false);

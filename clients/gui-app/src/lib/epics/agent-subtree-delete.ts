@@ -1,12 +1,11 @@
-import type { QueryClient } from "@tanstack/react-query";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { selectNestedAgentsKnown } from "@/lib/epic-tree-cascade";
 import { readChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { readSelectionFleetSnapshot } from "@/lib/host/owner-gone-write-routing";
 import {
-  isListedSandboxAway,
-  isTaskSandboxEnded,
+  isSandboxAway,
+  isSandboxEnded,
 } from "@/lib/sandboxes/sandbox-host-away";
 import { isSurfacePinDeposed } from "@/stores/host/surface-host-selection-store";
 import { agentActivityTiers } from "@/lib/agent-activity";
@@ -55,15 +54,10 @@ export function agentSubtreeDeleteTargets(
  * of the chat runs there now, so a delete another computer writes for it is
  * the whole delete.
  */
-export function isDeleteTargetSandboxAway(
-  queryClient: QueryClient,
-  epicId: string,
-  target: AgentDeleteTarget,
-): boolean {
+export function isDeleteTargetSandboxAway(target: AgentDeleteTarget): boolean {
   return (
     target.hostId !== null &&
-    (isTaskSandboxEnded(queryClient, epicId, target.hostId) ||
-      isListedSandboxAway(target.hostId, readSelectionFleetSnapshot()))
+    isSandboxAway(target.hostId, readSelectionFleetSnapshot())
   );
 }
 
@@ -72,7 +66,6 @@ export interface AgentSubtreeDeleteContext {
   readonly state: OpenEpicState;
   readonly epicId: string;
   readonly sessionHostId: string | null;
-  readonly queryClient: QueryClient;
 }
 
 export function agentSubtreeDeleteBlockedReason(
@@ -85,7 +78,7 @@ export function agentSubtreeDeleteBlockedReason(
   const bots = botDeleteBlock(state, ids);
   if (bots !== null) return describeBotDeleteBlock(state, bots);
   for (const target of agentSubtreeDeleteTargets(state, ids, sessionHostId)) {
-    if (isTargetWorking(context, target))
+    if (isTargetWorking(context.epicId, target))
       return `“${target.name}” is working. Stop it first.`;
     const reason =
       notReadyReason(state, target) ?? unroutableReason(context, target);
@@ -95,16 +88,9 @@ export function agentSubtreeDeleteBlockedReason(
 }
 
 /** The same raw running tier as the archive gate, before attention-kind folding. */
-function isTargetWorking(
-  { epicId, queryClient }: AgentSubtreeDeleteContext,
-  target: AgentDeleteTarget,
-): boolean {
+function isTargetWorking(epicId: string, target: AgentDeleteTarget): boolean {
   // Whatever was last heard of a chat whose sandbox is destroyed, it stopped.
-  if (
-    target.hostId !== null &&
-    isTaskSandboxEnded(queryClient, epicId, target.hostId)
-  )
-    return false;
+  if (target.hostId !== null && isSandboxEnded(target.hostId)) return false;
   const session =
     target.hostId === null
       ? null
@@ -120,7 +106,7 @@ function isTargetWorking(
 
 /** Why no connected computer can delete the chat now, or `null`. */
 function unroutableReason(
-  { state, epicId, sessionHostId, queryClient }: AgentSubtreeDeleteContext,
+  { state, sessionHostId }: AgentSubtreeDeleteContext,
   target: AgentDeleteTarget,
 ): string | null {
   const route = readChatWriteRoute({
@@ -143,11 +129,7 @@ function unroutableReason(
       "epic.deleteChat",
       sessionHostId,
     ) !== target.hostId;
-  const offline =
-    servedElsewhere ||
-    isSurfacePinDeposed(target.hostId, fleet) ||
-    isListedSandboxAway(target.hostId, fleet);
-  if (offline && isDeleteTargetSandboxAway(queryClient, epicId, target)) {
+  if (isSandboxAway(target.hostId, fleet)) {
     return servedElsewhere
       ? null
       : `No other computer is connected to delete “${target.name}”. Connect one, then try again.`;
@@ -155,7 +137,7 @@ function unroutableReason(
   if (route === "computer-needed") {
     return `“${target.name}” is on a computer that isn't available. Wait for it to connect.`;
   }
-  return offline
+  return servedElsewhere || isSurfacePinDeposed(target.hostId, fleet)
     ? `“${target.name}” is on an offline host. Delete it separately or wait for its host to reconnect.`
     : null;
 }

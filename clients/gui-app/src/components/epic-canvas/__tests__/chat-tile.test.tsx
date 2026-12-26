@@ -543,6 +543,20 @@ vi.mock(
   }),
 );
 
+vi.mock("@/components/home/host-workspace-selector/chat-host-picker", () => ({
+  ChatHostPicker: (props: {
+    readonly hostId: string;
+    readonly onMoveToHost: ((hostId: string) => void) | null;
+  }) => (
+    <button
+      type="button"
+      data-testid="chat-host-picker"
+      data-host={props.hostId}
+      onClick={() => props.onMoveToHost?.("host-next")}
+    />
+  ),
+}));
+
 interface HostRequestParams {
   readonly chatId?: string;
   readonly settings?: ChatRunSettings;
@@ -25698,6 +25712,61 @@ describe("<ChatTile />", () => {
         expect(sendIsOff()).toBe(false);
       });
 
+      it("picks another host in the box over the cloud's copy, from the chat's own sandbox", async () => {
+        const chat = await mountTeamSandboxChat(teamRow("suspended"));
+        await chat.cloudCopy();
+        onTestFinished(() =>
+          useChangeHostDialogStore.setState(
+            useChangeHostDialogStore.getInitialState(),
+            true,
+          ),
+        );
+
+        fireEvent.click(screen.getByTestId("chat-host-picker"));
+
+        expect(
+          Object.values(useChangeHostDialogStore.getState().byTabId),
+        ).toMatchObject([
+          {
+            chat: { chatId: CHAT_ARTIFACT.id, sourceHostId: HOST_ID },
+            pickedHostId: "host-next",
+          },
+        ]);
+      });
+
+      it("offers the pick over the cloud's copy again once the wait for the sandbox is late", async () => {
+        await mountWakingChat("connecting");
+        expect(screen.queryByTestId("chat-host-picker")).toBeNull();
+
+        await advanceLegendListTime(121_000);
+
+        expect(screen.getByText(LATE)).toBeTruthy();
+        expect(
+          screen.getByTestId("chat-host-picker").getAttribute("data-host"),
+        ).toBe(HOST_ID);
+      });
+
+      it("offers Change host, where a box would be, only once the chat's team is known to be the viewer's", async () => {
+        const chat = await mountTeamSandboxChat({
+          ...teamRow("suspended"),
+          environmentId: "payer-not-known",
+          createdBy: { userId: "somebody-else", displayName: null },
+        });
+        readTeams(null);
+        await chat.cloudCopy();
+
+        expect(screen.getByText(/Checking whose credits it uses/)).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: "Change host" }),
+        ).toBeNull();
+
+        readTeams(["env_team"]);
+
+        expect(
+          screen.getByRole("button", { name: "Change host" }),
+        ).toBeTruthy();
+      });
+
       it("stops waiting 10 seconds after a late session that brings no copy", async () => {
         const chat = await mountWakingChat("connecting");
         await advanceLegendListTime(121_000);
@@ -26418,18 +26487,17 @@ describe("<ChatTile />", () => {
           },
         );
 
-        it("does not call a person's own sandbox offline when it runs and cannot be connected to", async () => {
+        it("keeps the message box, with Send off and a host to pick, over a sandbox that runs and cannot be connected to", async () => {
           const chat = await mountOwnSandboxChat(boxRow({ state: "awake" }));
 
           await chat.cloudCopy();
 
           expect(screen.getByText(LATE)).toBeTruthy();
+          expect(box()).toBeTruthy();
+          expect(sendIsOff()).toBe(true);
           expect(
-            screen.getByText(
-              "This conversation stays readable while its sandbox reconnects.",
-            ),
-          ).toBeTruthy();
-          expect(screen.queryByTestId("composer-editor")).toBeNull();
+            screen.getByTestId("chat-host-picker").getAttribute("data-host"),
+          ).toBe(HOST_ID);
           expect(document.body.textContent).not.toContain("offline");
         });
 

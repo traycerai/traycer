@@ -13,9 +13,22 @@ import {
 } from "@/lib/host/owner-gone-write-routing";
 import type { SurfacePinFleetView } from "@/stores/host/surface-host-selection-store";
 import {
+  forgetEndedSandboxes,
   forgetListedSandboxStates,
+  recordEndedSandboxes,
   useListedSandboxStatesStore,
 } from "@/stores/sandboxes/listed-sandbox-states-store";
+
+const sessions = vi.hoisted(() => ({ ready: new Set<string>() }));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote")
+    >()),
+    hasReadyRemoteSession: (hostId: string) => sessions.ready.has(hostId),
+  }),
+);
 
 function ready(hostId: string): HostLeaseSnapshot {
   return { hostId, status: "ready", dead: null };
@@ -181,6 +194,8 @@ describe("routeOwnerGoneWrite for a sandbox", () => {
 
   afterEach(() => {
     forgetListedSandboxStates();
+    forgetEndedSandboxes();
+    sessions.ready.clear();
   });
 
   it.each(["suspended", "stopped", "destroyed"] as const)(
@@ -197,6 +212,35 @@ describe("routeOwnerGoneWrite for a sandbox", () => {
 
   it("keeps one whose session is still up, whatever the list says", () => {
     expect(routeWith("suspended", ready("owner"))).toBe("owner");
+  });
+
+  it("keeps one that is connected again before the list or its lease says so", () => {
+    sessions.ready.add("owner");
+
+    expect(routeWith("suspended", connecting("owner"))).toBe("owner");
+  });
+
+  it("goes past one a task says is destroyed, which the list has dropped", () => {
+    recordEndedSandboxes([
+      {
+        hostId: "owner",
+        sandboxEnd: {
+          state: "destroyed",
+          destroyedAt: 1,
+          cause: "verb",
+          actor: "you",
+          idleMinutes: null,
+        },
+      },
+    ]);
+    const { hostId } = routeOwnerGoneWrite({
+      ownerHostId: "owner",
+      fleet: fleet(connecting("owner"), ready("session")),
+      preferredHostIds: () => ["session"],
+      fallbackAccepts: acceptAny,
+    });
+
+    expect(hostId).toBe("session");
   });
 
   it("tells a gate when a sandbox falls asleep", () => {

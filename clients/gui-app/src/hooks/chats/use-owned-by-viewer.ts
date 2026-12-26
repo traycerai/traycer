@@ -29,6 +29,25 @@ export function useOwnedByViewer(
   ownerUserId: string | null,
   chatId: string,
 ): boolean {
+  return useChatOwnership(ownerUserId, chatId) ?? true;
+}
+
+/**
+ * {@link useOwnedByViewer} for an act only the owner may do: `false` until the
+ * chat is known to be the viewer's.
+ */
+export function useKnownOwnedByViewer(
+  ownerUserId: string | null,
+  chatId: string,
+): boolean {
+  return useChatOwnership(ownerUserId, chatId) === true;
+}
+
+/** Whether the chat is the viewer's; `null` while its owner or the viewer is not known. */
+function useChatOwnership(
+  ownerUserId: string | null,
+  chatId: string,
+): boolean | null {
   const viewerUserId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
@@ -46,11 +65,7 @@ export function useOwnedByViewer(
     null,
   );
   if (projectedOwnedByViewer === true) return true;
-  if (ownerUserId === null || ownerUserId.length === 0) {
-    return true;
-  }
-  if (viewerUserId === null) {
-    return true;
-  }
+  if (ownerUserId === null || ownerUserId.length === 0) return null;
+  if (viewerUserId === null) return null;
   return ownerUserId === viewerUserId;
 }

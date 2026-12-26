@@ -97,6 +97,7 @@ function lineOf(state: ChatSandboxState): ChatSandboxLine | null {
 function unreachable(lastContactMinutes: number | null): ChatSandboxState {
   return {
     kind: "unreachable",
+    configuration: null,
     sandbox: sandboxSummaryFixture({
       id: "sbx-u",
       displayName: "e2e-sbx-live",

@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import type { DeleteChatResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicDeleteChatInBatch } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { agentSubtreeDeleteIds } from "@/lib/epic-tree-cascade";
@@ -56,6 +56,17 @@ export interface SubtreeDeleteResult {
 const DELETE_METHOD = "epic.deleteChat";
 const DELETE_UNCONFIRMED = "Couldn't confirm deletion.";
 
+/**
+ * Whether another computer deleted the chat for `hostId`, and not for one it
+ * has moved to, which still has to take the delete.
+ */
+function deletedForOwner(
+  response: DeleteChatResponse,
+  hostId: string | null,
+): boolean {
+  return response.deleted && (response.ownerHostId ?? hostId) === hostId;
+}
+
 function failDeletion(write: WritePress, message: string): never {
   if (writePressEnded(write))
     throw pressEndedError(write, DELETE_METHOD, message, null);
@@ -71,7 +82,6 @@ function failDeletion(write: WritePress, message: string): never {
 export function useEpicDeleteAgentSubtree() {
   const handle = useOpenEpicHandle();
   const sessionHostId = useEpicSessionHostId();
-  const queryClient = useQueryClient();
   const deleteChat = useEpicDeleteChatInBatch();
   const running = useRef(false);
   const press = useWritePress();
@@ -101,7 +111,7 @@ export function useEpicDeleteAgentSubtree() {
       );
     }
     const blockedReason = agentSubtreeDeleteBlockedReason(
-      { state, epicId: handle.epicId, sessionHostId, queryClient },
+      { state, epicId: handle.epicId, sessionHostId },
       ids,
     );
     if (blockedReason !== null) throw new Error(blockedReason);
@@ -113,7 +123,7 @@ export function useEpicDeleteAgentSubtree() {
       const remaining = ids.slice(deletedCount);
       const reason =
         agentSubtreeDeleteBlockedReason(
-          { state: now, epicId: handle.epicId, sessionHostId, queryClient },
+          { state: now, epicId: handle.epicId, sessionHostId },
           remaining,
         ) ??
         (recheck === null ? null : recheck(now, remaining)) ??
@@ -131,11 +141,7 @@ export function useEpicDeleteAgentSubtree() {
       }
       // Read before the delete goes out: a sandbox that wakes meanwhile did
       // not take this one itself.
-      const sandboxAway = isDeleteTargetSandboxAway(
-        queryClient,
-        handle.epicId,
-        target,
-      );
+      const sandboxAway = isDeleteTargetSandboxAway(target);
       const rollback = prepareAgentDelete(target.id);
       const progress = `Deleted ${deletedCount} of ${targets.length} agents; stopped at “${target.name}”: `;
       // Results are dependent: never delete a parent after a child's refusal.
@@ -171,7 +177,7 @@ export function useEpicDeleteAgentSubtree() {
       });
       if (
         response.outcome === "requested" &&
-        !(sandboxAway && response.deleted)
+        !(sandboxAway && deletedForOwner(response, target.hostId))
       ) {
         if (response.deleted) deletedIds.add(target.id);
         else rollback();

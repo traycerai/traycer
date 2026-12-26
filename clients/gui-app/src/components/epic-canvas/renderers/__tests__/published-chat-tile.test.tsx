@@ -2044,10 +2044,11 @@ describe("PublishedChatTile - the sandbox's own state", () => {
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
   });
 
-  it("shows no host banner for a sandbox that is awake but cannot be reached; its footer says so", () => {
+  it("shows no host banner for a sandbox that is awake but cannot be reached; its footer says so, under a box that waits for it", () => {
     sandboxSurface.state = {
       kind: "unreachable",
       sandbox: ROW,
+      configuration: { kind: "personal" },
       lastSeenAt: null,
     };
     signInAsOwner();
@@ -2055,6 +2056,10 @@ describe("PublishedChatTile - the sandbox's own state", () => {
 
     expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
     expect(screen.getByText(/running, but Traycer can’t connect/)).toBeTruthy();
+    expect(chatTileSessionViewCalls.at(-1)?.restingSandbox).toMatchObject({
+      kind: "waiting",
+      until: "connected",
+    });
   });
 });
 

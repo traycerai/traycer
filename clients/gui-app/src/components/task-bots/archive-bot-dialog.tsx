@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
@@ -17,6 +17,7 @@ import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutation-client";
+import { useTaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import { useHostBinding } from "@/lib/host";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { displayTitle } from "@/lib/display-title";
@@ -25,7 +26,7 @@ import {
   type ArchiveNotices,
 } from "@/lib/epics/record-write-outcome-toast";
 import { epicMutationKeys } from "@/lib/query-keys";
-import { isTaskSandboxEnded } from "@/lib/sandboxes/sandbox-host-away";
+import { isSandboxEnded } from "@/lib/sandboxes/sandbox-host-away";
 import {
   getEpicAgentActivity,
   subscribeAgentActivity,
@@ -34,6 +35,7 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { useEndedSandboxesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
 
 /**
  * How long Stop & archive waits for what it stopped to go idle before it
@@ -92,13 +94,12 @@ export function ArchiveBotDialog(props: {
     name: botName,
     isAgent: false,
   };
-  const queryClient = useQueryClient();
+  // Reads which of the task's sandboxes are destroyed while the dialog is open.
+  useTaskHostsView(epicId);
+  const endedHostIds = useEndedSandboxesStore((state) => state.hostIds);
   const hostOf = (entry: BotGroupMember): string => entry.hostId ?? hostId;
-  // What a destroyed sandbox ran has stopped, whatever was last heard of it.
-  const mayRun = (entry: GroupEntry): boolean =>
-    !isTaskSandboxEnded(queryClient, epicId, hostOf(entry));
   const busy = [self, ...threads, ...agents].filter(
-    (entry) => working.has(entry.id) && mayRun(entry),
+    (entry) => working.has(entry.id) && !endedHostIds.has(hostOf(entry)),
   );
   const handle = useOpenEpicHandle();
   const recordClient = useEpicRecordMutationClient();
@@ -107,8 +108,12 @@ export function ArchiveBotDialog(props: {
   // Stops what is working, then archives the workers, the threads and the
   // bot, each step only once the one before it succeeded.
   const archiveBotAndGroup = async (): Promise<ArchiveBotResult> => {
+    // What a destroyed sandbox ran has stopped, whatever was last heard of it.
+    const mayRun = (entry: GroupEntry): boolean =>
+      !isSandboxEnded(hostOf(entry));
+    const toStop = busy.filter(mayRun);
     const stopped = await Promise.allSettled(
-      busy.map(async (entry) => {
+      toStop.map(async (entry) => {
         const client = recordClient({ hostId: hostOf(entry) });
         if (client === null) throw new Error("no client for its host");
         await client.request("agent.stop", {
@@ -118,7 +123,7 @@ export function ArchiveBotDialog(props: {
         });
       }),
     );
-    const notStopped = busy.filter(
+    const notStopped = toStop.filter(
       (_entry, index) => stopped[index].status === "rejected",
     );
     if (notStopped.length > 0) {

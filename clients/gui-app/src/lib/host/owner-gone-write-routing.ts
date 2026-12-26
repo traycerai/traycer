@@ -7,14 +7,18 @@ import {
   getNegotiatedHostMethodVersion,
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { subscribeRemoteSessionReadiness } from "@traycer-clients/shared/host-transport/remote";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import {
   isSurfacePinDeposed,
   type SurfacePinFleetView,
 } from "@/stores/host/surface-host-selection-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
-import { isListedSandboxAway } from "@/lib/sandboxes/sandbox-host-away";
-import { useListedSandboxStatesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
+import { isSandboxAway } from "@/lib/sandboxes/sandbox-host-away";
+import {
+  useEndedSandboxesStore,
+  useListedSandboxStatesStore,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 
 /**
  * Where an archive or delete goes when the host it belongs to is gone.
@@ -29,14 +33,14 @@ import { useListedSandboxStatesStore } from "@/stores/sandboxes/listed-sandbox-s
  *
  * The facts are the selection authority's LEASE, the vocabulary every status
  * surface already derives from (`use-host-lease.ts`), read at the moment of the
- * write, and for a sandbox the state its list gives it. Nothing is stored.
+ * write, and for a sandbox its session and the state its lists give it.
  *
  *  - "The owner cannot serve" is {@link isSurfacePinDeposed}: positive evidence
  *    only - a `dead` lease, or a host missing from a fleet the authority has
  *    already enumerated. Before the authority attaches, or while it has
  *    published no fleet, nothing is deposed and the write goes to the owner as
- *    it always has. A sandbox listed as asleep or gone with no session up
- *    ({@link isListedSandboxAway}) cannot serve either: its lease can read
+ *    it always has. A sandbox that is asleep or gone with no session up
+ *    ({@link isSandboxAway}) cannot serve either: its lease can read
  *    `connecting` all the while.
  *  - "A host is live" is a `ready` or `degraded` lease: the host itself is up
  *    (`use-bounded-host-load.ts` reads the same two statuses the same way).
@@ -154,7 +158,7 @@ export function routeOwnerGoneWrite(args: {
   const { ownerHostId, fleet } = args;
   if (
     !isSurfacePinDeposed(ownerHostId, fleet) &&
-    !isListedSandboxAway(ownerHostId, fleet)
+    !isSandboxAway(ownerHostId, fleet)
   ) {
     return { hostId: ownerHostId, fellBack: false };
   }
@@ -201,16 +205,20 @@ export function routeRecordWrite(args: {
 }
 
 /**
- * Fires when either input of {@link recordWriteServingHostId} can have
- * changed: the authority's fleet, any host's negotiated manifest, or the state
- * the list gives a sandbox.
+ * Fires when an input of {@link recordWriteServingHostId} can have changed: the
+ * authority's fleet, any host's negotiated manifest or session, or what the
+ * lists say of a sandbox.
  */
 export function subscribeRecordWriteRouting(listener: () => void): () => void {
   const unsubscribeFleet = useSelectionAuthorityStore.subscribe(listener);
   const unsubscribeManifests = subscribeNegotiatedManifests(listener);
+  const unsubscribeSessions = subscribeRemoteSessionReadiness(listener);
   const unsubscribeSandboxes = useListedSandboxStatesStore.subscribe(listener);
+  const unsubscribeEnds = useEndedSandboxesStore.subscribe(listener);
   return () => {
+    unsubscribeEnds();
     unsubscribeSandboxes();
+    unsubscribeSessions();
     unsubscribeFleet();
     unsubscribeManifests();
   };

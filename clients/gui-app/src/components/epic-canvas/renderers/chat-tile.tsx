@@ -465,7 +465,7 @@ import {
 } from "@/stores/chats/rendered-messages";
 import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
-import { useOwnedByViewer } from "@/hooks/chats/use-owned-by-viewer";
+import { useKnownOwnedByViewer } from "@/hooks/chats/use-owned-by-viewer";
 import {
   useChatOwnerCopyFacts,
   useTeamEnvironmentOwnership,
@@ -2743,21 +2743,27 @@ export function ChatDeadTileBannerContainer(
 }
 
 /**
- * Change host in the footer line, for whoever may move the chat. Another
- * person's chat gets it only once its owner is known to be a team of the
- * viewer's: the clone offer's own facts read as the viewer's until then.
+ * Whether the viewer is known to be one who may move the chat: it is theirs,
+ * or a team's of theirs. The clone offer's own facts read as the viewer's
+ * until the owner is told apart.
  */
+function useMayMoveChat(
+  chat: ChatOfferSource,
+  ownerUserId: string | null,
+): boolean {
+  const owned = useKnownOwnedByViewer(ownerUserId, chat.chatId);
+  const ownership = useTeamEnvironmentOwnership(ownerUserId, chat.sourceHostId);
+  return owned || ownership === "team";
+}
+
+/** Change host in the footer line, for whoever may move the chat. */
 function ChatFooterChangeHost(props: {
   readonly chat: ChatOfferSource;
 }): ReactNode {
   const { sourceTitle, sourceOwnerUserId } = useChatCloneOffer(props.chat);
-  const ownedByViewer = useOwnedByViewer(sourceOwnerUserId, props.chat.chatId);
-  const ownership = useTeamEnvironmentOwnership(
-    sourceOwnerUserId,
-    props.chat.sourceHostId,
-  );
+  const moves = useMayMoveChat(props.chat, sourceOwnerUserId);
   const openChangeHost = useOpenChangeHost();
-  if (!ownedByViewer && ownership !== "team") return null;
+  if (!moves) return null;
   return (
     <Button
       type="button"
@@ -2789,10 +2795,18 @@ export function SandboxLineActions(props: {
   const ended = props.sandbox.kind === "destroyed" ? props.sandbox.ended : null;
   const resting =
     props.sandbox.kind === "resting" ? props.sandbox.sandbox : null;
-  const { offer, sourceTitle, ownedByViewer, environmentOwned } =
-    useChatCloneOffer(props.chat);
+  const {
+    offer,
+    sourceTitle,
+    sourceOwnerUserId,
+    ownedByViewer,
+    environmentOwned,
+  } = useChatCloneOffer(props.chat);
+  const mayMove = useMayMoveChat(props.chat, sourceOwnerUserId);
   const openChangeHost = useOpenChangeHost();
-  const moves = ownedByViewer || environmentOwned;
+  // An ended one offers Clone to everyone else, so an owner not yet told
+  // apart keeps the move there.
+  const moves = ended === null ? mayMove : ownedByViewer || environmentOwned;
   const clones = !useIsAssistantTask(props.chat.epicId);
   return (
     <>
@@ -8220,19 +8234,16 @@ function useChatTileSessionViewModel(
     epicId: currentEpicId,
     tabId: viewTabId,
     chatId: node.id,
-    sourceHostId: activeHostId,
+    sourceHostId: chatHostId,
     ownerUserId: sourceOwnerUserId,
     name: projectedChatTitle ?? state.chat?.title ?? node.name,
   });
   // A sandbox's own session cannot allow the move while it sleeps or is out of
-  // reach: whoever may send there may move the chat. A copy read through
-  // another computer names that one here, which is no source.
-  const picksHost =
-    !inputClosed &&
-    (canAct ||
-      (sandboxLineTakesMove(props.sandboxLine) &&
-        chatHostId === activeHostId &&
-        (canParkMessage || ownerAnswer === true)));
+  // reach: whoever may send there may move the chat.
+  const movesPastSandbox =
+    sandboxLineTakesMove(props.sandboxLine) &&
+    (canParkMessage || ownerAnswer === true);
+  const picksHost = !inputClosed && (canAct || movesPastSandbox);
   const hostWorkspaceSelector = useMemo(
     () => (
       <HostWorkspaceSelector
@@ -8310,6 +8321,7 @@ function useChatTileSessionViewModel(
     chat: { epicId: currentEpicId, chatId: node.id, hostId: chatHostId },
     overCopy,
     notVisible: chatRefusedToReader(state.fatalClose, accessVerdict),
+    onMoveToHost: canParkMessage && movesPastSandbox ? moveToPickedHost : null,
   });
   // Composer v3 cluster: host select + Workspace rail picker on the left, with
   // the context-usage leaf owning its trailing chip and optional full-width

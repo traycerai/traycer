@@ -28,11 +28,13 @@ import {
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
-import { hostQueryKeys } from "@/lib/query-keys";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  forgetEndedSandboxes,
+  recordEndedSandboxes,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import {
   disposeAllOpenEpicSessions,
   EpicSessionContext,
@@ -150,6 +152,7 @@ afterEach(() => {
   disposeAllOpenEpicSessions();
   __setAgentActivityStateForTests({}, "local", null);
   onArchived.mockClear();
+  forgetEndedSandboxes();
   requestedOwners.clear();
   chatHosts.clear();
   refusedChats.clear();
@@ -163,21 +166,10 @@ afterEach(() => {
 });
 
 /** Returns the task's tab the dialog is in. */
-function mountDialog(
-  working: ReadonlyArray<string>,
-  taskHosts: ResponseOfMethod<HostRpcRegistry, "epic.listTaskHosts">,
-): string {
+function mountDialog(working: ReadonlyArray<string>): string {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  queryClient.setQueryData(
-    hostQueryKeys.method<HostRpcRegistry, "epic.listTaskHosts">(
-      HOST_ID,
-      "epic.listTaskHosts",
-      { taskId: TASK_ID },
-    ),
-    taskHosts,
-  );
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
@@ -281,7 +273,7 @@ function workingRow(name: string): HTMLElement {
 
 describe("<ArchiveBotDialog /> still-working rows", () => {
   it("keeps the spinner and draws the bot's mascot beside its name", () => {
-    mountDialog([BOT_ID], { hosts: [] });
+    mountDialog([BOT_ID]);
     const row = workingRow("Release helper");
     expect(row.querySelector('[data-testid^="bot-mascot-"]')).not.toBeNull();
     expect(within(row).getByTestId(`bot-mascot-${BOT_ID}`)).not.toBeNull();
@@ -289,7 +281,7 @@ describe("<ArchiveBotDialog /> still-working rows", () => {
   });
 
   it("draws a thread's mark and a worker's mark on their rows, each with its spinner", () => {
-    mountDialog([BOT_ID, THREAD_ID, WORKER_ID], { hosts: [] });
+    mountDialog([BOT_ID, THREAD_ID, WORKER_ID]);
     const thread = workingRow("Changelog thread");
     expect(within(thread).getByTestId("thread-mark")).not.toBeNull();
     expect(thread.querySelector(".working-dots")).not.toBeNull();
@@ -303,14 +295,14 @@ describe("<ArchiveBotDialog /> still-working rows", () => {
 });
 
 describe("<ArchiveBotDialog /> for a bot whose sandbox is destroyed", () => {
-  it("has nothing to stop, though it was last heard of as working, and archives", async () => {
-    mountDialog([BOT_ID], {
-      hosts: [
+  it("drops a stale working mark once the end is read, and archives with nothing to stop", async () => {
+    mountDialog([BOT_ID]);
+    expect(workingRow("Release helper")).not.toBeNull();
+
+    act(() =>
+      recordEndedSandboxes([
         {
           hostId: HOST_ID,
-          label: "build-box",
-          principal: { kind: "user", id: "viewer" },
-          reach: "same_principal",
           sandboxEnd: {
             state: "destroyed",
             destroyedAt: 1,
@@ -319,8 +311,8 @@ describe("<ArchiveBotDialog /> for a bot whose sandbox is destroyed", () => {
             idleMinutes: null,
           },
         },
-      ],
-    });
+      ]),
+    );
 
     expect(screen.queryByTestId("archive-bot-working")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
@@ -338,7 +330,7 @@ describe("<ArchiveBotDialog /> over a chat with a comment half written on one of
   ])(
     "asks before that chat's tile closes, and archives either way, on $answer",
     async ({ discard, left }) => {
-      const tabId = mountDialog([], { hosts: [] });
+      const tabId = mountDialog([]);
       for (const [instanceId, chatId] of [
         ["tile-bot", BOT_ID],
         ["tile-thread", THREAD_ID],
@@ -454,7 +446,7 @@ describe("<ArchiveBotDialog /> toast for what another host archived", () => {
   ])("$name", async ({ owners, toasts }) => {
     for (const [chatId, ownerHostId] of owners)
       requestedOwners.set(chatId, ownerHostId);
-    mountDialog([], { hosts: [] });
+    mountDialog([]);
 
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(onArchived).toHaveBeenCalledOnce());
@@ -497,7 +489,7 @@ describe("<ArchiveBotDialog /> toast for what another host archived", () => {
       unreadableOwners();
       listFailure = failure;
       requestedOwners.set(BOT_ID, OTHER_OFFLINE.hostId);
-      mountDialog([], { hosts: [] });
+      mountDialog([]);
 
       fireEvent.click(screen.getByRole("button", { name: "Archive" }));
       await waitFor(() => expect(onArchived).toHaveBeenCalledOnce());
@@ -515,7 +507,7 @@ describe("<ArchiveBotDialog /> toast for what another host archived", () => {
   it("tells a failed refresh in the dialog, beside the one toast for the bot's own failure", async () => {
     unreadableOwners();
     refusedChats.add(BOT_ID);
-    mountDialog([], { hosts: [] });
+    mountDialog([]);
 
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
 

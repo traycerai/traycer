@@ -349,12 +349,27 @@ describe("resolveChatSandbox", () => {
   });
 });
 
+const unreachable: ChatSandboxState = {
+  kind: "unreachable",
+  sandbox: SANDBOX,
+  configuration: PERSONAL,
+  lastSeenAt: null,
+};
+
+describe("a sandbox that runs where Traycer can't connect", () => {
+  it.each([
+    ["owner", "waiting"],
+    ["team member", "waiting"],
+    ["collaborator", "ordinary"],
+  ] as const)("gives the %s a composer that is %s", (role, composer) => {
+    const view = resolveChatSandbox(unreachable, roleOf(role));
+
+    expect(view.composer.kind).toBe(composer);
+    expect(view.line?.state).toBe(unreachable);
+  });
+});
+
 describe("sandboxLineTakesMove", () => {
-  const unreachable: ChatSandboxState = {
-    kind: "unreachable",
-    sandbox: SANDBOX,
-    lastSeenAt: null,
-  };
   const connecting = (late: boolean): ChatSandboxState => ({
     kind: "connecting",
     sandbox: SANDBOX,

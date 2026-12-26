@@ -56,6 +56,7 @@ export function useChatSandboxState(
       : {
           kind: "unreachable",
           sandbox,
+          configuration,
           lastSeenAt: lastSeenAt(entry),
         };
   }
