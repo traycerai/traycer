@@ -33,7 +33,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { Maximize, Minus, Plus } from "lucide-react";
+import { Info, Maximize, Minus, Plus } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { shallow } from "zustand/shallow";
 import { Button } from "@/components/ui/button";
@@ -71,9 +71,11 @@ import {
 } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
 import {
-  CommGraphBody,
   CommGraphCanvasControls,
-} from "@/components/epic-canvas/comm-graph/comm-graph-layout";
+  type CommGraphCanvasAction,
+  type CommGraphLegend,
+} from "@/components/epic-canvas/comm-graph/comm-graph-canvas-controls";
+import { CommGraphBody } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { OFFICE_ENVELOPE_TINTS } from "@/components/epic-canvas/comm-graph/office/office-envelope-tints";
@@ -2660,6 +2662,47 @@ function usePrefersReducedMotion(): boolean {
   return reduced;
 }
 
+/** What on the canvas keeps a wheel to itself. */
+const OWN_WHEEL = "[data-comm-graph-own-wheel]";
+
+interface OfficeViewAction extends CommGraphCanvasAction {
+  readonly testId: string;
+}
+
+/** The lower-left corner: what changes the view of the floor. */
+function OfficeViewButtons(props: {
+  readonly actions: ReadonlyArray<OfficeViewAction>;
+}) {
+  return (
+    <div
+      className={cn(
+        "absolute bottom-2 left-2 flex flex-col gap-0.5 comm-graph-room-low:flex-row",
+        "rounded-md border border-border bg-popover p-0.5 shadow-xs",
+      )}
+    >
+      {props.actions.map(({ Icon, label, onSelect, testId }) => (
+        <Button
+          key={label}
+          type="button"
+          size="icon-sm"
+          variant="outline"
+          aria-label={label}
+          data-testid={testId}
+          onClick={onSelect}
+        >
+          <Icon aria-hidden />
+        </Button>
+      ))}
+    </div>
+  );
+}
+
+const OFFICE_LEGEND: CommGraphLegend = {
+  label: "What the office signals mean",
+  Icon: Info,
+  Legend: OfficeLegend,
+};
+
 /**
  * The top-right chrome, in reading order: what the floor IS, and which renderer
  * draws it. In one line at every width: beside the toggle's icons the view's
@@ -3385,6 +3428,30 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     runtime.takeManualControl();
     fitToFloor();
   }, [fitToFloor, runtime]);
+
+  const viewActions: ReadonlyArray<OfficeViewAction> = [
+    {
+      label: "Zoom in",
+      Icon: Plus,
+      isDisabled: false,
+      onSelect: handleZoomIn,
+      testId: "comm-graph-office-zoom-in",
+    },
+    {
+      label: "Zoom out",
+      Icon: Minus,
+      isDisabled: false,
+      onSelect: handleZoomOut,
+      testId: "comm-graph-office-zoom-out",
+    },
+    {
+      label: "Fit the office floor",
+      Icon: Maximize,
+      isDisabled: false,
+      onSelect: handleFit,
+      testId: "comm-graph-office-fit",
+    },
+  ];
 
   // Sizing the bitmap is the ONLY place device pixels appear outside the draw:
   // everything else works in CSS pixels and lets the transform scale it.
@@ -4259,6 +4326,14 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     const container = containerRef.current;
     if (frame === null || container === null) return;
     const onWheel = (event: WheelEvent): void => {
+      // The open legend scrolls by itself. A pinch on it is still not the page's.
+      const { target } = event;
+      const own = target instanceof Element ? target.closest(OWN_WHEEL) : null;
+      if (own !== null) {
+        const canScroll = own.scrollHeight > own.clientHeight;
+        if (event.ctrlKey || !canScroll) event.preventDefault();
+        return;
+      }
       event.preventDefault();
       // Under a detail panel the floor stays as it was, whatever is done on
       // the notice above.
@@ -4567,8 +4642,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
             top={
               <OfficeChrome viewPicker={viewPicker} modeToggle={modeToggle} />
             }
+            actions={viewActions}
+            legend={OFFICE_LEGEND}
           >
-            <OfficeLegend />
             {/*
           NOTHING BUT THE BUTTONS SITS HERE ANY MORE. Three chips have stood in
           this corner and all three are gone: Auto's measurement and the zoom
@@ -4582,43 +4658,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           settling is not a state worth spending the corner on. Do not add a
           fourth chip here without asking.
         */}
-            <div
-              className={cn(
-                "absolute bottom-2 left-2 flex flex-col gap-0.5 comm-graph-room-low:flex-row comm-graph-room-none:hidden",
-                "rounded-md border border-border bg-popover p-0.5 shadow-xs",
-              )}
-            >
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="outline"
-                aria-label="Zoom in"
-                data-testid="comm-graph-office-zoom-in"
-                onClick={handleZoomIn}
-              >
-                <Plus aria-hidden />
-              </Button>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="outline"
-                aria-label="Zoom out"
-                data-testid="comm-graph-office-zoom-out"
-                onClick={handleZoomOut}
-              >
-                <Minus aria-hidden />
-              </Button>
-              <Button
-                type="button"
-                size="icon-sm"
-                variant="outline"
-                aria-label="Fit the office floor"
-                data-testid="comm-graph-office-fit"
-                onClick={handleFit}
-              >
-                <Maximize aria-hidden />
-              </Button>
-            </div>
+            <OfficeViewButtons actions={viewActions} />
           </CommGraphCanvasControls>
         </div>
       </CommGraphNoticeFrame>

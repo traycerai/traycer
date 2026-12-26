@@ -62,24 +62,3 @@ export function CommGraphBody(props: Omit<ComponentProps<"div">, "className">) {
     />
   );
 }
-
-/**
- * What stands on a canvas: `top` in a row at its upper right, and `children`,
- * each in a corner of the room that leaves (the container `comm-graph-room`).
- */
-export function CommGraphCanvasControls(props: {
-  readonly top: ReactNode;
-  readonly children: ReactNode;
-}) {
-  return (
-    // Lets a press between the controls through to the canvas.
-    <div className="pointer-events-none absolute inset-0 z-10 flex flex-col overflow-hidden">
-      <div className="flex min-w-0 shrink-0 items-center justify-end gap-1 p-2 pb-1 *:pointer-events-auto">
-        {props.top}
-      </div>
-      <div className="relative min-h-0 flex-1 [container:comm-graph-room/size] *:pointer-events-auto">
-        {props.children}
-      </div>
-    </div>
-  );
-}

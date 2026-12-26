@@ -6,12 +6,25 @@
  * admission that it is not. It is here for the first look and for the two
  * signals that are genuinely arbitrary - which envelope colour is a reply, and
  * which bubble means a person is needed.
+ *
+ * It stands in the canvas where it finds room there, and opens as a popover
+ * elsewhere, from its own button or from the menu that has the button's place.
  */
-import { use, useState, type CSSProperties } from "react";
+import { useRef, type CSSProperties } from "react";
 import { Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Popover,
+  PopoverAnchor,
+  PopoverContent,
+} from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
-import { CommGraphCoveredContext } from "@/components/epic-canvas/comm-graph/comm-graph-covered-context";
+import type { CommGraphLegendProps } from "@/components/epic-canvas/comm-graph/comm-graph-canvas-controls";
+import {
+  focusInGraph,
+  graphTileOf,
+} from "@/components/epic-canvas/comm-graph/comm-graph-focus";
+import { useIsDisplayed } from "@/components/epic-canvas/comm-graph/use-is-displayed";
 import { OFFICE_ENVELOPE_TINTS } from "@/components/epic-canvas/comm-graph/office/office-envelope-tints";
 
 interface LegendEntry {
@@ -101,75 +114,126 @@ const ENVELOPE_ENTRIES: ReadonlyArray<{
   { tint: OFFICE_ENVELOPE_TINTS.created, meaning: "created" },
 ];
 
-export function OfficeLegend() {
-  const [open, setOpen] = useState(false);
-  const isCovered = use(CommGraphCoveredContext);
-  if (isCovered && open) setOpen(false);
+export function OfficeLegend(props: CommGraphLegendProps) {
+  const { hasButton, isOpen, label, moreRef, onOpenChange } = props;
+  const [roomRef, hasRoomForCard] = useIsDisplayed();
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const openerRef = hasButton ? toggleRef : moreRef;
+  const isInCanvas = isOpen && hasRoomForCard;
+  const isApart = isOpen && !hasRoomForCard;
   return (
-    <div className="absolute right-2 bottom-2 flex max-h-[calc(100%-0.5rem)] flex-col items-end gap-1 comm-graph-room-none:hidden">
-      {!open ? null : (
-        <div
-          className={cn(
-            // Capped against the TILE and the viewport, never a fixed width:
-            // the key floats over a floor that is itself resizable, and a
-            // 16rem card is wider than the tile on a split canvas.
-            "max-h-80 min-h-0 max-w-[min(100%,30vw)] overflow-y-auto",
-            "rounded-md border border-border",
-            "bg-popover p-2",
-            "text-popover-foreground shadow-md",
-          )}
-          data-slot="office-legend-popover"
+    <>
+      {/* Only there to be measured: the style sheet knows of the room. */}
+      <span
+        ref={roomRef}
+        className="invisible absolute inset-0 comm-graph-legend-apart:hidden"
+      />
+      <div className="absolute right-2 bottom-2 flex max-h-[calc(100%-0.5rem)] max-w-[calc(100%-4rem)] flex-col items-end gap-1">
+        {!isInCanvas ? null : (
+          <div
+            className={cn(
+              // Capped against the TILE and the viewport, never a fixed width:
+              // the key floats over a floor that is itself resizable.
+              "max-h-80 min-h-0 max-w-[min(100%,30vw)] overflow-y-auto overscroll-contain",
+              "rounded-md border border-border",
+              "bg-popover p-2",
+              "text-popover-foreground shadow-md",
+            )}
+            data-slot="office-legend-popover"
+            data-testid="comm-graph-office-legend-card"
+            data-comm-graph-own-wheel=""
+          >
+            <OfficeLegendEntries />
+          </div>
+        )}
+        {!hasButton ? null : (
+          <Button
+            ref={toggleRef}
+            type="button"
+            size="icon-sm"
+            variant="outline"
+            aria-expanded={isOpen}
+            aria-label={label}
+            data-testid="comm-graph-office-legend-toggle"
+            onClick={() => onOpenChange(!isOpen)}
+          >
+            <Info aria-hidden />
+          </Button>
+        )}
+      </div>
+      <Popover open={isApart} onOpenChange={onOpenChange}>
+        <PopoverAnchor virtualRef={openerRef} />
+        <PopoverContent
+          align="end"
+          aria-label={label}
+          className="w-fit max-w-[min(90vw,24rem)]"
           data-testid="comm-graph-office-legend-card"
+          onInteractOutside={(event) => {
+            // A press on its own button closes it by itself.
+            const { target } = event;
+            if (!(target instanceof Node)) return;
+            if (toggleRef.current?.contains(target) === true)
+              event.preventDefault();
+          }}
+          onOpenAutoFocus={(event) => {
+            // It also comes out of a canvas that gets too small for it, and must
+            // not take the focus from where a person is by then.
+            const { activeElement, body } = document;
+            if (activeElement === body || activeElement === openerRef.current) {
+              return;
+            }
+            event.preventDefault();
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            const opener = openerRef.current;
+            if (opener === null || document.activeElement !== document.body) {
+              return;
+            }
+            focusInGraph(graphTileOf(opener), [opener]);
+          }}
         >
-          {SECTIONS.map((section) => (
-            <div key={section.title} className="mb-1.5 last:mb-0">
-              <p className="text-ui-xs font-medium text-muted-foreground">
-                {section.title}
-              </p>
-              <ul className="flex flex-col gap-0.5 text-ui-xs">
-                {section.entries.map((entry) => (
-                  <li
-                    key={entry.signal}
-                    className="flex items-baseline gap-1.5"
-                  >
-                    <span className="font-medium">{entry.signal}</span>
-                    <span className="text-muted-foreground">
-                      {entry.meaning}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ))}
-          <ul className="flex flex-col gap-0.5 border-t border-border pt-1.5 text-ui-xs">
-            {ENVELOPE_ENTRIES.map((entry) => (
-              <li key={entry.meaning} className="flex items-center gap-1.5">
-                {/* The swatch IS the legend entry - naming the colour in words
-                    would only be checkable against the floor by eye anyway. */}
-                <span
-                  aria-hidden
-                  className="size-2.5 shrink-0 rounded-xs bg-[var(--swatch)]"
-                  style={{ "--swatch": entry.tint } as CSSProperties}
-                />
-                <span className="text-muted-foreground">
-                  Envelope: {entry.meaning}
-                </span>
+          <OfficeLegendEntries />
+        </PopoverContent>
+      </Popover>
+    </>
+  );
+}
+
+function OfficeLegendEntries() {
+  return (
+    <div>
+      {SECTIONS.map((section) => (
+        <div key={section.title} className="mb-1.5 last:mb-0">
+          <p className="text-ui-xs font-medium text-muted-foreground">
+            {section.title}
+          </p>
+          <ul className="flex flex-col gap-0.5 text-ui-xs">
+            {section.entries.map((entry) => (
+              <li key={entry.signal} className="flex items-baseline gap-1.5">
+                <span className="font-medium">{entry.signal}</span>
+                <span className="text-muted-foreground">{entry.meaning}</span>
               </li>
             ))}
           </ul>
         </div>
-      )}
-      <Button
-        type="button"
-        size="icon-sm"
-        variant="outline"
-        aria-expanded={open}
-        aria-label="What the office signals mean"
-        data-testid="comm-graph-office-legend-toggle"
-        onClick={() => setOpen((current) => !current)}
-      >
-        <Info aria-hidden />
-      </Button>
+      ))}
+      <ul className="flex flex-col gap-0.5 border-t border-border pt-1.5 text-ui-xs">
+        {ENVELOPE_ENTRIES.map((entry) => (
+          <li key={entry.meaning} className="flex items-center gap-1.5">
+            {/* The swatch IS the legend entry - naming the colour in words
+                would only be checkable against the floor by eye anyway. */}
+            <span
+              aria-hidden
+              className="size-2.5 shrink-0 rounded-xs bg-[var(--swatch)]"
+              style={{ "--swatch": entry.tint } as CSSProperties}
+            />
+            <span className="text-muted-foreground">
+              Envelope: {entry.meaning}
+            </span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

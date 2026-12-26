@@ -19,7 +19,6 @@ import {
 } from "react";
 import {
   Background,
-  Controls,
   ReactFlow,
   type OnMove,
   type NodeMouseHandler,
@@ -64,10 +63,8 @@ import {
   CommGraphEdgeView,
   type CommGraphFlowEdge,
 } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
-import {
-  CommGraphBody,
-  CommGraphCanvasControls,
-} from "@/components/epic-canvas/comm-graph/comm-graph-layout";
+import { CommGraphFlowControls } from "@/components/epic-canvas/comm-graph/comm-graph-flow-controls";
+import { CommGraphBody } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
 import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
@@ -765,14 +762,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             aria-label="Communication graph"
           >
             <Background />
-            <CommGraphCanvasControls top={modeToggle}>
-              <Controls
-                showInteractive={false}
-                // A row in low room, as `orientation="horizontal"` draws it.
-                // Important, as React Flow's own styles are in no layer.
-                className="comm-graph-room-low:m-2! comm-graph-room-low:flex-row! comm-graph-room-none:hidden! comm-graph-room-low:[&>button]:border-b-0! comm-graph-room-low:[&>button:not(:last-child)]:border-r! comm-graph-room-low:[&>button]:border-border!"
-              />
-            </CommGraphCanvasControls>
+            <CommGraphFlowControls top={modeToggle} />
           </ReactFlow>
         </div>
       </CommGraphNoticeFrame>

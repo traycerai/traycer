@@ -42,6 +42,19 @@ export function focusInGraph(
 }
 
 /**
+ * Where `opener` gets the focus back from a menu as it closes. A panel can cover
+ * it by then: the focus then goes into the graph instead.
+ */
+export function passFocusOnIfHidden(
+  closing: Event,
+  opener: Element | null,
+): void {
+  if (opener === null || !isHidden(opener)) return;
+  closing.preventDefault();
+  focusInGraph(graphTileOf(opener), []);
+}
+
+/**
  * The ref of a button of the notice, which can go while it has the focus: the
  * focus then goes to the notice's other button, or else into the graph.
  */

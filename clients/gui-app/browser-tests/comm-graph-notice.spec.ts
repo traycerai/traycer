@@ -346,9 +346,14 @@ async function hasWords(button: Locator): Promise<boolean> {
 type ZoomLie = "row" | "column" | "gone" | "neither";
 
 async function zoomLie(page: Page): Promise<ZoomLie> {
+  // A button with no room is not drawn, and a box of it would be waited for.
+  const boxOfZoom = async (name: string) => {
+    const button = page.locator(`[aria-label="${name}" i]`);
+    return (await button.count()) === 0 ? null : button.boundingBox();
+  };
   const [zoomIn, zoomOut] = [
-    await page.locator('[aria-label="zoom in" i]').boundingBox(),
-    await page.locator('[aria-label="zoom out" i]').boundingBox(),
+    await boxOfZoom("zoom in"),
+    await boxOfZoom("zoom out"),
   ];
   if (zoomIn === null || zoomOut === null) {
     return zoomIn === zoomOut ? "gone" : "neither";
@@ -446,8 +451,11 @@ const ZOOM_AND_LEGEND = [
   "Zoom Out",
   "Fit View",
 ];
-const withoutZoom = (controls: ReadonlyArray<string>): string[] =>
-  controls.filter((control) => !ZOOM_AND_LEGEND.includes(control));
+/** `controls` where the canvas has no room for those, which More has then. */
+const withMore = (controls: ReadonlyArray<string>): string[] => [
+  ...controls.filter((control) => !ZOOM_AND_LEGEND.includes(control)),
+  "More",
+];
 const NOTICE_TEXT = "Messages couldn't be loaded.";
 /** A notice cut off at the end of its line is a button, at 240px with 20px text. */
 const cutNotice = (font: number) => (font === 20 ? [NOTICE_TEXT] : []);
@@ -488,7 +496,7 @@ test.describe("every control of a graph tile with its bar", () => {
         await expectWhole(page, [
           ...bar,
           ...(font === 20
-            ? withoutZoom(CANVAS_CONTROLS[mode])
+            ? withMore(CANVAS_CONTROLS[mode])
             : CANVAS_CONTROLS[mode]),
         ]);
 
@@ -592,7 +600,7 @@ test.describe("the limits of the graph's forms", () => {
       await expectWhole(page, [
         "Try again",
         ...notice,
-        ...(zoom === "gone" ? withoutZoom(controls) : controls),
+        ...(zoom === "gone" ? withMore(controls) : controls),
       ]);
     });
   }
@@ -1363,21 +1371,52 @@ test.describe("what a canvas opens outside itself, as a panel comes to cover it"
     await expect(page.getByRole("menu")).toHaveCount(0);
   });
 
-  test("closes the office's legend, for good", async ({ page }) => {
-    await openBeside(page, "office");
-    const toggle = page.getByTestId("comm-graph-office-legend-toggle");
-    const legend = page.locator('[data-slot="office-legend-popover"]');
-    await toggle.click();
-    await expect(legend).toBeVisible();
+  for (const mode of ["office", "graph"] as const) {
+    test(`closes the ${mode}'s More menu, and gives the page back`, async ({
+      page,
+    }) => {
+      await openBeside(page, mode);
+      // So low that the canvas has no room for its buttons.
+      await page.getByTestId("tile").evaluate((tile: HTMLElement) => {
+        tile.style.height = "110px";
+      });
+      await page.getByTestId("comm-graph-more").click();
+      await expect(page.getByRole("menu")).toBeVisible();
 
-    await cover(page, "office");
-    await expect(legend).toHaveCount(0);
+      await cover(page, mode);
 
-    await resize(page, 700);
-    await expectPanel(page, "office", "beside");
-    await expect(toggle).toHaveAttribute("aria-expanded", "false");
-    await expect(legend).toHaveCount(0);
-  });
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      await expect(page.locator("body")).not.toHaveCSS(
+        "pointer-events",
+        "none",
+      );
+    });
+  }
+
+  for (const { place, width, height, inTile } of [
+    { place: "on the canvas", width: 1200, height: 700, inTile: 1 },
+    { place: "outside the tile", width: 700, height: 200, inTile: 0 },
+  ]) {
+    test(`closes the office's legend ${place}, for good`, async ({ page }) => {
+      await openTile(page, { mode: "office", width, height, font: 16 });
+      await openPanel(page, "office");
+      await expectPanel(page, "office", "beside");
+      const toggle = page.getByTestId("comm-graph-office-legend-toggle");
+      const legend = page.getByTestId("comm-graph-office-legend-card");
+      await toggle.click();
+      await expect(legend).toBeVisible();
+      await expect(
+        page.getByTestId("tile").getByTestId("comm-graph-office-legend-card"),
+      ).toHaveCount(inTile);
+
+      await cover(page, "office");
+      await expect(legend).toHaveCount(0);
+
+      await resize(page, width);
+      await expectPanel(page, "office", "beside");
+      await expect(legend).toHaveCount(0);
+    });
+  }
 
   test("closes the card of a node the pointer rests on", async ({ page }) => {
     await page.clock.install({ time: START });
@@ -1932,6 +1971,121 @@ test.describe("the panel's handle", () => {
     await expect(handle(page)).toHaveCount(0);
     await expect(closeButton(page)).toBeFocused();
   });
+});
+
+test.describe("a wheel and a drag in the office's legend", () => {
+  for (const { place, width, height, inTile } of [
+    { place: "on the canvas", width: 1200, height: 700, inTile: 1 },
+    { place: "outside the tile", width: 700, height: 200, inTile: 0 },
+  ]) {
+    test(`${place} leave the floor where it is`, async ({ page }) => {
+      await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+      await openTile(page, { mode: "office", width, height, font: 16 });
+      const toggle = page.getByTestId("comm-graph-office-legend-toggle");
+      await toggle.click();
+      const legend = page.getByTestId("comm-graph-office-legend-card");
+      await expect(
+        page.getByTestId("tile").getByTestId("comm-graph-office-legend-card"),
+      ).toHaveCount(inTile);
+      // Past the wait before a camera is kept.
+      await page.clock.runFor(2_000);
+      const before = await cameraText(page).innerText();
+
+      const box = await boxOf(legend);
+      await pointAt(page, box);
+      await page.mouse.wheel(30, 60);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 4, box.y + 4, { steps: 5 });
+      await page.mouse.up();
+      await page.clock.runFor(2_000);
+
+      await expect(cameraText(page)).toHaveText(before);
+    });
+  }
+});
+
+const setTileSize = (page: Page, width: number, height: number) =>
+  page.getByTestId("tile").evaluate(
+    (tile: HTMLElement, to: { width: string; height: string }) => {
+      Object.assign(tile.style, to);
+    },
+    { width: `${String(width)}px`, height: `${String(height)}px` },
+  );
+
+test.describe("the More menu of a canvas without room for its buttons", () => {
+  const openLow = (page: Page, mode: Tile["mode"]): Promise<void> =>
+    openTile(page, { mode, width: 240, height: 195, font: 20 });
+
+  for (const { mode, fit } of [
+    { mode: "office", fit: "Fit the office floor" },
+    { mode: "graph", fit: "Fit the graph" },
+  ] as const) {
+    test(`zooms and fits the ${mode}`, async ({ page }) => {
+      await openLow(page, mode);
+      /** The camera that choosing `name` leaves, which is another one. */
+      const choose = async (name: string): Promise<Camera> => {
+        const before = await cameraText(page).innerText();
+        await page.getByTestId("comm-graph-more").click();
+        await page.getByRole("menuitem", { name, exact: true }).click();
+        // One that still fades out takes the next press on its button.
+        await expect(page.getByRole("menu")).toHaveCount(0);
+        return cameraAfter(page, before);
+      };
+
+      const near = await choose("Zoom in");
+      const nearer = await choose("Zoom in");
+      expect(nearer.zoom).toBeGreaterThan(near.zoom);
+      expect((await choose("Zoom out")).zoom).toBeLessThan(nearer.zoom);
+      await choose(fit);
+    });
+
+    test(`stays open in the ${mode} as the room comes, and gives the focus to a button`, async ({
+      page,
+    }) => {
+      await openLow(page, mode);
+      const more = page.getByTestId("comm-graph-more");
+      await tabTo(page, more);
+      await page.keyboard.press("Enter");
+      const menuItem = page.getByRole("menuitem", { name: "Zoom in" });
+      await expect(menuItem).toBeVisible();
+
+      await setTileSize(page, 800, 600);
+      await expect(
+        page.getByTestId("tile").locator('[aria-label="zoom in" i]'),
+      ).toBeAttached();
+      await expect(menuItem).toBeVisible();
+      await page.keyboard.press("Escape");
+
+      await expect(more).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: /^zoom in$/i }),
+      ).toBeFocused();
+    });
+  }
+});
+
+test.describe("the focus on a zoom button as its room goes and comes", () => {
+  for (const mode of ["office", "graph"] as const) {
+    test(`goes to More in the ${mode}, and back to the first of them`, async ({
+      page,
+    }) => {
+      await openPage(page, `mode=${mode}&width=600&height=500&font=16`);
+      const zoomIn = page.getByRole("button", { name: /^zoom in$/i });
+      const zoomOut = page.getByRole("button", { name: /^zoom out$/i });
+      const more = page.getByTestId("comm-graph-more");
+      await tabTo(page, zoomOut);
+
+      await setTileSize(page, 600, 90);
+
+      await expect(zoomOut).toHaveCount(0);
+      await expect(more).toBeFocused();
+
+      await setTileSize(page, 600, 500);
+
+      await expect(more).toHaveCount(0);
+      await expect(zoomIn).toBeFocused();
+    });
+  }
 });
 
 test.describe("the notice as the interface font changes", () => {

@@ -19,10 +19,14 @@
 @custom-variant comm-graph-slim (@container comm-graph-canvas (width < 17.5rem));
 
 /* The room a canvas has left below its upper controls. Under the first limit its
-   three buttons do not fit in a column and stand in a row, and under the second
-   not even one of them fits. */
+   three buttons do not fit in a column and stand in a row. Under the second that
+   row and the legend's button do not fit either, and a menu has them. */
 @custom-variant comm-graph-room-low (@container comm-graph-room (height < max(6.5rem, 100px)));
-@custom-variant comm-graph-room-none (@container comm-graph-room (height < max(2.75rem, 36px)));
+@custom-variant comm-graph-room-none (@container comm-graph-room (height < max(2.75rem, 36px)) or ((height < max(6.5rem, 100px)) and (width < 9rem)));
+
+/* Too little room for the legend at its full height, above its button and beside
+   the other buttons. It opens outside the canvas instead. */
+@custom-variant comm-graph-legend-apart (@container comm-graph-room (height < 23rem) or (width < 28rem));
 
 /* A tile whose half is narrower than the narrowest panel, so that an open panel,
    which leaves the canvas at least half, covers it instead. */

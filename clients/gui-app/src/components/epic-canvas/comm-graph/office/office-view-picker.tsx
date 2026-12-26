@@ -1,11 +1,7 @@
 import { use, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { CommGraphCoveredContext } from "@/components/epic-canvas/comm-graph/comm-graph-covered-context";
-import {
-  focusInGraph,
-  graphTileOf,
-  isHidden,
-} from "@/components/epic-canvas/comm-graph/comm-graph-focus";
+import { passFocusOnIfHidden } from "@/components/epic-canvas/comm-graph/comm-graph-focus";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -32,13 +28,6 @@ export function OfficeViewPicker(props: OfficeViewPickerProps) {
   const [isOpen, setIsOpen] = useState(false);
   const isCovered = use(CommGraphCoveredContext);
   if (isCovered && isOpen) setIsOpen(false);
-  // The menu gives the focus back to its button, which can be covered by then.
-  const passFocusOnIfCovered = (event: Event): void => {
-    const trigger = triggerRef.current;
-    if (trigger === null || !isHidden(trigger)) return;
-    event.preventDefault();
-    focusInGraph(graphTileOf(trigger), []);
-  };
   return (
     <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
       <DropdownMenuTrigger asChild>
@@ -61,7 +50,9 @@ export function OfficeViewPicker(props: OfficeViewPickerProps) {
       <DropdownMenuContent
         align="end"
         className="w-[90vw] max-w-sm"
-        onCloseAutoFocus={passFocusOnIfCovered}
+        onCloseAutoFocus={(event) =>
+          passFocusOnIfHidden(event, triggerRef.current)
+        }
       >
         <DropdownMenuRadioGroup
           value={choice}
