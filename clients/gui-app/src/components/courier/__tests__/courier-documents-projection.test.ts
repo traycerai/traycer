@@ -341,10 +341,11 @@ describe("Focused document line projection", () => {
   });
 
   it("leaves unread and group author marks on the bubble row after a leading line", () => {
+    const sent = { ...bubble(), startedAt: BASE + 60_002 };
     const withLine = project([
-      turn(1, [operation("leading", "update", "ticket", BASE + 7), bubble()]),
+      turn(1, [operation("leading", "update", "ticket", BASE + 7), sent]),
     ]);
-    const withoutLine = project([turn(1, [bubble()])]);
+    const withoutLine = project([turn(1, [sent])]);
     const toRows = (messages: ReadonlyArray<ChatMessage>) =>
       transcriptListRows({
         window: null,
@@ -365,6 +366,13 @@ describe("Focused document line projection", () => {
     const marked = courierThreadMarks(toRows(withLine), context);
     const control = courierThreadMarks(toRows(withoutLine), context);
     expect(marked.unreadFrom).toBe("message-1");
+    // An earlier send stays seen even if its row starts inside the window.
+    const earlier = courierThreadMarks(
+      toRows(project([turn(1, [bubble()])])),
+      context,
+    );
+    expect(earlier.unreadFrom).toBeNull();
+    expect(earlier.unreadCount).toBe(0);
     expect(marked.authorStart.has("message-1")).toBe(true);
     expect(marked.unreadFrom).toBe(control.unreadFrom);
     expect([...marked.authorStart]).toEqual([...control.authorStart]);
