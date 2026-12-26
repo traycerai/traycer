@@ -2386,3 +2386,48 @@ test("widening at the near-bottom viewport edge keeps the final archived row vis
     "task-panel-resize-archived-089",
   ]);
 });
+
+test("the same scrolled bot is under the pointer in every picture on return", async ({
+  page,
+}) => {
+  const port = await open(page);
+  const bot = await scrollToBot(page, port, 40);
+  await alignBotBelowSearch(page, port, bot);
+  const box = await bot.boundingBox();
+  if (box === null) throw new Error("missing scroll anchor");
+  const id = await bot.getAttribute("data-chat-id");
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  expect(
+    await page.evaluate(
+      ({ x, y }) =>
+        document
+          .elementFromPoint(x, y)
+          ?.closest("[data-chat-id]")
+          ?.getAttribute("data-chat-id"),
+      point,
+    ),
+  ).toBe(id);
+  await port.evaluate((el) => {
+    el.style.display = "none";
+  });
+  await nextFrames(page, 5);
+  const pictures = await port.evaluate(async (el, { x, y }) => {
+    el.style.display = "";
+    const frames = [];
+    for (let i = 0; i < 5; i++) {
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+      const row = document.elementFromPoint(x, y)?.closest("[data-chat-id]");
+      frames.push({
+        id: row?.getAttribute("data-chat-id"),
+        top: row?.getBoundingClientRect().top,
+      });
+    }
+    return frames;
+  }, point);
+  for (const picture of pictures) {
+    expect(picture.id, JSON.stringify(pictures)).toBe(id);
+    expect(picture.top).toBeCloseTo(box.y, 0);
+  }
+});

@@ -16,6 +16,8 @@ import {
   defaultRangeExtractor,
   measureElement,
   observeElementOffset,
+  observeElementRect,
+  type Rect,
   useVirtualizer,
   type Range,
   type VirtualItem,
@@ -50,6 +52,28 @@ export interface PanelVirtualRow {
 export interface PanelMountedRow {
   readonly key: string;
   readonly node: ReactNode;
+}
+
+// A kept tab has no layout box while hidden. Publishing that zero size
+// unmounts its rows until the frame after the next resize notification.
+// Remember only a viewport already measured for this particular scroller.
+function observePanelRect(
+  instance: Virtualizer<HTMLElement, HTMLDivElement>,
+  report: (rect: Rect) => void,
+) {
+  const element = instance.scrollElement;
+  if (element === null) return;
+  let measured = false;
+  return observeElementRect(instance, (rect) => {
+    if (instance.scrollElement !== element) return;
+    if (measured && rect.height === 0 && rect.width === 0) {
+      // A queued zero can arrive after the tab is already back.
+      if (element.getClientRects().length === 0 || element.clientHeight > 0)
+        return;
+    }
+    measured = rect.height > 0;
+    report(rect);
+  });
 }
 
 function measureRow(
@@ -391,8 +415,18 @@ export function TaskPanelVirtualList(props: {
       instance: Virtualizer<HTMLElement, HTMLDivElement>,
       callback: (offset: number, isScrolling: boolean) => void,
     ) => {
-      let previousScrollOffset = instance.scrollElement?.scrollTop ?? null;
+      const element = instance.scrollElement;
+      let previousScrollOffset = element?.scrollTop ?? null;
       return observeElementOffset(instance, (offset, isScrolling) => {
+        // The last scroll's idle callback can run after the task was hidden.
+        if (
+          offset === 0 &&
+          previousScrollOffset &&
+          element?.getClientRects().length === 0
+        ) {
+          callback(previousScrollOffset, isScrolling);
+          return;
+        }
         // The idle callback can read a compensated offset before its scroll
         // event. Only compare scroll events so that event isn't lost as a replay.
         if (isScrolling && offset !== previousScrollOffset) {
@@ -421,6 +455,7 @@ export function TaskPanelVirtualList(props: {
     rangeExtractor,
     measureElement: measurePanelRow,
     observeElementOffset: observePanelOffset,
+    observeElementRect: observePanelRect,
     useAnimationFrameWithResizeObserver: true,
   });
   useLayoutEffect(() => {
