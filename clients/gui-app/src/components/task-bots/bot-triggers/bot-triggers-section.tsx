@@ -96,7 +96,7 @@ export function BotTriggersSection(props: SectionProps) {
 
 function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
   const { bot, controller, webhooks } = props;
-  const { adding, form, services, setAdding } = controller;
+  const { form, services, setAdding } = controller;
   const sandboxRemoved = props.sandboxRemoved === true;
   const section = useRef<HTMLDivElement>(null);
   const formRoot = useRef<HTMLDivElement>(null);
@@ -121,7 +121,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
   const listKey = controller.bindings
     .map((binding) => `${binding.id}:${binding.updatedAt}`)
     .join("|");
-  const choosing = adding === "choose" && offers;
+  const choosing = isChoosing(props);
   useChoosingFocus({ choosing, backButton, addButton });
   const listHidden = form !== null || choosing;
   const addButtons =
@@ -141,6 +141,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
         hidden={form !== null}
         choosing={choosing}
         empty={props.onAsk !== undefined && empty}
+        saving={controller.saving}
         backRef={backButton}
         onBack={() => setAdding(null)}
       >
@@ -282,6 +283,15 @@ function offersTriggers(props: SectionProps): boolean {
   );
 }
 
+/** Whether the services stand open. An Add there ends the offer until it saved. */
+function isChoosing(props: SectionProps): boolean {
+  const { adding, saving } = props.controller;
+  return (
+    adding === "choose" &&
+    (offersTriggers(props) || (saving && props.sandboxRemoved !== true))
+  );
+}
+
 function SectionNotices(props: {
   readonly controller: BotTriggersController;
   readonly webhooks: BotWebhooksForm | null;
@@ -326,7 +336,9 @@ function ServiceChooser(props: {
       first={
         <WebhookServiceRow form={props.webhooks} disabled={controller.saving} />
       }
-      services={controller.canEdit ? controller.services : []}
+      services={
+        controller.canEdit || controller.saving ? controller.services : []
+      }
       disabled={controller.saving}
       onPick={(picked) => {
         const { provider, installKey } = picked;
@@ -338,6 +350,7 @@ function ServiceChooser(props: {
           );
         controller.setAdding(picked);
       }}
+      onAdd={controller.addAtOnce}
       onConnect={props.onConnectors}
     />
   );
@@ -347,11 +360,12 @@ function SectionHead(props: {
   readonly hidden: boolean;
   readonly choosing: boolean;
   readonly empty: boolean;
+  readonly saving: boolean;
   readonly backRef: Ref<HTMLButtonElement>;
   readonly onBack: () => void;
   readonly children: ReactNode;
 }) {
-  const { hidden, choosing, empty, backRef, onBack, children } = props;
+  const { hidden, choosing, empty, saving, backRef, onBack, children } = props;
   return (
     <div
       hidden={hidden}
@@ -366,6 +380,7 @@ function SectionHead(props: {
           type="button"
           size="sm"
           variant="ghost"
+          disabled={saving}
           onClick={onBack}
         >
           Back

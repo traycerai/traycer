@@ -4,6 +4,8 @@ import { cssEscape } from "@/lib/dom/css-escape";
 const OVERLAY = "[role=dialog], [role=alertdialog], [role=menu]";
 const CONTROL = "button:not(:disabled), input:not(:disabled)";
 const OPEN_TAB = "[role=tab][aria-selected=true]";
+/** In a row whose first control comes once its bots are read. */
+const AWAITS_BOTS = "[data-awaits-bots]";
 /** Where there is no switch: the heading of the part that is left. */
 const HEADING = "[data-slot=tabs-content]:not([hidden]) h2";
 /** Where it has none either: the first control of the list. */
@@ -49,7 +51,9 @@ function nextInSight(
       ),
     ].find((item) => !outOfSight(item));
     if (row !== undefined)
-      return row.querySelector<HTMLElement>(CONTROL) ?? row;
+      return row.querySelector(AWAITS_BOTS) !== null
+        ? row
+        : (row.querySelector<HTMLElement>(CONTROL) ?? row);
   }
   return null;
 }
@@ -180,7 +184,7 @@ export function useConnectorFocus(
       focusSaved();
       if (held === null) return;
       const active = document.activeElement;
-      // A row holds focus itself only while it has no control that could.
+      // A row holds focus itself only until the control that should is there.
       const { element, connectors } = held;
       const parked =
         active === element &&
@@ -242,6 +246,7 @@ export function useConnectorFocus(
         "disabled",
         "hidden",
         "data-settled",
+        "data-awaits-bots",
         "data-saved",
         "data-saved-connector",
       ],

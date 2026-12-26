@@ -140,9 +140,9 @@ export function useBotStanding(bot: ConnectorBotKey | null): BotStanding {
   );
   const send = async (
     kind: StandingWrite["kind"],
-    { provider, action }: ConnectorStandingAction,
+    { provider, action, installKey }: ConnectorStandingAction,
   ): Promise<void> => {
-    const write = { kind, provider, action };
+    const write = { kind, provider, action, installKey };
     const newest = newestWaiting(write);
     await (newest !== undefined &&
     kindOf(newest.state.variables, write) === kind
@@ -192,23 +192,23 @@ function standingStatus(
 /** Which press on `action` a cached write is; undefined for any other write. */
 function kindOf(
   variables: unknown,
-  { provider, action }: ConnectorStandingAction,
+  { provider, action, installKey }: ConnectorStandingAction,
 ): StandingWrite["kind"] | undefined {
   const held = hashKey([variables]);
   return (["allow", "ask_again"] as const).find(
-    (kind) => held === hashKey([{ kind, provider, action }]),
+    (kind) => held === hashKey([{ kind, provider, action, installKey }]),
   );
 }
 
 async function sendStandingWrite(
-  { kind, provider, action }: StandingWrite,
+  { kind, provider, action, installKey }: StandingWrite,
   { queryClient, client, drawn, bot, earlier }: PressedStanding,
 ): Promise<void> {
   const queryKey = botConnectorQueryKeys.standing(
     { client, signIn: drawn },
     bot,
   );
-  const write = { ...bot, provider, action };
+  const write = { ...bot, provider, action, installKey };
   // Sent together, the two could reach the server the other way round.
   await earlier?.catch(() => undefined);
   // The same sign-in's token may have been replaced meanwhile.
@@ -250,7 +250,10 @@ function withStanding(
     : [...rows, row];
 }
 
-/** Names an action, such as a row of the list or its last failure. */
+/**
+ * Names an action, such as a row of the list or its last failure. A yes for
+ * another connection takes the row of the one before it.
+ */
 export function standingKey({
   provider,
   action,

@@ -75,6 +75,19 @@ export function connectorLost(
   );
 }
 
+/** What became of PagerDuty's webhook, where that keeps its events from the bots. */
+export function connectorWebhookStopped(
+  service: EnvironmentConnectorSummary | undefined,
+): "webhook_off" | "webhook_deleted" | null {
+  const install = service?.events?.installs[0];
+  if (install?.provider !== "pagerduty" || install.status !== "connected")
+    return null;
+  const { statusReason } = install;
+  return statusReason === "webhook_off" || statusReason === "webhook_deleted"
+    ? statusReason
+    : null;
+}
+
 /** It still works. Only the approval that names its bots there has ended. */
 export function connectorApprovalEnded(
   service: EnvironmentConnectorSummary | undefined,

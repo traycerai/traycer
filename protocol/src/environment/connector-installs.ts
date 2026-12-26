@@ -512,6 +512,11 @@ const environmentInstallSchema = lazySchema(() =>
   connectorInstallSummarySchema.extend({
     botAddress: z.null(),
     approval: connectorApprovalSchema.optional(),
+    /**
+     * PagerDuty: whether the connection may add notes to incidents. Absent
+     * where the server doesn't say.
+     */
+    addsNotes: z.boolean().optional(),
   }),
 );
 // The row must outlive an approval this build can't read.
@@ -519,6 +524,7 @@ const environmentInstallReaderSchema = lazySchema(() =>
   connectorInstallSummaryReaderSchema.extend({
     botAddress: z.null(),
     approval: connectorApprovalSchema.strip().optional().catch(undefined),
+    addsNotes: z.boolean().optional().catch(undefined),
   }),
 );
 

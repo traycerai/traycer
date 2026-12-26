@@ -15,6 +15,7 @@ import { proposedFilterWords } from "@/hooks/bot-triggers/trigger-words";
 import type { ReadWebhookCardWords } from "@/components/chat/segments/webhook/use-webhook-card-words";
 import type { ToolSegment } from "@/stores/composer/chat-store";
 import { proposedEventLabel, resumesTrigger } from "./trigger-proposal-policy";
+import { rowProvider } from "./trigger-row-words";
 
 /** Find's unit in the card of a connector or a trigger a bot proposed. */
 export function proposalFindUnitId(blockId: string): string {
@@ -99,6 +100,23 @@ export function isEventFound(
   return "state" in proposal || proposal.dismissed;
 }
 
+function triggerFindText(
+  trigger: TriggerProposalStamp | DeferredTriggerProposalStamp,
+): string {
+  const { filters, name, scope } = triggerProposalText(trigger);
+  // The row's own lines are live, so its card marks only its heading.
+  if (rowProvider(trigger.catalogueId) !== null)
+    return resumesTrigger(trigger) ? `Resume ${name}` : name;
+  const place = isEventFound(trigger)
+    ? [scope, proposedEventLabel(trigger, undefined)]
+    : [scope];
+  return [
+    name,
+    place.join(resumesTrigger(trigger) ? " · " : "\n"),
+    ...filters,
+  ].join("\n");
+}
+
 /**
  * The words find counts in a proposal's card, `null` where the block has none.
  * Only a bot's conversation still draws a card the person dismissed.
@@ -132,13 +150,5 @@ export function proposalFindText(
   const dismissed =
     "state" in trigger ? trigger.state === "dismissed" : trigger.dismissed;
   if (dismissed && !isBotConversation) return null;
-  const { filters, name, scope } = triggerProposalText(trigger);
-  const place = isEventFound(trigger)
-    ? [scope, proposedEventLabel(trigger, undefined)]
-    : [scope];
-  return [
-    name,
-    place.join(resumesTrigger(trigger) ? " · " : "\n"),
-    ...filters,
-  ].join("\n");
+  return triggerFindText(trigger);
 }

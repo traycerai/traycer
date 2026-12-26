@@ -270,6 +270,7 @@ export function useGithubConnect(
       refused: (code, _serverId, failed) => {
         if (!failed && live()) setNotice(githubRefusalLine(code, {}, null));
       },
+      needsBots: true,
     }).finally(() => {
       if (held.current === action) held.current = null;
     });

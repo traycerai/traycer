@@ -372,11 +372,11 @@ describe("GitLab's Disconnect question", () => {
   it.each([
     {
       bots: 3,
-      text: "3 bots in Acme stop working with GitLab. Their accounts stay in acme on GitLab, so old answers keep their names.",
+      text: "3 bots stop working with GitLab. Their accounts stay in acme on GitLab, so old answers keep their names.",
     },
     {
       bots: 1,
-      text: "1 bot in Acme stops working with GitLab. Its account stays in acme on GitLab, so old answers keep its name.",
+      text: "1 bot stops working with GitLab. Its account stays in acme on GitLab, so old answers keep its name.",
     },
     {
       bots: null,
@@ -391,9 +391,11 @@ describe("GitLab's Disconnect question", () => {
 
     choose(row(), "Disconnect for Acme");
 
+    const question = within(await screen.findByRole("dialog"));
+    expect(await question.findByText(text)).toBeTruthy();
     expect(
-      await within(await screen.findByRole("dialog")).findByText(text),
-    ).toBeTruthy();
+      question.queryAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual(Array.from({ length: bots ?? 0 }, (_, index) => `Bot ${index}`));
   });
 
   it("says nothing of bots where GitLab has none", async () => {
@@ -437,7 +439,7 @@ describe("GitLab's Disconnect question", () => {
 
     expect(
       await within(await screen.findByRole("dialog")).findByText(
-        "3 bots in Acme stop working with GitLab. Their accounts stay in acme on GitLab, so old answers keep their names.",
+        "3 bots stop working with GitLab. Their accounts stay in acme on GitLab, so old answers keep their names.",
       ),
     ).toBeTruthy();
   });

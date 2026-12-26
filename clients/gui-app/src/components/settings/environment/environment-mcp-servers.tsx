@@ -52,10 +52,8 @@ import {
 import { AddToTeamButton } from "./add-to-team-button";
 import { connectFromSettings } from "./unified-connector-connect";
 import { useConnectorReturn } from "./use-connector-return";
-import {
-  ConnectorReturnCancel,
-  ConnectorReturnControls,
-} from "./connector-return-controls";
+import { ConnectorReturnCancel } from "./connector-return-controls";
+import { VisitAttempt, VisitWaysOn } from "./connector-visit-refusal";
 import {
   type ConnectorPress,
   type ReturnView,
@@ -88,7 +86,6 @@ import {
 } from "@traycer/protocol/environment/connector-installs";
 import {
   gitlabAccountsStay,
-  gitlabBotsStop,
   CONNECTOR_LIST_COPY,
 } from "@traycer/protocol/environment/connector-list";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
@@ -404,6 +401,7 @@ function connectorGateRead(input: {
               catalogueId: gateFailure.catalogueId,
               name: failedRow.name,
               environment: input.environmentName,
+              connectorsUrl: null,
             }).line,
             origin: gateFailure.origin,
           }
@@ -888,19 +886,6 @@ function disconnectName(
   );
 }
 
-/** The bots that stop, then their accounts that a Disconnect leaves at GitLab. */
-function gitlabDisconnectEffect(
-  bots: number | null,
-  accountsIn: readonly string[],
-  place: string | null,
-): string | null {
-  const stops =
-    gitlabBotsStop(bots, place) ??
-    disconnectReach(place === null, place ?? "", "GitLab", bots);
-  const stays = gitlabAccountsStay(bots, accountsIn);
-  return stays === null ? stops : `${stops} ${stays}`;
-}
-
 function DisconnectServiceDialog(props: {
   readonly disconnect: ServiceDisconnect;
   readonly teams: TeamsListing | null;
@@ -939,9 +924,9 @@ function DisconnectServiceDialog(props: {
           ownTeamsConnection(props.teams, disconnect.ends.catalogueId),
           teamsBots(props.usage),
           disconnectReach(
-            personal,
-            name,
+            { personal, name },
             disconnect.name,
+            disconnect.ends.catalogueId,
             disconnect.bots?.length ?? null,
           ),
         )
@@ -1116,15 +1101,20 @@ function EnvironmentMcpServers({
   const slack = useSlackServiceQuery(usageEnvId);
   const gitlabAccountsIn = useGitlabAccountsIn(usageEnvId);
   const disconnectEffect = (
-    service: EnvironmentConnectorSummary,
-  ): string | null =>
-    service.catalogueId === "gitlab"
-      ? gitlabDisconnectEffect(
-          botsStopping(service, usage)?.length ?? null,
-          gitlabAccountsIn(),
-          personal ? null : name,
-        )
-      : null;
+    catalogueId: string,
+    bots: readonly ConnectorUsageBot[] | null,
+  ): string | null => {
+    if (catalogueId !== "gitlab") return null;
+    const count = bots?.length ?? null;
+    const stops = disconnectReach(
+      { personal, name },
+      "GitLab",
+      catalogueId,
+      count,
+    );
+    const stays = gitlabAccountsStay(count, gitlabAccountsIn());
+    return stays === null ? stops : `${stops} ${stays}`;
+  };
   const github = useGithubConnect(
     services,
     canEdit,
@@ -1297,6 +1287,7 @@ function EnvironmentMcpServers({
       read: target.kind === "service" ? renderedRead : null,
       target,
       name: label,
+      needsBots: visit !== undefined,
       current: () =>
         pageCurrent() &&
         (target.kind === "custom" || renderedRead?.accessCurrent() === true),
@@ -1417,16 +1408,16 @@ function EnvironmentMcpServers({
           .catch(() => setIssue({ kind: "refused", line: DISCONNECT_FAILED }))
           .finally(release);
       };
-      const words = reach ?? disconnectEffect(service);
+      const bots =
+        reach === null
+          ? listedStopping(service, catalogueId, ownTeams, usage)
+          : null;
       setDisconnect({
         ends: { catalogueId, serverId: toolsId ?? null },
         server: pastedServer(server),
         name: disconnectName(catalogueId, withOwnRow(server)),
-        bots:
-          words === null
-            ? listedStopping(service, catalogueId, ownTeams, usage)
-            : null,
-        reach: words,
+        bots,
+        reach: reach ?? disconnectEffect(catalogueId, bots),
         opener,
         send,
       });
@@ -2161,10 +2152,10 @@ function ConnectorVisitStep(props: {
           </div>
         </div>
       </div>
-      {connection ? (
-        <ConnectorReturnControls view={connection} />
-      ) : (
+      {connection === null ? (
         props.standing
+      ) : (
+        <VisitAttempt view={connection} catalogueId={visit.catalogueId} />
       )}
       {state.unavailable ? <span role="status">Unavailable</span> : null}
       {!state.active ? (
@@ -2198,16 +2189,23 @@ function ConnectorVisitStep(props: {
               onOpen={props.onAddToTeam}
             />
           )}
-          <Button
-            type="button"
-            size="sm"
-            variant={addToTeam === undefined ? "default" : "outline"}
-            ref={button}
+          <VisitWaysOn
+            view={connection}
+            catalogueId={visit.catalogueId}
             disabled={state.continueDisabled}
-            onClick={press}
+            buttonRef={button}
           >
-            Continue in browser{pending ? <MutedAgentSpinner /> : null}
-          </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={addToTeam === undefined ? "default" : "outline"}
+              ref={button}
+              disabled={state.continueDisabled}
+              onClick={press}
+            >
+              Continue in browser{pending ? <MutedAgentSpinner /> : null}
+            </Button>
+          </VisitWaysOn>
         </div>
       ) : null}
     </div>

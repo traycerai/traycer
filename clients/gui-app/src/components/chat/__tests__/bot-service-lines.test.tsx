@@ -648,6 +648,32 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     });
   });
 
+  it("says nothing of a service that ended its access, beside the other stops", () => {
+    seedRows(
+      [
+        CREDITS,
+        {
+          cause: "access_ended" as const,
+          account: null,
+          service: "pagerduty",
+        },
+      ].map((stop, index) =>
+        botServiceEntry({
+          epicId: EPIC_ID,
+          chatId: BOT,
+          updatedAt: Date.now() + index,
+          stop,
+        }),
+      ),
+    );
+    mountBotLines(new SlackChatServer(NONE), {});
+
+    expect(screen.getByText("Out of credits")).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
+    expect(screen.queryByText(/PagerDuty/)).toBeNull();
+    expect(screen.queryByTestId("connector-ended")).toBeNull();
+  });
+
   it("clears a removed bot's line in Slack on ✕", async () => {
     const server = new SlackChatServer(NONE);
     server.service = { ...server.service, removed: true };

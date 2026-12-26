@@ -10,9 +10,14 @@ import type {
   ConnectorReturnStore,
 } from "@traycer-clients/shared/platform/connector-return";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import type { ExternalMessageNote } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import { ConnectionNote } from "@/components/chat/connection-note";
+import { NewestConnectionNotesContext } from "@/components/chat/newest-connection-notes";
 import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import type { ProposalEnvironmentResolver } from "@/components/chat/segments/connector-proposal-policy";
 import {
   ProposalEditContext,
@@ -27,6 +32,7 @@ import {
   type HostRpcRegistry,
   type MessengerFactory,
 } from "@/lib/host";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import "@/lib/theme-applier";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -61,7 +67,21 @@ type ProposalScene =
   | "linear-chat-1"
   | "linear-chat-waiting"
   | "github-chat-1"
-  | "github-chat-waiting";
+  | "github-chat-waiting"
+  | EndedScene;
+
+type EndedScene =
+  | "ended-chat"
+  | "ended-member"
+  | "ended-back"
+  | "ended-older"
+  | "chat-disconnected"
+  | "webhook-off-chat"
+  | "webhook-gone-chat"
+  | "webhook-member"
+  | "webhook-refused"
+  | "webhook-back"
+  | "other-account-chat";
 
 interface ProposalCardProbe {
   readonly ready: boolean;
@@ -90,8 +110,17 @@ const RESOLVER: ProposalEnvironmentResolver = {
     Promise.resolve({ kind: "environment", environmentId: ENVIRONMENT_ID }),
 };
 
+type EndedNote = Extract<
+  ExternalMessageNote,
+  { readonly kind: "events_ended" | "account_changed" }
+>;
+
 interface SceneState {
   readonly catalogueId: string;
+  /** What the bot was told of the connection, in place of a proposal. */
+  readonly note: EndedNote | null;
+  /** Whether a later note about the same connection stands below this one. */
+  readonly newest: boolean;
   readonly role: "editor" | "viewer";
   readonly revision: number;
 }
@@ -103,6 +132,77 @@ function catalogueOf(scene: ProposalScene): string {
   if (scene.startsWith("linear-")) return "linear";
   if (scene.startsWith("github-")) return "github";
   return "sentry";
+}
+
+/** What the bot was told, at 09:14 today. */
+function noteOf(scene: ProposalScene): EndedNote | null {
+  const ended = (
+    reason: Extract<EndedNote, { readonly kind: "events_ended" }>["reason"],
+  ): EndedNote => ({
+    kind: "events_ended",
+    reason,
+    at: new Date().setHours(9, 14, 0, 0),
+  });
+  switch (scene) {
+    case "ended-chat":
+    case "ended-member":
+    case "ended-back":
+    case "ended-older":
+      return ended("access_ended");
+    case "chat-disconnected":
+      return ended("disconnected");
+    case "webhook-off-chat":
+    case "webhook-member":
+    case "webhook-back":
+      return ended("webhook_off");
+    case "webhook-gone-chat":
+    case "webhook-refused":
+      return ended("webhook_deleted");
+    case "other-account-chat":
+      return { kind: "account_changed", from: "acme", to: "globex" };
+    default:
+      return null;
+  }
+}
+
+/** Where PagerDuty stands in a scene with a note, and who reads it. */
+function endedWorld(
+  world: ConnectorListWorld,
+  scene: ProposalScene,
+): "editor" | "viewer" {
+  switch (scene) {
+    case "ended-chat":
+    case "ended-older":
+      world.loseAccess("pagerduty", "acme", 1);
+      return "editor";
+    case "ended-member":
+      world.loseAccess("pagerduty", "acme", 1);
+      world.connectedBy = "Dana Reed";
+      return "viewer";
+    case "ended-back":
+      world.connect("pagerduty", "acme", 1);
+      world.connectedBy = "Sam Rivera";
+      return "editor";
+    case "webhook-off-chat":
+      world.connect("pagerduty", "acme", 1);
+      world.change("pagerduty", { reason: "webhook_off" });
+      return "editor";
+    case "webhook-gone-chat":
+    case "webhook-refused":
+      world.connect("pagerduty", "acme", 1);
+      world.change("pagerduty", { reason: "webhook_deleted" });
+      return "editor";
+    case "webhook-member":
+      world.connect("pagerduty", "acme", 1);
+      world.change("pagerduty", { reason: "webhook_off" });
+      world.connectedBy = "Dana Reed";
+      return "viewer";
+    case "webhook-back":
+      world.connect("pagerduty", "acme", 1);
+      return "editor";
+    default:
+      return "editor";
+  }
 }
 
 function buildWorld(scene: ProposalScene): {
@@ -150,7 +250,7 @@ function buildWorld(scene: ProposalScene): {
       });
       break;
     default:
-      break;
+      return { world, role: endedWorld(world, scene) };
   }
   return { world, role };
 }
@@ -158,9 +258,21 @@ function buildWorld(scene: ProposalScene): {
 const query = new URLSearchParams(window.location.search);
 const initialScene = (query.get("scene") ?? "chat-1") as ProposalScene;
 let active = buildWorld(initialScene);
+let shownScene = initialScene;
+/** A bot's chat as a conversation, or in its Detailed view. */
+const conversation = query.get("view") !== "detailed";
 
 const base = new ConnectorPageRunner({
-  localHost: null,
+  // A stored note's card asks the chat's computer which environment it is in.
+  localHost: {
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/connector-proposal-card",
+    version: "2.0.0",
+    pid: 1,
+    systemHostName: "fixture.local",
+    displayName: "Sam's Mac",
+    availability: "available",
+  },
   environments: [],
   onRequest: (request) => {
     const { pathname } = new URL(request.url);
@@ -180,6 +292,17 @@ const base = new ConnectorPageRunner({
         ],
       });
     }
+    if (
+      shownScene === "webhook-refused" &&
+      pathname.endsWith("/pagerduty/webhook/switch-on")
+    )
+      return {
+        status: 403,
+        text: JSON.stringify({
+          code: "connector_provider_refused",
+          reason: "webhook_limit",
+        }),
+      };
     return active.world.respond(request);
   },
   answerBots: (request) => Promise.resolve(active.world.respondToBots(request)),
@@ -285,12 +408,18 @@ const runner: IRunnerHost = new Proxy<IRunnerHost>(base, {
 
 recordNegotiatedHostManifest(HOST_ID, {
   "chat.connectorProposal": { major: 1, minor: 0 },
+  "environment.status": { major: 1, minor: 4 },
 });
 const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry,
     requestId: () => "fixture-request",
-    handlers: {},
+    handlers: {
+      "environment.status": () =>
+        environmentStatusFixture({
+          principal: { kind: "team", teamName: TEAM_LABEL },
+        }),
+    },
   });
 
 const queryClient = createPageQueryClient();
@@ -299,10 +428,50 @@ useAuthStore.setState({
   shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
 });
 
+/** The bot's row for a note, as its chat draws it. */
+function EndedNoteRow(props: {
+  readonly messageId: string;
+  readonly note: EndedNote;
+  readonly newest: boolean;
+}): ReactNode {
+  const { messageId, note, newest } = props;
+  return (
+    <ChatTranscriptProvider
+      value={{ chatId: SESSION.address, hostId: HOST_ID, payerHostId: null }}
+    >
+      <CourierSkinContext value={conversation}>
+        <NewestConnectionNotesContext
+          value={new Set(newest ? [messageId] : [])}
+        >
+          <ConnectionNote
+            key={messageId}
+            messageId={messageId}
+            external={{
+              sender: {
+                provider: "pagerduty",
+                displayName:
+                  note.kind === "events_ended" && note.reason === "disconnected"
+                    ? "Dana Reed"
+                    : null,
+              },
+              replyable: false,
+              late: false,
+              note,
+            }}
+            note={note}
+          />
+        </NewestConnectionNotesContext>
+      </CourierSkinContext>
+    </ChatTranscriptProvider>
+  );
+}
+
 export function ConnectorProposalFixture(): ReactNode {
   const [ready, setReady] = useState(false);
   const [state, setState] = useState<SceneState>({
     catalogueId: catalogueOf(initialScene),
+    note: noteOf(initialScene),
+    newest: initialScene !== "ended-older",
     role: active.role,
     revision: 0,
   });
@@ -323,9 +492,12 @@ export function ConnectorProposalFixture(): ReactNode {
       ready: true,
       show: async (scene) => {
         active = buildWorld(scene);
+        shownScene = scene;
         opened.length = 0;
         setState((current) => ({
           catalogueId: catalogueOf(scene),
+          note: noteOf(scene),
+          newest: scene !== "ended-older",
           role: active.role,
           revision: current.revision + 1,
         }));
@@ -363,16 +535,24 @@ export function ConnectorProposalFixture(): ReactNode {
                         data-testid="proposal-column"
                         className="mx-auto flex w-full max-w-3xl flex-col gap-3"
                       >
-                        <ConnectorProposalLive
-                          key={`${state.catalogueId}-${String(state.revision)}`}
-                          blockId={`proposal-${String(state.revision)}`}
-                          catalogueId={state.catalogueId}
-                          dismissed={false}
-                          place={undefined}
-                          environmentResolver={RESOLVER}
-                          connect={undefined}
-                          dismiss={() => undefined}
-                        />
+                        {state.note === null ? (
+                          <ConnectorProposalLive
+                            key={`${state.catalogueId}-${String(state.revision)}`}
+                            blockId={`proposal-${String(state.revision)}`}
+                            catalogueId={state.catalogueId}
+                            dismissed={false}
+                            place={undefined}
+                            environmentResolver={RESOLVER}
+                            connect={undefined}
+                            dismiss={() => undefined}
+                          />
+                        ) : (
+                          <EndedNoteRow
+                            messageId={`note-${String(state.revision)}`}
+                            note={state.note}
+                            newest={state.newest}
+                          />
+                        )}
                       </div>
                     </main>
                   </ChatTileSessionContext>

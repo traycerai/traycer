@@ -3,9 +3,17 @@ import type {
   ExternalMessagePlace,
   OutsidePlace,
   OutsidePostCount,
+  TriedEvent,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
-import { formatAbsoluteDateTime, formatClockTime } from "@/lib/relative-time";
+import {
+  courierClockLabel,
+  courierClockLabelSince,
+} from "@/components/courier/courier-time-label";
+import {
+  formatAbsoluteDateTime,
+  formatClockTime,
+  hasRenderableMessageTime,
+} from "@/lib/relative-time";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import {
@@ -17,6 +25,7 @@ import {
   connectorHeaderLabel,
   connectorProviderLabel,
 } from "@traycer/protocol/environment/connector-provider-labels";
+import { triedEventOf } from "@traycer/protocol/host/courier/tried-event";
 
 type SlackMessage = NonNullable<ChatMessage["slackMessage"]>;
 type ExternalMessage = NonNullable<ChatMessage["externalMessage"]>;
@@ -59,6 +68,16 @@ export function externalSenderName(sender: ExternalMessage["sender"]): string {
   return `${provider} · ${BOT_CONNECTION_COPY.event}`;
 }
 
+/**
+ * The send time the row shows. An external message shows the vendor's
+ * `occurredAt`; `at` stays the admission-ordered anchor.
+ */
+export function userMessageShownSentAt(message: ChatMessage): number {
+  return (
+    message.externalMessage?.occurredAt ?? message.sentAt ?? message.createdAt
+  );
+}
+
 /** The event a row draws as its card. Any other outside message has its text. */
 export function drawnExternalEvent(message: ChatMessage): ExternalEvent | null {
   const event = message.externalMessage?.event;
@@ -67,6 +86,20 @@ export function drawnExternalEvent(message: ChatMessage): ExternalEvent | null {
     connectorHeaderLabel(event.title).length === 0
     ? null
     : event;
+}
+
+/** The past event a person's own message has the bot try, drawn as its card. */
+export function drawnTriedEvent(message: ChatMessage): TriedEvent | null {
+  const tried =
+    message.role === "user" &&
+    message.agentSenderInfo === null &&
+    message.externalMessage === undefined &&
+    message.slackMessage === undefined
+      ? triedEventOf(message.structuredContent)
+      : null;
+  return tried === null || connectorHeaderLabel(tried.title).length === 0
+    ? null
+    : tried;
 }
 
 /**
@@ -91,18 +124,42 @@ function timeSpan(firstAt: number, lastAt: number): string {
   return first === last ? first : `${first} to ${last}`;
 }
 
-/** The service and what people call the event there, "Sentry · CHECKOUT-42". */
+/**
+ * The service and what people call the event there, "Sentry · CHECKOUT-42". An
+ * incident goes by what it is about, "PagerDuty · search".
+ */
 export function externalEventName(
   sender: ExternalMessage["sender"],
   event: ExternalEvent,
 ): string {
-  const reference = connectorHeaderLabel(event.reference ?? "");
+  const about = sender.provider === "pagerduty" ? incidentService(event) : null;
   return [
-    connectorHeaderLabel(connectorProviderLabel(sender.provider)),
-    reference.length > 0 ? reference : connectorHeaderLabel(event.title),
+    connectorProviderLabel(sender.provider),
+    about ??
+      (connectorHeaderLabel(event.reference ?? "") ||
+        connectorHeaderLabel(event.title)),
   ]
+    .map(connectorHeaderLabel)
     .filter((part) => part.length > 0)
     .join(" · ");
+}
+
+/** An incident's urgency, as a computer words it. */
+const INCIDENT_URGENCIES: ReadonlySet<string> = new Set(["High", "Low"]);
+
+/**
+ * The PagerDuty service an incident is of. Its facts say what happened, then
+ * the urgency, then the service; either of those two can be missing.
+ */
+export function incidentService({ facts }: ExternalEvent): string | null {
+  const [, ...known] = facts;
+  const last = known.at(-1);
+  if (
+    last === undefined ||
+    (known.length === 1 && INCIDENT_URGENCIES.has(last))
+  )
+    return null;
+  return connectorHeaderLabel(last) || null;
 }
 
 /** Whether a row draws what a trigger brought, which no person here wrote. */
@@ -115,17 +172,74 @@ export function drawsExternalEvent(message: ChatMessage): boolean {
 }
 
 /** The two lines an event's card shows, each on one line of plain text. */
-export function externalEventLines(event: ExternalEvent): {
+export interface ExternalEventLines {
   readonly title: string;
   readonly facts: string;
-} {
+}
+
+/**
+ * An incident is read by when it began, so PagerDuty's facts hold the time
+ * and its card needs none beside them.
+ */
+export function eventFactsHoldTime(sender: ExternalMessage["sender"]): boolean {
+  return sender.provider === "pagerduty";
+}
+
+/** What happened, as an event's card says it first: "Incident resolved". */
+export function externalEventKind({ facts }: ExternalEvent): string {
+  return facts.length === 0 ? "" : facts[0];
+}
+
+/**
+ * What the service has told of an event since `at`, when it happened, without
+ * a message of its own. `null` when that is nothing newer.
+ */
+export function eventStateSince(
+  { state }: ExternalEvent,
+  at: number,
+): NonNullable<ExternalEvent["state"]> | null {
+  return state !== undefined &&
+    state.at > at &&
+    hasRenderableMessageTime(state.at)
+    ? state
+    : null;
+}
+
+/** "Resolved at 14:40", or "" when nothing newer than the event is known. */
+export function eventStateWords(event: ExternalEvent, at: number): string {
+  const state = eventStateSince(event, at);
+  return state === null
+    ? ""
+    : `${state.resolved ? "Resolved" : "Reopened"} at ${courierClockLabelSince(state.at, at)}`;
+}
+
+export function externalEventLines(
+  sender: ExternalMessage["sender"],
+  event: ExternalEvent,
+  at: number,
+): ExternalEventLines {
   return {
     title: connectorHeaderLabel(event.title),
-    facts: event.facts
-      .map(connectorHeaderLabel)
-      .filter((fact) => fact.length > 0)
-      .join(" · "),
+    facts: factsLine(
+      eventFactsHoldTime(sender) &&
+        event.facts.length > 0 &&
+        hasRenderableMessageTime(at)
+        ? [
+            externalEventKind(event),
+            courierClockLabel(at),
+            eventStateWords(event, at),
+            ...event.facts.slice(1),
+          ]
+        : event.facts,
+    ),
   };
+}
+
+export function factsLine(facts: ReadonlyArray<string>): string {
+  return facts
+    .map(connectorHeaderLabel)
+    .filter((fact) => fact.length > 0)
+    .join(" · ");
 }
 
 /** A place as a line beside its writer or a thread names it; "" where the service gave no name. */
@@ -215,6 +329,15 @@ export function isExternalNoteLine(message: ChatMessage): boolean {
   return note !== undefined && note.kind !== "edited";
 }
 
+/**
+ * Whether a note tells what became of a connection the bot hears a service
+ * through. The bot says it, in a bubble of its own.
+ */
+export function isConnectionNote(message: ChatMessage): boolean {
+  const kind = message.externalMessage?.note?.kind;
+  return kind === "events_ended" || kind === "account_changed";
+}
+
 /** A note as its row says it: who did it, where a person did, and the words after their name. */
 export interface ExternalNoteSentence {
   readonly who: string | null;
@@ -247,6 +370,10 @@ export function externalNoteSentence(
         who: null,
         words: `${heardPlaceFirst(place, provider)} is ${botName}’s again`,
       };
+    case "events_ended":
+      return { who: null, words: eventsEndedWords(external.sender, note) };
+    case "account_changed":
+      return { who: null, words: accountChangedWords(external.sender, note) };
     case "told":
       return { who: null, words: content };
     case "edited":
@@ -256,9 +383,7 @@ export function externalNoteSentence(
     case "reaction":
       return {
         who,
-        words: note.removed
-          ? `removed ${note.emoji} from ${botName}’s post${inPlace(place, provider)}`
-          : `reacted ${note.emoji} to ${botName}’s post${inPlace(place, provider)}`,
+        words: reactionWords(note, botName, inPlace(place, provider)),
       };
     case "press": {
       const label = connectorHeaderLabel(note.label);
@@ -280,6 +405,45 @@ export function externalNoteSentence(
     case "level":
       return { who, words: levelWords(note, place, provider) };
   }
+}
+
+function reactionWords(
+  note: Extract<ExternalMessageNote, { readonly kind: "reaction" }>,
+  botName: string,
+  where: string,
+): string {
+  const post = `${botName}’s post${where}`;
+  return note.removed
+    ? `removed ${note.emoji} from ${post}`
+    : `reacted ${note.emoji} to ${post}`;
+}
+
+function eventsEndedWords(
+  sender: ExternalMessage["sender"],
+  { reason }: Extract<ExternalMessageNote, { readonly kind: "events_ended" }>,
+): string {
+  const service = connectorHeaderLabel(connectorProviderLabel(sender.provider));
+  switch (reason) {
+    case "access_ended":
+      return `I can’t see new incidents until someone reconnects ${service}.`;
+    case "webhook_off":
+      return `Someone switched off Traycer’s webhook in ${service}, so I can’t see new incidents.`;
+    case "webhook_deleted":
+      return `Someone deleted Traycer’s webhook in ${service}, so I can’t see new incidents.`;
+    case "disconnected":
+      return `${externalSenderOwnName(sender) ?? "Someone"} disconnected ${service}, so I can’t see new incidents.`;
+  }
+}
+
+/** The service names an account when it connects, and can have failed to. */
+function accountChangedWords(
+  sender: ExternalMessage["sender"],
+  note: Extract<ExternalMessageNote, { readonly kind: "account_changed" }>,
+): string {
+  const service = connectorHeaderLabel(connectorProviderLabel(sender.provider));
+  const [from, to] = [note.from, note.to].map(connectorHeaderLabel);
+  const now = `${service} is now connected to ${to || "another account"}.`;
+  return from.length === 0 ? now : `${now} I was watching ${from}.`;
 }
 
 function levelWords(

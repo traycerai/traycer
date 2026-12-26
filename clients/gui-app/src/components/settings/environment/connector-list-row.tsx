@@ -67,6 +67,26 @@ export function ConnectorRow(props: {
   );
 }
 
+/*
+ * On a narrow list, a row's "⋯" or "✕" leaves the line of buttons for the top
+ * right corner, and only the name keeps clear of it, so the line under the name
+ * has the row's width. It stays where it is in the document, so the keyboard
+ * reaches it after the buttons. It is level with the name, and small enough
+ * that its box and focus ring end above the letters of a long line under it.
+ * What it takes a press on is larger. While the other buttons fit beside the
+ * name, "⋯" is level with them instead: the head is then lower than the height
+ * its `clamp()` starts from, and higher once they take a line of their own.
+ */
+const HEAD_CORNER =
+  "relative @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:has-data-[connector-corner=dismiss]:**:data-connector-name:pr-9.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-connector-corner:top-1.25 @max-[560px]:**:data-[connector-corner=menu]:not-only:top-[clamp(--spacing(1.25),(--spacing(19)-100%)*99,50%-(--spacing(3.5)))] @max-[560px]:**:data-connector-corner:size-7 @max-[560px]:**:data-connector-corner:after:absolute @max-[560px]:**:data-connector-corner:after:-inset-1 @max-[560px]:**:data-connector-corner:focus-visible:ring-inset @max-[560px]:**:data-connector-corner:right-3";
+
+/*
+ * Buttons beside the corner control end with a gap its size. Where the two
+ * don't fit in one row, the gap drops to a row of its own and takes no height.
+ */
+const CORNER_GAP =
+  "@max-[560px]:has-[>[data-connector-corner=menu]:not(:only-child)]:after:w-7 @max-[560px]:has-[>[data-connector-corner=dismiss]:not(:only-child)]:after:w-8 @max-[560px]:has-[>[data-connector-corner]:not(:only-child)]:after:-mt-1.5";
+
 /** A row's first line: whose it is, how it stands, and what can be done now. */
 export function ConnectorRowHead(props: {
   readonly name: string;
@@ -83,16 +103,26 @@ export function ConnectorRowHead(props: {
 }): ReactNode {
   const { name, next, wraps } = props;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5">
+    <div
+      className={cn(
+        "flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5",
+        HEAD_CORNER,
+      )}
+    >
       <div
         className={cn(
           "flex max-w-full items-center gap-3",
-          wraps ? "min-w-0 grow" : "flex-1",
+          wraps
+            ? "min-w-0 grow"
+            : "flex-1 @max-[560px]:min-w-0 @max-[560px]:flex-auto",
         )}
       >
         <ConnectorListMark name={name} catalogueId={props.catalogueId} />
         <span className="flex min-w-0 flex-col">
-          <span className="text-ui-sm font-semibold wrap-break-word">
+          <span
+            data-connector-name=""
+            className="text-ui-sm font-semibold wrap-break-word"
+          >
             {name}
           </span>
           {props.status}
@@ -116,7 +146,12 @@ export function ConnectorActions(props: {
     <div
       className={cn(
         "ml-auto flex items-center justify-end gap-1.5 empty:hidden",
-        props.wraps ? "flex-wrap" : "shrink-0",
+        props.wraps
+          ? "flex-wrap"
+          : "shrink-0 @max-[560px]:shrink @max-[560px]:flex-wrap",
+        // Holding the corner control alone, it takes no line of its own.
+        "@max-[560px]:has-[>[data-connector-corner]:only-child]:contents",
+        CORNER_GAP,
       )}
     >
       {props.children}
@@ -248,6 +283,7 @@ export function ConnectorMenuButton({
       aria-label={COPY.more(name)}
       className="aria-disabled:opacity-50 @max-[560px]:-ml-1"
       data-connector-menu=""
+      data-connector-corner="menu"
     >
       {pending ? <MutedAgentSpinner /> : <MoreHorizontal />}
     </Button>

@@ -279,8 +279,13 @@ async function readEnvelope(
     (provider !== "github" ||
       (operation !== "redeem" && operation !== "choose"))
   ) {
-    const { kind, code, reason } = result;
-    return { ...envelope, result: { kind, code, reason } };
+    // Without the GitHub logins, which only those two answers may name.
+    const { kind, code, reason, workspaceLabel, approvalUrl, accounts } =
+      result;
+    return {
+      ...envelope,
+      result: { kind, code, reason, workspaceLabel, approvalUrl, accounts },
+    };
   }
   return envelope;
 }

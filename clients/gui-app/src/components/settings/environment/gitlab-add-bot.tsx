@@ -56,6 +56,7 @@ export function GitlabAddBot(props: {
     <AddToBotPicker
       title={COPY.addBotTo(name)}
       bots={pickable}
+      taken={null}
       open={open}
       onOpenChange={(next) => picker.onOpenFor(next ? catalogueId : null)}
       onPick={pick}

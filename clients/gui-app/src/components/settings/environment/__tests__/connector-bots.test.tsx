@@ -63,6 +63,7 @@ function ConnectorBots(props: {
     environmentId: "env-a",
     installKey: "install-a",
     connectedBy: null,
+    connected: true,
     bots,
     more,
   };
@@ -79,6 +80,7 @@ function ConnectorBots(props: {
           usedBy={usedBy}
           catalogueId={catalogueId}
           canEdit={false}
+          adding={null}
         />
       ) : null}
     </>

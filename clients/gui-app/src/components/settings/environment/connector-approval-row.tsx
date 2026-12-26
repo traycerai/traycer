@@ -123,6 +123,7 @@ export function ConnectorApprovalRow(props: {
             usedBy={listed}
             catalogueId={catalogueId}
             canEdit={false}
+            adding={null}
           />
         </ConnectorRowPanel>
       )}

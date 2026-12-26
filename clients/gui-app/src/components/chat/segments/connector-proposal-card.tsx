@@ -43,6 +43,10 @@ interface ConnectorProposalCardProps {
   /** `standing` has the card's buttons, in place of Connect and "Not now". */
   readonly waiting: boolean;
   readonly workspace: string | null | undefined;
+  /** Who connected it, when that is somebody else than the person reading. */
+  readonly connectedBy?: string | null | undefined;
+  /** The proposal is to connect it again, so that bots can add notes. */
+  readonly forNotes?: boolean | undefined;
   readonly connected: boolean;
   readonly dismissed: boolean;
   /** Whether there is something to connect, which its reads may still say. */
@@ -77,10 +81,21 @@ function ConnectorCardTitle(props: ConnectorProposalCardProps): ReactNode {
       </>
     );
   if (!props.environmentLabel) return name;
-  return (
+  return props.forNotes === true ? (
+    <>
+      {COPY.connect} {name} again to add notes
+    </>
+  ) : (
     <>
       {connectVerb(props)} {name} to {props.environmentLabel}
     </>
+  );
+}
+
+function connectedLine(props: ConnectorProposalCardProps): string {
+  if (props.connectedBy) return `Connected by ${props.connectedBy}`;
+  return CONNECTOR_LIST_COPY.connected(
+    props.readOnly ? null : (props.workspace ?? null),
   );
 }
 
@@ -144,11 +159,7 @@ function ConnectorDone(props: ConnectorProposalCardProps): ReactNode {
         className="flex min-w-0 items-center gap-2 wrap-anywhere text-success-foreground"
       >
         <Check className="size-3.5 shrink-0" aria-hidden />
-        {props.place === undefined
-          ? CONNECTOR_LIST_COPY.connected(
-              props.readOnly ? null : (props.workspace ?? null),
-            )
-          : COPY.added}
+        {props.place === undefined ? connectedLine(props) : COPY.added}
       </span>
     </ServiceCardActions>
   );

@@ -48,6 +48,8 @@ export type TriggerChange =
 export interface TriggerChangeAnswer {
   /** Whether all of it was written. */
   readonly saved: boolean;
+  /** The ids whose write the server refused or never answered. */
+  readonly refused: readonly string[];
   /** The trigger a "remove" took away, where "undo" can bring it back. */
   readonly restorable: ConnectorBindingDetails | null;
 }
@@ -112,15 +114,12 @@ export function useTriggerChanges(bot: ConnectorBotKey): TriggerChanges {
         .execute(undefined);
       if (refused.length > 0)
         setFailed((current) => new Set([...current, ...refused]));
-      return { saved: refused.length === 0, restorable };
+      return { saved: refused.length === 0, refused, restorable };
     },
   };
 }
 
-interface SentChange extends Pick<TriggerChangeAnswer, "restorable"> {
-  /** The ids whose write the server refused or never answered. */
-  readonly refused: readonly string[];
-}
+type SentChange = Omit<TriggerChangeAnswer, "saved">;
 
 function notIn(ids: readonly string[]): (id: string) => boolean {
   return (id) => !ids.includes(id);

@@ -107,10 +107,12 @@ export function TriggerList(props: {
           <TriggerRow
             key={item.binding.id}
             bot={props.bot}
+            hostId={props.hostId}
             item={item}
             service={service}
             live={!sandboxRemoved && !accessEnded(service)}
-            shown={props.readsHeld ? false : props.shown}
+            shown={props.shown}
+            namesHeld={props.readsHeld}
             readOnly={props.readOnly}
             supportsPause={controller.supportsPause}
             projectOff={props.projectOff(item.binding)}
