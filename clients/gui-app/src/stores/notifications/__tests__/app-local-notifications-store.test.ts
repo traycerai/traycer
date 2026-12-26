@@ -1112,6 +1112,23 @@ describe("chat stream error notification row", () => {
     });
   });
 
+  it("releases an open task on ordinary close and a revoked one on account switch", () => {
+    const store = useAppLocalNotificationsStore.getState();
+    store.setEpicAccessNoticeOwner("e1", "task");
+    store.stopWatchingEpicAccess("e1");
+    expect(rowFor("EPIC_ACCESS_DENIED", null).title).toBe(
+      "You don't have access to this task.",
+    );
+
+    store.clearAll();
+    store.noteEpicClosedForLostAccess("e1");
+    store.stopWatchingEpicAccess("e1");
+    store.activateIdentity("user-b");
+    expect(rowFor("EPIC_ACCESS_DENIED", null).title).toBe(
+      "You don't have access to this task.",
+    );
+  });
+
   it("does not raise the chat-stream access-denied notice once the app closed that task for lost access", () => {
     const store = useAppLocalNotificationsStore.getState();
     store.noteEpicClosedForLostAccess("e1");
@@ -1166,8 +1183,8 @@ describe("chat stream error notification row", () => {
       ]?.message,
     ).toBe("Agent stream closed unexpectedly.");
 
-    // Once the task opens again with access, later stream closes are no longer suppressed.
-    store.clearEpicClosedForLostAccess("e1");
+    // A fresh link that has never admitted this viewer keeps its own notice.
+    store.setEpicAccessNoticeOwner("e1", "chat");
     emitChatStreamErrorNotification({
       hostId: "h1",
       epicId: "e1",

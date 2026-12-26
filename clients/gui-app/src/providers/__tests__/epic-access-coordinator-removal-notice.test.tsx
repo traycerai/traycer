@@ -384,53 +384,12 @@ describe("task-removal notice, draft toast action, and bell entry", () => {
     resetAll();
   });
 
-  it("emits one close toast, writes the bell entry without triggering NotificationEmissionController, and suppresses the later chat-stream EPIC_ACCESS_DENIED toast", async () => {
-    const queryClient = new QueryClient();
-    const runnerHost = createRunnerHost();
-    const showSpy = vi.spyOn(runnerHost.notifications, "show");
-    const handle = openTaskOnHost(localEntry.hostId, EPIC_ID, TASK_NAME);
-
-    render(
-      <QueryClientProvider client={queryClient}>
-        <RunnerHostProvider runnerHost={runnerHost}>
-          <AppLocalNotificationsPersistLifecycleBridge>
-            <NotificationEmissionController />
-            <EpicAccessCoordinator />
-          </AppLocalNotificationsPersistLifecycleBridge>
-        </RunnerHostProvider>
-      </QueryClientProvider>,
-    );
-
-    await revokeTask(handle, { accessLost: true });
-
-    expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
-      LOST_MESSAGE,
-      PLAIN_TOAST_OPTIONS,
-    );
-
-    // Flush microtasks so NotificationEmissionController drains any pending rows.
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(mocks.toastPlain).not.toHaveBeenCalled();
-    expect(showSpy).not.toHaveBeenCalled();
-
-    // The bell holds the single task-named entry.
-    const bellEntry =
-      useAppLocalNotificationsStore.getState().byId[BELL_ENTRY_ID];
-    expect(bellEntry).toMatchObject({
-      message: LOST_MESSAGE,
-      detail: BELL_BODY,
-      payload: null,
-      readAt: null,
-    });
-
-    // Five seconds (or ten minutes) later, the chat stream closes with EPIC_ACCESS_DENIED.
+  async function denyChat(chatId: string): Promise<void> {
     act(() => {
       emitChatStreamErrorNotification({
         hostId: localEntry.hostId,
         epicId: EPIC_ID,
-        chatId: CHAT_ID,
+        chatId,
         details: {
           code: "EPIC_ACCESS_DENIED",
           reason: "Task context is unavailable or not authorized",
@@ -439,13 +398,103 @@ describe("task-removal notice, draft toast action, and bell entry", () => {
         },
       });
     });
+    // Give the emission controller its own drain before the next signal.
     await act(async () => {
       await Promise.resolve();
     });
+  }
 
+  it.each(["chat first", "task first"])(
+    "only the task announces lost access when the host closes the %s",
+    async (order) => {
+      const queryClient = new QueryClient();
+      const runnerHost = createRunnerHost();
+      const showSpy = vi.spyOn(runnerHost.notifications, "show");
+      const handle = openTaskOnHost(localEntry.hostId, EPIC_ID, TASK_NAME);
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <RunnerHostProvider runnerHost={runnerHost}>
+            <AppLocalNotificationsPersistLifecycleBridge>
+              <NotificationEmissionController />
+              <EpicAccessCoordinator />
+            </AppLocalNotificationsPersistLifecycleBridge>
+          </RunnerHostProvider>
+        </QueryClientProvider>,
+      );
+
+      act(() => {
+        handle.store.setState({
+          snapshotLoaded: true,
+          permissionRole: "editor",
+        });
+      });
+      if (order === "chat first") {
+        await denyChat(CHAT_ID);
+        expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([]);
+      }
+      await revokeTask(handle, { permissionRole: null, accessLost: true });
+      await denyChat("second-chat");
+
+      expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith(
+        LOST_MESSAGE,
+        PLAIN_TOAST_OPTIONS,
+      );
+
+      expect(mocks.toastPlain).not.toHaveBeenCalled();
+      expect(showSpy).not.toHaveBeenCalled();
+
+      // The bell holds the single task-named entry.
+      const bellEntry =
+        useAppLocalNotificationsStore.getState().byId[BELL_ENTRY_ID];
+      expect(bellEntry).toMatchObject({
+        message: LOST_MESSAGE,
+        detail: BELL_BODY,
+        payload: null,
+        readAt: null,
+      });
+
+      expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([
+        BELL_ENTRY_ID,
+      ]);
+    },
+  );
+
+  it("gives a later open its own verdict, including a refused link without a loaded task", async () => {
+    const first = openTaskOnHost(localEntry.hostId, EPIC_ID, TASK_NAME);
+    first.store.setState({ snapshotLoaded: true, permissionRole: "editor" });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <EpicAccessCoordinator />
+      </QueryClientProvider>,
+    );
+    await denyChat(CHAT_ID);
+    await revokeTask(first, { accessLost: true, permissionRole: null });
     expect(mocks.toastInfo).toHaveBeenCalledTimes(1);
-    expect(mocks.toastPlain).not.toHaveBeenCalled();
-    expect(showSpy).not.toHaveBeenCalled();
+
+    const reopened = openTaskOnHost(localEntry.hostId, EPIC_ID, "New title");
+    await denyChat("link");
+    const linkId = `stream.transport.error:${localEntry.hostId}:link:EPIC_ACCESS_DENIED`;
+    expect(useAppLocalNotificationsStore.getState().byId[linkId]).toMatchObject(
+      {
+        message: "You don't have access to this task.",
+        detail: BELL_BODY,
+      },
+    );
+
+    act(() => {
+      reopened.store.setState({
+        snapshotLoaded: true,
+        permissionRole: "editor",
+      });
+    });
+    await denyChat("after-readmission");
+    await revokeTask(reopened, { accessLost: true, permissionRole: null });
+    expect(mocks.toastInfo).toHaveBeenCalledTimes(2);
+    expect(mocks.toastInfo).toHaveBeenLastCalledWith(
+      'You no longer have access to "New title"',
+      PLAIN_TOAST_OPTIONS,
+    );
     expect(useAppLocalNotificationsStore.getState().orderedIds).toEqual([
       BELL_ENTRY_ID,
     ]);

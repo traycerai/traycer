@@ -81,6 +81,7 @@ import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-sett
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { liveHandleHasUnsyncedEdits } from "@/stores/epics/open-epic/session-registry";
 import type {
   OpenEpicState,
@@ -926,6 +927,17 @@ export function EpicAccessCoordinator() {
         const watched = watchedSessions.get(epicId);
         if (watched?.handle === handle) continue;
         watched?.unsubscribe();
+        // Claim the notice as soon as the task admits the viewer. A chat can
+        // be refused and its notification displayed before the task reports
+        // revocation. A fresh link without admission keeps the chat verdict.
+        const { setEpicAccessNoticeOwner } =
+          useAppLocalNotificationsStore.getState();
+        if (watched === undefined && initialState.permissionRole === null) {
+          setEpicAccessNoticeOwner(
+            epicId,
+            actingPermissionRole(initialState) === null ? "chat" : "task",
+          );
+        }
         // A computer that lets the person in answers an open question.
         const noteAccess = (state: OpenEpicState): void => {
           if (
@@ -935,9 +947,7 @@ export function EpicAccessCoordinator() {
           ) {
             return;
           }
-          useAppLocalNotificationsStore
-            .getState()
-            .clearEpicClosedForLostAccess(epicId);
+          setEpicAccessNoticeOwner(epicId, "task");
           if (handle.userId !== null) endAccessQuestion(handle.userId, epicId);
         };
         noteAccess(initialState);
@@ -967,6 +977,7 @@ export function EpicAccessCoordinator() {
       for (const [epicId, watched] of [...watchedSessions.entries()]) {
         if (openSet.has(epicId) && registry.peek(epicId) !== null) continue;
         watched.unsubscribe();
+        useAppLocalNotificationsStore.getState().stopWatchingEpicAccess(epicId);
         watchedSessions.delete(epicId);
         // Allow a reopened (e.g. re-granted) epic to be evaluated afresh.
         handled.delete(epicId);
@@ -1026,7 +1037,10 @@ export function EpicAccessCoordinator() {
       unsubscribeCanvas();
       unsubscribeOwnDeletes();
       unsubscribeDeletedEpicNotifications();
-      for (const watched of watchedSessions.values()) watched.unsubscribe();
+      for (const [epicId, watched] of watchedSessions) {
+        watched.unsubscribe();
+        useAppLocalNotificationsStore.getState().stopWatchingEpicAccess(epicId);
+      }
       watchedSessions.clear();
       for (const timer of createGraceTimers.values()) {
         window.clearTimeout(timer);

@@ -142,7 +142,6 @@ export interface AppLocalNotificationsState {
   readonly observedCompletionsByHost: Readonly<
     Partial<Record<string, ReadonlyArray<ObservedCompletion>>>
   >;
-  readonly closedForLostAccessEpicIds: ReadonlySet<string>;
 
   activateIdentity: (userId: string) => void;
   deactivateIdentity: () => void;
@@ -156,7 +155,8 @@ export interface AppLocalNotificationsState {
     entry: AppLocalNotificationInput,
   ) => void;
   noteEpicClosedForLostAccess: (epicId: string) => void;
-  clearEpicClosedForLostAccess: (epicId: string) => void;
+  setEpicAccessNoticeOwner: (epicId: string, owner: "chat" | "task") => void;
+  stopWatchingEpicAccess: (epicId: string) => void;
   recordEpicAccessLostNotification: (input: {
     readonly epicId: string;
     readonly message: string;
@@ -219,7 +219,6 @@ function appLocalInitialState(): Pick<
   | "orderedIds"
   | "unreadCount"
   | "observedCompletionsByHost"
-  | "closedForLostAccessEpicIds"
 > {
   return {
     activeUserId: null,
@@ -227,7 +226,6 @@ function appLocalInitialState(): Pick<
     orderedIds: [],
     unreadCount: 0,
     observedCompletionsByHost: {},
-    closedForLostAccessEpicIds: new Set<string>(),
   };
 }
 
@@ -433,27 +431,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function createAppLocalNotificationsStore(initialName: string) {
+  // The task coordinator owns refusals from admission through the last chat
+  // close. Keep this per renderer and identity, outside the persisted inbox:
+  // opening and leaving a task should neither write nor drain the inbox.
+  const coordinatedAccess = new Map<string, "open" | "revoked">();
   return create<AppLocalNotificationsState>()(
     persist<AppLocalNotificationsState, [], [], unknown>(
       (set, get) => ({
         ...appLocalInitialState(),
 
         activateIdentity: (userId) => {
+          const previous = get().activeUserId;
+          if (previous !== null && previous !== userId)
+            coordinatedAccess.clear();
           set((state) =>
             state.activeUserId === userId
               ? { activeUserId: userId }
               : {
                   activeUserId: userId,
                   observedCompletionsByHost: {},
-                  closedForLostAccessEpicIds:
-                    state.activeUserId === null
-                      ? state.closedForLostAccessEpicIds
-                      : new Set<string>(),
                 },
           );
         },
 
         deactivateIdentity: () => {
+          coordinatedAccess.clear();
           set(appLocalInitialState());
         },
 
@@ -540,7 +542,7 @@ export function createAppLocalNotificationsStore(initialName: string) {
           const lostAccessEpicId = chatStreamLostAccessEpicId(entry);
           if (
             lostAccessEpicId !== null &&
-            get().closedForLostAccessEpicIds.has(lostAccessEpicId)
+            coordinatedAccess.has(lostAccessEpicId)
           ) {
             return;
           }
@@ -600,40 +602,34 @@ export function createAppLocalNotificationsStore(initialName: string) {
           });
         },
 
+        setEpicAccessNoticeOwner: (epicId, owner) => {
+          if (owner === "task") coordinatedAccess.set(epicId, "open");
+          else coordinatedAccess.delete(epicId);
+        },
+
+        stopWatchingEpicAccess: (epicId) => {
+          // Late refusals still belong to the tab that was forced closed.
+          if (coordinatedAccess.get(epicId) === "open")
+            coordinatedAccess.delete(epicId);
+        },
+
         noteEpicClosedForLostAccess: (epicId) => {
+          coordinatedAccess.set(epicId, "revoked");
           set((state) => {
-            const alreadyRecorded =
-              state.closedForLostAccessEpicIds.has(epicId);
             const undisplayed = Object.values(state.byId).filter(
               (entry) =>
                 entry.displayedUpdatedAt === null &&
                 chatStreamLostAccessEpicId(entry) === epicId,
             );
-            if (alreadyRecorded && undisplayed.length === 0) return state;
-            const closedForLostAccessEpicIds = alreadyRecorded
-              ? state.closedForLostAccessEpicIds
-              : new Set([...state.closedForLostAccessEpicIds, epicId]);
-            if (undisplayed.length === 0) return { closedForLostAccessEpicIds };
+            if (undisplayed.length === 0) return state;
             const byId = { ...state.byId };
             for (const entry of undisplayed) delete byId[entry.id];
             const projection = projectAppLocalNotifications(byId);
             return {
-              closedForLostAccessEpicIds,
               byId,
               orderedIds: projection.orderedIds,
               unreadCount: projection.unreadCount,
             };
-          });
-        },
-
-        clearEpicClosedForLostAccess: (epicId) => {
-          set((state) => {
-            if (!state.closedForLostAccessEpicIds.has(epicId)) return state;
-            const closedForLostAccessEpicIds = new Set(
-              state.closedForLostAccessEpicIds,
-            );
-            closedForLostAccessEpicIds.delete(epicId);
-            return { closedForLostAccessEpicIds };
           });
         },
 
@@ -1003,6 +999,7 @@ export function createAppLocalNotificationsStore(initialName: string) {
         },
 
         resetForTests: () => {
+          coordinatedAccess.clear();
           set(appLocalInitialState());
         },
       }),
