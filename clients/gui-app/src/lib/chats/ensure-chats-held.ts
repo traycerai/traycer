@@ -1088,6 +1088,8 @@ function endUnlisted(
  * Takes the rows a read brought, each in place of the copies of its chat held
  * beside the list, and drops the `ended` ones. One the stream removed since
  * the read left is not taken, and one the list holds itself stays the list's.
+ * One of a chat that nothing holds is taken only while something wants it: a
+ * poll may have let the chat's row go while the read was out.
  * An outdated answer's row is taken only for a chat with no such copy, or in
  * place of itself. One the session refuses takes no copy's place, and leaves
  * its chat undecided when nothing else holds it.
@@ -1114,7 +1116,7 @@ function takeRows(
       !refused.includes(row) &&
       (beside.has(row.chatId)
         ? !sent.outdated || unlisted.has(rowKey(row))
-        : needsLookup(reader, row.chatId)),
+        : needsLookup(reader, row.chatId) && isWanted(reader, row.chatId)),
   );
   const decided = current.filter(
     ({ chatId }) => !listLanded || overtaken.has(chatId) || beside.has(chatId),
