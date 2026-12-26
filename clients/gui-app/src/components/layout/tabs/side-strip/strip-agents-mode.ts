@@ -3,8 +3,8 @@ import {
   useMobileStripForm,
   useSideStripDrawnCollapsed,
 } from "@/components/layout/tabs/mobile-strip-form-context";
-import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
+import { useArrangementValue } from "@/lib/layout-overrides";
 
 /**
  * Whether the strip's own rows list their tasks' live agents (D9): the
@@ -42,7 +42,7 @@ export function usePhoneTaskList(): boolean {
  * they turn it on; every list that nests them reads it.
  */
 export function useBotsUnderTasks(): boolean {
-  return useLayoutStore((state) => state.arrangement.sideTabView === "bots");
+  return useArrangementValue("sideTabView") === "bots";
 }
 
 /**
