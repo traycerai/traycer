@@ -21,7 +21,6 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { openInBotsPaneOnLeft } from "@/lib/bots-in-tasks/open-task-pane";
 import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
-import { duplicateEpicTab } from "@/lib/commands/actions/duplicate-tab";
 import {
   dispatchAction,
   type KeybindingRouter,
@@ -202,7 +201,8 @@ function FakeBody(props: { readonly tile: EpicCanvasTileRef }): ReactNode {
 }
 
 const ROUTER: KeybindingRouter = {
-  getPathname: () => `/epics/${ASSISTANT_ID}/${TAB_ID}`,
+  getPathname: () =>
+    `/epics/${useEpicCanvasStore.getState().tabsById[TAB_ID]?.epicId}/${TAB_ID}`,
   navigateHome: () => undefined,
   navigateSettings: () => undefined,
   navigateSettingsSection: () => undefined,
@@ -664,17 +664,12 @@ describe("the assistant task's fixed chat pane", () => {
     expect(layout()).toEqual([[BOT.id]]);
   });
 
-  it("keeps the pane fixed in a duplicate of the task's tab", async () => {
+  it("makes no second tab of the task from the keyboard", () => {
     openAssistant();
-    await openFromChat(artifactIntent(SPEC_A));
 
-    const copy = duplicateEpicTab(TAB_ID);
+    dispatch("epic.duplicate-tab");
 
-    const cloned =
-      useEpicCanvasStore.getState().canvasByTabId[copy?.tabId ?? ""];
-    expect(
-      collectPanes(cloned?.root ?? null).map((each) => each.fixed === true),
-    ).toEqual([true, false]);
+    expect(useEpicCanvasStore.getState().openTabOrder).toEqual([TAB_ID]);
   });
 });
 
@@ -819,7 +814,7 @@ describe("the fixed pane as the task's records arrive", () => {
     },
   );
 
-  it("gives an ordinary task no fixed pane, and its chat tab closes", async () => {
+  it("gives an ordinary task no fixed pane, a closable chat tab and a duplicate", async () => {
     seed(ORDINARY_ID, earlierLayout());
     mount(ORDINARY_ID);
     recordsArrive(BOT_AND_WORKER);
@@ -833,6 +828,9 @@ describe("the fixed pane as the task's records arrive", () => {
       within(paneOf(BOT.id)).getByRole("button", { name: /Close Tracy/ }),
     );
     expect(layout().flat()).toEqual([SPEC_A.id, WORKER.id]);
+
+    dispatch("epic.duplicate-tab");
+    expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(2);
   });
 });
 

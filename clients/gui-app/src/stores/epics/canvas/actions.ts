@@ -666,11 +666,8 @@ export function cloneEpicCanvasState(state: EpicCanvasState): EpicCanvasState {
       previewTabId: remap(node.previewTabId),
       activationHistory,
     };
-    return {
-      ...pane,
-      ...(node.role === undefined ? {} : { role: node.role }),
-      ...(node.fixed === true ? { fixed: true } : {}),
-    };
+    if (node.role === undefined) return pane;
+    return { ...pane, role: node.role };
   }
 
   const root = cloneNode(state.root);
