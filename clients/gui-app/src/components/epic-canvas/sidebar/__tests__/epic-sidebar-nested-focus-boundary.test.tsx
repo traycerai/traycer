@@ -204,10 +204,6 @@ vi.mock("@/components/epic-canvas/dnd/epic-canvas-dnd-context-value", () => ({
   }),
 }));
 
-vi.mock("@/components/epic-canvas/snapshots/snapshot-loading-context", () => ({
-  SnapshotGate: (props: { readonly children: ReactNode }) => props.children,
-}));
-
 vi.mock("@/components/epic-canvas/add-node-dropdown", () => ({
   AddNodeDropdown: (props: {
     readonly children: ReactNode;
@@ -620,6 +616,7 @@ vi.mock("@/lib/epic-selectors", () => ({
     ),
   useEpicNodeOwnerKind: () => "chat",
   useEpicPermissionRole: () => testState.permissionRole,
+  useEpicShown: () => true,
   useEpicSnapshotMeta: () => ({ epicLight: { title: "Test epic" } }),
   useEpicTreeIndex: () => testState.tree,
   useEpicTreeNode: (nodeId: string) => testState.tree.nodeById[nodeId] ?? null,
@@ -742,10 +739,21 @@ vi.mock("@/stores/settings/settings-store", async (importOriginal) => {
   };
 });
 
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicLeftPanelHost } from "@/components/epic-canvas/sidebar/epic-sidebar";
 
 const TAB_ID = "tab-1";
 const EPIC_ID = "epic-1";
+
+function renderPanel() {
+  render(
+    <SnapshotLoadingProvider
+      value={{ snapshotLoaded: true, snapshotFetchError: null }}
+    >
+      <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+    </SnapshotLoadingProvider>,
+  );
+}
 
 describe("sidebar navigation boundary (back/forward regression fixes)", () => {
   beforeEach(() => {
@@ -778,7 +786,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
   });
 
   it("routes root-create-then-open through navigateNested + prepareOpenTileInTabFocusTargetFromSource", async () => {
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByTestId("epic-sidebar-add-artifact-root-spec"));
     // The create settles on its promise, a microtask after the click.
@@ -824,7 +832,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       instanceId: "instance-1",
     });
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByTestId("epic-sidebar-more-spec-root"));
     fireEvent.click(screen.getByTestId("epic-sidebar-delete-spec-root"));
@@ -860,7 +868,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       "tab-a",
     );
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByRole("button", { name: "Select artifacts" }));
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
@@ -912,7 +920,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       "tab-d",
     );
 
-    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    renderPanel();
 
     fireEvent.click(screen.getByRole("button", { name: "Select artifacts" }));
     fireEvent.click(screen.getByRole("button", { name: "Select all" }));
