@@ -159,13 +159,22 @@ function SkillsOfEntry(props: {
           key={item.key}
           environmentId={environmentId}
           item={item}
-          // Said once over the list where it is the same for all.
-          became={item.among === entry.said ? "" : item.among}
+          became={becameOf(item, entry, props.openerOf(item) !== null)}
           onOpenSkill={props.openerOf(item)}
         />
       ))}
     </ul>
   );
+}
+
+/** What became of one of the skills; empty where it is said over the list, the same for all. */
+function becameOf(
+  { among, undo }: HistoryItem,
+  { said }: HistoryEntry,
+  isHere: boolean,
+): string {
+  if (undo?.state === "done" && isHere) return "Restored";
+  return among === said ? "" : among;
 }
 
 /** One of several skills: its change opens below it, and the skill itself where no text and no place changed. */

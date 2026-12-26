@@ -23,7 +23,6 @@ import {
 import { authorValue } from "./author-value";
 import {
   DECLINED_DIFF_HEADINGS,
-  HISTORY_DIFF_HEADINGS,
   type DiffHeadings,
 } from "./skill-dialog-words";
 import type { ColumnValue } from "./table-values";
@@ -315,6 +314,7 @@ function itemOf(
   );
   const happened = ofStore.map((line) => line.happened);
   const skill = ofStore.at(0) ?? null;
+  const decided = decidedOf(happened);
   const said = lines.map((line) => lineWords(line, by, press)).join(" · ");
   return {
     key,
@@ -323,12 +323,14 @@ function itemOf(
     said: edits === 1 ? said : `Edited ${String(edits)} times`,
     among: lines
       .map((line) =>
-        line.about === "skill"
-          ? amongWords(line, by, press)
-          : lineWords(line, by, press),
+        // One that was turned down beside the change that was taken says so.
+        line.about !== "skill" ||
+        (decided === "approved" && line.happened.kind === "declined")
+          ? lineWords(line, by, press)
+          : amongWords(line, by, press),
       )
       .join(" · "),
-    decided: decidedOf(happened),
+    decided,
     kinds: [...new Set(lines.flatMap((line) => kindsOf(line, by)))],
     change: changeOf(happened),
     pullRequest: pullRequestOf(lines),
@@ -500,10 +502,12 @@ function decidedOf(happened: readonly SkillHappened[]): HistoryItem["decided"] {
   return happened.some(({ kind }) => kind === "declined") ? "declined" : null;
 }
 
+const SIDES: DiffHeadings = { before: "Before", after: "After" };
+
 function changeOf(happened: readonly SkillHappened[]): HistoryItem["change"] {
   for (const each of happened) {
     const view = each.kind === "declined" ? null : viewOf(each);
-    if (view !== null) return { view, headings: HISTORY_DIFF_HEADINGS };
+    if (view !== null) return { view, headings: SIDES };
   }
   for (const each of happened) {
     const view = viewOf(each);
