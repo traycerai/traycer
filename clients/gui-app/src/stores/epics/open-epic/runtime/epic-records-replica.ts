@@ -79,6 +79,8 @@ export interface EpicRecordsReplicaSources {
    * the seam.
    */
   readonly getCurrentUserId: () => string | null;
+  /** The host this session reads its lists from. */
+  readonly servingHostId: () => string | null;
   /**
    * Whether any artifact room holds unsent or unacknowledged local state.
    *
@@ -191,11 +193,11 @@ export interface EpicRecordsReplica {
    */
   readPendingChatCreations(): readonly RetainedChatCreation[];
   /**
-   * Holds the chat rows a session this one replaced in place was showing,
-   * until this session's first list answer.
+   * Holds the chat rows a session this one replaced in place was showing, each
+   * until this session hears of that chat.
    */
   carryProvisionalRecords(chats: ChatsSlice, standIns: RecordStandIns): void;
-  /** Drops the provisional rows: the list read failed. */
+  /** The list read failed: drops the provisional rows no list has left. */
   retireProvisionalRecords(): void;
   clearPendingChatCreation(chatId: string): void;
   expirePendingChatCreationForCloudRow(row: PendingChatCreationCloudRow): void;
@@ -240,6 +242,7 @@ export function createEpicRecordsReplica(
     session,
     sink,
     getCurrentUserId,
+    servingHostId,
     divergentRoomIds,
     isDisposed,
     commandIdFactory,
@@ -323,6 +326,7 @@ export function createEpicRecordsReplica(
 
   const chatTable = createChatRecordTable({
     getCurrentUserId,
+    servingHostId,
     // Record provenance for any pending metadata mutation this table now backs,
     // at the ONE seam every chat-record write flows through.
     onBeforePublish: () => overlay.markRegistryBacked(),
