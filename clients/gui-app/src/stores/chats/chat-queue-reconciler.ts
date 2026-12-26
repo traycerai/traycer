@@ -296,11 +296,26 @@ function returnedDraftSend(
 export interface LostSends {
   /** Still pending: each goes out once more on this connection. */
   readonly resent: readonly PendingChatAction[];
-  /** Lost again after going out a second time. */
+  /**
+   * Left in the chat as "Not sent": lost again after going out a second time,
+   * or spoken and accepted, and then never recorded.
+   */
   readonly unsent: readonly PendingChatAction[];
 }
 
 const NO_LOST_SENDS: LostSends = { resent: [], unsent: [] };
+
+/** What two passes over the same frame lost, as one. */
+export function joinLostSends(
+  first: LostSends | undefined,
+  second: LostSends | undefined,
+): LostSends | undefined {
+  if (first === undefined || second === undefined) return first ?? second;
+  return {
+    resent: [...first.resent, ...second.resent],
+    unsent: [...first.unsent, ...second.unsent],
+  };
+}
 
 export type ReconcileSnapshotPatch = {
   readonly lostSends?: LostSends;
@@ -1288,8 +1303,9 @@ export function reconcileSnapshotChange(
       }
       // Nothing to restore and nothing lost: the send stays pending and no
       // statement is owed. Except a person's reaction this snapshot shows the
-      // host never took (`lostPersonReaction`).
-      if (pending.restore === null) {
+      // host never took (`lostPersonReaction`), and a spoken message, which is
+      // settled like the composer's own.
+      if (!isComposedOrSpoken(pending)) {
         return lostPersonReaction(pending, input)
           ? withoutLostPersonReaction(
               next,
@@ -1317,8 +1333,9 @@ export function reconcileSnapshotChange(
       }
       // The host takes a message id once, so a message it may already have is
       // safe to send again. Its first loss does that; the next one leaves the
-      // message in the chat as "Not sent".
-      if (pending.wireContent !== null) {
+      // message in the chat as "Not sent". A send with nothing to hand back can
+      // only go this way.
+      if (pending.wireContent !== null || pending.restore === null) {
         const lost = next.lostSends ?? NO_LOST_SENDS;
         if (pending.resent !== true) {
           const resent: PendingChatAction = {
@@ -1531,6 +1548,11 @@ function withoutLostPersonReaction(
   };
 }
 
+/** Whether a send that is lost is owed to the person: typed, or said on a call. */
+export function isComposedOrSpoken(send: PendingChatAction): boolean {
+  return send.restore !== null || send.spoken === true;
+}
+
 function fromEarlierConnection(
   pending: PendingChatAction,
   connectionEpoch: number,
@@ -1586,7 +1608,7 @@ function reconcileAcceptedSends(
       if (
         accepted.action !== "send" ||
         accepted.messageId === null ||
-        accepted.restore === null ||
+        !carriesContent(accepted) ||
         optimisticRowIds.has(accepted.clientActionId)
       ) {
         return next;
@@ -1621,19 +1643,21 @@ function reconcileAcceptedSends(
           },
         };
       }
-      // Absence is only evidence for a send nothing has ever confirmed.
-      if (accepted.confirmedByHost) return next;
-      // ...and never for one the host's delivery view speaks for.
-      if (accepted.messageId === input.deliveryViewMessageId) return next;
-      // ...and absence is evidence only against a dead connection.
-      if (accepted.connectionEpoch >= input.connectionEpoch) return next;
+      if (!absenceIsLoss(accepted, input)) return next;
+      const settledAcceptedActionIds = new Set(next.settledAcceptedActionIds);
+      settledAcceptedActionIds.add(accepted.clientActionId);
+      if (accepted.restore === null) {
+        return {
+          ...next,
+          settledAcceptedActionIds,
+          lostSends: joinLostSends(next.lostSends, lostSpeechIn([accepted])),
+        };
+      }
       const handBack = returnedDraftSend(next.returnedDraftSends, {
         ...accepted,
         messageId: accepted.messageId,
         restore: accepted.restore,
       });
-      const settledAcceptedActionIds = new Set(next.settledAcceptedActionIds);
-      settledAcceptedActionIds.add(accepted.clientActionId);
       const account: DeadSendAccount = {
         worktree: worktreeSweepFor(
           accepted.restoreWorktreeIntent,
@@ -1698,6 +1722,29 @@ function reconcileAcceptedSends(
   );
 }
 
+/** Whether a snapshot that lacks this accepted send says that it is lost. */
+function absenceIsLoss(
+  accepted: AcceptedChatAction,
+  input: ReconcileSnapshotInput,
+): boolean {
+  return (
+    // Absence is only evidence for a send nothing has ever confirmed.
+    !accepted.confirmedByHost &&
+    // ...and never for one the host's delivery view speaks for.
+    accepted.messageId !== input.deliveryViewMessageId &&
+    // ...and absence is evidence only against a dead connection.
+    accepted.connectionEpoch < input.connectionEpoch
+  );
+}
+
+/** The sends among these that were spoken on a call, as lost for good. */
+function lostSpeechIn(
+  accepted: ReadonlyArray<AcceptedChatAction>,
+): LostSends | undefined {
+  const unsent = accepted.flatMap(({ spokenSend }) => spokenSend ?? []);
+  return unsent.length === 0 ? undefined : { resent: [], unsent };
+}
+
 /**
  * Input for turn-settled reconciliation: the state slices needed to decide
  * which optimistic pending user messages can no longer materialize.
@@ -1737,6 +1784,8 @@ export type ReconcileTurnSettledInput = {
 
 export type ReconcileTurnSettledPatch = {
   readonly returnedDraftSends?: readonly ReturnedDraftSend[];
+  /** The spoken sends whose row this pass dropped unrecorded. */
+  readonly lostSends?: LostSends;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly failedSendRestoration: FailedSendRestorationState | null;
   /** Delta, appended by the caller - see {@link ReconcileSnapshotPatch}. */
@@ -1855,8 +1904,9 @@ export function reconcileTurnSettled(
       settledAcceptedActionIds: NO_SETTLED_ACCEPTED_IDS,
     };
   }
-  // A send with no copy to hand back (a person's reaction) is never restored
-  // or stated: it only leaves with its row, which takes its mark away.
+  // A send with no copy to hand back is never restored or stated. A person's
+  // reaction only leaves with its row, which takes its mark away; a spoken
+  // message stays in the chat as "Not sent" (`lostSends`).
   const handedBack = stranded.filter(
     (message): message is PendingUserMessage & { restore: ChatSendRestore } =>
       message.restore !== null,
@@ -1866,6 +1916,15 @@ export function reconcileTurnSettled(
   );
   const strandedActionIds = new Set(
     stranded.map((message) => message.clientActionId),
+  );
+  const lostSends = lostSpeechIn(
+    Object.values(input.acceptedActions).filter(
+      (accepted) =>
+        strandedActionIds.has(accepted.clientActionId) &&
+        !accepted.confirmedByHost &&
+        accepted.messageId !== null &&
+        !confirmedMessageIds.has(accepted.messageId),
+    ),
   );
   // Same rule as the snapshot arm: one account, two tellings.
   const settledAccount: DeadSendAccount | null =
@@ -1925,6 +1984,7 @@ export function reconcileTurnSettled(
   );
   return {
     ...(returnedDraftSends.length === 0 ? {} : { returnedDraftSends }),
+    ...(lostSends === undefined ? {} : { lostSends }),
     // Every stranded row this pass settled - restored or stated - takes its
     // accepted record with it, so no later pass can find the same send
     // unaccounted for and recover it twice.
@@ -2128,6 +2188,7 @@ export function addAcceptedAction(
         acceptedAt: now,
         sentAt: pending.createdAt,
         restore: pending.restore,
+        ...(pending.spoken === true ? { spokenSend: pending } : {}),
         // The recovery tuple travels with the record now - see
         // `AcceptedChatAction`. A queued send's ONLY copy lives here between
         // its accepted ack and the host's durable confirmation.
@@ -2699,10 +2760,16 @@ function isAcceptedActionLifecycleLocked(action: AcceptedChatAction): boolean {
   );
 }
 
+/** Whether the record has what was sent: a prompt to hand back, or words spoken. */
+function carriesContent(action: AcceptedChatAction): boolean {
+  return action.restore !== null || action.spokenSend !== undefined;
+}
+
 /**
  * The record still holds the ONLY copy of a prompt the host has not confirmed.
  *
- * Reads `restore`, not the action kind, because `restore` already IS this fact:
+ * Reads `restore` (or a spoken message's own copy, `spokenSend`), not the
+ * action kind, because `restore` already IS this fact:
  * it is `null` on every non-`send` action and is nulled by
  * `takeSetupFailedRestoration` the moment the content is handed back. So a
  * consumed restoration stops holding on its own, with no second flag to keep
@@ -2718,7 +2785,7 @@ function isAcceptedActionLifecycleLocked(action: AcceptedChatAction): boolean {
 export function acceptedActionHoldsUnrecoveredSend(
   action: AcceptedChatAction,
 ): boolean {
-  return action.restore !== null && !action.confirmedByHost;
+  return carriesContent(action) && !action.confirmedByHost;
 }
 
 /** The live state an accepted action's settlement is judged against. */

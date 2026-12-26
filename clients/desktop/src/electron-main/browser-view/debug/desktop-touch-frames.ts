@@ -1007,6 +1007,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
         told.points,
         this.pinned?.kind === "oopif",
         mayScroll,
+        seconds === null || since === null ? null : (seconds - since) * 1000,
       );
       if (seconds === null || since === null) return [...landing, ...parts];
       // At one time, Chromium could not tell how fast the fingers go.
@@ -1041,9 +1042,15 @@ export class DesktopTouchFrames implements WindowTouchTab {
     );
     if (type === "touchStart")
       this.noteLanding(this.fingers.lastPage(), step.touchPoints);
-    return [...(before === null ? [] : [before]), step].map((sent) =>
-      told.seconds === null ? sent : { ...sent, timestamp: told.seconds },
-    );
+    // The app's own move is no way that a finger went. At the lift's time, a
+    // moment after the last true one, Chromium can reckon a huge speed from it.
+    // An embedded page still gets it then: it hears each move whole, and without
+    // that speed a flick there would stop dead at the lift.
+    const beforeAt = this.pinned?.kind === "oopif" ? told.seconds : since;
+    return [
+      ...(before === null ? [] : [stampedAt(before, beforeAt)]),
+      stampedAt(step, told.seconds),
+    ];
   }
 
   /**
@@ -1065,9 +1072,7 @@ export class DesktopTouchFrames implements WindowTouchTab {
     for (const step of steps)
       if (step.type === "touchStart")
         this.noteLanding(this.fingers.lastPage(), step.touchPoints);
-    return steps.map((step) =>
-      told.seconds === null ? step : { ...step, timestamp: told.seconds },
-    );
+    return steps.map((step) => stampedAt(step, told.seconds));
   }
 
   /** Whether the tab takes at this step what Chromium took from an embedded page. */
@@ -1891,6 +1896,13 @@ async function withinDrawnLimit(drawn: Promise<number>): Promise<number> {
   const took = await Promise.race([drawn, late.promise]).catch(() => 0);
   clearTimeout(limit);
   return took;
+}
+
+function stampedAt(
+  step: DesktopTouchInput,
+  seconds: number | null,
+): DesktopTouchStep {
+  return seconds === null ? step : { ...step, timestamp: seconds };
 }
 
 function isLift(type: DesktopTouchEventType): boolean {

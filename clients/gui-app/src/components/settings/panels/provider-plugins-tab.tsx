@@ -40,6 +40,7 @@ import {
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
+import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import {
   HostMethodVersionUnsatisfiedError,
   type HostRpcError,
@@ -746,9 +747,10 @@ function PluginRow({
             {title}
           </span>
           {plugin.version !== null ? (
-            <span className="text-ui-xs text-muted-foreground">
-              {plugin.version}
-            </span>
+            <TruncatedTextWithTooltip
+              text={plugin.version}
+              className="truncate text-ui-xs text-muted-foreground"
+            />
           ) : null}
           {pending ? (
             <AgentSpinningDots
@@ -768,13 +770,14 @@ function PluginRow({
           </div>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex max-w-1/2 min-w-0 items-center gap-2">
         {/* Badge rides the trailing edge, matching the skills tab: names vary
             in length, so status anchored here reads as a column. */}
         {sourceBadge !== null ? (
-          <span className="whitespace-nowrap rounded bg-foreground/8 px-1.5 py-0.5 text-ui-xs text-muted-foreground">
-            {sourceBadge}
-          </span>
+          <TruncatedTextWithTooltip
+            text={sourceBadge}
+            className="min-w-0 truncate rounded bg-foreground/8 px-1.5 py-0.5 text-ui-xs text-muted-foreground"
+          />
         ) : null}
         {canEnableDisable && !isReadOnly ? (
           <Switch

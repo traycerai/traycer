@@ -232,6 +232,7 @@ function createChatHarness(): {
             accessPublicationProtocolSupported: () =>
               hostState.accessPublicationSupported,
             draftBlobBridgeSupported: () => true,
+            spokenSendProtocolSupported: () => hostState.spokenSendSupported,
             requestTranscriptRange: (request) => {
               rangeRequests.push(request);
             },
@@ -294,6 +295,8 @@ export const hostState: {
   queuePaused: boolean;
   /** Whether the connected host negotiates `chat.subscribe@1.63` access verdicts. */
   accessPublicationSupported: boolean;
+  /** Whether the chat's connection takes messages marked spoken. */
+  spokenSendSupported: boolean;
   /** How long the chat's host takes to send its first snapshot. */
   firstSnapshotAfterMs: number;
 } = {
@@ -307,6 +310,7 @@ export const hostState: {
   begunQueuedMessageIds: [],
   queuePaused: false,
   accessPublicationSupported: true,
+  spokenSendSupported: false,
   firstSnapshotAfterMs: 0,
 };
 
@@ -580,6 +584,7 @@ export function resetQueueEditTileTest(): void {
   hostState.begunQueuedMessageIds = [];
   hostState.queuePaused = false;
   hostState.accessPublicationSupported = true;
+  hostState.spokenSendSupported = false;
   hostState.firstSnapshotAfterMs = 0;
   classicChat.forced = false;
   useWorktreeIntentStagingStore.getState().resetForTests();
