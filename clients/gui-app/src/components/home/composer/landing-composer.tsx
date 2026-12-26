@@ -710,6 +710,8 @@ function useLandingStagedHandoffReadiness(input: {
   readonly toolbarStore: ComposerToolbarStore;
   readonly canSubmit: boolean;
   readonly canSubmitCaptured: boolean;
+  /** The picked sign-in is switched off, or is being switched on. */
+  readonly profileDisabled: boolean;
 }): {
   readonly chatLaunch: StagedChatLaunch | null;
   readonly model: string | null;
@@ -758,7 +760,7 @@ function useLandingStagedHandoffReadiness(input: {
     canSubmit:
       chatLaunch === null
         ? catalogSettled && input.canSubmit
-        : input.canSubmitCaptured && chat.settled,
+        : input.canSubmitCaptured && !input.profileDisabled && chat.settled,
   };
 }
 
@@ -1842,6 +1844,7 @@ function ComputerLandingComposer(
     toolbarStore,
     canSubmit,
     canSubmitCaptured,
+    profileDisabled: profileEligibility.disabled,
   });
   const watchStagedOwner = useMemo(
     () => watchLandingStageOwner(composerSurfaceKey, stagedOwnerId),
