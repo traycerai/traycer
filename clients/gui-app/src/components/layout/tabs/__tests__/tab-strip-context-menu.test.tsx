@@ -33,6 +33,7 @@ import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-sto
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { TaskPinnedState } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import * as routing from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
@@ -68,8 +69,11 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
   },
 }));
 
-// Home's layout verbs and its "Customize layout..." item navigate; nothing
-// here follows them, but the hook needs a router to be called.
+const openEditor = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/layout/editor-session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/layout/editor-session")>()),
+  openLayoutEditor: openEditor,
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => vi.fn(),
@@ -206,6 +210,7 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     vi.restoreAllMocks();
     pinSupportState.supportedByHostId.clear();
     pinSupportState.askedHostIds.length = 0;
+    useAuthStore.getState().setSignedOut();
   });
 
   it("disables Pin from the live session pause state even when task context says cloud and unpinned", async () => {
@@ -413,6 +418,48 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     expect(screen.queryByText(formatChordForDisplay("mod+alt+r"))).toBeNull();
     expect(screen.getByTestId("tab-reopen-closed")).not.toBeNull();
     view.unmount();
+  });
+
+  it("offers Duplicate Tab on an ordinary task's tab but not on the assistant task's", async () => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+    const openMenu = (tab: HeaderTab) =>
+      renderWithQueryClient(
+        <ContextMenu open>
+          <ContextMenuTrigger>Open menu</ContextMenuTrigger>
+          <TabContextMenuContent
+            tab={tab}
+            canClose
+            canCloseOtherTabs
+            canOpenInNewWindow={false}
+            canEditTitle={false}
+            taskPinnedState={null}
+            isTaskPinPending={false}
+            onClose={() => undefined}
+            onCloseOtherTabs={() => undefined}
+            onDuplicateTab={() => undefined}
+            onOpenInNewWindow={() => undefined}
+            onSplitCommand={() => undefined}
+            onEditTitle={() => undefined}
+            onSetTaskPinned={() => undefined}
+          />
+        </ContextMenu>,
+      );
+    const assistant = openMenu({
+      ...DUPLICATABLE_TAB,
+      epicId: assistantTaskIdFor("user-1"),
+    });
+    await screen.findByRole("menuitem", { name: /^Close Tab(?!s)/ });
+    expect(screen.queryByText("Duplicate Tab")).toBeNull();
+    assistant.unmount();
+
+    openMenu(DUPLICATABLE_TAB);
+    expect(await screen.findByText("Duplicate Tab")).not.toBeNull();
   });
 });
 
@@ -626,7 +673,7 @@ describe("the Close Tab item", () => {
     );
   }
 
-  it("sits right before Close Other Tabs, shows the strip tab's chord on desktop, and closes the menu's tab", async () => {
+  it("sits right before Close Tab, shows the strip tab's chord on desktop, and closes the menu's tab", async () => {
     (window as { runnerHost?: unknown }).runnerHost = {};
     try {
       const onClose = vi.fn<(tab: HeaderTab) => void>();
@@ -750,7 +797,7 @@ describe("the Close Tabs After item", () => {
   });
 });
 
-describe("the Tabs placement radio group", () => {
+describe("the Tabs Placement submenu", () => {
   afterEach(() => {
     cleanup();
     useLayoutEditorStore.getState().endSession();
@@ -765,7 +812,7 @@ describe("the Tabs placement radio group", () => {
     renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);
   }
 
-  it("sits after the split commands and before Close Other Tabs, checked on the stored placement", async () => {
+  it("sits after the split commands and before Close Tab, checked on the stored placement", async () => {
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
       arrangement: {
@@ -775,28 +822,48 @@ describe("the Tabs placement radio group", () => {
     });
     renderTabMenu();
 
-    const top = await screen.findByTestId("tab-strip-placement-top");
+    const trigger = await screen.findByRole("menuitem", {
+      name: "Tabs Placement",
+    });
+    const customize = screen.getByRole("menuitem", {
+      name: "Customize Layout",
+    });
     const pair = screen.getByTestId(
       `tab-pair-current-${EPIC_TAB.kind}-${EPIC_TAB.id}`,
     );
-    const closeOthers = screen.getByTestId(
-      `tab-close-others-${EPIC_TAB.kind}-${EPIC_TAB.id}`,
+    const close = screen.getByTestId(
+      `tab-close-${EPIC_TAB.kind}-${EPIC_TAB.id}-menu`,
     );
     expect(
-      pair.compareDocumentPosition(top) & Node.DOCUMENT_POSITION_FOLLOWING,
+      pair.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      top.compareDocumentPosition(closeOthers) &
+      trigger.compareDocumentPosition(customize) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    const group = screen.getByRole("group", { name: "Tabs" });
-    expect(group.getAttribute("aria-label")).toBeNull();
+    expect(
+      customize.compareDocumentPosition(close) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByRole("menuitemradio")).toBeNull();
+    fireEvent.keyDown(trigger, { key: "ArrowRight" });
+    const top = await screen.findByRole("menuitemradio", { name: "Top" });
     expect(top.getAttribute("aria-checked")).toBe("true");
     expect(
       screen
         .getByTestId("tab-strip-placement-left")
         .getAttribute("aria-checked"),
     ).toBe("false");
+  });
+
+  it("opens the layout editor without selecting an individual region", async () => {
+    renderTabMenu();
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Customize Layout" }),
+    );
+    expect(openEditor).toHaveBeenCalledWith(
+      expect.objectContaining({ target: null, origin: { kind: "tab" } }),
+    );
   });
 
   it.each<[TabStripPlacement, TabStripPlacement]>([
@@ -814,6 +881,9 @@ describe("the Tabs placement radio group", () => {
     });
     renderTabMenu();
 
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Tabs Placement" }),
+    );
     fireEvent.click(await screen.findByTestId(`tab-strip-placement-${to}`));
 
     expect(placement()).toBe(to);
@@ -826,7 +896,7 @@ describe("the Tabs placement radio group", () => {
     expect(useLayoutEditorStore.getState().history.past).toHaveLength(0);
   });
 
-  it("in a session, the firewall swallows the task tab's menu and Home's menu writes one undo step", async () => {
+  it("in a session, the firewall swallows the task tab's menu and Tracy's menu writes one undo step", async () => {
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
       arrangement: {
@@ -863,9 +933,9 @@ describe("the Tabs placement radio group", () => {
             onSetTaskPinned={() => undefined}
           />
         </ContextMenu>
-        <FixedTabContextMenu regionId="homeTab">
-          <button type="button" data-layout-region="homeTab">
-            Home
+        <FixedTabContextMenu regionId="tracyTab">
+          <button type="button" data-layout-region="tracyTab">
+            Tracy
           </button>
         </FixedTabContextMenu>
       </div>,
@@ -879,11 +949,16 @@ describe("the Tabs placement radio group", () => {
       // A task tab is not a region, so its menu is the app acting and stays
       // shut for the whole session.
       fireEvent.contextMenu(screen.getByText("Task tab"));
-      expect(screen.queryByTestId("tab-strip-placement-left")).toBeNull();
+      expect(
+        screen.queryByRole("menuitem", { name: "Tabs Placement" }),
+      ).toBeNull();
 
-      // Home is a region with a trigger, so its menu opens and its write is a
+      // Tracy is a region with a trigger, so its menu opens and its write is a
       // recorded gesture that Discard takes back.
-      fireEvent.contextMenu(screen.getByText("Home"));
+      fireEvent.contextMenu(screen.getByText("Tracy"));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Tabs Placement" }),
+      );
       fireEvent.click(await screen.findByTestId("tab-strip-placement-left"));
 
       expect(placement()).toBe("left");
@@ -897,30 +972,33 @@ describe("the Tabs placement radio group", () => {
     }
   });
 
-  it("is on Home's menu between its layout verbs and Customize layout", async () => {
+  it("is on Tracy's menu between its layout verbs and Customize layout", async () => {
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     renderWithQueryClient(
-      <FixedTabContextMenu regionId="homeTab">
-        <button type="button">Home</button>
+      <FixedTabContextMenu regionId="tracyTab">
+        <button type="button">Tracy</button>
       </FixedTabContextMenu>,
     );
 
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Home" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Tracy" }));
 
-    const left = await screen.findByTestId("tab-strip-placement-left");
+    const trigger = await screen.findByRole("menuitem", {
+      name: "Tabs Placement",
+    });
     const verb = document.querySelector(
-      '[data-testid^="layout-quick-verb-homeTab-"]',
+      '[data-testid^="layout-quick-verb-tracyTab-"]',
     );
-    if (verb === null) throw new Error("Home's menu has no layout verb");
+    if (verb === null) throw new Error("Tracy's menu has no layout verb");
     const customize = screen.getByTestId("customize-layout-menu-item");
     expect(
-      verb.compareDocumentPosition(left) & Node.DOCUMENT_POSITION_FOLLOWING,
+      verb.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      left.compareDocumentPosition(customize) &
+      trigger.compareDocumentPosition(customize) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    fireEvent.click(left);
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByTestId("tab-strip-placement-left"));
     expect(placement()).toBe("left");
   });
 });

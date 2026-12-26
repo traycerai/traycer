@@ -71,6 +71,8 @@ export interface TaskSearchMessageHit {
 export interface TaskSearchResult {
   readonly key: string;
   readonly subject: TaskSearchSubject;
+  /** Whether the current query matched this chat's title. */
+  readonly titleMatched: boolean;
   /** Its matching messages, when its message text matched. */
   readonly message: TaskSearchMessageHit | null;
 }
@@ -162,6 +164,7 @@ export function taskSearchResults(
     results.push({
       key,
       subject,
+      titleMatched: true,
       message: ownChat ? (hits.get(key) ?? null) : null,
     });
     if (ownChat) listed.add(key);
@@ -170,6 +173,7 @@ export function taskSearchResults(
     if (listed.has(chatId)) continue;
     results.push({
       key: chatId,
+      titleMatched: false,
       subject: subjects.get(chatId) ?? {
         kind: "other",
         chatId,
@@ -329,10 +333,15 @@ function taskSearchSubjects(input: {
     uncheckedChatIds: input.uncheckedChatIds,
   });
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
-  const placed = input.chats.map((chat) => ({
-    chat,
-    role: classifyTaskChat(classifiableChat(chat), census),
-  }));
+  const placed = input.chats.map((chat) => {
+    const record = classifiableChat(chat);
+    // Search waits for the parent kind before treating this chat or its
+    // descendants as part of a bot's group, even when the panel knows the parent.
+    const role = awaitsParentKind(record)
+      ? null
+      : classifyTaskChat(record, census);
+    return { chat, role };
+  });
   const roles = new Map(placed.map(({ chat, role }) => [chat.id, role]));
   const botsById = new Map(input.bots.map((bot) => [bot.chat.id, bot]));
   const listedBotOf = (chat: TaskChatRow): TaskBotSummary | null => {
@@ -363,7 +372,7 @@ function taskSearchSubjects(input: {
 
 function subjectOf(
   chat: TaskChatRow,
-  role: TaskChatRole,
+  role: TaskChatRole | null,
   bot: TaskBotSummary | null,
 ): TaskSearchSubject {
   if (bot !== null) {
@@ -382,9 +391,6 @@ function subjectOf(
     chatId: chat.id,
     title: chat.title,
     unstatedNested: role === "agent" && chat.chatKind === null,
-    // A chat whose parent's kind is not confirmed yet is no bot to name.
-    titleKind: awaitsParentKind(classifiableChat(chat))
-      ? "chat"
-      : TITLE_KIND_OF_ROLE[role],
+    titleKind: role === null ? "chat" : TITLE_KIND_OF_ROLE[role],
   };
 }

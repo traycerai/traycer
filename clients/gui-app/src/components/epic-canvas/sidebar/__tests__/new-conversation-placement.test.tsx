@@ -716,6 +716,7 @@ function createPoolHostBinding(): PoolTestHostBinding {
     signInCurrent: () => true,
   };
   const directory = {
+    awaitsFirstListing: () => false,
     knownHostIds: () => [],
     getLocalHostId: () => null,
     refresh: () => Promise.resolve(),

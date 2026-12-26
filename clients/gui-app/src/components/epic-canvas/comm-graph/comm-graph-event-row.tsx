@@ -38,7 +38,6 @@ import {
   Fragment,
   memo,
   useCallback,
-  useLayoutEffect,
   useState,
   type ComponentType,
   type ReactNode,
@@ -69,7 +68,14 @@ import {
 } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphEventRowId } from "@/lib/comm-graph/comm-graph-timeline";
 import { commGraphJumpTarget } from "@/lib/comm-graph/comm-graph-jump";
-import { commGraphNoticeReasonLabel } from "@/lib/comm-graph/comm-graph-labels";
+import {
+  commGraphAgentLabel,
+  commGraphNoticeReasonLabel,
+} from "@/lib/comm-graph/comm-graph-labels";
+import {
+  commGraphEventForeignAgent,
+  commGraphPeerTaskFallbackLabel,
+} from "@/lib/comm-graph/comm-graph-model";
 
 export interface CommGraphEventRowProps {
   readonly event: CommGraphEvent;
@@ -370,7 +376,13 @@ function CommGraphSubject(props: {
     testIdPrefix,
   } = props;
   const { fromAgentId: senderId, toAgentId: receiverId } =
-    commGraphEventDirection(event);
+    commGraphEventDirection(event.kind, event);
+  // An agent in another task has no name here, so its task stands for it.
+  const foreign = commGraphEventForeignAgent(event, agentNames);
+  const labelOf = (agentId: string | null): string =>
+    foreign !== null && agentId === foreign.agentId
+      ? commGraphPeerTaskFallbackLabel(foreign.peerEpicId)
+      : commGraphAgentLabel(agentId, agentNames);
   const jumpTarget = canJump ? commGraphJumpTarget(event) : null;
   // The table's two lookups. `anchor` is the chat the captured origin ref points
   // at - null when the row has none, or when its jump degrades to a plain tile
@@ -415,9 +427,8 @@ function CommGraphSubject(props: {
   };
   return (
     <CommGraphDirectionLabel
-      senderAgentId={senderId}
-      receiverAgentId={receiverId}
-      agentNames={agentNames}
+      senderLabel={labelOf(senderId)}
+      receiverLabel={labelOf(receiverId)}
       className={SUBJECT_CLASS}
       senderAction={endpointAction(senderId)}
       receiverAction={endpointAction(receiverId)}
@@ -490,21 +501,18 @@ function CommGraphSectionedRow(props: {
 
   const text = event.messageText;
   const hasBody = text !== null && text.length > 0;
-  const [previewElement, setPreviewElement] =
-    useState<HTMLParagraphElement | null>(null);
   const [previewOverflows, setPreviewOverflows] = useState(false);
-  useLayoutEffect(() => {
-    if (previewElement === null) return;
+  // Measured as the element attaches, so a row that needs its toggle has it one
+  // render after it mounts: `CommGraphReaderPlace` follows a row no further.
+  const previewRef = useCallback((preview: HTMLParagraphElement) => {
     const measure = (): void => {
-      setPreviewOverflows(
-        previewElement.scrollHeight > previewElement.clientHeight + 1,
-      );
+      setPreviewOverflows(preview.scrollHeight > preview.clientHeight + 1);
     };
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(previewElement);
+    observer.observe(preview);
     return () => observer.disconnect();
-  }, [previewElement, text]);
+  }, []);
   const collapsible =
     text !== null && (bodyIsCollapsible(text) || previewOverflows);
 
@@ -547,7 +555,7 @@ function CommGraphSectionedRow(props: {
       // line gets sliced through its glyphs.
       <div className="px-2.5 pb-2">
         <p
-          ref={setPreviewElement}
+          ref={previewRef}
           data-testid={`${testIdPrefix}-preview-${rowId}`}
           className="m-0 line-clamp-2 text-ui-xs leading-4 text-foreground/75"
         >

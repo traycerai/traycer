@@ -81,8 +81,9 @@ export const LAYOUT_MEMBERS = {
     label: surfaceGroupLabel("topBar"),
     description: null,
     breadcrumb: null,
+    // Phones still offer Side tab view when Tracy is off.
     availableWhen: alwaysAvailable,
-    keywords: ["tabs", "home", "top bar", "title bar"],
+    keywords: ["tabs", "top bar", "title bar"],
   },
   /**
    * Where the task tabs sit: a surface-level row, because the tab strip is not
@@ -124,6 +125,29 @@ export const LAYOUT_MEMBERS = {
       "hidden",
       "count",
       "chrome",
+    ],
+  },
+  /**
+   * What a task's row lists in a side strip: the arrangement's `sideTabView`,
+   * drawn by `SideTabViewRow` on both hosts.
+   */
+  sideTabView: {
+    kind: "row",
+    group: "topBar",
+    search: { anchor: "layout-side-tab-view" },
+    label: "Side tab view",
+    description:
+      "Tabs, bots and threads also lists each open task's active bots and threads under its tab, with what each is doing or needs from you.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "view",
+      "tabs only",
+      "bots",
+      "threads",
+      "agents",
+      "needs you",
+      "vertical tabs",
+      "nested",
     ],
   },
   sidebar: {

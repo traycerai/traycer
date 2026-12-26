@@ -36,6 +36,17 @@ export function courierClockLabel(at: number): string {
   return clockFormat.format(at);
 }
 
+/**
+ * The clock, and the day too where it is another one than `from`'s, by its
+ * name or date alone, so the label is the same whenever it is read.
+ */
+export function courierClockLabelSince(at: number, from: number): string {
+  const days = localDaysAgo(from, at);
+  if (days === 0) return courierClockLabel(at);
+  const day = days <= 6 ? longWeekdayFormat : shortDateFormat;
+  return `${courierClockLabel(at)}, ${day.format(at)}`;
+}
+
 let widestClock: string | null = null;
 
 /**

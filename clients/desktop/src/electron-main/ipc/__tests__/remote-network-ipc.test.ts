@@ -299,6 +299,7 @@ vi.mock("../../browser-view/browser-view-manager", async () => {
           applyElectronTabViewport: notUsedHere,
           onNativeTabStatusChange: () => () => undefined,
           onNativeTabTransferred: () => () => undefined,
+          onTypedAddress: () => () => undefined,
         };
         state.tabPort = port;
       }
@@ -1274,6 +1275,7 @@ describe("remote-network IPC wiring", () => {
       tabs: port,
       connectionId: () => "connection-1",
       sendsFingerPairs: () => false,
+      answersTypedAddresses: () => false,
       forgetLedgerAcked: () => 0,
       primaryJarGate: () => ({
         userId: null,

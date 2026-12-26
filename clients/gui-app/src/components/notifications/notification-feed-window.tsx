@@ -492,6 +492,7 @@ function extractPinnedIndexRange(
 function buildDirectNeedsYouRows(
   items: ReadonlyArray<NeedsYouItemData>,
   onActivate: (row: MergedNotificationRow) => void,
+  dismissOf: NeedsYouDismissOf,
 ): ReactNode[] {
   return items.map((item) => (
     <NeedsYouItem
@@ -500,6 +501,7 @@ function buildDirectNeedsYouRows(
       index={undefined}
       measure={undefined}
       onActivate={onActivate}
+      onDismiss={dismissOf(item)}
     />
   ));
 }
@@ -511,6 +513,7 @@ function buildWindowedNeedsYouRows(input: {
   readonly scrollMargin: number;
   readonly measure: (element: HTMLButtonElement | null) => void;
   readonly onActivate: (row: MergedNotificationRow) => void;
+  readonly dismissOf: NeedsYouDismissOf;
 }): ReactNode[] {
   const rows: ReactNode[] = [];
   let cursorPx = 0;
@@ -539,6 +542,7 @@ function buildWindowedNeedsYouRows(input: {
         index={virtual.index}
         measure={input.measure}
         onActivate={input.onActivate}
+        onDismiss={input.dismissOf(item)}
       />,
     );
     cursorPx = localEnd;
@@ -636,12 +640,18 @@ function useNeedsYouVirtualizer(input: {
  * the shared scrollport when large so hundreds of waiting prompts keep DOM row
  * counts bounded while remaining scrollable and reachable by keyboard.
  */
+/** A Needs you row's dismissal, or `null` for a row that cannot be dismissed. */
+export type NeedsYouDismissOf = (
+  item: NeedsYouItemData,
+) => ((item: NeedsYouItemData) => void) | null;
+
 export function NeedsYouFeedWindow(props: {
   readonly items: ReadonlyArray<NeedsYouItemData>;
   readonly bindings: NotificationFeedWindowBindings;
   readonly onActivate: (row: MergedNotificationRow) => void;
+  readonly dismissOf: NeedsYouDismissOf;
 }): ReactNode {
-  const { items, bindings, onActivate } = props;
+  const { items, bindings, onActivate, dismissOf } = props;
   const { scrollElement, pendingFocusRef, registerScroller, onWindowCommit } =
     bindings;
   const windowed = items.length > NEEDS_YOU_WINDOW_THRESHOLD;
@@ -671,8 +681,9 @@ export function NeedsYouFeedWindow(props: {
         scrollMargin,
         measure: windowState.measureElement,
         onActivate,
+        dismissOf,
       })
-    : buildDirectNeedsYouRows(items, onActivate);
+    : buildDirectNeedsYouRows(items, onActivate, dismissOf);
   return (
     <div
       ref={listRef}

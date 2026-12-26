@@ -21,6 +21,7 @@ import type {
   StoredCredentials,
   TrayEpic,
   TrayIndicatorState,
+  OpenedWebhookLink,
 } from "@traycer-clients/shared/platform/runner-host";
 import { createInertSelectionAuthorityClient } from "@traycer-clients/shared/test-fixtures/selection-authority";
 import {
@@ -33,6 +34,7 @@ import {
   pqKeyWire,
   staticKeyHex,
 } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import {
   DesktopRunnerHost,
   type DesktopPreloadBridge,
@@ -119,6 +121,7 @@ interface FakeBridgeHandle {
   emitConnectorReturn(delivery: ConnectorReturnDelivery): void;
   connectorReturnBridgeSubscriptionCount(): number;
   connectorReturnOwnerSnapshots(): readonly (readonly string[])[];
+  emitConnectorAppLink(link: ConnectorAppLink): void;
 }
 
 function buildFakeBridge(
@@ -137,6 +140,7 @@ function buildFakeBridge(
     (delivery: ConnectorReturnDelivery) => void
   >();
   const connectorReturnOwners: Array<readonly string[]> = [];
+  const connectorAppLinkHandlers = new Set<(link: ConnectorAppLink) => void>();
 
   const tokenSlot = { value: null as string | null };
   const respawnCounter = { count: 0 };
@@ -222,6 +226,10 @@ function buildFakeBridge(
       detail: "test",
     }),
     mintVoiceSession: async () => ({
+      kind: "network-error" as const,
+      detail: "test",
+    }),
+    answerVoiceCard: async () => ({
       kind: "network-error" as const,
       detail: "test",
     }),
@@ -364,6 +372,10 @@ function buildFakeBridge(
     },
     setConnectorReturnOwners: (attemptIds: readonly string[]) => {
       connectorReturnOwners.push([...attemptIds]);
+    },
+    onConnectorAppLink: (handler: (link: ConnectorAppLink) => void) => {
+      connectorAppLinkHandlers.add(handler);
+      return { dispose: () => connectorAppLinkHandlers.delete(handler) };
     },
     onAuthCallback: (_handler: () => void) => ({
       dispose: () => undefined,
@@ -1119,6 +1131,9 @@ function buildFakeBridge(
     connectorReturnOwnerSnapshots(): readonly (readonly string[])[] {
       return connectorReturnOwners;
     },
+    emitConnectorAppLink(link: ConnectorAppLink): void {
+      for (const handler of connectorAppLinkHandlers) handler(link);
+    },
   };
 }
 
@@ -1150,6 +1165,67 @@ describe("DesktopRunnerHost connector return bridge", () => {
     bridge.emitConnectorReturn(delivery);
     expect(observed).toEqual([delivery]);
     expect(bridge.connectorReturnBridgeSubscriptionCount()).toBe(0);
+    host.dispose();
+  });
+});
+
+describe("DesktopRunnerHost connector app link bridge", () => {
+  it("forwards a link and disposes the preload subscription", () => {
+    const bridge = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: bridge.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const observed: ConnectorAppLink[] = [];
+    const link: ConnectorAppLink = { kind: "telegram-settings" };
+    const subscription = host.onConnectorAppLink((value) =>
+      observed.push(value),
+    );
+
+    bridge.emitConnectorAppLink(link);
+    subscription.dispose();
+    bridge.emitConnectorAppLink(link);
+
+    expect(observed).toEqual([link]);
+    host.dispose();
+  });
+});
+
+describe("DesktopRunnerHost webhook links", () => {
+  it("passes a link from the preload on until disposed", () => {
+    const listeners = new Set<(link: OpenedWebhookLink) => void>();
+    const host = new DesktopRunnerHost({
+      bridge: {
+        ...buildFakeBridge(null).bridge,
+        onWebhookLink: (handler) => {
+          listeners.add(handler);
+          return { dispose: () => listeners.delete(handler) };
+        },
+      },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const opened = vi.fn();
+
+    const subscription = host.webhookLinks.onOpened(opened);
+    for (const listener of listeners) listener({ environmentId: "env-1" });
+    expect(opened).toHaveBeenCalledExactlyOnceWith({ environmentId: "env-1" });
+
+    subscription.dispose();
+    expect(listeners.size).toBe(0);
+    host.dispose();
+  });
+
+  it("subscribes to nothing with a preload that has no webhook link", () => {
+    const host = new DesktopRunnerHost({
+      bridge: buildFakeBridge(null).bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const opened = vi.fn();
+
+    const subscription = host.webhookLinks.onOpened(opened);
+    subscription.dispose();
+
+    expect(opened).not.toHaveBeenCalled();
     host.dispose();
   });
 });

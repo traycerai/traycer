@@ -1,3 +1,4 @@
+import { checkedPlacing, type CheckedPlacing } from "./runtime/held-deletion";
 import { statePlacing } from "./runtime/worker/own-body-edits";
 import type {
   LaneReplySighting,
@@ -8,6 +9,9 @@ import {
   NO_SESSION_RECORDS,
   askedDocuments,
   heldLast,
+  heldSince,
+  withoutNothing,
+  type HeldEdits,
   outdatedRecords,
   readSessionRecords,
   SESSION_RECORDS_ASK_AGAIN_MS,
@@ -26,7 +30,9 @@ import {
 } from "./runtime/worker/owed-body-work";
 import {
   SUPERSEDED_BODY_GRANT,
+  type ChatRowIdentity,
   type ConfirmedChatMutation,
+  type UnlistedChatRows,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { isWritablePermissionRole } from "@traycer-clients/shared/epic/permission-role";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
@@ -70,6 +76,7 @@ import type {
 } from "@traycer/protocol/host/epic/subscribe";
 import type {
   ChatRecordHeadStamp,
+  ChatRecordSummaryV116,
   CompatibleChatRecordSummary,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
@@ -84,6 +91,7 @@ import {
   applyChatRecordRefRemoval,
   applyChatRecordRefUpsert,
   chatRecordRefBatch,
+  chatRecordRefsBesideList,
   chatRecordRefsForNewViewer,
   chatRecordRefsFromSnapshot,
   EMPTY_CHAT_RECORD_REFS,
@@ -192,6 +200,7 @@ import {
 import {
   BodyCarryBatch,
   extendBodyCarryBatch,
+  tryHeldDeletion,
   stageBodyCarries,
   type StagedBodyCarryBatch,
 } from "./runtime/worker/stage-body-carries";
@@ -222,6 +231,7 @@ import {
   AcknowledgedBodyCutReader,
   combineBodyCutCapturesWith,
   cutDocument,
+  cutKnownSeq,
   type CapturedRendererBodyCut,
   type CapturedBodyCarryManifest,
   type RendererBodyBasis,
@@ -1087,6 +1097,22 @@ export interface OpenEpicState {
     deltas: readonly ChatRecordDelta[],
     answeredForViewer: string | null,
   ) => void;
+  /**
+   * Whether the session takes no copy of `row` from a read by id: this person
+   * deleted it, the stream removed it at or above its watermark, a copy above
+   * its watermark came before, or it states no watermark.
+   */
+  refusesChatRow: (row: ChatRecordSummaryV116) => boolean;
+  /**
+   * Takes chat rows a read by id brought, and drops the `ended` rows, which
+   * the task's list does not hold: that is no word on whether their chats still
+   * exist, and nothing stored changes. Neither says anything of any other chat.
+   * A public id the server could not state (`null`) is taken as not stated.
+   */
+  applyChatRowsReadById: (
+    rows: readonly ChatRecordSummaryV116[],
+    ended: readonly ChatRowIdentity[],
+  ) => void;
   /** Reconcile an acknowledged mutation without manufacturing a host-stream event. */
   applyConfirmedChatMutation: (mutation: ConfirmedChatMutation) => void;
   /**
@@ -1455,6 +1481,7 @@ type HeldBodyCarryCommit = RuntimeWorkerCallRequest<"body/accept-carry"> &
 
 type StagedBodyCarries = StagedBodyCarryBatch<OpenEpicBodyCarryPlacement> & {
   readonly attempt?: BodyCarryAttempt;
+  readonly checked?: CheckedPlacing;
   readonly candidate?: Y.Doc;
   /** The kept staging that placed every carry here, which a drain extends. */
   readonly staging?: HeldCarryStaging;
@@ -1922,6 +1949,10 @@ export interface ChatRecordSnapshotWrite {
   readonly refsIssuedAtSeq: number | null;
   readonly publicIdStated: boolean;
   readonly askedForViewer: string;
+  /** Rows held now that the answer leaves out and that stay. */
+  readonly kept: readonly ChatRowIdentity[];
+  /** Rows the list did not hold before this answer either, and that go. */
+  readonly ended: readonly ChatRowIdentity[];
 }
 
 function publicationCoverage(
@@ -4066,16 +4097,28 @@ export function createOpenEpicStore(
       }
     }
 
+    async function recordedCarry(
+      staged: StagedBodyCarries,
+      target: BodyTarget,
+    ) {
+      const receipts = staged.attempt?.note();
+      const written = receipts?.pending();
+      if (written) await written;
+      return () => prepareCurrent(target) && receipts?.current() !== false;
+    }
+
     async function prepareAndCommit(
       staged: StagedBodyCarries,
       target: BodyTarget,
     ): Promise<HeldCarryAttempt> {
       signal.addEventListener("abort", cancel, { once: true });
       try {
+        const current = await recordedCarry(staged, target);
+        if (!current()) return { kind: "wait", for: "proof" };
         let outcome = await requestPreparation();
         if (
           outcome === "failed" &&
-          prepareCurrent(target) &&
+          current() &&
           Y.equalSnapshots(
             Y.snapshot(resident),
             Y.decodeSnapshot(staged.seedSnapshot),
@@ -4089,7 +4132,7 @@ export function createOpenEpicStore(
           heldBodyCarryAttempts.set(artifactId, request.attemptId);
           outcome = await requestPreparation();
         }
-        if (outcome !== "admitted" || !prepareCurrent(target)) {
+        if (outcome !== "admitted" || !current()) {
           return {
             kind: "wait",
             for: isReadOnly() ? "admission" : "authority",
@@ -4205,8 +4248,17 @@ export function createOpenEpicStore(
         // recaptures.
         const drainedTail = staged.update === null ? null : readTail();
         if (drainedTail !== null && drainedTail.length > 0) {
-          const extended = managed?.extend(drainedTail, staged) ?? null;
+          // A new cut needs its own coverage check before any editor sees it.
+          const extended = staged.checked
+            ? null
+            : (managed?.extend(drainedTail, staged) ?? null);
           if (extended === null) {
+            bodyProgressDestinations.get(artifactId)?.onCaptureReady();
+            return { kind: "wait", for: "capture" };
+          }
+          // The synchronous editor drain can add translations after the
+          // journal wait. Keep the extended candidate for the next capture.
+          if (extended.attempt?.note().current() === false) {
             bodyProgressDestinations.get(artifactId)?.onCaptureReady();
             return { kind: "wait", for: "capture" };
           }
@@ -4291,7 +4343,8 @@ export function createOpenEpicStore(
                 const placed =
                   carried.update === null
                     ? undefined
-                    : statePlacing(at.publishedSeq, carried.readPlaced);
+                    : (carried.checked ??
+                      statePlacing(at.publishedSeq, carried.readPlaced));
                 const commit = {
                   ...request,
                   update: carried.update,
@@ -4834,6 +4887,7 @@ export function createOpenEpicStore(
       prepared?: ArchiveReading;
       records?: {
         readonly asked: ReadonlySet<string>;
+        readonly heldSince: number | undefined;
         readonly answer: Promise<SessionRecords>;
       };
     }
@@ -5145,10 +5199,11 @@ export function createOpenEpicStore(
     }
 
     /**
-     * The documents the held edits were made in, or placed in since. None when
-     * the seed's position settles every one of them.
+     * The documents the held edits were made in, or placed in since, and a
+     * saved version from before all of them. None when the seed's position
+     * settles every one of them.
      */
-    function heldSessions({
+    function heldEdits({
       archives,
       cuts,
       sources,
@@ -5158,7 +5213,7 @@ export function createOpenEpicStore(
       cuts: readonly RendererBodyCutRef[];
       sources: readonly OpenEpicStoreHandle[];
       seed: ArtifactBodyTakeoverSeed;
-    }): ReadonlySet<string> {
+    }): HeldEdits {
       const acknowledged = [...archives.values()]
         .flat()
         .filter(
@@ -5166,7 +5221,8 @@ export function createOpenEpicStore(
             isUncoveredBodyCarry(heldContext.work, cut.binding, cut) &&
             !positionCoversAcknowledgement(cut.publishedSeq, seed.publishedSeq),
         );
-      if (cuts.length === 0 && acknowledged.length === 0) return new Set();
+      if (cuts.length === 0 && acknowledged.length === 0)
+        return { sessions: new Set(), since: undefined };
       const held = new Set<string>();
       const add = (docGuid: string | undefined) => {
         if (docGuid !== undefined) held.add(docGuid);
@@ -5175,7 +5231,13 @@ export function createOpenEpicStore(
       for (const cut of cuts) add(cutDocument(cut));
       for (const origin of sources)
         add(origin.getDisplayedBodyTarget?.(artifactId)?.docGuid);
-      return heldLast(heldContext.work.placedDocuments(), held);
+      return {
+        sessions: heldLast(heldContext.work.placedDocuments(), held),
+        since: heldSince([
+          ...acknowledged.map(({ source }) => source.knownSeq),
+          ...cuts.map(cutKnownSeq),
+        ]),
+      };
     }
 
     /**
@@ -5191,16 +5253,26 @@ export function createOpenEpicStore(
       if (isPlaced && outdated !== true) endRecordsWait();
     }
 
-    /** One question for each seed, and another when more edits are held. */
+    /**
+     * One question for each seed, and another when more edits are held. An
+     * answer that nothing arrived says nothing of an edit typed before it.
+     */
     function recordsFor(
       reading: BodySeedReading,
       { docGuid, generation }: ArtifactBodyTakeoverSeed,
-      sessions: ReadonlySet<string>,
+      { sessions, since }: HeldEdits,
       signal: AbortSignal,
     ): Promise<SessionRecords> {
       const asked = askedDocuments(docGuid, sessions);
       const earlier = reading.records;
-      if (earlier && asked.every((session) => earlier.asked.has(session)))
+      const countsAll =
+        earlier?.heldSince === undefined ||
+        (since !== undefined && since >= earlier.heldSince);
+      if (
+        earlier &&
+        countsAll &&
+        asked.every((session) => earlier.asked.has(session))
+      )
         return earlier.answer;
       if (recordsWait?.generation !== generation) {
         // Edits held before a lost connection are held on: the new wait says
@@ -5213,11 +5285,15 @@ export function createOpenEpicStore(
         endRecordsWait();
         recordsWait = { ...wait, generation };
       }
-      const answer = recordsWait.ask(docGuid, asked, {
-        signal,
-        abortOnWake: true,
-      });
-      reading.records = { asked: new Set(asked), answer };
+      const answer = recordsWait.ask(
+        docGuid,
+        { sessions: asked, since },
+        {
+          signal,
+          abortOnWake: true,
+        },
+      );
+      reading.records = { asked: new Set(asked), heldSince: since, answer };
       // The answer belongs to the attempt that asked. The attempt that replaces
       // it on the same seed asks for itself.
       signal.addEventListener(
@@ -5351,7 +5427,7 @@ export function createOpenEpicStore(
       const records = await recordsFor(
         reading,
         seed,
-        heldSessions({ archives, cuts, sources, seed }),
+        heldEdits({ archives, cuts, sources, seed }),
         signal,
       );
       await notePlacingWhile(isFresh, artifactId, seed.docGuid);
@@ -5369,7 +5445,7 @@ export function createOpenEpicStore(
         seed,
         archives,
         proof: prepared.proof,
-        records,
+        records: currentAnswer(records, recordsWait),
         isFresh,
       };
     }
@@ -5728,19 +5804,76 @@ export function createOpenEpicStore(
             if (residentRead.unreadable !== null) return null;
             const carries = capture.placements;
             const authority = seed === null ? null : seedAuthority(seed.update);
+            if (
+              records.opening &&
+              !recordsWait?.expired() &&
+              refusedPlacings.get(artifactId) !== target.docGuid &&
+              seed?.publishedSeq === records.heldSince
+            ) {
+              const checked = tryHeldDeletion(records, carries, () =>
+                tryCheckedCarry(resident, carries, authority, keepCandidate),
+              );
+              if (checked) return checked;
+            }
+            const certain = records.opening ? withoutNothing(records) : records;
             if (keepCandidate)
               return stageOnKeptCandidate(resident, carries, {
                 docGuid: target.docGuid,
                 authority,
-                records,
+                records: certain,
               });
             return stageHeldCarryCandidate(artifactId, resident, carries, {
               docGuid: target.docGuid,
               authority,
               keepCandidate,
               intervals,
-              records,
+              records: certain,
             });
+          }
+
+          // This candidate cannot be extended after the statement was checked.
+          // Use the ordinary unanswered path if the batch splits, is missing
+          // any original cut or cannot state its deletions.
+          function tryCheckedCarry(
+            resident: Y.Doc,
+            carries: readonly OpenEpicBodyCarryPlacement[],
+            authority: Y.Snapshot | null,
+            keepCandidate: boolean,
+          ): StagedBodyCarries | null {
+            const draft = stageHeldCarryCandidate(
+              artifactId,
+              resident,
+              carries,
+              {
+                docGuid: target.docGuid,
+                authority,
+                keepCandidate,
+                intervals,
+                records,
+              },
+            );
+            if (!draft) return null;
+            if (
+              draft.update &&
+              draft.update.byteLength <= ROOM_JOINED_WRITE_LIMIT_BYTES &&
+              draft.unplacedCarries.length === 0 &&
+              draft.placedCarries.length === carries.length
+            ) {
+              const checked = checkedPlacing(
+                records,
+                target.docGuid,
+                carries.map(({ source, authored }) => ({
+                  docGuid: source.sourceDocGuid,
+                  knownSeq: source.knownSeq,
+                  restored: source.restored,
+                  update: authored?.readHeld?.()?.update,
+                })),
+                statePlacing(seed?.publishedSeq, draft.readPlaced),
+              );
+              if (checked) return { ...draft, checked };
+            }
+            draft.candidate?.destroy();
+            return null;
           }
           const prefix = tryAcknowledgeArchivePrefix(generation, capture);
           if (prefix !== null) return prefix;
@@ -6004,7 +6137,8 @@ export function createOpenEpicStore(
           const placing =
             staged.update === null
               ? undefined
-              : statePlacing(seed?.publishedSeq, staged.readPlaced);
+              : (staged.checked ??
+                statePlacing(seed?.publishedSeq, staged.readPlaced));
           const request = {
             artifactId,
             binding,
@@ -6040,6 +6174,19 @@ export function createOpenEpicStore(
             pendingBodyApplications.add(pending.promise);
             heldContext.work.pendingApplication = pending.promise;
             try {
+              const receipts = staged.attempt?.note();
+              const written = receipts?.pending();
+              if (written) {
+                await written;
+                if (
+                  !receipts?.current() ||
+                  !ownsPlacement() ||
+                  !isCurrent() ||
+                  writableCarryGeneration(artifactId, target.docGuid) !==
+                    generation
+                )
+                  return { kind: "wait", for: "proof" };
+              }
               const applied = await callOrNullOnTeardown(() =>
                 runtime.port.call(
                   "body/accept-carry",
@@ -6145,6 +6292,7 @@ export function createOpenEpicStore(
     artifactId: string,
     docGuid: string,
     sessions: readonly string[],
+    since: number | undefined,
   ): Promise<{
     readonly records: SessionRecords;
     readonly askAgain: boolean;
@@ -6152,7 +6300,12 @@ export function createOpenEpicStore(
     const answer = await callOrNullOnTeardown(() =>
       runtime.port.call(
         "body/session-records",
-        { artifactId, docGuid, sessions },
+        {
+          artifactId,
+          docGuid,
+          sessions,
+          ...(since === undefined ? {} : { heldSince: since }),
+        },
         NO_TRANSFER,
       ),
     ).catch((cause: unknown) => {
@@ -6176,7 +6329,11 @@ export function createOpenEpicStore(
       );
     }
     return {
-      records: readSessionRecords(answer?.records ?? []),
+      records: readSessionRecords(
+        answer?.records ?? [],
+        answer?.opening?.docGuid === docGuid ? since : undefined,
+        answer?.opening,
+      ),
       askAgain: answer?.askAgain === true,
     };
   }
@@ -6194,7 +6351,7 @@ export function createOpenEpicStore(
     /** The answer, or what earlier ones named once the wait is over. */
     readonly ask: (
       docGuid: string,
-      sessions: Iterable<string>,
+      held: HeldEdits,
       askOptions: {
         readonly signal?: AbortSignal;
         readonly abortOnWake?: boolean;
@@ -6207,7 +6364,17 @@ export function createOpenEpicStore(
      * lost connection cuts a question off and leaves them held.
      */
     readonly isHeld: () => boolean;
+    readonly expired: () => boolean;
     readonly cancel: () => void;
+  }
+
+  function currentAnswer(
+    records: SessionRecords,
+    wait: RecordsWait | null | undefined,
+  ): SessionRecords {
+    return records.opening && wait?.expired()
+      ? withoutNothing(records)
+      : records;
   }
 
   function beginRecordsWait(
@@ -6266,14 +6433,17 @@ export function createOpenEpicStore(
     const askRound = async (
       docGuid: string,
       asked: readonly string[],
-      signal: AbortSignal | undefined,
-      abortOnWake: boolean,
+      since: number | undefined,
+      {
+        signal,
+        abortOnWake,
+      }: { signal: AbortSignal | undefined; abortOnWake: boolean },
     ): Promise<SessionRecords | "again"> => {
       if (isClosed()) return end;
       if (signal?.aborted) return NO_SESSION_RECORDS;
       const settled = await Promise.race([
         end.then((records) => ({ kind: "ended" as const, records })),
-        askSessionRecords(artifactId, docGuid, asked).then((answer) => ({
+        askSessionRecords(artifactId, docGuid, asked, since).then((answer) => ({
           kind: "answered" as const,
           answer,
         })),
@@ -6297,7 +6467,7 @@ export function createOpenEpicStore(
     };
 
     const wait: RecordsWait = {
-      ask: async (docGuid, sessions, askOptions) => {
+      ask: async (docGuid, { sessions, since }, askOptions) => {
         const asked = askedDocuments(docGuid, sessions);
         // With nothing held there is nothing to ask, and nothing waits.
         if (asked.length === 0) {
@@ -6316,7 +6486,10 @@ export function createOpenEpicStore(
         questions += 1;
         try {
           for (;;) {
-            const round = await askRound(docGuid, asked, signal, abortOnWake);
+            const round = await askRound(docGuid, asked, since, {
+              signal,
+              abortOnWake,
+            });
             if (round !== "again") return round;
           }
         } finally {
@@ -6326,6 +6499,7 @@ export function createOpenEpicStore(
       },
       wake: () => stopPause("wake"),
       isHeld: () => held,
+      expired: () => ended,
       cancel: () => {
         if (cancelled) return;
         cancelled = true;
@@ -6345,16 +6519,16 @@ export function createOpenEpicStore(
   interface RecordsQuestion {
     readonly artifactId: string;
     readonly docGuid: string;
-    readonly sessions: Iterable<string>;
+    readonly held: HeldEdits;
   }
 
   /**
-   * What arrived of the held edits of `sessions`, asked until nobody changed the
-   * document before the answer, or `waitMs` are over. `note` runs before each
+   * What arrived of the `held` edits, asked until nobody changed the document
+   * before the answer, or `waitMs` are over. `note` runs before each
    * answer is used.
    */
   async function readSettledRecords(
-    { artifactId, docGuid, sessions }: RecordsQuestion,
+    { artifactId, docGuid, held }: RecordsQuestion,
     waitMs: number,
     note: () => Promise<void> | null,
     signal: AbortSignal | undefined,
@@ -6368,12 +6542,13 @@ export function createOpenEpicStore(
         const counted = namedBodies.changes(artifactId);
         const records = await wait.ask(
           docGuid,
-          sessions,
+          held,
           signal === undefined ? null : { signal },
         );
         if (signal?.aborted) return NO_SESSION_RECORDS;
         const noted = note();
         if (noted !== null) await noted;
+        if (records.opening && wait.expired()) return withoutNothing(records);
         if (
           records.outdated === true ||
           namedBodies.changes(artifactId) === counted
@@ -6508,7 +6683,7 @@ export function createOpenEpicStore(
         if (namedBodies.target(artifactId) !== target) targetGone.abort();
       });
       const records = await readSettledRecords(
-        { artifactId, docGuid, sessions },
+        { artifactId, docGuid, held: { sessions, since: undefined } },
         Math.max(0, end - bodyClock.monotonicNow()),
         () => noteWithin(artifactId, docGuid, HELD_BODY_RESTORE_HOLD_MS),
         targetGone.signal,
@@ -6881,6 +7056,17 @@ export function createOpenEpicStore(
       }
     },
     needsLocalCutBasis: (docKey) => namedBodies.displayed(docKey) !== null,
+    knownSeq: (docKey) => {
+      const shown = namedBodies.displayed(docKey);
+      const rooms = storeApi?.getState().artifactRooms;
+      if (
+        shown === null ||
+        rooms?.docGuidByArtifactId?.[docKey] !== shown.docGuid ||
+        rooms.attachmentByArtifactId?.[docKey] !== shown.attachment
+      )
+        return undefined;
+      return rooms.bodyPublishedSeqByArtifactId?.[docKey];
+    },
     onLocalDocUpdate: dispatchBodyUpdate,
     onLocalAwareness: (docKey, frame, localClientId) => {
       runtime.awarenessOut(
@@ -6956,6 +7142,7 @@ export function createOpenEpicStore(
       completionIds,
       heldSessions,
       accept,
+      heldSince: readHeldSince,
     }) => {
       const request = {
         artifactId,
@@ -6990,7 +7177,10 @@ export function createOpenEpicStore(
         {
           artifactId,
           docGuid: body.docGuid,
-          sessions: heldLast(placed ?? [], sessions),
+          held: {
+            sessions: heldLast(placed ?? [], sessions),
+            since: readHeldSince(body.sources ?? []),
+          },
         },
         accepted,
       );
@@ -7192,6 +7382,8 @@ export function createOpenEpicStore(
         storeApi = api;
         const mainThreadRowWatermarks = new Map<string, number>();
         const mainThreadRemovalWatermarks = new Map<string, number>();
+        /** The chats this person's own confirmed deletes named, as the worker's table keeps them. */
+        const confirmedDeletedChatKeys = new Set<string>();
         const mainThreadOwnerChatWatermarks = new Map<string, number>();
         let mainThreadEvictedByKey = new Map<
           string,
@@ -7264,6 +7456,15 @@ export function createOpenEpicStore(
             mainThreadEvictedByKey = admitted;
           },
         };
+        /** Whether a removal or a newer copy of the row `key` came before this one. */
+        const isSupersededCopy = (key: string, rank: number): boolean => {
+          const removedRank = mainThreadRemovalWatermarks.get(key);
+          const heldRank = mainThreadRowWatermarks.get(key);
+          return (
+            (removedRank !== undefined && rank <= removedRank) ||
+            (heldRank !== undefined && rank < heldRank)
+          );
+        };
         const mainThreadRowsPatch = <
           TRow extends Pick<
             CompatibleChatRecordSummary,
@@ -7321,10 +7522,8 @@ export function createOpenEpicStore(
             // rules, including a separate fence for in-flight stream writes.
             onListedRow?.(row, key);
             const rank = chatRecordWatermarkRank(row.ownerEpoch);
-            const removedRank = mainThreadRemovalWatermarks.get(key);
-            if (removedRank !== undefined && rank <= removedRank) continue;
+            if (isSupersededCopy(key, rank)) continue;
             const heldRank = mainThreadRowWatermarks.get(key);
-            if (heldRank !== undefined && rank < heldRank) continue;
             if (heldRank !== rank) {
               mainThreadRowWatermarks.set(key, rank);
               noteMainThreadOwnerChatWatermark(
@@ -7395,6 +7594,39 @@ export function createOpenEpicStore(
             kind: "apply-chat-records",
             payload: { records, issuedAtSeq },
           });
+        };
+        const sendUnlistedRows = (change: UnlistedChatRows): void => {
+          const { read, kept, ended } = change;
+          if (read.length + kept.length + ended.length === 0) return;
+          chatCreationInputSeq += 1;
+          runtime.command({
+            kind: "apply-unlisted-chat-rows",
+            payload: { change },
+          });
+        };
+        /** What this thread keeps beside the record table, without `ended`. */
+        const endedRowsPatch = (
+          ended: readonly ChatRowIdentity[],
+        ): Partial<OpenEpicState> => {
+          if (ended.length === 0) return {};
+          const current = get();
+          const heads = chatRecordBatch(current.chatRecordHeads);
+          const starters = chatRecordBatch(current.chatRecordStarters);
+          const modes = chatRecordBatch(
+            current.chatRecordInitialPermissionModes,
+          );
+          for (const { ownerUserId, originHostId, chatId } of ended) {
+            const key = chatRecordKey(ownerUserId, originHostId, chatId);
+            heads.write(key, undefined);
+            starters.write(key, undefined);
+            modes.write(key, undefined);
+            mainThreadRowWatermarks.delete(key);
+          }
+          return {
+            chatRecordHeads: heads.result(),
+            chatRecordStarters: starters.result(),
+            chatRecordInitialPermissionModes: modes.result(),
+          };
         };
         return {
           epicId,
@@ -7908,9 +8140,25 @@ export function createOpenEpicStore(
               ...metadata,
             });
             chatRecordListAnswerSequence.setState(snapshot.answerSequence);
+            const { kept, ended } = snapshot;
+            sendUnlistedRows({ read: [], kept, ended });
             sendChatRecords(rows, snapshot.issuedAtSeq);
             const applied = get();
+            const held = applied.chatRecordRefs;
+            const { chatRecordRefs: listed = held } = chatRecordRefsPatch(
+              applied,
+              rows,
+              {
+                issuedAtSeq: refsIssuedAtSeq,
+                publicIdStated,
+                askedForViewer,
+              },
+              refs,
+            );
+            // One write, so the rows kept are never seen missing.
+            const next = chatRecordRefsBesideList(listed, held, kept, ended);
             writeStatePatch({
+              ...endedRowsPatch(ended),
               ...chatRecordEvictionsPatch(
                 applied,
                 applied.evictedChatIds === current.evictedChatIds
@@ -7919,16 +8167,7 @@ export function createOpenEpicStore(
                 evictionWatermarks,
                 "already-admitted",
               ),
-              ...chatRecordRefsPatch(
-                applied,
-                rows,
-                {
-                  issuedAtSeq: refsIssuedAtSeq,
-                  publicIdStated,
-                  askedForViewer,
-                },
-                refs,
-              ),
+              ...(next === held ? {} : { chatRecordRefs: next }),
             });
           },
           applyChatRecordTouches: (patches) => {
@@ -7972,7 +8211,56 @@ export function createOpenEpicStore(
             );
             chatRecordListAnswerSequence.setState(answerSequence);
           },
+          refusesChatRow: ({
+            ownerUserId,
+            originHostId,
+            chatId,
+            ownerEpoch,
+          }) => {
+            const key = chatRecordKey(ownerUserId, originHostId, chatId);
+            return (
+              ownerEpoch === null ||
+              confirmedDeletedChatKeys.has(key) ||
+              isSupersededCopy(key, chatRecordWatermarkRank(ownerEpoch))
+            );
+          },
+          applyChatRowsReadById: (brought, ended) => {
+            const read = brought.filter((row) => !get().refusesChatRow(row));
+            if (read.length === 0 && ended.length === 0) return;
+            writeStatePatch(endedRowsPatch(ended));
+            const current = get();
+            const { chatRecordRefs } = current;
+            writeStatePatch({
+              ...mainThreadRowsPatch(current, read, null),
+              chatRecordRefs: read.reduce(
+                (refs, { ownerEpoch, ...row }) =>
+                  ownerEpoch === null
+                    ? refs
+                    : applyChatRecordRefUpsert(
+                        refs,
+                        { ...row, ownerEpoch },
+                        row.publicId !== null,
+                      ),
+                chatRecordRefsBesideList(
+                  chatRecordRefs,
+                  chatRecordRefs,
+                  [],
+                  ended,
+                ),
+              ),
+            });
+            sendUnlistedRows({ read, kept: [], ended });
+          },
           applyConfirmedChatMutation: (mutation) => {
+            if (mutation.kind === "remove") {
+              confirmedDeletedChatKeys.add(
+                chatRecordKey(
+                  mutation.ownerUserId,
+                  mutation.originHostId,
+                  mutation.chatId,
+                ),
+              );
+            }
             chatCreationInputSeq += 1;
             runtime.command({
               kind: "apply-confirmed-chat-mutation",

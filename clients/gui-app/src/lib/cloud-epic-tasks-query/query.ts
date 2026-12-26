@@ -477,7 +477,7 @@ export function fetchHostLocalHistoryPageByHostId(
   ).then((contribution) => {
     // These readers ask one host what it holds, so a host that could not
     // answer is their failure, not an empty answer: the reconciler then
-    // closes nothing, and Home reports its coverage as partial.
+    // closes nothing.
     if (contribution.kind === "absent") {
       throw new HostLocalHistoryUnavailableError();
     }

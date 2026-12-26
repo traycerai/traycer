@@ -10,7 +10,9 @@ import {
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
   browserSessionsServerFrameV24Schema,
+  BROWSER_SESSIONS_TYPED_ADDRESS_LOGINS_MINOR,
   projectBrowserSessionsClientFrameToV212,
+  projectBrowserSessionsClientFrameToV214,
   projectBrowserSessionsClientFrameToV22,
   projectBrowserSessionsClientFrameToV23,
   projectBrowserSessionsClientFrameToV24,
@@ -159,6 +161,14 @@ export class BrowserSessionsStreamClient {
     return this.supportsV2Minor(7);
   }
 
+  /**
+   * Whether this session negotiated `browser.sessions@2.15`, so the home
+   * answers `electronTabSeedRequest`. `false` until the handshake settles.
+   */
+  supportsTypedAddressLogins(): boolean {
+    return this.supportsV2Minor(BROWSER_SESSIONS_TYPED_ADDRESS_LOGINS_MINOR);
+  }
+
   sendRemotePartitionCookiesSnapshot(
     snapshot: BrowserRemotePartitionCookiesSnapshot,
   ): boolean {
@@ -250,6 +260,10 @@ export class BrowserSessionsStreamClient {
 
   supportsPhoneDensity(): boolean {
     return this.supportsV2Minor(BROWSER_SESSIONS_PHONE_DENSITY_MINOR);
+  }
+
+  supportsNativePictures(): boolean {
+    return this.servesV2Minor(16);
   }
 
   supportsDesktopTouch(): boolean {
@@ -348,25 +362,33 @@ export class BrowserSessionsStreamClient {
         });
       return;
     }
-    const wire = this.servesV2Minor(BROWSER_SESSIONS_PERSON_USE_MINOR)
+    if (
+      (frame.kind === "nativePictureResult" ||
+        frame.kind === "resizedEmbeds") &&
+      !this.supportsNativePictures()
+    )
+      return;
+    const wire = this.servesV2Minor(BROWSER_SESSIONS_TYPED_ADDRESS_LOGINS_MINOR)
       ? frame
-      : this.servesV2Minor(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR)
-        ? projectBrowserSessionsClientFrameToV212(frame)
-        : this.servesV2Minor(9)
-          ? projectBrowserSessionsClientFrameToV29(frame)
-          : this.servesV2Minor(8)
-            ? projectBrowserSessionsClientFrameToV28(frame)
-            : this.servesV2Minor(7)
-              ? projectBrowserSessionsClientFrameToV27(frame)
-              : this.servesV2Minor(6)
-                ? projectBrowserSessionsClientFrameToV26(frame)
-                : this.servesV2Minor(5)
-                  ? projectBrowserSessionsClientFrameToV25(frame)
-                  : this.servesV2Minor(4)
-                    ? projectBrowserSessionsClientFrameToV24(frame)
-                    : this.servesV2Minor(3)
-                      ? projectBrowserSessionsClientFrameToV23(frame)
-                      : projectBrowserSessionsClientFrameToV22(frame);
+      : this.servesV2Minor(BROWSER_SESSIONS_PERSON_USE_MINOR)
+        ? projectBrowserSessionsClientFrameToV214(frame)
+        : this.servesV2Minor(BROWSER_SESSIONS_DESKTOP_TOUCH_MINOR)
+          ? projectBrowserSessionsClientFrameToV212(frame)
+          : this.servesV2Minor(9)
+            ? projectBrowserSessionsClientFrameToV29(frame)
+            : this.servesV2Minor(8)
+              ? projectBrowserSessionsClientFrameToV28(frame)
+              : this.servesV2Minor(7)
+                ? projectBrowserSessionsClientFrameToV27(frame)
+                : this.servesV2Minor(6)
+                  ? projectBrowserSessionsClientFrameToV26(frame)
+                  : this.servesV2Minor(5)
+                    ? projectBrowserSessionsClientFrameToV25(frame)
+                    : this.servesV2Minor(4)
+                      ? projectBrowserSessionsClientFrameToV24(frame)
+                      : this.servesV2Minor(3)
+                        ? projectBrowserSessionsClientFrameToV23(frame)
+                        : projectBrowserSessionsClientFrameToV22(frame);
     if (wire !== null) this.session.sendClientFrame(wire, null);
   }
 

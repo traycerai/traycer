@@ -107,6 +107,8 @@ vi.mock("@/lib/registries/epic-session-controller", () => ({
   getEpicSessionController: () => ({
     readTabSnapshot: () => sessionSnapshotStore.read(),
     subscribe: sessionSnapshotStore.subscribe,
+    // Called as the settings route's bot window loads.
+    syncOpenTabs: () => undefined,
   }),
 }));
 
@@ -228,6 +230,14 @@ vi.mock("@/components/layout/bridges/notification-emission-controller", () => ({
 // other shell bridges.
 vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
   VisibleScreenPublisher: () => null,
+}));
+// Always mounted by RootComponent too, and it takes connector links from the
+// runner host this harness does not build.
+vi.mock("@/components/layout/bridges/connector-link-bridge", () => ({
+  ConnectorLinkBridge: () => null,
+}));
+vi.mock("@/components/connector-app-link-host", () => ({
+  ConnectorAppLinkHost: () => null,
 }));
 vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
   useAppIconBadge: () => undefined,

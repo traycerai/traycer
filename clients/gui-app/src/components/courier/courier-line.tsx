@@ -1,6 +1,8 @@
 import { use, type ReactNode } from "react";
 import { CourierBotExchangeLine } from "@/components/courier/courier-bot-exchange-line";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
+import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
+import { courierConnectorLineOf } from "@/components/courier/courier-connector-lines";
 import { CourierDocumentsLine } from "@/components/courier/courier-documents-line";
 import { courierDocumentsOf } from "@/components/courier/courier-documents";
 import { courierLineFindUnitId } from "@/components/courier/courier-find-units";
@@ -10,9 +12,11 @@ import {
 } from "@/components/courier/courier-skills";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierChatIdContext } from "@/components/courier/courier-thread-context";
+import { ConnectorPlaceLine } from "@/components/chat/segments/connector-place-line";
 import { SkillsLine } from "@/components/chat/segments/skills-line";
 import type { AcceptedProposal } from "@/components/chat/segments/skill-change-standing";
 import { WorkerSkillChangesContext } from "@/components/chat/worker-skill-changes-context";
+import { courierPlaceOf } from "@/components/courier/courier-places";
 import { useWorkerSkillChangesReadAt } from "@/hooks/skill-store/use-worker-skill-changes";
 import { useServerClockSkew } from "@/lib/clock/use-server-clock-skew";
 
@@ -33,6 +37,13 @@ export function CourierLine(props: {
   if (documents !== null)
     return (
       <CourierDocumentsLine lineId={props.item.id} documents={documents} />
+    );
+  const place = courierPlaceOf(props.item);
+  if (place !== null) return <ConnectorPlaceLine line={place} />;
+  const connectorLine = courierConnectorLineOf(props.item);
+  if (connectorLine !== null)
+    return (
+      <CourierConnectorLine segmentId={props.item.id} line={connectorLine} />
     );
   const skillChanges = courierSkillChangesOf(props.item);
   return skillChanges === null ? null : (

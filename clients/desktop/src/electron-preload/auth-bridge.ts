@@ -70,6 +70,8 @@ import type {
   SandboxVersionPolicyFetchResult,
   UpdateHostVersionPolicyFetchResult,
   UpdateHostVersionPolicyInput,
+  VoiceAnswerFetchResult,
+  VoiceAnswerRequest,
   VoiceAvailabilityFetchResult,
   VoiceSessionEndFetchResult,
   VoiceSessionIndicator,
@@ -255,6 +257,11 @@ export interface AuthBridgeSurface {
     bearerToken: string,
     request: VoiceSessionMintRequest,
   ): Promise<VoiceSessionMintFetchResult>;
+  answerVoiceCard(
+    bearerToken: string,
+    voiceSessionId: string,
+    request: VoiceAnswerRequest,
+  ): Promise<VoiceAnswerFetchResult>;
   endVoiceSession(
     bearerToken: string,
     voiceSessionId: string,
@@ -570,6 +577,14 @@ export function buildAuthBridge(): AuthBridgeSurface {
         bearerToken,
         request,
       ) as Promise<VoiceSessionMintFetchResult>,
+
+    answerVoiceCard: (bearerToken, voiceSessionId, request) =>
+      invokeRunnerHost(
+        RunnerHostInvoke.answerVoiceCard,
+        bearerToken,
+        voiceSessionId,
+        request,
+      ) as Promise<VoiceAnswerFetchResult>,
 
     endVoiceSession: (bearerToken, voiceSessionId) =>
       invokeRunnerHost(

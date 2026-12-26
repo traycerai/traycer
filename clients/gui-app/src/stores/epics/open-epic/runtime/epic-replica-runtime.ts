@@ -18,7 +18,10 @@ import {
   type GrantedPermissionRole,
 } from "@traycer/protocol/common/permission-role";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import type {
+  ConfirmedChatMutation,
+  UnlistedChatRows,
+} from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
  * Coordinates the task's status, record and requested artifact-body lanes.
  * Publish their coupled transitions in one delivery batch so a renderer
@@ -287,6 +290,7 @@ export interface EpicReplicaRuntime {
   markChatRecordListNotAuthoritative(): void;
   applyChatRecordDeltas(deltas: readonly ChatRecordDelta[]): void;
   applyConfirmedChatMutation(mutation: ConfirmedChatMutation): void;
+  applyUnlistedChatRows(change: UnlistedChatRows): void;
   republishRecordsForCurrentUser(): void;
   /**
    * Re-run the projection because the VIEWER changed, not because the doc did.
@@ -2647,6 +2651,9 @@ export function createEpicReplicaRuntime(
     applyConfirmedChatMutation: (mutation) => {
       records.applyConfirmedChatMutation(mutation);
     },
+    applyUnlistedChatRows: (change) => {
+      records.applyUnlistedChatRows(change);
+    },
     applyChatRecordDeltas: (deltas) => {
       records.applyChatRecordDeltas(deltas);
     },
@@ -2854,6 +2861,7 @@ export function createEpicReplicaRuntime(
       artifactId,
       docGuid,
       sessions,
+      heldSince,
     }) => {
       const readReceipts = () =>
         disposed || transportDetached || installedArm !== "lanes"
@@ -2865,12 +2873,14 @@ export function createEpicReplicaRuntime(
         artifactId,
         docGuid,
         sessions,
+        heldSince,
       );
       // An answer says what one opening of the document holds. Another opening
       // reads again.
       if (readReceipts() !== asked) return { records: [] };
       return {
         records: [...asked, ...answer.records],
+        ...(answer.opening === undefined ? {} : { opening: answer.opening }),
         ...(answer.askAgain === true ? { askAgain: true as const } : {}),
         ...(answer.unreadableEntry === true
           ? { unreadableEntry: true as const }

@@ -152,6 +152,7 @@ const ARRANGEMENT_FIELDS: ReadonlyArray<keyof LayoutArrangement> = [
   "sidebarSide",
   "sidebarStartCollapsed",
   "taskTitleActions",
+  "sideTabView",
   "taskTabLayout",
   "highlightUnread",
   "readingWidth",
@@ -250,6 +251,10 @@ export function resolvePersistedArrangement(value: unknown): LayoutArrangement {
         ? stored.sidebarStartCollapsed
         : DEFAULT_ARRANGEMENT.sidebarStartCollapsed,
     taskTitleActions: persistedTaskTitleActions(stored.taskTitleActions),
+    sideTabView:
+      stored.sideTabView === "tabs" || stored.sideTabView === "bots"
+        ? stored.sideTabView
+        : DEFAULT_ARRANGEMENT.sideTabView,
     taskTabLayout: persistedTaskTabLayout(
       stored.taskTabLayout,
       DEFAULT_ARRANGEMENT.taskTabLayout,
@@ -316,6 +321,9 @@ function claimCluster(
  * The canonical sequence is built PER CLUSTER and per resolve: using the
  * default cluster list directly would put back a region the user deliberately
  * moved to the other side.
+ *
+ * Call goes to the end instead of beside a neighbour: it stands directly before
+ * Send, wherever the person moved the microphone it follows by default.
  */
 function resolveToolbarSide(
   stored: ReadonlyArray<ToolbarRegionId>,
@@ -326,7 +334,10 @@ function resolveToolbarSide(
     (id) =>
       stored.includes(id) || (missing.includes(id) && defaults.includes(id)),
   );
-  return mergeOrder(stored, canonical);
+  const order = mergeOrder(stored, canonical);
+  return canonical.includes("call") && !stored.includes("call")
+    ? [...order.filter((id) => id !== "call"), "call"]
+    : order;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

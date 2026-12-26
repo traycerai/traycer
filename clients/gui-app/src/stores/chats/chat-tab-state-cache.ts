@@ -1,3 +1,5 @@
+import { chatViewPersistenceIdentity } from "./chat-tab-persistence-key";
+import { forgetChatScreens, forgetDrawnScreens } from "./drawn-screen";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
   deleteReadingPositionViews,
@@ -561,12 +563,23 @@ export function promoteChatTabStateToDurable(
 }
 
 export function evictChatTabState(keys: ReadonlyArray<string>): void {
+  forgetDrawnScreens(keys);
+  forgetDrawnScreens(
+    keys.map(
+      (tileInstanceId) =>
+        chatViewPersistenceIdentity(
+          { tileInstanceId, chatId: "", epicId: "" },
+          true,
+        ).tileInstanceId,
+    ),
+  );
   deleteReadingPositionViews(keys);
 }
 
 export function evictChatTabStateForChat(
   identity: Pick<ChatTabPersistenceIdentity, "epicId" | "chatId">,
 ): void {
+  forgetChatScreens(identity.epicId, identity.chatId);
   deleteReadingPositionsForContent(
     readingPositionIdentityForChat({
       ...identity,
@@ -576,5 +589,6 @@ export function evictChatTabStateForChat(
 }
 
 export function evictChatTabStateForEpic(epicId: string): void {
+  forgetChatScreens(epicId, null);
   deleteReadingPositionsForEpic(epicId);
 }

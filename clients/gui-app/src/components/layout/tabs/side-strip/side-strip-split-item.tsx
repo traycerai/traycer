@@ -120,11 +120,13 @@ export function SideSplitItem(
     memberTab(item.left),
     focusedSide === "left",
     leftSection,
+    "chevron",
   );
   const rightGroup = useStripTaskGroup(
     memberTab(item.right),
     focusedSide === "right",
     rightSection,
+    "chevron",
   );
   const leftLabel = useSplitMemberLabel(item.left);
   const rightLabel = useSplitMemberLabel(item.right);

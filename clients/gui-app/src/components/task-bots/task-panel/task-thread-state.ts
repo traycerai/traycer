@@ -54,12 +54,18 @@ export function newestStartedFirst(
  * An approval can be for any tool the bot calls, and the prompt's record does
  * not say which, so its word stays true for all of them.
  */
-const NEEDS_YOU_ASK = {
+const NEEDS_YOU_ASK: Readonly<Record<NeedsYouReason, string>> = {
   approval: "approve an action",
   reply: "a question",
   secret: "approve a secret",
-  request: "a request",
-} as const;
+  credits: "add credits",
+  sign_in: "sign in again",
+  access_ended: "reconnect a service",
+  permissions: "allow new permissions",
+  removed: "add it again",
+  approved: "finish adding it",
+  turned_down: "request turned down",
+};
 
 /** What a bot waiting on the person asks of them: "a question". */
 export function needsYouAsk(reason: NeedsYouReason): string {
@@ -70,6 +76,14 @@ export function needsYouAsk(reason: NeedsYouReason): string {
 export interface BotActivityParts {
   readonly word: string;
   readonly detail: string | null;
+}
+
+/** Whether another mark already says all a resting "Idle" would. */
+export function idleIsSaid(
+  activity: BotActivityParts,
+  otherMark: boolean,
+): boolean {
+  return otherMark && activity.word === "Idle";
 }
 
 /**

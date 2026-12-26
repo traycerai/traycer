@@ -22,6 +22,12 @@ export type CommGraphEvent = EpicCommunicationGraphEvent & {
   readonly historicalUpload?: boolean;
 };
 
+/** The two ends of a row, by the log's own sender and receiver. */
+export type CommGraphEventEnds = Pick<
+  CommGraphEvent,
+  "senderAgentId" | "receiverAgentId"
+>;
+
 export interface CommGraphEventDirection {
   readonly fromAgentId: string | null;
   readonly toAgentId: string | null;
@@ -37,17 +43,18 @@ export interface CommGraphEventDirection {
  * ownership fields.
  */
 export function commGraphEventDirection(
-  event: CommGraphEvent,
+  kind: CommGraphEvent["kind"],
+  ends: CommGraphEventEnds,
 ): CommGraphEventDirection {
-  if (event.kind === "a2a_notice") {
+  if (kind === "a2a_notice") {
     return {
-      fromAgentId: event.receiverAgentId,
-      toAgentId: event.senderAgentId,
+      fromAgentId: ends.receiverAgentId,
+      toAgentId: ends.senderAgentId,
     };
   }
   return {
-    fromAgentId: event.senderAgentId,
-    toAgentId: event.receiverAgentId,
+    fromAgentId: ends.senderAgentId,
+    toAgentId: ends.receiverAgentId,
   };
 }
 

@@ -9,6 +9,7 @@ import {
   ACCESS_REGION,
   ATTACH_IMAGE_REGION,
   BACKGROUND_REGION,
+  CALL_REGION,
   CHANGED_FILES_REGION,
   MIC_REGION,
   MODEL_REGION,
@@ -34,10 +35,7 @@ import {
   RESOURCE_MONITOR_REGION,
   USAGE_LIMITS_REGION,
 } from "@/components/layout-editor/regions/status-bar-regions";
-import {
-  HOME_TAB_REGION,
-  TRACY_TAB_REGION,
-} from "@/components/layout-editor/regions/top-bar-regions";
+import { TRACY_TAB_REGION } from "@/components/layout-editor/regions/top-bar-regions";
 import type { RegionId } from "@/lib/layout/region-id";
 
 /**
@@ -59,7 +57,6 @@ import type { RegionId } from "@/lib/layout/region-id";
 export const LAYOUT_REGIONS: {
   readonly [K in RegionId]: LayoutRegion<K>;
 } = {
-  homeTab: HOME_TAB_REGION,
   tracyTab: TRACY_TAB_REGION,
   usageLimits: USAGE_LIMITS_REGION,
   resourceMonitor: RESOURCE_MONITOR_REGION,
@@ -80,6 +77,7 @@ export const LAYOUT_REGIONS: {
   access: ACCESS_REGION,
   model: MODEL_REGION,
   mic: MIC_REGION,
+  call: CALL_REGION,
   railBots: RAIL_BOTS_REGION,
   railTerminals: RAIL_TERMINALS_REGION,
   railBrowsers: RAIL_BROWSERS_REGION,

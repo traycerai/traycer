@@ -22,7 +22,6 @@ import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   getLayoutSnapshot,
-  isHomeTabEnabled,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { migrateLayoutPersistedState } from "@/stores/layout/layout-persisted";
@@ -213,7 +212,7 @@ describe("useLayoutStore", () => {
       });
       const arrangementBefore = getLayoutSnapshot().arrangement;
       store.setRegionValues("mic", { shown: "hidden" });
-      store.setRegionValues("homeTab", { shown: "shown" });
+      store.setRegionValues("timestamps", { shown: "hidden" });
 
       useLayoutStore.getState().applyPreset("compact");
 
@@ -330,7 +329,7 @@ describe("useLayoutStore", () => {
       const { arrangement } = getLayoutSnapshot();
 
       expect(arrangement.toolbarLeft).toEqual(["attachImage", "access"]);
-      expect(arrangement.toolbarRight).toEqual(["model", "mic"]);
+      expect(arrangement.toolbarRight).toEqual(["model", "mic", "call"]);
     });
   });
 
@@ -387,7 +386,7 @@ describe("useLayoutStore", () => {
           model: { style: "bars" },
           mic: { shown: "sideways" },
           nowhere: { shown: "hidden" },
-          homeTab: { shown: "shown" },
+          timestamps: { shown: "hidden" },
         },
         arrangement: DEFAULT_ARRANGEMENT,
       });
@@ -395,7 +394,7 @@ describe("useLayoutStore", () => {
       expect(getLayoutSnapshot().basePreset).toBe("compact");
       expect(getLayoutSnapshot().overrides).toEqual({
         model: { style: "bars" },
-        homeTab: { shown: "shown" },
+        timestamps: { shown: "hidden" },
       });
       expect(changeCount(getLayoutSnapshot())).toBe(1);
     });
@@ -685,10 +684,50 @@ describe("useLayoutStore", () => {
       expect(snapshot.overrides).toEqual({});
     });
 
+    it.each([
+      {
+        record: "stored before Call existed, the microphone moved first",
+        stored: ["mic", "model"],
+        overrides: {},
+        right: ["mic", "model", "call"],
+        call: "shown",
+      },
+      {
+        record: "stored before Call existed, in the default order",
+        stored: ["model", "mic"],
+        overrides: {},
+        right: ["model", "mic", "call"],
+        call: "shown",
+      },
+      {
+        record: "with Call moved first and hidden",
+        stored: ["call", "model", "mic"],
+        overrides: { call: { shown: "hidden" } },
+        right: ["call", "model", "mic"],
+        call: "hidden",
+      },
+    ])(
+      "places Call in the toolbar of a record $record",
+      async ({ stored, overrides, right, call }) => {
+        await rehydrateFrom({
+          basePreset: "default",
+          overrides,
+          arrangement: { ...DEFAULT_ARRANGEMENT, toolbarRight: stored },
+        });
+
+        const snapshot = getLayoutSnapshot();
+        expect(snapshot.arrangement.toolbarRight).toEqual(right);
+        expect(
+          effectiveLayoutValues(snapshot.basePreset, snapshot.overrides).call
+            .shown,
+        ).toBe(call);
+      },
+    );
+
     it("takes another window's write through the storage event", async () => {
       writeLayoutRecord({
         basePreset: "detailed",
-        overrides: { homeTab: { shown: "shown" } },
+        overrides: { timestamps: { shown: "hidden" } },
         arrangement: DEFAULT_ARRANGEMENT,
       });
 
@@ -696,7 +735,7 @@ describe("useLayoutStore", () => {
       await Promise.resolve();
 
       expect(getLayoutSnapshot().basePreset).toBe("detailed");
-      expect(isHomeTabEnabled()).toBe(true);
+      expect(getLayoutSnapshot().overrides.timestamps?.shown).toBe("hidden");
     });
   });
 });
@@ -720,7 +759,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
     for (const order of ["layout-first", "owners-first"] as const) {
       reset();
       writeSettingsRecord({
-        homeTabEnabled: true,
         contextIndicatorStyle: "ring",
         taskTabLayout: "shrink",
         pinContextUsageBreakdown: true,
@@ -755,7 +793,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
       const state = module.useLayoutStore.getState();
 
       expect(state.overrides, order).toEqual({
-        homeTab: { shown: "shown" },
         contextUsage: {
           style: "ring",
           pinBreakdown: true,
@@ -918,7 +955,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
     writeSettingsRecord({
       chatTurnMinimapSide: "right",
       taskTabLayout: DEFAULT_ARRANGEMENT.taskTabLayout,
-      homeTabEnabled: false,
       contextIndicatorStyle: "text",
       pinContextUsageBreakdown: PRESET_VALUES.default.contextUsage.pinBreakdown,
       pinnedContextBreakdownFields: [...CONTEXT_USAGE_ROW_KEYS],
@@ -1064,7 +1100,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       1,
     );
     writeSettingsRecord({
-      homeTabEnabled: true,
       contextIndicatorStyle: "ring",
       taskTabLayout: "shrink",
       pinContextUsageBreakdown: true,
@@ -1099,7 +1134,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
   }
 
   const EXPECTED_OVERRIDES = {
-    homeTab: { shown: "shown" },
     // The bar is off, so the reading is the percent alone.
     usageLimits: { reset: false, amount: "remaining", readingStyle: "percent" },
     // Header placement: the sidebar chips (cpu) were the only metrics this
@@ -1338,7 +1372,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       1,
     );
     writeSettingsRecord({
-      homeTabEnabled: false,
       contextIndicatorStyle: "text",
       taskTabLayout: "scroll",
       pinContextUsageBreakdown: false,

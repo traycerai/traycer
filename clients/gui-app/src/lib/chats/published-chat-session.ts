@@ -352,6 +352,8 @@ export function publishedChatSessionState(
     messages: input.conversion.messages,
     events: input.conversion.events,
     messageDelivery: null,
+    restoringWithdrawnMessageId: null,
+    restoringWithdrawnOrigin: null,
     unacknowledgedDeliveryRestore: null,
     queue: { status: "idle", items: [] },
     // A copy has no live host stream, so no managed commands can ever arrive.
@@ -568,6 +570,7 @@ export function publishedChatSessionState(
     peekSetupFailedRestoration: () => null,
     peekMessageDeliveryRestoration: () => null,
     settleMessageDeliveryRestoration: () => undefined,
+    releaseMessageDeliveryRestoreHold: () => undefined,
     bindComposerRestoreTarget: () => () => undefined,
     draftRestoreClaim: () => null,
     setCurrentComposerSettings: () => undefined,

@@ -207,6 +207,7 @@ export type EpicMigrationEvent =
       readonly step: EpicMigrationPhase;
       readonly chunksDone: number;
       readonly chunksTotal: number;
+      readonly waitingFor?: "removal";
     }
   | { readonly phase: "failed"; readonly reason: string }
   | { readonly phase: "not-allowed" };

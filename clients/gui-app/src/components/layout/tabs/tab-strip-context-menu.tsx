@@ -9,17 +9,13 @@ import {
   useEpicSessionHostIdForEpic,
 } from "@/lib/registries/epic-session-registry";
 import { useOptionalHostClient } from "@/lib/host";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import {
   readServingTierHostId,
   useAppServingDecision,
 } from "@/lib/host/app-serving-decision";
-import {
-  useCallback,
-  useId,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { useTabRecovery } from "@/lib/tab-recovery/use-tab-recovery";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { useShownChord } from "@/stores/settings/keybinding-store";
@@ -28,6 +24,7 @@ import {
   CopyPlus,
   ExternalLink,
   Maximize2,
+  PanelLeft,
   PanelLeftClose,
   PanelRightClose,
   Pencil,
@@ -51,11 +48,14 @@ import {
 import {
   ContextMenuContent,
   ContextMenuItem,
-  ContextMenuLabel,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuRadioGroup,
   ContextMenuRadioItem,
   ContextMenuSeparator,
 } from "@/components/ui/context-menu";
+import { CustomizeLayoutMenuItem } from "@/components/layout-editor/customize-layout-menu-item";
 import { LayoutRegionContextMenuWithItems } from "@/components/layout-editor/region-quick-verbs";
 import { writeArrangementField } from "@/lib/layout/arrangement-gestures";
 import { TAB_STRIP_PLACEMENT_OPTIONS } from "@/components/layout-editor/regions/region-grammar";
@@ -540,7 +540,10 @@ export function TabContextMenuContent(
   } = props;
   const preservedOrphan = usePreservedOrphanSession(tab);
 
-  const showDuplicate = tab.canDuplicate;
+  const isAssistantTask = useIsAssistantTask(
+    tab.kind === "epic" ? tab.epicId : null,
+  );
+  const showDuplicate = tab.canDuplicate && !isAssistantTask;
   // Its task may exist by now, and only this window learns of it.
   const messageSent = useStartPageSent(tab.kind === "draft" ? tab.id : null);
   const showOpenInNewWindow = tab.canOpenInNewWindow && !messageSent;
@@ -616,7 +619,8 @@ export function TabContextMenuContent(
       {showOpenInNewWindow ? <ContextMenuSeparator /> : null}
       <TabSplitMenuItems tab={tab} onSplitCommand={onSplitCommand} />
       <ContextMenuSeparator />
-      <TabStripPlacementMenuItems />
+      <TabPlacementSubmenu />
+      <CustomizeLayoutMenuItem target={null} />
       <ContextMenuSeparator />
       {/* The collapsed rail tile draws no hover ×, so for it this item is the
           only pointer close. Offered everywhere so the menu reads the same in
@@ -689,48 +693,42 @@ function CloseTabsAfterMenuItem(props: { readonly tab: HeaderTab }): ReactNode {
   );
 }
 
-/**
- * Where the task tabs sit - Top, Left or Right - as one radio group headed
- * "Tabs", shared by a task tab's menu and Home's.
- *
- * It reads the STORED placement, not the effective one, because it describes
- * the layout rather than this window. The write is a recorded gesture: a plain
- * layout write at rest, and one Undo step that Discard takes back while the
- * layout editor is open. In a session only Home's menu can open, because the
- * edit firewall swallows a right-click on a task tab, which is not a region.
- * The caller draws the separators around it.
- */
-function TabStripPlacementMenuItems(): ReactNode {
+function TabPlacementSubmenu(): ReactNode {
+  // The menu edits the saved layout even when the window overrides placement.
   const placement = useArrangementValue("tabStripPlacement");
-  const labelId = useId();
   return (
-    <>
-      <ContextMenuLabel id={labelId}>Tabs</ContextMenuLabel>
-      <ContextMenuRadioGroup value={placement} aria-labelledby={labelId}>
-        {TAB_STRIP_PLACEMENT_OPTIONS.map((option) => (
-          <ContextMenuRadioItem
-            key={option.value}
-            value={option.value}
-            data-testid={`tab-strip-placement-${option.value}`}
-            onSelect={() => {
-              writeArrangementField("tabStripPlacement", option.value);
-            }}
-          >
-            {option.label}
-          </ContextMenuRadioItem>
-        ))}
-      </ContextMenuRadioGroup>
-    </>
+    <ContextMenuSub>
+      <ContextMenuSubTrigger>
+        <PanelLeft aria-hidden />
+        Tabs Placement
+      </ContextMenuSubTrigger>
+      <ContextMenuSubContent>
+        <ContextMenuRadioGroup value={placement} aria-label="Tabs Placement">
+          {TAB_STRIP_PLACEMENT_OPTIONS.map((option) => (
+            <ContextMenuRadioItem
+              key={option.value}
+              value={option.value}
+              data-testid={`tab-strip-placement-${option.value}`}
+              onSelect={() => {
+                writeArrangementField("tabStripPlacement", option.value);
+              }}
+            >
+              {option.label}
+            </ContextMenuRadioItem>
+          ))}
+        </ContextMenuRadioGroup>
+      </ContextMenuSubContent>
+    </ContextMenuSub>
   );
 }
 
 /**
- * The right-click menu of Home and of Tracy: the row's own layout verbs, the
+ * The right-click menu of Tracy: the row's own layout verbs, the
  * tabs' placement, then the way into the layout editor on that row - the
  * region menu every other piece of chrome has, with the placement group added.
  */
 export function FixedTabContextMenu(props: {
-  readonly regionId: "homeTab" | "tracyTab";
+  readonly regionId: "tracyTab";
   readonly children: ReactNode;
 }): ReactNode {
   return (
@@ -738,7 +736,7 @@ export function FixedTabContextMenu(props: {
       regionId={props.regionId}
       extraItems={
         <>
-          <TabStripPlacementMenuItems />
+          <TabPlacementSubmenu />
           <ContextMenuSeparator />
         </>
       }

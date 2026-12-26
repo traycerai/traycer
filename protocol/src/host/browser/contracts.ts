@@ -2636,11 +2636,80 @@ export type BrowserSessionsServerFrameV211 = z.infer<
   typeof browserSessionsServerFrameV211Schema
 >;
 
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+const cdpRequestV212 = lazySchema(() =>
+  browserCdpRequestFrameSchema.extend({ command: browserCdpCommandSchema }),
+);
+export const browserSessionsServerFrameV212Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    browserCdpRequestFrameSchema.extend({ command: browserCdpCommandSchema }),
+    cdpRequestV212,
     ...withoutArms(browserSessionsServerFrameV211Schema.options, [
       browserCdpRequestV211FrameSchema,
+    ]),
+  ]),
+);
+
+const browserSessionsServerFrameV215Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    // Answers one `electronTabSeedRequest`, on the connection that asked. The
+    // cookies the home holds for the address's own site, as a
+    // `createElectronTab` for it would carry them; `null` when it gives none.
+    z
+      .object({
+        kind: z.literal("electronTabSeedResult"),
+        ...requestFrameFields,
+        seedStorageState: browserStorageStateSchema.nullable(),
+      })
+      .strict(),
+    ...browserSessionsServerFrameV212Schema.options,
+  ]),
+);
+// Only the desktop that is drawing this tab sees the viewer's sample. The
+// host keeps the reply and the CDP command free of image data.
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    cdpRequestV212.extend({
+      pictureStamp: z.string().min(1).max(128).optional(),
+    }),
+    z
+      .object({
+        kind: z.literal("checkNativePicture"),
+        ...requestFrameFields,
+        tabId: z.string(),
+        registrationId: z.string(),
+        remainingMs: z.number().int().positive().max(2000),
+        frameDocument: z
+          .object({
+            captureGeneration: z.number().int().nonnegative(),
+            navigationGeneration: z.number().int().nonnegative(),
+            viewGeneration: z.number().int().nonnegative(),
+          })
+          .strict(),
+        proof: z.discriminatedUnion("kind", [
+          z
+            .object({
+              kind: z.literal("touch"),
+              bytes: z.string().min(4).max(53336),
+              resizeRevision: z.number().int().nonnegative().optional(),
+              stripBytes: z.number().int().positive().max(40000),
+              x: z.number().min(0).max(1),
+              y: z.number().min(0).max(1),
+              displayHeight: z.number().positive().max(16384),
+              seq: z.number().int().nonnegative(),
+            })
+            .strict(),
+          z
+            .object({
+              kind: z.literal("typing"),
+              miniature: z.string().min(4).max(53336),
+              documentToken: z.string().min(1).max(256),
+              targetToken: z.string().min(1).max(256),
+            })
+            .strict(),
+        ]),
+      })
+      .strict(),
+    ...withoutArms(browserSessionsServerFrameV215Schema.options, [
+      cdpRequestV212,
     ]),
   ]),
 );
@@ -2763,7 +2832,7 @@ export type BrowserSessionsClientFrameV212 = z.infer<
  */
 const justUsedField = { justUsed: z.boolean().default(false) };
 
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+export const browserSessionsClientFrameV214Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     electronTabStateFrameSchema.extend({
       // The person's last input to this page is less than a minute old. Sent
@@ -2792,6 +2861,71 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
       browserSessionsPrimaryProfileCapturedFrameV20Schema,
       browserSessionsLifecycleReadyOnDemandFrameV22Schema,
     ]),
+  ]),
+);
+
+export type BrowserSessionsClientFrameV214 = z.infer<
+  typeof browserSessionsClientFrameV214Schema
+>;
+
+// --- browser.sessions@2.15: saved logins for an address typed in a tab -----
+
+export const browserSessionsClientFrameV215Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    // The person is taking a tab of theirs to `url` from the tile, and the
+    // desktop holds the load for the home's saved logins of that site. Only on
+    // a tab this connection holds; answered with `electronTabSeedResult`.
+    z
+      .object({
+        kind: z.literal("electronTabSeedRequest"),
+        ...requestFrameFields,
+        sessionId: z.string(),
+        tabId: z.string(),
+        registrationId: z.string(),
+        url: z.string(),
+      })
+      .strict(),
+    ...browserSessionsClientFrameV214Schema.options,
+  ]),
+);
+const resizedEmbedsSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("resizedEmbeds"),
+      hasBinaryPayload: z.literal(false),
+      revision: z.number().int().nonnegative(),
+      regions: z
+        .array(
+          z
+            .object({
+              left: z.number().min(0).max(1),
+              top: z.number().min(0).max(1),
+              right: z.number().min(0).max(1),
+              bottom: z.number().min(0).max(1),
+              ready: z.boolean(),
+            })
+            .strict(),
+        )
+        .max(32),
+    })
+    .strict(),
+);
+export type BrowserResizedEmbeds = z.infer<typeof resizedEmbedsSchema>;
+
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z
+      .object({
+        kind: z.literal("nativePictureResult"),
+        ...requestFrameFields,
+        matched: z.boolean(),
+      })
+      .strict(),
+    resizedEmbedsSchema.extend({
+      tabId: z.string(),
+      registrationId: z.string(),
+    }),
+    ...browserSessionsClientFrameV215Schema.options,
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -2909,6 +3043,12 @@ function isV211OrLaterCdpCommand(
 export function projectBrowserSessionsServerFrameToV211(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV211 | null {
+  if (
+    frame.kind === "checkNativePicture" ||
+    (frame.kind === "cdpRequest" && frame.pictureStamp !== undefined) ||
+    frame.kind === "electronTabSeedResult"
+  )
+    return null;
   if (frame.kind !== "cdpRequest") return frame;
   return frame.command.kind === "cdpResolveClosedRoot"
     ? null
@@ -2918,6 +3058,12 @@ export function projectBrowserSessionsServerFrameToV211(
 export function projectBrowserSessionsServerFrameToV210(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV210 | null {
+  if (
+    frame.kind === "checkNativePicture" ||
+    (frame.kind === "cdpRequest" && frame.pictureStamp !== undefined) ||
+    frame.kind === "electronTabSeedResult"
+  )
+    return null;
   if (frame.kind === "cdpRequest") {
     return isV211OrLaterCdpCommand(frame.command)
       ? null
@@ -2936,6 +3082,12 @@ export const projectBrowserSessionsServerFrameToV29 =
 export function projectBrowserSessionsServerFrameToV28(
   live: BrowserSessionsServerFrame | BrowserSessionsServerFrameV210,
 ): BrowserSessionsServerFrameV28 | null {
+  if (
+    live.kind === "checkNativePicture" ||
+    (live.kind === "cdpRequest" && "pictureStamp" in live) ||
+    live.kind === "electronTabSeedResult"
+  )
+    return null;
   if (live.kind === "cdpRequest" && isV211OrLaterCdpCommand(live.command)) {
     return null;
   }
@@ -2994,14 +3146,27 @@ function projectSessionToV28(
     tabs: session.tabs.map(({ agentDriven: _agentDriven, ...tab }) => tab),
   };
 }
+/** A live client frame as a 2.14 peer may receive it: no `electronTabSeedRequest`. */
+export function projectBrowserSessionsClientFrameToV214(
+  frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV214 | null {
+  return frame.kind === "resizedEmbeds" ||
+    frame.kind === "nativePictureResult" ||
+    frame.kind === "electronTabSeedRequest"
+    ? null
+    : frame;
+}
+
 /**
  * A live client frame as a 2.12 or 2.13 peer may receive it: without the 2.14
  * fields. An app with no host of its own cannot say so on demand there, so it
  * reports itself ready as any other app without one does.
  */
 export function projectBrowserSessionsClientFrameToV212(
-  frame: BrowserSessionsClientFrame,
-): BrowserSessionsClientFrameV212 {
+  live: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV212 | null {
+  const frame = projectBrowserSessionsClientFrameToV214(live);
+  if (frame === null) return null;
   switch (frame.kind) {
     case "electronTabState": {
       const { inUse: _inUse, ...rest } = frame;
@@ -3031,6 +3196,7 @@ export function projectBrowserSessionsClientFrameToV29(
   live: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV29 | null {
   const frame = projectBrowserSessionsClientFrameToV212(live);
+  if (frame === null) return null;
   if (frame.kind === "electronViewportResult") {
     return frame.result.ok
       ? {
@@ -3417,6 +3583,9 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   // primary jar's.
   "remotePartitionRemovalApplied",
   "primaryProfileRemovalApplied",
+  // 2.15: the saved logins for an address typed in a tab.
+  "electronTabSeedResult",
+  "checkNativePicture",
 ] as const;
 
 export type BrowserSessionsJarServerFrame = Extract<
@@ -3686,7 +3855,7 @@ export const browserSessionsV212 = defineStreamRpcContract({
     minor: BROWSER_SESSIONS_CLOSED_ROOT_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
-  serverFrameSchema: browserSessionsServerFrameSchema,
+  serverFrameSchema: browserSessionsServerFrameV212Schema,
   clientFrameSchema: browserSessionsClientFrameV212Schema,
 });
 
@@ -3703,7 +3872,7 @@ export const browserSessionsV213 = defineStreamRpcContract({
     minor: BROWSER_SESSIONS_PAIRED_TOUCH_MINOR,
   } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
-  serverFrameSchema: browserSessionsServerFrameSchema,
+  serverFrameSchema: browserSessionsServerFrameV212Schema,
   clientFrameSchema: browserSessionsClientFrameV212Schema,
 });
 
@@ -3719,6 +3888,31 @@ export const browserSessionsV214 = defineStreamRpcContract({
     major: 2,
     minor: BROWSER_SESSIONS_PERSON_USE_MINOR,
   } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV212Schema,
+  clientFrameSchema: browserSessionsClientFrameV214Schema,
+});
+
+/**
+ * 2.15: before a desktop loads an address a person typed in a tab of theirs, it
+ * asks the home for the saved logins of that site (`electronTabSeedRequest`,
+ * `electronTabSeedResult`). Older peers load it at once, without them.
+ */
+export const BROWSER_SESSIONS_TYPED_ADDRESS_LOGINS_MINOR = 15;
+export const browserSessionsV215 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SESSIONS_TYPED_ADDRESS_LOGINS_MINOR,
+  } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV215Schema,
+  clientFrameSchema: browserSessionsClientFrameV215Schema,
+});
+
+export const browserSessionsV216 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: { major: 2, minor: 16 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
   clientFrameSchema: browserSessionsClientFrameSchema,
@@ -3998,6 +4192,18 @@ export type BrowserVideoPlaneFailureReason = z.infer<
   typeof browserVideoPlaneFailureReasonSchema
 >;
 
+const browserScreencastOfferSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("sdpOffer"),
+      ...textFrameFields,
+      negotiationId: z.number().int().nonnegative(),
+      sdp: z.string().max(1_048_576),
+      iceServers: z.array(browserScreencastIceServerSchema).default([]),
+    })
+    .strict(),
+);
+
 const browserScreencastSharedServerFrameSchemas = [
   lazySchema(() =>
     z
@@ -4165,17 +4371,7 @@ const browserScreencastSharedServerFrameSchemas = [
       })
       .strict(),
   ),
-  lazySchema(() =>
-    z
-      .object({
-        kind: z.literal("sdpOffer"),
-        ...textFrameFields,
-        negotiationId: z.number().int().nonnegative(),
-        sdp: z.string().max(1_048_576),
-        iceServers: z.array(browserScreencastIceServerSchema).default([]),
-      })
-      .strict(),
-  ),
+  browserScreencastOfferSchema,
   lazySchema(() =>
     z
       .object({
@@ -4501,7 +4697,7 @@ export const browserScreencastServerFrameV28Schema = lazySchema(() =>
  * a video round lives ends in a mark, a mark without a timestamp, or a newer
  * epoch.
  */
-export const browserScreencastServerFrameSchema = lazySchema(() =>
+const browserScreencastServerFrameV214Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastServerFrameV28Schema.options,
     z
@@ -4517,14 +4713,89 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
       .strict(),
   ]),
 );
-export type BrowserScreencastServerFrame = z.infer<
-  typeof browserScreencastServerFrameSchema
->;
+/** A replacement is scoped to one open stream and exactly one pair of rounds. */
+function relayHandoffFrame<
+  Kind extends "relayReady" | "relayCommit" | "relayPromoted" | "relayCancel",
+>(kind: Kind) {
+  return z
+    .object({
+      kind: z.literal(kind),
+      ...textFrameFields,
+      negotiationId: z.number().int().nonnegative(),
+      replacesNegotiationId: z.number().int().nonnegative(),
+    })
+    .strict();
+}
 
+const relayCommitSchema = lazySchema(() => relayHandoffFrame("relayCommit"));
+
+const browserScreencastServerFrameV215Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserScreencastOfferSchema.extend({
+      // Only for a planned relay change. Keep displaying the named peer.
+      replacesNegotiationId: z.number().int().nonnegative().optional(),
+    }),
+    ...withoutArms(browserScreencastServerFrameV214Schema.options, [
+      browserScreencastOfferSchema,
+    ]),
+    relayCommitSchema.extend({
+      // Remaining overlap before the serving relay's last-call margin.
+      catchUpMs: z.number().int().min(0).max(45_000),
+    }),
+    relayHandoffFrame("relayCancel"),
+  ]),
+);
+const videoEpoch = lazySchema(() =>
+  browserScreencastViewportEpochSchema.extend({
+    touchPictures: z.literal("video").optional(),
+  }),
+);
+const browserScreencastServerFrameV216Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    videoEpoch,
+    ...withoutArms(browserScreencastServerFrameV215Schema.options, [
+      browserScreencastViewportEpochSchema,
+    ]),
+  ]),
+);
 const browserScreencastControlIdentitySchema = {
   armEpoch: lazySchema(() => z.number().int().nonnegative()),
   seq: lazySchema(() => z.number().int().nonnegative()),
 };
+
+const typingPictureIdentity = {
+  ...browserScreencastControlIdentitySchema,
+  segment: lazySchema(() => z.number().int().positive()),
+  negotiationId: lazySchema(() => z.number().int().nonnegative()),
+};
+export const browserScreencastServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    videoEpoch.extend({ typingPictures: z.literal("video").optional() }),
+    resizedEmbedsSchema,
+    ...withoutArms(browserScreencastServerFrameV216Schema.options, [
+      videoEpoch,
+    ]),
+
+    z
+      .object({
+        kind: z.literal("typingPictureRequest"),
+        ...textFrameFields,
+        ...typingPictureIdentity,
+      })
+      .strict(),
+    z
+      .object({
+        // The original stream alone learns which input the page guard stopped.
+        kind: z.literal("typingRefused"),
+        ...textFrameFields,
+        ...browserScreencastControlIdentitySchema,
+      })
+      .strict(),
+  ]),
+);
+export type BrowserScreencastServerFrame = z.infer<
+  typeof browserScreencastServerFrameSchema
+>;
 
 const browserScreencastPointerTypeSchema = lazySchema(() =>
   z.enum(["move", "down", "up", "wheel"]),
@@ -5105,8 +5376,8 @@ const browserScreencastClientFrameV211Schema = lazySchema(() =>
     ]),
   ]),
 );
-/** The live client line: 2.11's, and the viewer's request for a `videoMark`. */
-export const browserScreencastClientFrameSchema = lazySchema(() =>
+/** The frozen 2.12–2.14 client line: 2.11's, and the viewer's request for a `videoMark`. */
+const browserScreencastClientFrameV214Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastClientFrameV211Schema.options,
     z
@@ -5120,6 +5391,87 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         negotiationId: z.number().int().nonnegative(),
       })
       .strict(),
+  ]),
+);
+const browserScreencastClientFrameV215Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastClientFrameV214Schema.options,
+    relayHandoffFrame("relayReady"),
+    relayHandoffFrame("relayPromoted"),
+    relayHandoffFrame("relayCancel"),
+  ]),
+);
+/** Two JPEG images in the binary companion. The original start owns its
+ * sequence. This message neither advances nor acknowledges that sequence. */
+export const BROWSER_TOUCH_PICTURE_LIMIT = 40_000;
+export const browserTouchPictureSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("touchPicture"),
+      hasBinaryPayload: z.literal(true),
+      armEpoch: z.number().int().nonnegative(),
+      startSeq: z.number().int().nonnegative(),
+      touchId: z.number().int().nonnegative(),
+      negotiationId: z.number().int().nonnegative().nullable(),
+      displayHeight: z.number().positive().max(32768),
+      stripBytes: z.number().int().positive().lt(BROWSER_TOUCH_PICTURE_LIMIT),
+    })
+    .strict(),
+);
+export type BrowserTouchPicture = z.infer<typeof browserTouchPictureSchema>;
+const browserScreencastClientFrameV216Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastClientFrameV215Schema.options,
+    browserTouchPictureSchema,
+  ]),
+);
+export const browserTypingPictureSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("typingPicture"),
+      hasBinaryPayload: z.literal(true),
+      ...typingPictureIdentity,
+    })
+    .strict(),
+);
+export type BrowserTypingPicture = z.infer<typeof browserTypingPictureSchema>;
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserTypingPictureSchema,
+    browserScreencastGroupedTouchPointerSchema.safeExtend({
+      resize: z
+        .object({
+          revision: z.number().int().nonnegative(),
+          elapsedMs: z.number().nonnegative(),
+        })
+        .strict()
+        .optional(),
+    }),
+    ...withoutArms(browserScreencastClientFrameV216Schema.options, [
+      browserScreencastGroupedTouchPointerSchema,
+      browserScreencastNumberedKeyboardSchema,
+    ]),
+
+    browserScreencastNumberedKeyboardSchema
+      .safeExtend({
+        typing: z
+          .object({
+            segment: typingPictureIdentity.segment,
+            negotiationId: typingPictureIdentity.negotiationId,
+            documentToken: z.string().min(1).max(512),
+            targetToken: z.string().min(1).max(512),
+          })
+          .strict()
+          .optional(),
+      })
+      .refine(
+        (f) =>
+          !f.typing ||
+          ((f.type === "rawKeyDown" || f.type === "char") &&
+            f.castSequence === undefined &&
+            (f.modifiers & ~8) === 0 &&
+            (f.key.length === 1 || f.key === "Enter")),
+      ),
   ]),
 );
 export type BrowserScreencastClientFrame = z.infer<
@@ -5314,8 +5666,8 @@ export const browserScreencastV212 = defineStreamRpcContract({
     minor: BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
-  clientFrameSchema: browserScreencastClientFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV214Schema,
+  clientFrameSchema: browserScreencastClientFrameV214Schema,
 });
 
 /**
@@ -5330,6 +5682,67 @@ export const browserScreencastV213 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV214Schema,
+  clientFrameSchema: browserScreencastClientFrameV214Schema,
+});
+
+/**
+ * From 2.14 the host queues long typing for every tab, one shown in the
+ * desktop app included, so a viewer may let more letters go unanswered. An
+ * older host drops what is over 32 waiting steps, and tells nobody. The frames
+ * are 2.13's.
+ */
+export const BROWSER_SCREENCAST_LONG_TYPING_MINOR = 14;
+export const browserScreencastV214 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_LONG_TYPING_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV214Schema,
+  clientFrameSchema: browserScreencastClientFrameV214Schema,
+});
+
+/**
+ * The viewer switches input to the ordered stream before relayReady.
+ * The host admits the new input path before relayCommit and retires the
+ * old peer only after relayPromoted. Either side can cancel preparation.
+ */
+export const BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR = 15;
+export const browserScreencastV215 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV215Schema,
+  clientFrameSchema: browserScreencastClientFrameV215Schema,
+});
+
+export const BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR = 16;
+export const browserScreencastV216 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV216Schema,
+  clientFrameSchema: browserScreencastClientFrameV216Schema,
+});
+
+/** A host can report a character it refused before dispatch to the page. */
+export const BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR = 17;
+export const BROWSER_SCREENCAST_RESIZED_EMBEDS_MINOR = 17;
+export const browserScreencastV217 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_TYPING_REFUSAL_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,

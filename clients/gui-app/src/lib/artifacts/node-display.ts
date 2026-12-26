@@ -79,6 +79,13 @@ export function isMarkdownArtifactKind(
   );
 }
 
+/** Kinds one artifact can be shared as on its own, outside its task. */
+export function isShareableArtifactKind(
+  value: string | null | undefined,
+): boolean {
+  return isMarkdownArtifactKind(value) || value === "file";
+}
+
 /**
  * Kinds the create menus author themselves: a markdown body, or an empty
  * canvas the host seeds and projects to disk. HTML and file artifacts still

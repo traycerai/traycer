@@ -156,6 +156,16 @@ it("places the edits exactly in the open page when the answer comes late", async
   await waitFor(async () => expect(await journalKeys()).toEqual([]));
 }, 20_000);
 
+it("names no saved version for edits kept from an earlier run, as nothing says when they were typed", async () => {
+  const server = await closeWithEdits();
+  const world = await openWithoutAnswer(server, {
+    minors: { pool: 8, computer: 8 },
+  });
+  const { heldSinceAsked } = world.rig.transportSpy;
+  expect(heldSinceAsked.length).toBeGreaterThan(0);
+  expect(heldSinceAsked.every((version) => version === undefined)).toBe(true);
+}, 20_000);
+
 it("saves what the person types meanwhile, and keeps it when the edits come", async () => {
   const server = await closeWithEdits();
   const world = await openWithoutAnswer(server, {});

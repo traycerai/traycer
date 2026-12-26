@@ -18,11 +18,16 @@ import {
  * `TopLevelTabHost`, `ChatTile` and side strip, two tasks each with a bot's
  * chat of 40 exchanges, an open question and changed files, and only the shown
  * one mounted, so the shortcut that switches builds the arriving tile.
+ *
+ * A measurement, not a check: it prints what it traced and holds no number to
+ * a bound, so it runs only when `CHAT_MOUNT_ROUNDS` says how many rounds to
+ * trace: `CHAT_MOUNT_ROUNDS=2 bun run test:browser
+ * browser-tests/chat-tile-mount-cost.spec.ts`.
  */
 
 const RECORD = '[data-testid^="stable-tile-surface-record-"]';
 const EXCHANGES = 40;
-const ROUNDS = Number(process.env.CHAT_MOUNT_ROUNDS ?? "2");
+const ROUNDS = process.env.CHAT_MOUNT_ROUNDS;
 
 test.use({ trace: "off", viewport: { width: 1440, height: 900 } });
 
@@ -113,6 +118,8 @@ function report(runs: readonly MainThreadWork[]): string {
 }
 
 test("building a chat tile on a switch", async ({ page }) => {
+  test.skip(ROUNDS === undefined, "a measurement, run by hand");
+  const rounds = Number(ROUNDS);
   const crashes = recordTileCrashes(page);
   await page.goto(
     `${fixture("new-draft-shortcut")}?ack=held&started=1&kept=1&strip=left&requests=1&dock=chips`,
@@ -126,7 +133,7 @@ test("building a chat tile on a switch", async ({ page }) => {
   await switchTo(page, 2, "Second");
 
   const runs: MainThreadWork[] = [];
-  for (let round = 0; round < ROUNDS; round += 1) {
+  for (let round = 0; round < rounds; round += 1) {
     runs.push(await traceMainThread(cdp, () => switchTo(page, 1, "First")));
     runs.push(await traceMainThread(cdp, () => switchTo(page, 2, "Second")));
   }

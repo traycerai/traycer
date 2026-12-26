@@ -36,6 +36,7 @@ import type {
   PathKind,
 } from "@/lib/composer/types";
 import { epicTreeRecordForNodeId } from "@/lib/epic-selectors";
+import { readHostNameSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import {
@@ -279,6 +280,7 @@ function sidebarNodeMention(
 
 function pathMentionAttachment(args: {
   readonly pathKind: PathKind;
+  readonly hostId: string;
   readonly workspacePath: string;
   readonly relPath: string;
   readonly label: string;
@@ -296,6 +298,8 @@ function pathMentionAttachment(args: {
     relPath: fields.relPath,
     absolutePath: fields.absolutePath,
     workspacePath: args.workspacePath,
+    hostId: args.hostId,
+    hostName: readHostNameSnapshot(args.hostId),
     label: args.label,
     description: fields.description,
   };
@@ -304,6 +308,7 @@ function pathMentionAttachment(args: {
 function workspaceFileMention(ref: WorkspaceFileRef): FileMentionAttachment {
   return pathMentionAttachment({
     pathKind: "file",
+    hostId: ref.hostId,
     workspacePath: ref.workspacePath,
     relPath: ref.filePath,
     label: ref.name,
@@ -317,6 +322,7 @@ function gitDiffMention(
   if (tile.hostId !== targetHostId || tile.diff.kind !== "file") return null;
   return pathMentionAttachment({
     pathKind: "file",
+    hostId: tile.hostId,
     workspacePath: tile.diff.runningDir,
     relPath: tile.diff.filePath,
     label: getBasename(tile.diff.filePath),
@@ -471,6 +477,7 @@ export function mentionAttachmentFromDragSource(
       if (source.hostId !== targetHostId) return null;
       return pathMentionAttachment({
         pathKind: "folder",
+        hostId: source.hostId,
         workspacePath: source.workspacePath,
         relPath: source.folderPath,
         label: source.name,

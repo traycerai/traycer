@@ -14,7 +14,10 @@ import type {
 } from "@traycer/protocol/host/provider-schemas";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  setLegendListScrollContainerScrollHeightOverride,
+  settleLegendList,
+} from "@/components/chat/__tests__/legend-list-test-environment";
 import { keptChatsHost } from "@/components/chat/composer/__tests__/kept-chats-host";
 import {
   pinProfile,
@@ -245,12 +248,15 @@ afterEach(() => {
 });
 
 async function openChat(): Promise<QueryClient> {
+  setLegendListScrollContainerScrollHeightOverride(700);
   const { queryClient } = renderChatTile();
   await screen.findByText("Host chat content");
   emitMessages([ranOnWork(FIRST_MESSAGE), botSend()]);
   await settleLegendList();
   await answerAccounts(queryClient, accounts([WORK, OTHER], []));
   await screen.findByText(FIRST_MESSAGE);
+  await settleLegendList();
+  expect(screen.queryByTestId("chat-tile-preparing")).toBeNull();
   keptChatsHost.takeReads();
   resetDraws();
   return queryClient;

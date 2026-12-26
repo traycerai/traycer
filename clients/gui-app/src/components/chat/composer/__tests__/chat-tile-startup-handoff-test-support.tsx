@@ -10,7 +10,7 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, screen } from "@testing-library/react";
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, vi, onTestFinished } from "vitest";
 import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ChatRequest } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
@@ -377,7 +377,7 @@ vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
 type StartupKeys = typeof import("@/lib/composer/startup-keys");
 export type Surfaces =
   typeof import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces");
-type Placement = typeof import("../restored-chat-composer");
+
 type ContextModule = typeof import("../composer-startup-text-context");
 type DraftMirrorModule = typeof import("@/lib/drafts/draft-mirror-coordinator");
 type DraftStoreModule = typeof import("@/stores/composer/composer-draft-store");
@@ -388,10 +388,7 @@ type TooltipModule = typeof import("@/components/ui/tooltip");
 type ReadyModule =
   typeof import("@/lib/composer/workspace-composer-availability");
 type StartupChatTile = import("@/lib/composer/startup-keys").StartupChatTile;
-type RestoredChatDraft =
-  import("@/lib/composer/restored-chat-draft").RestoredChatDraft;
-type BoundRestoredChatDraft =
-  import("@/lib/composer/restored-chat-draft").BoundRestoredChatDraft;
+
 type SurfaceProps =
   import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces").ChatLowerInteractionSurfacesProps;
 export type PendingInterviewView =
@@ -406,20 +403,9 @@ export const TILE: StartupChatTile = {
   viewTabId: "tab-1",
   tileInstanceId: "tile-1",
 };
-export const RESTORED_BINDING: BoundRestoredChatDraft = {
-  tile: TILE,
-  hostId: answers.tabHostId,
-  canRetain: () => true,
-  mayConfirm: () => true,
-  mayEdit: () => true,
-  mayKeep: () => true,
-};
-
-let keys: StartupKeys;
+export let keys: StartupKeys;
+export let maySave: { allowed: boolean };
 export let Surfaces: Surfaces["ChatLowerInteractionSurfaces"];
-export let RestoredChatComposerOwner: Placement["RestoredChatComposerOwner"];
-export let ChatLowerDock: Placement["ChatLowerDock"];
-let RestoredChatComposerSnapshot: Placement["RestoredChatComposerSnapshot"];
 export let TileContext: ContextModule["ComposerStartupTileContext"];
 export let draftStore: DraftStoreModule;
 export let composerLocks: ComposerWebLocks;
@@ -442,7 +428,7 @@ const noteKey = (event: KeyboardEvent): void => {
 // test file loads; each test then imports instances of its own from the
 // transformed files.
 await import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces");
-await import("../restored-chat-composer");
+await import("../opening-chat-composer");
 
 export function installChatTileStartupHandoffHooks(): void {
   beforeEach(async () => {
@@ -452,11 +438,6 @@ export function installChatTileStartupHandoffHooks(): void {
     keys = await import("@/lib/composer/startup-keys");
     ({ ChatLowerInteractionSurfaces: Surfaces } =
       await import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces"));
-    ({
-      RestoredChatComposerOwner,
-      ChatLowerDock,
-      RestoredChatComposerSnapshot,
-    } = await import("../restored-chat-composer"));
     ({ ComposerStartupTileContext: TileContext } =
       await import("../composer-startup-text-context"));
     draftStore = await import("@/stores/composer/composer-draft-store");
@@ -498,6 +479,14 @@ export function installChatTileStartupHandoffHooks(): void {
     keys.keepStartupKeys(window);
     keys.bindStartupKeysToChat(TILE);
     keys.bindStartupKeysToAccount(USER);
+    const { protectOwnedStartupText } =
+      await import("@/lib/composer/protect-owned-startup-text");
+    maySave = { allowed: true };
+    const remove = protectOwnedStartupText(
+      { tile: TILE, hostId: answers.tabHostId, userId: USER },
+      () => maySave.allowed,
+    );
+    onTestFinished(remove);
     seen = [];
     window.addEventListener("keydown", noteKey);
   });
@@ -526,9 +515,10 @@ export function surfaceProps(
   options:
     | {
         readonly canAct?: boolean;
+        readonly accessPending?: boolean;
         readonly messageInput?: boolean;
         readonly pendingInterview?: PendingInterviewView | null;
-        readonly restoredDraft?: RestoredChatDraft | null;
+        readonly isCopy?: boolean;
       }
     | undefined,
 ): SurfaceProps {
@@ -539,16 +529,15 @@ export function surfaceProps(
     hostId: "host-1",
     runtime: {
       snapshotLoaded,
-      restoredDraft: snapshotLoaded ? null : (options?.restoredDraft ?? null),
     },
     access: {
-      isCopy: false,
+      isCopy: options?.isCopy ?? false,
       isViewer: false,
       canAct: options?.canAct ?? true,
       readOnlyNotice: null,
       messageInput: options?.messageInput ?? true,
       sandboxesReadOnly: false,
-      accessPending: false,
+      accessPending: options?.accessPending ?? false,
       onRetryAccess: undefined,
     },
     turn: {
@@ -660,67 +649,6 @@ export function tileUi(
       </TooltipProvider>
     </QueryClientProvider>
   );
-}
-
-export function restoredPlacementUi(
-  verdict: "pending" | "writable" | "refused",
-  hasLiveSlot: boolean,
-  pendingInterview: PendingInterviewView | null,
-): ReactNode {
-  return restoredPlacementAtPresentation(
-    verdict,
-    hasLiveSlot,
-    pendingInterview,
-    true,
-  );
-}
-
-export function restoredPlacementAtPresentation(
-  verdict: "pending" | "writable" | "refused",
-  hasLiveSlot: boolean,
-  pendingInterview: PendingInterviewView | null,
-  livePresented: boolean,
-): ReactNode {
-  return (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider delayDuration={0}>
-        <RestoredChatComposerOwner
-          binding={RESTORED_BINDING}
-          showPending
-          liveRouteMatches
-          livePresented={livePresented}
-          maySettle
-          liveReadOnly={false}
-          composing={false}
-        >
-          <RestoredChatComposerSnapshot tile={TILE} verdict={verdict} />
-          {hasLiveSlot ? (
-            <ChatLowerDock tile={TILE} onElement={() => undefined}>
-              <TileContext value={TILE}>
-                <Surfaces
-                  {...surfaceProps(verdict !== "pending", {
-                    restoredDraft: { mayEdit: () => true },
-                    pendingInterview,
-                  })}
-                />
-              </TileContext>
-            </ChatLowerDock>
-          ) : null}
-        </RestoredChatComposerOwner>
-      </TooltipProvider>
-    </QueryClientProvider>
-  );
-}
-
-/** The dock's children as the person sees them, top to bottom. */
-export function dockOrder(dock: Element): string[] {
-  return Array.from(dock.children, (child) => {
-    if (child.querySelector("[data-testid='live-lower-row']") !== null)
-      return "rows:live";
-    return child.querySelector("[role='textbox']") !== null
-      ? "editor"
-      : "rows:empty";
-  });
 }
 
 export const queryClient = new QueryClient();

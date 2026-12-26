@@ -39,7 +39,10 @@ import type { CredentialRenewalProbe } from "@traycer-clients/shared/host-transp
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import { AuthService } from "@/lib/auth/auth-service";
 import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator";
-import { createAuthBoundHostDirectory } from "@/lib/host/auth-bound-host-directory";
+import {
+  createAuthBoundHostDirectory,
+  seedRememberedHosts,
+} from "@/lib/host/auth-bound-host-directory";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { confirmRowWhenHidden } from "@/lib/host/hidden-window-row-confirm";
 import {
@@ -640,6 +643,9 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             directory.dispose();
             return;
           }
+          // Not awaited: only a key check stands before the rows, and a listing
+          // that lands first wins.
+          void seedRememberedHosts(auth, runnerHost, directory);
           phase = "runtime.start";
           activeRuntime.start();
           // AFTER `runtime.start()`: the runtime installs the connection

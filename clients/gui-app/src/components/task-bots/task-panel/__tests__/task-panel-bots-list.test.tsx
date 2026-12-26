@@ -23,6 +23,11 @@ import {
 } from "@/stores/epics/canvas/types";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import {
+  setGivenPlaces,
+  useListeningAgentsStore,
+} from "@/stores/task-bots/listening-agents-store";
+import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { HighlightUnread } from "@/lib/layout/layout-arrangement";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -256,9 +261,9 @@ function noWorkerIsDrawn(): void {
   // A failed worker marks its bot's row, never a row of its own.
   expect(
     screen
-      .queryAllByTestId("side-tab-failed-chip")
+      .queryAllByTestId("bot-failed-ping")
       .filter(
-        (chip) => chip.closest('[data-testid="task-panel-bot-row"]') === null,
+        (ping) => ping.closest('[data-testid="task-panel-bot-row"]') === null,
       ),
   ).toEqual([]);
   expect(screen.queryByRole("tree", { hidden: true })).toBeNull();
@@ -266,8 +271,8 @@ function noWorkerIsDrawn(): void {
   expect(screen.queryByText(/^Worker w/)).toBeNull();
 }
 
-function failedChipsOn(row: HTMLElement): number {
-  return drawnByTestId(row, "side-tab-failed-chip").length;
+function failedPingsOn(row: HTMLElement): number {
+  return drawnByTestId(row, "bot-failed-ping").length;
 }
 
 /**
@@ -304,6 +309,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanupBotsListAfterEach();
+  useListeningAgentsStore.setState({ given: new Map() });
 });
 
 /** Every stored state of the filter the Bots panel ever had, and what each shows. */
@@ -860,6 +866,49 @@ describe("the Bots panel lists bots and threads only", () => {
 
     const row = screen.getByTestId("task-panel-thread-row");
     expect(within(row).getByRole("img", { name: "Slack" })).toBeTruthy();
+  });
+
+  it("marks a thread that listens, once when it also came from that service", () => {
+    botsListState.starters = { "th-ext": OWNER, "th-given": OWNER };
+    setGivenPlaces("botA", "slack", [
+      givenPlace("th-ext", {
+        name: "#eng",
+        level: "mentions",
+        posts: null,
+      }),
+      givenPlace("th-given", {
+        name: "#sentry-alerts",
+        level: "everything",
+        posts: null,
+      }),
+    ]);
+    mountBotsList([
+      bot("botA", 900),
+      chatProjection("th-ext", {
+        title: "Thread th-ext",
+        userId: OWNER,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "botA",
+        parentId: "botA",
+        updatedAt: 800,
+        createdAt: 1,
+        external: {
+          provider: "slack",
+          conversationId: "C1",
+          title: "Release channel",
+          url: null,
+        },
+      }),
+      thread("th-given", "botA", 700),
+    ]);
+
+    const rows = screen.getAllByTestId("task-panel-thread-row");
+    expect(
+      rows.map(
+        (row) => within(row).queryAllByRole("img", { name: "Slack" }).length,
+      ),
+    ).toEqual([1, 1]);
   });
 
   it("omits a thread whose parent bot has a different known owner under All threads, while keeping one on another host and a legacy null-authority thread", () => {
@@ -1598,9 +1647,11 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         within(botRow("botA")).getByTestId("bot-activity-word").textContent,
       ).toMatch(/^Idle/);
       const threadRow = screen.getByTestId("task-panel-thread-row");
+      const waitingDot = within(threadRow).getByTestId("thread-waiting-glyph");
+      expect(waitingDot.getAttribute("data-status-dot")).toBe("background");
       expect(
-        within(threadRow).getByTestId("thread-waiting-glyph"),
-      ).toBeTruthy();
+        within(threadRow).getByRole("status").getAttribute("aria-label"),
+      ).toBe("Waiting");
     });
 
     it("keeps a failed thread on the thread row, not on its working bot", () => {
@@ -1612,7 +1663,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
         "Working",
       );
-      expect(failedChipsOn(row)).toBe(0);
+      expect(failedPingsOn(row)).toBe(0);
       const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
@@ -1640,8 +1691,8 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         botsListState.unreadFailures = new Set([id]);
         mountBotsList(SEED);
 
-        expect(failedChipsOn(botRow("botA"))).toBe(1);
-        expect(failedChipsOn(botRow("botB"))).toBe(0);
+        expect(failedPingsOn(botRow("botA"))).toBe(1);
+        expect(failedPingsOn(botRow("botB"))).toBe(0);
       },
     );
 
@@ -1649,8 +1700,8 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       botsListState.unreadFailures = new Set(["w3"]);
       mountBotsList(SEED);
 
-      expect(failedChipsOn(botRow("botA"))).toBe(0);
-      expect(failedChipsOn(botRow("botB"))).toBe(0);
+      expect(failedPingsOn(botRow("botA"))).toBe(0);
+      expect(failedPingsOn(botRow("botB"))).toBe(0);
       const threadRow = screen.getByTestId("task-panel-thread-row");
       expect(within(threadRow).getByTestId("thread-failed-glyph")).toBeTruthy();
     });
@@ -1659,7 +1710,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       botsListState.unreadFailures = new Set(["aw"]);
       mountBotsList([...SEED, archived(worker("aw", "botA", 100))]);
 
-      expect(failedChipsOn(botRow("botA"))).toBe(0);
+      expect(failedPingsOn(botRow("botA"))).toBe(0);
       noWorkerIsDrawn();
     });
   });
@@ -1680,14 +1731,13 @@ describe("a bot's row reads what happens under it, with Show archived off and on
         word: /^[A-Za-z]+/.exec(
           within(row).getByTestId("bot-activity-word").textContent,
         )?.[0],
-        bar: row.querySelector(".bg-info") !== null,
         bold: within(row)
           .getByRole("button", { name: new RegExp(`^Bot ${id}`) })
           .className.includes(UNREAD_NAME_CLASS),
       };
     };
-    const replied = { word: "Replied", bar: true, bold: true };
-    const idle = { word: "Idle", bar: false, bold: false };
+    const replied = { word: "Replied", bold: true };
+    const idle = { word: "Idle", bold: false };
 
     expect(reading("botA")).toEqual(replied);
     expect(reading("botB")).toEqual(replied);
@@ -1701,12 +1751,12 @@ describe("a bot's row reads what happens under it, with Show archived off and on
   it("says no Failed on a bot's row once the worker's failure is read", () => {
     botsListState.unreadFailures = new Set(["w1"]);
     mountBotsList(SEED);
-    expect(failedChipsOn(botRow("botA"))).toBe(1);
+    expect(failedPingsOn(botRow("botA"))).toBe(1);
     cleanup();
 
     botsListState.unreadFailures = new Set();
     mountBotsList(SEED);
-    expect(failedChipsOn(botRow("botA"))).toBe(0);
+    expect(failedPingsOn(botRow("botA"))).toBe(0);
   });
 
   it("gives an archived bot's row its threads and no worker count", () => {

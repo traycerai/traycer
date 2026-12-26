@@ -491,16 +491,10 @@ function warmEpic(
   epicId: string,
   chats: ReadonlyArray<readonly [string, string]>,
 ) {
-  const handle = openStoreForTest({
-    epicId,
-    userId: null,
-    factories: silentLaneFactories(),
-    writeCommand: null,
-  });
-  const byId: Record<string, ChatProjection> = {};
   const startedAt = Date.now() - 4 * MINUTE_MS;
-  for (const [id, title] of chats) {
-    byId[id] = {
+  warmEpicChats(
+    epicId,
+    chats.map(([id, title]) => ({
       id,
       title,
       parentId: null,
@@ -514,9 +508,27 @@ function warmEpic(
       pendingMove: false,
       archivedAt: null,
       settings: null,
-    };
-  }
-  handle.store.setState({ chats: { allIds: Object.keys(byId), byId } });
+    })),
+  );
+}
+
+/** A session for `epicId` holding `chats` as its projection has them. */
+export function warmEpicChats(
+  epicId: string,
+  chats: ReadonlyArray<ChatProjection>,
+): void {
+  const handle = openStoreForTest({
+    epicId,
+    userId: null,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  handle.store.setState({
+    chats: {
+      allIds: chats.map((chat) => chat.id),
+      byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+    },
+  });
   // The serving host, as the session provider stamps it: the strip asks it,
   // and the cloud feed, what each chat waits on.
   handleHostIds.set(handle, "host-a");

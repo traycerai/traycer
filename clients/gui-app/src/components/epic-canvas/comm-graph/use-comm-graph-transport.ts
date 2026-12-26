@@ -149,7 +149,7 @@ export function useCommGraphTransport(
     // not erase the position a previous press saved.
     if (current !== null) store.setReturnCursor(epicId, current);
     store.setPlaying(epicId, false);
-    store.setCursor(epicId, null);
+    store.jumpToCursor(epicId, null);
   }, [epicId]);
 
   const returnToReplay = useCallback(() => {
@@ -160,7 +160,7 @@ export function useCommGraphTransport(
     // may have BECOME the newest row (nothing arrived since), and landing
     // there is live, not a detachment.
     if (commGraphCursorAtEnd(eventsRef.current, target)) return;
-    store.setCursor(epicId, target);
+    store.jumpToCursor(epicId, target);
   }, [epicId]);
 
   const cycleSpeed = useCallback(() => {
@@ -175,10 +175,10 @@ export function useCommGraphTransport(
       // pin the playhead to the right edge and then quietly refuse to advance
       // when the next row arrived.
       if (commGraphCursorAtEnd(eventsRef.current, next)) {
-        store.setCursor(epicId, null);
+        store.jumpToCursor(epicId, null);
         return;
       }
-      store.setCursor(epicId, next);
+      store.jumpToCursor(epicId, next);
     },
     [epicId],
   );
@@ -198,7 +198,7 @@ export function useCommGraphTransport(
       }
       if (nextIndex >= all.length - 1) {
         // Off the end is live, by the same rule the tick uses.
-        useCommGraphTimelineStore.getState().setCursor(epicId, null);
+        useCommGraphTimelineStore.getState().jumpToCursor(epicId, null);
         return;
       }
       seekToEvent(all[nextIndex]);
@@ -220,7 +220,7 @@ export function useCommGraphTransport(
     // Play from live replays the session from the beginning; play while
     // detached resumes from where the cursor sits.
     if (current.cursor === null && all.length > 0) {
-      store.setCursor(epicId, commGraphCursorForEvent(all[0]));
+      store.jumpToCursor(epicId, commGraphCursorForEvent(all[0]));
     }
     store.setPlaying(epicId, true);
   }, [epicId]);

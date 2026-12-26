@@ -1,8 +1,10 @@
 import {
   use,
   useContext,
+  useLayoutEffect,
   useMemo,
   useReducer,
+  useRef,
   type ComponentProps,
   type MouseEvent,
   type ReactNode,
@@ -15,7 +17,11 @@ import type { MentionTarget } from "@/components/chat/mention-target";
 import { useFileLinkDragSource } from "@/components/chat/use-file-link-drag-source";
 import { useTaskReference } from "@/components/chat/use-task-reference";
 import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
-import { useListedChatRows } from "@/components/chat/use-listed-chat-rows";
+import type { ListedChatRow } from "@/components/chat/agent-reference-resolution";
+import {
+  listedChatRowsOf,
+  useListedChatRows,
+} from "@/components/chat/use-listed-chat-rows";
 import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { isLiveBrowserInventory } from "@/components/epic-canvas/sidebar/use-browser-list-model";
 import {
@@ -50,7 +56,18 @@ import {
   modifiersFromMouseEvent,
   tileIntent,
 } from "@/lib/canvas/tile-open/intent";
-import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import {
+  MobileTileOpenTargetContext,
+  type MobileTileOpenTarget,
+} from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import {
+  chatAnswerIsComing,
+  chatLookupVerdict,
+  chatMayArrive,
+  lookUpChatAgain,
+  whenChatAnswered,
+  type ChatLookupSession,
+} from "@/lib/chats/ensure-chats-held";
 import { openEpicFromList } from "@/lib/commands/actions/open-epic-from-list";
 import { openEpicInBackground } from "@/lib/commands/actions/open-epic-in-background";
 import {
@@ -65,6 +82,7 @@ import { activateTabIntent } from "@/lib/tab-navigation";
 import { mergeRefs } from "@/lib/merge-refs";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import { cn } from "@/lib/utils";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   MarkdownLinkContext,
   type MarkdownFileLink,
@@ -103,6 +121,11 @@ const TASK_NOT_READY: MentionOpening = {
 const CHAT_GONE: MentionOpening = {
   kind: "gone",
   notice: "This chat is no longer in the task",
+};
+/** A click while an earlier one still waits for its chat. */
+const CHAT_CLICK_WAITS: MentionOpening = {
+  kind: "open",
+  run: () => "refused",
 };
 const CHAT_AMBIGUOUS: MentionOpening = {
   kind: "not-allowed",
@@ -170,8 +193,9 @@ type ChipProps = ComponentProps<"button"> & {
  * and says why:
  * - nothing of a task the person cannot open, or whose answer is not in;
  * - a task as a task's chip in a message does;
- * - a chat of the open task once the task's chat list has answered and names
- *   exactly one chat by that id, as a chat of the task panel opens;
+ * - a chat of the open task, as a chat of the task panel opens, once the
+ *   task's chat list has answered and the task holds exactly one chat by that
+ *   id, read by id at the click where it holds none;
  * - an artifact of the open task as its row in the task panel does;
  * - a terminal of the open task once every computer of the task has listed
  *   its terminals and exactly one row has that id, as the terminals panel
@@ -475,9 +499,11 @@ function TaskChip(
 }
 
 /**
- * A chat of the open task, found among the chats its list names under every
- * owner once the list has answered. A chat it names under no owner is gone,
- * and one it names under several could be either; neither opens.
+ * A chat of the open task, found among the chats it holds under every owner
+ * once its list has answered. One it holds under several could be either, and
+ * does not open. One it holds under none is read by id at the click, and is
+ * gone when that finds no chat. Until that click ends, another does nothing:
+ * the rows of the chat it waits for may be only partly in.
  */
 function ChatChip(
   props: ChipProps & {
@@ -490,41 +516,15 @@ function ChatChip(
   const rows = useListedChatRows();
   const listAnswered = useEpicChatRecordListAuthoritative();
   const mobileTarget = use(MobileTileOpenTargetContext);
+  const read = useReadThenOpenChat(taskId, chatId, mobileTarget);
   const matches = rows.filter((listed) => listed.record.id === chatId);
-  const row = matches.length === 1 ? matches[0] : null;
-  // The person's own chat is the projection's, which knows a bot from a
-  // thread; another person's is opened as the list names it.
-  const own =
-    row !== null &&
-    row.projectionOwnerUserId !== undefined &&
-    row.projectionOwnerUserId === row.ownerUserId;
+  const own = matches.length === 1 && isOwnListedChat(matches[0]);
   const resolve = (): MentionOpening => {
     if (access.kind === "refused") return access.opening;
     if (!listAnswered) return CHAT_NOT_READY;
-    if (matches.length === 0) return CHAT_GONE;
-    if (row === null) return CHAT_AMBIGUOUS;
-    if (row.pendingMove) return CHAT_NOT_READY;
-    const opened = (): boolean =>
-      own
-        ? openTaskChat(taskId, chatId, mobileTarget)
-        : openListedTaskChat(
-            taskId,
-            {
-              chatId,
-              name: row.record.name,
-              ownerHostId: row.record.hostId,
-              ownerUserId: row.ownerUserId,
-            },
-            mobileTarget,
-          );
-    return {
-      kind: "open",
-      run: () => {
-        if (opened()) return "opened";
-        toast.error(CHAT_NOT_READY.notice);
-        return "refused";
-      },
-    };
+    return matches.length === 0
+      ? read.opening()
+      : heldChatOpening(taskId, matches, mobileTarget);
   };
   // A drop opens a chat from the projection, which holds no teammate's.
   const drag = useTaskChatNameDrag({
@@ -535,11 +535,121 @@ function ChatChip(
   return (
     <ChipControl
       {...rest}
-      resolve={resolve}
+      resolve={() => (read.waits() ? CHAT_CLICK_WAITS : resolve())}
       drag={drag}
       onPointed={undefined}
     />
   );
+}
+
+/**
+ * Whether a chat is the person's own, which the projection holds and knows a
+ * bot from a thread; another person's is opened as the list names it.
+ */
+function isOwnListedChat(row: ListedChatRow): boolean {
+  return (
+    row.projectionOwnerUserId !== undefined &&
+    row.projectionOwnerUserId === row.ownerUserId
+  );
+}
+
+/** What a click opens of the rows held under one chat id, of which there is one. */
+function heldChatOpening(
+  taskId: string,
+  matches: ReadonlyArray<ListedChatRow>,
+  mobileTarget: MobileTileOpenTarget | null,
+): MentionOpening {
+  if (matches.length > 1) return CHAT_AMBIGUOUS;
+  const [row] = matches;
+  if (row.pendingMove) return CHAT_NOT_READY;
+  const opened = (): boolean =>
+    isOwnListedChat(row)
+      ? openTaskChat(taskId, row.record.id, mobileTarget)
+      : openListedTaskChat(
+          taskId,
+          {
+            chatId: row.record.id,
+            name: row.record.name,
+            ownerHostId: row.record.hostId,
+            ownerUserId: row.ownerUserId,
+          },
+          mobileTarget,
+        );
+  return {
+    kind: "open",
+    run: () => {
+      if (opened()) return "opened";
+      toast.error(CHAT_NOT_READY.notice);
+      return "refused";
+    },
+  };
+}
+
+/**
+ * What a click comes to on a chat the task holds no row of. It is read by id,
+ * and the click ends with what that found, or without an answer after the
+ * reader's own wait. A chip that is gone by then opens nothing.
+ */
+function useReadThenOpenChat(
+  taskId: string,
+  chatId: string,
+  mobileTarget: MobileTileOpenTarget | null,
+): {
+  readonly opening: () => MentionOpening;
+  /** Whether a click still waits for its answer. */
+  readonly waits: () => boolean;
+} {
+  const session = useMaybeOpenEpicHandle();
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(
+    () => () => {
+      pending.current?.abort();
+      pending.current = null;
+    },
+    [],
+  );
+  const opening = (): MentionOpening => {
+    if (
+      session === null ||
+      chatLookupVerdict(session, chatId, session.hostId) === "removed"
+    ) {
+      return CHAT_GONE;
+    }
+    return {
+      kind: "open",
+      run: (event) => {
+        const click = new AbortController();
+        pending.current = click;
+        lookUpChatAgain(session, chatId);
+        const answered = chatAnswerIsComing(session, chatId)
+          ? whenChatAnswered(session, chatId)
+          : Promise.resolve();
+        void answered.then(() => {
+          if (click.signal.aborted) return;
+          pending.current = null;
+          const matches = listedChatRowsOf(session.store.getState()).filter(
+            (row) => row.record.id === chatId,
+          );
+          const found =
+            matches.length > 0
+              ? heldChatOpening(taskId, matches, mobileTarget)
+              : unheldChatNotice(session, chatId);
+          if (found.kind === "open") found.run(event);
+          else toast.error(found.notice);
+        });
+        return "opened";
+      },
+    };
+  };
+  return { opening, waits: () => pending.current !== null };
+}
+
+/** Gone once a read has found no such chat; otherwise nothing has said so. */
+function unheldChatNotice(
+  session: ChatLookupSession,
+  chatId: string,
+): MentionOpening {
+  return chatMayArrive(session, chatId) ? CHAT_NOT_READY : CHAT_GONE;
 }
 
 function ArtifactChip(

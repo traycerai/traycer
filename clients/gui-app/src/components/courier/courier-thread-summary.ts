@@ -1,5 +1,9 @@
 import { useEffect } from "react";
-import { externalSenderName } from "@/components/chat/external-sender-label";
+import {
+  externalSenderName,
+  isExternalNoteLine,
+} from "@/components/chat/external-sender-label";
+import { webhookRequestParts } from "@/components/chat/segments/webhook/webhook-request-parts";
 import {
   courierSegmentTime,
   projectCourierTranscript,
@@ -18,6 +22,18 @@ import {
   type CourierThreadSummary,
 } from "@/stores/courier/courier-thread-summary-store";
 
+/** Who an outside message is from and what it says, for the chip's one line. */
+function externalLine(
+  external: NonNullable<ChatMessage["externalMessage"]>,
+  content: string,
+): { readonly name: string; readonly text: string } {
+  if (external.webhook === undefined) {
+    return { name: externalSenderName(external.sender), text: content };
+  }
+  const { name, title } = webhookRequestParts(external.webhook);
+  return { name, text: title };
+}
+
 /**
  * The messages a thread's conversation draws: each of the person's messages
  * and each of the bot's bubbles, in order, with the newest of them. The count is known only
@@ -30,26 +46,25 @@ export function courierThreadSummary(
 ): CourierThreadSummary {
   let count = 0;
   let newest: CourierThreadNewest | null = null;
-  // A line naming other bots is no message, so none is drawn here.
+  // A line naming other bots is no message, so none is drawn here, nor is a
+  // note of what happened in a place outside.
   for (const row of projectCourierTranscript({
     messages,
     judgingApprovalIds,
     exchangePeers: NO_EXCHANGE_PEERS,
   })) {
+    if (isExternalNoteLine(row)) continue;
     if (row.role === "user") {
       count += 1;
       const external = row.externalMessage;
       if (external !== undefined) {
+        const { name, text } = externalLine(external, row.content);
         // Admission time, not the vendor clock: the chip's instant is where
         // the row sits in the thread, and a late event must not rewind it.
         newest = {
           author: "external",
-          sender: {
-            userId: "",
-            name: externalSenderName(external.sender),
-            avatarUrl: null,
-          },
-          text: row.content,
+          sender: { userId: "", name, avatarUrl: null },
+          text,
           at: row.createdAt,
         };
         continue;

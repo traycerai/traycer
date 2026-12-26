@@ -1260,7 +1260,7 @@ function StagedHostChip(): ReactElement {
     surface: {
       surfaceKey: "landing:window-test",
       task: null,
-      openTerminalInstead: null,
+      stageAction: null,
     },
     memoryHostId: "host-test",
     hosts: CHIP_HOSTS,
@@ -1460,7 +1460,7 @@ describe("LandingComposer direct submit gate", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("keeps the staged draft when owner resolution is superseded", async () => {
+  it("starts staged preflight while owner resolution is pending, then refuses a superseded owner", async () => {
     testState.displayedHarness = "codex";
     testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
@@ -1469,7 +1469,7 @@ describe("LandingComposer direct submit gate", () => {
 
     await sendFromComposer();
     expect(testState.resolveOwnerForCreate).toHaveBeenCalledOnce();
-    expect(testState.refetchAuthUser).not.toHaveBeenCalled();
+    expect(testState.refetchAuthUser).toHaveBeenCalledOnce();
     expect(testState.startTask).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -1477,13 +1477,13 @@ describe("LandingComposer direct submit gate", () => {
       await ownerResolution.promise.catch(() => undefined);
     });
 
-    expect(testState.refetchAuthUser).not.toHaveBeenCalled();
+    expect(testState.refetchAuthUser).toHaveBeenCalledOnce();
     expect(testState.startTask).not.toHaveBeenCalled();
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox("landing:window-test")?.phase).toBe("staged");
   });
 
-  it("resolves a staged owner before balance refresh and keeps that owner for Start", async () => {
+  it("starts staged owner and balance refresh together, then keeps that owner for Start", async () => {
     testState.displayedHarness = "codex";
     testState.modelSlug = "gpt-6.1-sol";
     const ownerResolution = Promise.withResolvers<LandingOwnerTeam | null>();
@@ -1509,16 +1509,13 @@ describe("LandingComposer direct submit gate", () => {
 
     await sendFromComposer();
     expect(testState.resolveOwnerForCreate).toHaveBeenCalledOnce();
-    expect(testState.refetchAuthUser).not.toHaveBeenCalled();
+    expect(testState.refetchAuthUser).toHaveBeenCalledOnce();
     expect(testState.startTask).not.toHaveBeenCalled();
 
     await act(async () => {
       ownerResolution.resolve(TEAM_A_OWNER);
       await ownerResolution.promise;
     });
-    await waitFor(() =>
-      expect(testState.refetchAuthUser).toHaveBeenCalledOnce(),
-    );
     expect(testState.startTask).not.toHaveBeenCalled();
 
     await act(async () => {

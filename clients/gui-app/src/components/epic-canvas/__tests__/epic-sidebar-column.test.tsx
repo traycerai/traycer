@@ -109,6 +109,11 @@ vi.mock("@/components/task-bots/task-panel/task-rail-scope", () => ({
 }));
 
 vi.mock("@/components/task-bots/task-panel/task-panel", () => ({
+  TaskCollapsedActionButtons: () => null,
+  TaskPanelDialogScope: (props: { children: ReactNode }) => (
+    <>{props.children}</>
+  ),
+  OpeningTaskMore: () => <div data-testid="opening-more-stub" />,
   TaskPanelMoreMenu: () => <div data-testid="task-panel-more-menu-stub" />,
 }));
 
@@ -1514,10 +1519,12 @@ describe("<EpicSidebarColumn /> panel task header", () => {
       .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
 
     const view = renderColumn();
+    expect(screen.getByTestId("opening-more-stub")).not.toBeNull();
     expect(screen.queryByTestId("task-panel-more-menu-stub")).toBeNull();
 
     view.unmount();
     renderColumnWithSession(buildSessionHandle(EPIC_ID));
+    expect(screen.queryByTestId("opening-more-stub")).toBeNull();
     expect(screen.getByTestId("task-panel-more-menu-stub")).not.toBeNull();
   });
 

@@ -15,6 +15,15 @@ import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actio
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import { DEFAULT_ARRANGEMENT } from "@/lib/layout/layout-arrangement";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityStateForTests,
+} from "@/stores/agent-activity-store";
 import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import { TaskList } from "../task-list";
 
@@ -34,6 +43,7 @@ import {
   sharedWithMe,
   world,
 } from "./task-list-sections-world";
+import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
 const queryClient = new QueryClient();
 
@@ -95,6 +105,16 @@ vi.mock("@/hooks/auth/use-host-ownership", async (importOriginal) => ({
 vi.mock("@/hooks/host/use-host-lease", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useHostLease: () => null,
+}));
+// A nested agent row's clicks reach the host; the list only draws it here.
+vi.mock("../use-needs-you-activation", () => ({
+  useNeedsYouActivation: () => vi.fn(),
+}));
+vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
+  useEpicTileNavigation: () => ({ openTile: vi.fn() }),
+}));
+vi.mock("@/components/epic-canvas/sidebar/use-chat-row-open-ref", () => ({
+  useChatRowOpenRef: () => () => ({ type: "chat" }),
 }));
 // The list asks which computer a new task starts on; the real hook needs the
 // runner host and readiness providers.
@@ -284,6 +304,39 @@ describe("the view options", () => {
     expect(screen.getByRole("button", { name: "Mine, 1" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "By others, 1" })).toBeTruthy();
     expect(useSideTabStripStore.getState().groupBy).toBe("ownership");
+  });
+});
+
+describe("bots and threads under tasks", () => {
+  afterEach(() => {
+    cleanup();
+    coolAllEpics();
+    __resetAgentActivityStoreForTests();
+    useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+  });
+
+  it("are drawn under a task's row only while Side tab view lists them", async () => {
+    warmEpic("a", [chatProjection("bot", { title: "Builder" })]);
+    __setAgentActivityStateForTests(
+      { a: { working: ["bot"], turn: ["bot"] } },
+      "local",
+      "connected",
+    );
+    openTabs([epicTab("a")], [mine("a")], "a");
+    await renderList();
+    expect(screen.queryByTestId("strip-agent-group")).toBeNull();
+
+    act(() => {
+      useLayoutStore.setState({
+        arrangement: { ...DEFAULT_ARRANGEMENT, sideTabView: "bots" },
+      });
+    });
+
+    expect(
+      within(screen.getByTestId("strip-agent-group")).getByTestId(
+        "strip-agent-bot",
+      ),
+    ).toBeTruthy();
   });
 });
 

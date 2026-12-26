@@ -337,6 +337,7 @@ describe("machine-slot.sh executable mode", () => {
 
       // Found by parent pid, with no command-line pattern match. B's short-lived
       // `sleep` children are skipped.
+      // A framework build of Python on macOS shows up as `Python`.
       let holderPid = 0;
       for (let i = 0; i < 100 && holderPid === 0; i++) {
         const rows = execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], {
@@ -348,7 +349,7 @@ describe("machine-slot.sh executable mode", () => {
             ([, ppid, comm]) =>
               Number(ppid) === b.child.pid &&
               comm !== undefined &&
-              comm.split("/").pop().startsWith("python"),
+              comm.split("/").pop().toLowerCase().startsWith("python"),
           );
         if (rows.length === 1) holderPid = Number(rows[0][0]);
         else await new Promise((resolve) => setTimeout(resolve, 50));

@@ -97,6 +97,9 @@ function parsePane(
     ...(role === null ? {} : { role }),
   };
   // Only an opener still empty is waiting for its landing.
+  if (value.fixed === true && tabInstanceIds.length === 1) {
+    return { ...pane, fixed: true };
+  }
   if (value.seededOpener !== true || tabInstanceIds.length > 0) return pane;
   return { ...pane, seededOpener: true };
 }
@@ -321,6 +324,7 @@ export function serializeTileNode(node: TileLayoutNode): DesktopJsonValue {
       activationHistory: node.activationHistory,
       ...(node.role === undefined ? {} : { role: node.role }),
       ...(node.seededOpener === true ? { seededOpener: true } : {}),
+      ...(node.fixed === true ? { fixed: true } : {}),
     };
   }
   return {
