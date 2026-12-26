@@ -231,8 +231,11 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  *
  * Version 38 adds `taskStateSelectionSupported` to the bootstrap, the page's
  * answer for the worker's lane selection.
+ *
+ * Version 39 adds `supersededBy` to `main/write-command`: the pin answer the
+ * worker judged a lane write superseded by, for main to end the write on.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 38;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 39;
 
 /**
  * The runtime facts main's books read between settlements.
@@ -1691,6 +1694,12 @@ export interface MainCallMap {
       readonly intent: unknown;
       /** The queue's attempt this request is, which a lane write's mark names. */
       readonly attempt: number;
+      /**
+       * The {@link LanePinObservation.seq} of the answer the queue judged this
+       * lane write superseded by, `null` for none. Main ends the write unsent
+       * only while that answer still holds: the queue can be behind it.
+       */
+      readonly supersededBy: number | null;
     };
     readonly response: WriteCommandOutcome;
   };

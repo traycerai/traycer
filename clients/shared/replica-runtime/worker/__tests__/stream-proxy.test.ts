@@ -130,7 +130,8 @@ describe("the bridge vocabulary and its version", () => {
     // 36 names, in the activation of a carried prefix, the lane writes whose proof was complete.
     // 37 carries the required state line for a task-authorized declaration.
     // 38 carries whether the page supports task state selection.
-    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(38);
+    // 39 names, in a write command, the pin answer that superseded a lane write.
+    expect(RUNTIME_BRIDGE_PROTOCOL_VERSION).toBe(39);
     expect(MAIN_TO_WORKER_EVENT_KINDS).toEqual([
       "bootstrap",
       "current-user",
@@ -281,6 +282,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: { kind: "noop" },
       attempt: 1,
+      supersededBy: null,
     });
     await pair.flush();
 
@@ -294,6 +296,37 @@ describe("the worker->main calls", () => {
         reason: "keyed attempt went ambiguous",
       },
     });
+    worker.dispose();
+  });
+
+  it("carries the number of the superseding answer to main", async () => {
+    const pair = createFakeBridgePair("queued");
+    const asked: unknown[] = [];
+    createMainBridgeEndpoint(
+      pair.main,
+      stubMainCallHandlers({
+        "main/write-command": (request) => {
+          asked.push(request);
+          return Promise.resolve({ ok: true, hostId: "host-1", lane: null });
+        },
+      }),
+    );
+    const worker = createWorkerBridgeEndpoint(
+      pair.worker,
+      stubRuntimeWorkerCallHandlers({}),
+    );
+    const request = {
+      commandId: "cmd-1",
+      intent: { kind: "noop" },
+      attempt: 1,
+      supersededBy: 7,
+    };
+
+    const answered = worker.call("main/write-command", request);
+    await pair.flush();
+
+    await answered;
+    expect(asked).toEqual([request]);
     worker.dispose();
   });
 
@@ -318,6 +351,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: { kind: "noop" },
       attempt: 2,
+      supersededBy: null,
     });
     await pair.flush();
 
@@ -364,6 +398,7 @@ describe("the worker->main calls", () => {
       commandId: "cmd-1",
       intent: null,
       attempt: 1,
+      supersededBy: null,
     });
 
     await expect(pending).rejects.toThrow("The main thread answered");

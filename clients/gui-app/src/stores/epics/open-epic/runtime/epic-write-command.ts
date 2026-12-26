@@ -586,11 +586,16 @@ export interface EpicWriteCommandSent extends EpicWriteCommandSendReceipt {
 
 export interface EpicWriteCommandSender {
   currentHostId(): string | null;
-  /** `attempt` is the queue's attempt this send is. */
+  /**
+   * `attempt` is the queue's attempt this send is. `supersededBy` is the pin
+   * answer the queue judged a lane write superseded by, `null` for none: main
+   * ends the write on it, unsent, only while that answer still holds.
+   */
   send(
     commandId: string,
     intent: EpicWriteCommandIntent,
     attempt: number,
+    supersededBy: number | null,
   ): Promise<EpicWriteCommandSent>;
 }
 

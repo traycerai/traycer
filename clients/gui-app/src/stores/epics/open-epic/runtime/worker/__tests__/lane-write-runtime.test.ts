@@ -26,6 +26,7 @@ const TASK_ID = "worker-records-task";
 interface HeldWrite {
   readonly commandId: string;
   readonly intent: unknown;
+  readonly supersededBy: number | null;
   readonly answer: (outcome: WriteCommandOutcome) => void;
 }
 
@@ -40,9 +41,9 @@ async function openLane(options: {
     statusMinor: 4,
     ...options,
     waitForRecordsLead: true,
-    writeCommand: (commandId, intent) =>
+    writeCommand: (commandId, intent, _attempt, supersededBy) =>
       new Promise<WriteCommandOutcome>((resolve) => {
-        held.push({ commandId, intent, answer: resolve });
+        held.push({ commandId, intent, supersededBy, answer: resolve });
       }),
   });
   rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
@@ -158,6 +159,19 @@ const HOST_REFUSED: WriteCommandOutcome = {
       code: "REFUSED",
       reason: "The host refused it",
       retryable: false,
+    },
+  },
+};
+
+/** Main ending a write unsent on the answer its request names. */
+const SUPERSEDED: WriteCommandOutcome = {
+  ok: false,
+  failure: {
+    kind: "rejected",
+    resolution: {
+      kind: "superseded",
+      observedAtMs: 1,
+      via: "authoritative-projection",
     },
   },
 };
@@ -536,7 +550,7 @@ describe("a lane write in the real runtime", () => {
   });
 
   describe("evidence through the bridge", () => {
-    it("supersedes a queued write on a peer value, and its host request never goes out", async () => {
+    it("names a peer value's answer in the queued write's request, and ends it superseded once main refuses on it", async () => {
       const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
         await enqueue(rig, renameIntent("head", "Head", EPOCH));
@@ -544,18 +558,58 @@ describe("a lane write in the real runtime", () => {
           rig,
           renameIntent("artifact", "New", EPOCH),
         );
+        const peer = titled("artifact", "peer");
 
-        observe(rig, currentCycle(rig), [titled("artifact", "peer")], []);
+        observe(rig, currentCycle(rig), [peer], []);
+        await rig.settle();
+        expect(commandOf(rig, queued).state).toBe("pending");
+        held[0]?.answer(COMMITTED);
 
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(2);
+        });
+        expect(held[1]).toMatchObject({
+          commandId: queued,
+          supersededBy: peer.seq,
+        });
+        held[1]?.answer(SUPERSEDED);
         await vi.waitFor(() => {
           expect(commandOf(rig, queued)).toMatchObject({
             state: "superseded",
             resolution: { via: "authoritative-projection" },
           });
         });
-        held[0]?.answer(COMMITTED);
+      } finally {
+        rig.handle.dispose();
+      }
+    });
+
+    it("judges a queued write again at its own turn, once the write ahead of it no longer covers the pin's value", async () => {
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
+      try {
+        await enqueue(rig, renameIntent("artifact", "Head", EPOCH));
+        const second = await enqueue(
+          rig,
+          renameIntent("artifact", "New", EPOCH),
+        );
+        const shown = titled("artifact", "Head");
+
+        observe(rig, currentCycle(rig), [shown], []);
         await rig.settle();
-        expect(held).toHaveLength(1);
+        expect(commandOf(rig, second).state).toBe("pending");
+        held[0]?.answer(HOST_REFUSED);
+
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(2);
+        });
+        expect(held[1]).toMatchObject({
+          commandId: second,
+          supersededBy: shown.seq,
+        });
+        held[1]?.answer(SUPERSEDED);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, second).state).toBe("superseded");
+        });
       } finally {
         rig.handle.dispose();
       }
@@ -616,13 +670,14 @@ describe("a lane write in the real runtime", () => {
     });
 
     it("lets evidence carrying the old cycle decide nothing after a same-epoch re-declare, and the new cycle decide", async () => {
-      const { rig } = await openLane({ hostId: "worker-records-host" });
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
         await enqueue(rig, renameIntent("head", "Head", EPOCH));
-        const queued = await enqueue(
+        const stale = await enqueue(
           rig,
           renameIntent("artifact", "New", EPOCH),
         );
+        const fresh = await enqueue(rig, renameIntent("second", "New", EPOCH));
         const before = currentCycle(rig);
         const records = rig.latest(RECORDS);
         records.emitStatus("reconnecting", null);
@@ -636,12 +691,29 @@ describe("a lane write in the real runtime", () => {
         expect(after).not.toBe(before);
 
         observe(rig, before, [titled("artifact", "peer")], []);
+        const peer = titled("second", "peer");
+        observe(rig, after, [peer], []);
         await rig.settle();
-        expect(commandOf(rig, queued).state).toBe("pending");
+        held[0]?.answer(COMMITTED);
 
-        observe(rig, after, [titled("artifact", "peer")], []);
         await vi.waitFor(() => {
-          expect(commandOf(rig, queued).state).toBe("superseded");
+          expect(held).toHaveLength(2);
+        });
+        expect(held[1]).toMatchObject({
+          commandId: stale,
+          supersededBy: null,
+        });
+        held[1]?.answer(COMMITTED);
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(3);
+        });
+        expect(held[2]).toMatchObject({
+          commandId: fresh,
+          supersededBy: peer.seq,
+        });
+        held[2]?.answer(SUPERSEDED);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, fresh).state).toBe("superseded");
         });
       } finally {
         rig.handle.dispose();

@@ -136,14 +136,14 @@ async function openSeamAt(
     {
       hostId: place.hostId,
       projection: target.handlers,
-      writeCommand: (commandId, intent, attempt) => {
+      writeCommand: (commandId, intent, attempt, supersededBy) => {
         const narrowed = readWriteCommandIntent(intent);
         const store = handleHolder.current;
         if (narrowed === null || store === null)
           throw new Error("a write reached the host before the store opened");
         const refusal = store.store
           .getState()
-          .dispatchLaneWrite(commandId, attempt, narrowed);
+          .dispatchLaneWrite(commandId, attempt, narrowed, supersededBy);
         if (refusal !== null) {
           refused.push({ commandId, attempt });
           return Promise.resolve({

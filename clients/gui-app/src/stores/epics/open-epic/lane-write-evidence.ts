@@ -2,7 +2,7 @@
  * What main gives the write queue to settle this device's lane writes on: the
  * row pins of the artifacts a pending lane write names, heard and forwarded
  * raw, and a mark for each attempt main hands to the transport. The queue
- * judges; main never settles a write from here.
+ * judges them, and main ends a write not yet sent only as it asks to go out.
  *
  * - **Holds.** A write holds its artifact's pin, and a move each pin on its
  *   destination path, from the moment it goes to the queue while the queue
@@ -43,10 +43,14 @@
  *   no artifact's id or another artifact under it, or for a move a link of its
  *   path gone, replaced or under another parent. Current means given under the
  *   index confirmation that holds now; an earlier answer decides nothing, for
- *   the write or against it, and neither does a listed row. No write waits for
- *   an answer: the host judges it on what it holds. The request names only the
- *   artifact's id, so the host applies it to whatever artifact holds the id
- *   when it lands.
+ *   the write or against it, and neither does a listed row. A peer's newer
+ *   value is the queue's to judge, on the write's chain: the request names the
+ *   answer that superseded it, and the write ends on that only while it is the
+ *   current one (`stillAnswers`), since a request can leave the queue before
+ *   main's word that the answer was lost or changed reaches it. No write waits
+ *   for an answer: the host judges it on what it holds. The request names only
+ *   the artifact's id, so the host applies it to whatever artifact holds the
+ *   id when it lands.
  * - **Standing.** A request can wait after that check: behind another in the
  *   host coordinator, on a dial, or before a transport retry. `standing` is
  *   read again as it leaves each of them. While the record mode is not current
@@ -270,6 +274,11 @@ interface LaneWriteEvidence {
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
   ): LaneWriteStanding;
+  /**
+   * Whether the answer main numbered `seq` is the one the artifact's pin gives
+   * under the index confirmation that holds now.
+   */
+  stillAnswers(artifactId: string, seq: number): boolean;
   /**
    * The last check before `attempt` of a lane write goes out: `true` marks
    * the attempt and lets it go, `false` sends nothing.
@@ -1059,6 +1068,12 @@ export function createLaneWriteEvidence(
       flush();
     },
     standing: standingOf,
+    stillAnswers(artifactId, seq) {
+      if (disposed) return false;
+      // An answer lost or changed since takes a number of its own here.
+      hear();
+      return heard.get(artifactId)?.seq === seq;
+    },
     dispatch(commandId, attempt, intent, lane) {
       const hold = holds.get(commandId);
       // A carried write executes under the authority this session bound it

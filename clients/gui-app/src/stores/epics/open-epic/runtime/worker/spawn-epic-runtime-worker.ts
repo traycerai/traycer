@@ -187,6 +187,7 @@ export interface SpawnEpicRuntimeWorkerOptions<TProjection> {
     commandId: string,
     intent: unknown,
     attempt: number,
+    supersededBy: number | null,
   ) => Promise<WriteCommandOutcome>;
   /**
    * Issues one lane unary on this session's requester, and reduces its failure
@@ -368,7 +369,12 @@ export function spawnEpicRuntimeWorker<TProjection>(
   // session's own requester - see `MainCallMap` for why they are calls.
   const mainCallHandlers: MainCallHandlers = {
     "main/write-command": (request) =>
-      options.writeCommand(request.commandId, request.intent, request.attempt),
+      options.writeCommand(
+        request.commandId,
+        request.intent,
+        request.attempt,
+        request.supersededBy,
+      ),
     "main/lane-unary": (request) => options.laneUnary(request),
   };
   const bridge = createMainBridgeEndpoint(

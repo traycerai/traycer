@@ -943,6 +943,42 @@ describe("the evidence the overlay forwards", () => {
     });
   });
 
+  it("says whether a numbered answer still holds from the pins as they are when asked, before its own listener has run", () => {
+    const base = openLaneRecords([entryOf(ARTIFACT, { title: "base" })]);
+    records.push(base);
+    const whenUnconfirmed: boolean[] = [];
+    let ask: (() => boolean) | null = null;
+    // Subscribed before the overlay, so it is called first.
+    const stopAsking = base.port.subscribe(() => {
+      if (ask !== null && !base.port.indexConfirmed()) {
+        whenUnconfirmed.push(ask());
+      }
+    });
+    const evidence: LanePinEvidence[] = [];
+    const overlay = createLaneWriteOverlay({
+      records: base.port,
+      scheduler: base.scheduler,
+      publish: () => undefined,
+      scope: () => ({ authorityEpoch: base.authority(), cycle: 1 }),
+      observe: (batch) => evidence.push(batch),
+    });
+    overlays.push(overlay);
+    base.pin(ARTIFACT);
+    begin(overlay, renameTo("new")).stamp("c1");
+    base.settle();
+    const seq = evidence.at(-1)?.pins[0]?.seq;
+    if (seq === undefined) throw new Error("no answer was sent");
+    expect(overlay.stillAnswers(ARTIFACT, seq)).toBe(true);
+    expect(overlay.stillAnswers(ARTIFACT, seq + 1)).toBe(false);
+    ask = () => overlay.stillAnswers(ARTIFACT, seq);
+
+    base.lane.setIndexConfirmed(false);
+    base.settle();
+    stopAsking();
+
+    expect(whenUnconfirmed[0]).toBe(false);
+  });
+
   it("sends a live answer with its identity and number, and a drawn value never", () => {
     const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
     rig.pin(ARTIFACT);

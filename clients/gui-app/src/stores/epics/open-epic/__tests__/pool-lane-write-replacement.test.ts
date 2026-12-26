@@ -674,7 +674,10 @@ describe("what the successor's pins show between prepare and the send", () => {
     readonly label: string;
     readonly intent: EpicWriteCommandIntent;
     readonly apply: (seam: LaneSeam) => void;
-    /** Where the write ends when the worker hears main's evidence of the change. */
+    /**
+     * Where a write already activated ends when the worker hears main's
+     * evidence of the change.
+     */
     readonly heard: "superseded" | "abandoned";
   }
 
@@ -776,8 +779,11 @@ describe("what the successor's pins show between prepare and the send", () => {
 
         land(timing, successor, change);
 
+        // Before its activation, main's proof ends it.
+        const ended =
+          timing === "after activation" ? change.heard : "abandoned";
         await vi.waitFor(() => {
-          expect(successor.commandOf(carried).state).toBe(change.heard);
+          expect(successor.commandOf(carried).state).toBe(ended);
         });
         expect(await sentOf(successor, carried)).toEqual([]);
       },

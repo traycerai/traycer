@@ -381,6 +381,7 @@ export function createEpicSessionHandle(
       commandId: string,
       intent: unknown,
       attempt: number,
+      supersededBy: number | null,
     ): Promise<WriteCommandOutcome> => {
       const narrowed = readWriteCommandIntent(intent);
       if (narrowed === null) {
@@ -408,7 +409,7 @@ export function createEpicSessionHandle(
         if (standing() === "hold") throw new LaneWriteHeldError();
         const refusal = created.store
           .getState()
-          .dispatchLaneWrite(commandId, attempt, narrowed);
+          .dispatchLaneWrite(commandId, attempt, narrowed, supersededBy);
         if (refusal !== null) {
           return {
             ok: false,
@@ -487,8 +488,8 @@ export function createEpicSessionHandle(
       // Classified HERE, on main: an `Error` does not survive structured
       // clone. Keep the send with its waiter until the worker projects the
       // result or a pool replacement claims it.
-      writeCommand: (commandId, intent, attempt) => {
-        const send = sendWriteCommand(commandId, intent, attempt);
+      writeCommand: (commandId, intent, attempt, supersededBy) => {
+        const send = sendWriteCommand(commandId, intent, attempt, supersededBy);
         created.store.getState().retainWriteCommandSend(commandId, send);
         return send;
       },

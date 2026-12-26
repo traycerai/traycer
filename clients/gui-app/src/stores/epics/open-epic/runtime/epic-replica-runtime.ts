@@ -938,18 +938,16 @@ export function createEpicReplicaRuntime(
    * write while the task's records are not current. Once they are, a lane
    * write whose record mode is no longer the current one is refused: the task
    * now reads its records another way, as after a fall back to state 1, or
-   * under another authority. What the evidence already received supersedes
-   * settles instead of being sent, and a move whose destination path it
-   * contradicts is abandoned. `null` sends it, and main checks it once more
-   * as the request goes out.
+   * under another authority. `null` hands it to main, which alone ends it on
+   * a pin's answer: this side can still be behind the answer main holds.
    */
   function laneSendVerdict(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): CommandResolution | null {
     const authorityEpoch = laneOutcomes.authorityOf(command);
-    if (authorityEpoch === null) return null;
-    if (!laneModeAdmits(authorityEpoch)) return { kind: "abandoned" };
-    return laneOutcomes.beforeSend(command);
+    return authorityEpoch === null || laneModeAdmits(authorityEpoch)
+      ? null
+      : { kind: "abandoned" };
   }
 
   async function deliverWriteCommand(
@@ -970,12 +968,15 @@ export function createEpicReplicaRuntime(
         records.overlay.beginDelete(command.commandId, witness);
       }
     }
+    // Judged before the attempt counts as sent.
+    const supersededBy = laneOutcomes.supersededBy(command);
     laneOutcomes.sent(command);
     try {
       const result = await writeCommandSender.send(
         command.commandId,
         command.intent,
         command.attempts,
+        supersededBy,
       );
       // Before the queue publishes the commit this returns.
       laneOutcomes.applied(command, result.lane);

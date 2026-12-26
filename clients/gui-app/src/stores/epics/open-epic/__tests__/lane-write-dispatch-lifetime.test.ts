@@ -72,7 +72,10 @@ import {
   statusSnapshot,
 } from "../runtime/worker/__tests__/records-worker-rig";
 import { absentLaneUnaries } from "../test-support/absent-lane-unaries";
-import { createInProcessEpicRuntimeWorker } from "../test-support/in-process-epic-runtime-worker";
+import {
+  createInProcessEpicRuntimeWorker,
+  type InProcessEpicRuntimeWorker,
+} from "../test-support/in-process-epic-runtime-worker";
 import {
   createLaneSessionDriver,
   servePagedTask,
@@ -123,8 +126,13 @@ function openUnpinnedRecords(entries: readonly FakeIndexEntry[]): LaneRecords {
   return records;
 }
 
+interface HeldHost {
+  readonly messenger: MockHostMessenger<typeof hostRpcRegistry>;
+  readonly release: () => void;
+}
+
 /** A host whose first write stays unanswered until `release`. */
-function openMessenger() {
+function openMessenger(): HeldHost {
   const blocked: { release: () => void } = { release: () => undefined };
   let first = true;
   const answer = (): Promise<{ updated: true }> | { updated: true } => {
@@ -1185,6 +1193,14 @@ async function openSessionHandle(
   records: LaneRecords,
   requester: HostClient<typeof hostRpcRegistry>,
 ) {
+  return (await openSessionWithWorker(records, requester)).handle;
+}
+
+/** As {@link openSessionHandle}, with the in-process worker it opened. */
+async function openSessionWithWorker(
+  records: LaneRecords,
+  requester: HostClient<typeof hostRpcRegistry>,
+) {
   const task: LaneSessionDriver = createLaneSessionDriver({
     unaries: absentLaneUnaries(),
     onLanesOpened: () => {
@@ -1192,9 +1208,12 @@ async function openSessionHandle(
     },
   });
   resetFakeDurableStreamTransports();
-  __setEpicRuntimeWorkerFactoryForTests(() =>
-    createInProcessEpicRuntimeWorker(task.factories).createWorker(),
-  );
+  const opened: InProcessEpicRuntimeWorker[] = [];
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const created = createInProcessEpicRuntimeWorker(task.factories);
+    opened.push(created);
+    return created.createWorker();
+  });
   disposals.push(() => {
     __setEpicRuntimeWorkerFactoryForTests(null);
     resetHostConnectionRegistry();
@@ -1224,7 +1243,113 @@ async function openSessionHandle(
       authorityEpoch: records.authority(),
     }),
   );
-  return handle;
+  const worker = opened.at(0);
+  if (worker === undefined) throw new Error("the session opened no worker");
+  return { handle, worker };
+}
+
+interface QueuedInSession {
+  readonly records: LaneRecords;
+  readonly host: HeldHost;
+  readonly worker: InProcessEpicRuntimeWorker;
+  readonly blocker: string;
+  readonly queued: string;
+  readonly state: () =>
+    | CommandRecord<EpicWriteCommandIntent>["state"]
+    | undefined;
+  readonly end: () => Promise<CommandRecord<EpicWriteCommandIntent>>;
+}
+
+/**
+ * A session with another artifact's rename out at the host and `intent`
+ * queued behind it, every pin held and answered.
+ */
+async function queueInSession(
+  intent: LaneWriteIntent,
+): Promise<QueuedInSession> {
+  const records = openRecords([
+    ...entriesFor(intent),
+    entryOf(OTHER_ARTIFACT, { title: "other" }),
+  ]);
+  const host = openMessenger();
+  const { handle, worker } = await openSessionWithWorker(
+    records,
+    openRequester(host.messenger),
+  );
+  const blocker = await handle.store
+    .getState()
+    .enqueueWriteCommand({ ...RENAME, artifactId: OTHER_ARTIFACT });
+  if (blocker === null) throw new Error("the queue refused the blocker");
+  await vi.waitFor(() =>
+    expect(keysOf(host.messenger.calls)).toEqual([blocker]),
+  );
+  const queued = await handle.store.getState().enqueueWriteCommand(intent);
+  if (queued === null) throw new Error("the queue refused the write");
+  return {
+    records,
+    host,
+    worker,
+    blocker,
+    queued,
+    state: () =>
+      handle.store
+        .getState()
+        .writeCommands.find((command) => command.commandId === queued)?.state,
+    end: () => handle.store.getState().waitForWriteCommand(queued),
+  };
+}
+
+function isWriteReply(frame: unknown): boolean {
+  return (
+    typeof frame === "object" &&
+    frame !== null &&
+    "frame" in frame &&
+    frame.frame === "main-result" &&
+    "result" in frame &&
+    typeof frame.result === "object" &&
+    frame.result !== null &&
+    "value" in frame.result &&
+    typeof frame.result.value === "object" &&
+    frame.result.value !== null &&
+    "hostId" in frame.result.value &&
+    frame.result.value.hostId === HOST_ID
+  );
+}
+
+/**
+ * Answers the blocker, and has its result reach the worker ahead of everything
+ * main says of `change`, so the queued write's turn comes before the worker
+ * has heard any of it.
+ */
+async function answerBlockerAheadOf(
+  session: QueuedInSession,
+  change: () => void,
+): Promise<void> {
+  const replyPosted = Promise.withResolvers<void>();
+  const unhold = session.worker.holdMainFramesFrom((frame) => {
+    if (!isWriteReply(frame)) return false;
+    replyPosted.resolve();
+    return true;
+  });
+  session.host.release();
+  await replyPosted.promise;
+  change();
+  session.worker.setDelivery("queued");
+  unhold();
+  expect(await session.worker.deliverNext()).toBe(true);
+  await session.worker.flush();
+  session.worker.setDelivery("sync");
+  await session.worker.flush();
+}
+
+/** The index loses its confirmation, the title reverts, and no pin answers. */
+function revertTitleUnanswered(records: LaneRecords): void {
+  records.lane.setIndexConfirmed(false);
+  records.settle();
+  records.lane.mode = "queued";
+  records.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+  records.lane.setIndexConfirmed(true);
+  records.settle();
 }
 
 describe("a session's own write path", () => {
@@ -1359,6 +1484,102 @@ describe("a session's own write path", () => {
       { timeout: 4_000 },
     );
   });
+
+  it("sends a move once when the blocker's result is ahead of a lost confirmation and its destination's earlier answer contradicts it", async () => {
+    const session = await queueInSession(MOVE);
+    const { records } = session;
+    records.lane.upsert([entryOf(DEST, { parentId: null })]);
+    records.settle();
+    expect(records.port.answerConfirmed(DEST)).toBe(true);
+    expect(session.state()).toBe("pending");
+
+    await answerBlockerAheadOf(session, () => {
+      reconfirmWithPinsQueued(records);
+      expect(records.port.indexConfirmed()).toBe(true);
+      expect(records.port.answerConfirmed(DEST)).toBe(false);
+    });
+
+    await expect(session.end()).resolves.toMatchObject({ state: "committed" });
+    expect(keysOf(session.host.messenger.calls)).toEqual([
+      session.blocker,
+      session.queued,
+    ]);
+  });
+
+  it("sends a queued rename once when a peer's title and its revert are both read after the confirmation is back", async () => {
+    const session = await queueInSession(RENAME);
+    const { records, worker } = session;
+    worker.setDelivery("queued");
+    records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    records.settle();
+    revertTitleUnanswered(records);
+    expect(records.port.indexConfirmed()).toBe(true);
+    expect(records.port.answerConfirmed(ARTIFACT)).toBe(false);
+
+    await worker.flush();
+    expect(session.state()).toBe("pending");
+    expect(keysOf(session.host.messenger.calls)).toEqual([session.blocker]);
+    worker.setDelivery("sync");
+    session.host.release();
+
+    await expect(session.end()).resolves.toMatchObject({ state: "committed" });
+    expect(keysOf(session.host.messenger.calls)).toEqual([
+      session.blocker,
+      session.queued,
+    ]);
+  });
+
+  it("sends a queued rename once when the worker names a peer's title that main no longer holds", async () => {
+    const session = await queueInSession(RENAME);
+    const { records } = session;
+    records.lane.upsert([entryOf(ARTIFACT, { title: "peer" })]);
+    records.settle();
+    expect(records.port.answerConfirmed(ARTIFACT)).toBe(true);
+    expect(session.state()).toBe("pending");
+
+    await answerBlockerAheadOf(session, () => {
+      revertTitleUnanswered(records);
+      expect(records.port.indexConfirmed()).toBe(true);
+      expect(records.port.answerConfirmed(ARTIFACT)).toBe(false);
+    });
+
+    await expect(session.end()).resolves.toMatchObject({ state: "committed" });
+    expect(keysOf(session.host.messenger.calls)).toEqual([
+      session.blocker,
+      session.queued,
+    ]);
+  });
+
+  it.each([
+    [
+      "rename superseded by a peer's title",
+      RENAME,
+      entryOf(ARTIFACT, { title: "peer" }),
+      "superseded",
+    ],
+    [
+      "move abandoned by its destination's new parent",
+      MOVE,
+      entryOf(DEST, { parentId: null }),
+      "abandoned",
+    ],
+  ])(
+    "ends a queued %s unsent at its turn while that answer holds",
+    async (_, intent, change, state) => {
+      const session = await queueInSession(intent);
+      session.records.lane.upsert([change]);
+      session.records.settle();
+      expect(session.records.port.answerConfirmed(change.artifact.id)).toBe(
+        true,
+      );
+      expect(session.state()).toBe("pending");
+
+      session.host.release();
+
+      await vi.waitFor(() => expect(session.state()).toBe(state));
+      expect(keysOf(session.host.messenger.calls)).toEqual([session.blocker]);
+    },
+  );
 });
 
 function loseRole(seam: LaneSeam): void {

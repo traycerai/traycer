@@ -828,7 +828,7 @@ afterEach(() => {
 });
 
 describe("open-session durability status in the connection pill", () => {
-  it("keeps a move its queue abandoned in the task until it is dismissed", async () => {
+  it("keeps an abandoned move in the task until it is dismissed", async () => {
     const seam = await openLaneSeam([
       entryOf("a", { title: "base" }),
       entryOf("b", { title: "other" }),
@@ -877,7 +877,7 @@ describe("open-session durability status in the connection pill", () => {
       });
       await waitFor(() => expect(seam.commandOf(move).state).toBe("abandoned"));
       expect(seam.requests).toHaveLength(1);
-      expect(seam.refused).toEqual([]);
+      expect(seam.refused).toEqual([{ commandId: move, attempt: 1 }]);
 
       await waitFor(() => expect(pillText()).toBe("Change not saved"));
       expect(pill().getAttribute("data-severity")).toBe("danger");

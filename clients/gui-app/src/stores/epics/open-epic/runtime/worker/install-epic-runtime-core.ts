@@ -285,11 +285,12 @@ export function installEpicRuntimeCore(
         // decides lives one layer up. A claim about what happens NEXT cannot be
         // verified from inside the module that makes it.
         currentHostId: () => facts.hostId,
-        async send(commandId, intent, attempt) {
+        async send(commandId, intent, attempt, supersededBy) {
           const outcome = await host.main.call("main/write-command", {
             commandId,
             intent,
             attempt,
+            supersededBy,
           });
           // Re-thrown as the classifier's own union, never as a reconstructed
           // `Error`: an `Error` does not survive structured clone, so main

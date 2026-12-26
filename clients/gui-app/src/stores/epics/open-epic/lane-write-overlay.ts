@@ -246,6 +246,8 @@ export interface LaneWriteOverlay {
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
   ): LaneWriteStanding;
+  /** See `LaneWriteEvidence.stillAnswers`. */
+  stillAnswers(artifactId: string, seq: number): boolean;
   /** See `LaneWriteEvidence.dispatch`. */
   dispatch(
     commandId: string,
@@ -1021,6 +1023,7 @@ export function createLaneWriteOverlay(
     },
     standing: (commandId, intent, lane) =>
       evidence.standing(commandId, intent, lane),
+    stillAnswers: (artifactId, seq) => evidence.stillAnswers(artifactId, seq),
     dispatch: (commandId, attempt, intent, lane) =>
       evidence.dispatch(commandId, attempt, intent, lane),
     applied: (commandId, attempt) => evidence.applied(commandId, attempt),

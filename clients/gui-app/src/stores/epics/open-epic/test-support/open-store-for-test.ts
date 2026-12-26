@@ -249,7 +249,7 @@ function openStoreOver(
   const worker = spawnEpicRuntimeWorker<Partial<EpicRuntimeProjection>>({
     createWorker: () => inProcessWorker.createWorker(),
     relay: { log: () => {}, fatal: () => {} },
-    writeCommand: async (commandId, intent, attempt) => {
+    writeCommand: async (commandId, intent, attempt, supersededBy) => {
       if (options.writeCommand === null) {
         return {
           ok: false,
@@ -285,7 +285,7 @@ function openStoreOver(
       // refused here exactly as `epic-session-handle-factory.ts` does.
       const refusal = handle.store
         .getState()
-        .dispatchLaneWrite(commandId, attempt, narrowed);
+        .dispatchLaneWrite(commandId, attempt, narrowed, supersededBy);
       if (refusal !== null) {
         return {
           ok: false,

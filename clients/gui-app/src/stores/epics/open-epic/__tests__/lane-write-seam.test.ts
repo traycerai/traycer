@@ -215,7 +215,7 @@ describe("a move queued behind another write whose destination path changes befo
         await reached(seam, move, { state: "abandoned" });
 
         expect(seam.requests).toHaveLength(1);
-        expect(seam.refused).toHaveLength(workerHeardIt ? 0 : 1);
+        expect(seam.refused).toEqual([{ commandId: move, attempt: 1 }]);
         await expectNextWriteSentOnce(seam, 1);
         seam.dispose();
         opened.splice(opened.indexOf(seam), 1);

@@ -942,12 +942,14 @@ export interface OpenEpicState {
    * The last check on an attempt of a write, as main hands it to the
    * transport: `null` sends it, and for a lane write tells the write queue
    * this attempt went out; otherwise the write settles with the resolution
-   * and nothing is sent.
+   * and nothing is sent. `supersededBy` is the pin answer the queue judged a
+   * lane write superseded by, `null` for none.
    */
   dispatchLaneWrite: (
     commandId: string,
     attempt: number,
     intent: EpicWriteCommandIntent,
+    supersededBy: number | null,
   ) => CommandResolution | null;
   /**
    * The host applied an attempt `dispatchLaneWrite` let go: main's sighting
@@ -7760,9 +7762,19 @@ export function createOpenEpicStore(
               ? "hold"
               : standing;
           },
-          dispatchLaneWrite: (commandId, attempt, intent) => {
+          dispatchLaneWrite: (commandId, attempt, intent, supersededBy) => {
             if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
               return null;
+            }
+            if (
+              supersededBy !== null &&
+              laneWrites?.stillAnswers(intent.artifactId, supersededBy) === true
+            ) {
+              return {
+                kind: "superseded",
+                observedAtMs: bodyClock.now(),
+                via: "authoritative-projection",
+              };
             }
             return laneWrites?.dispatch(
               commandId,
