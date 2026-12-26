@@ -175,7 +175,6 @@ vi.mock("@/hooks/ui/use-coarse-pointer", async (importOriginal) => ({
 }));
 const sends = vi.hoisted(() => ({
   archive: vi.fn<(input: ArchiveChatMutationInput) => Promise<void>>(),
-  archiveMany: vi.fn(),
   rename: vi.fn(),
   placement: vi.fn(),
   deleteChat: vi.fn(),
@@ -192,10 +191,6 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
         await sends.archive(input);
       },
     }),
-  useEpicArchiveChats: () => ({
-    mutateAsync: sends.archiveMany,
-    isPending: false,
-  }),
   useThreadPlacement: () => ({ mutate: sends.placement, isPending: false }),
   useEpicRenameChat: () => ({ mutateAsync: sends.rename, isPending: false }),
   useEpicDeleteChat: () => ({
@@ -455,7 +450,6 @@ beforeEach(() => {
   taskPanelLayout.reset();
   for (const spy of Object.values(sends)) spy.mockReset();
   sends.rename.mockResolvedValue({});
-  sends.archiveMany.mockResolvedValue([{ status: "fulfilled" }]);
   sends.deleteChat.mockResolvedValue({
     deleted: true,
     publicationChatId: null,
@@ -1016,14 +1010,13 @@ describe("Show archived in the Bots tab", () => {
       screen.getByTestId("task-panel-archived-threads-row").textContent,
     ).toContain("1 archived thread");
     expect(
-      within(screen.getByTestId("task-panel-archived-threads-row")).getByRole(
+      within(screen.getByTestId("task-panel-archived-threads-row")).queryByRole(
         "button",
-        { name: "Restore" },
       ),
-    ).not.toBeNull();
+    ).toBeNull();
   });
 
-  it("offers Unarchive and Delete on it, and Unarchive restores that thread", async () => {
+  it("offers Unarchive and Delete on it, and Unarchive brings back that thread", async () => {
     setCloudChats([published("t-old", "private")]);
     showArchived(true);
     renderTab("bots", false);
@@ -1392,17 +1385,69 @@ describe("an archived set-aside thread", () => {
   });
 });
 
-it("does not open an archived set-aside bot, and still offers its Restore", () => {
-  showArchived(true);
-  setAside([OLD_BOT]);
-  renderTab("bots", false);
+describe("an archived bot's menu", () => {
+  const UNARCHIVE_OLD_BOT = {
+    epicId: EPIC_ID,
+    chatId: OLD_BOT,
+    hostId: HOST,
+    archived: false,
+  };
 
-  const row = screen.getByTestId("task-panel-archived-bot-row");
-  expect(
-    within(row)
-      .getAllByRole("button")
-      .map((button) => button.textContent),
-  ).toEqual(["Restore"]);
+  it.each(["more", "context"] as const)(
+    "offers only Unarchive (%s), which brings back the bot alone",
+    async (kind) => {
+      showArchived(true);
+      renderTab("bots", false);
+      if (kind === "more") await openMore(OLD_BOT);
+      else
+        fireEvent.contextMenu(
+          screen.getByTestId(`task-panel-bot-menu-host-${OLD_BOT}`),
+          { clientX: 40, clientY: 12 },
+        );
+      const unarchive = await screen.findByRole("menuitem", {
+        name: "Unarchive",
+      });
+      expect(entryLabels()).toEqual(["Unarchive"]);
+
+      await userEvent.setup().click(unarchive);
+
+      await waitFor(() => {
+        expect(sends.archive.mock.calls).toEqual([[UNARCHIVE_OLD_BOT]]);
+      });
+    },
+  );
+
+  it("is there for a set-aside bot, which does not open", async () => {
+    showArchived(true);
+    setAside([OLD_BOT]);
+    renderTab("bots", false);
+
+    const row = screen.getByTestId("task-panel-archived-bot-row");
+    expect(within(row).getAllByRole("button")).toEqual([
+      screen.getByTestId(`epic-sidebar-more-${OLD_BOT}`),
+    ]);
+    await openMore(OLD_BOT);
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("menuitem", { name: "Unarchive" }));
+    await waitFor(() => {
+      expect(sends.archive.mock.calls).toEqual([[UNARCHIVE_OLD_BOT]]);
+    });
+  });
+
+  it("shows Unarchive disabled while the task has no connection", async () => {
+    showArchived(true);
+    renderTab("bots", false);
+    setConnection("closed");
+    await openMore(OLD_BOT);
+
+    const unarchive = await screen.findByRole("menuitem", {
+      name: "Unarchive",
+    });
+    expect(isDisabled(unarchive)).toBe(true);
+    fireEvent.click(unarchive);
+    expect(sends.archive).not.toHaveBeenCalled();
+  });
 });
 
 describe("a live thread that turns set-aside while its menu is open", () => {
@@ -1454,7 +1499,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
       extra: { anchorMessageId: "message-1" },
     },
   ])(
-    "lists $what with its fallback title, its menu and its place in the count and in Restore",
+    "lists $what with its fallback title, its menu and its place in the count",
     async ({ extra }) => {
       setCloudChats([published("t-blank", "private")]);
       warmTaskWith([thread("t-blank", "", { archivedAt: 60, ...extra })]);
@@ -1467,8 +1512,9 @@ describe("Show archived lists every archived thread, titled or not", () => {
           .closest("[data-row-key]")
           ?.getAttribute("data-row-key"),
       ).toBe("archived-thread:t-blank");
-      const line = screen.getByTestId("task-panel-archived-threads-row");
-      expect(line.textContent).toContain("2 archived threads");
+      expect(
+        screen.getByTestId("task-panel-archived-threads-row").textContent,
+      ).toContain("2 archived threads");
       await openMore("t-blank");
       expect(entryLabels()).toEqual([
         "Rename",
@@ -1476,21 +1522,6 @@ describe("Show archived lists every archived thread, titled or not", () => {
         "Share with task",
         "Make bot…",
         "Delete",
-      ]);
-
-      await userEvent.setup().keyboard("{Escape}");
-      await userEvent
-        .setup()
-        .click(within(line).getByRole("button", { name: "Restore" }));
-      await waitFor(() => {
-        expect(sends.archiveMany).toHaveBeenCalledTimes(1);
-      });
-      const [call] = sends.archiveMany.mock.calls[0] as [
-        { chats: ReadonlyArray<{ chatId: string }> },
-      ];
-      expect(call.chats.map((chat) => chat.chatId).sort()).toEqual([
-        "t-blank",
-        "t-old",
       ]);
     },
   );
@@ -1527,7 +1558,7 @@ describe("Show archived lists every archived thread, titled or not", () => {
     ).toContain("2 archived threads");
   });
 
-  it("lists a titled archived thread under an untitled archived bot, with the bot's own row and fallback title", async () => {
+  it("lists a titled archived thread under an untitled archived bot, with the bot's own row and fallback title", () => {
     warmTaskWith([
       bot("bot-blank", "", { archivedAt: 42 }),
       thread("t-kept", "Kept thread", {
@@ -1545,17 +1576,6 @@ describe("Show archived lists every archived thread, titled or not", () => {
     expect(botRow.textContent).toContain(displayTitle("", "bot"));
     expect(botRow.textContent).toContain("1 thread");
     expect(archivedRow("t-kept").textContent).toContain("Kept thread");
-
-    await userEvent
-      .setup()
-      .click(within(botRow).getByRole("button", { name: "Restore" }));
-    await waitFor(() => {
-      expect(sends.archiveMany).toHaveBeenCalledTimes(2);
-    });
-    const [threads] = sends.archiveMany.mock.calls[1] as [
-      { chats: ReadonlyArray<{ chatId: string }> },
-    ];
-    expect(threads.chats.map((chat) => chat.chatId)).toEqual(["t-kept"]);
   });
 
   it("lists neither an agent that states a parent bot nor a chat the host is still moving", () => {

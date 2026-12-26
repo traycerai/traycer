@@ -12,6 +12,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { useMutation } from "@tanstack/react-query";
 import {
   afterEach,
   beforeEach,
@@ -31,6 +32,7 @@ import {
   __resetHostNotificationsStoreForTests,
   useHostNotificationsStore,
 } from "@/stores/notifications/host-notifications-store";
+import { epicMutationKeys } from "@/lib/query-keys";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import {
@@ -145,14 +147,18 @@ vi.mock(
     useRecordWriteServingHostId: (ownerHostId: string | null) => ownerHostId,
   }),
 );
-const archiveChats = vi.hoisted(() => ({
-  mutateAsync: vi.fn<(input: unknown) => Promise<unknown>>(),
+const archiveChat = vi.hoisted(() => ({
+  send: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
-  useEpicArchiveChats: () => ({ mutateAsync: archiveChats.mutateAsync }),
+  useEpicArchiveChat: () =>
+    useMutation({
+      mutationKey: epicMutationKeys.setChatArchived(),
+      mutationFn: archiveChat.send,
+    }),
 }));
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
@@ -273,8 +279,7 @@ beforeEach(() => {
   archiveSupport.enabled = true;
   resetBotsListBeforeEach();
   tileNavigation.openTile.mockReset();
-  archiveChats.mutateAsync.mockReset();
-  archiveChats.mutateAsync.mockResolvedValue([{ status: "fulfilled" }]);
+  archiveChat.send.mockReset();
 });
 
 afterEach(() => {
@@ -523,17 +528,14 @@ describe("virtual Bots rows", () => {
     }
   });
 
-  it("retains Settings and pending Restore through Suspense, then releases pins when the list is removed", async () => {
+  it("retains Settings and a pending Unarchive through Suspense, then releases pins when the list is removed", async () => {
     taskPanelLayout.setViewport(240);
     setShowArchived(true);
-    let releaseRestore: () => void = () => undefined;
+    let releaseUnarchive: () => void = () => undefined;
     const held = new Promise<unknown>((resolve) => {
-      releaseRestore = () =>
-        resolve([
-          { status: "fulfilled", value: { updated: true, outcome: "applied" } },
-        ]);
+      releaseUnarchive = () => resolve({ updated: true, outcome: "applied" });
     });
-    archiveChats.mutateAsync.mockReturnValue(held);
+    archiveChat.send.mockReturnValue(held);
     const { view, panelTree } = mountBotsList([
       ...settingsBots(),
       archived(bot("settings-archived", 1)),
@@ -541,15 +543,10 @@ describe("virtual Bots rows", () => {
     const store = capturedPins.stores.at(-1);
     if (store === undefined)
       throw new Error("the list did not create its pin store");
-    const restoreKey = "archived:settings-archived";
-    let resolveRestorePin!: () => void;
-    const restorePinPublished = new Promise<void>((resolve) => {
-      resolveRestorePin = resolve;
-    });
+    const archivedKey = "archived:settings-archived";
     let sawEmptySnapshot = false;
     const unsubscribe = store.subscribe(() => {
       const snapshot = store.getSnapshot();
-      if (snapshot.has(restoreKey)) resolveRestorePin();
       if (snapshot.size === 0) sawEmptySnapshot = true;
     });
     let cleanedUp = false;
@@ -557,7 +554,7 @@ describe("virtual Bots rows", () => {
       if (cleanedUp) return;
       cleanedUp = true;
       unsubscribe();
-      releaseRestore();
+      releaseUnarchive();
       closeBotSettings();
     };
     onTestFinished(cleanup);
@@ -565,12 +562,14 @@ describe("virtual Bots rows", () => {
       taskPanelLayout.scrollTo(6_000);
       const archivedRow = screen.getByTestId("task-panel-archived-bot-row");
       const user = userEvent.setup();
-      const restoreButton = within(archivedRow).getByRole("button", {
-        name: "Restore",
-      });
-      await user.click(restoreButton);
-      await restorePinPublished;
-      expect(store.getSnapshot().has(restoreKey)).toBe(true);
+      await user.click(
+        within(archivedRow).getByTestId("epic-sidebar-more-settings-archived"),
+      );
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Unarchive" }),
+      );
+      await waitFor(() => expect(archiveChat.send).toHaveBeenCalledTimes(1));
+      expect(store.getSnapshot().has(archivedKey)).toBe(true);
       taskPanelLayout.scrollTo(960);
       const rows = screen.getAllByTestId("task-panel-bot-row");
       const row = rows.at(1);
@@ -584,8 +583,8 @@ describe("virtual Bots rows", () => {
         await screen.findByRole("menuitem", { name: "Edit bot" }),
       );
       await screen.findByRole("dialog");
-      expect(document.activeElement).not.toBe(restoreButton);
-      expect(store.getSnapshot().has(restoreKey)).toBe(true);
+      expect(archivedRow.contains(document.activeElement)).toBe(false);
+      expect(store.getSnapshot().has(archivedKey)).toBe(true);
       const trigger = within(row).getByTestId(`epic-sidebar-more-${chatId}`);
       taskPanelLayout.scrollTo(4_800);
       expect(row.isConnected).toBe(true);
@@ -608,14 +607,14 @@ describe("virtual Bots rows", () => {
       await screen.findByTestId("bots-suspense-fallback");
       expect(screen.getByRole("dialog")).toBe(dialog);
       expect(store.getSnapshot().has(key)).toBe(true);
-      expect(store.getSnapshot().has(restoreKey)).toBe(true);
+      expect(store.getSnapshot().has(archivedKey)).toBe(true);
       view.rerender(panelTree("visible"));
       await waitFor(() =>
         expect(screen.queryByTestId("bots-suspense-fallback")).toBeNull(),
       );
       expect(screen.getByRole("dialog")).toBe(dialog);
       expect(store.getSnapshot().has(key)).toBe(true);
-      expect(store.getSnapshot().has(restoreKey)).toBe(true);
+      expect(store.getSnapshot().has(archivedKey)).toBe(true);
       sawEmptySnapshot = false;
       view.rerender(panelTree("unmounted"));
       expect(sawEmptySnapshot).toBe(true);
@@ -662,75 +661,68 @@ describe("virtual Bots rows", () => {
     expect(store.getSnapshot().has(key)).toBe(false);
   });
 
-  it("tabs to an archived bot row that cannot be restored, which still opens", async () => {
-    archiveSupport.enabled = false;
-    setShowArchived(true);
-    mountBotsList([archived(bot("archived-focus", 1))]);
-    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
-    screen.getByRole("button", { name: "Add a bot" }).focus();
-    await userEvent.setup().tab();
-    expect(document.activeElement).toBe(
-      within(screen.getByTestId("task-panel-archived-bot-row")).getByRole(
-        "button",
-      ),
-    );
-  });
-
-  it("tabs past set-aside archived bot rows that cannot be restored", async () => {
+  it("tabs past set-aside bots to an archived one far below that cannot be unarchived now: to its name, or to its menu when it is set aside too", async () => {
     archiveSupport.enabled = false;
     taskPanelLayout.setViewport(240);
     setShowArchived(true);
-    const chatIds = Array.from(
-      { length: 240 },
-      (_, index) => `archived-focus-${String(index).padStart(3, "0")}`,
+    const live = Array.from({ length: 60 }, (_, index) =>
+      bot(`set-aside-${String(index).padStart(2, "0")}`, 100 - index),
     );
-    mountBotsList(chatIds.map((id, index) => archived(bot(id, 240 - index))));
+    mountBotsList([...live, archived(bot("archived-focus", 1))]);
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-    act(() => {
-      handle.store.setState({
-        chatMigration: {
-          generation: "generation-1",
-          seq: 1,
-          result: {
-            runId: 1,
-            quiet: false,
-            outcome: "done",
-            reason: null,
-            kindlessAreUpdating: false,
-            chatCreateReadiness: "ready",
-            uncheckedChatIds: [],
-            setAsideChatIds: chatIds.map((chatId) => ({
-              ownerUserId: OWNER,
-              chatId,
-            })),
-            counts: {
-              labelled: 0,
-              unchecked: 0,
-              setAside: chatIds.length,
-              waiting: 0,
+    const setAside = (chatIds: ReadonlyArray<string>): void => {
+      act(() => {
+        handle.store.setState({
+          chatMigration: {
+            generation: "generation-1",
+            seq: 1,
+            result: {
+              runId: 1,
+              quiet: false,
+              outcome: "done",
+              reason: null,
+              kindlessAreUpdating: false,
+              chatCreateReadiness: "ready",
+              uncheckedChatIds: [],
+              setAsideChatIds: chatIds.map((chatId) => ({
+                ownerUserId: OWNER,
+                chatId,
+              })),
+              counts: {
+                labelled: 0,
+                unchecked: 0,
+                setAside: chatIds.length,
+                waiting: 0,
+              },
             },
+            lastFinished: null,
           },
-          lastFinished: null,
-        },
+        });
       });
-    });
-    const region = screen.getByTestId("task-panel-bots");
-    const parent = region.parentElement;
-    if (parent === null) throw new Error("Bots region has no scroll parent");
-    const outside = document.createElement("button");
-    parent.insertBefore(outside, region.nextSibling);
-    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
-    expect(
-      screen.getAllByTestId("task-panel-archived-bot-row").length,
-    ).toBeLessThan(240);
+    };
     const add = screen.getByRole("button", { name: "Add a bot" });
+    const user = userEvent.setup();
+
+    const liveIds = live.map((chat) => chat.id);
+    setAside(liveIds);
+    // The rows above it are not drawn, so the list alone keeps it in reach.
+    expect(botRowIds()).not.toContain("set-aside-59");
     add.focus();
-    await userEvent.setup().tab();
-    expect(document.activeElement).toBe(outside);
-    expect(
-      taskPanelLayout.scrollRequests().every((offset) => offset === 0),
-    ).toBe(true);
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen
+        .getByTestId("task-panel-archived-bot-row")
+        .querySelector('[data-slot="task-panel-bot-open"]'),
+    );
+
+    setAside([...liveIds, "archived-focus"]);
+    add.focus();
+    expect(botRowIds()).not.toContain("set-aside-59");
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByTestId("epic-sidebar-more-archived-focus"),
+    );
   });
 
   it("points to unread rows beyond the viewport even when overscan mounts them", () => {

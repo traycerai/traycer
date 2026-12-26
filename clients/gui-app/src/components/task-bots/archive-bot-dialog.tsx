@@ -137,7 +137,6 @@ export function ArchiveBotDialog(props: {
       if (entries.length === 0) return 0;
       const results = await archiveChats.mutateAsync({
         epicId,
-        archived: true,
         notices,
         chats: entries.map((entry) => ({
           chatId: entry.id,
@@ -294,8 +293,8 @@ export function ArchiveBotDialog(props: {
           <GroupCounts threads={threads.length} agents={agents.length} />
         )}
         <p>
-          {threads.length + agents.length > 0
-            ? "Nothing is deleted. You can bring it all back from the Bots filter, Show archived."
+          {threads.length > 0
+            ? "Nothing is deleted. You can bring back the bot and each thread from the Bots filter, Show archived."
             : "Nothing is deleted. You can bring it back from the Bots filter, Show archived."}
         </p>
         {outcome?.kind === "failed" ? (
