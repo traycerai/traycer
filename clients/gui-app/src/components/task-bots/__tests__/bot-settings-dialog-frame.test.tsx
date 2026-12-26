@@ -315,6 +315,10 @@ describe("the tab the window opens on", () => {
   });
 
   it.each([
+    {
+      name: "whose Telegram channel status is unread",
+      init: { channels: [DISABLED_SLACK], channelsFailed: ["telegram"] },
+    },
     { name: "in Slack", init: { channels: [ENABLED_SLACK] } },
     {
       name: "whose Slack status is unread",
@@ -346,6 +350,14 @@ describe("the tab the window opens on", () => {
       init: { channelsFailure: { kind: "unavailable" as const } },
     },
     {
+      name: "whose mentions read is forbidden with no descriptors",
+      init: {
+        channels: [DISABLED_SLACK],
+        descriptors: [],
+        mentionsFailure: { kind: "forbidden" as const },
+      },
+    },
+    {
       name: "whose mentions read fails",
       init: {
         channels: [DISABLED_SLACK],
@@ -371,6 +383,52 @@ describe("the tab the window opens on", () => {
 
     await waitFor(() => expect(selected("Profile")).toBe(true));
   });
+
+  it.each([
+    {
+      name: "the channel list says changes are forbidden",
+      gate: "mentionsGate",
+      init: { channels: [DISABLED_SLACK], mayChange: false },
+    },
+    {
+      name: "the mentions list says changes are forbidden",
+      gate: "channelsGate",
+      init: { channels: [DISABLED_SLACK], canEditMentions: false },
+    },
+    {
+      name: "no chat service is offered",
+      init: { channels: [], chatServices: [] },
+      gate: "mentionsGate",
+    },
+    {
+      name: "Telegram is reported as failed",
+      init: { channels: [DISABLED_SLACK], channelsFailed: ["telegram"] },
+      gate: "mentionsGate",
+    },
+  ])(
+    "chooses Profile immediately when $name while the other read is held",
+    async ({ init, gate }) => {
+      const held = deferred();
+      const server = createServer({ ...init, [gate]: held.promise });
+      openWindow(server, OWNER_ID);
+
+      try {
+        await waitFor(
+          () => {
+            expect(opsOf(server, "channels.list")).not.toHaveLength(0);
+            expect(opsOf(server, "mentions.list")).not.toHaveLength(0);
+            expect(dialogState.queryClient.isFetching()).toBe(1);
+            expect(selected("Profile")).toBe(true);
+          },
+          // The 1.5 s fallback must not be what selected Profile.
+          { timeout: 1_000 },
+        );
+      } finally {
+        held.resolve();
+        await readsAnswered(server);
+      }
+    },
+  );
 
   it("keeps tabs and Profile fields quiet until the Teams app read answers", async () => {
     const read = deferred();

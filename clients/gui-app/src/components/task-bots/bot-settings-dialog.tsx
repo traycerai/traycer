@@ -60,7 +60,7 @@ import {
 import {
   HANDLE_FIELD,
   inChatService,
-  chatMembershipUnread,
+  offersNoChatService,
   useBotChannelsForm,
   type BotChannelsForm,
   type BotSettingsFieldWrite as FieldWrite,
@@ -604,7 +604,7 @@ interface BotConnectorForms {
   readonly mentions: BotMentionsForm;
   readonly channels: BotChannelsForm;
   readonly discord: UseQueryResult<DiscordRead>;
-  readonly mayChangeTriggers: boolean;
+  readonly mayChangeConnectors: boolean;
   readonly triggers: BotTriggersController;
   /** Written at once, or by a Save of their own: never by the window's. */
   readonly webhooks: BotWebhooksForm;
@@ -684,37 +684,50 @@ function hasChatApp({ channels, discord }: BotConnectorForms): boolean {
   );
 }
 
+function membershipReads({
+  channels: { channels, slackApp, teamsApp },
+  discord,
+  mentions,
+}: BotConnectorForms): "failed" | "pending" | "complete" {
+  const reads = [
+    channels,
+    discord,
+    teamsApp.query,
+    ...(slackApp.own ? [slackApp.query, slackApp.status] : []),
+  ];
+  if (
+    mentions.readFailed ||
+    reads.some((read) => read.isError) ||
+    channels.data?.failed?.length ||
+    (slackApp.own && slackApp.status.data?.failed?.length)
+  )
+    return "failed";
+  // Cached answers are usable while their refresh is in flight.
+  return mentions.canEditUnread || reads.some((read) => read.isPending)
+    ? "pending"
+    : "complete";
+}
+
 /**
- * The tab of a window opened on no tab in particular: Channels while the bot
- * is in no chat service. Null until the reads answer.
+ * Only a complete, editable offer for a bot in no chat service opens Channels.
+ * Once that is impossible, Profile needn't wait for the remaining reads.
  */
 function openingTab(
   connectors: BotConnectorForms,
 ): "profile" | "channels" | null {
-  const { discord, mentions, sandboxRemoved } = connectors;
-  const { channels, slackApp, teamsApp } = connectors.channels;
-  const reads = [
-    channels,
-    discord,
-    ...(slackApp.own ? [slackApp.query, slackApp.status] : []),
-    ...(teamsApp.own ? [teamsApp.query] : []),
-  ];
-  if (
-    !channels.isEnabled ||
-    sandboxRemoved ||
-    mentions.failed ||
-    reads.some((read) => read.isError)
-  )
-    return "profile";
-  // A refresh keeps the last answer usable. Only the initial read is missing.
-  if (hasChatApp(connectors)) return "profile";
-  if (!channels.isSuccess || mentions.canEditUnread) return null;
-  if (chatMembershipUnread(connectors.channels, mentions)) return "profile";
-  if (inChatService(channels.data.channels, mentions)) return "profile";
-  if (reads.some((read) => read.isLoading)) return null;
-  const offered =
-    slackApp.own || teamsApp.own || channels.data.channels.length > 0;
-  return offered ? "channels" : "profile";
+  const { mentions, mayChangeConnectors, sandboxRemoved } = connectors;
+  const { channels } = connectors.channels;
+  const reads = membershipReads(connectors);
+  const canOpenChannels =
+    channels.isEnabled &&
+    !sandboxRemoved &&
+    mayChangeConnectors &&
+    reads !== "failed" &&
+    !offersNoChatService(connectors.channels) &&
+    !hasChatApp(connectors) &&
+    !inChatService(channels.data?.channels ?? [], mentions);
+  if (!canOpenChannels) return "profile";
+  return reads === "pending" ? null : "channels";
 }
 
 const ConnectorSettingsVisit = lazy(
@@ -913,7 +926,7 @@ function ConnectorSections(props: {
               hostId={props.hostId}
               bot={channels.bot}
               sandboxRemoved={sandboxRemoved}
-              noRight={!props.connectors.mayChangeTriggers}
+              noRight={!props.connectors.mayChangeConnectors}
               rightUnread={mentions.canEditUnread}
               shown={tab === "triggers"}
               projectOff={({ provider, scopeKey }) =>
@@ -999,21 +1012,21 @@ function BotSettingsFormWithConnectors(
   });
   const discord = useBotDiscordQuery(bot);
   // Both lists report the same write permission. Either can answer first.
-  const mayChangeTriggers =
+  const mayChangeConnectors =
     mentions.canEdit && channels.channels.data?.mayChange !== false;
   const triggers = useBotTriggers({
     bot,
     services: [],
     now: () => new Date().toISOString(),
     newId: () => crypto.randomUUID(),
-    canEdit: canEdit && mayChangeTriggers,
+    canEdit: canEdit && mayChangeConnectors,
     removalsOnly: sandboxRemoved,
   });
   const choosing = useLiveFlag(triggers.adding === "choose");
   const webhooks = useBotWebhooksForm({
     bot,
     hostId: props.hostId,
-    canEdit: canEdit && mayChangeTriggers,
+    canEdit: canEdit && mayChangeConnectors,
     canEditUnread: mentions.canEditUnread,
     removalsOnly: sandboxRemoved,
     takesConnectors,
@@ -1030,7 +1043,7 @@ function BotSettingsFormWithConnectors(
       connectors={{
         channels,
         discord,
-        mayChangeTriggers,
+        mayChangeConnectors,
         triggers,
         webhooks,
         mentions,
