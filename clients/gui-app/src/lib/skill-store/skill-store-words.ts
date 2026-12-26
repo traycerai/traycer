@@ -313,11 +313,6 @@ export function competingChangePhrase(
 export const NO_OWN_HOST_FOR_AGENT_REVIEW =
   "Connect one of your own hosts to review with an agent.";
 
-/** Approved prefill for `Review with an agent` across the whole waiting list. */
-export function reviewAllWaitingPrompt(environmentName: string): string {
-  return `Go through the skill changes waiting in ${environmentName} with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;
-}
-
 /** Prefill for `Review with an agent` on the skills attached to the message (`skillsToReview`). */
 export function reviewAttachedWaitingPrompt(environmentName: string): string {
   return `Go through these skill changes waiting in ${environmentName} with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.`;

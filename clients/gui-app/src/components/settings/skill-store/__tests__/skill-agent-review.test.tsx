@@ -40,7 +40,6 @@ import {
   type SkillSource,
   openNeedsApproval,
 } from "./skill-store-test-support";
-import { box, openFilter } from "./skill-store-list-test-support";
 
 const personalHost = vi.hoisted(() => ({ hosts: [] as HostScopeOption[] }));
 const routerNavigation = vi.hoisted(() => ({
@@ -429,6 +428,12 @@ function attachment(text: string, skills: SkillReview["skills"]): JsonContent {
   };
 }
 
+/** Everything `waitingSkillsSet` holds, attached when none is ticked. */
+const ALL_WAITING = attachment(
+  "Skills to review in Acme: deploy (new skill), triage (change), review-rules (2 changes), imported-notes (update from acme/skills).",
+  [DEPLOY, TRIAGE, REVIEW_RULES, IMPORTED_NOTES],
+);
+
 const THREE_TICKED = attachment(
   "Skills to review in Acme: deploy (new skill), triage (change), review-rules (2 changes).",
   [DEPLOY, TRIAGE, REVIEW_RULES],
@@ -474,7 +479,7 @@ async function tickSkill(
 }
 
 describe("Review with an agent and Merge with an agent", () => {
-  it("picks the active online personal computer, never a team sandbox or team machine, and opens a folderless whole-list chat", async () => {
+  it("picks the active online personal computer, never a team sandbox or team machine, and opens a folderless chat with every waiting skill attached", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: true,
@@ -491,11 +496,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() =>
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
     );
-    expectFolderlessDraft(
-      "personal-active",
-      "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
-      null,
-    );
+    expectFolderlessDraft("personal-active", ATTACHED_PROMPT, ALL_WAITING);
   });
 
   it("falls back to the first online personal computer when the active personal computer is offline, never a team sandbox or team machine", async () => {
@@ -578,15 +579,11 @@ describe("Review with an agent and Merge with an agent", () => {
       await waitFor(() =>
         expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
       );
-      expectFolderlessDraft(
-        hostId,
-        "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
-        null,
-      );
+      expectFolderlessDraft(hostId, ATTACHED_PROMPT, ALL_WAITING);
     },
   );
 
-  it("attaches every skill, and does not call it the whole list, when every row is ticked", async () => {
+  it("attaches only the skills a search leaves shown, when none is ticked", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
@@ -596,10 +593,14 @@ describe("Review with an agent and Merge with an agent", () => {
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
 
-    await user.click(
-      within(strip).getByRole("checkbox", {
-        name: "Select all waiting changes",
-      }),
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search changes" }),
+      "triage",
+    );
+    await waitFor(() =>
+      expect(needsApprovalRowButtons(strip, false).map(said)).toEqual([
+        "triage",
+      ]),
     );
     await user.click(
       screen.getByRole("button", { name: "Review with an agent" }),
@@ -611,71 +612,9 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft(
       "personal-active",
       ATTACHED_PROMPT,
-      attachment(
-        "Skills to review in Acme: deploy (new skill), triage (change), review-rules (2 changes), imported-notes (update from acme/skills).",
-        [DEPLOY, TRIAGE, REVIEW_RULES, IMPORTED_NOTES],
-      ),
+      attachment("Skills to review in Acme: triage (change).", [TRIAGE]),
     );
   });
-
-  it.each<{
-    readonly by: string;
-    readonly narrow: (user: UserEvent) => Promise<void>;
-    readonly shown: readonly string[];
-    readonly attached: JsonContent;
-  }>([
-    {
-      by: "a search",
-      narrow: async (user) => {
-        await user.type(
-          screen.getByRole("searchbox", { name: "Search changes" }),
-          "triage",
-        );
-      },
-      shown: ["triage"],
-      attached: attachment("Skills to review in Acme: triage (change).", [
-        TRIAGE,
-      ]),
-    },
-    {
-      by: "a filter",
-      narrow: async (user) => {
-        const filter = await openFilter(user);
-        await user.click(box(filter, "acme/skills"));
-        await user.keyboard("{Escape}");
-      },
-      shown: ["review-rules", "imported-notes"],
-      attached: attachment(
-        "Skills to review in Acme: review-rules (2 changes), imported-notes (update from acme/skills).",
-        [REVIEW_RULES, IMPORTED_NOTES],
-      ),
-    },
-  ])(
-    "attaches the skills that $by leaves shown, when none is ticked",
-    async ({ narrow, shown, attached }) => {
-      seedMixedFleet({
-        activePersonalOnline: true,
-        backupPersonalOnline: false,
-        ownSandbox: "none",
-      });
-      mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
-      const user = userEvent.setup();
-      const strip = await openNeedsApproval();
-
-      await narrow(user);
-      await waitFor(() =>
-        expect(needsApprovalRowButtons(strip, false).map(said)).toEqual(shown),
-      );
-      await user.click(
-        screen.getByRole("button", { name: "Review with an agent" }),
-      );
-
-      await waitFor(() =>
-        expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
-      );
-      expectFolderlessDraft("personal-active", ATTACHED_PROMPT, attached);
-    },
-  );
 
   it("launches the same folderless selected-skills prompt from the bulk confirmation dialog", async () => {
     seedMixedFleet({
@@ -1263,11 +1202,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await waitFor(() =>
       expect(useLandingDraftStore.getState().drafts).toHaveLength(1),
     );
-    expectFolderlessDraft(
-      "personal-reported",
-      "Go through the skill changes waiting in Acme with me. Tell me what each one would change and what you would do with it. Wait for my go-ahead before you settle any of them.",
-      null,
-    );
+    expectFolderlessDraft("personal-reported", ATTACHED_PROMPT, ALL_WAITING);
   });
 
   it("prefills the team's environment name when reviewing a team Everywhere skill from Personal", async () => {

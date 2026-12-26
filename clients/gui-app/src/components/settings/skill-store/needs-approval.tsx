@@ -22,7 +22,6 @@ import {
   authorName,
   formatNaturalList,
   requestAction,
-  reviewAllWaitingPrompt,
   reviewAttachedWaitingPrompt,
   skillsToReview,
 } from "@/lib/skill-store/skill-store-words";
@@ -243,11 +242,10 @@ function WaitingTable(props: {
       if (node?.contains(document.activeElement)) focusOpenTab(node);
     };
   }, []);
-  const review = (reviewed: readonly WaitingRow[], whole: boolean) => (
+  const review = (reviewed: readonly WaitingRow[]) => (
     <ReviewWithAgent
       environmentName={environment.name}
       rows={reviewed}
-      whole={whole}
       busy={busy}
     />
   );
@@ -281,7 +279,7 @@ function WaitingTable(props: {
         before={null}
         after={
           decides && chosen.length === 0 && table.shown.length > 0
-            ? review(table.shown, table.shown.length === rows.length)
+            ? review(table.shown)
             : null
         }
       />
@@ -302,7 +300,7 @@ function WaitingTable(props: {
           names={["Skill", "What", "From", "Who gets it", "When"]}
           actions={
             <>
-              {review(chosen, false)}
+              {review(chosen)}
               <SettleButton
                 label="Decline"
                 variant="outline"
@@ -487,8 +485,6 @@ function useSettling(input: {
 function ReviewWithAgent(props: {
   readonly environmentName: string;
   readonly rows: readonly WaitingRow[];
-  /** `rows` are all that waits, and none was picked: the agent is asked about that, and nothing is attached. */
-  readonly whole: boolean;
   readonly busy: boolean;
 }): ReactNode {
   const { environmentName, rows, busy } = props;
@@ -511,13 +507,10 @@ function ReviewWithAgent(props: {
         className="aria-disabled:cursor-default aria-disabled:opacity-50"
         onClick={() => {
           if (busy || !review.available) return;
-          if (props.whole)
-            review.launch(reviewAllWaitingPrompt(environmentName), null);
-          else
-            review.launch(
-              reviewAttachedWaitingPrompt(environmentName),
-              skillsToReview(environmentName, rows),
-            );
+          review.launch(
+            reviewAttachedWaitingPrompt(environmentName),
+            skillsToReview(environmentName, rows),
+          );
         }}
       >
         <Sparkles aria-hidden />
