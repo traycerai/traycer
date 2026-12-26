@@ -430,7 +430,7 @@ function TaskAndBotBoxes(props: {
           if (left <= NEXT_PAGE_MARGIN_PX)
             void list.fetchNextPage({ cancelRefetch: false });
         }}
-        className="flex max-h-56 min-h-0 flex-col gap-px overflow-y-auto overscroll-contain"
+        className="flex max-h-56 min-h-24 flex-col gap-px overflow-y-auto overscroll-contain"
       >
         {tasks.map(({ under, places }) => (
           <ul
@@ -439,7 +439,7 @@ function TaskAndBotBoxes(props: {
             className="flex flex-col gap-px"
           >
             {under === null ? null : (
-              <li className="flex h-8 shrink-0 items-center px-2 text-ui-xs text-muted-foreground">
+              <li className="flex h-8 items-center px-2 text-ui-xs text-muted-foreground">
                 <span className="truncate">{under}</span>
               </li>
             )}
