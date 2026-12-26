@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import type { RequestContext } from "@traycer/protocol/auth/request-context";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useHostClient } from "@/lib/host";
 import {
   clearPoolSessionOpenState,
@@ -25,7 +34,7 @@ import {
  * of an in-place rotated context, and recovery if the session closed
  * terminally or is parked on reconnect backoff.
  */
-export function PoolSessionMount(): null {
+export function PoolSessionMount(): ReactNode {
   const hostClient = useHostClient();
   const runnerHost = useRunnerHostOrNull();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
@@ -66,21 +75,36 @@ export function PoolSessionMount(): null {
       recoverPoolSession(hostClient, "wake-online");
     });
   }, [hostClient, runnerHost, authorized, userId, requestContext]);
-  const activeTask = useEpicCanvasStore(
-    (state) => isMobileApp() && state.activeTabId !== null,
+
+  if (
+    !isMobileApp() ||
+    !authorized ||
+    userId === null ||
+    requestContext === null
+  )
+    return null;
+  return (
+    <PhonePoolRecovery
+      hostClient={hostClient}
+      requestContext={requestContext}
+    />
   );
+}
+
+function PhonePoolRecovery({
+  hostClient,
+  requestContext,
+}: {
+  readonly hostClient: HostClient<HostRpcRegistry>;
+  readonly requestContext: RequestContext;
+}): null {
+  const activeTask = useEpicCanvasStore((state) => state.activeTabId !== null);
   const waitingForPeer = useSelectionAuthorityStore(
     (state) => activeTask && state.servingPeer === null,
   );
   useEffect(() => {
-    if (
-      !waitingForPeer ||
-      !authorized ||
-      userId === null ||
-      requestContext === null
-    )
-      return;
-    return watchClosedPoolSession(hostClient, userId);
-  }, [waitingForPeer, authorized, userId, requestContext, hostClient]);
+    if (!waitingForPeer) return;
+    return watchClosedPoolSession(hostClient, requestContext);
+  }, [waitingForPeer, requestContext, hostClient]);
   return null;
 }

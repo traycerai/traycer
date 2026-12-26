@@ -555,27 +555,35 @@ describe("the active task on a phone", () => {
     window.unmount();
   });
 
-  it("reopens a closed pool session while a task has no serving peer", async () => {
-    listed = "offline";
-    useEpicCanvasStore.getState().openEpicTab("task", "Task");
-    const window = await mountWindow(
-      await signedInRunnerHost(),
-      <PoolSessionMount />,
-    );
-    expect(useSelectionAuthorityStore.getState().servingPeer).toBeNull();
-    expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(true);
-    act(() => retireAllRemoteSessions());
-    expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(false);
-    await advance(0);
-    expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(true);
-    // A second immediate close must respect the rebuild pacer.
-    act(() => retireAllRemoteSessions());
-    await advance(999);
-    expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(false);
-    await advance(1);
-    expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(true);
-    window.unmount();
-  });
+  it.each(["never served", "served briefly"])(
+    "paces closed pool sessions while a task waits for a peer (%s)",
+    async (history) => {
+      listed = "offline";
+      useEpicCanvasStore.getState().openEpicTab("task", "Task");
+      const window = await mountWindow(
+        await signedInRunnerHost(),
+        <PoolSessionMount />,
+      );
+      expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(true);
+      for (const delay of [0, 1_000, 2_000, 4_000, 8_000]) {
+        if (history === "served briefly") {
+          const id = poolServes();
+          await advance(0);
+          expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+            kind: "pool",
+          });
+          act(() => poolSessionPresence.sessionLost(POOL_HOST_ID, id));
+        }
+        act(() => retireAllRemoteSessions());
+        expect(useSelectionAuthorityStore.getState().servingPeer).toBeNull();
+        if (delay > 0) await advance(delay - 1);
+        expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(false);
+        await advance(delay === 0 ? 0 : 1);
+        expect(hasOpenRemoteSession(POOL_HOST_ID, USER_ID)).toBe(true);
+      }
+      window.unmount();
+    },
+  );
 
   it.each(["fresh row", "network return"])(
     "retries a failed grant immediately on %s",
