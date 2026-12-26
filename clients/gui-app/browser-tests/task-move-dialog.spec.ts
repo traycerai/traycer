@@ -114,15 +114,35 @@ test("landed task renders toast and persistent setup strip popover instead of a 
   await expect(page.getByTestId("task-move-open-bot-settings")).toBeVisible();
 });
 
-test("a pending personal transfer can only be declined or dismissed", async ({
+test("Team -> Person request picker renders display names and roles without emails", async ({
+  page,
+}) => {
+  const dialog = await open(page, "person");
+  await expect(dialog).toContainText(
+    "Move “Checkout Flow Redesign” to a person",
+  );
+  await expect(dialog).toContainText(
+    "all team chats in this task move with it",
+  );
+  await expect(dialog.getByTestId("task-move-member")).toHaveCount(3);
+  await expect(dialog).not.toContainText("@");
+});
+
+test("merged Take over? recipient screen enables Decline immediately and guards physical host secrets", async ({
   page,
 }) => {
   const dialog = await open(page, "accept");
-  await expect(dialog).toContainText(
-    "Team tasks can only move to another team",
-  );
+  await expect(dialog).toContainText("Take over “Checkout Flow Redesign”?");
+  await expect(dialog).toContainText("All team chats in the task move with it");
+  await expect(dialog).toContainText("Acme Platform loses access");
   await expect(dialog.getByTestId("task-move-decline")).toBeEnabled();
-  await expect(dialog.getByTestId("task-move-start")).toHaveCount(0);
+  await expect(dialog.getByTestId("task-move-start")).toHaveText(
+    "Accept and move",
+  );
+  await expect(dialog).toContainText(
+    "Check STRIPE_SECRET_KEY on Personal MacBook Pro",
+  );
+  await expect(dialog).not.toContainText("Add variable");
 });
 
 test("a waiting request renders the recipient strip", async ({ page }) => {

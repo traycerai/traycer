@@ -18,6 +18,7 @@ export interface TaskMoveDialogTarget {
 /** A team's request that one of its members take a task, as that member opens it. */
 export interface TaskMoveAcceptTarget {
   readonly taskId: string;
+  /** The request's move id: accepting starts that move. */
   readonly moveId: string;
   /** `null`: the dialog reads the open task's title itself. */
   readonly taskTitle: string | null;
@@ -69,11 +70,19 @@ export interface CompletedTaskMove {
 }
 
 /** A dialog temporarily suspended while the user connects Slack in Settings. */
-export interface SuspendedMoveForConnectors {
-  readonly target: TaskMoveDialogTarget;
-  readonly draftKey: string;
-  readonly returnPathname: string;
-}
+export type SuspendedMoveForConnectors =
+  | {
+      readonly kind: "overview";
+      readonly target: TaskMoveDialogTarget;
+      readonly draftKey: string;
+      readonly returnPathname: string;
+    }
+  | {
+      readonly kind: "accept";
+      readonly target: TaskMoveAcceptTarget;
+      readonly draftKey: string;
+      readonly returnPathname: string;
+    };
 
 export function moveDraftKey(taskId: string, environmentId: string): string {
   return `${taskId}\n${environmentId}`;
@@ -101,6 +110,7 @@ export function chatMoveSwapKey(
 
 interface TaskMoveDialogState {
   readonly target: TaskMoveDialogTarget | null;
+  readonly requestTarget: TaskMoveDialogTarget | null;
   readonly acceptTarget: TaskMoveAcceptTarget | null;
   /** Preserved review choices keyed by `moveDraftKey`, surviving Settings link-out. */
   readonly draftsByKey: ReadonlyMap<string, MoveChoices>;
@@ -122,6 +132,8 @@ interface TaskMoveDialogState {
   readonly completedMoves: ReadonlyMap<string, CompletedTaskMove>;
   readonly openOverview: (target: TaskMoveDialogTarget) => void;
   readonly closeOverview: () => void;
+  readonly openRequest: (target: TaskMoveDialogTarget) => void;
+  readonly closeRequest: () => void;
   readonly openAccept: (target: TaskMoveAcceptTarget) => void;
   readonly closeAccept: () => void;
   readonly setDraftChoices: (key: string, choices: MoveChoices) => void;
@@ -174,6 +186,7 @@ function samePlace(left: TaskMove["to"], right: TaskMove["to"]): boolean {
 function emptyDialogFields(): Pick<
   TaskMoveDialogState,
   | "target"
+  | "requestTarget"
   | "acceptTarget"
   | "draftsByKey"
   | "suspendedForConnectors"
@@ -189,6 +202,7 @@ function emptyDialogFields(): Pick<
 > {
   return {
     target: null,
+    requestTarget: null,
     acceptTarget: null,
     draftsByKey: new Map(),
     suspendedForConnectors: null,
@@ -332,6 +346,8 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
         resumeOnDetails: false,
       };
     }),
+  openRequest: (requestTarget) => set({ requestTarget }),
+  closeRequest: () => set({ requestTarget: null }),
   openAccept: (acceptTarget) =>
     set((state) => ({
       acceptTarget,
@@ -374,11 +390,17 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
     set((state) => {
       const suspended = state.suspendedForConnectors;
       if (suspended === null) return state;
-      return {
-        target: suspended.target,
-        suspendedForConnectors: null,
-        resumeOnDetails: true,
-      };
+      return suspended.kind === "overview"
+        ? {
+            target: suspended.target,
+            suspendedForConnectors: null,
+            resumeOnDetails: true,
+          }
+        : {
+            acceptTarget: suspended.target,
+            suspendedForConnectors: null,
+            resumeOnDetails: true,
+          };
     }),
   cancelSuspendedForConnectors: () =>
     set((state) => {
