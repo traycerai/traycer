@@ -379,8 +379,13 @@ export function commGraphKnownPlace(
 }
 
 /**
- * Where one step on or back from `from` leads, or `null` where that is no held
- * message: before the first one, or beyond an end with more messages.
+ * What one step does: a move, or none. `"end"` has no message that way, and
+ * `"unheld"` may have one, which is not held yet.
+ */
+export type CommGraphStep = CommGraphMove | "end" | "unheld";
+
+/**
+ * Where one step on or back from `from` leads.
  *
  * LIVE IS A PLACE OF ITS OWN, after the newest message: a step on from that
  * message goes live, and a step back from live goes to it.
@@ -392,24 +397,53 @@ export function commGraphStep(
   rows: CommGraphHeldRows,
   from: CommGraphTimeCursor | null,
   step: 1 | -1,
-): CommGraphMove | null {
+): CommGraphStep {
   const { events, newer, older } = rows;
   if (from === null && step === 1) return TO_LIVE;
-  if (events.length === 0) return null;
   const place = commGraphKnownPlace(rows, from);
+  if (place === COMM_GRAPH_FIRST_POSITION) return step === 1 ? "unheld" : "end";
   const { after, before } =
     place === null
       ? { after: events.length, before: events.length }
       : commGraphRowsAround(events, place);
   // Between the held messages and a place beyond them, others can be missing.
-  if (newer === "more" && before === events.length) return null;
-  if (older === "more" && after === 0) return null;
+  if (newer === "more" && before === events.length) return "unheld";
+  if (older === "more" && after === 0) return "unheld";
   const index = step === 1 ? after : before - 1;
-  if (index < 0) return null;
+  if (index < 0) return older === "end" ? "end" : "unheld";
   if (index < events.length) {
     return { to: commGraphCursorForEvent(events[index]) };
   }
-  return newer === "end" ? TO_LIVE : null;
+  return newer === "end" ? TO_LIVE : "unheld";
+}
+
+/** Where several steps lead, and how many of them wait for messages. */
+export interface CommGraphWalk {
+  readonly to: CommGraphTimeCursor | null;
+  /** The steps not taken yet, on from `to` or, below zero, back from it. */
+  readonly waiting: number;
+}
+
+/**
+ * Takes `steps` from `from`, on or, below zero, back. It stops at live and at
+ * the first message, and steps past either are gone. Where the next message is
+ * not held yet, the rest wait for it.
+ */
+export function commGraphWalk(
+  rows: CommGraphHeldRows,
+  from: CommGraphTimeCursor | null,
+  steps: number,
+): CommGraphWalk {
+  const step = steps < 0 ? -1 : 1;
+  let to = from;
+  for (let left = steps; left !== 0; left -= step) {
+    const next = commGraphStep(rows, to, step);
+    if (next === "unheld") return { to, waiting: left };
+    if (next === "end") break;
+    to = next.to;
+    if (to === null) break;
+  }
+  return { to, waiting: 0 };
 }
 
 /**

@@ -13,6 +13,7 @@ import {
   commGraphTrackFraction,
   commGraphTransportMarkers,
   commGraphTransportTrack,
+  commGraphWalk,
   MIN_TICK_MS,
   type CommGraphHeldRows,
   type CommGraphTransportTrack,
@@ -514,11 +515,11 @@ describe("commGraphStep", () => {
   it("does not move past an end with more messages", () => {
     expect(
       commGraphStep(held(EVENTS, { newer: "more" }), at(EVENTS[2]), 1),
-    ).toBeNull();
+    ).toBe("unheld");
     expect(
       commGraphStep(held(EVENTS, { older: "more" }), at(EVENTS[0]), -1),
-    ).toBeNull();
-    expect(commGraphStep(held(EVENTS, {}), at(EVENTS[0]), -1)).toBeNull();
+    ).toBe("unheld");
+    expect(commGraphStep(held(EVENTS, {}), at(EVENTS[0]), -1)).toBe("end");
   });
 
   it.each([
@@ -538,7 +539,7 @@ describe("commGraphStep", () => {
         to: at(kept[on]),
       });
       expect(commGraphStep(held(kept, {}), from, -1)).toEqual(
-        back === null ? null : { to: at(kept[back]) },
+        back === null ? "end" : { to: at(kept[back]) },
       );
     },
   );
@@ -550,13 +551,15 @@ describe("commGraphStep", () => {
     "does not move from a place $where the held messages with others between",
     ({ timestamp, ends }) => {
       const from = at(event({ id: 9, timestamp }));
-      expect(commGraphStep(held(EVENTS, ends), from, 1)).toBeNull();
-      expect(commGraphStep(held(EVENTS, ends), from, -1)).toBeNull();
+      expect(commGraphStep(held(EVENTS, ends), from, 1)).toBe("unheld");
+      expect(commGraphStep(held(EVENTS, ends), from, -1)).toBe("unheld");
     },
   );
 
   it("does not step back from live while newer messages are not held", () => {
-    expect(commGraphStep(held(EVENTS, { newer: "more" }), null, -1)).toBeNull();
+    expect(commGraphStep(held(EVENTS, { newer: "more" }), null, -1)).toBe(
+      "unheld",
+    );
   });
 
   it("counts the first position as the first message once the start is held", () => {
@@ -569,8 +572,39 @@ describe("commGraphStep", () => {
         COMM_GRAPH_FIRST_POSITION,
         1,
       ),
-    ).toBeNull();
+    ).toBe("unheld");
   });
+});
+
+describe("commGraphWalk", () => {
+  function at(index: number) {
+    return commGraphCursorForEvent(EVENTS[index]);
+  }
+
+  it.each([
+    { walk: "several steps on", from: at(0), steps: 2, to: at(2) },
+    { walk: "several steps back from live", from: null, steps: -2, to: at(1) },
+    { walk: "on past live", from: at(1), steps: 5, to: null },
+    { walk: "back past the first message", from: at(1), steps: -5, to: at(0) },
+  ])("takes $walk, leaving none waiting", ({ from, steps, to }) => {
+    expect(commGraphWalk(held(EVENTS, {}), from, steps)).toEqual({
+      to,
+      waiting: 0,
+    });
+  });
+
+  it.each([
+    { ends: { newer: "more" as const }, steps: 3, to: at(2), waiting: 2 },
+    { ends: { older: "more" as const }, steps: -3, to: at(0), waiting: -2 },
+  ])(
+    "takes what it can of $steps steps and leaves $waiting waiting",
+    ({ ends, steps, to, waiting }) => {
+      expect(commGraphWalk(held(EVENTS, ends), at(1), steps)).toEqual({
+        to,
+        waiting,
+      });
+    },
+  );
 });
 
 describe("commGraphCursorIndex", () => {

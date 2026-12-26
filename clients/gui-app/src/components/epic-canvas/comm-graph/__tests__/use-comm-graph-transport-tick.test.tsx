@@ -468,3 +468,94 @@ describe("the comm-graph first position", () => {
     expect(result.current.cursorMs).toBe(1_000);
   });
 });
+
+describe("comm-graph steps that wait for messages", () => {
+  /** Messages 5 to 8, with more on both sides. */
+  const MIDDLE = heldFeedOf({
+    events: EVENTS.slice(4, 8),
+    older: "more",
+    newer: "more",
+    position: at(6),
+  });
+  const NEWEST = heldFeedOf({ events: EVENTS.slice(8), older: "more" });
+  const START = heldFeedOf({ events: EVENTS.slice(0, 3), newer: "more" });
+
+  beforeEach(() => {
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  it("goes to the newest message for a step back from live, once it is held", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.moveTo(null));
+    act(() => result.current.stepBackward());
+    expect(asked()).toBeNull();
+
+    rerender(NEWEST);
+
+    expect(asked()).toEqual(at(12));
+  });
+
+  it("goes to the second message for a step on from the start, once it is held", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.goToFirst());
+    act(() => result.current.stepForward());
+
+    rerender(START);
+
+    expect(asked()).toEqual(at(2));
+  });
+
+  it.each([
+    { presses: [1, 1, 1], lands: 11 },
+    { presses: [1, 1, -1], lands: 9 },
+    { presses: [1, -1], lands: 8 },
+  ])(
+    "adds up the presses $presses made while messages load",
+    ({ presses, lands }) => {
+      const { result, rerender } = mountTransport(MIDDLE);
+      act(() => result.current.moveTo(at(8)));
+      for (const press of presses) {
+        act(() =>
+          press === 1
+            ? result.current.stepForward()
+            : result.current.stepBackward(),
+        );
+      }
+
+      rerender(heldFeedOf({ events: EVENTS }));
+
+      expect(asked()).toEqual(at(lands));
+    },
+  );
+
+  it.each([
+    { then: "a seek", to: at(6) },
+    { then: "End again", to: null },
+  ])("drops the waiting step on $then", ({ to }) => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.moveTo(null));
+    act(() => result.current.stepBackward());
+    act(() => result.current.moveTo(to));
+
+    rerender(NEWEST);
+
+    expect(asked()).toEqual(to);
+  });
+
+  it("counts a step taken late as one jump", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.moveTo(null));
+    act(() => result.current.stepBackward());
+    const jumpsBefore = jumps();
+
+    rerender(NEWEST);
+    rerender({ ...NEWEST });
+
+    expect(jumps()).toBe(jumpsBefore + 1);
+  });
+});
