@@ -289,6 +289,34 @@ describe("joinComposerEdits shared insertion prefixes", () => {
     expect(joinedText(hardBase, hardBreak, doc("first"))).toBe("first\nsecond");
   });
 
+  it("joins line ends and repeated words when both edits start from an empty paragraph", () => {
+    const base = doc("");
+    const first = doc("first");
+    const paragraph = doc("first\nsecond");
+    const hardBreak: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "first" },
+            { type: "hardBreak" },
+            { type: "text", text: "second" },
+          ],
+        },
+      ],
+    };
+    const repeated = doc("very very");
+    const continued = doc("very very soon");
+
+    expect(joinedText(base, first, paragraph)).toBe("first\nsecond");
+    expect(joinedText(base, paragraph, first)).toBe("first\nsecond");
+    expect(joinedText(base, first, hardBreak)).toBe("first\nsecond");
+    expect(joinedText(base, hardBreak, first)).toBe("first\nsecond");
+    expect(joinedText(base, repeated, continued)).toBe("very very soon");
+    expect(joinedText(base, continued, repeated)).toBe("very very soon");
+  });
+
   it.each([
     { base: "", first: "very very", second: "", expected: "very very" },
     { base: "very", first: "very very", second: "very", expected: "very very" },
