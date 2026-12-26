@@ -816,6 +816,53 @@ afterEach(() => {
 });
 
 describe("open-session durability status in the connection pill", () => {
+  it("shows a refusal when the queue projects an abandoned paged move", async () => {
+    const { handle } = await openStatusRig(
+      POOL_HOST_ID,
+      POOL_SNAPSHOT,
+      null,
+      null,
+    );
+    try {
+      renderStatus(handle, undefined);
+      await waitForSettled(() => {
+        expect(pill().getAttribute("aria-label")).toBe("All changes synced");
+      });
+
+      act(() => {
+        handle.store.setState({
+          writeCommands: [
+            {
+              commandId: "move-no-longer-live",
+              intent: {
+                kind: "reparent-artifact",
+                artifactId: BODY_ARTIFACT_ID,
+                parentId: null,
+                lane: {
+                  pair: "state2Index1",
+                  authorityEpoch: POOL_EPOCH,
+                  baseline: null,
+                  identity: null,
+                  destinationChain: [],
+                },
+              },
+              state: "abandoned",
+              delivery: "settled",
+              issuedAtMs: 0,
+              attempts: 0,
+              expectedEntityVersion: null,
+              resolution: { kind: "abandoned" },
+            },
+          ],
+        });
+      });
+      expect(pillText()).toBe("Change not saved");
+      expect(pill().getAttribute("data-severity")).toBe("danger");
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it("uses the pool's explicit unknown dirty snapshot and keeps renderer edits pending", async () => {
     const rig = await openStatusRig(
       POOL_HOST_ID,

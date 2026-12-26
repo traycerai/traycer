@@ -592,8 +592,21 @@ const selectHostDirtyState = createSelector(
  */
 const selectWriteCommandSummary = createSelector(
   (s: OpenEpicState) => s.writeCommands,
-  (writeCommands): EpicWriteCommandSummary =>
-    summarizeEpicWriteCommands(writeCommands),
+  (writeCommands): EpicWriteCommandSummary => {
+    const summary = summarizeEpicWriteCommands(writeCommands);
+    const refusedMoves = writeCommands.filter(
+      ({ state, intent }) =>
+        state === "abandoned" &&
+        intent.kind === "reparent-artifact" &&
+        intent.lane !== undefined,
+    );
+    return refusedMoves.length === 0
+      ? summary
+      : {
+          ...summary,
+          rejectedCount: summary.rejectedCount + refusedMoves.length,
+        };
+  },
 );
 
 /**
