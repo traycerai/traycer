@@ -1,6 +1,5 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import type { ArtifactIndexSession } from "./artifact-index-session";
-import { useArtifactIndexSession } from "./artifact-index-session-context";
 
 /**
  * The task's deletions as the index lane has stated them, for keying a read
@@ -8,6 +7,8 @@ import { useArtifactIndexSession } from "./artifact-index-session-context";
  * current until the generation moves.
  */
 export interface IndexDeletionsGeneration {
+  /** Cache scope for one display session, across deletions in that session. */
+  readonly sessionKey: string;
   /**
    * The generation's cache identity: one session's deletions cue, named
    * apart from every other session's, since each counts from 0.
@@ -35,26 +36,42 @@ const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
 const NO_CUE = (): null => null;
 
 /**
- * The generation of the task's deletions while the task is read through
- * the index lane: its session's deletions cue, which moves each time the
- * lane says the deleted set changed (a deletion, a restore, a purge, a
- * marker), and on a reconnect or a new authority epoch. `null` off the lane,
- * where the projection's deleted set says when the lists change.
+ * The generation used to draw the Deleted list. A held display session keeps
+ * its last confirmed generation so it can draw the same cached pages.
  */
-export function useIndexDeletionsGeneration(): IndexDeletionsGeneration | null {
-  const session = useArtifactIndexSession();
+export function useDisplayedIndexDeletionsGeneration(
+  displaySession: ArtifactIndexSession | null,
+  activeSession: ArtifactIndexSession | null,
+): IndexDeletionsGeneration | null {
   const cue = useSyncExternalStore(
-    session === null ? NO_SUBSCRIPTION : session.store.subscribe,
-    session === null ? NO_CUE : () => session.store.getState().deletionsCue,
+    displaySession === null ? NO_SUBSCRIPTION : displaySession.store.subscribe,
+    displaySession === null
+      ? NO_CUE
+      : () => displaySession.store.getState().deletionsCue,
   );
+  const serial = displaySession === null ? null : sessionSerial(displaySession);
+  const [lastConfirmed, setLastConfirmed] = useState<{
+    readonly serial: number;
+    readonly cue: number;
+  } | null>(null);
+  const confirmed = serial !== null && displaySession === activeSession;
+  if (
+    confirmed &&
+    cue !== null &&
+    (lastConfirmed?.serial !== serial || lastConfirmed.cue !== cue)
+  )
+    setLastConfirmed({ serial, cue });
+  const heldCue = lastConfirmed?.serial === serial ? lastConfirmed.cue : null;
+  const drawnCue = confirmed ? cue : heldCue;
   return useMemo(
     () =>
-      session === null || cue === null
+      serial === null || drawnCue === null
         ? null
         : {
-            key: `deletions:${sessionSerial(session)}:${cue}`,
-            stated: cue > 0,
+            sessionKey: `deletions:${serial}`,
+            key: `deletions:${serial}:${drawnCue}`,
+            stated: drawnCue > 0,
           },
-    [session, cue],
+    [serial, drawnCue],
   );
 }
