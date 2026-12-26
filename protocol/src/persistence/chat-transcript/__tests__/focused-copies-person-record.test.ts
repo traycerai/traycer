@@ -806,6 +806,7 @@ describe("focused-copies external person records", () => {
           approvedOnly: true,
           place: { title: "PRIVATE-T", url: "https://example.com/PRIVATE-P" },
         },
+        happened: "PRIVATE-H",
         ...(withOccurredAt ? { occurredAt: 1700000000000 } : {}),
       },
     });

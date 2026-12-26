@@ -628,6 +628,9 @@ export const connectorUnnamedBotSavedReaderSchema = lazySchema(() =>
   connectorUnnamedBotSavedSchema.strip(),
 );
 
+/** A bot has no room for more rules. */
+export const CONNECTOR_BINDING_LIMIT = "CONNECTOR_BINDING_LIMIT";
+
 /**
  * `PUT /api/connector-bindings/answers`: a bot says where one trigger's answers
  * go. The server makes one line of it. Null, or nothing but spaces, clears it.

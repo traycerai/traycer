@@ -355,7 +355,8 @@ const externalPersonStandingSchema = lazySchema(() =>
  * delivered: `person` names their account in this conversation, `service` is
  * the service's own word on it, `answer` the team's (`at` is `null` for someone
  * who counts as yes without having been asked about), and `approvedOnly` marks
- * a bot that helps only people the team said yes to. Neither name is a proof.
+ * a message to a bot that helps only people the team said yes to; a trigger
+ * never carries the mark. Neither name is a proof.
  * `place` is where they wrote, for a later turn that answers them there.
  */
 const externalWriterSchema = lazySchema(() =>
@@ -453,6 +454,11 @@ export const externalUserMessageSchema = lazySchema(() =>
     note: externalMessageNoteSchema.optional().catch(undefined),
     /** Absent: no trigger brought it. */
     event: externalMessageEventSchema.optional().catch(undefined),
+    /**
+     * What the message did beside saying its text, in one line of Traycer's:
+     * a review that approved. The bot reads it above the text; it is not drawn.
+     */
+    happened: outsideTextSchema.optional().catch(undefined),
     /** The work on this message is over. Absent: it is not, or was never told. */
     ended: z.literal(true).optional().catch(undefined),
   }),

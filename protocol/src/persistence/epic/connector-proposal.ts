@@ -56,6 +56,18 @@ export const connectorProposalStampSchema = lazySchema(() =>
       })
       .optional()
       .catch(undefined),
+    /**
+     * The proposal is to add this repository to a GitHub account that is
+     * connected. `asked` until GitHub reports it as one of the account's.
+     */
+    repository: z
+      .object({
+        state: z.enum(["asked", "added"]),
+        owner: z.string().min(1),
+        name: z.string().min(1),
+      })
+      .optional()
+      .catch(undefined),
   }),
 );
 

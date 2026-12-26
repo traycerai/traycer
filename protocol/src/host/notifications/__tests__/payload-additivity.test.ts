@@ -50,6 +50,7 @@ import {
   hostNotificationSetupProposalSentPayloadSchema,
   hostNotificationBotToldPayloadSchema,
   hostNotificationConnectorApprovedPayloadSchema,
+  hostNotificationConnectorRequestEndedPayloadSchema,
   hostNotificationTaskMoveEndedPayloadSchema,
   hostNotificationTeamPolicyAuthorityExpiredPayloadSchema,
   hostNotificationTeamPolicyUnappliedPayloadSchema,
@@ -124,6 +125,7 @@ const LIVE_PAYLOAD_SCHEMAS: Record<
   setup_proposal_sent: hostNotificationSetupProposalSentPayloadSchema,
   bot_told: hostNotificationBotToldPayloadSchema,
   connector_approved: hostNotificationConnectorApprovedPayloadSchema,
+  connector_request_ended: hostNotificationConnectorRequestEndedPayloadSchema,
 };
 
 const KINDS = [
@@ -176,6 +178,7 @@ const KINDS = [
   "setup_proposal_sent",
   "bot_told",
   "connector_approved",
+  "connector_request_ended",
 ] as const satisfies readonly HostNotificationKnownPayloadKind[];
 
 describe("host notification payload additivity", () => {

@@ -38,6 +38,15 @@ const baseSelection = {
   serverId: null,
 } as const;
 
+const githubSelection = {
+  catalogueId: "github",
+  part: "events",
+  offer: { tools: null, events: "disconnected" },
+  actionSnapshot: SNAPSHOT,
+  serverId: null,
+  selectionVersion: SELECTION_VERSION,
+} as const;
+
 function envelope(result: unknown) {
   return {
     attemptId: ATTEMPT_ID,
@@ -108,15 +117,46 @@ describe("connector return wire schemas", () => {
     }
   });
 
+  it.each([
+    ["connect", { trip: "connect" }],
+    ["install", { trip: "install", accountLogin: "acme" }],
+    ["switch", { trip: "switch" }],
+    ["look", { trip: "look", accountId: "41" }],
+  ])("takes the %s trip on a GitHub events selection", (_name, trip) => {
+    const selection = { ...githubSelection, github: trip };
+
+    expect(connectorReturnSelectionSchema.parse(selection)).toEqual(selection);
+  });
+
+  it.each([
+    [
+      "a look that names no account",
+      { ...githubSelection, github: { trip: "look" } },
+    ],
+    [
+      "a trip on the person part",
+      { ...githubSelection, part: "person", github: { trip: "switch" } },
+    ],
+    [
+      "a trip beside a link id",
+      {
+        ...githubSelection,
+        githubLinkId: LINK_ID,
+        github: { trip: "install" },
+      },
+    ],
+    [
+      "a trip for another service",
+      { ...baseSelection, github: { trip: "connect" } },
+    ],
+  ])("refuses %s", (_name, selection) => {
+    expect(connectorReturnSelectionSchema.safeParse(selection).success).toBe(
+      false,
+    );
+  });
+
   it("requires GitHub selections to be exactly events or person with a lowercase version, an events offer and no tools or install", () => {
-    const valid = {
-      catalogueId: "github",
-      part: "events",
-      offer: { tools: null, events: "disconnected" },
-      actionSnapshot: SNAPSHOT,
-      serverId: null,
-      selectionVersion: SELECTION_VERSION,
-    } as const;
+    const valid = githubSelection;
     for (const part of ["events", "person"] as const) {
       expect(
         connectorReturnSelectionSchema.safeParse({ ...valid, part }).success,
@@ -436,55 +476,40 @@ describe("connector return wire schemas", () => {
     ).toBe(false);
   });
 
-  it("requires a GitHub choice to offer a candidate or another account", () => {
-    const candidate = {
-      installationId: "42",
-      accountLogin: "traycerai",
-      accountType: "Organization",
+  it("carries the account list and the Switch question to the app", () => {
+    const list = envelope({ kind: "github-accounts" });
+    const loss = {
+      accounts: ["acme"],
+      partial: [{ accountLogin: "acme-labs", lost: 2, total: 3 }],
+      requests: ["globex"],
+      recognition: true,
     };
-    for (const accepted of [
-      { candidates: [candidate], allowAnother: false },
-      { candidates: [candidate], allowAnother: true },
-      { candidates: [], allowAnother: true },
-    ]) {
-      expect(
-        connectorReturnEnvelopeSchema.safeParse(
-          envelope({ kind: "choose-github", ...accepted }),
-        ).success,
-      ).toBe(true);
-    }
-    expect(
-      connectorReturnEnvelopeSchema.safeParse(
-        envelope({
-          kind: "choose-github",
-          candidates: [],
-          allowAnother: false,
-        }),
-      ).success,
-    ).toBe(false);
-    expect(
-      connectorReturnEnvelopeReaderSchema.safeParse(
-        envelope({
-          kind: "choose-github",
-          candidates: [],
-          allowAnother: false,
-        }),
-      ).success,
-    ).toBe(false);
-    expect(
-      connectorReturnEnvelopeReaderSchema.parse(
-        envelope({
-          kind: "choose-github",
-          candidates: [{ ...candidate, token: "private" }],
-          allowAnother: false,
-          future: true,
-        }),
-      ).result,
-    ).toEqual({
-      kind: "choose-github",
-      candidates: [candidate],
-      allowAnother: false,
+    const question = envelope({
+      kind: "github-switch",
+      from: "samlee",
+      to: "sam-work",
+      loss,
     });
+    for (const written of [list, question]) {
+      expect(connectorReturnEnvelopeSchema.parse(written)).toEqual(written);
+    }
+    const additive = envelope({
+      kind: "github-switch",
+      from: "samlee",
+      to: "sam-work",
+      loss: {
+        ...loss,
+        partial: [{ ...loss.partial[0], futurePartFact: true }],
+        futureLossFact: true,
+      },
+      futureResult: true,
+    });
+    expect(connectorReturnEnvelopeSchema.safeParse(additive).success).toBe(
+      false,
+    );
+    expect(connectorReturnEnvelopeReaderSchema.parse(additive)).toEqual(
+      question,
+    );
   });
 
   it("accepts only the approved GitHub choices", () => {
@@ -492,6 +517,7 @@ describe("connector return wire schemas", () => {
     for (const choice of [
       { kind: "github", installationId: "42" },
       { kind: "github-another" },
+      { kind: "github-switch" },
       { kind: "jira", cloudId: "cloud-1" },
     ]) {
       expect(
@@ -501,6 +527,7 @@ describe("connector return wire schemas", () => {
     for (const choice of [
       { kind: "github", installationId: "" },
       { kind: "github-another", installationId: "42" },
+      { kind: "github-switch", installationId: "42" },
       { kind: "github", accountLogin: "traycerai" },
       { kind: "slack" },
     ]) {
@@ -864,11 +891,13 @@ describe("connector return authorization destinations", () => {
       "https://github.com/login/oauth/authorize?client_id=app&state=opaque",
       "https://github.com/apps/traycer/installations/new",
       "https://github.com/apps/traycer/installations/new?state=opaque",
+      "https://github.com/apps/traycer/installations/new/permissions",
     ]) {
       expect(matchesConnectorReturnAuthorization("github", { url })).toBe(true);
     }
     for (const url of [
       "https://github.com/apps/traycer/installations/new/extra",
+      "https://github.com/apps/traycer/installations/new/permissions/extra",
       "https://github.com/login/oauth/authorize/",
       "https://github.com/login/oauth/access_token",
       "https://github.com.attacker.test/apps/traycer/installations/new",
@@ -1226,6 +1255,47 @@ describe("connector return browser answers", () => {
       reference: undefined,
     });
   });
+
+  it("reads a request to an owner with or without the account and its link", () => {
+    for (const written of [
+      { kind: "awaiting_approval" },
+      { kind: "awaiting_approval", accountLogin: null, ownerLink: null },
+      {
+        kind: "awaiting_approval",
+        accountLogin: "globex",
+        ownerLink: "https://traycer.ai/connect/github/acme-team/globex",
+      },
+    ]) {
+      expect(connectorReturnOutcomeAnswerSchema.parse(written)).toEqual(
+        written,
+      );
+      expect(connectorReturnOutcomeAnswerReaderSchema.parse(written)).toEqual(
+        written,
+      );
+    }
+    const bad = {
+      kind: "awaiting_approval",
+      accountLogin: "",
+      ownerLink: "http://traycer.ai/connect/github/acme-team/globex",
+    };
+    expect(connectorReturnOutcomeAnswerSchema.safeParse(bad).success).toBe(
+      false,
+    );
+    expect(connectorReturnOutcomeAnswerReaderSchema.parse(bad)).toStrictEqual({
+      kind: "awaiting_approval",
+      accountLogin: undefined,
+      ownerLink: undefined,
+    });
+  });
+
+  it.each(["github-accounts", "github-switch"])(
+    "reads %s as how an attempt stands",
+    (kind) => {
+      expect(connectorReturnOutcomeAnswerSchema.parse({ kind })).toEqual({
+        kind,
+      });
+    },
+  );
 });
 
 describe("connector return organization choice", () => {
