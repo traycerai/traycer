@@ -254,11 +254,11 @@ function nodeHostStatus(
 }
 
 function nodeNames(
-  epicAgents: ReadonlyArray<CommGraphAgentNode>,
+  agents: ReadonlyArray<CommGraphAgentNode>,
   standIns: ReadonlyArray<CommGraphPeerTaskStub>,
 ): ReadonlyMap<string, string> {
   return new Map([
-    ...epicAgents.map((agent): [string, string] => [
+    ...agents.map((agent): [string, string] => [
       commGraphAgentNodeId(agent.id),
       agent.name,
     ]),
@@ -360,15 +360,17 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
   const activityTiers = useEpicAgentActivityTiers();
 
   // A cross-task row names an agent this task has no record of; it draws as a
-  // stand-in for its task (see `commGraphPeerTaskStubs`).
-  const epicAgentIds = useMemo(
-    () => new Set(epicAgents.map((agent) => agent.id)),
-    [epicAgents],
+  // stand-in for its task (see `commGraphPeerTaskStubs`). One stands beside an
+  // agent with a place, and is drawn beside a drawn one: an agent only named in
+  // the older rows must not bring one, or those rows leaving would remove it.
+  const placedAgentIds = useMemo(
+    () => new Set(agents.map((agent) => agent.id)),
+    [agents],
   );
   const peerTaskStubs = useStableValue(
     useMemo(
-      () => commGraphPeerTaskStubs(placedEvents, epicAgentIds, foreignEndOf),
-      [epicAgentIds, foreignEndOf, placedEvents],
+      () => commGraphPeerTaskStubs(placedEvents, placedAgentIds, foreignEndOf),
+      [foreignEndOf, placedAgentIds, placedEvents],
     ),
     samePeerTaskStubs,
   );
@@ -376,19 +378,20 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
   // cursor while what is named and placed does not.
   const drawnNodeIds = useMemo(() => {
     const ids = new Set(Array.from(agentIds, commGraphAgentNodeId));
-    const stubs = commGraphPeerTaskStubs(events, epicAgentIds, foreignEndOf);
+    const stubs = commGraphPeerTaskStubs(events, agentIds, foreignEndOf);
     for (const stub of stubs) ids.add(stub.nodeId);
     return ids;
-  }, [agentIds, epicAgentIds, events, foreignEndOf]);
+  }, [agentIds, events, foreignEndOf]);
   // Shared by both detail panels, so an agent is named the same way wherever it
-  // appears.
+  // appears. They list every held row, so only they read all its agents.
   const nameById = useMemo(
     () => new Map(epicAgents.map((agent) => [agent.id, agent.name])),
     [epicAgents],
   );
+  const epicAgentIds = useMemo(() => new Set(nameById.keys()), [nameById]);
   const nameByNodeId = useMemo(
-    () => nodeNames(epicAgents, peerTaskStubs),
-    [epicAgents, peerTaskStubs],
+    () => nodeNames(agents, peerTaskStubs),
+    [agents, peerTaskStubs],
   );
   const hostStatusById = useMemo(
     () =>
@@ -399,13 +402,8 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
   );
   const aggregated = useMemo(
     () =>
-      aggregateCommGraphNodeEdges(
-        events,
-        epicAgentIds,
-        drawnNodeIds,
-        foreignEndOf,
-      ),
-    [drawnNodeIds, epicAgentIds, events, foreignEndOf],
+      aggregateCommGraphNodeEdges(events, agentIds, drawnNodeIds, foreignEndOf),
+    [agentIds, drawnNodeIds, events, foreignEndOf],
   );
   // Layout takes the PAIR edges too, so dagre pulls conversing agents together
   // instead of ranking them by lineage alone. It is the dearest step here, so

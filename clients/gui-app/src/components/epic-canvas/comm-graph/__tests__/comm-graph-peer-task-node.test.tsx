@@ -156,6 +156,22 @@ function renderCanvasOf(
   position: CommGraphTimeCursor | null,
 ) {
   return render(
+    canvasElement(
+      agents,
+      new Set(agents.map((agent) => agent.id)),
+      events,
+      position,
+    ),
+  );
+}
+
+function canvasElement(
+  agents: ReadonlyArray<CommGraphAgentNode>,
+  shownIds: ReadonlySet<string>,
+  events: ReadonlyArray<CommGraphEvent>,
+  position: CommGraphTimeCursor | null,
+) {
+  return (
     <WithTestQueryClient>
       <TooltipProvider>
         <CommGraphCanvas
@@ -163,7 +179,7 @@ function renderCanvasOf(
           tileInstanceId="comm-graph-instance-1"
           epicAgents={agents}
           agents={agents}
-          agentIds={new Set(agents.map((agent) => agent.id))}
+          agentIds={shownIds}
           events={events}
           foreignEndOf={commGraphForeignEndAmong(
             new Set(agents.map((agent) => agent.id)),
@@ -191,7 +207,7 @@ function renderCanvasOf(
           onOpenAgent={vi.fn()}
         />
       </TooltipProvider>
-    </WithTestQueryClient>,
+    </WithTestQueryClient>
   );
 }
 
@@ -244,6 +260,17 @@ describe("CommGraphCanvas peer-task stand-in", () => {
         [edge.source, edge.target].includes("agent:agent-1"),
     );
     expect(stubEdge).toBeDefined();
+  });
+
+  it("draws no stand-in beside an agent with a place until it is shown", () => {
+    const events = [CROSS_TASK_EVENT];
+    const view = render(canvasElement([AGENT], new Set(), events, null));
+    const drawn = () => latestReactFlowProps().nodes.map((node) => node.id);
+    expect(drawn()).toEqual([]);
+
+    view.rerender(canvasElement([AGENT], new Set([AGENT.id]), events, null));
+
+    expect(drawn()).toEqual(["agent:agent-1", STAND_IN_ID]);
   });
 });
 
