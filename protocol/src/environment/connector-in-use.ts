@@ -27,6 +27,8 @@ const inUseItemSchema = lazySchema(() =>
     /** Set on the line of the bot's own app in Jira. Removing it takes the
      * app, and every trigger on it, with the bot. */
     ownApp: z.literal(true).optional(),
+    /** The username of the bot's own Telegram bot, which nothing here deletes. */
+    stays: identifier.optional(),
   }),
 );
 export type ConnectorInUseItem = z.infer<typeof inUseItemSchema>;

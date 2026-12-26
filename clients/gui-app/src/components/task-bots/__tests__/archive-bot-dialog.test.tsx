@@ -38,6 +38,7 @@ import {
   sentryRow,
 } from "@/components/task-bots/bot-triggers/__tests__/sentry-trigger-test-support";
 import {
+  TELEGRAM_IN_USE,
   BOT_OWNER,
   createRulesServer,
   createSpine,
@@ -405,6 +406,35 @@ describe("<ArchiveBotDialog /> what it removes", () => {
     await waitFor(() => expect(onArchived).toHaveBeenCalled());
     await waitFor(() =>
       expect(server.removals()).toEqual([botWrite(BOT_ID, items)]),
+    );
+  });
+
+  it("says that a Telegram bot stays in Telegram, and takes it from the bot", async () => {
+    const server = createRulesServer(TELEGRAM_IN_USE);
+    server.channels = [
+      {
+        provider: "telegram",
+        state: "connected",
+        installKey: "T1",
+        enabled: true,
+        handle: "release_notes_bot",
+      },
+    ];
+    const { onArchived } = mountDialog(server, []);
+    await screen.findByText("@release_notes_bot");
+    expect(
+      screen.getByText(
+        "@release_notes_bot stays in your Telegram until you delete it there.",
+      ),
+    ).not.toBeNull();
+    expect(removedRows("Channels")).toEqual(["Telegram@release_notes_bot"]);
+    expect(removedRows("Triggers")).toEqual([
+      "TelegramLaunch team · All messages",
+    ]);
+    await confirm();
+    await waitFor(() => expect(onArchived).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(server.removals()).toEqual([botWrite(BOT_ID, TELEGRAM_IN_USE)]),
     );
   });
 
@@ -784,6 +814,21 @@ describe("<ArchiveBotDialog /> with no window", () => {
     ]);
     expect(onArchived).toHaveBeenCalledTimes(1);
     expect(server.removals()).toEqual([]);
+    expectNoWindow();
+  });
+
+  it("toasts that a Telegram bot stays in Telegram, once archived", async () => {
+    const { onArchived } = mountArchive(
+      createRulesServer(TELEGRAM_IN_USE),
+      [],
+      pressedAt(Date.now()),
+    );
+    expect(
+      await screen.findByText(
+        "@release_notes_bot stays in your Telegram until you delete it there.",
+      ),
+    ).not.toBeNull();
+    expect(onArchived).toHaveBeenCalledTimes(1);
     expectNoWindow();
   });
 

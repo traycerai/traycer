@@ -222,6 +222,7 @@ function OtherService(props: {
         provider={props.provider}
         handle="@Reviewer"
         actions={[]}
+        setButton={undefined}
       />
     </ServiceRow>
   );
@@ -320,6 +321,7 @@ export function BotTeamsAppPage(): ReactNode {
         ) : (
           <Dialog open>
             <DialogContent
+              data-bot-editor=""
               layout="padded"
               className="overflow-visible sm:max-w-154"
             >

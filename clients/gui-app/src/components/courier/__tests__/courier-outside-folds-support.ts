@@ -75,6 +75,7 @@ export interface Outside {
   readonly id: string;
   readonly at: number;
   readonly name: string;
+  readonly provider: string;
   readonly place: ExternalMessagePlace;
   readonly ended: boolean;
   readonly note: ExternalMessageNote | null;
@@ -85,6 +86,7 @@ export function priya(id: string, at: number): Outside {
     id,
     at,
     name: "Priya Shah",
+    provider: "slack",
     place: ENG,
     ended: true,
     note: null,
@@ -104,7 +106,7 @@ export function outsideRow(input: Outside): UserRow {
           { type: "paragraph", content: [{ type: "text", text: input.id }] },
         ],
       },
-      sender: { displayName: input.name, provider: "slack" },
+      sender: { displayName: input.name, provider: input.provider },
       replyable: true,
       late: false,
       place: input.place,

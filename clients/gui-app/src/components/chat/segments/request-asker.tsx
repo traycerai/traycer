@@ -22,7 +22,7 @@ export function RequestAsker(props: {
   const { place, sender } = ask;
   const { kind, url } = place;
   const where = placeName(
-    kind === "direct" ? "" : outsidePlaceLabel(place),
+    kind === "direct" ? "" : outsidePlaceLabel(place, sender.provider),
     kind,
   );
   return (

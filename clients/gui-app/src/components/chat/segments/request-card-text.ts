@@ -20,7 +20,7 @@ import {
   heardPlace,
   postsIn24h,
 } from "@/components/chat/external-sender-label";
-import { LEVEL_LABELS } from "@/components/task-bots/bot-channels/listening/listening-levels";
+import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import { displayTitle } from "@/lib/display-title";
 import { searchableLine } from "@/lib/find-engine/searchable-text";
 import type { ApprovalSegment } from "@/stores/composer/chat-store";
@@ -48,10 +48,26 @@ export function approvalSubject(segment: ApprovalSegment): PermissionSubject {
     : { kind: "listening", listening };
 }
 
-/** What a request to hear more asks for, "#sentry-alerts: Everything". */
+/**
+ * What a request to hear more asks for, "#sentry-alerts: Everything". A
+ * Telegram group has no mark that tells its name from other words.
+ */
 export function listeningAsk(listening: ChatRequestListening): string {
-  const { place, thread, threadTitle, level } = listening;
-  return `${heardPlace({ ...place, thread, threadTitle })}: ${LEVEL_LABELS[level]}`;
+  const { provider, place, thread, threadTitle, level } = listening;
+  const heard = heardPlace({ ...place, thread, threadTitle }, provider);
+  return provider === "telegram" && level === "everything"
+    ? `Hear all messages in ${heard}`
+    : `${heard}: ${listeningWords(provider).levels[level]}`;
+}
+
+/** What heads the card: the service, for more to hear in Telegram. */
+export function permissionKind(
+  subject: PermissionSubject,
+): "Permission" | "Telegram" {
+  return subject.kind === "listening" &&
+    subject.listening.provider === "telegram"
+    ? "Telegram"
+    : "Permission";
 }
 
 /** How much would come, and to whom: "214 posts in 24 h, to Sentry triage", or "". */

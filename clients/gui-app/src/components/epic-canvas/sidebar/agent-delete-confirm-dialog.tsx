@@ -94,7 +94,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
     if (given.length === 0) return null;
     const bot = outsideBotOf(state, handle.epicId, props.nodeId);
     return given
-      .map(({ place }) => givenBackText(bot?.name ?? "The bot", place))
+      .map((place) => givenBackText(bot?.name ?? "The bot", place))
       .join(" ");
   });
   const pending = props.isPending || deletion.mutation.isPending;

@@ -5,14 +5,20 @@ import { placeName } from "@/components/task-bots/bot-channels/listening/listeni
 
 /**
  * Where a post went, as its line names it: the thread's short name ("KAN-9"),
- * else the place, else the service for a place it gave no name.
+ * else the place, else the service, for a place it gave no name and for a
+ * private chat in Telegram.
  */
 export function postPlaceName({
   place,
   provider,
   threadReference,
 }: ConnectorPostStamp): string {
-  return threadReference ?? (place.name || connectorProviderLabel(provider));
+  const unnamed =
+    place.name.length === 0 ||
+    (provider === "telegram" && place.kind === "direct");
+  return (
+    threadReference ?? (unnamed ? connectorProviderLabel(provider) : place.name)
+  );
 }
 
 /** Why a post did not go out, as its line says it. */

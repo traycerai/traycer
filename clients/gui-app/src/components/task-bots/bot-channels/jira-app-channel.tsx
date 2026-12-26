@@ -82,6 +82,7 @@ export function JiraAppChannel(props: {
         {actions.length === 0 ? null : (
           <span ref={more} className="contents">
             <ServiceRowActions
+              setButton={undefined}
               provider="jira"
               handle={line}
               actions={actions}

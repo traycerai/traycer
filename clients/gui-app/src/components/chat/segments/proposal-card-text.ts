@@ -112,7 +112,8 @@ export function proposalFindText(
   if (connectorProposal !== undefined) {
     return connectorProposal.dismissed && !isBotConversation
       ? null
-      : connectorCatalogueName(connectorProposal.catalogueId);
+      : (connectorProposal.place?.name ??
+          connectorCatalogueName(connectorProposal.catalogueId));
   }
   const trigger = segment.deferredTriggerProposal ?? segment.triggerProposal;
   if (trigger === undefined) return null;

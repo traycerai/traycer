@@ -178,36 +178,37 @@ export async function sendBotPicture(args: BotPictureSend): Promise<void> {
   clearTimeout(timer);
 }
 
+function savedLookOf(
+  bot: ConnectorBotKey,
+  appearance: ChatAppearance | null,
+): SavedBotLook {
+  return { appearance, look: chatMascot(bot.botChatId, appearance) };
+}
+
 /**
- * The picture a Connect sends first, of the look the bot's record shows, or of
- * `listed` while its task is not open. Undefined `listed` is a look nobody
- * here knows, and leaves the stored picture.
+ * A Connect's picture, of the look the bot's record shows, like
+ * {@link sendBotPicture}. Sends none where its look is not known: the bot's
+ * task is not open and no list carried it.
  */
-export async function sendConnectPicture(args: {
-  readonly viewer: BotConnectorViewer;
-  readonly bot: ConnectorBotKey;
-  readonly listed: ChatAppearance | null | undefined;
-}): Promise<void> {
-  const { viewer, bot, listed } = args;
-  const recorded = recordedLook(bot);
-  const appearance = recorded === undefined ? listed : recorded;
+export async function sendRecordedPicture(
+  args: Omit<BotPictureSend, "saved"> & {
+    readonly listedLook: ChatAppearance | null | undefined;
+  },
+): Promise<void> {
+  const recorded = recordedLook(args.bot);
+  const appearance = recorded === undefined ? args.listedLook : recorded;
   if (appearance === undefined) return;
-  const look = chatMascot(bot.botChatId, appearance);
-  await sendBotPicture({
-    viewer,
-    bot,
-    saved: { appearance, look },
-    wanted: () => true,
-  });
+  await sendBotPicture({ ...args, saved: savedLookOf(args.bot, appearance) });
 }
 
 /**
  * Sends the picture of the look its record shows for a bot that has none
  * stored, whether or not it is in a chat service yet: it can be connected
  * outside the app. A stored picture is left as it is, whatever look it was
- * drawn from. Nobody pressed for it, so a failure is not reported and nothing
- * is sent again. Answers false when the picture was no longer wanted, so the
- * bot may be asked about again.
+ * drawn from, and a bot in Telegram gets its picture with its next Save.
+ * Nobody pressed for it, so a failure is not reported and nothing is sent
+ * again. Answers false when the picture was no longer wanted, so the bot may
+ * be asked about again.
  */
 export async function sendMissingPicture(
   args: Omit<BotPictureSend, "saved">,
@@ -222,11 +223,20 @@ export async function sendMissingPicture(
       bot,
     });
     if (picture.pictureId !== null) return true;
+    const { channels } = await sendBotConnectorRead(viewer, {
+      op: "channels.list",
+      bot,
+    });
+    const inTelegram = channels.some(
+      (channel) =>
+        channel.provider === "telegram" && channel.state === "connected",
+    );
+    if (inTelegram) return true;
     const source = await botPictureSourceOf(appearance);
     return await nameSavedLook(
       {
         ...args,
-        saved: { appearance, look: chatMascot(bot.botChatId, appearance) },
+        saved: savedLookOf(bot, appearance),
         wanted: () => isLatest() && args.wanted(),
       },
       source,

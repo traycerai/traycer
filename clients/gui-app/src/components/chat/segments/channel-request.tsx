@@ -36,7 +36,10 @@ import {
 } from "./request-look";
 import { RequestAsk, type RenderProposalRequest } from "./request-shell";
 import { useCanEditProposals } from "./trigger-proposal-context";
-import { chatIdOf, useProposalDismiss } from "./use-proposal-dismiss";
+import {
+  proposalDismissRequest,
+  useProposalDismiss,
+} from "./use-proposal-dismiss";
 
 type Channel = NonNullable<ConnectorProposalStamp["channel"]>;
 
@@ -153,12 +156,7 @@ function OpenChannelRequest(
         return;
       }
       const answer = await dismissMutation
-        .mutateAsync({
-          epicId: session.epicId,
-          chatId: chatIdOf(session.address),
-          blockId,
-          action: "dismiss",
-        })
+        .mutateAsync(proposalDismissRequest(session, blockId))
         .catch(() => null);
       if (answer?.kind !== "proposal" || !answer.proposal.dismissed) release();
     })();

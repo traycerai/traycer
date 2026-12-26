@@ -231,6 +231,7 @@ import type {
   SandboxPatchRequest,
   SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -475,6 +476,7 @@ export interface DesktopPreloadBridge {
     handler: (delivery: ConnectorReturnDelivery) => void,
   ): Disposable;
   setConnectorReturnOwners?(attemptIds: readonly string[]): void;
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable;
   onWebhookLink?(handler: (link: OpenedWebhookLink) => void): Disposable;
   onAuthCallback(handler: () => void): {
     dispose: () => void;
@@ -1813,6 +1815,10 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   setConnectorReturnOwners(attemptIds: readonly string[]): void {
     this.bridge.setConnectorReturnOwners?.(attemptIds);
+  }
+
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable {
+    return toDisposable(this.bridge.onConnectorAppLink(handler));
   }
 
   onAuthCallback(handler: () => void): Disposable {

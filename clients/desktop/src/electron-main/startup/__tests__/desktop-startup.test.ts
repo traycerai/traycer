@@ -33,6 +33,7 @@ import {
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { DesktopStateAdmissions } from "../../desktop-state/desktop-state-admissions";
 import { systemDesktopStateClock } from "../../desktop-state/desktop-state-service";
+import { ConnectorAppLinkInbox } from "../../ipc/connector-app-link-ipc";
 import { ConnectorReturnInbox } from "../../ipc/connector-return-ipc";
 import { WebhookLinkInbox } from "../../ipc/webhook-link-ipc";
 import type { DraftImageLedger } from "../../draft-images/draft-image-store";
@@ -774,6 +775,7 @@ describe("runPreReady - scheme/crash-reporter ordering", () => {
       pendingAppLink: null,
       openAppLink: null,
       connectorReturns: new ConnectorReturnInbox(),
+      connectorAppLinks: new ConnectorAppLinkInbox(),
       webhookLinks: new WebhookLinkInbox(),
       bridge: null,
     });

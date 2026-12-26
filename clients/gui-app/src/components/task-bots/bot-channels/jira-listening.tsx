@@ -8,11 +8,7 @@ import {
   ListeningRow,
   Receiver,
 } from "@/components/task-bots/bot-channels/listening/listening-row";
-import {
-  rowName,
-  rowTitle,
-  type ListeningWords,
-} from "@/components/task-bots/bot-channels/listening/listening-names";
+import { listeningWords } from "@/components/task-bots/bot-channels/listening/listening-words";
 import { BotKnownPeople } from "@/components/task-bots/bot-people/bot-known-people";
 import { BotServiceAudience } from "@/components/task-bots/bot-people/bot-service-audience";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -56,14 +52,6 @@ import { useWriteSlot } from "@/hooks/use-write-slot";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import { useMentionReads } from "./use-bot-mentions";
-
-const WORDS: ListeningWords = {
-  // Without a name, what stands in for one starts the line, so it takes a capital.
-  title: (row) => (row.name === "" ? rowTitle(row) : rowName(row)),
-  thread: "Its own thread",
-  // An issue's key already says which project it is in.
-  beside: () => null,
-};
 
 const EVENT_TITLES: ReadonlyMap<string, string> = new Map([
   ["issue.created", "new issues"],
@@ -163,8 +151,9 @@ function TriggerLine(props: {
           bot={bot}
           receiverChatId={binding.receiverChatId}
           thread={false}
-          threadWord={WORDS.thread}
+          threadWord={listeningWords("jira").receiverThread}
           beside={null}
+          setter={null}
         />
       </div>
       {props.pausable && !props.locked ? (
@@ -297,7 +286,7 @@ function Hears(props: {
           bot={bot}
           row={row}
           dense={false}
-          words={WORDS}
+          provider="jira"
         >
           {null}
         </ListeningRow>
@@ -530,7 +519,7 @@ function Where(props: {
   readonly locked: boolean;
 }): ReactNode {
   const { bot, installKey } = props;
-  const reads = useMentionReads(bot);
+  const reads = useMentionReads(bot, false);
   const service = reads.lastKnown.find(({ provider }) => provider === "jira");
   const { sent, write, refused } = useWhereWrites(bot, installKey);
   const where = service?.where ?? null;

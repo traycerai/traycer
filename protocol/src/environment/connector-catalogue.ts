@@ -354,7 +354,7 @@ export interface ConnectorServiceOnlyEntry {
 
 const SERVICE_ONLY_PLACES = {
   discord: { connectScope: "environment", category: "Productivity" },
-  telegram: { connectScope: "bot", category: null },
+  telegram: { connectScope: "bot", category: "Productivity" },
   teams: { connectScope: "environment", category: "Productivity" },
   webhook: { connectScope: "bot", category: "Development" },
 } as const satisfies Partial<

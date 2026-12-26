@@ -172,9 +172,12 @@ export class ConnectorListWorld {
       // GitHub answers by account, and Webhook is a bot's own.
       if (id === "github" || id === "webhook") continue;
       const offersTools = CONNECTOR_CATALOGUE.some((entry) => entry.id === id);
+      const offersEvents = id in EVENTS;
+      // The server sends no row for a service with neither part.
+      if (!offersTools && !offersEvents) continue;
       this.services.set(id, {
         tools: offersTools ? "disconnected" : null,
-        events: id in EVENTS ? "disconnected" : null,
+        events: offersEvents ? "disconnected" : null,
         reason: null,
         approval: undefined,
         account: null,

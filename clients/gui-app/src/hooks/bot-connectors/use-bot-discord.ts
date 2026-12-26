@@ -24,7 +24,7 @@ import {
   useReadOnFocus,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { sendConnectPicture } from "@/hooks/bot-connectors/bot-picture-upload";
+import { sendRecordedPicture } from "@/hooks/bot-connectors/bot-picture-upload";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
@@ -169,10 +169,11 @@ export function useDiscordAdd(
     mutationKey: botConnectorMutationKeys.writeDiscord(viewer, environmentId),
     mutationFn: async ({ write, listed }, pressed) => {
       const refresh = (): Promise<void> => refreshAfter(pressed, botOf(write));
-      await sendConnectPicture({
+      await sendRecordedPicture({
         viewer: pressed.viewer,
         bot: botOf(write),
-        listed,
+        listedLook: listed,
+        wanted: () => true,
       });
       const added = await sendBotConnectorRead(pressed.viewer, {
         op: "discord.add",

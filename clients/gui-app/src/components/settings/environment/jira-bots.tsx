@@ -336,6 +336,7 @@ function AddingBotFooter(props: {
       ) : null}
       {state === "install" && !phone ? (
         <ServiceRowActions
+          setButton={undefined}
           provider="jira"
           handle={bot.title}
           actions={actions}
