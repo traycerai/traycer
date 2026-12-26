@@ -6003,7 +6003,8 @@ function useChatTileSessionViewModel(
       subscriberMayAct: s.subscriberMayAct,
       queue: s.queue,
       messageDelivery: s.messageDelivery,
-      messageDeliveryRestorePending: s.messageDeliveryRestorePending,
+      restoringWithdrawnMessageId: s.restoringWithdrawnMessageId,
+      restoringWithdrawnOrigin: s.restoringWithdrawnOrigin,
       runStatus: s.runStatus,
       activeTurn: s.activeTurn,
       steerProtocolSupported: s.steerProtocolSupported,
@@ -6471,18 +6472,38 @@ function useChatTileSessionViewModel(
       transcript.transcriptWindow.snapshotProvisionalEventIds,
     ],
   );
-  const restoringWithdrawnDelivery = useMemo(
-    () =>
-      state.messageDeliveryRestorePending &&
-      state.messageDelivery?.state.phase === "withdrawn" &&
-      state.messageDelivery.state.restore !== null
-        ? {
-            messageId: state.messageDelivery.messageId,
-            content: state.messageDelivery.state.restore.content,
-          }
-        : null,
-    [state.messageDelivery, state.messageDeliveryRestorePending],
-  );
+  const restoringWithdrawnDelivery = useMemo(() => {
+    const delivery = state.messageDelivery;
+    if (
+      delivery === null ||
+      state.restoringWithdrawnMessageId !== delivery.messageId ||
+      delivery.state.phase !== "withdrawn" ||
+      delivery.state.restore === null
+    ) {
+      return null;
+    }
+    const origin =
+      state.restoringWithdrawnOrigin?.messageId === delivery.messageId
+        ? state.restoringWithdrawnOrigin
+        : null;
+    return {
+      messageId: delivery.messageId,
+      content: delivery.state.restore.content,
+      ...(origin === null
+        ? {}
+        : {
+            timestamp: origin.timestamp,
+            sender: origin.sender,
+            attachments: origin.attachments,
+            browserAnnotations: origin.browserAnnotations,
+            settings: origin.settings,
+          }),
+    };
+  }, [
+    state.messageDelivery,
+    state.restoringWithdrawnMessageId,
+    state.restoringWithdrawnOrigin,
+  ]);
   const renderedMessages = useRenderedMessages(
     {
       messages: transcript.messages,

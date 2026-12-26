@@ -29,11 +29,10 @@ import {
   type InitialChatHandoffScope,
 } from "@/stores/epics/initial-chat-handoff-store";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
+import { hasDisplayedPhoneDraftSaveFailure } from "@/lib/persist/phone-draft-commits";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   messageDeliveryIsFrom,
-  type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
@@ -44,6 +43,8 @@ import {
   type ComposerDraftRestore,
 } from "@/stores/composer/composer-draft-store";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 
 /**
@@ -118,22 +119,6 @@ function isDesktopRestore(): boolean {
   return desktopLandingSends() || desktopUndeliveredSends();
 }
 
-function releaseHoldIfTargetMismatched(input: {
-  readonly store: ChatSessionState;
-  readonly target: ChatDraftAddress | null;
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly messageId: string;
-}): void {
-  if (
-    input.target !== null &&
-    (input.target.epicId !== input.epicId ||
-      input.target.chatId !== input.chatId)
-  ) {
-    input.store.releaseMessageDeliveryRestoreHold(input.messageId);
-  }
-}
-
 function consumeSettledOpeningHandoff(input: {
   readonly ordinary: boolean;
   readonly scope: InitialChatHandoffScope;
@@ -204,6 +189,14 @@ export function useChatMessageDeliveryRestoreDriver(
     })),
   );
   const replaceDraft = useComposerDraftStore((state) => state.replaceDraft);
+  const pendingInlineImage = useComposerDraftStore((state) => {
+    if (messageDelivery?.state.phase !== "withdrawn") return false;
+    const row =
+      state.drafts[
+        chatDraftKey({ epicId: handle.epicId, chatId: handle.chatId })
+      ];
+    return row !== undefined && containsPendingInlineImageNode(row.content);
+  });
   const lifetime = useSyncExternalStore(
     subscribeDraftOwnerLifetime,
     readDraftOwnerLifetimeSnapshot,
@@ -286,10 +279,13 @@ export function useChatMessageDeliveryRestoreDriver(
       return mergedIntoDraft(prompt, draft);
     };
     const settle = (result: ComposerDraftRestore): void => {
-      if (result !== "refused" || active) {
-        store.releaseMessageDeliveryRestoreHold(messageId);
+      if (result === "refused") {
+        if (!desktop && current() && hasDisplayedPhoneDraftSaveFailure()) {
+          store.releaseMessageDeliveryRestoreHold(messageId);
+        }
+        return;
       }
-      if (result === "refused" || !current()) return;
+      if (!current()) return;
       if (
         !consumeSettledOpeningHandoff({
           ordinary,
@@ -323,16 +319,7 @@ export function useChatMessageDeliveryRestoreDriver(
         active = false;
       };
     }
-    if (!current()) {
-      releaseHoldIfTargetMismatched({
-        store,
-        target: draftTarget.resolve(),
-        epicId,
-        chatId,
-        messageId,
-      });
-      return;
-    }
+    if (!current()) return;
     settle(
       restoreComposerDraft(
         address,
@@ -350,9 +337,12 @@ export function useChatMessageDeliveryRestoreDriver(
     canAct,
     connectionStatus,
     draftTarget,
+    handle.chatId,
+    handle.epicId,
     handle.store,
     lifetime,
     messageDelivery,
+    pendingInlineImage,
     profileUserId,
     replaceDraft,
     retryRevision,

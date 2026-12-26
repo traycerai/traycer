@@ -352,7 +352,8 @@ export function publishedChatSessionState(
     messages: input.conversion.messages,
     events: input.conversion.events,
     messageDelivery: null,
-    messageDeliveryRestorePending: false,
+    restoringWithdrawnMessageId: null,
+    restoringWithdrawnOrigin: null,
     unacknowledgedDeliveryRestore: null,
     queue: { status: "idle", items: [] },
     // A copy has no live host stream, so no managed commands can ever arrive.

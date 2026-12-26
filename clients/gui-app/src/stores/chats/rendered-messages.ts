@@ -275,6 +275,11 @@ export interface RenderedMessagesInput {
   readonly restoringWithdrawnDelivery?: {
     readonly messageId: string;
     readonly content: OpenChatQueuedPromptItem["message"]["content"];
+    readonly timestamp?: number;
+    readonly sender?: OpenChatQueuedPromptItem["sender"];
+    readonly attachments?: PendingUserMessage["attachments"] | null;
+    readonly browserAnnotations?: PendingUserMessage["attachments"];
+    readonly settings?: PendingUserMessage["settings"] | null;
   } | null;
   /**
    * The opening the host's delivery view reports as `"started"`
@@ -1674,15 +1679,18 @@ export function useRenderedMessages(
       ),
     [input.pendingUserMessages, opening, openingId, displayContext],
   );
-  const rememberedWithdrawnUserRow = useRememberedWithdrawnUserRow({
-    epicId,
-    ownerId,
-    persisted,
-    activeTurn,
-    pending,
-    waiting,
-    restoringWithdrawn,
-  });
+  const projectedWithdrawnUserRow = useMemo(
+    () =>
+      restoringWithdrawn === null
+        ? null
+        : renderRestoringWithdrawnUserRow({
+            restoring: restoringWithdrawn,
+            fallbackTimestamp: observedAt,
+            fallbackUserId: ownerId,
+            ctx: displayContext,
+          }),
+    [restoringWithdrawn, observedAt, ownerId, displayContext],
+  );
 
   const live = useMemo(
     () =>
@@ -1806,7 +1814,7 @@ export function useRenderedMessages(
     );
 
     const heldWithdrawnRows = selectHeldWithdrawnUserRows(
-      rememberedWithdrawnUserRow,
+      projectedWithdrawnUserRow,
       persistedIds,
       shownWaiting,
       dedupedPending,
@@ -1931,7 +1939,7 @@ export function useRenderedMessages(
     opening,
     openingId,
     hiddenWithdrawnMessageId,
-    rememberedWithdrawnUserRow,
+    projectedWithdrawnUserRow,
     startedMessageId,
     activeRunState,
     activeTurnId,
@@ -2106,154 +2114,52 @@ function resolveWithdrawnTranscriptState(
 }
 
 function selectHeldWithdrawnUserRows(
-  remembered: ChatMessageModel | null,
+  projected: ChatMessageModel | null,
   persistedIds: ReadonlySet<string>,
   shownWaiting: ReadonlyArray<ChatMessageModel>,
   dedupedPending: ReadonlyArray<ChatMessageModel>,
 ): ReadonlyArray<ChatMessageModel> {
-  if (remembered === null) return NO_RENDERED_MESSAGES;
+  if (projected === null) return NO_RENDERED_MESSAGES;
   if (
-    persistedIds.has(remembered.id) ||
-    shownWaiting.some((row) => row.id === remembered.id) ||
-    dedupedPending.some((row) => row.id === remembered.id)
+    persistedIds.has(projected.id) ||
+    shownWaiting.some((row) => row.id === projected.id) ||
+    dedupedPending.some((row) => row.id === projected.id)
   ) {
     return NO_RENDERED_MESSAGES;
   }
-  return [remembered];
+  return [projected];
 }
 
-interface RememberedUserRows {
-  readonly epicId: string;
-  readonly ownerId: string;
-  readonly rows: ReadonlyMap<string, ChatMessageModel>;
-}
-
-const EMPTY_REMEMBERED_USER_ROWS: ReadonlyMap<string, ChatMessageModel> =
-  new Map();
-
-function sameRememberedUserRowMap(
-  left: ReadonlyMap<string, ChatMessageModel>,
-  right: ReadonlyMap<string, ChatMessageModel>,
-): boolean {
-  if (left === right) return true;
-  if (left.size !== right.size) return false;
-  for (const [id, row] of left) {
-    if (right.get(id) !== row) return false;
-  }
-  return true;
-}
-
-function renderFallbackWithdrawnUserRow(
-  messageId: string,
-  content: OpenChatQueuedPromptItem["message"]["content"],
-): ChatMessageModel {
-  const text = extractPlainTextFromComposerJSONContent(content);
-  const attachments = buildAttachmentsFromJSONContent(content);
-  return {
-    id: messageId,
-    role: "user",
-    content: text,
-    segments:
-      text.length > 0
-        ? [
-            {
-              id: `${messageId}:text`,
-              kind: "text",
-              markdown: text,
-              isStreaming: false,
-            },
-          ]
-        : [],
-    structuredContent: content,
-    attachments,
-    browserAnnotations: attachments.filter(
-      (attachment) => attachment.kind === "browser-annotation",
-    ),
-    settings: null,
-    createdAt: 0,
-    completedAt: null,
-    stopped: null,
-    persistentMessageId: null,
-    senderLabel: null,
-    assistantMeta: null,
-    statusLabel: null,
-    agentSenderInfo: null,
-    agentMessage: null,
-    runState: null,
-    sessionAnchor: null,
-    steerBadge: null,
-  };
-}
-
-/**
- * Retains the user row of a withdrawn opening across the asynchronous draft
- * restore, even after `withoutWithdrawnOpeningCopies` drops its optimistic
- * copy or the host removes its stored row. Scoped to `(epicId, ownerId)` so
- * switching chats mid-restore never carries a row into another chat.
- */
-function useRememberedWithdrawnUserRow(input: {
-  readonly epicId: string;
-  readonly ownerId: string;
-  readonly persisted: ReadonlyArray<ChatMessageModel>;
-  readonly activeTurn: ReadonlyArray<ChatMessageModel>;
-  readonly pending: ReadonlyArray<ChatMessageModel>;
-  readonly waiting: ReadonlyArray<ChatMessageModel>;
-  readonly restoringWithdrawn: {
-    readonly messageId: string;
-    readonly content: OpenChatQueuedPromptItem["message"]["content"];
-  } | null;
-}): ChatMessageModel | null {
-  const {
-    epicId,
-    ownerId,
-    persisted,
-    activeTurn,
-    pending,
-    waiting,
-    restoringWithdrawn,
-  } = input;
-  const restoringMessageId = restoringWithdrawn?.messageId ?? null;
-  const liveById = useMemo(() => {
-    const map = new Map<string, ChatMessageModel>();
-    for (const list of [persisted, activeTurn, pending, waiting]) {
-      for (const row of list) {
-        if (row.role === "user") map.set(row.id, row);
-      }
-    }
-    return map;
-  }, [persisted, activeTurn, pending, waiting]);
-  const [remembered, setRemembered] = useState<RememberedUserRows>({
-    epicId,
-    ownerId,
-    rows: EMPTY_REMEMBERED_USER_ROWS,
-  });
-  const sameChat =
-    remembered.epicId === epicId && remembered.ownerId === ownerId;
-  const previousRows = sameChat ? remembered.rows : EMPTY_REMEMBERED_USER_ROWS;
-  const nextRows = useMemo(() => {
-    if (restoringMessageId === null || liveById.has(restoringMessageId)) {
-      return liveById;
-    }
-    const held = previousRows.get(restoringMessageId);
-    if (held === undefined) return liveById;
-    const merged = new Map(liveById);
-    merged.set(restoringMessageId, held);
-    return merged;
-  }, [liveById, previousRows, restoringMessageId]);
-  if (!sameChat || !sameRememberedUserRowMap(remembered.rows, nextRows)) {
-    setRemembered({ epicId, ownerId, rows: nextRows });
-  }
-  return useMemo(() => {
-    if (restoringWithdrawn === null) return null;
-    const row = nextRows.get(restoringWithdrawn.messageId);
-    if (row === undefined) {
-      return renderFallbackWithdrawnUserRow(
-        restoringWithdrawn.messageId,
-        restoringWithdrawn.content,
-      );
-    }
-    return row.statusLabel === null ? row : { ...row, statusLabel: null };
-  }, [nextRows, restoringWithdrawn]);
+function renderRestoringWithdrawnUserRow(input: {
+  readonly restoring: NonNullable<
+    RenderedMessagesInput["restoringWithdrawnDelivery"]
+  >;
+  readonly fallbackTimestamp: number;
+  readonly fallbackUserId: string;
+  readonly ctx: RenderedMessagesDisplayContext;
+}): ChatMessageModel {
+  const { restoring, fallbackTimestamp, fallbackUserId, ctx } = input;
+  const annotations = restoring.browserAnnotations ?? [];
+  const attachments =
+    restoring.attachments ??
+    (annotations.length === 0
+      ? buildAttachmentsFromJSONContent(restoring.content)
+      : [
+          ...buildAttachmentsFromJSONContent(restoring.content),
+          ...annotations,
+        ]);
+  return renderUnstoredUserRow(
+    {
+      messageId: restoring.messageId,
+      content: restoring.content,
+      attachments,
+      settings: restoring.settings ?? null,
+      timestamp: restoring.timestamp ?? fallbackTimestamp,
+      sender: restoring.sender ?? { type: "user", userId: fallbackUserId },
+    },
+    null,
+    ctx,
+  );
 }
 
 /**
@@ -4916,8 +4822,11 @@ export interface OpeningRows {
 function renderUnstoredUserRow(
   message: Pick<
     PendingUserMessage,
-    "messageId" | "content" | "attachments" | "settings" | "timestamp"
-  > & { readonly sender: OpenChatQueuedPromptItem["sender"] },
+    "messageId" | "content" | "attachments" | "timestamp"
+  > & {
+    readonly settings: PendingUserMessage["settings"] | null;
+    readonly sender: OpenChatQueuedPromptItem["sender"];
+  },
   statusLabel: "Sending" | typeof WAITING_STATUS_LABEL | null,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel {

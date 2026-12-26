@@ -1,19 +1,36 @@
-import { act, cleanup, renderHook } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
+import { useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatMessageDeliveryV169 } from "@traycer/protocol/host/agent/gui/message-delivery";
 import type {
+  ChatQueuedItem,
+  ChatQueuedPromptItem,
   ChatRunSettings,
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
-import type { Chat, Message } from "@traycer/protocol/persistence/epic/schemas";
+import type {
+  Chat,
+  Message,
+  UserMessageSender,
+} from "@traycer/protocol/persistence/epic/schemas";
 import { useChatMessageDeliveryRestoreDriver } from "@/hooks/chats/use-chat-message-delivery-restore-driver";
 import { plainRestoreTarget } from "@/hooks/chats/test-support/plain-restore-target";
 import type { ChatRestoreDraftTarget } from "@/hooks/chats/use-chat-restore-draft-target";
-import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
+import {
+  chatDraftKey,
+  type ChatDraftAddress,
+} from "@/lib/drafts/chat-draft-address";
 import {
   createChatSessionStore,
   withdrawnMessageDeliveryId,
@@ -34,9 +51,17 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import { COMPOSER_DRAFTS_KEY } from "@traycer-clients/shared/draft-entry-operations";
 import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import { hasDisplayedPhoneDraftSaveFailure } from "@/lib/persist/phone-draft-commits";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
-import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import {
+  buildAttachmentsFromJSONContent,
+  extractPlainTextFromComposerJSONContent,
+} from "@/lib/composer/tiptap-json-content";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
+import {
+  queuedPromptMessageIds,
+  splitWaitingPersonSends,
+} from "@/components/chat/chat-queue-utils";
 import { clickSaveRetry } from "@/lib/persist/__tests__/per-account-task-drafts-phone.fixture";
 import * as reportableToast from "@/lib/reportable-error-toast";
 import {
@@ -74,17 +99,23 @@ const SETTINGS: ChatRunSettings = {
   profileId: null,
 };
 
-const DISPLAY_CONTEXT: RenderedMessagesDisplayContext = {
-  resolveUserSenderLabel: () => "You",
-  resolveUserSenderAvatarUrl: () => null,
-  resolveAgentSenderDisplay: () => ({
-    providerLabel: "Claude Code",
-    modelLabel: null,
-  }),
-  resolveAgentReasoningLabel: (_sender, reasoningEffort) => reasoningEffort,
-  resolveAgentServiceTierLabel: (_sender, serviceTier) => serviceTier,
-  contentBlocksPreview: () => "",
-};
+function makeDisplayContext(
+  resolveUserSenderLabel: RenderedMessagesDisplayContext["resolveUserSenderLabel"],
+): RenderedMessagesDisplayContext {
+  return {
+    resolveUserSenderLabel,
+    resolveUserSenderAvatarUrl: () => null,
+    resolveAgentSenderDisplay: () => ({
+      providerLabel: "Claude Code",
+      modelLabel: null,
+    }),
+    resolveAgentReasoningLabel: (_sender, reasoningEffort) => reasoningEffort,
+    resolveAgentServiceTierLabel: (_sender, serviceTier) => serviceTier,
+    contentBlocksPreview: () => "",
+  };
+}
+
+const DISPLAY_CONTEXT = makeDisplayContext(() => "You");
 
 const PENDING_JOURNAL_KEY = phoneDraftRowKey(
   COMPOSER_DRAFTS_KEY,
@@ -97,6 +128,29 @@ function typedDraft(text: string): JsonContent {
   return {
     type: "doc",
     content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function pendingInlineImageDraft(): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "pending-img",
+              fileName: "pending.png",
+              mimeType: "image/png",
+              size: 4,
+              b64content: "AAAA",
+            },
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -222,6 +276,7 @@ function emitSnapshot(
   options: {
     readonly chatId: string;
     readonly messages: ReadonlyArray<Message>;
+    readonly queueItems?: ReadonlyArray<ChatQueuedItem>;
     readonly messageDelivery: ChatMessageDeliveryV169 | null;
   },
 ): void {
@@ -255,7 +310,10 @@ function emitSnapshot(
         ownerUserId: OWNER_ID,
         canAct: true,
       },
-      queue: { status: "idle", items: [] },
+      queue: {
+        status: "idle",
+        items: [...(options.queueItems ?? [])],
+      },
       runStatus: "idle",
       activeTurn: null,
       pendingApprovals: [],
@@ -299,6 +357,22 @@ function pendingDelivery(
   };
 }
 
+function startedDelivery(
+  messageId: string,
+  revision: number,
+): ChatMessageDeliveryV169 {
+  return {
+    messageId,
+    revision,
+    state: {
+      phase: "started",
+      turnId: "turn-started-1",
+      assistantMessageId: "assistant-started-1",
+    },
+    worktreeIntent: null,
+  };
+}
+
 function withdrawnDelivery(
   messageId: string,
   revision: number,
@@ -319,14 +393,47 @@ function withdrawnDelivery(
   };
 }
 
-function storedUserMessage(messageId: string, content: JsonContent): Message {
+function storedUserMessage(options: {
+  readonly messageId: string;
+  readonly content: JsonContent;
+  readonly timestamp: number;
+  readonly sender: UserMessageSender;
+}): Message {
   return {
     role: "user",
-    messageId,
-    sender: { type: "user", userId: OWNER_ID },
-    message: { kind: "user", content, browserAnnotations: [] },
-    timestamp: 1000,
+    messageId: options.messageId,
+    sender: options.sender,
+    message: { kind: "user", content: options.content, browserAnnotations: [] },
+    timestamp: options.timestamp,
     sessionAnchor: null,
+  };
+}
+
+function queuedUserPromptItem(options: {
+  readonly messageId: string;
+  readonly text: string;
+  readonly createdAt: number;
+}): ChatQueuedPromptItem {
+  return {
+    kind: "prompt",
+    queueItemId: `queue-${options.messageId}`,
+    messageId: options.messageId,
+    message: {
+      kind: "user",
+      content: typedDraft(options.text),
+      browserAnnotations: [],
+    },
+    sender: { type: "user", userId: OWNER_ID },
+    settings: SETTINGS,
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: null,
+    delivery: "same_turn",
+    status: "pending",
+    targetTurnId: null,
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: options.createdAt,
+    updatedAt: options.createdAt,
   };
 }
 
@@ -380,6 +487,25 @@ interface RestoreFrameHarnessProps {
   readonly handle: ChatSessionStoreHandle;
   readonly draftTarget: ChatRestoreDraftTarget;
   readonly ownerId: string;
+  readonly displayContext: RenderedMessagesDisplayContext;
+  readonly steerByDefault: boolean;
+}
+
+function harnessProps(options: {
+  readonly handle: ChatSessionStoreHandle;
+  readonly draftTarget?: ChatRestoreDraftTarget;
+  readonly ownerId?: string;
+  readonly displayContext?: RenderedMessagesDisplayContext;
+  readonly steerByDefault?: boolean;
+}): RestoreFrameHarnessProps {
+  return {
+    handle: options.handle,
+    draftTarget:
+      options.draftTarget ?? plainRestoreTarget(EPIC_ID, options.handle.chatId),
+    ownerId: options.ownerId ?? options.handle.chatId,
+    displayContext: options.displayContext ?? DISPLAY_CONTEXT,
+    steerByDefault: options.steerByDefault ?? false,
+  };
 }
 
 function useRestoreFrameHarness(
@@ -400,22 +526,54 @@ function useRestoreFrameHarness(
       pendingUserMessages: s.pendingUserMessages,
       pendingTurn: s.pendingTurn,
       turnObservedAt: s.turnObservedAt,
-      queueItems: s.queue.items,
+      queue: s.queue,
       messageDelivery: s.messageDelivery,
+      restoringWithdrawnMessageId: s.restoringWithdrawnMessageId,
+      restoringWithdrawnOrigin: s.restoringWithdrawnOrigin,
       liveAssistantMessage: s.liveAssistantMessage,
       activeTurn: s.activeTurn,
-      restorePending: Reflect.get(s, "messageDeliveryRestorePending"),
     })),
   );
-  const restoringWithdrawnDelivery =
-    session.restorePending &&
-    session.messageDelivery?.state.phase === "withdrawn" &&
-    session.messageDelivery.state.restore !== null
-      ? {
-          messageId: session.messageDelivery.messageId,
-          content: session.messageDelivery.state.restore.content,
-        }
-      : null;
+  const queueSplit = useMemo(
+    () => splitWaitingPersonSends(session.queue, props.steerByDefault),
+    [session.queue, props.steerByDefault],
+  );
+  const queuedIds = useMemo(
+    () => queuedPromptMessageIds(session.queue.items),
+    [session.queue.items],
+  );
+  const restoringWithdrawnDelivery = useMemo(() => {
+    const delivery = session.messageDelivery;
+    if (
+      delivery === null ||
+      session.restoringWithdrawnMessageId !== delivery.messageId ||
+      delivery.state.phase !== "withdrawn" ||
+      delivery.state.restore === null
+    ) {
+      return null;
+    }
+    const origin =
+      session.restoringWithdrawnOrigin?.messageId === delivery.messageId
+        ? session.restoringWithdrawnOrigin
+        : null;
+    return {
+      messageId: delivery.messageId,
+      content: delivery.state.restore.content,
+      ...(origin === null
+        ? {}
+        : {
+            timestamp: origin.timestamp,
+            sender: origin.sender,
+            attachments: origin.attachments,
+            browserAnnotations: origin.browserAnnotations,
+            settings: origin.settings,
+          }),
+    };
+  }, [
+    session.messageDelivery,
+    session.restoringWithdrawnMessageId,
+    session.restoringWithdrawnOrigin,
+  ]);
   const input: RenderedMessagesInput = {
     messages: session.messages,
     events: session.events,
@@ -424,7 +582,9 @@ function useRestoreFrameHarness(
     pendingUserMessages: session.pendingUserMessages,
     pendingTurn: session.pendingTurn,
     turnObservedAt: session.turnObservedAt,
-    queueItems: session.queueItems,
+    queuedPromptMessageIds: queuedIds,
+    waitingPersonSends: queueSplit.waiting,
+    queueItems: queueSplit.panel.items,
     withdrawnMessageId: withdrawnMessageDeliveryId(session.messageDelivery),
     restoringWithdrawnDelivery,
     liveAssistantMessage: session.liveAssistantMessage,
@@ -435,7 +595,35 @@ function useRestoreFrameHarness(
     ownerKind: "chat",
     viewTabId: "tab-1",
   };
-  return useRenderedMessages(input, DISPLAY_CONTEXT);
+  return useRenderedMessages(input, props.displayContext);
+}
+
+function RestoreFrameView(
+  props: RestoreFrameHarnessProps & { readonly address: ChatDraftAddress },
+) {
+  const rows = useRestoreFrameHarness(props);
+  const draft = useComposerDraftStore(
+    (state) => state.drafts[chatDraftKey(props.address)],
+  );
+  const draftText =
+    draft === undefined
+      ? ""
+      : extractPlainTextFromComposerJSONContent(draft.content);
+  return (
+    <div>
+      <div role="log" aria-label="Transcript">
+        {rows.map((row) => (
+          <article key={row.id} data-message-id={row.id}>
+            <span>{row.senderLabel ?? ""}</span>
+            <span>{row.content}</span>
+          </article>
+        ))}
+      </div>
+      <div role="textbox" aria-label="Composer">
+        {draftText}
+      </div>
+    </div>
+  );
 }
 
 function mountRestoreFrameHarness(initial: RestoreFrameHarnessProps) {
@@ -445,8 +633,8 @@ function mountRestoreFrameHarness(initial: RestoreFrameHarnessProps) {
   );
 }
 
-function restorePendingFlag(handle: ChatSessionStoreHandle): unknown {
-  return Reflect.get(handle.store.getState(), "messageDeliveryRestorePending");
+function restorePendingId(handle: ChatSessionStoreHandle): string | null {
+  return handle.store.getState().restoringWithdrawnMessageId;
 }
 
 function renderedIds(rows: ReadonlyArray<ChatMessage>): ReadonlyArray<string> {
@@ -475,6 +663,10 @@ afterEach(async () => {
   vi.useRealTimers();
   releaseLock();
   cleanup();
+  useComposerDraftStore.setState({
+    drafts: {},
+    pendingSubmittedDraftDeletes: {},
+  });
   useAuthStore.setState({
     status: "signed-out",
     contextMetadata: null,
@@ -494,11 +686,9 @@ describe("withdrawn opening restore frame handoff", () => {
       messages: [],
       messageDelivery: null,
     });
-    const view = mountRestoreFrameHarness({
-      handle: harness.handle,
-      draftTarget: plainRestoreTarget(EPIC_ID, CHAT_ID),
-      ownerId: CHAT_ID,
-    });
+    const view = mountRestoreFrameHarness(
+      harnessProps({ handle: harness.handle }),
+    );
     const sent = sendOpeningPrompt(harness, RESTORED);
     expect(renderedIds(view.result.current)).toContain(sent.messageId);
 
@@ -512,29 +702,34 @@ describe("withdrawn opening restore frame handoff", () => {
     });
 
     expect(renderedIds(view.result.current)).toContain(sent.messageId);
-    expect(restorePendingFlag(harness.handle)).toBe(true);
+    expect(restorePendingId(harness.handle)).toBe(sent.messageId);
     expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
 
     await settleRestore();
 
-    expect(restorePendingFlag(harness.handle)).toBe(false);
+    expect(restorePendingId(harness.handle)).toBeNull();
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
     expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
   });
 
-  it("(a2) remembers a stored user row across host removal mid-restore until the async restore settles", async () => {
+  it("(a2) keeps a stored user row across host removal mid-restore until the async restore settles", async () => {
     const harness = createHarness(CHAT_ID);
     const messageId = "message-stored-1";
     emitSnapshot(harness.callbacks(), {
       chatId: CHAT_ID,
-      messages: [storedUserMessage(messageId, RESTORED)],
+      messages: [
+        storedUserMessage({
+          messageId,
+          content: RESTORED,
+          timestamp: 1000,
+          sender: { type: "user", userId: OWNER_ID },
+        }),
+      ],
       messageDelivery: null,
     });
-    const view = mountRestoreFrameHarness({
-      handle: harness.handle,
-      draftTarget: plainRestoreTarget(EPIC_ID, CHAT_ID),
-      ownerId: CHAT_ID,
-    });
+    const view = mountRestoreFrameHarness(
+      harnessProps({ handle: harness.handle }),
+    );
     expect(renderedIds(view.result.current)).toContain(messageId);
 
     holdLock();
@@ -545,6 +740,7 @@ describe("withdrawn opening restore frame handoff", () => {
         withdrawnDelivery(messageId, 1, RESTORED),
       );
     });
+    expect(restorePendingId(harness.handle)).toBe(messageId);
     expect(renderedIds(view.result.current)).toContain(messageId);
     expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
 
@@ -556,27 +752,173 @@ describe("withdrawn opening restore frame handoff", () => {
       });
     });
 
+    expect(restorePendingId(harness.handle)).toBe(messageId);
     expect(renderedIds(view.result.current)).toContain(messageId);
     expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
 
     await settleRestore();
 
+    expect(restorePendingId(harness.handle)).toBeNull();
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
     expect(renderedIds(view.result.current)).not.toContain(messageId);
   });
 
-  it("(b) drops the held row once a QuotaExceededError restore settles while leaving Retry able to restore the prompt", async () => {
+  it("(2) keeps the prompt rendered in a real DOM view past 500 ms during a slow lock grant, then settles one copy into the mounted editor", async () => {
+    vi.useFakeTimers();
+
     const harness = createHarness(CHAT_ID);
     emitSnapshot(harness.callbacks(), {
       chatId: CHAT_ID,
       messages: [],
       messageDelivery: null,
     });
-    const view = mountRestoreFrameHarness({
-      handle: harness.handle,
-      draftTarget: plainRestoreTarget(EPIC_ID, CHAT_ID),
-      ownerId: CHAT_ID,
+    render(
+      <RestoreFrameView
+        {...harnessProps({ handle: harness.handle })}
+        address={ADDRESS}
+      />,
+    );
+    const sent = sendOpeningPrompt(harness, RESTORED);
+
+    const transcript = screen.getByRole("log", { name: "Transcript" });
+    const composer = screen.getByRole("textbox", { name: "Composer" });
+    expect(within(transcript).getByText("restored prompt")).not.toBeNull();
+
+    holdLock();
+    act(() => {
+      emitMessageDeliveryChanged(
+        harness.callbacks(),
+        CHAT_ID,
+        withdrawnDelivery(sent.messageId, 1, RESTORED),
+      );
     });
+
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+
+    expect(restorePendingId(harness.handle)).toBe(sent.messageId);
+    expect(within(transcript).getByText("restored prompt")).not.toBeNull();
+    expect(composer.textContent).toBe("");
+
+    await settleRestore();
+
+    expect(restorePendingId(harness.handle)).toBeNull();
+    expect(within(transcript).queryByText("restored prompt")).toBeNull();
+    expect(composer.textContent).toBe("restored prompt");
+    expect(restoredFrames(harness)).toHaveLength(1);
+  });
+
+  it("(3) renders without re-render loops when displayContext creates fresh closures on every render", async () => {
+    const harness = createHarness(CHAT_ID);
+    emitSnapshot(harness.callbacks(), {
+      chatId: CHAT_ID,
+      messages: [],
+      messageDelivery: null,
+    });
+
+    const view = renderHook(
+      (props: { readonly renderPass: number }) =>
+        useRestoreFrameHarness(
+          harnessProps({
+            handle: harness.handle,
+            displayContext: makeDisplayContext(() =>
+              props.renderPass >= 0 ? "You" : "",
+            ),
+          }),
+        ),
+      { initialProps: { renderPass: 0 } },
+    );
+
+    view.rerender({ renderPass: 1 });
+    const sent = sendOpeningPrompt(harness, RESTORED);
+    view.rerender({ renderPass: 2 });
+    expect(renderedIds(view.result.current)).toContain(sent.messageId);
+
+    holdLock();
+    act(() => {
+      emitMessageDeliveryChanged(
+        harness.callbacks(),
+        CHAT_ID,
+        withdrawnDelivery(sent.messageId, 1, RESTORED),
+      );
+    });
+    view.rerender({ renderPass: 3 });
+    expect(restorePendingId(harness.handle)).toBe(sent.messageId);
+    expect(renderedIds(view.result.current)).toContain(sent.messageId);
+
+    await settleRestore();
+    view.rerender({ renderPass: 4 });
+
+    expect(restorePendingId(harness.handle)).toBeNull();
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
+  });
+
+  it("(4a) holds the withdrawn row on a silent pending-image refusal, then merges and drops the row once replaced with a typed draft", async () => {
+    const pendingDraft = pendingInlineImageDraft();
+    useComposerDraftStore.getState().replaceDraft(ADDRESS, pendingDraft, null);
+    await settleRestore();
+
+    const notices = vi.spyOn(reportableToast, "reportableErrorToast");
+    try {
+      const harness = createHarness(CHAT_ID);
+      emitSnapshot(harness.callbacks(), {
+        chatId: CHAT_ID,
+        messages: [],
+        messageDelivery: null,
+      });
+      const view = mountRestoreFrameHarness(
+        harnessProps({ handle: harness.handle }),
+      );
+      const sent = sendOpeningPrompt(harness, RESTORED);
+
+      act(() => {
+        emitMessageDeliveryChanged(
+          harness.callbacks(),
+          CHAT_ID,
+          withdrawnDelivery(sent.messageId, 1, RESTORED),
+        );
+      });
+      await settleRestore();
+
+      expect(notices).not.toHaveBeenCalled();
+      expect(hasDisplayedPhoneDraftSaveFailure()).toBe(false);
+      expect(restorePendingId(harness.handle)).toBe(sent.messageId);
+      expect(renderedIds(view.result.current)).toContain(sent.messageId);
+      expect(restoredFrames(harness)).toHaveLength(0);
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(pendingDraft);
+
+      const normalDraft = typedDraft("normal draft");
+      act(() => {
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(ADDRESS, normalDraft, null);
+      });
+      await settleRestore();
+      await settleRestore();
+
+      expect(restorePendingId(harness.handle)).toBeNull();
+      expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
+      expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(
+        appendBlocks(RESTORED, normalDraft.content ?? []),
+      );
+      expect(restoredFrames(harness)).toHaveLength(1);
+    } finally {
+      notices.mockRestore();
+    }
+  });
+
+  it("(4b) drops the held row once a QuotaExceededError toast is shown while leaving Retry able to restore the prompt", async () => {
+    const harness = createHarness(CHAT_ID);
+    emitSnapshot(harness.callbacks(), {
+      chatId: CHAT_ID,
+      messages: [],
+      messageDelivery: null,
+    });
+    const view = mountRestoreFrameHarness(
+      harnessProps({ handle: harness.handle }),
+    );
     const sent = sendOpeningPrompt(harness, RESTORED);
     const notices = vi.spyOn(reportableToast, "reportableErrorToast");
     const local = localStorage.setItem.bind(localStorage);
@@ -605,11 +947,12 @@ describe("withdrawn opening restore frame handoff", () => {
       });
 
       expect(renderedIds(view.result.current)).toContain(sent.messageId);
-      expect(restorePendingFlag(harness.handle)).toBe(true);
+      expect(restorePendingId(harness.handle)).toBe(sent.messageId);
 
       await settleRestore();
 
-      expect(restorePendingFlag(harness.handle)).toBe(false);
+      expect(hasDisplayedPhoneDraftSaveFailure()).toBe(true);
+      expect(restorePendingId(harness.handle)).toBeNull();
       expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
       expect(
         harness.handle.store.getState().peekMessageDeliveryRestoration(),
@@ -624,6 +967,7 @@ describe("withdrawn opening restore frame handoff", () => {
       act(() => clickSaveRetry(notice?.[1]?.action));
       await settleRestore();
 
+      expect(hasDisplayedPhoneDraftSaveFailure()).toBe(false);
       expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
       expect(
         harness.handle.store.getState().peekMessageDeliveryRestoration(),
@@ -646,11 +990,9 @@ describe("withdrawn opening restore frame handoff", () => {
       messages: [],
       messageDelivery: null,
     });
-    const view = mountRestoreFrameHarness({
-      handle: harness.handle,
-      draftTarget: plainRestoreTarget(EPIC_ID, CHAT_ID),
-      ownerId: CHAT_ID,
-    });
+    const view = mountRestoreFrameHarness(
+      harnessProps({ handle: harness.handle }),
+    );
     const sent = sendOpeningPrompt(harness, RESTORED);
 
     holdLock();
@@ -689,11 +1031,9 @@ describe("withdrawn opening restore frame handoff", () => {
       messages: [],
       messageDelivery: null,
     });
-    const view = mountRestoreFrameHarness({
-      handle: harness.handle,
-      draftTarget: plainRestoreTarget(EPIC_ID, CHAT_ID),
-      ownerId: CHAT_ID,
-    });
+    const view = mountRestoreFrameHarness(
+      harnessProps({ handle: harness.handle }),
+    );
     const sent = sendOpeningPrompt(harness, restoredWithImage);
 
     holdLock();
@@ -734,16 +1074,12 @@ describe("withdrawn opening restore frame handoff", () => {
       messageDelivery: null,
     });
 
-    const view1 = mountRestoreFrameHarness({
-      handle: window1.handle,
-      draftTarget: plainRestoreTarget(EPIC_ID, CHAT_ID),
-      ownerId: CHAT_ID,
-    });
-    const view2 = mountRestoreFrameHarness({
-      handle: window2.handle,
-      draftTarget: plainRestoreTarget(EPIC_ID, CHAT_ID),
-      ownerId: CHAT_ID,
-    });
+    const view1 = mountRestoreFrameHarness(
+      harnessProps({ handle: window1.handle }),
+    );
+    const view2 = mountRestoreFrameHarness(
+      harnessProps({ handle: window2.handle }),
+    );
 
     const sent = sendOpeningPrompt(window1, RESTORED);
     act(() => {
@@ -775,23 +1111,219 @@ describe("withdrawn opening restore frame handoff", () => {
 
     expect(renderedIds(view1.result.current)).toContain(sent.messageId);
     expect(renderedIds(view2.result.current)).toContain(sent.messageId);
-    expect(restorePendingFlag(window1.handle)).toBe(true);
-    expect(restorePendingFlag(window2.handle)).toBe(true);
+    expect(restorePendingId(window1.handle)).toBe(sent.messageId);
+    expect(restorePendingId(window2.handle)).toBe(sent.messageId);
 
     await settleRestore();
 
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
     expect(restoredFrames(window1)).toHaveLength(1);
     expect(restoredFrames(window2)).toHaveLength(1);
-    expect(restorePendingFlag(window1.handle)).toBe(false);
-    expect(restorePendingFlag(window2.handle)).toBe(false);
+    expect(restorePendingId(window1.handle)).toBeNull();
+    expect(restorePendingId(window2.handle)).toBeNull();
     expect(renderedIds(view1.result.current)).not.toContain(sent.messageId);
     expect(renderedIds(view2.result.current)).not.toContain(sent.messageId);
   });
 
-  it("(f) never leaks a held row when switching chats mid-restore, and leaves no stuck hold when target mismatches or the driver unmounts", async () => {
-    vi.useFakeTimers();
+  it("(5) preserves custom sender label and transcript ordering between history and queued items across mid-restore removal", async () => {
+    const customSender: UserMessageSender = {
+      type: "user",
+      userId: "collaborator-alice",
+    };
+    const historyRow = storedUserMessage({
+      messageId: "history-1",
+      content: typedDraft("earlier message"),
+      timestamp: 1000,
+      sender: { type: "user", userId: OWNER_ID },
+    });
+    const openingRow = storedUserMessage({
+      messageId: "opening-2",
+      content: RESTORED,
+      timestamp: 2000,
+      sender: customSender,
+    });
+    const queuedRow = queuedUserPromptItem({
+      messageId: "queued-3",
+      text: "queued follow-up",
+      createdAt: 3000,
+    });
 
+    const harness = createHarness(CHAT_ID);
+    emitSnapshot(harness.callbacks(), {
+      chatId: CHAT_ID,
+      messages: [historyRow, openingRow],
+      queueItems: [queuedRow],
+      messageDelivery: null,
+    });
+
+    const displayContext = makeDisplayContext((sender) =>
+      sender.type === "user" && sender.userId === "collaborator-alice"
+        ? "Alice"
+        : "You",
+    );
+    const view = mountRestoreFrameHarness(
+      harnessProps({
+        handle: harness.handle,
+        displayContext,
+        steerByDefault: true,
+      }),
+    );
+
+    expect(renderedIds(view.result.current)).toEqual([
+      "history-1",
+      "opening-2",
+      "queued-3",
+    ]);
+    expect(view.result.current[1]?.senderLabel).toBe("Alice");
+
+    holdLock();
+    act(() => {
+      emitMessageDeliveryChanged(
+        harness.callbacks(),
+        CHAT_ID,
+        withdrawnDelivery("opening-2", 1, RESTORED),
+      );
+      emitSnapshot(harness.callbacks(), {
+        chatId: CHAT_ID,
+        messages: [historyRow],
+        queueItems: [queuedRow],
+        messageDelivery: withdrawnDelivery("opening-2", 1, RESTORED),
+      });
+    });
+
+    expect(restorePendingId(harness.handle)).toBe("opening-2");
+    expect(renderedIds(view.result.current)).toEqual([
+      "history-1",
+      "opening-2",
+      "queued-3",
+    ]);
+    expect(view.result.current[1]?.senderLabel).toBe("Alice");
+    expect(view.result.current[1]?.createdAt).toBe(2000);
+
+    await settleRestore();
+
+    expect(restorePendingId(harness.handle)).toBeNull();
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    expect(renderedIds(view.result.current)).toEqual(["history-1", "queued-3"]);
+  });
+
+  it("(6a) enforces stale-id guards on release, prevents settled replay rearming, and clears holds on supersession", async () => {
+    const harness = createHarness(CHAT_ID);
+    emitSnapshot(harness.callbacks(), {
+      chatId: CHAT_ID,
+      messages: [],
+      messageDelivery: null,
+    });
+    const view = mountRestoreFrameHarness(
+      harnessProps({ handle: harness.handle }),
+    );
+    const sent = sendOpeningPrompt(harness, RESTORED);
+
+    holdLock();
+    act(() => {
+      emitMessageDeliveryChanged(
+        harness.callbacks(),
+        CHAT_ID,
+        withdrawnDelivery(sent.messageId, 1, RESTORED),
+      );
+    });
+    act(() => {
+      harness.handle.store
+        .getState()
+        .releaseMessageDeliveryRestoreHold("stale-id");
+    });
+
+    expect(restorePendingId(harness.handle)).toBe(sent.messageId);
+    expect(renderedIds(view.result.current)).toContain(sent.messageId);
+
+    await settleRestore();
+    expect(restorePendingId(harness.handle)).toBeNull();
+    expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
+
+    act(() => {
+      emitMessageDeliveryChanged(
+        harness.callbacks(),
+        CHAT_ID,
+        withdrawnDelivery(sent.messageId, 2, RESTORED),
+      );
+      emitSnapshot(harness.callbacks(), {
+        chatId: CHAT_ID,
+        messages: [],
+        messageDelivery: withdrawnDelivery(sent.messageId, 2, RESTORED),
+      });
+    });
+
+    expect(restorePendingId(harness.handle)).toBeNull();
+    expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
+
+    const supersedeChat = createHarness(OTHER_CHAT_ID);
+    emitSnapshot(supersedeChat.callbacks(), {
+      chatId: OTHER_CHAT_ID,
+      messages: [],
+      messageDelivery: null,
+    });
+    const supersedeView = mountRestoreFrameHarness(
+      harnessProps({
+        handle: supersedeChat.handle,
+        draftTarget: targetAt(null),
+      }),
+    );
+    const first = sendOpeningPrompt(supersedeChat, RESTORED);
+
+    act(() => {
+      emitMessageDeliveryChanged(
+        supersedeChat.callbacks(),
+        OTHER_CHAT_ID,
+        withdrawnDelivery(first.messageId, 1, RESTORED),
+      );
+    });
+    expect(restorePendingId(supersedeChat.handle)).toBe(first.messageId);
+    expect(renderedIds(supersedeView.result.current)).toContain(
+      first.messageId,
+    );
+
+    act(() => {
+      emitMessageDeliveryChanged(
+        supersedeChat.callbacks(),
+        OTHER_CHAT_ID,
+        startedDelivery(first.messageId, 2),
+      );
+    });
+    expect(restorePendingId(supersedeChat.handle)).toBeNull();
+    expect(
+      supersedeChat.handle.store.getState().restoringWithdrawnOrigin,
+    ).toBeNull();
+    expect(renderedIds(supersedeView.result.current)).not.toContain(
+      first.messageId,
+    );
+
+    const second = sendOpeningPrompt(supersedeChat, RESTORED);
+    act(() => {
+      emitMessageDeliveryChanged(
+        supersedeChat.callbacks(),
+        OTHER_CHAT_ID,
+        withdrawnDelivery(second.messageId, 3, RESTORED),
+      );
+    });
+    expect(restorePendingId(supersedeChat.handle)).toBe(second.messageId);
+
+    act(() => {
+      emitMessageDeliveryChanged(
+        supersedeChat.callbacks(),
+        OTHER_CHAT_ID,
+        withdrawnDelivery("message-replacement", 4, typedDraft("newer prompt")),
+      );
+    });
+    expect(restorePendingId(supersedeChat.handle)).toBe("message-replacement");
+    expect(renderedIds(supersedeView.result.current)).not.toContain(
+      second.messageId,
+    );
+    expect(renderedIds(supersedeView.result.current)).toContain(
+      "message-replacement",
+    );
+  });
+
+  it("(6b) scopes holds across chat switching, resumes on revisit, and clears holds on dispose", async () => {
     const chat1 = createHarness(CHAT_ID);
     const otherChat = createHarness(OTHER_CHAT_ID);
     emitSnapshot(chat1.callbacks(), {
@@ -805,11 +1337,9 @@ describe("withdrawn opening restore frame handoff", () => {
       messageDelivery: null,
     });
 
-    const view = mountRestoreFrameHarness({
-      handle: chat1.handle,
-      draftTarget: targetAt(ADDRESS),
-      ownerId: CHAT_ID,
-    });
+    const view = mountRestoreFrameHarness(
+      harnessProps({ handle: chat1.handle }),
+    );
     const sent = sendOpeningPrompt(chat1, RESTORED);
 
     holdLock();
@@ -820,104 +1350,55 @@ describe("withdrawn opening restore frame handoff", () => {
         withdrawnDelivery(sent.messageId, 1, RESTORED),
       );
     });
+    expect(restorePendingId(chat1.handle)).toBe(sent.messageId);
     expect(renderedIds(view.result.current)).toContain(sent.messageId);
-    expect(restorePendingFlag(chat1.handle)).toBe(true);
 
-    view.rerender({
-      handle: otherChat.handle,
-      draftTarget: targetAt(OTHER_ADDRESS),
-      ownerId: OTHER_CHAT_ID,
-    });
+    view.rerender(harnessProps({ handle: otherChat.handle }));
     expect(renderedIds(view.result.current)).toEqual([]);
+    expect(restorePendingId(chat1.handle)).toBe(sent.messageId);
 
-    view.rerender({
-      handle: chat1.handle,
-      draftTarget: targetAt(OTHER_ADDRESS),
-      ownerId: CHAT_ID,
-    });
     await settleRestore();
-    expect(restorePendingFlag(chat1.handle)).toBe(false);
-    expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
+    expect(restorePendingId(chat1.handle)).toBe(sent.messageId);
+    expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
     expect(readComposerDraftSnapshot(OTHER_ADDRESS).content).not.toEqual(
       RESTORED,
     );
-    expect(
-      chat1.handle.store.getState().peekMessageDeliveryRestoration(),
-    ).not.toBeNull();
 
-    const unmountHarness = createHarness(CHAT_ID);
-    emitSnapshot(unmountHarness.callbacks(), {
-      chatId: CHAT_ID,
-      messages: [],
-      messageDelivery: null,
-    });
-    const unmountView = mountRestoreFrameHarness({
-      handle: unmountHarness.handle,
-      draftTarget: targetAt(ADDRESS),
-      ownerId: CHAT_ID,
-    });
-    const unmountedSent = sendOpeningPrompt(unmountHarness, RESTORED);
-
-    holdLock();
-    act(() => {
-      emitMessageDeliveryChanged(
-        unmountHarness.callbacks(),
-        CHAT_ID,
-        withdrawnDelivery(unmountedSent.messageId, 1, RESTORED),
-      );
-    });
-    expect(renderedIds(unmountView.result.current)).toContain(
-      unmountedSent.messageId,
-    );
-    expect(restorePendingFlag(unmountHarness.handle)).toBe(true);
-
-    unmountView.unmount();
+    view.rerender(harnessProps({ handle: chat1.handle }));
     await settleRestore();
-    act(() => {
-      vi.advanceTimersByTime(500);
-    });
 
-    expect(restorePendingFlag(unmountHarness.handle)).toBe(false);
-    expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
-    expect(restoredFrames(unmountHarness)).toHaveLength(0);
-  });
+    expect(restorePendingId(chat1.handle)).toBeNull();
+    expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
+    expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
 
-  it("(g) releases the hold after 500 ms when draftTarget returns null so the withdrawn row never stays forever", () => {
-    vi.useFakeTimers();
-
-    const harness = createHarness(CHAT_ID);
-    emitSnapshot(harness.callbacks(), {
-      chatId: CHAT_ID,
+    const closingChat = createHarness("closing-chat");
+    emitSnapshot(closingChat.callbacks(), {
+      chatId: "closing-chat",
       messages: [],
       messageDelivery: null,
     });
-    const view = mountRestoreFrameHarness({
-      handle: harness.handle,
-      draftTarget: targetAt(null),
-      ownerId: CHAT_ID,
-    });
-    const sent = sendOpeningPrompt(harness, RESTORED);
-
+    mountRestoreFrameHarness(
+      harnessProps({
+        handle: closingChat.handle,
+        draftTarget: targetAt(null),
+      }),
+    );
+    const closingSent = sendOpeningPrompt(closingChat, RESTORED);
     act(() => {
       emitMessageDeliveryChanged(
-        harness.callbacks(),
-        CHAT_ID,
-        withdrawnDelivery(sent.messageId, 1, RESTORED),
+        closingChat.callbacks(),
+        "closing-chat",
+        withdrawnDelivery(closingSent.messageId, 1, RESTORED),
       );
     });
-
-    expect(renderedIds(view.result.current)).toContain(sent.messageId);
-    expect(restorePendingFlag(harness.handle)).toBe(true);
-    expect(readComposerDraftSnapshot(ADDRESS).content).not.toEqual(RESTORED);
+    expect(restorePendingId(closingChat.handle)).toBe(closingSent.messageId);
 
     act(() => {
-      vi.advanceTimersByTime(500);
+      closingChat.handle.dispose();
     });
-
-    expect(restorePendingFlag(harness.handle)).toBe(false);
-    expect(renderedIds(view.result.current)).not.toContain(sent.messageId);
+    expect(restorePendingId(closingChat.handle)).toBeNull();
     expect(
-      harness.handle.store.getState().peekMessageDeliveryRestoration(),
-    ).not.toBeNull();
+      closingChat.handle.store.getState().restoringWithdrawnOrigin,
+    ).toBeNull();
   });
 });

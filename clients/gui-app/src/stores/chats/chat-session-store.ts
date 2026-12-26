@@ -1871,6 +1871,15 @@ function countPreSnapshotRetry(
 /** What came of asking for a page: `"waiting"` sent nothing, and may later. */
 export type OlderFocusedRowsRead = "asked" | "waiting" | "done";
 
+export interface RestoringWithdrawnOrigin {
+  readonly messageId: string;
+  readonly timestamp: number;
+  readonly sender: OpenChatQueuedPromptItem["sender"];
+  readonly attachments: ReadonlyArray<Attachment> | null;
+  readonly browserAnnotations: ReadonlyArray<Attachment>;
+  readonly settings: ChatRunSettings | null;
+}
+
 export interface ChatSessionState {
   readonly sendWouldQueue?: boolean;
   readonly pendingTurn?: PendingTurn | null;
@@ -2043,12 +2052,18 @@ export interface ChatSessionState {
    */
   readonly messageDelivery: ChatMessageDeliveryV169 | null;
   /**
-   * Whether the withdrawn opening in {@link ChatSessionState.messageDelivery}
-   * is still being written back into this client's composer. While `true`,
-   * transcript projection holds the user row on screen across the async draft
-   * restore; cleared when the restore lands, fails, or hits its bounded hold.
+   * The single withdrawn opening in {@link ChatSessionState.messageDelivery}
+   * still being written back into this client's composer, or `null` once the
+   * draft write lands, a visible save-failure action takes over, the delivery
+   * is superseded, or the store is disposed.
    */
-  readonly messageDeliveryRestorePending: boolean;
+  readonly restoringWithdrawnMessageId: string | null;
+  /**
+   * Preserved sender, timestamp, and attachment metadata for
+   * {@link ChatSessionState.restoringWithdrawnMessageId} so transcript
+   * projection keeps the row in place without render-time state.
+   */
+  readonly restoringWithdrawnOrigin: RestoringWithdrawnOrigin | null;
   /**
    * A withdrawn opening this client put back in its composer and has not yet
    * told the host about (`messageDeliveryRestored`). Kept until that action is
@@ -3262,9 +3277,9 @@ export interface ChatSessionState {
     restoredHere: boolean,
   ) => void;
   /**
-   * Ends the transcript hold for `messageId`'s withdrawn row without marking
-   * the delivery handled, so a failed or timed-out restore stops drawing the
-   * withdrawn row while leaving the prompt claimable for Retry.
+   * Ends the transcript hold for `messageId`'s withdrawn row when a visible
+   * draft-save failure action takes over, guarded by the current `messageId`,
+   * while leaving the prompt claimable for Retry.
    */
   releaseMessageDeliveryRestoreHold: (messageId: string) => void;
   /**
@@ -4358,6 +4373,118 @@ function messageDeliveryNames(
  * when the host's own removal arrives - on the windowed line that is a reindex
  * and a resnapshot later.
  */
+function fallbackWithdrawnOriginTimestamp(
+  next: Pick<ChatSessionState, "chat" | "messages" | "queue">,
+): number {
+  let afterHistory: number | null = null;
+  for (const row of next.messages) {
+    if (afterHistory === null || row.timestamp > afterHistory) {
+      afterHistory = row.timestamp;
+    }
+  }
+  let beforeQueue: number | null = null;
+  for (const item of next.queue.items) {
+    if (beforeQueue === null || item.createdAt < beforeQueue) {
+      beforeQueue = item.createdAt;
+    }
+  }
+  if (afterHistory !== null && beforeQueue !== null) {
+    return beforeQueue > afterHistory + 1
+      ? afterHistory + 1
+      : (afterHistory + beforeQueue) / 2;
+  }
+  if (beforeQueue !== null) return beforeQueue - 1;
+  if (afterHistory !== null) return afterHistory + 1;
+  return next.chat?.updatedAt ?? next.chat?.createdAt ?? 1;
+}
+
+function originFromSessionSlice(
+  slice: Pick<ChatSessionState, "messages" | "pendingUserMessages" | "queue">,
+  messageId: string,
+): RestoringWithdrawnOrigin | null {
+  const pending = slice.pendingUserMessages.find(
+    (item) => item.messageId === messageId,
+  );
+  if (pending !== undefined) {
+    return {
+      messageId,
+      timestamp: pending.timestamp,
+      sender: pending.sender,
+      attachments: pending.attachments,
+      browserAnnotations: pending.attachments.filter(
+        (attachment) => attachment.kind === "browser-annotation",
+      ),
+      settings: pending.settings,
+    };
+  }
+  for (const row of slice.messages) {
+    if (
+      row.role === "user" &&
+      row.messageId === messageId &&
+      row.message.kind === "user"
+    ) {
+      return {
+        messageId,
+        timestamp: row.timestamp,
+        sender: row.sender,
+        attachments: null,
+        browserAnnotations: row.message.browserAnnotations,
+        settings: null,
+      };
+    }
+  }
+  for (const item of slice.queue.items) {
+    if (
+      item.kind === "prompt" &&
+      item.messageId === messageId &&
+      item.message.kind === "user"
+    ) {
+      return {
+        messageId,
+        timestamp: item.createdAt,
+        sender: item.sender,
+        attachments: null,
+        browserAnnotations: item.message.browserAnnotations,
+        settings: item.settings,
+      };
+    }
+  }
+  return null;
+}
+
+function captureRestoringWithdrawnOrigin(
+  previous: Pick<
+    ChatSessionState,
+    "messages" | "pendingUserMessages" | "queue" | "restoringWithdrawnOrigin"
+  >,
+  next: Pick<
+    ChatSessionState,
+    "access" | "chat" | "messages" | "pendingUserMessages" | "queue"
+  >,
+  restoringId: string | null,
+  fallbackUserId: string | null,
+): RestoringWithdrawnOrigin | null {
+  if (restoringId === null) return null;
+  if (previous.restoringWithdrawnOrigin?.messageId === restoringId) {
+    return previous.restoringWithdrawnOrigin;
+  }
+  return (
+    originFromSessionSlice(previous, restoringId) ??
+    originFromSessionSlice(next, restoringId) ?? {
+      messageId: restoringId,
+      timestamp: fallbackWithdrawnOriginTimestamp(next),
+      sender: {
+        type: "user",
+        userId:
+          next.access?.ownerUserId ?? next.chat?.userId ?? fallbackUserId ?? "",
+      },
+      attachments: null,
+      browserAnnotations: [],
+      settings: null,
+    }
+  );
+}
+
 export function withdrawnMessageDeliveryId(
   delivery: ChatMessageDeliveryV169 | null,
 ): string | null {
@@ -6256,43 +6383,38 @@ function buildChatSessionStore(
   if (inheritedDeliveryRestoreAck !== null) {
     handledMessageDeliveryIds.add(inheritedDeliveryRestoreAck.messageId);
   }
-  const WITHDRAWN_DELIVERY_RESTORE_HOLD_MS = 500;
-  let releasedDeliveryRestoreHoldId: string | null = null;
-  let deliveryRestoreHoldTimer: number | null = null;
-  let deliveryRestoreHoldTimerMessageId: string | null = null;
+  const releasedDeliveryRestoreHoldIds = new Set<string>();
 
-  const clearDeliveryRestoreHoldTimer = (): void => {
-    if (deliveryRestoreHoldTimer !== null) {
-      window.clearTimeout(deliveryRestoreHoldTimer);
-      deliveryRestoreHoldTimer = null;
-      deliveryRestoreHoldTimerMessageId = null;
-    }
-  };
-
-  const computeMessageDeliveryRestorePending = (
+  const computeRestoringWithdrawnMessageId = (
     candidate: Pick<ChatSessionState, "access" | "messageDelivery">,
-  ): boolean => {
+  ): string | null => {
+    if (disposed) return null;
     const delivery = candidate.messageDelivery;
     if (delivery === null || delivery.state.phase !== "withdrawn") {
-      return false;
+      return null;
     }
     const { messageId } = delivery;
     if (
       delivery.state.restore === null ||
       handledMessageDeliveryIds.has(messageId) ||
-      releasedDeliveryRestoreHoldId === messageId ||
+      releasedDeliveryRestoreHoldIds.has(messageId) ||
       !messageDeliveryIsFrom(candidate, options.userId)
     ) {
-      return false;
+      return null;
     }
     if (
       readPersistedDeliveryRestoreAck(chatDraftScope)?.messageId === messageId
     ) {
-      return false;
+      handledMessageDeliveryIds.add(messageId);
+      return null;
     }
-    return !(
-      delivery.state.restoreClaimed && !watchedMessageDeliveryIds.has(messageId)
-    );
+    if (
+      delivery.state.restoreClaimed &&
+      !watchedMessageDeliveryIds.has(messageId)
+    ) {
+      return null;
+    }
+    return messageId;
   };
 
   /**
@@ -6402,42 +6524,29 @@ function buildChatSessionStore(
     };
     // Keep send custody and its presentation in the same publication. Host
     // frames can move a prompt between surfaces before the action ack arrives.
-    const syncDeliveryRestoreHoldTimer = (): void => {
-      if (disposed) {
-        clearDeliveryRestoreHoldTimer();
-        return;
-      }
-      const current = get();
-      const messageId = current.messageDelivery?.messageId ?? null;
-      if (!current.messageDeliveryRestorePending || messageId === null) {
-        clearDeliveryRestoreHoldTimer();
-        return;
-      }
-      if (deliveryRestoreHoldTimerMessageId === messageId) return;
-      clearDeliveryRestoreHoldTimer();
-      deliveryRestoreHoldTimerMessageId = messageId;
-      deliveryRestoreHoldTimer = window.setTimeout(() => {
-        deliveryRestoreHoldTimer = null;
-        deliveryRestoreHoldTimerMessageId = null;
-        get().releaseMessageDeliveryRestoreHold(messageId);
-      }, WITHDRAWN_DELIVERY_RESTORE_HOLD_MS);
-    };
-
     const set: SendActionInput["set"] = (update) => {
       rawSet((state) => {
         const patch = typeof update === "function" ? update(state) : update;
         if (patch === state) return state;
         const next = { ...state, ...patch };
-        const restorePending = computeMessageDeliveryRestorePending(next);
+        const restoringId = computeRestoringWithdrawnMessageId(next);
+        const restoringOrigin = captureRestoringWithdrawnOrigin(
+          state,
+          next,
+          restoringId,
+          options.userId,
+        );
         return {
           ...patch,
-          ...(restorePending === state.messageDeliveryRestorePending
+          ...(restoringId === state.restoringWithdrawnMessageId
             ? {}
-            : { messageDeliveryRestorePending: restorePending }),
+            : { restoringWithdrawnMessageId: restoringId }),
+          ...(restoringOrigin === state.restoringWithdrawnOrigin
+            ? {}
+            : { restoringWithdrawnOrigin: restoringOrigin }),
           ...reconcileSendState(state, next),
         };
       });
-      syncDeliveryRestoreHoldTimer();
       flushHeldStop();
     };
 
@@ -18454,7 +18563,8 @@ function buildChatSessionStore(
       events: [],
       queue: EMPTY_QUEUE,
       messageDelivery: null,
-      messageDeliveryRestorePending: false,
+      restoringWithdrawnMessageId: null,
+      restoringWithdrawnOrigin: null,
       unacknowledgedDeliveryRestore:
         inheritedDeliveryRestoreAck === null
           ? null
@@ -20492,7 +20602,7 @@ function buildChatSessionStore(
         const { messageId, content } = restoration;
         if (handledMessageDeliveryIds.has(messageId)) return;
         handledMessageDeliveryIds.add(messageId);
-        releasedDeliveryRestoreHoldId = messageId;
+        releasedDeliveryRestoreHoldIds.add(messageId);
         // Arm 5 of the class in {@link forgetRefusedContentBlobAcks}: the host
         // can withdraw an opening for bytes it no longer holds
         // (`missingHashes`), and the resend of this prompt must not trust the
@@ -20503,8 +20613,11 @@ function buildChatSessionStore(
         const withdrawn =
           delivery?.messageId === messageId ? delivery.state : null;
         if (!restoredHere || withdrawn?.phase !== "withdrawn") {
-          if (currentState.messageDeliveryRestorePending) {
-            set({ messageDeliveryRestorePending: false });
+          if (currentState.restoringWithdrawnMessageId === messageId) {
+            set({
+              restoringWithdrawnMessageId: null,
+              restoringWithdrawnOrigin: null,
+            });
           }
           return;
         }
@@ -20512,7 +20625,12 @@ function buildChatSessionStore(
         // The restoration slot's feedback, spoken the same way: the prompt is
         // back in the composer and this is why.
         set((current) => ({
-          messageDeliveryRestorePending: false,
+          ...(current.restoringWithdrawnMessageId === messageId
+            ? {
+                restoringWithdrawnMessageId: null,
+                restoringWithdrawnOrigin: null,
+              }
+            : {}),
           errorNotices: appendErrorNotice(
             current.errorNotices,
             {
@@ -20526,19 +20644,26 @@ function buildChatSessionStore(
         }));
       },
       releaseMessageDeliveryRestoreHold: (messageId) => {
-        releasedDeliveryRestoreHoldId = messageId;
-        clearDeliveryRestoreHoldTimer();
-        if (
-          !disposed &&
-          get().messageDelivery?.messageId === messageId &&
-          get().messageDeliveryRestorePending
-        ) {
-          set({ messageDeliveryRestorePending: false });
+        if (disposed || get().messageDelivery?.messageId !== messageId) {
+          return;
+        }
+        releasedDeliveryRestoreHoldIds.add(messageId);
+        if (get().restoringWithdrawnMessageId === messageId) {
+          set({
+            restoringWithdrawnMessageId: null,
+            restoringWithdrawnOrigin: null,
+          });
         }
       },
       dispose: () => {
         if (disposed) return;
-        clearDeliveryRestoreHoldTimer();
+        releasedDeliveryRestoreHoldIds.clear();
+        if (get().restoringWithdrawnMessageId !== null) {
+          rawSet({
+            restoringWithdrawnMessageId: null,
+            restoringWithdrawnOrigin: null,
+          });
+        }
         stopExchangePeers();
         stopDisplacedRecovery?.();
         stopResumedHandBackReview();
