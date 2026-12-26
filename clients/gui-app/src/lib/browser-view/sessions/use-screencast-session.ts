@@ -86,7 +86,11 @@ import {
   handoffTokenFor,
   onHandoffTokenRecorded,
 } from "@/lib/browser-view/sessions/screencast-handoff-tokens";
-import type { WebrtcVideoStatsSample } from "@/lib/browser-view/tiles/webrtc-media-registry";
+import { createRelayHandoff, type RelaySurfaces } from "./relay-handoff";
+import type {
+  WebrtcSignalPort,
+  WebrtcVideoStatsSample,
+} from "@/lib/browser-view/tiles/webrtc-media-registry";
 import {
   acquireBrowserMediaEntry,
   createBrowserMediaPeer,
@@ -170,6 +174,7 @@ export interface ScreencastSession {
    * frame and the host's switch to video.
    */
   readonly video: VideoPlaneView;
+  readonly relaySurfaces?: RelaySurfaces;
   /** The video plane's latest 5s stats sample; `null` off the live round. */
   readonly videoStats: WebrtcVideoStatsSample | null;
   readonly lifecycle: ScreencastLifecycle;
@@ -556,6 +561,10 @@ export function useScreencastSession(
   const [composing, setComposing] = useState(false);
   const [agentCursorState, setAgentCursorState] =
     useState<ClientScoped<AgentCursorPosition> | null>(null);
+  const [relaySurfaces, setRelaySurfaces] = useState<RelaySurfaces>({
+    active: 0,
+    prepare: null,
+  });
   const [videoViewState, setVideoView] =
     useState<VideoPlaneView>(NO_VIDEO_VIEW);
   const [videoStats, setVideoStats] = useState<WebrtcVideoStatsSample | null>(
@@ -851,48 +860,78 @@ export function useScreencastSession(
       key: { hostId, sessionId, tabId },
       createPeer: createBrowserMediaPeer,
     });
+    const port: WebrtcSignalPort = {
+      sendSdpAnswer: ({ negotiationId, sdp, candidates }) => {
+        send({
+          kind: "sdpAnswer",
+          hasBinaryPayload: false,
+          negotiationId,
+          sdp,
+          candidates: [...candidates],
+        });
+      },
+      sendIceCandidate: ({ negotiationId, ...candidate }) => {
+        send({
+          kind: "iceCandidate",
+          hasBinaryPayload: false,
+          negotiationId,
+          ...candidate,
+        });
+      },
+      sendVideoPlaneState: ({ negotiationId, state, reason, detail }) => {
+        send({
+          kind: "videoPlaneState",
+          hasBinaryPayload: false,
+          negotiationId,
+          state,
+          reason,
+          detail,
+        });
+      },
+      sendVideoStats: ({ negotiationId, ...stats }) => {
+        send({
+          kind: "videoStats",
+          hasBinaryPayload: false,
+          negotiationId,
+          ...stats,
+        });
+      },
+      // A12: the batch's flush window scales with this same measured
+      // control-plane RTT (webrtc-media-registry.ts).
+      readControlPlaneRttMs,
+    };
+    const bindInput = (): void => {
+      const source = media.entry.getSnapshot();
+      const transport: ScreencastInputTransport | null =
+        !relay.muxOnly() && source.inputReady
+          ? (label, payload) =>
+              media.entry.getSnapshot().stream === source.stream &&
+              !relay.muxOnly() &&
+              media.entry.sendInput(label, payload)
+          : null;
+      controller.setInputTransport(transport);
+    };
+    const relay = createRelayHandoff({
+      servingVideo: () => videoRef.current,
+      media,
+      port,
+      send,
+      bindInput,
+      epoch: controller.viewportEpoch,
+      viewport: () => logicalViewportRef.current,
+      visible: () =>
+        isCurrent() &&
+        signalingOpenRef.current &&
+        videoActiveRef.current &&
+        videoDecodedRef.current &&
+        document.visibilityState === "visible",
+      adoptMark: pageMarks.note,
+      surfaces: setRelaySurfaces,
+    });
     const videoPlane = createVideoPlaneSession({
       media,
-      port: {
-        sendSdpAnswer: ({ negotiationId, sdp, candidates }) => {
-          send({
-            kind: "sdpAnswer",
-            hasBinaryPayload: false,
-            negotiationId,
-            sdp,
-            candidates: [...candidates],
-          });
-        },
-        sendIceCandidate: ({ negotiationId, ...candidate }) => {
-          send({
-            kind: "iceCandidate",
-            hasBinaryPayload: false,
-            negotiationId,
-            ...candidate,
-          });
-        },
-        sendVideoPlaneState: ({ negotiationId, state, reason, detail }) => {
-          send({
-            kind: "videoPlaneState",
-            hasBinaryPayload: false,
-            negotiationId,
-            state,
-            reason,
-            detail,
-          });
-        },
-        sendVideoStats: ({ negotiationId, ...stats }) => {
-          send({
-            kind: "videoStats",
-            hasBinaryPayload: false,
-            negotiationId,
-            ...stats,
-          });
-        },
-        // A12: the batch's flush window scales with this same measured
-        // control-plane RTT (webrtc-media-registry.ts).
-        readControlPlaneRttMs,
-      },
+      port,
+      isPresentedReplacement: relay.isPresented,
       onChange: (next) => {
         if (!next.active) {
           captureVideo();
@@ -905,11 +944,8 @@ export function useScreencastSession(
           } else if (videoDecodedRef.current) holdUnsafeVideo();
         }
         // The registry publishes channel changes even on a static picture.
-        const transport: ScreencastInputTransport | null =
-          media.entry.getSnapshot().inputReady
-            ? (label, payload) => media.entry.sendInput(label, payload)
-            : null;
-        controller.setInputTransport(transport);
+        if (!next.active) relay.cancel(true);
+        bindInput();
         setVideoView(next);
       },
       onVideoStats: setVideoStats,
@@ -936,6 +972,7 @@ export function useScreencastSession(
       });
     };
     const onDocumentVisibility = (): void => {
+      if (document.visibilityState !== "visible") relay.cancel(true);
       geometryRef.current?.visibilityChanged();
       askForPageMark();
     };
@@ -987,6 +1024,7 @@ export function useScreencastSession(
         freshJpegReceipts.current = null;
       }
       if (status !== "open" && continuity !== "held") {
+        relay.reset();
         videoPlane.resetAttachment();
         logicalViewportRef.current = undefined;
         videoGeometryRef.current = null;
@@ -1028,6 +1066,7 @@ export function useScreencastSession(
             : {},
         );
       } else if (continuity === "held") {
+        relay.cancel(false);
         videoPlane.setSignalingHeld(true);
         patchStreamState((base) =>
           canPresentPixels(base.lifecycle)
@@ -1162,7 +1201,7 @@ export function useScreencastSession(
       binaryPayload: Uint8Array | null,
     ): void => {
       if (stream !== null && !isCurrent()) return;
-      if (onKeyboardStateFrame(frame)) return;
+      if (relay.handle(frame) || onKeyboardStateFrame(frame)) return;
       // A fresh capture the client has not presented yet: the ack-tracking
       // sequence resets so the ended plane's stale one cannot linger.
       if (PRESENTED_SEQUENCE_RESET_KINDS.has(frame.kind)) {
@@ -1316,6 +1355,8 @@ export function useScreencastSession(
       invalidatePicture("stream");
       controller.noteViewportEpoch(null);
       controller.setCaptureMode("jpeg");
+      relay.reset();
+      setRelaySurfaces({ active: 0, prepare: null });
       controller.setInputTransport(null);
       document.removeEventListener("visibilitychange", onDocumentVisibility);
       if (pageMarksRef.current === pageMarks) pageMarksRef.current = null;
@@ -1401,7 +1442,9 @@ export function useScreencastSession(
     const plane = videoPlaneRef.current;
     if (element === null || media === null || plane === null) return;
     let attached = true;
-    element.srcObject = media;
+    if (element.srcObject !== media) element.srcObject = media;
+    const hasSuccessor = (): boolean =>
+      videoRef.current !== null && videoRef.current !== element;
     const noteSize = (): void => {
       setVideoFrameSize(
         element.videoWidth > 0 && element.videoHeight > 0
@@ -1477,7 +1520,7 @@ export function useScreencastSession(
       // clearing below (and, on a real unmount, DOM removal right after
       // this cleanup returns) is the deadline - the element still has its
       // last decoded frame right now.
-      if (geometry.canSnapshot(element))
+      if (geometry.canSnapshot(element) && !hasSuccessor())
         captureDormantSnapshotRef.current(element, videoActiveRef.current);
       removeInputGuard();
       if (geometryRef.current === geometry) {
@@ -1669,6 +1712,7 @@ export function useScreencastSession(
   return {
     refs,
     ...planeView,
+    relaySurfaces,
     ...presentation,
     retry: () => {
       setNetworkGeneration((generation) => generation + 1);

@@ -106,6 +106,8 @@ export function createVideoPlaneSession(options: {
   };
   readonly port: WebrtcSignalPort;
   readonly onChange: (view: VideoPlaneView) => void;
+  /** A prepared surface is already displaying this stream when it takes over. */
+  readonly isPresentedReplacement?: (stream: MediaStream) => boolean;
   /** Latest mapped sample for the tile's debug overlay; `null` off the live round. */
   readonly onVideoStats: (sample: WebrtcVideoStatsSample | null) => void;
   /**
@@ -331,7 +333,11 @@ export function createVideoPlaneSession(options: {
       if (measuredStream !== null) clearDeadline();
       measuredStream = snapshot.stream;
       awaitingRecovery = false;
-      liveRound = null;
+      liveRound =
+        snapshot.stream !== null &&
+        options.isPresentedReplacement?.(snapshot.stream)
+          ? { stream: snapshot.stream }
+          : null;
       pingSentAt = null;
       dataChannelRttMs = null;
       latency = createVideoFrameLatencyWindow();

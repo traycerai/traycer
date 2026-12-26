@@ -1,5 +1,7 @@
 import {
   browserScreencastServerFrameSchema,
+  browserScreencastV214,
+  BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
   browserScreencastServerFrameV25Schema,
   browserScreencastServerFrameV26Schema,
   browserScreencastServerFrameV27Schema,
@@ -78,6 +80,13 @@ export class BrowserScreencastStreamClient {
   sendClientFrame(frame: BrowserScreencastClientFrame): void {
     if (this.closed) return;
     const version = this.session.getNegotiatedSchemaVersion();
+    if (
+      (frame.kind === "relayReady" ||
+        frame.kind === "relayPromoted" ||
+        frame.kind === "relayCancel") &&
+      !this.servesRelayHandoff()
+    )
+      return;
     if (frame.kind === "composition" && !this.servesComposition()) return;
     if (
       (frame.kind === "touchSelectionHandle" ||
@@ -277,21 +286,32 @@ export class BrowserScreencastStreamClient {
     this.session.close();
   }
 
+  private servesRelayHandoff(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      version.major === 2 &&
+      version.minor >= BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR
+    );
+  }
+
   private handleServerFrame(
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const schema = this.servesVideoMarks()
+    const schema = this.servesRelayHandoff()
       ? browserScreencastServerFrameSchema
-      : this.servesTouchGestures()
-        ? browserScreencastServerFrameV28Schema
-        : this.servesFieldHints()
-          ? browserScreencastServerFrameV27Schema
-          : this.supportsNativeTouch()
-            ? browserScreencastServerFrameV26Schema
-            : this.servesComposition()
-              ? browserScreencastServerFrameV25Schema
-              : browserScreencastServerFrameV22Schema;
+      : this.servesVideoMarks()
+        ? browserScreencastV214.serverFrameSchema
+        : this.servesTouchGestures()
+          ? browserScreencastServerFrameV28Schema
+          : this.servesFieldHints()
+            ? browserScreencastServerFrameV27Schema
+            : this.supportsNativeTouch()
+              ? browserScreencastServerFrameV26Schema
+              : this.servesComposition()
+                ? browserScreencastServerFrameV25Schema
+                : browserScreencastServerFrameV22Schema;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       // Issue paths only - a `dialogOpened` frame carries page-authored text

@@ -4071,6 +4071,18 @@ export type BrowserVideoPlaneFailureReason = z.infer<
   typeof browserVideoPlaneFailureReasonSchema
 >;
 
+const browserScreencastOfferSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("sdpOffer"),
+      ...textFrameFields,
+      negotiationId: z.number().int().nonnegative(),
+      sdp: z.string().max(1_048_576),
+      iceServers: z.array(browserScreencastIceServerSchema).default([]),
+    })
+    .strict(),
+);
+
 const browserScreencastSharedServerFrameSchemas = [
   lazySchema(() =>
     z
@@ -4238,17 +4250,7 @@ const browserScreencastSharedServerFrameSchemas = [
       })
       .strict(),
   ),
-  lazySchema(() =>
-    z
-      .object({
-        kind: z.literal("sdpOffer"),
-        ...textFrameFields,
-        negotiationId: z.number().int().nonnegative(),
-        sdp: z.string().max(1_048_576),
-        iceServers: z.array(browserScreencastIceServerSchema).default([]),
-      })
-      .strict(),
-  ),
+  browserScreencastOfferSchema,
   lazySchema(() =>
     z
       .object({
@@ -4574,7 +4576,7 @@ export const browserScreencastServerFrameV28Schema = lazySchema(() =>
  * a video round lives ends in a mark, a mark without a timestamp, or a newer
  * epoch.
  */
-export const browserScreencastServerFrameSchema = lazySchema(() =>
+const browserScreencastServerFrameV214Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastServerFrameV28Schema.options,
     z
@@ -4588,6 +4590,36 @@ export const browserScreencastServerFrameSchema = lazySchema(() =>
         rtpTimestamp: z.number().int().min(0).max(0xffff_ffff).nullable(),
       })
       .strict(),
+  ]),
+);
+/** A replacement is scoped to one open stream and exactly one pair of rounds. */
+function relayHandoffFrame<
+  Kind extends "relayReady" | "relayCommit" | "relayPromoted" | "relayCancel",
+>(kind: Kind) {
+  return z
+    .object({
+      kind: z.literal(kind),
+      ...textFrameFields,
+      negotiationId: z.number().int().nonnegative(),
+      replacesNegotiationId: z.number().int().nonnegative(),
+    })
+    .strict();
+}
+
+export const browserScreencastServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    browserScreencastOfferSchema.extend({
+      // Only for a planned relay change. Keep displaying the named peer.
+      replacesNegotiationId: z.number().int().nonnegative().optional(),
+    }),
+    ...withoutArms(browserScreencastServerFrameV214Schema.options, [
+      browserScreencastOfferSchema,
+    ]),
+    relayHandoffFrame("relayCommit").extend({
+      // Remaining overlap before the serving relay's last-call margin.
+      catchUpMs: z.number().int().min(0).max(45_000),
+    }),
+    relayHandoffFrame("relayCancel"),
   ]),
 );
 export type BrowserScreencastServerFrame = z.infer<
@@ -5178,8 +5210,8 @@ const browserScreencastClientFrameV211Schema = lazySchema(() =>
     ]),
   ]),
 );
-/** The live client line: 2.11's, and the viewer's request for a `videoMark`. */
-export const browserScreencastClientFrameSchema = lazySchema(() =>
+/** The frozen 2.12–2.14 client line: 2.11's, and the viewer's request for a `videoMark`. */
+const browserScreencastClientFrameV214Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserScreencastClientFrameV211Schema.options,
     z
@@ -5193,6 +5225,14 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         negotiationId: z.number().int().nonnegative(),
       })
       .strict(),
+  ]),
+);
+export const browserScreencastClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserScreencastClientFrameV214Schema.options,
+    relayHandoffFrame("relayReady"),
+    relayHandoffFrame("relayPromoted"),
+    relayHandoffFrame("relayCancel"),
   ]),
 );
 export type BrowserScreencastClientFrame = z.infer<
@@ -5387,8 +5427,8 @@ export const browserScreencastV212 = defineStreamRpcContract({
     minor: BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
-  clientFrameSchema: browserScreencastClientFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV214Schema,
+  clientFrameSchema: browserScreencastClientFrameV214Schema,
 });
 
 /**
@@ -5405,8 +5445,8 @@ export const browserScreencastV213 = defineStreamRpcContract({
     minor: BROWSER_SCREENCAST_RENEWED_SERVERS_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
-  serverFrameSchema: browserScreencastServerFrameSchema,
-  clientFrameSchema: browserScreencastClientFrameSchema,
+  serverFrameSchema: browserScreencastServerFrameV214Schema,
+  clientFrameSchema: browserScreencastClientFrameV214Schema,
 });
 
 /**
@@ -5421,6 +5461,23 @@ export const browserScreencastV214 = defineStreamRpcContract({
   schemaVersion: {
     major: 2,
     minor: BROWSER_SCREENCAST_LONG_TYPING_MINOR,
+  } as const,
+  openRequestSchema: browserScreencastOpenRequestSchema,
+  serverFrameSchema: browserScreencastServerFrameV214Schema,
+  clientFrameSchema: browserScreencastClientFrameV214Schema,
+});
+
+/**
+ * The viewer switches input to the ordered stream before relayReady.
+ * The host admits the new input path before relayCommit and retires the
+ * old peer only after relayPromoted. Either side can cancel preparation.
+ */
+export const BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR = 15;
+export const browserScreencastV215 = defineStreamRpcContract({
+  method: "browser.screencast",
+  schemaVersion: {
+    major: 2,
+    minor: BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
   } as const,
   openRequestSchema: browserScreencastOpenRequestSchema,
   serverFrameSchema: browserScreencastServerFrameSchema,

@@ -43,6 +43,7 @@ import type {
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
 import {
   BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
+  BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
   BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   browserScreencastV26,
   type BrowserScreencastServerFrame,
@@ -551,6 +552,7 @@ function presentQueuedVideoFrame(
   callbacks: readonly QueuedVideoFrame[],
   video: HTMLVideoElement,
   now: number,
+  presentationTime: number | undefined,
 ): void {
   const frame = callbacks.findLast(
     (queued) => queued.source === video.srcObject,
@@ -558,17 +560,29 @@ function presentQueuedVideoFrame(
   if (frame === undefined) {
     throw new Error("expected a queued frame callback for the active stream");
   }
-  presentQueuedVideoCallback(video, frame, now);
+  presentQueuedVideoCallback(video, frame, now, { presentationTime });
 }
 
 function presentQueuedVideoCallback(
   video: HTMLVideoElement,
   frame: QueuedVideoFrame,
   now: number,
+  frameMetadata: Partial<VideoFrameCallbackMetadata> | undefined,
 ): void {
+  const frameTime =
+    frameMetadata?.presentationTime ??
+    TEST_VIDEO_FRAME_METADATA.presentationTime;
+  Object.defineProperties(video, {
+    paused: { configurable: true, value: false },
+    ended: { configurable: true, value: false },
+    error: { configurable: true, value: null },
+  });
   act(() => {
     frame.callback(now, {
       ...TEST_VIDEO_FRAME_METADATA,
+      ...frameMetadata,
+      expectedDisplayTime: frameTime + 10,
+      presentationTime: frameTime,
       width: video.videoWidth || TEST_VIDEO_FRAME_METADATA.width,
       height: video.videoHeight || TEST_VIDEO_FRAME_METADATA.height,
     });
@@ -622,6 +636,13 @@ const originalToDataURL = Object.getOwnPropertyDescriptor(
   HTMLCanvasElement.prototype,
   "toDataURL",
 );
+
+function serveRelayHandoffFrames(): void {
+  hookState.streamClient = new ScreencastLineStreamClient(true, {
+    major: 2,
+    minor: BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
+  });
+}
 
 /**
  * For a row about the counters' rule: a host below 2.12 names no pictures, so
@@ -1376,7 +1397,7 @@ describe("BrowserPeekTile video plane", () => {
     emitLogicalViewport(10, 800, 600, 1);
     const video = attachTrack(0);
     markDecodedSize(video, 800, 600);
-    presentQueuedVideoFrame(callbacks, video, 40);
+    presentQueuedVideoFrame(callbacks, video, 40, undefined);
     const next = callbacks.at(-1);
     if (next === undefined) throw new Error("expected video callback");
     act(() =>
@@ -1396,7 +1417,7 @@ describe("BrowserPeekTile video plane", () => {
     expect(video.className).toContain("opacity-0");
     fireEvent(video, new Event("resize"));
     expect(video.className).toContain("opacity-0");
-    presentQueuedVideoFrame(callbacks, video, 60);
+    presentQueuedVideoFrame(callbacks, video, 60, undefined);
     expect(video.className).not.toContain("opacity-0");
     expect(loaderShown()).toBe(false);
   });
@@ -1585,7 +1606,7 @@ describe("BrowserPeekTile video plane", () => {
       throw new Error("expected a queued callback for the old stream");
     }
 
-    presentQueuedVideoCallback(oldVideo, oldCallback, 40);
+    presentQueuedVideoCallback(oldVideo, oldCallback, 40, undefined);
     expect(planeStates(stream)).toHaveLength(1);
     expect(planeStates(stream).at(-1)).toMatchObject({
       negotiationId: 1,
@@ -1603,7 +1624,7 @@ describe("BrowserPeekTile video plane", () => {
     expect(planeStates(stream)).toHaveLength(1);
     expect(paintedPictureVisible()).toBe(false);
 
-    presentQueuedVideoCallback(replacementVideo, oldCallback, 80);
+    presentQueuedVideoCallback(replacementVideo, oldCallback, 80, undefined);
 
     expect(planeStates(stream)).toHaveLength(1);
     expect(paintedPictureVisible()).toBe(false);
@@ -2020,7 +2041,7 @@ describe("BrowserPeekTile video plane", () => {
     const stream = liveStream();
     await offer(1, "video");
     const video = attachTrack(0);
-    presentQueuedVideoFrame(callbacks, video, 40);
+    presentQueuedVideoFrame(callbacks, video, 40, undefined);
     emitRttProbe(1);
 
     act(() => {
@@ -2029,7 +2050,7 @@ describe("BrowserPeekTile video plane", () => {
     expect(screen.queryByText("Stale")).toBeNull();
     expect(screen.queryByText("Reconnecting")).toBeNull();
 
-    presentQueuedVideoFrame(callbacks, video, 15_100);
+    presentQueuedVideoFrame(callbacks, video, 15_100, undefined);
     act(() => {
       vi.advanceTimersByTime(5_000);
     });
@@ -2736,7 +2757,7 @@ describe("BrowserPeekTile video plane", () => {
     const firstFrame = callbacks.findLast((queued) => queued.source === source);
     if (firstFrame === undefined)
       throw new Error("expected the first video frame");
-    presentQueuedVideoCallback(video, firstFrame, 50);
+    presentQueuedVideoCallback(video, firstFrame, 50, undefined);
     expect(paintedPictureVisible()).toBe(true);
 
     // The transport's own five-second mask passes silently before it reports
@@ -2755,7 +2776,7 @@ describe("BrowserPeekTile video plane", () => {
     if (nextFrame === undefined || nextFrame === firstFrame) {
       throw new Error("expected the next video frame");
     }
-    presentQueuedVideoCallback(video, nextFrame, 100);
+    presentQueuedVideoCallback(video, nextFrame, 100, undefined);
 
     expect({
       picture: paintedPictureVisible(),
@@ -2933,7 +2954,7 @@ describe("BrowserPeekTile video plane", () => {
 
     await offer(1, "video");
     const video = attachTrack(0);
-    presentQueuedVideoFrame(callbacks, video, 40);
+    presentQueuedVideoFrame(callbacks, video, 40, undefined);
     expect(paintedPictureVisible()).toBe(true);
 
     emitRttProbe(1);
@@ -4371,6 +4392,473 @@ describe("BrowserPeekTile input ack", () => {
       ),
     );
   });
+
+  it("keeps the old picture and one arm through relay commit while mux input drains", async () => {
+    serveRelayHandoffFrames();
+    const callbacks = installQueuedVideoFrameCallbacks();
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    emitLogicalViewport(9, 800, 600, 1);
+    const oldVideo = attachTrack(0);
+    const oldStream = oldVideo.srcObject;
+    giveSurfaceABox(oldVideo);
+    markDecodedSize(oldVideo, 800, 600);
+    Object.defineProperty(oldVideo, "readyState", {
+      configurable: true,
+      value: oldVideo.HAVE_CURRENT_DATA,
+    });
+    act(() => {
+      stream.emit(
+        {
+          kind: "videoMark",
+          hasBinaryPayload: false,
+          negotiationId: 1,
+          epoch: 9,
+          rtpTimestamp: null,
+        },
+        null,
+      );
+    });
+    presentQueuedVideoFrame(callbacks, oldVideo, 501, 501);
+    const servingChannels = openInputChannelPair(0);
+    const button = armTile();
+    giveSurfaceABox(button);
+    act(() => {
+      stream.emit(
+        {
+          kind: "inputAck",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          lastSeq: 0,
+        },
+        null,
+      );
+    });
+
+    fireEvent.pointerDown(button, {
+      pointerId: 1,
+      button: 0,
+      buttons: 1,
+      clientX: 400,
+      clientY: 300,
+    });
+    const oldChannelSends = servingChannels.reliable.sends.length;
+    await act(async () => {
+      stream.emit(
+        {
+          kind: "sdpOffer",
+          hasBinaryPayload: false,
+          negotiationId: 2,
+          replacesNegotiationId: 1,
+          sdp: "relay-offer-2",
+          iceServers: [],
+        },
+        null,
+      );
+      await Promise.resolve();
+    });
+    const candidate = peers.at(1);
+    if (candidate === undefined)
+      throw new Error("candidate peer was not created");
+    const reliable = fakeChannel("input-reliable");
+    const lossy = fakeChannel("input-lossy");
+    lossy.setOpen(false);
+    const candidateStream = fakeMediaStream("track-1");
+    act(() => {
+      candidate.handlers.onDataChannel(lossy);
+      candidate.handlers.onDataChannel(reliable);
+      candidate.handlers.onStream(candidateStream);
+    });
+    const candidateVideo = Array.from(document.querySelectorAll("video")).find(
+      (video) => video !== oldVideo,
+    );
+    if (candidateVideo === undefined)
+      throw new Error("replacement video was not mounted");
+    markDecodedSize(candidateVideo, 600, 800);
+    Object.defineProperty(candidateVideo, "readyState", {
+      configurable: true,
+      value: candidateVideo.HAVE_CURRENT_DATA,
+    });
+    presentQueuedVideoFrame(callbacks, oldVideo, 501, 501);
+    act(() => {
+      stream.emit(
+        {
+          kind: "videoMark",
+          hasBinaryPayload: false,
+          negotiationId: 1,
+          epoch: 9,
+          rtpTimestamp: null,
+        },
+        null,
+      );
+      stream.emit(
+        {
+          kind: "videoMark",
+          hasBinaryPayload: false,
+          negotiationId: 2,
+          epoch: 8,
+          rtpTimestamp: null,
+        },
+        null,
+      );
+    });
+    presentQueuedVideoFrame(callbacks, candidateVideo, 502, 501);
+    expect(stream.sentFrames.some((frame) => frame.kind === "relayReady")).toBe(
+      false,
+    );
+
+    act(() => {
+      stream.emit(
+        {
+          kind: "videoMark",
+          hasBinaryPayload: false,
+          negotiationId: 2,
+          epoch: 9,
+          rtpTimestamp: null,
+        },
+        null,
+      );
+    });
+    markDecodedSize(candidateVideo, 800, 600);
+    presentQueuedVideoFrame(callbacks, candidateVideo, 503, 501);
+    expect(stream.sentFrames.some((frame) => frame.kind === "relayReady")).toBe(
+      false,
+    );
+    lossy.setOpen(true);
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "relayReady"),
+    ).toHaveLength(1);
+    expect(screen.getByTestId("browser-screencast-video")).toBe(oldVideo);
+    expect(oldVideo.className).not.toContain("opacity-0");
+    expect(oldVideo.srcObject).toBe(oldStream);
+    expect(candidateVideo.className).toContain("opacity-0");
+    expect(servingChannels.reliable.sends).toHaveLength(oldChannelSends);
+    expect(reliable.sends).toEqual([]);
+    expect(stream.sentFrames.some((frame) => frame.kind === "disarm")).toBe(
+      false,
+    );
+
+    fireEvent.pointerUp(button, {
+      pointerId: 1,
+      button: 0,
+      buttons: 0,
+      clientX: 410,
+      clientY: 300,
+    });
+    fireEvent.pointerDown(button, {
+      pointerId: 2,
+      button: 0,
+      buttons: 1,
+      clientX: 420,
+      clientY: 300,
+    });
+    act(() => {
+      stream.emit(
+        {
+          kind: "relayCommit",
+          hasBinaryPayload: false,
+          negotiationId: 2,
+          replacesNegotiationId: 1,
+          catchUpMs: 0,
+        },
+        null,
+      );
+    });
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "relayPromoted"),
+    ).toHaveLength(1);
+    expect(screen.getByTestId("browser-screencast-video")).toBe(candidateVideo);
+    expect(candidateVideo.className).not.toContain("opacity-0");
+    expect(candidateVideo.srcObject).toBe(candidateStream);
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "relayPromoted"),
+    ).toEqual([
+      expect.objectContaining({ negotiationId: 2, replacesNegotiationId: 1 }),
+    ]);
+    expect(reliable.sends).toEqual([]);
+
+    const lastSeq = pointerFrames().at(-1)?.seq;
+    if (typeof lastSeq !== "number")
+      throw new Error("expected the held press on the mux");
+    act(() => {
+      stream.emit(
+        {
+          kind: "inputAck",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          lastSeq: lastSeq - 1,
+        },
+        null,
+      );
+    });
+    expect(reliable.sends).toEqual([]);
+    act(() => {
+      stream.emit(
+        {
+          kind: "inputAck",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          lastSeq,
+        },
+        null,
+      );
+    });
+    fireEvent.pointerUp(button, {
+      pointerId: 2,
+      button: 0,
+      buttons: 0,
+      clientX: 430,
+      clientY: 300,
+    });
+
+    const reliablePointers = [servingChannels.reliable, reliable].flatMap(
+      (channel) =>
+        channel.sends.map((payload) => {
+          const frame = JSON.parse(payload) as {
+            readonly seq?: unknown;
+            readonly armEpoch?: unknown;
+            readonly type?: unknown;
+          };
+          return frame;
+        }),
+    );
+    const muxPointers = pointerFrames();
+    const muxSequences = new Set(
+      muxPointers.flatMap((frame) =>
+        typeof frame.seq === "number" ? [frame.seq] : [],
+      ),
+    );
+    expect(reliablePointers).toHaveLength(2);
+    expect(
+      reliablePointers.every(
+        (frame) => typeof frame.seq === "number" && muxSequences.has(frame.seq),
+      ),
+    ).toBe(true);
+    const pointerCopies = [...muxPointers, ...reliablePointers].filter(
+      (frame) => typeof frame.seq === "number",
+    );
+    const bySequence = new Map<number, Record<string, unknown>>();
+    for (const frame of pointerCopies) {
+      if (typeof frame.seq !== "number") continue;
+      bySequence.set(frame.seq, frame);
+    }
+    const ordered = [...bySequence.entries()]
+      .sort(([a], [b]) => a - b)
+      .map(([, frame]) => frame);
+    expect(ordered.map((frame) => frame.type)).toEqual([
+      "down",
+      "up",
+      "down",
+      "up",
+    ]);
+    expect(ordered.every((frame) => frame.armEpoch === 1)).toBe(true);
+    expect(stream.sentFrames.some((frame) => frame.kind === "disarm")).toBe(
+      false,
+    );
+    expect(muxPointers.some((frame) => frame.type === "cancel")).toBe(false);
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "relayPromoted"),
+    ).toHaveLength(1);
+  });
+
+  it.each(["epoch", "navigation"] as const)(
+    "keeps the serving picture after a relay candidate is aborted by %s",
+    async (change) => {
+      serveRelayHandoffFrames();
+      const callbacks = installQueuedVideoFrameCallbacks();
+      renderTile();
+      const stream = liveStream();
+      await offer(1, "video");
+      emitLogicalViewport(9, 800, 600, 1);
+      const oldVideo = attachTrack(0);
+      const oldStream = oldVideo.srcObject;
+      giveSurfaceABox(oldVideo);
+      markDecodedSize(oldVideo, 800, 600);
+      Object.defineProperty(oldVideo, "readyState", {
+        configurable: true,
+        value: oldVideo.HAVE_CURRENT_DATA,
+      });
+      act(() => {
+        stream.emit(
+          {
+            kind: "videoMark",
+            hasBinaryPayload: false,
+            negotiationId: 1,
+            epoch: 9,
+            rtpTimestamp: null,
+          },
+          null,
+        );
+      });
+      presentQueuedVideoFrame(callbacks, oldVideo, 501, 501);
+      const servingGeometryFrame = callbacks.findLast(
+        (queued) => queued.source === oldVideo.srcObject,
+      );
+      if (servingGeometryFrame === undefined)
+        throw new Error("serving geometry callback was not queued");
+
+      await act(async () => {
+        stream.emit(
+          {
+            kind: "sdpOffer",
+            hasBinaryPayload: false,
+            negotiationId: 2,
+            replacesNegotiationId: 1,
+            sdp: "relay-offer-2",
+            iceServers: [],
+          },
+          null,
+        );
+        await Promise.resolve();
+      });
+      const peer = peers.at(1);
+      if (peer === undefined) throw new Error("candidate peer was not created");
+      const channels = openInputChannelPair(1);
+      act(() => {
+        peer.handlers.onStream(fakeMediaStream("track-1"));
+      });
+      const candidateVideo = Array.from(
+        document.querySelectorAll("video"),
+      ).find((video) => video !== oldVideo);
+      if (candidateVideo === undefined)
+        throw new Error("replacement video was not mounted");
+      markDecodedSize(candidateVideo, 800, 600);
+      Object.defineProperty(candidateVideo, "readyState", {
+        configurable: true,
+        value: candidateVideo.HAVE_CURRENT_DATA,
+      });
+      act(() => {
+        stream.emit(
+          {
+            kind: "videoMark",
+            hasBinaryPayload: false,
+            negotiationId: 2,
+            epoch: 8,
+            rtpTimestamp: null,
+          },
+          null,
+        );
+        stream.emit(
+          {
+            kind: "iceCandidate",
+            hasBinaryPayload: false,
+            negotiationId: 2,
+            candidate: "candidate:pending",
+            sdpMid: "0",
+            sdpMLineIndex: 0,
+          },
+          null,
+        );
+      });
+      presentQueuedVideoFrame(callbacks, candidateVideo, 502, 501);
+      const lateCandidateFrame = callbacks.findLast(
+        (queued) => queued.source === candidateVideo.srcObject,
+      );
+      if (lateCandidateFrame === undefined)
+        throw new Error("candidate frame callback was not queued");
+      if (change === "epoch") {
+        emitLogicalViewport(10, 800, 600, 1);
+        act(() => {
+          stream.emit(
+            {
+              kind: "videoMark",
+              hasBinaryPayload: false,
+              negotiationId: 1,
+              epoch: 10,
+              rtpTimestamp: null,
+            },
+            null,
+          );
+        });
+        const nextFrameTime = performance.now() + 16;
+        presentQueuedVideoCallback(
+          oldVideo,
+          servingGeometryFrame,
+          nextFrameTime,
+          {
+            presentationTime: nextFrameTime,
+            mediaTime: TEST_VIDEO_FRAME_METADATA.mediaTime + 0.016,
+            presentedFrames: 2,
+          },
+        );
+      } else {
+        act(() => {
+          stream.emit(
+            {
+              kind: "navState",
+              hasBinaryPayload: false,
+              url: "http://localhost:3000/replaced",
+              canGoBack: true,
+              canGoForward: false,
+              loading: true,
+            },
+            null,
+          );
+          stream.emit(
+            {
+              kind: "relayCancel",
+              hasBinaryPayload: false,
+              negotiationId: 2,
+              replacesNegotiationId: 1,
+            },
+            null,
+          );
+        });
+      }
+
+      expect(candidateVideo.srcObject).toBeNull();
+      presentQueuedVideoCallback(candidateVideo, lateCandidateFrame, 503, {
+        presentationTime: 502,
+      });
+      act(() => {
+        stream.emit(
+          {
+            kind: "videoMark",
+            hasBinaryPayload: false,
+            negotiationId: 2,
+            epoch: 9,
+            rtpTimestamp: null,
+          },
+          null,
+        );
+        stream.emit(
+          {
+            kind: "iceCandidate",
+            hasBinaryPayload: false,
+            negotiationId: 2,
+            candidate: "candidate:late",
+            sdpMid: "0",
+            sdpMLineIndex: 0,
+          },
+          null,
+        );
+        stream.emit(
+          {
+            kind: "relayCommit",
+            hasBinaryPayload: false,
+            negotiationId: 2,
+            replacesNegotiationId: 1,
+            catchUpMs: 0,
+          },
+          null,
+        );
+      });
+      expect(
+        stream.sentFrames.some((frame) => frame.kind === "relayReady"),
+      ).toBe(false);
+      expect(
+        stream.sentFrames.some((frame) => frame.kind === "relayPromoted"),
+      ).toBe(false);
+      expect(screen.getByTestId("browser-screencast-video")).toBe(oldVideo);
+      if (change === "epoch")
+        expect(oldVideo.className).not.toContain("opacity-0");
+      expect(oldVideo.srcObject).toBe(oldStream);
+      expect(peers[0]?.closed).toBe(false);
+      expect(peer.closed).toBe(true);
+      expect(channels.reliable.sends).toEqual([]);
+    },
+  );
 
   it("resumes buffered field edits on an involuntary same-client resubscription", () => {
     const matchMedia = window.matchMedia.bind(window);

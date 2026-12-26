@@ -5,7 +5,11 @@ import type { VideoPlaneSession } from "./video-plane-session";
 // Uniform scaling preserves aspect. Allow rounding to even dimensions and
 // small block padding (e.g. 1920×1088 for 1920×1080), bounded on tiny
 // pictures too. A different aspect cannot be repaired by cropping.
-function fitsViewport(width: number, height: number, viewport: Size): boolean {
+export function fitsViewport(
+  width: number,
+  height: number,
+  viewport: Size,
+): boolean {
   if (width <= 0 || height <= 0) return false;
   const scale = Math.min(width / viewport.width, height / viewport.height);
   const tolerance = Math.min(8, Math.max(2, Math.min(width, height) * 0.01));
