@@ -7,18 +7,25 @@ import {
 } from "react";
 import type { HostReachabilityStatus } from "@/hooks/agent/use-host-reachability";
 import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
+import { tagTabsOpenedBeforeTheirCopy } from "@/lib/canvas/tile-open/tag-tabs-opened-before-copy";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
-import { useChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import {
+  useChatOwnerPoolState,
+  type ChatOwnerPoolState,
+} from "@/lib/chats/chat-owner-pool-state";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { PublishedChatTileRef } from "@/stores/epics/canvas/types";
 
 /**
- * Converts a published-copy tab into the live chat tile once the matching
- * owner record is present and the owner can serve it.
+ * Converts a published-copy tab into the chat tile its row would open now:
+ * once the matching owner record is present and the owner can serve it, or,
+ * for a teammate's chat whose owner is away, once its copy in Traycer cloud is
+ * known. The chat tile reads that copy itself, so a tab saved from when such a
+ * chat opened as a copy does not stay a second kind of tab.
  *
- * The live ref is minted through `makeChatOpenTileRef` with the owner
- * reachable, so it is byte-for-byte the ref the sidebar row would open now,
+ * The ref is minted through `makeChatOpenTileRef` with the owner
+ * not refusing, so it is byte-for-byte the ref the sidebar row would open now,
  * bound to the OWNER host; the published ref stays bound to its serving
  * host, which is why this is a replacement and not a mutation (tabs bind a
  * host for life). The swap is `replacePublishedChatTileInTab`: same pane,
@@ -40,6 +47,8 @@ export function usePublishedChatLiveConversion(input: {
   readonly ownerStatus: HostReachabilityStatus;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
+  /** A teammate's chat, and the cloud answered with its published head. */
+  readonly isTeammateCloudCopy: boolean;
 }): void {
   const { node, epicId, viewTabId, paneId } = input;
   const ownerHostId = node.ownerHostId.length > 0 ? node.ownerHostId : null;
@@ -84,29 +93,35 @@ export function usePublishedChatLiveConversion(input: {
     !input.ownerRefusesStore &&
     !input.ownerIsThisHost &&
     recordOnOwner;
-  const refPoolState = published ? ownerPoolState : "legacy";
+  const opensOnCloudCopy =
+    input.isTeammateCloudCopy &&
+    !input.ownerRefusesStore &&
+    cloudServesAwayOwner(ownerPoolState);
+  const converts = opensLive || opensOnCloudCopy;
+  const refPoolState =
+    published || opensOnCloudCopy ? ownerPoolState : "legacy";
   const converted = useRef(false);
   useEffect(() => {
-    if (!opensLive || converted.current) return;
+    if (!converts || converted.current) return;
     converted.current = true;
-    useEpicCanvasStore.getState().replacePublishedChatTileInTab(
-      viewTabId,
-      paneId,
-      node.instanceId,
-      makeChatOpenTileRef({
-        taskId: node.taskId,
-        chatId: node.chatId,
-        name: node.name,
-        ownerHostId,
-        ownerUserId: node.ownerUserId,
-        ownerIsUnreachable: false,
-        ownerRefusesStore: false,
-        sessionHostId: node.hostId,
-        ownerPoolState: refPoolState,
-      }),
-    );
+    const chat = makeChatOpenTileRef({
+      taskId: node.taskId,
+      chatId: node.chatId,
+      name: node.name,
+      ownerHostId,
+      ownerUserId: node.ownerUserId,
+      ownerIsUnreachable: false,
+      ownerRefusesStore: false,
+      sessionHostId: node.hostId,
+      ownerPoolState: refPoolState,
+    });
+    tagTabsOpenedBeforeTheirCopy(epicId, viewTabId, chat);
+    useEpicCanvasStore
+      .getState()
+      .replacePublishedChatTileInTab(viewTabId, paneId, node.instanceId, chat);
   }, [
-    opensLive,
+    converts,
+    epicId,
     ownerHostId,
     viewTabId,
     paneId,
@@ -118,4 +133,12 @@ export function usePublishedChatLiveConversion(input: {
     node.hostId,
     refPoolState,
   ]);
+}
+
+/**
+ * Whether Traycer cloud serves this owner's chats while the owner is away.
+ * Neither state is ever said in a build without a pool.
+ */
+function cloudServesAwayOwner(ownerPoolState: ChatOwnerPoolState): boolean {
+  return ownerPoolState === "offline" || ownerPoolState === "connecting";
 }

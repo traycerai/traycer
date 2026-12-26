@@ -723,6 +723,7 @@ export function createEpicReplicaRuntime(
     session: control.facts,
     sink: recordsSink,
     getCurrentUserId,
+    servingHostId: () => writeCommandSender.currentHostId(),
     divergentRoomIds: () => tier.divergentRoomIds(),
     isDisposed,
     commandIdFactory,

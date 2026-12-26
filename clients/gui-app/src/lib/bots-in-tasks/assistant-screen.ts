@@ -1,6 +1,5 @@
 import {
   flattenMobileTiles,
-  selectMobileTile,
   tileChatId,
   type MobileTileSelection,
 } from "@/components/epic-canvas/mobile/mobile-tile-selection";
@@ -10,7 +9,6 @@ import {
   useEpicCanvasStore,
   type CanvasTiles,
 } from "@/stores/epics/canvas/store";
-import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import type {
   EpicCanvasState,
   EpicCanvasTileRef,
@@ -37,42 +35,24 @@ export function assistantBotChatId(state: TaskChatCensusState): string | null {
 
 /**
  * The one tile the assistant's canvas draws: its bot's chat, or `null` while
- * the canvas has no tab for it. Until the bot is known, the chat in front of the
- * pane the layout keeps for bots, or one still opening: any other chat in a
- * saved layout can be a worker's.
+ * the canvas has no tab for it or the bot is not known. A saved layout does not
+ * say which of its chats is the bot's: any of them can be a worker's.
  */
 export function assistantChatTile(
   canvas: EpicCanvasState,
   botChatId: string | null,
 ): MobileTileSelection | null {
-  if (botChatId !== null) {
-    return (
-      flattenMobileTiles(canvas).find(({ ref }) => showsChat(ref, botChatId)) ??
-      null
-    );
-  }
-  const bots = findPaneByRole(canvas.root, "bots");
-  const front = selectMobileTile(
-    bots === null ? canvas : { ...canvas, activePaneId: bots.id },
-  );
-  if (front === null) return null;
-  const drawn =
-    front.ref.type === "chat-opening" ||
-    (bots !== null && tileChatId(front.ref) !== null);
-  return drawn ? front : null;
-}
-
-/** Whether a tile shows `chatId`. One still opening has its chat's id already. */
-function showsChat(tile: EpicCanvasTileRef, chatId: string): boolean {
+  if (botChatId === null) return null;
   return (
-    tileChatId(tile) === chatId ||
-    (tile.type === "chat-opening" && tile.id === chatId)
+    flattenMobileTiles(canvas).find(
+      ({ ref }) => tileChatId(ref) === botChatId,
+    ) ?? null
   );
 }
 
 /**
  * What a chat is on the assistant's screen: the one the screen is, another one,
- * or not known while neither the task's records nor its canvas names its bot.
+ * or not known until the task's records name its bot.
  */
 export type AssistantChatRole = "own" | "other" | "unknown";
 
@@ -80,14 +60,10 @@ export type AssistantChatRole = "own" | "other" | "unknown";
 export function assistantChatRole(
   epicId: string,
   chatId: string,
-  canvas: EpicCanvasState | undefined,
 ): AssistantChatRole {
   const botChatId = readAssistantBotChatId(epicId);
-  if (botChatId !== null) return botChatId === chatId ? "own" : "other";
-  const held =
-    canvas === undefined ? null : assistantChatTile(canvas, botChatId);
-  if (held === null) return "unknown";
-  return showsChat(held.ref, chatId) ? "own" : "other";
+  if (botChatId === null) return "unknown";
+  return botChatId === chatId ? "own" : "other";
 }
 
 /** The one tile the assistant's canvas draws, read outside React. */
@@ -107,12 +83,11 @@ export function canvasOfChat(
   tabId: string,
   chatId: string,
 ): EpicCanvasState | undefined {
-  const canvas = state.canvasByTabId[tabId];
   const epicId = state.tabsById[tabId]?.epicId;
   return epicId === undefined ||
     epicId !== readAssistantTaskId() ||
-    assistantChatRole(epicId, chatId, canvas) === "own"
-    ? canvas
+    assistantChatRole(epicId, chatId) === "own"
+    ? state.canvasByTabId[tabId]
     : state.modalCanvasByTabId[tabId];
 }
 

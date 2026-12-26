@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { installFrameReader } from "./support/painted-frames.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // How the desktop task list scrolls over twenty tasks, in real Chrome. Which
@@ -49,20 +50,54 @@ test.describe("the desktop task list over a list that overflows", () => {
       await scroller.evaluate((node) => node.scrollHeight - node.clientHeight),
     ).toBeGreaterThan(100);
 
+    const errors: string[] = [];
+    page.on("pageerror", (error) => {
+      errors.push(error.message);
+    });
+    await installFrameReader(page);
+    const activate = async (id: string): Promise<void> => {
+      const frames = await row(page, id).evaluate(async (node, epicId) => {
+        const seen = new Map<number, boolean>();
+        const stop = window.__inEveryFrame((frame) => {
+          if (node.getAttribute("aria-selected") !== "true") return;
+          const box = node.getBoundingClientRect();
+          const strip = document.querySelector(
+            '[data-testid="header-tab-strip-scroll"]',
+          );
+          if (!strip) throw new Error("no strip");
+          const bounds = strip.getBoundingClientRect();
+          seen.set(
+            frame,
+            box.top >= bounds.top - 0.5 && box.bottom <= bounds.bottom + 0.5,
+          );
+        });
+        (
+          window as Window & {
+            __sideTabStripProbe?: { activate: (id: string) => void };
+          }
+        ).__sideTabStripProbe?.activate(epicId);
+        for (let i = 0; i < 8; i += 1)
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => resolve());
+          });
+        stop();
+        return [...seen.values()];
+      }, `fixture-${id}`);
+      expect(frames.length).toBeGreaterThan(1);
+      expect(new Set(frames)).toEqual(new Set([true]));
+      expect(errors).toEqual([]);
+    };
+
     // A task scrolled out above.
     await scrollTo(100_000);
     expect(await inView("staging")).toBe(false);
-    await page.evaluate(
-      'window.__sideTabStripProbe.activate("fixture-staging")',
-    );
+    await activate("staging");
     await expect.poll(() => inView("staging")).toBe(true);
 
     // A task scrolled out below.
     await scrollTo(0);
     expect(await inView("checkout")).toBe(false);
-    await page.evaluate(
-      'window.__sideTabStripProbe.activate("fixture-checkout")',
-    );
+    await activate("checkout");
     await expect.poll(() => inView("checkout")).toBe(true);
   });
 });

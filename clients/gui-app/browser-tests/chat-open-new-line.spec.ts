@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { settle } from "./support/chat-scroll-oracle";
 import { fixture } from "./support/fixtures";
+import { installFrameReader } from "./support/painted-frames";
 
 /**
  * A bot's chat that comes on screen with replies the person has not seen: the
@@ -17,7 +18,7 @@ const SLACK_PX = 2;
 const TALL = "botSends=8&botSendLines=6&unseenSends=5";
 /** Two new one-line replies: both fit on the screen at the end. */
 const SHORT = "botSends=3&botSendLines=1&unseenSends=2";
-/** 25 new replies under a tail snapshot that holds only the last few. */
+/** 25 new replies under a tail snapshot that holds less than a screen. */
 const PAST_THE_TAIL =
   "botSends=30&botSendLines=6&unseenSends=25&tailBytes=3000";
 const FIRST_UNSEEN_ROW = "assistant:turn-bot-send-5";
@@ -161,7 +162,7 @@ test("a saved scrolled-up place is kept, with the chip pointing down to the New 
   await expect(chip(page)).toHaveCount(0);
 });
 
-test("new replies reaching above the rows loaded at open still open on the first of them", async ({
+test("when the loaded replies fit, loading earlier ones keeps the end until a chip press", async ({
   page,
 }) => {
   // Withheld, so what is read before `mountNow` is what the snapshot brought.
@@ -186,7 +187,21 @@ test("new replies reaching above the rows loaded at open still open on the first
     expect(span.fromOrdinal).toBeGreaterThan(ordinal);
   }
 
-  await page.evaluate(() => window.__chatScrollProbe.mountNow());
+  await page.evaluate(() => {
+    window.__chatScrollProbe.holdRanges();
+    window.__chatScrollProbe.mountNow();
+  });
+  await expect.poll(() => readNewLine(page)).not.toBeNull();
+  expect((await settle(page, 12)).mode).toBe("following-end");
+  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  await expect(chip(page)).toBeVisible();
+  const beforePress = await settle(page, 12);
+  expect(beforePress.mode).toBe("following-end");
+  expect(beforePress.fromEnd).toBeLessThanOrEqual(1);
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+  const knownCount = Number.parseInt(await chip(page).innerText(), 10);
+  const knownRow = `assistant:turn-bot-send-${String(30 - knownCount)}`;
+  await chip(page).click();
 
   const lineRow = () =>
     page.evaluate(
@@ -196,10 +211,11 @@ test("new replies reaching above the rows loaded at open still open on the first
           ?.closest("[data-row-key]")
           ?.getAttribute("data-row-key") ?? null,
     );
-  await expect.poll(lineRow).toBe(FIRST_UNSEEN_ROW);
+  await expect.poll(lineRow).toBe(knownRow);
   await expectLandedOnNewLine(page);
-  expect(await lineRow()).toBe(FIRST_UNSEEN_ROW);
+  expect(await lineRow()).toBe(knownRow);
   await expect(page.locator("[data-unread-divider]")).toHaveCount(1);
+  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
 
   await page.locator("[data-chat-scroll-pill]").click();
   await expect
@@ -237,4 +253,177 @@ test("new replies reaching above the rows loaded at open still open on the first
       : Number.isInteger(floor) && floor >= 1 && floor < 25,
     `label ${String(atEnd.label)}, all loaded ${String(allLoaded)}`,
   ).toBe(true);
+});
+
+const LONG_CHAT =
+  "focusedIndex=1&botSends=500&botSendLines=3&unseenSends=450&tailBytes=22000&mountLater=1";
+
+/**
+ * Hold the reply's actual text, since its day heading and New divider can
+ * both leave its row. Every range is answered on its own, after the landing.
+ * Once the viewport stops fetching older rows, ask for the preceding ordinal
+ * through the store just as a pending jump would, without moving the view.
+ */
+async function loadEarlierReplies(
+  page: Page,
+  deliveries: number,
+): Promise<string> {
+  await installFrameReader(page);
+  const recording = await page.evaluateHandle((peek) => {
+    const probe = window.__chatScrollProbe;
+    const divider = () => document.querySelector("[data-unread-divider]");
+    const landed = divider()
+      ?.closest("[data-row-key]")
+      ?.getAttribute("data-row-key");
+    if (!landed)
+      throw new Error("Expected the New divider on the landed reply");
+    const top = () =>
+      document
+        .querySelector(`[data-row-key="${landed}"] p`)
+        ?.getBoundingClientRect().top;
+    const initial = top();
+    if (initial === undefined) throw new Error("Missing reply body");
+    const view = document.querySelector('[data-testid="chat-messages-scroll"]');
+    if (!view) throw new Error("Missing transcript");
+    const frames: { drift: number; atEnd: boolean; line: string | null }[] = [];
+    const stop = window.__inEveryFrame((frame) => {
+      const y = top();
+      const line = divider();
+      frames[frame] = {
+        drift: y === undefined ? Infinity : Math.abs(y - initial),
+        atEnd: probe.mode() === "following-end",
+        line:
+          line &&
+          Math.abs(
+            line.getBoundingClientRect().top -
+              view.getBoundingClientRect().top -
+              peek,
+          ) <= 2
+            ? (line.closest("[data-row-key]")?.getAttribute("data-row-key") ??
+              null)
+            : null,
+      };
+    });
+    return () => {
+      stop();
+      return { landed, frames: frames.slice(1) };
+    };
+  }, PEEK_PX);
+  for (let pageIndex = 0; pageIndex < deliveries; pageIndex++) {
+    const before = await page.evaluate(() => {
+      const probe = window.__chatScrollProbe;
+      const first = probe.hydratedRange()?.spans[0]?.fromOrdinal;
+      if (first === undefined) throw new Error("Missing loaded replies");
+      probe.holdOrdinal(first - 1);
+      probe.releaseRanges();
+      probe.holdRanges();
+      probe.holdOrdinal(null);
+      return first;
+    });
+    await page.waitForFunction(
+      (ordinal) =>
+        (window.__chatScrollProbe.hydratedRange()?.spans[0]?.fromOrdinal ??
+          Infinity) < ordinal,
+      before,
+    );
+    await settle(page, 12);
+  }
+  const { landed, frames } = await recording.evaluate((finish) => finish());
+  expect(frames.length).toBeGreaterThan(1);
+  expect(frames.some((frame) => frame.atEnd)).toBe(false);
+  expect(
+    frames.every((frame) => frame.line === null || frame.line === landed),
+  ).toBe(true);
+  expect(Math.max(...frames.map((frame) => frame.drift))).toBeLessThanOrEqual(
+    1,
+  );
+  await expect(page.locator('[data-chat-unread-chip="above"]')).toHaveText(
+    /^\d+\+ new$/,
+  );
+  return page.evaluate(() => {
+    const probe = window.__chatScrollProbe;
+    const ordinal = probe.ordinalOf("assistant:turn-bot-send-0");
+    const first = probe.hydratedRange()?.spans[0]?.fromOrdinal;
+    if (ordinal === null || first === undefined)
+      throw new Error("Missing bot sends");
+    return `assistant:turn-bot-send-${String(first - ordinal)}`;
+  });
+}
+
+for (const width of [390, 900]) {
+  test(`one landing per open or chip press through earlier pages at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 700 });
+    await open(page, LONG_CHAT);
+    await page.waitForFunction(
+      () =>
+        "__chatScrollProbe" in window &&
+        window.__chatScrollProbe.windowState()?.skeletonComplete,
+    );
+    await page.evaluate(() => {
+      window.__chatScrollProbe.holdRanges();
+      window.__chatScrollProbe.mountNow();
+    });
+    await expectLandedOnNewLine(page);
+    const target = await loadEarlierReplies(page, 5);
+    await chip(page).click();
+    await expectLandedOnNewLine(page);
+    await expect(
+      page.locator(`[data-row-key="${target}"] [data-unread-divider]`),
+    ).toHaveCount(1);
+    await loadEarlierReplies(page, 1);
+  });
+}
+
+test("folding earlier skills keeps both replies under New still in every paint", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, LONG_CHAT + "&mixedSends");
+  await page.waitForFunction(
+    () =>
+      "__chatScrollProbe" in window &&
+      window.__chatScrollProbe.windowState()?.skeletonComplete,
+  );
+  await page.evaluate(() => {
+    window.__chatScrollProbe.holdRanges();
+    window.__chatScrollProbe.mountNow();
+  });
+  await expectLandedOnNewLine(page);
+  const skills = page.locator("[data-courier-skill-line]");
+  await expect(skills.filter({ hasText: "notes-484" })).toHaveCount(1);
+  await installFrameReader(page);
+  const recording = await page.evaluateHandle(() => {
+    // The first reply loses its divider. The second must not spend a frame
+    // below a gap while the list catches up to the first reply's new height.
+    const tops = () =>
+      [485, 486].map(
+        (id) =>
+          document
+            .querySelector(
+              `[data-row-key="assistant:turn-bot-send-${String(id)}"] p`,
+            )
+            ?.getBoundingClientRect().top ?? NaN,
+      );
+    const before = tops();
+    const frames: number[] = [];
+    const stop = window.__inEveryFrame((frame) => {
+      frames[frame] = Math.max(
+        ...tops().map((y, i) => Math.abs(y - before[i])),
+      );
+    });
+    const probe = window.__chatScrollProbe;
+    probe.releaseRanges();
+    probe.holdRanges();
+    return () => {
+      stop();
+      return frames.slice(1);
+    };
+  });
+  await expect(skills.filter({ hasText: "5 skills" }).first()).toBeAttached();
+  await settle(page, 12);
+  const shifts = await recording.evaluate((finish) => finish());
+  expect(shifts.length).toBeGreaterThan(1);
+  expect(Math.max(...shifts)).toBeLessThanOrEqual(1);
 });

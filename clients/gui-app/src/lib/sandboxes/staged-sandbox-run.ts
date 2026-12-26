@@ -33,7 +33,6 @@ import {
   SANDBOX_REFUSAL_CODE_PROVIDER_UNAVAILABLE,
   SANDBOX_REFUSAL_CODE_SHAPE_NOT_OFFERED,
   type SandboxCreateRequest,
-  type SandboxListResponse,
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
@@ -64,6 +63,8 @@ import {
   sandboxListReadBoundary,
   sandboxListReadSequence,
   sandboxListReadSentAt,
+  sandboxRowQueryOptions,
+  selectNewestSandboxRowAnswer,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
 import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
@@ -174,7 +175,10 @@ export interface StagedSandboxRunDeps {
     | "runSandboxVerb"
   > &
     Partial<
-      Pick<AuthService, "getStagedCreateCleanupOwner" | "supportsCapacityWait">
+      Pick<
+        AuthService,
+        "getSandbox" | "getStagedCreateCleanupOwner" | "supportsCapacityWait"
+      >
     >;
   readonly directory: HostDirectoryService;
   /** Tells the shell this account's host fleet changed (`requestFleetRefresh`). */
@@ -210,6 +214,10 @@ export interface StagedSandboxRunDeps {
  * old run sees it is no longer current and stops).
  */
 const running = new Map<string, string>();
+const activeBudgets = new Map<
+  string,
+  { readonly clientRequestId: string; readonly budget: RunBudget }
+>();
 
 /**
  * The sentence for an attempt's own refused wake, while its sandbox
@@ -672,40 +680,47 @@ async function drivePreparedRun(
     fail(surfaceKey, { kind: "unavailable", freshCreateKey: false });
     return;
   }
-  const started = await startStagedRun(
-    {
-      ...run,
-      environmentId: prepared.environmentId,
-    },
-    stage,
-    fresh,
-    deps,
-  );
-  if (started === null) return;
-  let budgetFrom = prepared.startedAt;
-  // A recovery restarts the budget, and a reload during it must find the restart.
-  const { failure } = stage;
-  if (
-    stage.target.kind === "new" &&
-    ((run.resume && preparingDraft(stage) && failure?.kind === "settings") ||
-      (failure?.kind === "failed" && failure.code === "wake"))
-  ) {
-    budgetFrom = deps.now();
-    useStagedSandboxStore.getState().report(surfaceKey, {
-      createAttempt: { budgetMs: prepared.budget.ms, startedAt: budgetFrom },
-    });
-  }
-  await settle(
-    {
-      surfaceKey,
-      clientRequestId,
-      started,
+  const budgetEntry = { clientRequestId, budget: prepared.budget };
+  activeBudgets.set(surfaceKey, budgetEntry);
+  try {
+    const started = await startStagedRun(
+      {
+        ...run,
+        environmentId: prepared.environmentId,
+      },
+      stage,
+      fresh,
       deps,
-      lifetime: run.session.lifetime,
-    },
-    stage.target.kind === "existing" ? deps.now() : budgetFrom,
-    prepared.budget,
-  );
+    );
+    if (started === null) return;
+    let budgetFrom = prepared.startedAt;
+    // A recovery restarts the budget, and a reload during it must find the restart.
+    const { failure } = stage;
+    if (
+      stage.target.kind === "new" &&
+      ((run.resume && preparingDraft(stage) && failure?.kind === "settings") ||
+        (failure?.kind === "failed" && failure.code === "wake"))
+    ) {
+      budgetFrom = deps.now();
+      useStagedSandboxStore.getState().report(surfaceKey, {
+        createAttempt: { budgetMs: prepared.budget.ms, startedAt: budgetFrom },
+      });
+    }
+    await settle(
+      {
+        surfaceKey,
+        clientRequestId,
+        started,
+        deps,
+        lifetime: run.session.lifetime,
+      },
+      stage.target.kind === "existing" ? deps.now() : budgetFrom,
+      prepared.budget,
+    );
+  } finally {
+    if (activeBudgets.get(surfaceKey) === budgetEntry)
+      activeBudgets.delete(surfaceKey);
+  }
 }
 
 interface PreparedCreate {
@@ -781,7 +796,12 @@ function openRunBudget(
   startedAt: number,
   deps: StagedSandboxRunDeps,
 ): RunBudget {
-  const budget: RunBudget = { ms: prepared.budgetMs };
+  const latest = readStagedSandbox(run.surfaceKey);
+  const storedMs =
+    latest?.clientRequestId === run.clientRequestId
+      ? (latest.createAttempt?.budgetMs ?? 0)
+      : 0;
+  const budget: RunBudget = { ms: Math.max(prepared.budgetMs, storedMs) };
   useStagedSandboxStore.getState().report(run.surfaceKey, {
     createAttempt: { budgetMs: budget.ms, startedAt },
   });
@@ -792,7 +812,7 @@ function openRunBudget(
   return budget;
 }
 
-/** Raises the wait of the run and attempt that asked, and of no other. */
+/** Raises the wait of the run and attempt that asked, including a same-key retry. */
 function raiseRunBudget(
   run: Omit<StagedRun, "environmentId">,
   budget: RunBudget,
@@ -803,18 +823,23 @@ function raiseRunBudget(
   // A cancelled stage keeps its run, which a send after Cancel takes up again,
   // so the phase is not asked: only that the run and its key are still these.
   if (
-    budgetMs <= budget.ms ||
     running.get(surfaceKey) !== clientRequestId ||
     readStagedSandbox(surfaceKey)?.clientRequestId !== clientRequestId ||
     !sandboxSessionCurrent(run.session, deps.auth)
   )
     return;
+  const active = activeBudgets.get(surfaceKey);
+  const liveBudget =
+    active?.clientRequestId === clientRequestId ? active.budget : budget;
   const attempt = readStagedSandbox(surfaceKey)?.createAttempt ?? null;
   if (attempt === null) return;
-  budget.ms = budgetMs;
-  useStagedSandboxStore.getState().report(surfaceKey, {
-    createAttempt: { budgetMs, startedAt: attempt.startedAt },
-  });
+  if (budgetMs <= liveBudget.ms && budgetMs <= attempt.budgetMs) return;
+  if (budgetMs > liveBudget.ms) liveBudget.ms = budgetMs;
+  if (budgetMs > attempt.budgetMs) {
+    useStagedSandboxStore.getState().report(surfaceKey, {
+      createAttempt: { budgetMs, startedAt: attempt.startedAt },
+    });
+  }
 }
 
 async function prepareCreate(
@@ -1000,11 +1025,20 @@ async function wakeCurrentStage(
     );
     return false;
   }
-  // A list read still on its way predates the wake: the wait must not join
-  // it, or its old row reads as a rest.
-  await deps.queryClient.cancelQueries({
-    queryKey: sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
-  });
+  // A read still on its way predates the wake: the wait must not join it, or
+  // its old row reads as a rest.
+  const sandboxId = existingSandboxId ?? stage.createdSandboxId;
+  await Promise.all([
+    sandboxId === null
+      ? undefined
+      : deps.queryClient.cancelQueries({
+          queryKey: sandboxQueryKeys.row(deps.auth, deps.userId, sandboxId),
+          exact: true,
+        }),
+    deps.queryClient.cancelQueries({
+      queryKey: sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
+    }),
+  ]);
   return true;
 }
 
@@ -1801,20 +1835,28 @@ async function readRow(
   surfaceKey: string,
 ): Promise<SandboxSummary | null | undefined> {
   const before = readStagedSandbox(surfaceKey);
-  const response = await deps.queryClient
+  const { sandboxId } = started;
+  const answer = await deps.queryClient
     .fetchQuery({
-      ...sandboxListQueryOptions(deps.auth, deps.userId, true),
+      ...sandboxRowQueryOptions(deps.auth, deps.userId, sandboxId, true),
       staleTime: 0,
     })
     .catch(() => undefined);
-  if (response === undefined || response === null) return undefined;
-  const { sandboxId } = started;
-  const row = response.sandboxes.find((item) => item.id === sandboxId) ?? null;
-  if (!listIsCurrent(response, started, row)) {
+  if (answer === undefined || answer === null) return undefined;
+  const selected = selectNewestSandboxRowAnswer(
+    sandboxId,
+    answer,
+    deps.queryClient.getQueryData(
+      sandboxListQueryOptions(deps.auth, deps.userId, true).queryKey,
+    ),
+    sandboxListReadSentAt,
+  );
+  if (selected === null) return undefined;
+  const { row, sentAt, sequence } = selected;
+  if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
     driveBeforeAdmission(surfaceKey, before, row, deps);
     return undefined;
   }
-  const sentAt = sandboxListReadSentAt(response);
   let host: "awake" | "ended" | "resting" | "waking" = "waking";
   if (
     row === null ||
@@ -1864,8 +1906,9 @@ function driveBeforeAdmission(
     refreshDirectoryPaced(deps.directory, deps.now());
 }
 
-function listIsCurrent(
-  response: SandboxListResponse,
+function rowAnswerIsCurrent(
+  sourceKind: "row" | "list",
+  sequence: number | null,
   started: StartedSandbox,
   row: SandboxSummary | null,
 ): boolean {
@@ -1873,8 +1916,8 @@ function listIsCurrent(
     if (row.hostId !== started.hostId) return false;
     return !setup.needsSetup(row) || setup.admitted(row);
   }
+  if (sourceKind !== "list") return false;
   if (started.missingRowAfter === null) return true;
-  const sequence = sandboxListReadSequence(response);
   return sequence !== null && sequence > started.missingRowAfter;
 }
 

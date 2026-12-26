@@ -33,6 +33,7 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { readRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
+import { isSandboxConnected } from "@/lib/sandboxes/sandbox-host-away";
 import {
   subscribeRecordWriteRouting,
   type OwnerGoneRecordWriteMethod,
@@ -154,7 +155,8 @@ function chatWriteTarget(
 /**
  * The route for one of a chat row's writes now: {@link resolveChatWriteRoute},
  * then `"computer-needed"` when the computer that write would be sent to
- * cannot take it ({@link readHostCannotTakeWrite}). The one rule for a row's
+ * cannot take it ({@link readHostCannotTakeWrite}). A sandbox with a session
+ * up takes it, whatever its lease still says. The one rule for a row's
  * control and for a selection that sends the same write to several rows.
  */
 export function readChatWriteRoute(args: {
@@ -171,10 +173,9 @@ export function readChatWriteRoute(args: {
   const chat = Object.hasOwn(args.chatsById, args.nodeId)
     ? args.chatsById[args.nodeId]
     : undefined;
-  return readHostCannotTakeWrite(
-    chatWriteTarget(chat, args.method, args.sessionHostId),
-    args.readLocalHostId,
-  )
+  const target = chatWriteTarget(chat, args.method, args.sessionHostId);
+  if (target !== null && isSandboxConnected(target)) return route;
+  return readHostCannotTakeWrite(target, args.readLocalHostId)
     ? "computer-needed"
     : route;
 }

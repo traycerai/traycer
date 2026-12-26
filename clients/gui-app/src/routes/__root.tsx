@@ -1,5 +1,6 @@
 import { createRootRouteWithContext, redirect } from "@tanstack/react-router";
 import type { AppRouterContext } from "@/router";
+import { RootRouteErrorComponent } from "@/components/errors/route-error-component";
 import { isRetiredRouteHref } from "@/lib/routes";
 import { systemTabOverlaySearchSchema } from "@/lib/system-tab-overlay-search";
 import { RootComponent } from "./root-route-components";
@@ -14,4 +15,5 @@ export const Route = createRootRouteWithContext<AppRouterContext>()({
     }
   },
   component: RootComponent,
+  errorComponent: RootRouteErrorComponent,
 });

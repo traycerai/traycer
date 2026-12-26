@@ -9,7 +9,10 @@ import {
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
   type ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { supportsAutoPermissionMode } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import {
+  CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR,
+  supportsAutoPermissionMode,
+} from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
   createRequestContext,
   identityFromAuthenticatedUser,
@@ -517,6 +520,29 @@ function makeNoopCallbacks(
 }
 
 describe("ChatStreamClient protocol capability getters", () => {
+  it.each([
+    [{ major: 1, minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR }, true],
+    [{ major: 1, minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR - 1 }, false],
+    [null, false],
+  ] as const)(
+    "reports spoken sends from this session's negotiated version (%j)",
+    (version, expected) => {
+      const { wsStreamClient } = stubClientAtVersion(version);
+      const client = new ChatStreamClient({
+        wsStreamClient,
+        epicId: "epic-1",
+        chatId: "chat-1",
+        expected: null,
+        expectationChecked: false,
+        onExpectationChecked: () => undefined,
+        callbacks: makeNoopCallbacks(() => undefined),
+      });
+
+      expect(client.spokenSendProtocolSupported()).toBe(expected);
+      client.close();
+    },
+  );
+
   it.each([
     [{ major: 1, minor: 9 }, false],
     [{ major: 1, minor: 10 }, false],

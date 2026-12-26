@@ -1087,7 +1087,6 @@ export function useEpicRouteSynchronization(
     });
     const target = heldForAssistantBot(
       epicId,
-      tabId,
       routeAutoOpenTarget({
         agentTarget,
         records: candidates,
@@ -2813,18 +2812,13 @@ function showRoutedComment(args: {
  */
 function heldForAssistantBot(
   epicId: string,
-  tabId: string,
   target: EpicCanvasTileRef | AutoOpenAwaitingIndex | null,
 ): EpicCanvasTileRef | AutoOpenAwaitingIndex | null {
   if (target === null || "askFirstOpenable" in target) return target;
   const waits =
     target.type === "chat" &&
     epicId === readAssistantTaskId() &&
-    assistantChatRole(
-      epicId,
-      target.id,
-      useEpicCanvasStore.getState().canvasByTabId[tabId],
-    ) === "unknown";
+    assistantChatRole(epicId, target.id) === "unknown";
   return waits ? { kind: "awaiting-index", askFirstOpenable: false } : target;
 }
 

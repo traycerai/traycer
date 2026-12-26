@@ -132,14 +132,15 @@ vi.mock(
     useRecordWriteServingHostId: (ownerHostId: string | null) => ownerHostId,
   }),
 );
-const archiveChats = vi.hoisted(() => ({
+const archiveChat = vi.hoisted(() => ({
+  mutate: vi.fn<(input: unknown) => void>(),
   mutateAsync: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
-  useEpicArchiveChats: () => ({ mutateAsync: archiveChats.mutateAsync }),
+  useEpicArchiveChat: () => ({ ...archiveChat, isPending: false }),
 }));
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
   useCollaboratorDisplayName: () => "Dana",
@@ -297,8 +298,8 @@ async function loadStoredBlob(stored: {
 beforeEach(() => {
   resetBotsListBeforeEach();
   tileNavigation.openTile.mockReset();
-  archiveChats.mutateAsync.mockReset();
-  archiveChats.mutateAsync.mockResolvedValue([{ status: "fulfilled" }]);
+  archiveChat.mutate.mockReset();
+  archiveChat.mutateAsync.mockReset();
 });
 
 afterEach(() => {
@@ -971,7 +972,7 @@ describe("Show archived", () => {
     archived(worker("zw", "botZ", 40)),
   ];
 
-  it("lists an archived bot under Archived with Restore, and no archived worker, only while it is on", async () => {
+  it("lists an archived bot under Archived, and no archived worker, only while it is on", () => {
     mountBotsList(ARCHIVED);
     expect(headings()).toEqual([]);
 
@@ -984,73 +985,35 @@ describe("Show archived", () => {
     expect(archivedRow.textContent).not.toMatch(/worker/i);
     noWorkerIsDrawn();
 
-    await userEvent
-      .setup()
-      .click(within(archivedRow).getByRole("button", { name: "Restore" }));
-    expect(archiveChats.mutateAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        archived: false,
-        chats: [expect.objectContaining({ chatId: "botZ" })],
-      }),
-    );
-
     setShowArchived(false);
     expect(headings()).toEqual([]);
   });
 
-  it("restores each archived thread on its own host", async () => {
-    const moved = (id: string, botId: string) => ({
-      ...archived(thread(id, botId, 60)),
-      hostId: "other-host",
-    });
+  it("opens an archived bot and an archived thread as they are, unarchiving neither", async () => {
     mountBotsList([
       ...SEED,
-      moved("th-a-moved", "botA"),
+      archived(thread("th-old", "botA", 60)),
       archived(bot("botZ", 50)),
-      moved("th-z-moved", "botZ"),
     ]);
     setShowArchived(true);
-    const restoredChats = () =>
-      archiveChats.mutateAsync.mock.calls.map(([input]) => input);
+    const openChatIds = () =>
+      Object.values(
+        useEpicCanvasStore.getState().canvasByTabId[botsListState.tabId]
+          ?.tilesByInstanceId ?? {},
+      ).map((tile) => tile?.id);
     const user = userEvent.setup();
+    const botRowEl = screen.getByTestId("task-panel-archived-bot-row");
 
     await user.click(
-      within(screen.getByTestId("task-panel-archived-threads-row")).getByRole(
-        "button",
-        { name: "Restore" },
-      ),
+      within(botRowEl).getByRole("button", { name: /^(?!Bot actions).*botZ/ }),
     );
-    expect(restoredChats()).toEqual([
-      expect.objectContaining({
-        chats: [
-          expect.objectContaining({
-            chatId: "th-a-moved",
-            hostId: "other-host",
-          }),
-        ],
-      }),
-    ]);
+    expect(openChatIds()).toContain("botZ");
+    expect(botRowEl.classList.contains("bg-foreground/6")).toBe(true);
 
-    archiveChats.mutateAsync.mockClear();
-    await user.click(
-      within(screen.getByTestId("task-panel-archived-bot-row")).getByRole(
-        "button",
-        { name: "Restore" },
-      ),
-    );
-    expect(restoredChats()).toEqual([
-      expect.objectContaining({
-        chats: [expect.objectContaining({ chatId: "botZ", hostId: HOST })],
-      }),
-      expect.objectContaining({
-        chats: [
-          expect.objectContaining({
-            chatId: "th-z-moved",
-            hostId: "other-host",
-          }),
-        ],
-      }),
-    ]);
+    await user.click(screen.getByTestId("task-panel-archived-thread-row"));
+    expect(openChatIds()).toContain("th-old");
+    expect(archiveChat.mutate).not.toHaveBeenCalled();
+    expect(archiveChat.mutateAsync).not.toHaveBeenCalled();
   });
 
   it("draws the Archived heading with its empty note while Show archived is on and none exist", () => {

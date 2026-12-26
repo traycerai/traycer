@@ -7,7 +7,16 @@ import {
   type MobileTileCount,
 } from "@/lib/layout/mobile-layout-form";
 
-const PHONE_PORTRAIT: MobileLayoutForm = {
+/** The sidebar's width where the person never resized it. */
+const DEFAULT_SIDEBAR_WIDTH = 240;
+
+type Cell = Omit<MobileLayoutForm, "sidebarWidth">;
+
+function atDefaultWidth(cell: Cell): MobileLayoutForm {
+  return { ...cell, sidebarWidth: DEFAULT_SIDEBAR_WIDTH };
+}
+
+const PHONE_PORTRAIT: Cell = {
   level1: "drawer",
   level2: "bar",
   tiles: 1,
@@ -25,13 +34,30 @@ function resolve(
     portrait: false,
     sidebarOpen,
     openTiles,
+    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+  });
+}
+
+/** A landscape screen with its sidebar open, at the width the person gave it. */
+function resize(
+  contentWidth: number,
+  sidebarWidth: number,
+  openTiles: MobileTileCount,
+): MobileLayoutForm {
+  return resolveMobileLayoutForm({
+    contentWidth,
+    phonePortrait: false,
+    portrait: false,
+    sidebarOpen: true,
+    openTiles,
+    sidebarWidth,
   });
 }
 
 describe("resolveMobileLayoutForm", () => {
   // The device matrix, one row per device and orientation in its order, by
   // content width, before the person touches the sidebar.
-  it.each<[string, number, boolean, MobileLayoutForm]>([
+  it.each<[string, number, boolean, Cell]>([
     ["402 portrait", 402, true, PHONE_PORTRAIT],
     [
       "750 landscape",
@@ -100,13 +126,14 @@ describe("resolveMobileLayoutForm", () => {
           portrait,
           sidebarOpen: mobileSidebarStartsOpen({ contentWidth, portrait }),
           openTiles: 1,
+          sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
         }),
-      ).toEqual(form);
+      ).toEqual(atDefaultWidth(form));
     },
   );
 
   // The open iPhone Duo on its side: 952 less its 84 status column.
-  it.each<[boolean, MobileTileCount, MobileLayoutForm]>([
+  it.each<[boolean, MobileTileCount, Cell]>([
     [false, 1, { level1: "hidden", level2: { column: 256 }, tiles: 1 }],
     [true, 1, { level1: "expanded", level2: { column: 220 }, tiles: 1 }],
     [false, 2, { level1: "hidden", level2: "menu", tiles: 2 }],
@@ -114,12 +141,14 @@ describe("resolveMobileLayoutForm", () => {
   ])(
     "answers the Duo with its sidebar open: %s and %i tiles open",
     (sidebarOpen, openTiles, form) => {
-      expect(resolve(868, sidebarOpen, openTiles)).toEqual(form);
+      expect(resolve(868, sidebarOpen, openTiles)).toEqual(
+        atDefaultWidth(form),
+      );
     },
   );
 
   // No matrix cell sits on a threshold, so each is held on both of its sides.
-  it.each<[number, boolean, MobileLayoutForm]>([
+  it.each<[number, boolean, Cell]>([
     [443, false, PHONE_PORTRAIT],
     [444, false, { level1: "hidden", level2: "menu", tiles: 1 }],
     [603, false, { level1: "hidden", level2: "menu", tiles: 1 }],
@@ -134,7 +163,7 @@ describe("resolveMobileLayoutForm", () => {
   ])(
     "answers a landscape viewport of %i with its sidebar open: %s",
     (width, sidebarOpen, form) => {
-      expect(resolve(width, sidebarOpen, 1)).toEqual(form);
+      expect(resolve(width, sidebarOpen, 1)).toEqual(atDefaultWidth(form));
     },
   );
 
@@ -146,8 +175,9 @@ describe("resolveMobileLayoutForm", () => {
         portrait: true,
         sidebarOpen: false,
         openTiles: 2,
+        sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
       }),
-    ).toEqual(PHONE_PORTRAIT);
+    ).toEqual(atDefaultWidth(PHONE_PORTRAIT));
   });
 
   it("shows one tile upright at a width that fits two on its side, with the column beside it", () => {
@@ -158,35 +188,103 @@ describe("resolveMobileLayoutForm", () => {
         portrait: true,
         sidebarOpen: true,
         openTiles: 2,
+        sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
       }),
-    ).toEqual({ level1: "expanded", level2: { column: 256 }, tiles: 1 });
+    ).toEqual(
+      atDefaultWidth({
+        level1: "expanded",
+        level2: { column: 256 },
+        tiles: 1,
+      }),
+    );
   });
 
   it("folds the column at the two-tile threshold only while two show", () => {
-    expect(resolve(767, false, 2)).toEqual({
-      level1: "hidden",
-      level2: { column: 256 },
-      tiles: 1,
-    });
-    expect(resolve(768, false, 2)).toEqual({
-      level1: "hidden",
-      level2: "menu",
-      tiles: 2,
-    });
+    expect(resolve(767, false, 2)).toEqual(
+      atDefaultWidth({
+        level1: "hidden",
+        level2: { column: 256 },
+        tiles: 1,
+      }),
+    );
+    expect(resolve(768, false, 2)).toEqual(
+      atDefaultWidth({
+        level1: "hidden",
+        level2: "menu",
+        tiles: 2,
+      }),
+    );
   });
 
   it("puts an open sidebar away for the second tile until both fit beside it", () => {
-    expect(resolve(1007, true, 2)).toEqual({
-      level1: "hidden",
-      level2: "menu",
-      tiles: 2,
-    });
-    expect(resolve(1008, true, 2)).toEqual({
-      level1: "expanded",
-      level2: "menu",
-      tiles: 2,
-    });
+    expect(resolve(1007, true, 2)).toEqual(
+      atDefaultWidth({
+        level1: "hidden",
+        level2: "menu",
+        tiles: 2,
+      }),
+    );
+    expect(resolve(1008, true, 2)).toEqual(
+      atDefaultWidth({
+        level1: "expanded",
+        level2: "menu",
+        tiles: 2,
+      }),
+    );
   });
+
+  it.each<[string, number, MobileTileCount, number]>([
+    ["one pane", 700, 1, 316],
+    ["two panes", 1100, 2, 332],
+  ])(
+    "cuts a wider docked sidebar to what leaves %s its minimum",
+    (_panes, contentWidth, openTiles, drawn) => {
+      expect(resize(contentWidth, 400, openTiles)).toMatchObject({
+        level1: "expanded",
+        tiles: openTiles,
+        sidebarWidth: drawn,
+      });
+    },
+  );
+
+  it.each<[number, Cell["level2"]]>([
+    [300, { column: 256 }],
+    [301, { column: 220 }],
+    [336, { column: 220 }],
+    [337, "menu"],
+  ])(
+    "narrows the column as the docked sidebar widens to %i",
+    (sidebarWidth, level2) => {
+      expect(resize(940, sidebarWidth, 1)).toMatchObject({
+        level2,
+        sidebarWidth,
+      });
+    },
+  );
+
+  it.each([
+    { sidebarWidth: 100, drawn: 192 },
+    { sidebarWidth: 500, drawn: 400 },
+  ])(
+    "draws a sidebar width of $sidebarWidth as $drawn",
+    ({ sidebarWidth, drawn }) => {
+      expect(resize(1210, sidebarWidth, 1).sidebarWidth).toBe(drawn);
+    },
+  );
+
+  it.each<[number, number, MobileLayoutForm["level1"], number]>([
+    [624, 400, "expanded", 240],
+    [623, 192, "hidden", 192],
+    [623, 500, "hidden", 400],
+  ])(
+    "decides whether the sidebar fits at 240: %i with a width of %i",
+    (contentWidth, sidebarWidth, level1, drawn) => {
+      expect(resize(contentWidth, sidebarWidth, 1)).toMatchObject({
+        level1,
+        sidebarWidth: drawn,
+      });
+    },
+  );
 });
 
 describe("mobileSidebarStartsOpen", () => {

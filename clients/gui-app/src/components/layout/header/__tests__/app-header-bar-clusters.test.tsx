@@ -1,6 +1,7 @@
 import "../../../../../__tests__/test-browser-apis";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 import { AppHeader } from "@/components/layout/header/app-header";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -12,6 +13,7 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 /**
  * The header's two clusters (L-156).
@@ -46,6 +48,10 @@ vi.mock("@/components/notifications/notifications-bell", () => ({
 vi.mock("@/components/auth/user-menu", () => ({ UserMenu: () => null }));
 vi.mock("@/components/layout/header/sign-in-button", () => ({
   SignInButton: () => null,
+}));
+const menuBar = vi.hoisted(() => ({ active: false }));
+vi.mock("@/components/layout/header/use-desktop-menu-bar-active", () => ({
+  useDesktopMenuBarActive: () => menuBar.active,
 }));
 vi.mock("@/components/layout/header/desktop-menu-bar", () => ({
   DesktopMenuBar: () => null,
@@ -248,6 +254,58 @@ describe("the header's bar clusters (L-156)", () => {
     expect(headerRegions()).toEqual(["resourceMonitor"]);
     expect(screen.queryByTestId("header-resource-trigger")).toBeNull();
   });
+});
+
+describe("the header while a call runs", () => {
+  afterEach(() => {
+    menuBar.active = false;
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true);
+  });
+
+  /** A window `width` px wide, as far as a `width <` media query asks. */
+  function sizeWindow(width: number): void {
+    vi.stubGlobal("matchMedia", (query: string) => {
+      const below = /^\(width < (\d+)px\)$/.exec(query);
+      return {
+        matches: below !== null && width < Number(below[1]),
+        media: query,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      };
+    });
+  }
+
+  it.each([
+    { menus: true, width: 1152, place: "header" },
+    { menus: true, width: 1151, place: "row" },
+    { menus: false, width: 900, place: "header" },
+  ])(
+    "draws the call once, as the $place, at $width px (own menu bar: $menus)",
+    async ({ menus, width, place }) => {
+      menuBar.active = menus;
+      sizeWindow(width);
+      useVoiceSessionStore
+        .getState()
+        .sessionConnecting(
+          { epicId: "epic-1", chatId: "chat-1", hostId: "host-1" },
+          "CI bot",
+        );
+      render(
+        <TestRouterProvider>
+          <TooltipProvider>
+            <AppHeader variant="app" />
+          </TooltipProvider>
+        </TestRouterProvider>,
+      );
+
+      const control = await screen.findByTestId("header-call-control");
+
+      expect(control.dataset.place).toBe(place);
+      expect(screen.getByTestId("app-header").contains(control)).toBe(
+        place === "header",
+      );
+    },
+  );
 });
 
 describe("the header in a build that offers the soundtrack", () => {

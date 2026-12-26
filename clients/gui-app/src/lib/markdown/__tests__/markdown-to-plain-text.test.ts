@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   markdownToPlainText,
   markdownToPlainTextBlocks,
+  markdownToProseBlocks,
 } from "@/lib/markdown/markdown-to-plain-text";
 
 describe("markdownToPlainText", () => {
@@ -148,5 +149,25 @@ describe("markdownToPlainTextBlocks", () => {
     expect(
       markdownToPlainTextBlocks("API · deploy failed\n\nNext step"),
     ).toEqual(["API · deploy failed", "Next step"]);
+  });
+});
+
+describe("markdownToProseBlocks", () => {
+  it("stands in for every code block and table, in a list or a quote too, leaving the preview's reading alone", () => {
+    const markdown =
+      "- step\n\n      make build\n\n> | a |\n> | - |\n> | 1 |\n\n```ts\nx\n```";
+
+    expect(markdownToProseBlocks(markdown, "(seen)")).toEqual([
+      "step",
+      "(seen)",
+      "(seen)",
+      "(seen)",
+    ]);
+    expect(markdownToPlainTextBlocks(markdown)).toEqual([
+      "step",
+      "Code",
+      "a 1",
+      "Code",
+    ]);
   });
 });
