@@ -1,3 +1,5 @@
+import { useFirstLanding } from "./first-landing-state";
+import { FirstLandingWait } from "./first-landing";
 import { FirstChatScope, TaskWait } from "./first-chat-wait";
 import { FirstCanvasFallback } from "./first-canvas-fallback";
 /**
@@ -363,6 +365,7 @@ function EpicShellFallback(props: {
   > | null;
 }) {
   const { failure, successor } = props;
+  const landing = useFirstLanding();
   const active = useEpicSurfaceActive();
   // Once the saved tabs have appeared, closing the last one must not
   // take the task back to the launch animation.
@@ -373,6 +376,7 @@ function EpicShellFallback(props: {
   const [hadTabs, setHadTabs] = useState(hasTabs);
   if (hasTabs && !hadTabs) setHadTabs(true);
   if (failure !== null) return <EpicRepointFailure presentation={failure} />;
+  const fallback = landing ? <FirstLandingWait /> : <FirstCanvasFallback />;
   return (
     <>
       <CanvasColumn
@@ -382,12 +386,16 @@ function EpicShellFallback(props: {
             className="canvas-token-scope relative h-full min-h-0 w-full overflow-hidden bg-canvas text-canvas-foreground"
             data-testid="tile-canvas-loading"
           >
-            {active && props.awaitingServer && !hadTabs && !hasTabs ? (
+            {!landing &&
+            active &&
+            props.awaitingServer &&
+            !hadTabs &&
+            !hasTabs ? (
               <div className="flex h-full items-center justify-center">
                 <TaskWait />
               </div>
             ) : (
-              <FirstCanvasFallback />
+              fallback
             )}
           </div>
         }

@@ -53,7 +53,7 @@ export interface HeldIndexRange {
  */
 export type IndexLevelCoverage =
   | { readonly state: "covered" }
-  | { readonly state: "uncovered" };
+  | { readonly state: "uncovered"; readonly acquiring?: true };
 
 export interface IndexLevel {
   readonly key: EpicIndexLevelKey;
@@ -96,6 +96,8 @@ export type IndexPinContentWithRefs = Exclude<
 >;
 
 export interface IndexPin {
+  /** Its first admission has not run yet, including before declaration. */
+  readonly acquiring?: boolean;
   /** The grade held on the wire, `null` while the pin waits for budget. */
   readonly grade: EpicIndexPinGrade | null;
   /**
@@ -247,7 +249,14 @@ export function setIndexLevelCoverage(
   coverage: IndexLevelCoverage,
 ): ArtifactIndexState {
   const level = indexLevelOf(state, canonicalKey);
-  if (level === null || level.coverage.state === coverage.state) return state;
+  if (level === null) return state;
+  if (
+    level.coverage.state === coverage.state &&
+    (coverage.state === "covered" ||
+      (level.coverage.state === "uncovered" &&
+        level.coverage.acquiring === coverage.acquiring))
+  )
+    return state;
   // A level the lane stops covering is no longer kept current: its rows stay
   // to draw as stale and to declare again.
   return withLevel(state, canonicalKey, {
@@ -827,7 +836,7 @@ export function setIndexPinGrade(
   previous: ArtifactPinAnswer | null,
 ): ArtifactIndexState {
   const pin = indexPinOf(state, artifactId);
-  if (pin !== null && pin.grade === grade) return state;
+  if (pin !== null && pin.grade === grade && !pin.acquiring) return state;
   let next: IndexPin;
   if (pin === null) {
     next = {
@@ -843,7 +852,24 @@ export function setIndexPinGrade(
         ? { ...pin, grade }
         : withoutContent({ ...pin, grade });
   }
+  if (pin?.acquiring) next = { ...next, acquiring: false };
   return { ...state, pins: { ...state.pins, [artifactId]: next } };
+}
+
+export function beginIndexPin(
+  state: ArtifactIndexState,
+  artifactId: string,
+  previous: ArtifactPinAnswer | null,
+) {
+  if (indexPinOf(state, artifactId) !== null) return state;
+  const next = setIndexPinGrade(state, artifactId, null, previous);
+  return {
+    ...next,
+    pins: {
+      ...next.pins,
+      [artifactId]: { ...next.pins[artifactId], acquiring: true },
+    },
+  };
 }
 
 /** Whether `a` and `b` are rows of one incarnation of their id. */
