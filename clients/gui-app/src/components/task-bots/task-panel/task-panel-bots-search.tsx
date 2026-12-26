@@ -81,6 +81,7 @@ import { openAgentChat, openBotTab } from "./task-panel-open";
 import { PanelGroupHeading } from "./task-panel-parts";
 import {
   BotListStatusContext,
+  BotsAheadContext,
   TaskBotsSearchDraftContext,
   ListNamedByPanelHeaderContext,
 } from "./task-rail-context";
@@ -443,7 +444,8 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   ]);
 
   const total = inBots.length + other.length;
-  const complete = use(BotListStatusContext) === "complete";
+  const complete =
+    use(BotListStatusContext) === "complete" && use(BotsAheadContext) === null;
   const groups = [
     { label: "Results", results: inBots },
     { label: "Other bots and threads in this task", results: other },
