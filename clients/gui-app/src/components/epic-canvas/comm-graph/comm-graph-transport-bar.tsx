@@ -281,7 +281,10 @@ function CommGraphEndMark(props: {
         variant="ghost"
         aria-label={props.label}
         data-testid={props.testId}
-        // A narrow pane has no room for both marks and a track to drag on.
+        // Beside both marks everything but the track takes 280px (17.5rem) of
+        // the bar's content, measured in Chrome at the default text size: below
+        // that "Follow live" is pushed out of the bar. The rest of the 20rem is
+        // a track wide enough to drag on.
         className="shrink-0 @max-[20rem]:hidden"
         onClick={props.onPress}
       >
