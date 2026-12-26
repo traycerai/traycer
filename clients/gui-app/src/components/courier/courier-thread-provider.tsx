@@ -52,19 +52,9 @@ export function ChatUnreadScope(props: {
   readonly bot: boolean;
   readonly children: ReactNode;
 }) {
-  if (!props.bot) return props.children;
-  return (
-    <CourierUnreadScope chatId={props.chatId}>
-      {props.children}
-    </CourierUnreadScope>
-  );
-}
-
-function CourierUnreadScope(props: {
-  readonly chatId: string;
-  readonly children: ReactNode;
-}) {
-  const unseen = useCourierUnseenOnShow(props.chatId);
+  // The chat kind can resolve in the same commit as the first snapshot.
+  // Keep the transcript mounted when it turns out to be an ordinary agent.
+  const unseen = useCourierUnseenOnShow(props.bot ? props.chatId : null);
   return <Showing value={unseen}>{props.children}</Showing>;
 }
 
@@ -80,9 +70,9 @@ export function CourierThreadProvider(props: ThreadProps) {
   // The opening tile and standalone conversations have no view switch.
   if (unseen === undefined)
     return (
-      <CourierUnreadScope chatId={props.chatId}>
+      <ChatUnreadScope chatId={props.chatId} bot>
         <ThreadMarks {...props} />
-      </CourierUnreadScope>
+      </ChatUnreadScope>
     );
   return <ThreadMarks {...props} />;
 }

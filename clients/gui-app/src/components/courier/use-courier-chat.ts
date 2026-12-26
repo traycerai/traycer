@@ -358,18 +358,20 @@ export function useMarkCourierChatSeen(input: {
  * watches is not new; gone the next time it is shown. `null` while it is off
  * screen, and for a conversation never seen or with no record on this device.
  */
-export function useCourierUnseenOnShow(chatId: string): CourierUnseen | null {
+export function useCourierUnseenOnShow(
+  chatId: string | null,
+): CourierUnseen | null {
   const paneVisible = usePaneVisible();
   const tabSelected = useTabBodySelected();
-  const shown = paneVisible && tabSelected;
+  const shown = chatId !== null && paneVisible && tabSelected;
   const lastSeenAt = useThreadReadStore((state) =>
-    Object.hasOwn(state.byChatId, chatId)
+    chatId !== null && Object.hasOwn(state.byChatId, chatId)
       ? state.byChatId[chatId].lastSeenAt
       : null,
   );
   const updatedAt = useMaybeEpicStore(
     (s) =>
-      Object.hasOwn(s.chats.byId, chatId)
+      chatId !== null && Object.hasOwn(s.chats.byId, chatId)
         ? s.chats.byId[chatId].updatedAt
         : null,
     null,
@@ -378,9 +380,9 @@ export function useCourierUnseenOnShow(chatId: string): CourierUnseen | null {
     !shown || lastSeenAt === null || lastSeenAt === 0 || updatedAt === null
       ? null
       : { after: lastSeenAt, upTo: updatedAt };
-  const [held, setHeld] = useState(() => ({ shown, unseen: unseen() }));
-  if (held.shown !== shown) {
-    setHeld({ shown, unseen: unseen() });
+  const [held, setHeld] = useState(() => ({ chatId, shown, unseen: unseen() }));
+  if (held.chatId !== chatId || held.shown !== shown) {
+    setHeld({ chatId, shown, unseen: unseen() });
   }
   return held.unseen;
 }
