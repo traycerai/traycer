@@ -194,11 +194,11 @@ export function endedReads(list: AskedList | undefined): number {
 }
 
 /**
- * Where an ask of the bell's or a chat card's stands. `held`: the page's reads
- * show it already. Anything else is only said by a read that ended after the
- * ask (`readsBefore`, the {@link endedReads} when it came), since a write that
- * lands meanwhile drops the read on its way for one of its own: `listed` and
- * `gone` by that list, `unread` when it failed or was refused.
+ * Where an ask of the bell's or a chat card's stands. `held`: the list shows it
+ * already. Anything else is only said by a read that ended after the ask
+ * (`readsBefore`, the {@link endedReads} when it came), since a write that lands
+ * meanwhile drops the read on its way for one of its own: `listed` and `gone`
+ * by that list, `unread` when it failed or was refused.
  */
 export type AskStanding =
   | { readonly kind: "held" | "listed"; readonly opens: OpenOverList }
@@ -207,14 +207,13 @@ export type AskStanding =
 export function askStanding(
   asked: SkillReviewAsked,
   list: AskedList | undefined,
-  deleted: readonly DeletedRow[] | undefined,
   readsBefore: number,
 ): AskStanding {
   const skills = list?.data?.skills ?? null;
   const opens = skills === null ? null : openOfAsk(asked, skills);
   if (
     opens !== null &&
-    shownOverList(opens, skills ?? [], [], deleted) !== null
+    shownOverList(opens, skills ?? [], [], undefined) !== null
   )
     return { kind: "held", opens };
   if (list?.fetchStatus !== "idle" || endedReads(list) <= readsBefore)

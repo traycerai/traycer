@@ -616,16 +616,6 @@ function usePageSelection(input: {
   const [open, setOpen] = useState<OpenOverList | null>(null);
   const [askCount, setAskCount] = useState(0);
   const list = listState?.data;
-  const { clearReview } = useBellReview({
-    environmentId,
-    listState,
-    deletedRows,
-    setTab,
-    openAsked: (asked) => {
-      setAskCount((count) => count + 1);
-      setOpen(asked);
-    },
-  });
   const skills = list?.skills ?? [];
   const writing = useSkillWriteOnItsWay(selectedWriteId(open, environmentId));
   const onceClosed = openOnceClosed(open, skills);
@@ -646,6 +636,16 @@ function usePageSelection(input: {
   useEffect(() => {
     if (open?.kind === "gone") sayChangedWhileLooking();
   }, [open]);
+  // After the checks above, so that what an ask opens is what stays open.
+  const { clearReview } = useBellReview({
+    environmentId,
+    listState,
+    setTab,
+    openAsked: (asked) => {
+      setAskCount((count) => count + 1);
+      setOpen(asked);
+    },
+  });
   const show = (selection: OpenOverList | null): void => {
     clearReview();
     setOpen(selection);
@@ -784,11 +784,10 @@ function reviewOf(
 function useBellReview(input: {
   readonly environmentId: string;
   readonly listState: AskedList | undefined;
-  readonly deletedRows: readonly DeletedRow[] | undefined;
   readonly setTab: (tab: SkillsPageTab) => void;
   readonly openAsked: (asked: OpenOverList) => void;
 }): { readonly clearReview: () => void } {
-  const { environmentId, listState, deletedRows, setTab, openAsked } = input;
+  const { environmentId, listState, setTab, openAsked } = input;
   const list = useSkillListQuery(environmentId);
   const deleted = useDeletedSkillsQuery(environmentId);
   const asked = useSkillReviewAsked(environmentId);
@@ -804,12 +803,7 @@ function useBellReview(input: {
   const standing =
     pending === null
       ? null
-      : askStanding(
-          pending.ask.review,
-          listState,
-          deletedRows,
-          pending.readsBefore,
-        );
+      : askStanding(pending.ask.review, listState, pending.readsBefore);
   // The page that was opened for the ask has begun both reads already, and
   // these join them. Only where they decide what opens do they begin anew: a
   // read from before the ask may not know of it yet.
