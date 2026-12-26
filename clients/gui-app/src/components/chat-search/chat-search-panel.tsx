@@ -37,7 +37,10 @@ import {
   type ChatSearchOpenTarget,
 } from "@/components/chat-search/chat-search-results-view";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
-import { useChatSearchHost } from "@/hooks/chats/use-chat-search-host";
+import {
+  useChatSearchHost,
+  useChatSearchServesPersonView,
+} from "@/hooks/chats/use-chat-search-host";
 import {
   useChatSearchResults,
   type ChatSearchBaseRequest,
@@ -48,7 +51,9 @@ import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import {
   CHAT_SEARCH_BODY_MIN_QUERY_CHARS,
   CHAT_SEARCH_DEBOUNCE_MS,
+  conversationSearchFilters,
   chatSearchDateRange,
+  chatSearchOpenTarget,
   chatSearchRoleLabels,
 } from "@/lib/chat-search/chat-search-results";
 import { openChatSearchResult } from "@/lib/chat-search/open-chat-search-result";
@@ -64,9 +69,6 @@ const ROLE_OPTIONS: ReadonlyArray<{
   readonly label: string;
 }> = [
   { value: "any", label: "All messages" },
-  // Whose words: only the prompts this user typed, or only the agent's
-  // replies. Notices, cards and prompts sent by other agents match under
-  // "All messages" alone.
   {
     value: "human",
     label: chatSearchRoleLabels({ tier: "user", interAgent: false }).full,
@@ -102,7 +104,10 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
   const activeEpicId = useActiveEpicId();
   const tasks = useChatSearchTasks();
   const scope = useChatSearchStore((state) => state.scope);
-  const roleFilter = useChatSearchStore((state) => state.roleFilter);
+  const servesReplies = useChatSearchServesPersonView(hostId);
+  const selectedRole = useChatSearchStore((state) => state.roleFilter);
+  const roleFilter =
+    !servesReplies && selectedRole === "assistant" ? "any" : selectedRole;
   const datePreset = useChatSearchStore((state) => state.datePreset);
   const dateAnchorMs = useChatSearchStore((state) => state.dateAnchorMs);
   const setScope = useChatSearchStore((state) => state.setScope);
@@ -151,8 +156,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
       scope: currentTaskScoped
         ? { kind: "current-task", epicId: activeEpicId }
         : { kind: "all-accessible-tasks" },
-      tiers: null,
-      roleFilter,
+      ...conversationSearchFilters(servesReplies, roleFilter),
       dateRange: chatSearchDateRange(datePreset, dateAnchorMs),
       harness: null,
       mode: "ranked",
@@ -166,6 +170,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
     hostReachable,
     methodUnsupported,
     roleFilter,
+    servesReplies,
   ]);
   const { requestKey, showMoreChats, showMoreMessages, status } =
     useChatSearchResults({ client, hostId, base, lists: "both" });
@@ -199,13 +204,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
           base={base}
           {...target}
           lead="chat"
-          onOpenMessage={({ messageId }) =>
-            openTarget({
-              epicId: target.epicId,
-              chatId: target.chatId,
-              messageId,
-            })
-          }
+          onOpenMessage={(hit) => openTarget(chatSearchOpenTarget(target, hit))}
         />
       ),
     [base, client, openTarget],
@@ -285,7 +284,9 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {ROLE_OPTIONS.map((option) => (
+            {ROLE_OPTIONS.filter(
+              (option) => servesReplies || option.value !== "assistant",
+            ).map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 {option.label}
               </SelectItem>

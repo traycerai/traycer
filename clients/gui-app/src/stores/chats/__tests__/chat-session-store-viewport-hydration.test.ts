@@ -3802,10 +3802,13 @@ describe("chat session viewport hydration: a read made while the client holds an
           ],
         }),
       );
-      const unpinned = chatWindows.rawOwnedStateBytes();
+      const beforeReplacement = chatWindows.rawOwnedStateBytes();
       answerOldTurnAsks(harness, after, deliveries);
       expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(after));
-      expect(chatWindows.rawOwnedStateBytes() - unpinned).toBe(
+      // The replacement now also retains its page metadata. Compare with
+      // that same page after the late answer releases the old copy.
+      const pinned = chatWindows.rawOwnedStateBytes();
+      expect(pinned - beforeReplacement).toBeGreaterThanOrEqual(
         recordByteLength(oldTurnOf(before)),
       );
 
@@ -3828,12 +3831,12 @@ describe("chat session viewport hydration: a read made while the client holds an
         id: "old-turn",
         tag: hostTag(oldTurnOf(after)),
       });
-      expect(chatWindows.rawOwnedStateBytes() - unpinned).toBe(
-        recordByteLength(oldTurnOf(before)),
-      );
+      expect(chatWindows.rawOwnedStateBytes()).toBe(pinned);
       harness.deliverRange(hostHeldAnswer(before, kept));
       expect(seatedOldTurn(harness, SAVED_ROW)).toEqual(oldTurnOf(after));
-      expect(chatWindows.rawOwnedStateBytes()).toBe(unpinned);
+      expect(pinned - chatWindows.rawOwnedStateBytes()).toBe(
+        recordByteLength(oldTurnOf(before)),
+      );
     } finally {
       harness.handle.dispose();
       vi.useRealTimers();

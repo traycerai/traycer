@@ -1,54 +1,36 @@
-import { setMobileApp } from "@/lib/mobile-app";
-import {
-  act,
-  cleanup,
-  render,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { act, screen, waitFor, within } from "@testing-library/react";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
-import {
-  POOL_HOST_ID,
-  poolHostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/host-directory";
-import {
-  createHostRpcTierPlan,
-  NO_SERVING_PEER_DECISION,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   HostRpcError,
   HostTransportFailureError,
-  type RequestOfMethod,
-  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
-import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { UsageSummaryPanel } from "@/components/usage-analytics/usage-summary-panel";
 import {
-  ENVIRONMENTS,
   PERSONAL_ID,
   TEAM_ID,
-  hostBucket,
-  response,
 } from "@/components/usage-analytics/__tests__/usage-summary-fixtures";
-import { UNPAGED_SANDBOX_ANSWER } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
-import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { buildUsageOwnerOptions } from "@/lib/usage-analytics/usage-owner-scope";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import {
+  type SandboxResponse,
+  destroyedSandboxReport,
+  fixture,
+  resetSandboxPanelFixture,
+  cleanUpSandboxPanel,
+  renderPanel,
+  openPane,
+  renderSandboxes,
+  chargesTotal,
+  findChargesTotal,
+  chargesSection,
+  SELECT_PROMPT,
+} from "@/components/usage-analytics/__tests__/usage-summary-panel-sandbox-harness";
+import { UNPAGED_SANDBOX_ANSWER } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import userEvent from "@testing-library/user-event";
 
 const retryMocks = vi.hoisted(() => ({
   redial: vi.fn<(hostId: string) => void>(),
@@ -60,70 +42,12 @@ vi.mock("@/lib/host/session-connectivity", async (importOriginal) => ({
 
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({
-    data: { sandboxes: fixtureAccountSandboxRows },
-    isSuccess: !fixtureAccountSandboxListError,
-    isError: fixtureAccountSandboxListError,
+    data: { sandboxes: fixture.accountSandboxRows },
+    isSuccess: !fixture.accountSandboxListError,
+    isError: fixture.accountSandboxListError,
   }),
 }));
 
-type ModelUsageResponse = ResponseOfMethod<
-  HostRpcRegistry,
-  "host.usage.summary"
->;
-type SandboxRequest = RequestOfMethod<
-  HostRpcRegistry,
-  "host.usage.sandboxSummary"
->;
-type SandboxResponse = ResponseOfMethod<
-  HostRpcRegistry,
-  "host.usage.sandboxSummary"
->;
-
-function destroyedSandboxReport(amountMc: number): SandboxResponse {
-  return {
-    ...UNPAGED_SANDBOX_ANSWER,
-    coverage: "complete",
-    sandboxes: [
-      {
-        sandboxId: "destroyed-sandbox",
-        settledAmountMc: amountMc,
-        awakeMinutes: 35,
-        suspendedMinutes: 8,
-        lifetimeAwakeMinutes: 900,
-        days: [],
-      },
-    ],
-  };
-}
-
-type ResourceRequest = RequestOfMethod<
-  HostRpcRegistry,
-  "host.usage.sandboxResources"
->;
-type ResourceResponse = ResponseOfMethod<
-  HostRpcRegistry,
-  "host.usage.sandboxResources"
->;
-const emptyResource = { avg: [], peak: [], sandboxes: [] };
-const resourceAnswer: ResourceResponse = {
-  coverage: "complete",
-  grain: "hour",
-  at: [],
-  settledThroughMs: 0,
-  asleep: [],
-  running: [],
-  cpuUsed: emptyResource,
-  cpuGiven: emptyResource,
-  memoryUsed: emptyResource,
-  memoryGiven: emptyResource,
-  diskUsed: emptyResource,
-  diskGiven: emptyResource,
-  keptAsleep: emptyResource,
-  diskRead: emptyResource,
-  diskWrite: emptyResource,
-  diskActivityMeasured: false,
-  sandboxes: [],
-};
 const EMPTY_REPORT_CASES: {
   readonly label: string;
   readonly report: SandboxResponse | null;
@@ -167,241 +91,19 @@ const EMPTY_REPORT_CASES: {
     expected: "unavailable",
   },
 ];
-let resourceRequests: ResourceRequest[] = [];
-let resourceReply: (request: ResourceRequest) => ResourceResponse = () =>
-  resourceAnswer;
-let fixtureStaleTime = 0;
-let fixtureCurrentHostId = mockLocalHostEntry.hostId;
-let fixtureInitialSandboxFailure: HostRpcError | null = null;
-let fixtureInitialSandboxReply: SandboxResponse | null = null;
-let fixtureAccountSandboxListError = false;
-let fixtureAccountSandboxRows = [
-  sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
-  sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
-];
-let fixtureTarget: "computer" | "pool" = "computer";
-function requiredPoolEntry() {
-  const entry = poolHostDirectoryEntry("wss://pool.test/rpc");
-  if (entry === null) throw new Error("pool fixture must build");
-  return entry;
-}
-
-const poolEntry = requiredPoolEntry();
-
 beforeEach(() => {
-  resourceRequests = [];
-  resourceReply = () => resourceAnswer;
-  fixtureStaleTime = 0;
-  fixtureCurrentHostId = mockLocalHostEntry.hostId;
-  fixtureInitialSandboxFailure = null;
-  fixtureInitialSandboxReply = null;
-  fixtureAccountSandboxListError = false;
-  fixtureAccountSandboxRows = [
-    sandboxSummaryFixture({ id: "sandbox-a", displayName: "Alpha" }),
-    sandboxSummaryFixture({ id: "sandbox-b", displayName: "Beta" }),
-  ];
-  fixtureTarget = "computer";
+  resetSandboxPanelFixture();
   retryMocks.redial.mockReset();
-  resetNegotiatedManifests();
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: { userId: "user-fixture-1", username: "viewer-a" },
-  });
 });
-afterEach(() => {
-  setMobileApp(false);
-  vi.restoreAllMocks();
-  cleanup();
-  resetNegotiatedManifests();
-  useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-});
-
-function renderPanel(plane: "local-only" | null): {
-  readonly sandboxRequests: SandboxRequest[];
-  readonly spine: HostClient<HostRpcRegistry>;
-  readonly messenger: MockHostMessenger<HostRpcRegistry>;
-  readonly queryClient: QueryClient;
-  readonly setModelReply: (
-    reply: () => ModelUsageResponse | Promise<ModelUsageResponse>,
-  ) => void;
-  readonly setSandboxReply: (
-    reply: (
-      request: SandboxRequest,
-    ) => SandboxResponse | Promise<SandboxResponse>,
-  ) => void;
-} {
-  const sandboxRequests: SandboxRequest[] = [];
-  const targetEntry = fixtureTarget === "pool" ? poolEntry : mockLocalHostEntry;
-  let modelReply: () => ModelUsageResponse | Promise<ModelUsageResponse> = () =>
-    response({
-      servedBy: plane === null ? "cloud" : "local",
-      hostBuckets: [hostBucket("host-a", 3), hostBucket("host-b", 1)],
-    });
-  let sandboxReply: (
-    request: SandboxRequest,
-  ) => SandboxResponse | Promise<SandboxResponse> = () =>
-    fixtureInitialSandboxReply ?? {
-      ...UNPAGED_SANDBOX_ANSWER,
-      coverage: "complete",
-      sandboxes: [
-        {
-          sandboxId: "sandbox-a",
-          settledAmountMc: 1250,
-          awakeMinutes: 35,
-          suspendedMinutes: 8,
-          lifetimeAwakeMinutes: 900,
-          days: [],
-        },
-      ],
-    };
-  const messenger = new MockHostMessenger<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    requestId: () => "request-1",
-    handlers: {
-      "host.usage.summary": () => modelReply(),
-      "host.usage.sandboxResources": (request) => {
-        resourceRequests.push(request);
-        return resourceReply(request);
-      },
-      "host.usage.sandboxSummary": (request) => {
-        sandboxRequests.push(request);
-        if (fixtureInitialSandboxFailure !== null)
-          return Promise.reject(fixtureInitialSandboxFailure);
-        return sandboxReply(request);
-      },
-    },
-  });
-  const spine = new HostClient<HostRpcRegistry>({
-    registry: hostRpcRegistry,
-    schedulingPolicy: hostRpcSchedulingPolicy,
-    invalidator: { invalidateHostScope: () => undefined },
-    findHostById: (hostId) => {
-      if (hostId === mockLocalHostEntry.hostId) return mockLocalHostEntry;
-      return hostId === POOL_HOST_ID ? poolEntry : null;
-    },
-    ...(fixtureTarget === "pool"
-      ? {
-          routing: {
-            plan: createHostRpcTierPlan(poolEntry),
-            selectedHostId: () => null,
-            serving: () => NO_SERVING_PEER_DECISION,
-          },
-        }
-      : {}),
-    messenger,
-  });
-  spine.setRequestContext(
-    createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
-  );
-  const client = spine.createRequester(targetEntry);
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { retry: false, staleTime: fixtureStaleTime },
-      mutations: { retry: false },
-    },
-  });
-  const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
-    <QueryClientProvider client={queryClient}>
-      <TooltipProvider>{props.children}</TooltipProvider>
-    </QueryClientProvider>
-  );
-  render(
-    <UsageSummaryPanel
-      client={client}
-      hostNames={new Map()}
-      currentHostId={fixtureCurrentHostId}
-      plane={plane}
-      ownerControl={{
-        kind: "picker",
-        options: buildUsageOwnerOptions(ENVIRONMENTS, false),
-        defaultOwner: { kind: "environment", environmentId: PERSONAL_ID },
-      }}
-    />,
-    { wrapper },
-  );
-  return {
-    sandboxRequests,
-    spine,
-    messenger,
-    queryClient,
-    setModelReply: (reply) => {
-      modelReply = reply;
-    },
-    setSandboxReply: (reply) => {
-      sandboxReply = reply;
-    },
-  };
-}
+afterEach(cleanUpSandboxPanel);
 
 describe("account sandbox usage scope", () => {
-  it("reads resources even when the sandbox cost summary fails", async () => {
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    fixtureInitialSandboxFailure = new HostRpcError({
-      code: "RPC_ERROR",
-      message: "Unavailable",
-      requestId: "cost",
-      method: "host.usage.sandboxSummary",
-      fatalDetails: null,
-    });
-    renderPanel(null);
-    await waitFor(() => expect(resourceRequests.length).toBe(1));
-    expect(
-      await screen.findByRole("heading", { name: "Sandbox resources" }),
-    ).toBeDefined();
-    expect(await screen.findByText("Sandbox usage unavailable.")).toBeDefined();
-  });
-  it("does not mount or request resources in installed mobile", async () => {
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    setMobileApp(true);
-    renderPanel(null);
-    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
-    expect(
-      screen.queryByRole("heading", { name: "Sandbox resources" }),
-    ).toBeNull();
-    expect(resourceRequests).toHaveLength(0);
-  });
-  it("drops a pick that is absent from the new calendar window", async () => {
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    resourceReply = (request) => ({
-      ...resourceAnswer,
-      sandboxes:
-        request.toAtMs - request.fromAtMs > 15 * 86_400_000
-          ? [{ sandboxId: "sandbox-a", label: "Alpha" }]
-          : [],
-    });
-    const user = userEvent.setup();
-    renderPanel(null);
-    await waitFor(() => expect(resourceRequests.length).toBe(1));
-    await user.click(screen.getByRole("combobox", { name: "Sandbox" }));
-    await user.click(await screen.findByRole("option", { name: "Alpha" }));
-    await waitFor(() =>
-      expect(
-        resourceRequests.some((request) => request.scope.kind === "sandbox"),
-      ).toBe(true),
-    );
-    const before = resourceRequests.length;
-    await user.click(screen.getByTestId("usage-window-7"));
-    await waitFor(() =>
-      expect(resourceRequests.length).toBeGreaterThan(before),
-    );
-    await waitFor(() =>
-      expect(
-        screen.getByRole("combobox", { name: "Sandbox" }).textContent,
-      ).toContain("All sandboxes"),
-    );
-    expect(
-      resourceRequests
-        .slice(before)
-        .every((request) => request.scope.kind === "owner"),
-    ).toBe(true);
-  });
-
   it.each(EMPTY_REPORT_CASES)(
     "shows $expected for $label when the live account list is empty",
     async ({ report, failed, expected }) => {
-      fixtureAccountSandboxRows = [];
+      fixture.accountSandboxRows = [];
       if (failed) {
-        fixtureInitialSandboxFailure = new HostRpcError({
+        fixture.initialSandboxFailure = new HostRpcError({
           code: "FORBIDDEN",
           message: "Access denied",
           requestId: "sandbox-read",
@@ -409,8 +111,8 @@ describe("account sandbox usage scope", () => {
           fatalDetails: null,
         });
       }
-      fixtureInitialSandboxReply = report;
-      renderPanel(null);
+      fixture.initialSandboxReply = report;
+      await renderSandboxes();
 
       const visibleStatusByCase = {
         empty: "No sandbox usage in this period.",
@@ -444,22 +146,23 @@ describe("account sandbox usage scope", () => {
   );
 
   it("keeps an absent destroyed sandbox report row and its amount", async () => {
-    fixtureAccountSandboxRows = [];
-    fixtureTarget = "pool";
+    fixture.accountSandboxRows = [];
+    fixture.target = "pool";
     recordNegotiatedHostMethods(POOL_HOST_ID, [
       "host.usage.summary",
       "host.usage.sandboxSummary",
     ]);
-    fixtureInitialSandboxReply = destroyedSandboxReport(750);
+    fixture.initialSandboxReply = destroyedSandboxReport(750);
     const user = userEvent.setup();
     const { sandboxRequests, messenger, setSandboxReply } = renderPanel(null);
-    await screen.findByRole("heading", { name: "Sandboxes · $0.75" });
+    await openPane("Sandboxes");
+    await findChargesTotal("$0.75");
     expect(sandboxRequests.at(-1)).toMatchObject({
       owner: { kind: "environment", environmentId: PERSONAL_ID },
       page: null,
       sandboxId: null,
     });
-    fixtureInitialSandboxReply = null;
+    fixture.initialSandboxReply = null;
     setSandboxReply(() => destroyedSandboxReport(1250));
     await user.click(screen.getByTestId("usage-owner-picker"));
     await user.click(
@@ -476,28 +179,26 @@ describe("account sandbox usage scope", () => {
         .at(-1)?.authority.endpoint.hostId,
     ).toBe(POOL_HOST_ID);
 
-    const heading = await screen.findByRole("heading", {
-      name: "Sandboxes · $1.25",
-    });
-    expect(
-      screen.queryByRole("heading", { name: "Sandboxes · $0.75" }),
-    ).toBeNull();
-    const sandboxSection = heading.closest("section");
-    if (sandboxSection === null) throw new Error("missing sandbox summary");
+    await findChargesTotal("$1.25");
+    expect(screen.queryByText("$0.75")).toBeNull();
+    const sandboxSection = chargesSection();
     const reportRow = within(sandboxSection).getByRole("row", {
       name: /Unavailable/,
     });
     expect(within(reportRow).getByText("$1.25")).toBeDefined();
+    // With no name there is nothing to pick, so nothing asks for a pick.
+    expect(within(reportRow).queryByRole("button")).toBeNull();
+    expect(screen.queryByText(SELECT_PROMPT)).toBeNull();
     expect(
       within(sandboxSection).queryByText("No sandbox usage in this period."),
     ).toBeNull();
   });
 
   it("keeps an empty account unavailable on a pool without sandbox usage support", async () => {
-    fixtureAccountSandboxRows = [];
-    fixtureTarget = "pool";
+    fixture.accountSandboxRows = [];
+    fixture.target = "pool";
     recordNegotiatedHostMethods(POOL_HOST_ID, ["host.usage.summary"]);
-    const { messenger, queryClient } = renderPanel(null);
+    const { messenger, queryClient } = await renderSandboxes();
 
     await screen.findByText("Sandbox usage unavailable.");
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
@@ -525,19 +226,17 @@ describe("account sandbox usage scope", () => {
   });
 
   it("keeps unreadable coverage unavailable while the account list has a sandbox", async () => {
-    fixtureInitialSandboxReply = {
+    fixture.initialSandboxReply = {
       ...UNPAGED_SANDBOX_ANSWER,
       coverage: "unavailable",
       sandboxes: [],
     };
-    const { sandboxRequests, queryClient } = renderPanel(null);
+    const { sandboxRequests, queryClient } = await renderSandboxes();
 
     await waitFor(() => expect(sandboxRequests).toHaveLength(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
-    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
-    const sandboxSection = heading.closest("section");
-    if (sandboxSection === null) throw new Error("missing sandbox summary");
+    const sandboxSection = chargesSection();
     expect(
       within(sandboxSection).getByText("Sandbox usage unavailable."),
     ).toBeDefined();
@@ -547,8 +246,8 @@ describe("account sandbox usage scope", () => {
   });
 
   it("uses cached sandbox names after the account list refresh fails", async () => {
-    fixtureAccountSandboxListError = true;
-    fixtureInitialSandboxReply = {
+    fixture.accountSandboxListError = true;
+    fixture.initialSandboxReply = {
       ...UNPAGED_SANDBOX_ANSWER,
       coverage: "complete",
       sandboxes: [
@@ -562,13 +261,9 @@ describe("account sandbox usage scope", () => {
         },
       ],
     };
-    renderPanel(null);
+    await renderSandboxes();
 
-    const heading = await screen.findByRole("heading", {
-      name: "Sandboxes · $1.25",
-    });
-    const sandboxSection = heading.closest("section");
-    if (sandboxSection === null) throw new Error("missing sandbox summary");
+    const sandboxSection = chargesSection();
     expect(
       within(sandboxSection).getByRole("row", { name: /Alpha/ }),
     ).toBeDefined();
@@ -578,40 +273,36 @@ describe("account sandbox usage scope", () => {
   });
 
   it("does not treat cached empty rows as proof of emptiness after list refresh fails", async () => {
-    fixtureAccountSandboxListError = true;
-    fixtureAccountSandboxRows = [];
-    fixtureInitialSandboxFailure = new HostRpcError({
+    fixture.accountSandboxListError = true;
+    fixture.accountSandboxRows = [];
+    fixture.initialSandboxFailure = new HostRpcError({
       code: "FORBIDDEN",
       message: "Access denied",
       requestId: "sandbox-read",
       method: "host.usage.sandboxSummary",
       fatalDetails: null,
     });
-    const { sandboxRequests, queryClient } = renderPanel(null);
+    const { sandboxRequests, queryClient } = await renderSandboxes();
 
     await waitFor(() => expect(sandboxRequests).toHaveLength(1));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
-    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
-    const sandboxSection = heading.closest("section");
-    if (sandboxSection === null) throw new Error("missing sandbox summary");
+    const sandboxSection = chargesSection();
     expect(
       within(sandboxSection).queryByText("No sandbox usage in this period."),
     ).toBeNull();
   });
 
   it("shows an empty complete report even while the account list has sandboxes", async () => {
-    fixtureInitialSandboxReply = {
+    fixture.initialSandboxReply = {
       ...UNPAGED_SANDBOX_ANSWER,
       coverage: "complete",
       sandboxes: [],
     };
-    renderPanel(null);
+    await renderSandboxes();
 
     await screen.findByText("No sandbox usage in this period.");
-    const heading = await screen.findByRole("heading", { name: "Sandboxes" });
-    const sandboxSection = heading.closest("section");
-    if (sandboxSection === null) throw new Error("missing sandbox summary");
+    const sandboxSection = chargesSection();
     expect(
       within(sandboxSection).getByText("No sandbox usage in this period."),
     ).toBeDefined();
@@ -620,18 +311,14 @@ describe("account sandbox usage scope", () => {
 
   it("withholds the previous viewer's cached sandbox summary across sign-out and identity change", async () => {
     const { sandboxRequests, spine, queryClient, setSandboxReply } =
-      renderPanel(null);
-    expect(
-      await screen.findByRole("heading", { name: "Sandboxes · $1.25" }),
-    ).toBeDefined();
+      await renderSandboxes();
+    await findChargesTotal("$1.25");
     const beforeSignOut = sandboxRequests.length;
     act(() => {
       spine.setRequestContext(null);
       useAuthStore.setState({ status: "signed-out", contextMetadata: null });
     });
-    expect(
-      screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
-    ).toBeNull();
+    expect(screen.queryByText("$1.25")).toBeNull();
     expect(screen.queryByText("Alpha")).toBeNull();
     await act(() => queryClient.invalidateQueries());
     expect(sandboxRequests).toHaveLength(beforeSignOut);
@@ -658,9 +345,7 @@ describe("account sandbox usage scope", () => {
     await waitFor(() =>
       expect(sandboxRequests.length).toBeGreaterThan(beforeSignOut),
     );
-    expect(
-      screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
-    ).toBeNull();
+    expect(screen.queryByText("$1.25")).toBeNull();
     expect(screen.queryByText("Alpha")).toBeNull();
     await act(async () => {
       pending.resolve({
@@ -671,11 +356,7 @@ describe("account sandbox usage scope", () => {
       await pending.promise;
     });
     await screen.findByText("No sandbox usage in this period.");
-    const emptyHeading = await screen.findByRole("heading", {
-      name: "Sandboxes",
-    });
-    const emptySection = emptyHeading.closest("section");
-    if (emptySection === null) throw new Error("missing sandbox summary");
+    const emptySection = chargesSection();
     expect(
       within(emptySection).getByText("No sandbox usage in this period."),
     ).toBeDefined();
@@ -683,60 +364,9 @@ describe("account sandbox usage scope", () => {
     expect(screen.queryByText("Alpha")).toBeNull();
   });
 
-  it("never combines one viewer's model usage with another viewer's sandbox charges", async () => {
-    const { spine, setModelReply, setSandboxReply } = renderPanel(null);
-    expect(await screen.findByText("$5.25*")).toBeDefined();
-    const pendingModel = Promise.withResolvers<ModelUsageResponse>();
-    setModelReply(() => pendingModel.promise);
-    setSandboxReply(() => ({
-      ...UNPAGED_SANDBOX_ANSWER,
-      coverage: "complete",
-      sandboxes: [
-        {
-          sandboxId: "sandbox-a",
-          settledAmountMc: 7750,
-          awakeMinutes: 1,
-          suspendedMinutes: 0,
-          lifetimeAwakeMinutes: 1,
-          days: [],
-        },
-      ],
-    }));
-    act(() => {
-      spine.setRequestContext(
-        createRequestContextFixture({
-          origin: "renderer",
-          bearerToken: "tok-2",
-          identity: {
-            userId: "viewer-b",
-            username: "viewer-b",
-            providerHandle: null,
-          },
-        }),
-      );
-      useAuthStore.setState({
-        status: "signed-in",
-        contextMetadata: { userId: "viewer-b", username: "viewer-b" },
-      });
-    });
-    expect(
-      await screen.findByRole("heading", { name: "Sandboxes · $7.75" }),
-    ).toBeDefined();
-    expect(screen.getByText("Total unavailable")).toBeDefined();
-    expect(screen.queryByText("$11.75*")).toBeNull();
-    expect(screen.queryByText("$5.25*")).toBeNull();
-    await act(async () => {
-      pendingModel.resolve(
-        response({ servedBy: "cloud", hostBuckets: [hostBucket("host-a", 9)] }),
-      );
-      await pendingModel.promise;
-    });
-    expect(await screen.findByText("$16.75*")).toBeDefined();
-  });
-
   it("shows available sandbox charges while the report is catching up without inventing unknown zeros", async () => {
-    const { queryClient, setSandboxReply } = renderPanel(null);
-    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    const { queryClient, setSandboxReply } = await renderSandboxes();
+    await findChargesTotal("$1.25");
     const known = {
       sandboxId: "sandbox-a",
       settledAmountMc: 1250,
@@ -759,17 +389,11 @@ describe("account sandbox usage scope", () => {
       sandboxes: [known, unknown],
     }));
     await act(() => queryClient.invalidateQueries());
-    const heading = await screen.findByRole("heading", {
-      name: "Sandboxes · $1.25",
-    });
-    const summary = heading.closest("section");
-    if (summary === null) throw new Error("missing sandbox summary");
+    await within(chargesSection()).findByRole("row", { name: /Beta/ });
+    expect(chargesTotal()).toBe("$1.25");
+    const summary = chargesSection();
     expect(
       within(summary).getByText("Sandbox charges are still catching up."),
-    ).toBeDefined();
-    expect(within(summary).getByText("$5.25*")).toBeDefined();
-    expect(
-      within(summary).getByText(/model usage if billed at full API rate/),
     ).toBeDefined();
     const beta = within(summary).getByRole("row", { name: /Beta/ });
     expect(within(beta).getAllByText("Unavailable")).toHaveLength(3);
@@ -781,7 +405,7 @@ describe("account sandbox usage scope", () => {
       sandboxes: [unknown],
     }));
     await act(() => queryClient.invalidateQueries());
-    expect(await within(summary).findByText("Total unavailable")).toBeDefined();
+    await findChargesTotal("Unavailable");
     expect(
       within(summary).getByText("Sandbox charges are still catching up."),
     ).toBeDefined();
@@ -795,72 +419,20 @@ describe("account sandbox usage scope", () => {
       sandboxes: [],
     }));
     await act(() => queryClient.invalidateQueries());
-    expect(
-      await within(summary).findByRole("heading", {
-        name: "Sandboxes · Unavailable",
-      }),
-    ).toBeDefined();
-    expect(within(summary).getByText("Total unavailable")).toBeDefined();
+    await waitFor(() =>
+      expect(within(summary).queryByRole("table")).toBeNull(),
+    );
+    expect(chargesTotal()).toBe("Unavailable");
     expect(
       within(summary).getByText("Sandbox charges are still catching up."),
     ).toBeDefined();
   });
 
-  it.each(["unpriced", "partial", "absent"] as const)(
-    "does not combine available sandbox amounts with %s model coverage",
-    async (kind) => {
-      const { queryClient, setModelReply, setSandboxReply } = renderPanel(null);
-      await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
-      const model = response({
-        servedBy: "cloud",
-        hostBuckets: [hostBucket("host-a", 4)],
-      });
-      setModelReply(() => ({
-        ...model,
-        coverage: {
-          ...model.coverage,
-          unpricedFactCount: kind === "unpriced" ? 1 : 0,
-        },
-        summary: {
-          ...model.summary,
-          usageCompletenessBreakdown: {
-            measured: kind === "unpriced" ? 1 : 0,
-            partial: kind === "partial" ? 1 : 0,
-            absent: kind === "absent" ? 1 : 0,
-          },
-        },
-      }));
-      setSandboxReply(() => ({
-        ...UNPAGED_SANDBOX_ANSWER,
-        coverage: "partial",
-        sandboxes: [
-          {
-            sandboxId: "sandbox-a",
-            settledAmountMc: 1250,
-            awakeMinutes: 35,
-            suspendedMinutes: 8,
-            lifetimeAwakeMinutes: 900,
-            days: [],
-          },
-        ],
-      }));
-      await act(() => queryClient.invalidateQueries());
-      const heading = await screen.findByRole("heading", {
-        name: "Sandboxes · $1.25",
-      });
-      const summary = heading.closest("section");
-      if (summary === null) throw new Error("missing sandbox summary");
-      expect(within(summary).getByText("Total unavailable")).toBeDefined();
-      expect(
-        within(summary).getByText("Sandbox charges are still catching up."),
-      ).toBeDefined();
-    },
-  );
-
   it("retries a transient account sandbox-report failure without replacing model usage", async () => {
     const user = userEvent.setup();
-    const { queryClient, sandboxRequests, setSandboxReply } = renderPanel(null);
-    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    const { queryClient, sandboxRequests, setSandboxReply } =
+      await renderSandboxes();
+    await findChargesTotal("$1.25");
     setSandboxReply(() =>
       Promise.reject(
         new HostRpcError({
@@ -874,7 +446,6 @@ describe("account sandbox usage scope", () => {
     );
     await act(() => queryClient.invalidateQueries());
     expect(await screen.findByText("Sandbox usage unavailable.")).toBeDefined();
-    expect(screen.getByTestId("usage-cost-figure")).toBeDefined();
     const requestsBeforeRetry = sandboxRequests.length;
     const pending = Promise.withResolvers<SandboxResponse>();
     setSandboxReply(() => pending.promise);
@@ -889,9 +460,7 @@ describe("account sandbox usage scope", () => {
     expect(retry.getAttribute("aria-busy")).toBe("true");
     expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
     expect(retryMocks.redial).not.toHaveBeenCalled();
-    expect(
-      screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
-    ).toBeNull();
+    expect(screen.queryByText("$1.25")).toBeNull();
     await act(async () => {
       pending.resolve({
         ...UNPAGED_SANDBOX_ANSWER,
@@ -909,10 +478,7 @@ describe("account sandbox usage scope", () => {
       });
       await pending.promise;
     });
-    expect(
-      await screen.findByRole("heading", { name: "Sandboxes · $2.50" }),
-    ).toBeDefined();
-    expect(screen.getByTestId("usage-cost-figure")).toBeDefined();
+    await findChargesTotal("$2.50");
 
     setSandboxReply(() =>
       Promise.reject(
@@ -931,10 +497,12 @@ describe("account sandbox usage scope", () => {
       screen.queryByRole("button", { name: "Retry sandbox usage" }),
     ).toBeNull();
     expect(retryMocks.redial).not.toHaveBeenCalled();
+    await openPane("Models");
+    expect(screen.getByTestId("usage-cost-figure")).toBeDefined();
   });
 
   it("keeps cold-failure Retry busy and mounted until the held retry succeeds", async () => {
-    fixtureInitialSandboxFailure = new HostRpcError({
+    fixture.initialSandboxFailure = new HostRpcError({
       code: "RPC_ERROR",
       message: "Sandbox usage is unavailable",
       requestId: "sandbox-read",
@@ -942,14 +510,14 @@ describe("account sandbox usage scope", () => {
       fatalDetails: null,
     });
     const user = userEvent.setup();
-    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    const { sandboxRequests, setSandboxReply } = await renderSandboxes();
     await screen.findByText("Sandbox usage unavailable.");
     const retry = await screen.findByRole("button", {
       name: "Retry sandbox usage",
     });
     const before = sandboxRequests.length;
     const pending = Promise.withResolvers<SandboxResponse>();
-    fixtureInitialSandboxFailure = null;
+    fixture.initialSandboxFailure = null;
     setSandboxReply(() => pending.promise);
     await user.click(retry);
     await waitFor(() => expect(sandboxRequests).toHaveLength(before + 1));
@@ -976,16 +544,14 @@ describe("account sandbox usage scope", () => {
       });
       await pending.promise;
     });
-    expect(
-      await screen.findByRole("heading", { name: "Sandboxes · $2.50" }),
-    ).toBeDefined();
+    await findChargesTotal("$2.50");
     expect(
       screen.queryByRole("button", { name: "Retry sandbox usage" }),
     ).toBeNull();
   });
 
   it("does not carry a pending cold retry into another payer's report", async () => {
-    fixtureInitialSandboxFailure = new HostRpcError({
+    fixture.initialSandboxFailure = new HostRpcError({
       code: "RPC_ERROR",
       message: "Sandbox usage is unavailable",
       requestId: "sandbox-read",
@@ -993,14 +559,14 @@ describe("account sandbox usage scope", () => {
       fatalDetails: null,
     });
     const user = userEvent.setup();
-    const { sandboxRequests, setSandboxReply } = renderPanel(null);
+    const { sandboxRequests, setSandboxReply } = await renderSandboxes();
     await screen.findByText("Sandbox usage unavailable.");
     const retry = await screen.findByRole("button", {
       name: "Retry sandbox usage",
     });
     const oldReport = Promise.withResolvers<SandboxResponse>();
     const teamReport = Promise.withResolvers<SandboxResponse>();
-    fixtureInitialSandboxFailure = null;
+    fixture.initialSandboxFailure = null;
     setSandboxReply((request) =>
       request.owner?.kind === "environment" &&
       request.owner.environmentId === TEAM_ID
@@ -1040,9 +606,7 @@ describe("account sandbox usage scope", () => {
       });
       await teamReport.promise;
     });
-    expect(
-      await screen.findByRole("heading", { name: "Sandboxes · $2.50" }),
-    ).toBeDefined();
+    await findChargesTotal("$2.50");
     await act(async () => {
       oldReport.resolve({
         ...UNPAGED_SANDBOX_ANSWER,
@@ -1060,17 +624,16 @@ describe("account sandbox usage scope", () => {
       });
       await oldReport.promise;
     });
-    expect(
-      screen.getByRole("heading", { name: "Sandboxes · $2.50" }),
-    ).toBeDefined();
+    expect(chargesTotal()).toBe("$2.50");
     expect(screen.queryByText("$99.00")).toBeNull();
   });
 
   it("redials the requester's host after transport refusal before retrying sandbox reporting", async () => {
-    fixtureCurrentHostId = "different-ui-host";
+    fixture.currentHostId = "different-ui-host";
     const user = userEvent.setup();
-    const { queryClient, sandboxRequests, setSandboxReply } = renderPanel(null);
-    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    const { queryClient, sandboxRequests, setSandboxReply } =
+      await renderSandboxes();
+    await findChargesTotal("$1.25");
     setSandboxReply(() =>
       Promise.reject(
         new HostTransportFailureError({
@@ -1109,9 +672,9 @@ describe("account sandbox usage scope", () => {
   });
 
   it("retains the QueryClient default stale time for account sandbox reporting", async () => {
-    fixtureStaleTime = 60_000;
-    const { queryClient } = renderPanel(null);
-    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
+    fixture.staleTime = 60_000;
+    const { queryClient } = await renderSandboxes();
+    await findChargesTotal("$1.25");
     const query = queryClient
       .getQueryCache()
       .findAll({
@@ -1126,12 +689,10 @@ describe("account sandbox usage scope", () => {
     expect(query.options).toHaveProperty("staleTime", 60_000);
   });
 
-  it("reads the selected payer and window, then withholds the all-host total for a host filter", async () => {
+  it("reads the selected payer and window", async () => {
     const user = userEvent.setup();
-    const { sandboxRequests, queryClient } = renderPanel(null);
-    expect(
-      await screen.findByRole("heading", { name: "Sandboxes · $1.25" }),
-    ).toBeDefined();
+    const { sandboxRequests, queryClient } = await renderSandboxes();
+    await findChargesTotal("$1.25");
     expect(sandboxRequests.at(-1)).toMatchObject({
       epicId: null,
       owner: { kind: "environment", environmentId: PERSONAL_ID },
@@ -1150,38 +711,14 @@ describe("account sandbox usage scope", () => {
       }),
     );
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    expect(
-      screen.getByRole("heading", { name: "Sandboxes · $1.25" }),
-    ).toBeDefined();
-    fixtureAccountSandboxRows = [];
-    await user.click(screen.getByTestId("usage-host-filter"));
-    await user.click(
-      await screen.findByTestId("usage-host-filter-option-host-a"),
-    );
-    await screen.findByText("Sandbox usage unavailable.");
-    const heading = screen.getByRole("heading", { name: "Sandboxes" });
-    const sandboxSection = heading.closest("section");
-    if (sandboxSection === null) throw new Error("missing sandbox summary");
-    expect(
-      within(sandboxSection).getByText("Sandbox usage unavailable."),
-    ).toBeDefined();
-    expect(
-      within(sandboxSection).queryByText("No sandbox usage in this period."),
-    ).toBeNull();
-    expect(
-      screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
-    ).toBeNull();
-    expect(screen.queryByText("Alpha")).toBeNull();
+    expect(chargesTotal()).toBe("$1.25");
   });
 
   it("keeps the signed-in team's all-computer sandbox summary loading until typed refusal settles", async () => {
     const user = userEvent.setup();
-    const { sandboxRequests, queryClient, setSandboxReply } = renderPanel(null);
-    await screen.findByRole("heading", { name: "Sandboxes · $1.25" });
-    expect(
-      screen.getByRole("combobox", { name: "All computers" }),
-    ).toBeDefined();
-
+    const { sandboxRequests, queryClient, setSandboxReply } =
+      await renderSandboxes();
+    await findChargesTotal("$1.25");
     const heldSummary = Promise.withResolvers<SandboxResponse>();
     setSandboxReply(() => heldSummary.promise);
     await user.click(screen.getByTestId("usage-owner-picker"));
@@ -1221,13 +758,15 @@ describe("account sandbox usage scope", () => {
     expect(duringFetch).toEqual({ loading: true, unavailable: false });
   });
 
-  it("does not query or display an all-host sandbox total on the local-only plane", async () => {
-    const { sandboxRequests } = renderPanel("local-only");
+  it("draws no panes and reads no charges on the local-only plane", async () => {
+    const { sandboxRequests, queryClient } = renderPanel("local-only");
     await screen.findByTestId("usage-cost-figure");
-    expect(screen.getByText("Sandbox usage unavailable.")).toBeDefined();
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("tablist", { name: "Usage" })).toBeNull();
     expect(
-      screen.queryByRole("heading", { name: "Sandboxes · $1.25" }),
+      screen.queryByRole("heading", { name: "Sandbox charges" }),
     ).toBeNull();
     expect(sandboxRequests).toEqual([]);
+    expect(fixture.resourceRequests).toEqual([]);
   });
 });

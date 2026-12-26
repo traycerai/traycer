@@ -29,6 +29,8 @@ import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   chatSearchGroupKey,
+  chatSearchOpenTarget,
+  type ChatSearchOpenTarget,
   chatSearchLineageLabel,
   chatSearchRoleLabels,
   chatSearchSnippetWindow,
@@ -54,11 +56,7 @@ import { FactoryBadge } from "@/components/task-bots/factory-badge";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { displayTitle } from "@/lib/display-title";
 
-export interface ChatSearchOpenTarget {
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly messageId: string | null;
-}
+export type { ChatSearchOpenTarget };
 
 export interface ChatSearchExpansionTarget {
   readonly chatTitle: string;
@@ -266,13 +264,7 @@ function ChatMatchRow(props: RowProps<ChatSearchChatMatch>) {
           {...navProps}
           onKeyDown={onKeyDown}
           className={ROW_BUTTON_CLASS}
-          onClick={() =>
-            onOpen({
-              epicId: match.epicId,
-              chatId: match.chatId,
-              messageId: null,
-            })
-          }
+          onClick={() => onOpen(chatSearchOpenTarget(match, null))}
         >
           <span className="flex max-w-full min-w-0 items-center gap-1.5 text-foreground">
             <ChatSearchLineageMark match={match} />
@@ -373,13 +365,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
           onKeyDown={onKeyDown}
           className={ROW_BUTTON_CLASS}
           aria-label={lineage === null ? opens : `${opens}. ${lineage}`}
-          onClick={() =>
-            onOpen({
-              epicId: match.epicId,
-              chatId: match.chatId,
-              messageId: match.best.messageId,
-            })
-          }
+          onClick={() => onOpen(chatSearchOpenTarget(match, match.best))}
         >
           <span className="flex max-w-full min-w-0 items-center gap-1.5 text-foreground">
             <ChatSearchLineageMark match={match} />
@@ -429,9 +415,7 @@ export function MessageMatchRow(props: ChatSearchMessageMatchRowProps) {
             epicId={match.epicId}
             chatId={match.chatId}
             count={1}
-            onOpenMessage={({ messageId }) =>
-              onOpen({ epicId: match.epicId, chatId: match.chatId, messageId })
-            }
+            onOpenMessage={(hit) => onOpen(chatSearchOpenTarget(match, hit))}
             variant={variant}
             lead="chat"
             disabled={false}

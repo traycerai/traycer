@@ -519,7 +519,6 @@ function SandboxResources(props: { readonly sandboxId: string }): ReactNode {
         retry={() => {
           void query.refetch();
         }}
-        totals={false}
         layout="detail"
       />
     </section>
