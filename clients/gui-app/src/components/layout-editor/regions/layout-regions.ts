@@ -9,6 +9,7 @@ import {
   ACCESS_REGION,
   ATTACH_IMAGE_REGION,
   BACKGROUND_REGION,
+  CALL_REGION,
   CHANGED_FILES_REGION,
   MIC_REGION,
   MODEL_REGION,
@@ -49,7 +50,7 @@ import type { RegionId } from "@/lib/layout/region-id";
  * entries.
  *
  * An index rather than a table: each surface states its own regions in its own
- * file, and this map is where the twenty-nine are joined so a caller holding
+ * file, and this map is where the thirty are joined so a caller holding
  * an id can look one up. A region missing from here is a compile error, which is
  * what keeps the five per-surface files from drifting into a partial registry.
  *
@@ -80,6 +81,7 @@ export const LAYOUT_REGIONS: {
   access: ACCESS_REGION,
   model: MODEL_REGION,
   mic: MIC_REGION,
+  call: CALL_REGION,
   railBots: RAIL_BOTS_REGION,
   railTerminals: RAIL_TERMINALS_REGION,
   railBrowsers: RAIL_BROWSERS_REGION,

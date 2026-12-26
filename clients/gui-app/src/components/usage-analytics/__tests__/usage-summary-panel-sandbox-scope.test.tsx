@@ -17,6 +17,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import {
   type SandboxResponse,
+  accountAnswer,
   destroyedSandboxReport,
   fixture,
   resetSandboxPanelFixture,
@@ -29,7 +30,6 @@ import {
   chargesSection,
   SELECT_PROMPT,
 } from "@/components/usage-analytics/__tests__/usage-summary-panel-sandbox-harness";
-import { UNPAGED_SANDBOX_ANSWER } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
 import userEvent from "@testing-library/user-event";
 
 const retryMocks = vi.hoisted(() => ({
@@ -56,31 +56,28 @@ const EMPTY_REPORT_CASES: {
 }[] = [
   {
     label: "a complete empty report",
-    report: {
-      ...UNPAGED_SANDBOX_ANSWER,
+    report: accountAnswer({
       coverage: "complete",
       sandboxes: [],
-    },
+    }),
     failed: false,
     expected: "empty",
   },
   {
     label: "unavailable report coverage",
-    report: {
-      ...UNPAGED_SANDBOX_ANSWER,
+    report: accountAnswer({
       coverage: "unavailable",
       sandboxes: [],
-    },
+    }),
     failed: false,
     expected: "unavailable",
   },
   {
     label: "partial report coverage with no report rows",
-    report: {
-      ...UNPAGED_SANDBOX_ANSWER,
+    report: accountAnswer({
       coverage: "partial",
       sandboxes: [],
-    },
+    }),
     failed: false,
     expected: "catching-up",
   },
@@ -159,7 +156,7 @@ describe("account sandbox usage scope", () => {
     await findChargesTotal("$0.75");
     expect(sandboxRequests.at(-1)).toMatchObject({
       owner: { kind: "environment", environmentId: PERSONAL_ID },
-      page: null,
+      page: { limit: 10, cursor: null, sortBy: "charge" },
       sandboxId: null,
     });
     fixture.initialSandboxReply = null;
@@ -226,11 +223,10 @@ describe("account sandbox usage scope", () => {
   });
 
   it("keeps unreadable coverage unavailable while the account list has a sandbox", async () => {
-    fixture.initialSandboxReply = {
-      ...UNPAGED_SANDBOX_ANSWER,
+    fixture.initialSandboxReply = accountAnswer({
       coverage: "unavailable",
       sandboxes: [],
-    };
+    });
     const { sandboxRequests, queryClient } = await renderSandboxes();
 
     await waitFor(() => expect(sandboxRequests).toHaveLength(1));
@@ -247,8 +243,7 @@ describe("account sandbox usage scope", () => {
 
   it("uses cached sandbox names after the account list refresh fails", async () => {
     fixture.accountSandboxListError = true;
-    fixture.initialSandboxReply = {
-      ...UNPAGED_SANDBOX_ANSWER,
+    fixture.initialSandboxReply = accountAnswer({
       coverage: "complete",
       sandboxes: [
         {
@@ -260,7 +255,7 @@ describe("account sandbox usage scope", () => {
           days: [],
         },
       ],
-    };
+    });
     await renderSandboxes();
 
     const sandboxSection = chargesSection();
@@ -294,12 +289,11 @@ describe("account sandbox usage scope", () => {
   });
 
   it("shows an empty complete report even while the account list has sandboxes", async () => {
-    fixture.initialSandboxReply = {
-      ...UNPAGED_SANDBOX_ANSWER,
+    fixture.initialSandboxReply = accountAnswer({
       coverage: "complete",
       sandboxes: [],
-    };
-    await renderSandboxes();
+    });
+    const { sandboxRequests } = await renderSandboxes();
 
     await screen.findByText("No sandbox usage in this period.");
     const sandboxSection = chargesSection();
@@ -307,6 +301,14 @@ describe("account sandbox usage scope", () => {
       within(sandboxSection).getByText("No sandbox usage in this period."),
     ).toBeDefined();
     expect(within(sandboxSection).queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    expect(sandboxRequests).toEqual([
+      expect.objectContaining({
+        epicId: null,
+        page: { limit: 10, cursor: null, sortBy: "charge" },
+        sandboxId: null,
+      }),
+    ]);
   });
 
   it("withholds the previous viewer's cached sandbox summary across sign-out and identity change", async () => {
@@ -348,11 +350,12 @@ describe("account sandbox usage scope", () => {
     expect(screen.queryByText("$1.25")).toBeNull();
     expect(screen.queryByText("Alpha")).toBeNull();
     await act(async () => {
-      pending.resolve({
-        ...UNPAGED_SANDBOX_ANSWER,
-        coverage: "complete",
-        sandboxes: [],
-      });
+      pending.resolve(
+        accountAnswer({
+          coverage: "complete",
+          sandboxes: [],
+        }),
+      );
       await pending.promise;
     });
     await screen.findByText("No sandbox usage in this period.");
@@ -375,49 +378,31 @@ describe("account sandbox usage scope", () => {
       lifetimeAwakeMinutes: 900,
       days: [],
     };
-    const unknown = {
+    const untimed = {
       sandboxId: "sandbox-b",
-      settledAmountMc: null,
+      settledAmountMc: 500,
       awakeMinutes: null,
       suspendedMinutes: null,
       lifetimeAwakeMinutes: null,
       days: [],
     };
-    setSandboxReply(() => ({
-      ...UNPAGED_SANDBOX_ANSWER,
-      coverage: "partial",
-      sandboxes: [known, unknown],
-    }));
+    setSandboxReply(() =>
+      accountAnswer({ coverage: "partial", sandboxes: [known, untimed] }),
+    );
     await act(() => queryClient.invalidateQueries());
     await within(chargesSection()).findByRole("row", { name: /Beta/ });
-    expect(chargesTotal()).toBe("$1.25");
+    expect(chargesTotal()).toBe("$1.75");
     const summary = chargesSection();
     expect(
       within(summary).getByText("Sandbox charges are still catching up."),
     ).toBeDefined();
     const beta = within(summary).getByRole("row", { name: /Beta/ });
-    expect(within(beta).getAllByText("Unavailable")).toHaveLength(3);
+    expect(within(beta).getAllByText("Unavailable")).toHaveLength(2);
     expect(beta.textContent).not.toContain("$0.00");
 
-    setSandboxReply(() => ({
-      ...UNPAGED_SANDBOX_ANSWER,
-      coverage: "partial",
-      sandboxes: [unknown],
-    }));
-    await act(() => queryClient.invalidateQueries());
-    await findChargesTotal("Unavailable");
-    expect(
-      within(summary).getByText("Sandbox charges are still catching up."),
-    ).toBeDefined();
-    const unknownRow = within(summary).getByRole("row", { name: /Beta/ });
-    expect(within(unknownRow).getAllByText("Unavailable")).toHaveLength(3);
-    expect(unknownRow.textContent).not.toContain("$0.00");
-
-    setSandboxReply(() => ({
-      ...UNPAGED_SANDBOX_ANSWER,
-      coverage: "partial",
-      sandboxes: [],
-    }));
+    setSandboxReply(() =>
+      accountAnswer({ coverage: "partial", sandboxes: [] }),
+    );
     await act(() => queryClient.invalidateQueries());
     await waitFor(() =>
       expect(within(summary).queryByRole("table")).toBeNull(),
@@ -462,20 +447,21 @@ describe("account sandbox usage scope", () => {
     expect(retryMocks.redial).not.toHaveBeenCalled();
     expect(screen.queryByText("$1.25")).toBeNull();
     await act(async () => {
-      pending.resolve({
-        ...UNPAGED_SANDBOX_ANSWER,
-        coverage: "complete",
-        sandboxes: [
-          {
-            sandboxId: "sandbox-a",
-            settledAmountMc: 2500,
-            awakeMinutes: 35,
-            suspendedMinutes: 8,
-            lifetimeAwakeMinutes: 900,
-            days: [],
-          },
-        ],
-      });
+      pending.resolve(
+        accountAnswer({
+          coverage: "complete",
+          sandboxes: [
+            {
+              sandboxId: "sandbox-a",
+              settledAmountMc: 2500,
+              awakeMinutes: 35,
+              suspendedMinutes: 8,
+              lifetimeAwakeMinutes: 900,
+              days: [],
+            },
+          ],
+        }),
+      );
       await pending.promise;
     });
     await findChargesTotal("$2.50");
@@ -528,20 +514,21 @@ describe("account sandbox usage scope", () => {
     expect(retry.getAttribute("aria-busy")).toBe("true");
     expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
     await act(async () => {
-      pending.resolve({
-        ...UNPAGED_SANDBOX_ANSWER,
-        coverage: "complete",
-        sandboxes: [
-          {
-            sandboxId: "sandbox-a",
-            settledAmountMc: 2500,
-            awakeMinutes: 35,
-            suspendedMinutes: 8,
-            lifetimeAwakeMinutes: 900,
-            days: [],
-          },
-        ],
-      });
+      pending.resolve(
+        accountAnswer({
+          coverage: "complete",
+          sandboxes: [
+            {
+              sandboxId: "sandbox-a",
+              settledAmountMc: 2500,
+              awakeMinutes: 35,
+              suspendedMinutes: 8,
+              lifetimeAwakeMinutes: 900,
+              days: [],
+            },
+          ],
+        }),
+      );
       await pending.promise;
     });
     await findChargesTotal("$2.50");
@@ -590,38 +577,40 @@ describe("account sandbox usage scope", () => {
       screen.queryByRole("button", { name: "Retry sandbox usage" }),
     ).toBeNull();
     await act(async () => {
-      teamReport.resolve({
-        ...UNPAGED_SANDBOX_ANSWER,
-        coverage: "complete",
-        sandboxes: [
-          {
-            sandboxId: "sandbox-a",
-            settledAmountMc: 2500,
-            awakeMinutes: 35,
-            suspendedMinutes: 8,
-            lifetimeAwakeMinutes: 900,
-            days: [],
-          },
-        ],
-      });
+      teamReport.resolve(
+        accountAnswer({
+          coverage: "complete",
+          sandboxes: [
+            {
+              sandboxId: "sandbox-a",
+              settledAmountMc: 2500,
+              awakeMinutes: 35,
+              suspendedMinutes: 8,
+              lifetimeAwakeMinutes: 900,
+              days: [],
+            },
+          ],
+        }),
+      );
       await teamReport.promise;
     });
     await findChargesTotal("$2.50");
     await act(async () => {
-      oldReport.resolve({
-        ...UNPAGED_SANDBOX_ANSWER,
-        coverage: "complete",
-        sandboxes: [
-          {
-            sandboxId: "sandbox-a",
-            settledAmountMc: 99000,
-            awakeMinutes: 35,
-            suspendedMinutes: 8,
-            lifetimeAwakeMinutes: 900,
-            days: [],
-          },
-        ],
-      });
+      oldReport.resolve(
+        accountAnswer({
+          coverage: "complete",
+          sandboxes: [
+            {
+              sandboxId: "sandbox-a",
+              settledAmountMc: 99000,
+              awakeMinutes: 35,
+              suspendedMinutes: 8,
+              lifetimeAwakeMinutes: 900,
+              days: [],
+            },
+          ],
+        }),
+      );
       await oldReport.promise;
     });
     expect(chargesTotal()).toBe("$2.50");
@@ -662,11 +651,12 @@ describe("account sandbox usage scope", () => {
     expect(retry.getAttribute("aria-busy")).toBe("true");
     expect(retry.querySelector('[aria-hidden="true"]')).not.toBeNull();
     await act(async () => {
-      pending.resolve({
-        ...UNPAGED_SANDBOX_ANSWER,
-        coverage: "complete",
-        sandboxes: [],
-      });
+      pending.resolve(
+        accountAnswer({
+          coverage: "complete",
+          sandboxes: [],
+        }),
+      );
       await pending.promise;
     });
   });

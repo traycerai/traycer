@@ -3,22 +3,22 @@
  * Update that file whenever this settings surface changes.
  */
 import { useMemo, type ReactNode } from "react";
+import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
-import { useHostChoiceRecents } from "./host-choice-recents";
-import { NO_HOST_OPTION_REFUSALS } from "./host-option-model";
-import type { HostScopeOption } from "./host-scope-model";
-import { HostSwitcher } from "./host-switcher";
-import type { HostScope } from "./use-host-scope";
-import { viewPickerHosts } from "./view-host-choices";
+import { useHostChoiceRecents } from "@/components/settings/host-scope/host-choice-recents";
+import { NO_HOST_OPTION_REFUSALS } from "@/components/settings/host-scope/host-option-model";
+import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
+import { HostSwitcher } from "@/components/settings/host-scope/host-switcher";
+import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import { viewPickerHosts } from "@/components/settings/host-scope/view-host-choices";
 
 /**
- * Chooses which host's worktrees the page shows. The choice is Settings' own
- * host scope, so Hosts opens on the same host. Nothing is drawn while there is
- * no other host to choose, unless a failed host list may be hiding one: then
- * its menu offers the retry. With no host at all the page's own notice does.
+ * The picker names the host when present. Repeating the name in the
+ * description would let its length push the picker onto a second line.
  */
-export function WorktreesHostPicker(props: {
+export function WorktreesPanelShell(props: {
+  readonly children: ReactNode;
   readonly scope: HostScope;
 }): ReactNode {
   const { scope } = props;
@@ -27,10 +27,29 @@ export function WorktreesHostPicker(props: {
     [scope.hosts, scope.hostId],
   );
   const hasChoice = hosts.some((host) => host.hostId !== scope.hostId);
+  // A failed list may hide another choice. With no host, the page offers retry.
   const mayMissHosts = scope.host !== null && scope.listsFailed;
-  return hasChoice || mayMissHosts ? (
-    <WorktreesHostSwitcher scope={scope} hosts={hosts} />
-  ) : null;
+  const showPicker = hasChoice || mayMissHosts;
+  return (
+    <SettingsPanelShell
+      title="Worktrees"
+      description={
+        showPicker || scope.host === null
+          ? "Worktrees Traycer created on the selected host."
+          : `Worktrees Traycer created on ${scope.host.name}.`
+      }
+      headerAction={
+        showPicker ? (
+          <WorktreesHostSwitcher scope={scope} hosts={hosts} />
+        ) : undefined
+      }
+      fillHeight
+      growWithContent
+      bodyClassName="relative rounded-none border-none bg-transparent"
+    >
+      {props.children}
+    </SettingsPanelShell>
+  );
 }
 
 function WorktreesHostSwitcher(props: {

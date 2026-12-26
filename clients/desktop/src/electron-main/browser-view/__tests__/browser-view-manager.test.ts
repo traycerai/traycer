@@ -42,6 +42,7 @@ import type { BrowserViewNativeDialogEvent } from "../manager/browser-view-nativ
 import { BrowserSessionsRegistry } from "../../browser-sessions/browser-sessions-owner";
 import { createRegistryHarness } from "../../browser-sessions/__tests__/browser-sessions-stream-fixture";
 import { MAX_BROWSER_VIEW_POPUPS } from "../manager/browser-view-popups";
+import { BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS } from "../manager/browser-view-popup-gesture";
 import { pickGuestReset } from "../manager/browser-view-guest-rest";
 import type {
   BrowserViewCapturedImage,
@@ -1010,6 +1011,8 @@ interface Harness {
   readonly attachMints: GuestAttachMint[];
   readonly releasedRendererGuests: string[];
   readonly seededWebContents: BrowserViewWebContents[];
+  /** For each seed, whether its page is still the one the person waits for. */
+  readonly seedsWanted: (() => boolean)[];
   readonly nativeTabStatuses: BrowserViewNativeTabStatusChange[];
   readonly nativeTabStatusWindowIds: string[];
   readonly focusedTiles: BrowserViewTileKey[];
@@ -1129,6 +1132,7 @@ function createHarnessWithOptions(
   const attachMints: GuestAttachMint[] = [];
   const releasedRendererGuests: string[] = [];
   const seededWebContents: BrowserViewWebContents[] = [];
+  const seedsWanted: (() => boolean)[] = [];
   const nativeTabStatuses: BrowserViewNativeTabStatusChange[] = [];
   const nativeTabStatusWindowIds: string[] = [];
   const focusedTiles: BrowserViewTileKey[] = [];
@@ -1465,8 +1469,9 @@ function createHarnessWithOptions(
     // so it returns the seed's storage unnarrowed - the narrowing has its own
     // suite. Like the real one, it returns storage alone: the seed's gates
     // are not storage, and the seed script's strict parse rejects them.
-    seedStorageState: async (input, webContents) => {
+    seedStorageState: async (input, webContents, isWanted) => {
       seededWebContents.push(webContents);
+      seedsWanted.push(isWanted);
       changed();
       const hold = pendingSeedHold;
       pendingSeedHold = null;
@@ -1510,6 +1515,7 @@ function createHarnessWithOptions(
     attachMints,
     releasedRendererGuests,
     seededWebContents,
+    seedsWanted,
     nativeTabStatuses,
     nativeTabStatusWindowIds,
     focusedTiles,
@@ -5581,6 +5587,243 @@ describe("BrowserViewManager native tab lifecycle", () => {
       ).toHaveLength(userActivated ? 1 : 0);
     },
   );
+
+  it.each(["the menu's reload", "a typed address"])(
+    "settles on the page that keeps the person on it against %s",
+    async (how) => {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/form",
+      );
+      if (how === "the menu's reload") {
+        harness.manager.reloadBrowserTab(view.id, false);
+      } else {
+        await harness.manager.controlElectronTab("window-1", {
+          ...capability,
+          action: { kind: "navigate", url: "https://next.example/" },
+          origin: "tileChrome",
+        });
+      }
+      expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "loading",
+      });
+
+      view.emit("will-prevent-unload", {});
+
+      expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "ready",
+        url: "https://example.com/form",
+      });
+    },
+  );
+
+  describe("an address typed in a tab whose home holds saved logins", () => {
+    const TYPED = "https://typed.example/inbox";
+
+    async function typeAddress(url: string, origin: "tileChrome" | "app") {
+      const harness = createHarness();
+      const { capability, view } = await attachNativeTab(
+        harness,
+        "window-1",
+        BASE_KEY,
+        "https://example.com/",
+      );
+      const answer = Promise.withResolvers<BrowserViewEnsureTab | null>();
+      const later = Promise.withResolvers<BrowserViewEnsureTab | null>();
+      const asked: unknown[] = [];
+      harness.manager.onTypedAddress((tab, address) => {
+        asked.push({ tab, address });
+        return asked.length === 1 ? answer.promise : later.promise;
+      });
+      const seededBefore = harness.seededWebContents.length;
+      await harness.manager.controlElectronTab("window-1", {
+        ...capability,
+        action: { kind: "navigate", url },
+        origin,
+      });
+      return {
+        harness,
+        capability,
+        view,
+        asked,
+        answer,
+        later,
+        seeded: () => harness.seededWebContents.length - seededBefore,
+      };
+    }
+
+    function loginsFor(url: string): BrowserViewEnsureTab {
+      return {
+        hostId: "host-1",
+        sessionId: "session-1",
+        tabId: "tab-1",
+        requestedUrl: url,
+        profile: "primary",
+        remoteRoute: true,
+        seedStorageState: null,
+        connectionId: "connection-1",
+      };
+    }
+
+    it("loads once its logins are in the jar, still as the person's own navigation", async () => {
+      const tab = await typeAddress(TYPED, "tileChrome");
+      expect(tab.asked).toEqual([{ tab: tab.capability, address: TYPED }]);
+      expect(tab.harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "loading",
+      });
+      const landed = tab.harness.holdNextGuestSeed();
+      tab.answer.resolve(loginsFor(TYPED));
+      await tab.harness.until(() => tab.seeded() === 1);
+      expect(tab.view.loadUrls).not.toContain(TYPED);
+
+      // Longer than the person's own input counts for by itself.
+      const clock = vi
+        .spyOn(performance, "now")
+        .mockReturnValue(
+          performance.now() + 2 * BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS,
+        );
+      try {
+        landed.resolve();
+        await vi.waitFor(() => expect(tab.view.loadUrls).toContain(TYPED));
+        tab.view.emit("did-start-navigation", {}, TYPED, false, true, 1, 2);
+        tab.view.emit("did-navigate", {}, TYPED, 200, "OK");
+      } finally {
+        clock.mockRestore();
+      }
+      expect(tab.harness.nativeTabStatuses.at(-1)).toMatchObject({
+        url: TYPED,
+        userActivated: true,
+        status: "ready",
+      });
+    });
+
+    it("loads without a login when none came", async () => {
+      const tab = await typeAddress(TYPED, "tileChrome");
+      tab.answer.resolve(null);
+      await vi.waitFor(() => expect(tab.view.loadUrls).toContain(TYPED));
+      expect(tab.seeded()).toBe(0);
+    });
+
+    it.each(["stopped", "replaced", "reloaded over"])(
+      "never loads an address the person %s while it waited, nor writes its login",
+      async (how) => {
+        const tab = await typeAddress(TYPED, "tileChrome");
+        if (how === "reloaded over") {
+          const typed = tab.harness.nativeTabStatuses.at(-1);
+          tab.harness.manager.reloadBrowserTab(tab.view.id, false);
+          expect(
+            tab.harness.nativeTabStatuses.at(-1)?.navigationAttempt,
+          ).toBeGreaterThan(typed?.navigationAttempt ?? Infinity);
+        }
+        if (how === "stopped") {
+          await tab.harness.manager.controlElectronTab("window-1", {
+            ...tab.capability,
+            action: { kind: "stop" },
+            origin: "tileChrome",
+          });
+          expect(tab.harness.nativeTabStatuses.at(-1)).toMatchObject({
+            status: "ready",
+            url: "https://example.com/",
+          });
+        }
+        const next = "https://next.example/";
+        await tab.harness.manager.controlElectronTab("window-1", {
+          ...tab.capability,
+          action: { kind: "navigate", url: next },
+          origin: "tileChrome",
+        });
+
+        // In the order asked, so the first address's turn is over by the
+        // time the second one loads.
+        tab.answer.resolve(loginsFor(TYPED));
+        tab.later.resolve(null);
+        await vi.waitFor(() => expect(tab.view.loadUrls).toContain(next));
+
+        expect(tab.view.loadUrls).not.toContain(TYPED);
+        expect(tab.seeded()).toBe(0);
+      },
+    );
+
+    it("no longer wants a login that is still queued for the jar once the person stops the load", async () => {
+      const tab = await typeAddress(TYPED, "tileChrome");
+      const landed = tab.harness.holdNextGuestSeed();
+      tab.answer.resolve(loginsFor(TYPED));
+      await tab.harness.until(() => tab.seeded() === 1);
+      const isWanted = tab.harness.seedsWanted.at(-1);
+      expect(isWanted?.()).toBe(true);
+
+      await tab.harness.manager.controlElectronTab("window-1", {
+        ...tab.capability,
+        action: { kind: "stop" },
+        origin: "tileChrome",
+      });
+
+      expect(isWanted?.()).toBe(false);
+      landed.resolve();
+    });
+
+    it.each([
+      ["the person's own, though the page still shown moved on", false],
+      ["no longer the person's once a relayed command drove the page", true],
+    ])("loads as %s while it waited", async (_label, isDriven) => {
+      const tab = await typeAddress(TYPED, "tileChrome");
+      const commit = (url: string): boolean | undefined => {
+        tab.view.emit("did-start-navigation", {}, url, false, true, 1, 2);
+        tab.view.emit("did-navigate", {}, url, 200, "OK");
+        return tab.harness.nativeTabStatuses.at(-1)?.userActivated;
+      };
+      if (isDriven) {
+        await tab.harness.manager.dispatchElectronTabCdp({
+          refusal: noRefusal,
+          ...tab.capability,
+          target: { kind: "root" },
+          sendsFingerPairs: false,
+          command: REMOTE_POINTER_PRESS,
+        });
+      }
+      expect(commit("https://example.com/moved")).toBe(false);
+
+      tab.answer.resolve(null);
+      await vi.waitFor(() => expect(tab.view.loadUrls).toContain(TYPED));
+
+      expect(commit(TYPED)).toBe(!isDriven);
+    });
+
+    it("goes on loading while it waits, though the page still shown moves on", async () => {
+      const tab = await typeAddress(TYPED, "tileChrome");
+      const moved = "https://example.com/moved";
+      tab.view.emit("did-start-navigation", {}, moved, false, true, 1, 2);
+      tab.view.emit("did-navigate", {}, moved, 200, "OK");
+      tab.view.emit("did-stop-loading");
+      expect(tab.harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "loading",
+      });
+
+      await tab.harness.manager.controlElectronTab("window-1", {
+        ...tab.capability,
+        action: { kind: "stop" },
+        origin: "tileChrome",
+      });
+
+      expect(tab.harness.nativeTabStatuses.at(-1)).toMatchObject({
+        status: "ready",
+        url: moved,
+      });
+    });
+
+    it.each([
+      ["the site the tab is on", "https://www.example.com/next", "tileChrome"],
+      ["a page with no site", "about:blank", "tileChrome"],
+      ["an address the app asks for", TYPED, "app"],
+    ] as const)("does not ask for %s", async (_label, url, origin) => {
+      const tab = await typeAddress(url, origin);
+      expect(tab.asked).toEqual([]);
+      expect(tab.view.loadUrls).toContain(url);
+    });
+  });
 
   it("reports a tileChrome navigate unmarked while remote debugging is on", async () => {
     const harness = createHarnessWithOptions({ remoteDebuggingOn: true });

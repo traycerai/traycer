@@ -9,6 +9,7 @@ import {
   useEpicSessionHostIdForEpic,
 } from "@/lib/registries/epic-session-registry";
 import { useOptionalHostClient } from "@/lib/host";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import {
   readServingTierHostId,
@@ -540,7 +541,10 @@ export function TabContextMenuContent(
   } = props;
   const preservedOrphan = usePreservedOrphanSession(tab);
 
-  const showDuplicate = tab.canDuplicate;
+  const isAssistantTask = useIsAssistantTask(
+    tab.kind === "epic" ? tab.epicId : null,
+  );
+  const showDuplicate = tab.canDuplicate && !isAssistantTask;
   // Its task may exist by now, and only this window learns of it.
   const messageSent = useStartPageSent(tab.kind === "draft" ? tab.id : null);
   const showOpenInNewWindow = tab.canOpenInNewWindow && !messageSent;

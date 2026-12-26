@@ -35,21 +35,13 @@ import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import { chatFactClosesTab, chatGoneFact } from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
+  useActiveEpicArtifactId,
+  useActiveEpicArtifactRef,
   useEpicCanvas,
   useEpicCanvasStore,
   type PlacedFocusTarget,
 } from "@/stores/epics/canvas/store";
 import { setLandingHeld } from "@/stores/epics/canvas/held-landing-store";
-import { tabCanvases } from "@/stores/epics/canvas/tile-modal";
-import { useShownArtifact } from "@/components/epic-canvas/assistant/use-shown-artifact";
-import {
-  readAssistantTaskId,
-  useIsAssistantTask,
-} from "@/hooks/epic/use-is-assistant-task";
-import {
-  assistantChatRole,
-  canvasOfChat,
-} from "@/lib/bots-in-tasks/assistant-screen";
 import { agentOpenTaskServed } from "@/components/chat/agent-artifact-record-hold";
 import {
   agentFocusRefusalNoticeId,
@@ -236,6 +228,7 @@ import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useStore } from "zustand";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -496,11 +489,8 @@ export function useEpicRouteSynchronization(
   const pendingCreateArtifactIds = useEpicCanvasStore(
     (s) => s.pendingCreateArtifactIds,
   );
-  const assistantTask = useIsAssistantTask(epicId);
-  const { activeArtifactId, activeArtifactRef } = useShownArtifact(
-    epicId,
-    tabId,
-  );
+  const activeArtifactId = useActiveEpicArtifactId(tabId);
+  const activeArtifactRef = useActiveEpicArtifactRef(tabId);
   // The explicit request, as a bare id or as an agent's public id, which then
   // names an address (see `RouteFocusRequest`).
   const {
@@ -877,12 +867,6 @@ export function useEpicRouteSynchronization(
     const targetToFocus = resolvedNestedRouteTarget;
     const frame = window.requestAnimationFrame(() => {
       lastRestoredNestedTargetRef.current = targetToFocus;
-      // The tile is under the tab's modal, which holds the focus.
-      if (
-        useEpicCanvasStore.getState().modalCanvasByTabId[tabId] !== undefined
-      ) {
-        return;
-      }
       focusNestedRouteTarget(
         targetToFocus,
         consumeNestedRoutePrimaryEditorFocus(epicId, tabId, targetToFocus),
@@ -976,14 +960,22 @@ export function useEpicRouteSynchronization(
     // artifact the index does not hold, the link waits unconsumed.
     if (type === undefined && landingIndex.readsIndex) return;
     lastDeepLinkRef.current = key;
-    showRoutedComment({
-      epicId,
-      tabId,
-      artifactId: focusArtifactId,
-      threadId: focusThreadId,
-      // The assistant's screen has no panel to list a comment in.
-      inPlace: assistantTask || type === "html" || type === "canvas",
-    });
+    if (type !== "html" && type !== "canvas") {
+      useLeftPanelStore.getState().revealCommentsPanel(tabId);
+      if (usesModalTaskPanel(tabId)) {
+        useLeftPanelStore.getState().setActivePanelId(tabId, "comments");
+        useMobileTaskPanelStore.getState().setOpen(tabId, true);
+      } else {
+        useLeftPanelStore
+          .getState()
+          .setActivePanelIdAndExpand(tabId, "comments");
+      }
+    }
+    useCommentThreadsStore.getState().setActiveThread(epicId, focusThreadId);
+    if (type === "html" || type === "canvas") {
+      useCommentThreadsStore.getState().setFlashThread(epicId, focusThreadId);
+      requestCommentThreadAnchorReveal(epicId, focusArtifactId, focusThreadId);
+    }
   }, [
     snapshotLoaded,
     focusThreadId,
@@ -995,7 +987,6 @@ export function useEpicRouteSynchronization(
     tabId,
     landingRecords,
     landingIndex.readsIndex,
-    assistantTask,
   ]);
 
   const lastAutoOpenKey = useRef<string | null>(null);
@@ -1088,7 +1079,6 @@ export function useEpicRouteSynchronization(
         landingAwaitsFirstRecords,
         chatRecordsAnswered: chatRecordListAuthoritative,
         chatRecordListFailed,
-        epicId,
         tabId,
         handle,
         session: { epicId, sessionHostId, directory },
@@ -1118,26 +1108,23 @@ export function useEpicRouteSynchronization(
       cloudChatList,
       sessionHostId,
     });
-    const target = heldForAssistantBot(
-      epicId,
-      routeAutoOpenTarget({
-        agentTarget,
-        records: candidates,
-        index: indexLanding,
-        focusArtifactId: requestedArtifactId,
-        focusBoundHostId: requestedBoundHostId,
-        persistedFocus,
-        chats,
-        session: {
-          epicId,
-          chats: epicState.chats,
-          chatRecordHeads: epicState.chatRecordHeads,
-          evictedChatIds: epicState.evictedChatIds,
-          sessionHostId,
-          directory,
-        },
-      }),
-    );
+    const target = routeAutoOpenTarget({
+      agentTarget,
+      records: candidates,
+      index: indexLanding,
+      focusArtifactId: requestedArtifactId,
+      focusBoundHostId: requestedBoundHostId,
+      persistedFocus,
+      chats,
+      session: {
+        epicId,
+        chats: epicState.chats,
+        chatRecordHeads: epicState.chatRecordHeads,
+        evictedChatIds: epicState.evictedChatIds,
+        sessionHostId,
+        directory,
+      },
+    });
     // The person acted while this request was waiting, so it is theirs to lose
     // rather than ours to honour over whatever they moved to. Spend the key so
     // a later arrival of the same record cannot revive it.
@@ -1145,9 +1132,8 @@ export function useEpicRouteSynchronization(
       lastAutoOpenKey.current = key;
       return;
     }
-    // The index lane has not answered what the landing needs, or the
-    // assistant's bot is not known yet: the key stays unspent, and the answer
-    // arrives on this effect's own dependencies.
+    // The index lane has not answered what the landing needs: the key stays
+    // unspent, and the answer arrives on this effect's own dependencies.
     if (target !== null && "askFirstOpenable" in target) {
       if (target.askFirstOpenable) {
         setFirstOpenableWait((wait) =>
@@ -1185,12 +1171,7 @@ export function useEpicRouteSynchronization(
       }
       return;
     }
-    const intent = routeOpenIntent({
-      target,
-      tabId,
-      answer: agentAnswer,
-      followed: hasExplicitFocus,
-    });
+    const intent = routeOpenIntent(target, tabId, agentAnswer);
     // Otherwise the request decides again as a new open, and the key stays
     // unspent so that answer opens.
     const decision = {
@@ -1339,6 +1320,19 @@ export function useEpicRouteSynchronization(
     directory,
     census,
   ]);
+
+  // After the landing above, which opens the bot on a canvas with no layout.
+  useAssistantFixedChat({
+    tabId,
+    root: canvas.root,
+    ready: snapshotLoaded && chatRecordListAuthoritative,
+    records,
+    census,
+    handle,
+    epicId,
+    sessionHostId,
+    directory,
+  });
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
   useEffect(() => {
@@ -1591,7 +1585,6 @@ function useReconcileMovedChatTabs(input: {
   } = input;
   const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
   const canvas = useEpicCanvas(tabId);
-  const modal = useEpicCanvasStore((state) => state.modalCanvasByTabId[tabId]);
   const refetchedMoveRef = useRef<{
     epicId: string;
     keys: Set<string>;
@@ -1599,19 +1592,19 @@ function useReconcileMovedChatTabs(input: {
 
   useEffect(() => {
     const reconcile = (epicState: OpenEpicState): void => {
-      for (const latest of tabCanvases(useEpicCanvasStore.getState(), tabId)) {
-        reconcileMovedChatTabsInCanvas({
-          epicId,
-          canvas: latest,
-          epicState,
-          viewerUserId,
-          cloudChats,
-          cloudChatsFetching,
-          refetchCloudChats,
-          armChats,
-          refetchedMoveRef,
-        });
-      }
+      const latestCanvas =
+        useEpicCanvasStore.getState().canvasByTabId[tabId] ?? canvas;
+      reconcileMovedChatTabsInCanvas({
+        epicId,
+        canvas: latestCanvas,
+        epicState,
+        viewerUserId,
+        cloudChats,
+        cloudChatsFetching,
+        refetchCloudChats,
+        armChats,
+        refetchedMoveRef,
+      });
     };
     reconcile(handle.store.getState());
     return handle.store.subscribe((state, previous) => {
@@ -1627,7 +1620,6 @@ function useReconcileMovedChatTabs(input: {
     tabId,
     handle,
     canvas,
-    modal,
     viewerUserId,
     cloudChats,
     cloudChatsFetching,
@@ -1985,7 +1977,6 @@ function holdForLandingBotTabs(args: {
   readonly landingAwaitsFirstRecords: boolean;
   readonly chatRecordsAnswered: boolean;
   readonly chatRecordListFailed: boolean;
-  readonly epicId: string;
   readonly tabId: string;
   readonly handle: OpenEpicStoreHandle;
   readonly session: Omit<LandingSession, keyof LandingChatRecords>;
@@ -1994,27 +1985,7 @@ function holdForLandingBotTabs(args: {
   if (args.hasExplicitFocus || !args.landingAwaitsFirstRecords) return false;
   if (args.chatRecordListFailed) return false;
   if (!args.chatRecordsAnswered) return true;
-  const epicState = args.handle.store.getState();
-  const session = {
-    ...args.session,
-    chats: epicState.chats,
-    chatRecordHeads: epicState.chatRecordHeads,
-    evictedChatIds: epicState.evictedChatIds,
-  };
-  // In a pool-served task a bot opens as the landing opens any chat there:
-  // its published copy while its owner is not live here.
-  const nodes = landingBotTiles({
-    taskId: args.epicId,
-    chats: landingChoosableChats(epicState, args.session.sessionHostId),
-    census: taskChatCensus(epicState),
-    sessionHostId: args.handle.hostId,
-  }).map(
-    (node) =>
-      poolChatLandingTileRef(
-        { id: node.id, type: node.type, name: node.name, hostId: node.hostId },
-        session,
-      ) ?? node,
-  );
+  const nodes = landingBotNodes(args.handle, args.session);
   if (nodes.length === 0) return false;
   const canvasStore = useEpicCanvasStore.getState();
   const before = canvasStore.canvasByTabId[args.tabId];
@@ -2027,6 +1998,36 @@ function holdForLandingBotTabs(args: {
   if (before === after) return false;
   args.spendKey();
   return true;
+}
+
+/**
+ * The bot chats a landing opens. In a pool-served task a bot opens as the
+ * landing opens any chat there: its published copy while its owner is not live
+ * here.
+ */
+function landingBotNodes(
+  handle: OpenEpicStoreHandle,
+  lane: Omit<LandingSession, keyof LandingChatRecords>,
+): ReadonlyArray<EpicCanvasTileRef> {
+  const epicState = handle.store.getState();
+  const session = {
+    ...lane,
+    chats: epicState.chats,
+    chatRecordHeads: epicState.chatRecordHeads,
+    evictedChatIds: epicState.evictedChatIds,
+  };
+  return landingBotTiles({
+    taskId: lane.epicId,
+    chats: landingChoosableChats(epicState, lane.sessionHostId),
+    census: taskChatCensus(epicState),
+    sessionHostId: handle.hostId,
+  }).map(
+    (node) =>
+      poolChatLandingTileRef(
+        { id: node.id, type: node.type, name: node.name, hostId: node.hostId },
+        session,
+      ) ?? node,
+  );
 }
 
 /**
@@ -2138,6 +2139,58 @@ function useLegacyTaskPaneRoles(args: {
       }),
     );
   }, [handle, ready, records, root, tabId, census]);
+}
+
+/**
+ * Keeps the chat of the assistant's bot in its canvas's fixed pane
+ * (`withFixedChatPane`), whatever the canvas held when the task's agent records
+ * named that bot. Every other task's canvas is left alone.
+ */
+function useAssistantFixedChat(args: {
+  readonly tabId: string;
+  readonly root: TileLayoutNode | null;
+  readonly ready: boolean;
+  /** Read again when they change: a bot can be named, or replaced, later. */
+  readonly records: ReadonlyArray<AutoOpenRecord>;
+  readonly census: TaskChatCensus;
+  readonly handle: OpenEpicStoreHandle;
+  readonly epicId: string;
+  readonly sessionHostId: string | null;
+  readonly directory: LandingSession["directory"];
+}): void {
+  const { tabId, root, ready, records, census, handle } = args;
+  const { epicId, sessionHostId, directory } = args;
+  const assistantTask = useIsAssistantTask(epicId);
+  useEffect(() => {
+    if (!assistantTask || !ready) return;
+    const bot = landingBotNodes(handle, {
+      epicId,
+      sessionHostId,
+      directory,
+    }).at(0);
+    if (bot === undefined) return;
+    const epicState = handle.store.getState();
+    useEpicCanvasStore
+      .getState()
+      .fixChatPaneInTab(
+        tabId,
+        bot,
+        (chatId) =>
+          isSettledBotChat(chatId, epicState) &&
+          epicState.chats.byId[chatId].archivedAt === null,
+      );
+  }, [
+    assistantTask,
+    ready,
+    root,
+    records,
+    census,
+    handle,
+    tabId,
+    epicId,
+    sessionHostId,
+    directory,
+  ]);
 }
 
 /**
@@ -2940,62 +2993,13 @@ function routeAutoOpenTarget(args: {
   return landingTileRef(landing, args.session);
 }
 
-/** Shows the comment a route names: on its artifact, or in the task's panel. */
-function showRoutedComment(args: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly artifactId: string;
-  readonly threadId: string;
-  readonly inPlace: boolean;
-}): void {
-  const { epicId, tabId, artifactId, threadId, inPlace } = args;
-  if (!inPlace) {
-    useLeftPanelStore.getState().revealCommentsPanel(tabId);
-    if (usesModalTaskPanel(tabId)) {
-      useLeftPanelStore.getState().setActivePanelId(tabId, "comments");
-      useMobileTaskPanelStore.getState().setOpen(tabId, true);
-    } else {
-      useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, "comments");
-    }
-  }
-  useCommentThreadsStore.getState().setActiveThread(epicId, threadId);
-  if (inPlace) {
-    useCommentThreadsStore.getState().setFlashThread(epicId, threadId);
-    requestCommentThreadAnchorReveal(epicId, artifactId, threadId);
-  }
-}
-
-/**
- * The target, held back while it is a chat of the assistant's task and the
- * task's bot is not known: it opens as the screen itself, or over it.
- */
-function heldForAssistantBot(
-  epicId: string,
-  target: EpicCanvasTileRef | AutoOpenAwaitingIndex | null,
-): EpicCanvasTileRef | AutoOpenAwaitingIndex | null {
-  if (target === null || "askFirstOpenable" in target) return target;
-  const waits =
-    target.type === "chat" &&
-    epicId === readAssistantTaskId() &&
-    assistantChatRole(epicId, target.id) === "unknown";
-  return waits ? { kind: "awaiting-index", askFirstOpenable: false } : target;
-}
-
-/**
- * The route's open, carrying the owner an agent answer verified, and whether
- * the route asked for the target by name.
- */
-function routeOpenIntent(args: {
-  readonly target: EpicCanvasTileRef;
-  readonly tabId: string;
-  readonly answer: AgentFocusOpen | null;
-  readonly followed: boolean;
-}): TileOpenIntent {
-  const { target, tabId, answer, followed } = args;
-  const intent = {
-    ...tileIntent(target, { tabId }, "single", "deep_link"),
-    followed,
-  };
+/** The route's open, carrying the owner an agent answer verified. */
+function routeOpenIntent(
+  target: EpicCanvasTileRef,
+  tabId: string,
+  answer: AgentFocusOpen | null,
+): TileOpenIntent {
+  const intent = tileIntent(target, { tabId }, "single", "deep_link");
   return answer === null
     ? intent
     : { ...intent, addressOwnerUserId: answer.ownerUserId };
@@ -3158,7 +3162,7 @@ function mayKeepRouteFocus(intent: TileOpenIntent, tabId: string): boolean {
   if (authority === undefined) return true;
   const existing = openTileExistingInstanceId(intent);
   const state = useEpicCanvasStore.getState();
-  const canvas = canvasOfChat(state, tabId, authority.address.chatId);
+  const canvas = state.canvasByTabId[tabId];
   return (
     existing !== null &&
     canvas !== undefined &&
@@ -3202,7 +3206,7 @@ function withRoutePlacementAuthority(
         if (answer.joinConnection)
           return placement.kind === "created" && listed === "same";
         if (placement.kind === "created") return !listedRefusesNewOpen(listed);
-        const canvas = canvasOfChat(state, tabId, answer.target.id);
+        const canvas = state.canvasByTabId[tabId];
         return (
           listed === "same" &&
           canvas !== undefined &&

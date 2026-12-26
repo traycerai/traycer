@@ -24,6 +24,7 @@ export interface PendingLandingReturnRecord {
   /** `null`: the draft keeps no sandbox (a confirmed marked send's own choice). */
   readonly target: StagedSandboxTarget | null;
   readonly clientRequestId: string | null;
+  readonly createTaskId?: string | null;
   readonly landingSource?: PendingLandingSourceRef;
   readonly raw: Readonly<Record<string, unknown>>;
 }
@@ -198,6 +199,7 @@ function observationAdmitted(raw: PreferenceFieldRecord): boolean {
 function returnDestination(destination: PreferenceFieldValue): {
   readonly target: StagedSandboxTarget | null;
   readonly clientRequestId: string | null;
+  readonly createTaskId?: string | null;
 } | null {
   if (destination === null) return { target: null, clientRequestId: null };
   if (!isFieldRecord(destination)) return null;
@@ -215,7 +217,15 @@ function returnDestination(destination: PreferenceFieldValue): {
     (target.kind === "existing" && clientRequestId !== null)
   )
     return null;
-  return { target, clientRequestId };
+  if (!Object.hasOwn(destination, "createTaskId"))
+    return { target, clientRequestId };
+  const { createTaskId } = destination;
+  if (
+    clientRequestId === null ||
+    (createTaskId !== null && !nonBlank(createTaskId))
+  )
+    return null;
+  return { target, clientRequestId, createTaskId };
 }
 
 /**
@@ -236,7 +246,12 @@ function markedReturnFieldsAdmitted(
     if (!marked) return false;
   } else if (
     !isFieldRecord(destination) ||
-    !exactKeys(destination, ["target", "clientRequestId"])
+    !exactKeys(
+      destination,
+      Object.hasOwn(destination, "createTaskId")
+        ? ["target", "clientRequestId", "createTaskId"]
+        : ["target", "clientRequestId"],
+    )
   ) {
     return false;
   }

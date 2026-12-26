@@ -55,7 +55,6 @@ import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import { OfficeSeatBook } from "@/lib/comm-graph/office/office-seat-book";
 import type { OfficeSeatWant } from "@/lib/comm-graph/office/office-seat-book";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
-import { officeArchivedByHost } from "@/lib/comm-graph/office/office-population";
 import {
   officeTruncateLabel,
   OFFICE_MAX_LABEL_CHARS,
@@ -1550,7 +1549,6 @@ const NO_OCCUPANCY: ReadonlyMap<string, string> = new Map();
 
 /** An office with no floor plan yet counts nothing, in either half. */
 const NO_ROOM_COUNTS: ReadonlyMap<string, number> = new Map();
-const NO_HOST_COUNTS: ReadonlyMap<string | null, number> = new Map();
 
 /**
  * What a painter is told about a reserve seat standing empty. Shared rather
@@ -1746,17 +1744,6 @@ export class OfficeScene {
   private synced = false;
   /** Archived AS OF the cursor at the last sync; the walk-out reads changes. */
   private archivedIds: ReadonlySet<string> = new Set<string>();
-  /**
-   * What each building's archive sign says, folded once per sync.
-   *
-   * Per sync rather than per frame because both its inputs - the partition and
-   * the statuses - move only here, and a thousand-agent epic would otherwise
-   * walk its whole membership thirty times a second to letter two signs.
-   */
-  private archivedByHost: ReadonlyMap<string | null, number> = new Map<
-    string | null,
-    number
-  >();
   /** Archived agents whose character has already walked out; their desk is sheeted. */
   private readonly departedIds = new Set<string>();
   /** Agents un-archived by a scrub back, which walk in again on this sync. */
@@ -1957,19 +1944,6 @@ export class OfficeScene {
     this.clockMs = input.clockMs;
     this.pulse = input.pulse;
     this.partition = input.partition;
-    // The archive's counter, taken here because this is where every part of it
-    // arrives. Not from the walk-outs: a floor opened at a cursor where
-    // three hundred records were already archived has watched nobody leave.
-    // And not from `statusById` either - that says how a desk is PAINTED, and
-    // an archived agent carrying a failure or an unanswered request is painted
-    // something else. It reads the archive moment, the same predicate
-    // `archivedAsOf` below departs a character on.
-    this.archivedByHost = officeArchivedByHost({
-      partition: input.partition,
-      agents: input.agents,
-      visibleAgentIds: input.visibleAgentIds,
-      cursorMs: input.cursorMs,
-    });
     this.activityById = input.activityById;
     this.viewport = input.viewport;
     this.agentById = new Map(input.agents.map((agent) => [agent.id, agent]));
@@ -2233,8 +2207,7 @@ export class OfficeScene {
   }
 
   /**
-   * WHAT THE CIVIC SIGNS COUNT right now: each room's taken seats, and each
-   * building's archived records.
+   * WHAT THE CIVIC SIGNS COUNT right now: each room's taken seats.
    *
    * The scene answers it because the scene owns the seat book, and the book is
    * the only thing that knows a bed is spoken for - a plan knows how many beds
@@ -2246,7 +2219,7 @@ export class OfficeScene {
   civicTally(): OfficeCivicTally {
     const layout = this.layoutOrNull;
     if (layout === null) {
-      return { occupiedByRoom: NO_ROOM_COUNTS, archivedByHost: NO_HOST_COUNTS };
+      return { occupiedByRoom: NO_ROOM_COUNTS };
     }
     const occupiedByRoom = new Map<string, number>();
     for (const floor of layout.floors) {
@@ -2258,7 +2231,7 @@ export class OfficeScene {
         if (taken > 0) occupiedByRoom.set(room.civicRoomId, taken);
       }
     }
-    return { occupiedByRoom, archivedByHost: this.archivedByHost };
+    return { occupiedByRoom };
   }
 
   /**
@@ -2782,9 +2755,9 @@ export class OfficeScene {
    * storey where that storey has one, ELSE ANY ARCHIVE IN ITS OWN BUILDING, and
    * through the storey's own entrance only where its building has none at all.
    *
-   * The archive is a door with a counter rather than a room somebody sits
-   * in, so walking into it is the whole of being archived. Every view that plans
-   * no civic rooms keeps the entrance, which is what it always used.
+   * The archive is a door rather than a room somebody sits in, so walking into
+   * it is the whole of being archived. Every view that plans no civic rooms
+   * keeps the entrance, which is what it always used.
    *
    * FLOOR, THEN BUILDING - the same sentence `seatPoolAdmits` reads for a civic
    * seat, and for the same reason. `floors` is one entry per STOREY in the

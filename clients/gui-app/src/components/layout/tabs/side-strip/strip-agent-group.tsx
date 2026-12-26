@@ -171,17 +171,22 @@ function OpenAgentRow(props: {
 }): ReactNode {
   const { epicId, tabId, active, agent, prompt, onNeedsYou } = props;
   const refs = useMemo(
-    () => [{ epicId, agentId: agent.id }],
-    [epicId, agent.id],
+    () => [
+      { epicId, agentId: agent.id },
+      { epicId, agentId: agent.openId },
+    ],
+    [epicId, agent.id, agent.openId],
   );
-  const [live] = useRegisteredEpicLiveAgents(refs);
+  const [live, opened] = useRegisteredEpicLiveAgents(refs);
+  // The row opens its waiting worker, under that worker's own name and host.
+  const opensOwn = agent.openId === agent.id;
   const sessionHostId = useRegisteredEpicSessionHostId(epicId);
   const openRef = useChatRowOpenRef({
     epicId,
-    nodeId: agent.id,
-    nodeName: agent.title ?? "",
-    ownerHostId: live?.hostId ?? null,
-    ownerUserId: live?.userId ?? null,
+    nodeId: agent.openId,
+    nodeName: (opensOwn ? agent.title : opened?.title) ?? "",
+    ownerHostId: opened?.hostId ?? null,
+    ownerUserId: opened?.userId ?? null,
     sessionHostId,
   });
   const { openTile } = useEpicTileNavigation();
