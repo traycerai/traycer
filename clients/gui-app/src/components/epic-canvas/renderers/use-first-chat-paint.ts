@@ -6,10 +6,10 @@ import { TranscriptShownContext } from "@/components/chat/transcript-shown-conte
 import { useLiveTranscript } from "@/components/epic-canvas/surface-host/opening-record";
 import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 
-function firstLayout() {
+function firstLayout(alreadyShown: boolean) {
   const listeners = new Set<() => void>();
   let laidOut = false;
-  let presented = false;
+  let presented = alreadyShown;
   let pending = 0;
   function notify(): void {
     listeners.forEach((listener) => listener());
@@ -55,6 +55,7 @@ function firstLayout() {
  * nor a change of model can cover an already visible conversation.
  */
 export function useFirstChatPaint(input: {
+  readonly canResume: () => boolean;
   readonly loaded: boolean;
   readonly opening: boolean;
   readonly dock: MeasuredElement;
@@ -63,7 +64,8 @@ export function useFirstChatPaint(input: {
   const { loaded, opening, dock, transcript } = input;
   const inherited = use(TranscriptShownContext);
   const [, listener] = useLiveTranscript();
-  const [layout] = useState(firstLayout);
+  // Sample once, before a child can measure rows behind this mount's cover.
+  const [layout] = useState(() => firstLayout(loaded && input.canResume()));
   const status = useSyncExternalStore(
     layout.subscribe,
     layout.status,

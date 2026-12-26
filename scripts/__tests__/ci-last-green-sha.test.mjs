@@ -99,6 +99,8 @@ beforeAll(() => {
   writeFileSync(join(bin, "gh"), GH_STUB);
   chmodSync(join(bin, "gh"), 0o755);
   git("init", "-q", "-b", "main");
+  git("config", "maintenance.auto", "false");
+  git("config", "gc.auto", "0");
   commits = [];
   for (let n = 1; n <= 5; n += 1) {
     git("commit", "-q", "--allow-empty", "-m", `c${n}`);
