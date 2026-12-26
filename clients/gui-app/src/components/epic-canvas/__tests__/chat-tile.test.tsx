@@ -8045,12 +8045,44 @@ describe("<ChatTile />", () => {
     expect(chatHarness.sent).toHaveLength(0);
   });
 
-  it("restores the foreign-owner line and Clone when a computer serves the pool read", async () => {
+  it("says whose bot it is while neither the task's chat list nor the environment list has answered", async () => {
+    harness.teardown();
+    chatHarness.teardown();
+    harness.install(null, "editor");
+    chatHarness.installDeferred();
+    const { taskTransport } = mountColdPoolTask();
+    renderChatTileWithNode({ ...CHAT_ARTIFACT, ownerUserId: "owner-2" });
+    await completePoolTask(taskTransport);
+    await advanceLegendListTime(0);
+    act(() => {
+      chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+      chatHarness
+        .callbacks()
+        .onWindowedSnapshot(poolWindowedSnapshot({ ownerUserId: "owner-2" }));
+    });
+
+    expect(screen.getByTestId("chat-tile").textContent).toContain(
+      "This bot belongs to",
+    );
+  });
+
+  it("keeps the foreign-owner line when a computer takes over from Traycer cloud, and offers Clone", async () => {
     const servingHostId = "other-serving-computer";
     const servingEntry = remoteEntry(servingHostId, null);
     poolComposerActionsTestState.directoryEntry = servingEntry;
     taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    cloudChatListTestState.rowOverrides.set(CHAT_ARTIFACT.id, {
+      identity: {
+        taskId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        ownerUserId: "owner-2",
+      },
+      isOwnedByViewer: false,
+      chatKind: "bot",
+      headSha256: "a".repeat(64),
+      publishedAt: new Date(2026, 11, 25, 16, 30).getTime(),
+    });
     harness.teardown();
     chatHarness.teardown();
     harness.install(null, "editor");
@@ -8078,6 +8110,13 @@ describe("<ChatTile />", () => {
       .listHandles()
       .find((handle) => handle.servingHostId === POOL_HOST_ID);
     expect(poolHandle).toBeDefined();
+    // Nothing but Traycer cloud serves the app yet.
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("chat-tile").textContent).toMatch(
+      /This bot belongs to .+ — showing the last published copy\. Published Dec 25, 4:30 PM\./,
+    );
 
     act(() => {
       authority.publishFleet(
@@ -8105,7 +8144,7 @@ describe("<ChatTile />", () => {
     expect(screen.getByText("Windowed pool message")).toBeTruthy();
     expectPoolActionsAbsent();
     expect(screen.getByTestId("chat-tile").textContent).toContain(
-      "This agent belongs to Ada Lovelace — showing the last published copy.",
+      "This bot belongs to Ada Lovelace — showing the last published copy. Published Dec 25, 4:30 PM.",
     );
     expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });
@@ -8365,7 +8404,7 @@ describe("<ChatTile />", () => {
     expect(screen.getByText("Windowed pool message")).toBeTruthy();
     expect(
       screen.getByText(
-        "This agent lives on Test host, which is offline — showing the last published copy. Sending resumes when that host is back.",
+        "This bot lives on Test host, which is offline — showing the last published copy. Sending resumes when that host is back.",
       ),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
