@@ -44,6 +44,7 @@ import {
   type TableValue,
 } from "../table-values";
 import {
+  ACME_OWNER,
   EVERYWHERE,
   HOTFIX_BOT,
   HOTFIX_TASK,
@@ -150,7 +151,7 @@ const REPOSITORY = {
   home: "traycer",
 } as const;
 
-/** A team with skills on its environment, Everywhere, one task and bots of two tasks. */
+/** A team with skills on its environment, everyone, one task and bots of two tasks. */
 function teamWorld(): ListedSkill[] {
   return [
     skillOn(TEAM_OWNER, "whole-env", [WHOLE_ENVIRONMENT]),
@@ -168,7 +169,7 @@ function teamWorld(): ListedSkill[] {
 }
 
 describe("what the columns' filters offer", () => {
-  it("offers the whole environment, Everywhere, then each task by name with its bots, one with no skill of its own included", () => {
+  it("offers the whole environment, everyone, then each task by name with its bots, one with no skill of its own included", () => {
     const table = tableIn(TEAM_ENVIRONMENT, teamWorld(), TRAYCER_SKILLS);
 
     expect(
@@ -178,7 +179,7 @@ describe("what the columns' filters offer", () => {
       ]),
     ).toEqual([
       ["All of traycerai", []],
-      ["Everywhere", []],
+      ["traycerai and Personal", []],
       ["Hotfix", ["Hotfix bot"]],
       ["Release 2.1", ["Docs bot", "Release bot"]],
     ]);
@@ -239,7 +240,12 @@ describe("ticking", () => {
 
   it("takes any ticked value of a column, and needs both columns and the search to match", () => {
     const table = tableOf(teamWorld());
-    const who = ticking(table, "who", "All of traycerai", "Everywhere");
+    const who = ticking(
+      table,
+      "who",
+      "All of traycerai",
+      "traycerai and Personal",
+    );
 
     expect(namesLeft(table, "", { who })).toEqual([
       "everywhere",
@@ -270,7 +276,7 @@ describe("ticking", () => {
 
     // Under the repository tick alone, then under the environment tick alone.
     expect(count("who", "All of traycerai", "")).toBe(1);
-    expect(count("who", "Everywhere", "")).toBe(0);
+    expect(count("who", "traycerai and Personal", "")).toBe(0);
     expect(count("source", "Made here", "")).toBe(1);
     expect(count("source", "acme/skills", "")).toBe(1);
     expect(count("source", "acme/skills", "whole")).toBe(0);
@@ -389,7 +395,7 @@ describe("sorting", () => {
     ]);
   });
 
-  it("sorts who gets it by a skill's widest place: Everywhere, the whole environment, tasks, then bots", () => {
+  it("sorts who gets it by a skill's widest place: everyone, the whole environment, tasks, then bots", () => {
     const on = (name: string, minutes: number, places: readonly Place[]) =>
       skillWithCopy(TEAM_OWNER, name, {
         places,
@@ -484,7 +490,7 @@ describe("a task or bot the person may not open", () => {
       ]),
     ).toEqual([
       ["All of traycerai", []],
-      ["Everywhere", []],
+      ["traycerai and Personal", []],
       ["Release 2.1", ["A bot"]],
       ["A task", []],
     ]);
@@ -501,7 +507,7 @@ describe("headings", () => {
     );
   }
 
-  it("heads who gets it with Everywhere last, a task over its bots' skills, and a skill under each of its places", () => {
+  it("heads who gets it with everyone last, a task over its bots' skills, and a skill under each of its places", () => {
     const table = tableOf([
       skillOn(TEAM_OWNER, "everywhere", [EVERYWHERE]),
       skillOn(TEAM_OWNER, "whole-env", [WHOLE_ENVIRONMENT]),
@@ -513,7 +519,7 @@ describe("headings", () => {
       ["All of traycerai", null, ["whole-env"]],
       ["Hotfix", null, ["two-tasks"]],
       ["Release 2.1", null, ["release-own", "two-tasks"]],
-      ["Everywhere", null, ["everywhere"]],
+      ["traycerai and Personal", null, ["everywhere"]],
     ]);
   });
 
@@ -658,7 +664,7 @@ describe("Personal", () => {
 
     expect(table.values.who.map((value) => value.label)).toEqual([
       "All of Personal",
-      "Everywhere",
+      "traycerai and Personal",
     ]);
     expect(table.values.source.map((value) => value.label)).toEqual([
       "Made here",
@@ -670,6 +676,52 @@ describe("Personal", () => {
         source: ticking(table, "source", "traycerai"),
       }),
     ).toEqual(["from-the-team"]);
+  });
+});
+
+describe("Personal in two teams", () => {
+  const inPersonal = (skills: readonly ListedSkill[]) =>
+    tableIn(PERSONAL_ENVIRONMENT, skills, []);
+  const myNotes = skillOn(PERSONAL_OWNER, "my-notes", [WHOLE_ENVIRONMENT]);
+
+  it("offers and heads what each team gives everyone by its name, each with its own skills and count, and only where a skill has it", () => {
+    const table = inPersonal([
+      myNotes,
+      skillOn(TEAM_OWNER, "theirs", [EVERYWHERE]),
+      skillOn(ACME_OWNER, "acme-deploy", [EVERYWHERE]),
+      skillOn(ACME_OWNER, "acme-review", [EVERYWHERE]),
+    ]);
+    const filter = filterColumns(table, OPENING_VIEW, () => undefined).find(
+      ({ id }) => id === "who",
+    );
+    const counted = (label: string) =>
+      filter?.countOf(valueOf(table, "who", label));
+
+    expect(table.values.who.map((value) => value.label)).toEqual([
+      "All of Personal",
+      "Acme and Personal",
+      "traycerai and Personal",
+    ]);
+    expect(counted("Acme and Personal")).toBe(2);
+    expect(counted("traycerai and Personal")).toBe(1);
+    expect(
+      namesLeft(table, "", {
+        who: ticking(table, "who", "Acme and Personal"),
+      }),
+    ).toEqual(["acme-deploy", "acme-review"]);
+    expect(
+      groupedRows(table, table.rows, "who", NO_TICKS).map(({ value, rows }) => [
+        value.label,
+        names(rows),
+      ]),
+    ).toEqual([
+      ["All of Personal", ["my-notes"]],
+      ["Acme and Personal", ["acme-deploy", "acme-review"]],
+      ["traycerai and Personal", ["theirs"]],
+    ]);
+    expect(
+      inPersonal([myNotes]).values.who.map((value) => value.label),
+    ).toEqual(["All of Personal"]);
   });
 });
 
@@ -725,7 +777,7 @@ describe("one bot's table", () => {
         .toSorted(),
     ).toEqual([
       ["environments", "traycerai"],
-      ["everywhere", "Everywhere"],
+      ["everywhere", "traycerai and Personal"],
       ["own", "Own"],
       ["own-and-wider", "Own"],
       ["tasks", "Release 2.1"],
@@ -733,7 +785,7 @@ describe("one bot's table", () => {
     ]);
   });
 
-  it("offers its own, its task, the environment and Everywhere in that order, and no level without a skill", () => {
+  it("offers its own, its task, the environment and everyone in that order, and no level without a skill", () => {
     const offered = (skills: readonly ListedSkill[]) =>
       botTable(skills, []).values.from.map((value) => value.label);
 
@@ -741,11 +793,11 @@ describe("one bot's table", () => {
       "Own",
       "Release 2.1",
       "traycerai",
-      "Everywhere",
+      "traycerai and Personal",
     ]);
     expect(offered([...levels().slice(2), ...elsewhere()])).toEqual([
       "traycerai",
-      "Everywhere",
+      "traycerai and Personal",
     ]);
   });
 
@@ -767,7 +819,7 @@ describe("one bot's table", () => {
   const named = (id: string, places: readonly Place[]) =>
     skillWithCopy(TEAM_OWNER, id, { name: "review", places });
 
-  it("marks every one of a name but the nearest: its own, then its task's, the environment's, Everywhere's and last Traycer's, as the store decides it", () => {
+  it("marks every one of a name but the nearest: its own, then its task's, the environment's, everyone's and last Traycer's, as the store decides it", () => {
     const own = named("own", [releaseBot]);
     const tasks = named("tasks", [RELEASE_TASK]);
     const environments = named("environments", [WHOLE_ENVIRONMENT]);
@@ -814,7 +866,7 @@ describe("one bot's table", () => {
     ).toEqual(["a-first", "b-second, not in use for a-first"]);
   });
 
-  it("sorts nearest first, Traycer's among the environment's and so over Everywhere's, newest first within a level both ways", () => {
+  it("sorts nearest first, Traycer's among the environment's and so over everyone's, newest first within a level both ways", () => {
     const at = (name: string, place: Place, minutes: number) =>
       skillWithCopy(TEAM_OWNER, name, {
         places: [place],
@@ -865,7 +917,7 @@ describe("one bot's table", () => {
     expect(press(press(byName, "name"), "name")).toEqual(NEAREST_FIRST);
   });
 
-  it("starts the environment's and Everywhere's headings folded, unless ticked, and its own and its task's open", () => {
+  it("starts the environment's and everyone's headings folded, unless ticked, and its own and its task's open", () => {
     const table = botTable(levels(), []);
     const groups = groupedRows(table, table.rows, "from", NO_TICKS);
     const folded = (ticks: SkillTicks) =>
@@ -875,9 +927,12 @@ describe("one bot's table", () => {
         )
         .map((group) => group.value.label);
 
-    expect(folded(NO_TICKS)).toEqual(["traycerai", "Everywhere"]);
+    expect(folded(NO_TICKS)).toEqual(["traycerai", "traycerai and Personal"]);
     expect(
-      folded({ ...NO_TICKS, from: ticking(table, "from", "Everywhere") }),
+      folded({
+        ...NO_TICKS,
+        from: ticking(table, "from", "traycerai and Personal"),
+      }),
     ).toEqual(["traycerai"]);
   });
 });

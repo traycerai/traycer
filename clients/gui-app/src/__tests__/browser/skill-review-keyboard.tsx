@@ -34,9 +34,11 @@ import { createPageQueryClient } from "./page-query-client";
  * is accepted only through "Replace & accept". The store settles whatever it is
  * asked to.
  *
- * A fourth skill, `runbook`, has nothing waiting, so its dialog offers "Applies
- * to", with one bot to narrow it to. After the window event `hold-writes`, a
- * write is answered only once `answer-writes` is sent.
+ * A fourth skill, `runbook`, has nothing waiting, so its dialog offers "Who gets
+ * it", with two bots to narrow it to. After the window event `hold-writes`, a
+ * write is answered only once `answer-writes` is sent; `hold-places` and
+ * `answer-places` do the same for a search of those bots, whose words, as last
+ * asked, stand on `<body data-places-asked>`.
  *
  * SIGN-IN IS FAKED: the window's real `AuthService` is signed in with a token
  * the fixture's runner host accepts, and the runner host answers the store.
@@ -117,13 +119,30 @@ function listedSkill(waiting: Waiting) {
   };
 }
 
-/** The one bot the search of places finds. */
 const RELEASE_BOT = {
   kind: "bot",
   taskId: "task-release",
   chatId: "chat-release",
   name: "Release bot",
 } as const;
+
+const REVIEW_BOT = {
+  kind: "bot",
+  taskId: "task-review",
+  chatId: "chat-review",
+  name: "Review bot",
+} as const;
+
+/** A search of places: the bots whose name holds the words asked. */
+function placesAnswer(body: object): object {
+  const words = "query" in body ? String(body.query) : "";
+  return {
+    rows: [RELEASE_BOT, REVIEW_BOT]
+      .filter((bot) => bot.name.toLowerCase().includes(words))
+      .map((bot) => ({ ...bot, environment: ENVIRONMENT })),
+    nextCursor: null,
+  };
+}
 
 /** Where `runbook` applies, and the version that says so; a write moves both. */
 let runbookPlaces: readonly object[] = PLACES;
@@ -196,11 +215,7 @@ function answerTo(route: SkillsRoute, body: object): object {
       ? versionOf(version, "runbook")
       : (VERSIONS.get(version) ?? {});
   }
-  if (route === "places")
-    return {
-      rows: [{ ...RELEASE_BOT, environment: ENVIRONMENT }],
-      nextCursor: null,
-    };
+  if (route === "places") return placesAnswer(body);
   if (route === "files" && "sha256" in body && Array.isArray(body.sha256))
     return {
       files: body.sha256.map((sha) => ({
@@ -221,15 +236,21 @@ const fixtureUser = createAuthenticatedUserFixture({
   user: { ...baseUser.user, id: VIEWER_ID },
 });
 
-/** While set, a write waits for it before it is answered. */
-let heldWrites: PromiseWithResolvers<void> | null = null;
-window.addEventListener("hold-writes", () => {
-  heldWrites = Promise.withResolvers<void>();
-});
-window.addEventListener("answer-writes", () => {
-  heldWrites?.resolve();
-  heldWrites = null;
-});
+/** While a route is held, a request to it waits for this before its answer. */
+const held = new Map<SkillsRoute, PromiseWithResolvers<void>>();
+
+/** `hold-<name>` holds `route`, and `answer-<name>` answers what it holds. */
+function holdable(route: SkillsRoute, name: string): void {
+  window.addEventListener(`hold-${name}`, () => {
+    held.set(route, Promise.withResolvers<void>());
+  });
+  window.addEventListener(`answer-${name}`, () => {
+    held.get(route)?.resolve();
+    held.delete(route);
+  });
+}
+holdable("write", "writes");
+holdable("places", "places");
 
 /** A runner host that accepts the fixture's sign-in and serves the store. */
 class StoreRunnerHost extends MockRunnerHost {
@@ -246,8 +267,9 @@ class StoreRunnerHost extends MockRunnerHost {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult> {
-    const held = route === "write" ? heldWrites?.promise : undefined;
-    return Promise.resolve(held).then(() => ({
+    if (route === "places" && "query" in body)
+      document.body.dataset.placesAsked = String(body.query);
+    return Promise.resolve(held.get(route)?.promise).then(() => ({
       kind: "answered" as const,
       status: 200,
       text: JSON.stringify(answerTo(route, body)),

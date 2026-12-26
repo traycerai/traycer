@@ -229,7 +229,6 @@ export interface IDeviceDictationHost {
 export type VisibleScreenKind =
   | "sign_in"
   | "onboarding"
-  | "home"
   | "new_task"
   | "task_history"
   | "tracy"

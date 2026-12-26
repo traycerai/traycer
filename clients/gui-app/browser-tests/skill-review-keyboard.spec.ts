@@ -1,13 +1,18 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A window that closes over Needs approval leaves the keyboard somewhere on the
 // page, never on the Settings window as a whole. The real `SkillsPage` is
 // mounted inside a modal window by the `skill-review-keyboard` fixture, over
 // three waiting changes, listed oldest first: `alpha`, `bravo` and
 // `imported-notes`. A fourth skill, `runbook`, has nothing waiting: the keyboard
-// stays on its "Applies to" while a change of it is written.
+// stays on its "Who gets it" while a change of it is written. In the panel that
+// opens, the rows of the search before take neither the keyboard nor a press
+// until what is typed is answered.
+
+/** What the picker that the "Who gets it" button opens is called. */
+const PICKER_NAME = "Who gets it";
 
 async function openNeedsApproval(page: Page): Promise<Locator> {
   await page.goto(fixture("skill-review-keyboard"));
@@ -94,17 +99,22 @@ test("is on the review itself once it steps to the next change, and on the Needs
   ).toBeFocused();
 });
 
-/** Opens `runbook` from the Shared tab; the "Applies to" button of its dialog. */
+/** Opens `runbook` from the Shared tab; the "Who gets it" button of its dialog. */
 async function openAppliesTo(page: Page): Promise<Locator> {
   await page.goto(fixture("skill-review-keyboard"));
   await page.getByRole("button", { name: "runbook", exact: true }).click();
   return page
     .getByRole("dialog", { name: "runbook" })
-    .getByRole("button", { name: /^Applies to/ });
+    .getByRole("button", { name: /^Who gets it/ });
 }
 
 for (const change of [
-  { way: "wider", box: "Everywhere", asks: false, says: "Everywhere" },
+  {
+    way: "wider",
+    box: "Acme and Personal",
+    asks: false,
+    says: "Acme and Personal",
+  },
   {
     way: "narrower, through the question",
     box: "Release bot",
@@ -112,14 +122,14 @@ for (const change of [
     says: "Only Release bot",
   },
 ]) {
-  test(`is on "Applies to" while it is set ${change.way}, and once that is written`, async ({
+  test(`is on "Who gets it" while it is set ${change.way}, and once that is written`, async ({
     page,
   }) => {
     const appliesTo = await openAppliesTo(page);
     await page.evaluate(() => window.dispatchEvent(new Event("hold-writes")));
 
     await press(page, appliesTo);
-    const panel = page.getByRole("dialog", { name: "Applies to" });
+    const panel = page.getByRole("dialog", { name: PICKER_NAME });
     await panel.getByRole("checkbox", { name: change.box }).focus();
     await page.keyboard.press("Space");
     await press(page, panel.getByRole("button", { name: "Apply" }));
@@ -143,7 +153,7 @@ for (const change of [
   });
 }
 
-test('is on "Applies to" when that is written while its panel is still closing', async ({
+test('is on "Who gets it" when that is written while its panel is still closing', async ({
   page,
 }) => {
   const appliesTo = await openAppliesTo(page);
@@ -156,8 +166,8 @@ test('is on "Applies to" when that is written while its panel is still closing',
   await page.evaluate(() => window.dispatchEvent(new Event("hold-writes")));
 
   await press(page, appliesTo);
-  const panel = page.getByRole("dialog", { name: "Applies to" });
-  await panel.getByRole("checkbox", { name: "Everywhere" }).focus();
+  const panel = page.getByRole("dialog", { name: PICKER_NAME });
+  await panel.getByRole("checkbox", { name: "Acme and Personal" }).focus();
   await page.keyboard.press("Space");
   const apply = panel.getByRole("button", { name: "Apply" });
   await press(page, apply);
@@ -183,4 +193,107 @@ test('is on "Applies to" when that is written while its panel is still closing',
   });
   await expect(closingPanel).toHaveCount(0);
   await expect(appliesTo).toBeFocused();
+});
+
+/** The "Who gets it" panel of `runbook`, once both bots are listed. */
+async function openPanel(page: Page): Promise<Locator> {
+  await press(page, await openAppliesTo(page));
+  const panel = page.getByRole("dialog", { name: PICKER_NAME });
+  await expect(
+    panel.getByRole("checkbox", { name: "Review bot" }),
+  ).toBeVisible();
+  return panel;
+}
+
+async function expectSearchSent(page: Page, words: string): Promise<void> {
+  await expect(page.locator("body")).toHaveAttribute(
+    "data-places-asked",
+    words,
+  );
+}
+
+/** Holds the answers, and searches the panel for `words`. */
+async function searchWithoutAnswer(
+  page: Page,
+  panel: Locator,
+  words: string,
+): Promise<void> {
+  await page.evaluate(() => window.dispatchEvent(new Event("hold-places")));
+  await panel.getByRole("searchbox").fill(words);
+  await expectSearchSent(page, words);
+}
+
+/**
+ * Stops the page's clock, installed before the page loaded, so that the pause
+ * after typing does not run out, and no search goes out, until it resumes.
+ */
+async function stopClock(page: Page): Promise<void> {
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 10_000);
+}
+
+/** A press where `control` is drawn, whether or not it can take one. */
+async function pressWhereDrawn(page: Page, control: Locator): Promise<void> {
+  const at = await centreOf(control);
+  await page.mouse.click(at.x, at.y);
+}
+
+test("goes from the search to Cancel while its answer is on its way, past the rows of the search before", async ({
+  page,
+}) => {
+  const panel = await openPanel(page);
+  await searchWithoutAnswer(page, panel, "rev");
+  await expect(
+    panel.getByRole("checkbox", { name: "Release bot" }),
+  ).toBeVisible();
+
+  await page.keyboard.press("Tab");
+
+  await expect(panel.getByRole("button", { name: "Cancel" })).toBeFocused();
+});
+
+test("goes to Cancel at a Tab in the typing pause, and back to a row, which Space ticks, once the search is answered", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const panel = await openPanel(page);
+  await stopClock(page);
+  await panel.getByRole("searchbox").fill("rev");
+
+  await page.keyboard.press("Tab");
+
+  await expect(panel.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.clock.resume();
+  await expect(
+    panel.getByRole("checkbox", { name: "Release bot" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Shift+Tab");
+  const review = panel.getByRole("checkbox", { name: "Review bot" });
+  await expect(review).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(review).toBeChecked();
+});
+
+test("ticks nothing at a press on a row of the search before, in the typing pause or while the answer is on its way", async ({
+  page,
+}) => {
+  await page.clock.install();
+  const panel = await openPanel(page);
+  const release = panel.getByRole("checkbox", { name: "Release bot" });
+  const review = panel.getByRole("checkbox", { name: "Review bot" });
+  await page.evaluate(() => window.dispatchEvent(new Event("hold-places")));
+  await stopClock(page);
+  await panel.getByRole("searchbox").fill("rev");
+
+  await pressWhereDrawn(page, release);
+  await page.clock.resume();
+  await expectSearchSent(page, "rev");
+  await pressWhereDrawn(page, review);
+  await nextFrames(page, 2);
+
+  await expect(release).not.toBeChecked();
+  await expect(review).not.toBeChecked();
+  // A tick on a bot would have taken the tick off everyone.
+  await expect(
+    panel.getByRole("checkbox", { name: "All of Acme" }),
+  ).toBeChecked();
 });

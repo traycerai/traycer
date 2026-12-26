@@ -148,6 +148,14 @@ const NO_PART_CUTS: readonly string[] = [];
  * the skeleton and the host's own row projection - is untouched.
  */
 
+/** A message the bot sent the person. */
+export interface BotSend {
+  readonly blockId: string;
+  readonly at: number;
+  /** The row it is a message of, also when a closed fold draws it. */
+  readonly rowKey: string;
+}
+
 /** The divider an outside exchange folds into. */
 export interface OutsideFoldHead {
   /** The outside messages it stands for, by id, oldest first. */
@@ -167,8 +175,8 @@ export interface OutsideFoldHead {
   /** It counts a webhook's requests under the webhook's name alone. */
   readonly requests?: boolean;
   readonly open: boolean;
-  /** When the bot sent the person each message the fold holds. */
-  readonly sentAt: ReadonlyArray<number>;
+  /** The messages the bot sent the person that the fold holds. */
+  readonly sends: ReadonlyArray<BotSend>;
 }
 
 export interface OutsideFoldEdges {

@@ -346,7 +346,7 @@ describe("restoring an earlier version from History onto a skill that follows it
       }),
       historyVersion({
         version: "reach-v2",
-        reason: "Changed where it applies",
+        reason: "Changed who gets it",
         at: minutesAgo(30),
       }),
     ]);

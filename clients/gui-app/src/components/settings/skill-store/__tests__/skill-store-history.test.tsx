@@ -401,7 +401,7 @@ describe("what a chosen version shows", () => {
     const dialog = await openHistory(user);
 
     const moved = await within(dialog).findByText(
-      "Moves it from All of Acme to Everywhere.",
+      "Moves it from All of Acme to Acme and Personal.",
     );
     expect(isAbove(moved, within(dialog).getByText("SKILL.md"))).toBe(true);
     await waitFor(() => {

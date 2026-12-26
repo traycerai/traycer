@@ -310,7 +310,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
       historyVersion({
         version: "reach-v1",
         by: byPerson("Dana"),
-        reason: "Changed Applies to",
+        reason: "Changed who gets it",
         at: minutesAgo(120),
         customized: false,
       }),
@@ -346,7 +346,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
     await user.click(within(dialog).getByRole("tab", { name: "History" }));
     await user.click(
       await within(dialog).findByRole("button", {
-        name: /Changed Applies to/,
+        name: /Changed who gets it/,
       }),
     );
 

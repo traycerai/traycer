@@ -13,6 +13,7 @@ import {
   noticeIsShown,
   unmountSkillsPage,
   type SkillStoreShell,
+  PICKER_NAME,
 } from "./skill-store-test-support";
 import {
   FOLLOWED_ALREADY,
@@ -63,7 +64,9 @@ describe("Add skill, a repository that has no skills yet", () => {
     expect(within(dialog).getByText("· main")).toBeTruthy();
     expect(within(dialog).getByText(NO_SKILLS_YET)).toBeTruthy();
     expect(
-      within(dialog).getByRole("button", { name: "Applies to All of Acme" }),
+      within(dialog).getByRole("button", {
+        name: `${PICKER_NAME} All of Acme`,
+      }),
     ).toBeTruthy();
     expect(followButton(dialog).hasAttribute("disabled")).toBe(false);
     expect(within(dialog).queryByRole("radiogroup")).toBeNull();
@@ -186,15 +189,17 @@ describe("Add skill, a repository that has no skills yet", () => {
     const user = userEvent.setup();
     const dialog = await findAcmeWithoutSkills(user);
     await user.click(
-      within(dialog).getByRole("button", { name: "Applies to All of Acme" }),
+      within(dialog).getByRole("button", {
+        name: `${PICKER_NAME} All of Acme`,
+      }),
     );
-    const panel = await screen.findByRole("dialog", { name: "Applies to" });
+    const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
     await user.click(
       await within(panel).findByRole("checkbox", { name: "Release bot" }),
     );
     await user.click(within(panel).getByRole("button", { name: "Apply" }));
     await within(dialog).findByRole("button", {
-      name: "Applies to Only Release bot",
+      name: `${PICKER_NAME} Only Release bot`,
     });
 
     await user.click(followButton(dialog));

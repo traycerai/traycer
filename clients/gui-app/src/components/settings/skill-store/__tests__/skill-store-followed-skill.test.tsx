@@ -33,6 +33,8 @@ import {
   type ListedSkill,
   type PullRequest,
   type RepositoryRow,
+  PICKER_NAME,
+  whoGetsItButtonName,
 } from "./skill-store-test-support";
 
 const linkOpen = vi.hoisted(() => ({
@@ -145,7 +147,7 @@ async function expectOffered(
 }
 
 function appliesToOf(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByRole("button", { name: /^Applies to/ });
+  return within(dialog).getByRole("button", { name: whoGetsItButtonName() });
 }
 
 /** Opens History and chooses the older version, which a changeable skill could restore. */
@@ -353,7 +355,7 @@ async function expectRepositoryDecides(
 }
 
 describe("what an admin and a member may do with a followed skill", () => {
-  it("lets an admin set where it applies, with its switch and its bin off, saying why, and no Restore this version", async () => {
+  it("lets an admin set who gets it, with its switch and its bin off, saying why, and no Restore this version", async () => {
     mountSkillsPage(
       shellFollowing(followedSkill({}), MAY_PROPOSE),
       "team",
@@ -368,7 +370,7 @@ describe("what an admin and a member may do with a followed skill", () => {
     expect(appliesTo.hasAttribute("disabled")).toBe(false);
     expect(appliesTo.getAttribute("aria-disabled")).toBeNull();
     await user.click(appliesTo);
-    await screen.findByRole("dialog", { name: "Applies to" });
+    await screen.findByRole("dialog", { name: PICKER_NAME });
     await user.keyboard("{Escape}");
 
     await chooseOlderVersion(user, dialog);
@@ -377,7 +379,7 @@ describe("what an admin and a member may do with a followed skill", () => {
     ).toBeNull();
   });
 
-  it("shows a member the setting and Applies to off, saying only admins change them, the switch and the bin too, with no Restore this version, and asks nothing about pull requests", async () => {
+  it("shows a member the setting and Who gets it off, saying only admins change them, the switch and the bin too, with no Restore this version, and asks nothing about pull requests", async () => {
     const shell = shellFollowing(
       followedSkill({ reviewer: false }),
       MAY_PROPOSE,
@@ -395,7 +397,7 @@ describe("what an admin and a member may do with a followed skill", () => {
     expect(await tooltipOf(appliesTo)).toBe(MEMBER_TOOLTIP);
     await user.click(appliesTo);
     await user.keyboard("{Enter}");
-    expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
     await expectRepositoryDecides(user, dialog);
 
     await chooseOlderVersion(user, dialog);
@@ -636,7 +638,7 @@ describe("a team's followed skill opened in Personal", () => {
     ]);
   });
 
-  it("keeps a team's member out of its setting and Applies to", async () => {
+  it("keeps a team's member out of its setting and Who gets it", async () => {
     const shell = shellFollowing(
       followedSkill({ owner: TEAM, reviewer: false }),
       MAY_PROPOSE,

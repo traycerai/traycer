@@ -33,6 +33,9 @@ import {
   searchBox,
   showsRows,
   showsRowsInOrder,
+  sortBy,
+  sortedBy,
+  sortsOffered,
   sortOf,
   table,
   world,
@@ -136,6 +139,14 @@ describe("a bot's table", () => {
       "On or off, and delete",
     ]);
     expect(sortOf("Inherited from")).toBe("ascending");
+    expect(sortedBy()).toBe("Inherited from");
+    expect(await sortsOffered(user)).toEqual([
+      "Inherited from",
+      "Last changed",
+      "Name",
+      "Source",
+      "Mode",
+    ]);
     expect(screen.getByText("4 skills")).toBeTruthy();
 
     // A row says where it comes from twice: what shows, then what the tooltip
@@ -149,7 +160,7 @@ describe("a bot's table", () => {
     const environments = await findListRow("gamma");
     expect(environments.textContent).toContain("AcmeAll of Acme");
     expect((await findListRow("beta")).textContent).toContain(
-      "EverywhereEverywhere",
+      "Acme and PersonalEvery agent in Acme, and in each member's Personal.",
     );
     expect(await tooltipOf(within(environments).getByText("Acme"))).toBe(
       "All of Acme",
@@ -158,9 +169,22 @@ describe("a bot's table", () => {
     await user.click(columnHead("Inherited from"));
     await showsRowsInOrder("beta", "gamma", "alpha", "delta");
     expect(sortOf("Inherited from")).toBe("descending");
+    expect(sortedBy()).toBe("Inherited from");
+
+    await sortBy(user, "Last changed");
+    await showsRowsInOrder("gamma", "alpha", "delta", "beta");
+    expect(sortOf("Inherited from")).toBe("none");
+    // A head's third press goes back to how a bot's table opens.
+    for (const press of ["its own order", "turned round", "as it opened"]) {
+      await user.click(columnHead("Skill"));
+      expect([press, sortedBy()]).toEqual([
+        press,
+        press === "as it opened" ? "Inherited from" : "Name",
+      ]);
+    }
   });
 
-  it("filters and groups by where each comes from, with the environment and Everywhere folded unless ticked", async () => {
+  it("filters and groups by where each comes from, with the environment and everyone folded unless ticked", async () => {
     const shell = shellWithReleaseBot();
     shell.skills = world();
     const user = mountBesideReleaseBot(shell, "admin");
@@ -171,7 +195,7 @@ describe("a bot's table", () => {
       "Own1",
       "Release 2.11",
       "Acme1",
-      "Everywhere1",
+      "Acme and Personal1",
     ]);
     await user.keyboard("{Escape}");
 
@@ -179,7 +203,7 @@ describe("a bot's table", () => {
 
     await showsRows("delta", "alpha");
     expect(
-      ["Own", "Release 2.1", "Acme", "Everywhere"].map((label) =>
+      ["Own", "Release 2.1", "Acme1", "Acme and Personal"].map((label) =>
         heading(label).getAttribute("aria-expanded"),
       ),
     ).toEqual(["true", "true", "false", "false"]);
@@ -188,11 +212,13 @@ describe("a bot's table", () => {
       "Release 2.1Task",
     );
 
-    await user.click(box(await openFilter(user), "Everywhere"));
+    await user.click(box(await openFilter(user), "Acme and Personal"));
     await user.keyboard("{Escape}");
 
     await showsRows("beta");
-    expect(heading("Everywhere").getAttribute("aria-expanded")).toBe("true");
+    expect(heading("Acme and Personal").getAttribute("aria-expanded")).toBe(
+      "true",
+    );
     expect(screen.getByText("1 of 4")).toBeTruthy();
 
     await user.type(searchBox(), "nothing like it");

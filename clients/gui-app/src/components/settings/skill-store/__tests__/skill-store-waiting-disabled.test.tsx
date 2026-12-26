@@ -16,6 +16,8 @@ import {
   tooltipOf,
   unmountSkillsPage,
   type ListedSkill,
+  PICKER_NAME,
+  whoGetsItButtonName,
 } from "./skill-store-test-support";
 import {
   aChangeWaiting,
@@ -36,7 +38,7 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 afterEach(unmountSkillsPage);
 
 function appliesToOf(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByRole("button", { name: /^Applies to/ });
+  return within(dialog).getByRole("button", { name: whoGetsItButtonName() });
 }
 
 /** Whether a control is drawn off the way a waiting change draws it: pressable for its tooltip, not natively disabled, and describing the reason at rest. */
@@ -58,7 +60,7 @@ function isOffInSilence(control: HTMLElement): boolean {
   );
 }
 
-/** Whether "Applies to" is off without a word: by `aria-disabled` alone, so it can take the keyboard back, with no tooltip and no description. */
+/** Whether "Who gets it" is off without a word: by `aria-disabled` alone, so it can take the keyboard back, with no tooltip and no description. */
 function isAppliesToOffInSilence(control: HTMLElement): boolean {
   return (
     control.getAttribute("aria-disabled") === "true" &&
@@ -75,7 +77,7 @@ describe("a change that waits on an opened skill", () => {
   ] as const;
 
   it.each(WHO)(
-    "draws Applies to off for $who, saying why by focus and by hover, and a press opens no panel",
+    "draws Who gets it off for $who, saying why by focus and by hover, and a press opens no panel",
     async ({ reviewer, role }) => {
       const shell = shellOf(
         notes("v2", { reviewer, waiting: aChangeWaiting() }),
@@ -94,7 +96,7 @@ describe("a change that waits on an opened skill", () => {
       );
       await user.click(appliesTo);
       await user.keyboard("{Enter}");
-      expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
       expect(shell.writes()).toEqual([]);
     },
   );
@@ -200,7 +202,7 @@ describe("History while a change waits on the skill", () => {
 });
 
 describe("what a waiting change leaves out of a skill because it does not apply", () => {
-  it("draws no Restore this version on a reviewer's skill with nothing shared, and Applies to is off without a word", async () => {
+  it("draws no Restore this version on a reviewer's skill with nothing shared, and Who gets it is off without a word", async () => {
     const shell = shellOf(
       notes("v2", { shared: null, waiting: aChangeWaiting() }),
     );
@@ -225,7 +227,7 @@ describe("what a waiting change leaves out of a skill because it does not apply"
 });
 
 describe("a control that is off for a reason other than a waiting change", () => {
-  it("is off without a reason while a write is on its way: Applies to, Restore this version and Delete", async () => {
+  it("is off without a reason while a write is on its way: Who gets it, Restore this version and Delete", async () => {
     const shell = shellOf(notes("v3", {}));
     shell.histories.set("notes", [
       historyVersion({
@@ -268,7 +270,7 @@ describe("a control that is off for a reason other than a waiting change", () =>
 });
 
 describe("a change that starts waiting while the person is answering something", () => {
-  /** The skill, with a bot to narrow it to, opened on its Applies to panel. */
+  /** The skill, with a bot to narrow it to, opened on its Who gets it panel. */
   async function openPanel(user: UserEvent): Promise<{
     readonly shell: SkillStoreShell;
     readonly harness: TeamPageHarness;
@@ -279,21 +281,21 @@ describe("a change that starts waiting while the person is answering something",
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const dialog = await openNotes(user);
     await user.click(appliesToOf(dialog));
-    const panel = await screen.findByRole("dialog", { name: "Applies to" });
+    const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
     return { shell, harness, dialog, panel };
   }
 
   const waitingNotes = (): ListedSkill =>
     notes("v2", { waiting: aChangeWaiting() });
 
-  it("closes the Applies to panel", async () => {
+  it("closes the Who gets it panel", async () => {
     const user = userEvent.setup();
     const { shell, harness, dialog } = await openPanel(user);
 
     await serverMovesOnTo(shell, harness, waitingNotes());
 
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
     });
     expect(isOffForWaiting(appliesToOf(dialog))).toBe(true);
     expect(shell.writes()).toEqual([]);

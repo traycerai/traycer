@@ -642,7 +642,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft("personal-active", ATTACHED_PROMPT, THREE_TICKED);
   });
 
-  it("calls a waiting restore a restore, in the bulk confirmation and in the prompt it launches", async () => {
+  it("calls a waiting restore a restore and a move who gets it, in the bulk confirmation and in the prompt it launches", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,
@@ -662,8 +662,28 @@ describe("Review with an agent and Merge with an agent", () => {
         }),
       ],
     });
+    const moving = listedSkill({
+      skillId: "house-style",
+      shared: "house-style-v1",
+      mode: "supervised",
+      inUse: {
+        version: "house-style-v1",
+        name: "house-style",
+        description: "How we write.",
+        places: [WHOLE_ENVIRONMENT],
+        changedAt: minutesAgo(180),
+      },
+      waiting: [
+        waitingChange({
+          version: "house-style-w1",
+          name: "house-style",
+          at: minutesAgo(5),
+          changes: { text: false, places: true },
+        }),
+      ],
+    });
     mountSkillsPage(
-      buildShell([...waitingSkillsSet(), restoring]),
+      buildShell([...waitingSkillsSet(), restoring, moving]),
       "team",
       "admin",
     );
@@ -672,13 +692,16 @@ describe("Review with an agent and Merge with an agent", () => {
 
     await tickSkill(user, strip, "review-rules");
     await tickSkill(user, strip, "old-notes");
+    await tickSkill(user, strip, "house-style");
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
 
     const confirm = await screen.findByRole("dialog", {
       name: "Accept selected changes?",
     });
     expect(
-      within(confirm).getByText("Ready to accept now: old-notes (restore)."),
+      within(confirm).getByText(
+        "Ready to accept now: old-notes (restore) and house-style (who gets it).",
+      ),
     ).toBeTruthy();
     await user.click(
       within(confirm).getByRole("button", { name: "Review with an agent" }),
@@ -689,8 +712,12 @@ describe("Review with an agent and Merge with an agent", () => {
       "personal-active",
       ATTACHED_PROMPT,
       attachment(
-        "Skills to review in Acme: review-rules (2 changes), old-notes (restore).",
-        [REVIEW_RULES, toReview("old-notes", "old-notes", "restore", 1)],
+        "Skills to review in Acme: review-rules (2 changes), old-notes (restore), house-style (who gets it).",
+        [
+          REVIEW_RULES,
+          toReview("old-notes", "old-notes", "restore", 1),
+          toReview("house-style", "house-style", "who gets it", 1),
+        ],
       ),
     );
   });
@@ -1205,7 +1232,7 @@ describe("Review with an agent and Merge with an agent", () => {
     expectFolderlessDraft("personal-reported", ATTACHED_PROMPT, ALL_WAITING);
   });
 
-  it("prefills the team's environment name when reviewing a team Everywhere skill from Personal", async () => {
+  it("prefills the team's environment name when reviewing a team's skill that everyone gets from Personal", async () => {
     seedMixedFleet({
       activePersonalOnline: true,
       backupPersonalOnline: false,

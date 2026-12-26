@@ -4,7 +4,6 @@ import { epicTabModule } from "@/stores/tabs/kinds/epic";
 import { draftTabModule } from "@/stores/tabs/kinds/draft";
 import { historyTabModule } from "@/stores/tabs/kinds/history";
 import { settingsTabModule } from "@/stores/tabs/kinds/settings";
-import { homeTabModule } from "@/stores/tabs/kinds/home";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
 import type {
   HeaderTab,
@@ -27,10 +26,6 @@ import type {
  * per-concern dispatch functions exported below. Switches are centralized here
  * - consumers call `tabRequestClose(tab, close)`, `tabDuplicate(tab)`, etc.
  *
- * `home` is registered like every other kind so it dispatches through the same
- * seams, but it is the one kind with no strip presence: it is never in `items`,
- * `systemTabs` or `stripOrder`.
- *
  * Stores must not import this module: the kinds import the stores. What a
  * store needs per kind lives in `tab-kind-policy.ts`.
  */
@@ -39,7 +34,6 @@ export const TAB_KINDS = {
   draft: draftTabModule,
   history: historyTabModule,
   settings: settingsTabModule,
-  home: homeTabModule,
   "sample-workspace": sampleWorkspaceTabModule,
 } as const;
 
@@ -79,8 +73,13 @@ export function tabSurfaceDescriptor(
   kind: "sample-workspace",
 ): TabSurfaceDescriptor<"sample-workspace">;
 export function tabSurfaceDescriptor(
-  kind: "home",
-): TabSurfaceDescriptor<"home">;
+  kind: HeaderTabKind,
+):
+  | TabSurfaceDescriptor<"epic">
+  | TabSurfaceDescriptor<"draft">
+  | TabSurfaceDescriptor<"history">
+  | TabSurfaceDescriptor<"settings">
+  | TabSurfaceDescriptor<"sample-workspace">;
 export function tabSurfaceDescriptor(
   kind: HeaderTabKind,
 ):
@@ -88,17 +87,7 @@ export function tabSurfaceDescriptor(
   | TabSurfaceDescriptor<"draft">
   | TabSurfaceDescriptor<"history">
   | TabSurfaceDescriptor<"settings">
-  | TabSurfaceDescriptor<"sample-workspace">
-  | TabSurfaceDescriptor<"home">;
-export function tabSurfaceDescriptor(
-  kind: HeaderTabKind,
-):
-  | TabSurfaceDescriptor<"epic">
-  | TabSurfaceDescriptor<"draft">
-  | TabSurfaceDescriptor<"history">
-  | TabSurfaceDescriptor<"settings">
-  | TabSurfaceDescriptor<"sample-workspace">
-  | TabSurfaceDescriptor<"home"> {
+  | TabSurfaceDescriptor<"sample-workspace"> {
   switch (kind) {
     case "epic":
       return TAB_KINDS.epic.descriptor.surface;
@@ -110,8 +99,6 @@ export function tabSurfaceDescriptor(
       return TAB_KINDS.settings.descriptor.surface;
     case "sample-workspace":
       return TAB_KINDS["sample-workspace"].descriptor.surface;
-    case "home":
-      return TAB_KINDS.home.descriptor.surface;
   }
 }
 
@@ -138,8 +125,6 @@ export function tabRequestClose(
       return TAB_KINDS.settings.descriptor.requestClose(tab, close);
     case "sample-workspace":
       return TAB_KINDS["sample-workspace"].descriptor.requestClose(tab, close);
-    case "home":
-      return TAB_KINDS.home.descriptor.requestClose(tab, close);
   }
 }
 
@@ -159,8 +144,6 @@ export function tabDuplicate(tab: HeaderTab): TabNavigationIntent | null {
       return TAB_KINDS.settings.descriptor.duplicate(tab);
     case "sample-workspace":
       return TAB_KINDS["sample-workspace"].descriptor.duplicate(tab);
-    case "home":
-      return TAB_KINDS.home.descriptor.duplicate(tab);
   }
 }
 
@@ -180,8 +163,6 @@ export function tabResolveIntent(tab: HeaderTab): TabNavigationIntent {
       return TAB_KINDS.settings.descriptor.resolveIntent(tab);
     case "sample-workspace":
       return TAB_KINDS["sample-workspace"].descriptor.resolveIntent(tab);
-    case "home":
-      return TAB_KINDS.home.descriptor.resolveIntent(tab);
   }
 }
 
@@ -201,8 +182,6 @@ export function tabRouteOptions(intent: TabNavigationIntent): NavigateOptions {
       return TAB_KINDS.settings.descriptor.routeOptions(intent);
     case "sample-workspace":
       return TAB_KINDS["sample-workspace"].descriptor.routeOptions(intent);
-    case "home":
-      return TAB_KINDS.home.descriptor.routeOptions(intent);
   }
 }
 
@@ -222,8 +201,6 @@ export function tabActivate(intent: TabNavigationIntent): void {
       return TAB_KINDS.settings.descriptor.activate(intent);
     case "sample-workspace":
       return TAB_KINDS["sample-workspace"].descriptor.activate(intent);
-    case "home":
-      return TAB_KINDS.home.descriptor.activate(intent);
   }
 }
 
@@ -255,8 +232,6 @@ export function tabOpenInNewWindow(
         tab,
         deps,
       );
-    case "home":
-      return TAB_KINDS.home.descriptor.openInNewWindow(tab, deps);
   }
 }
 
@@ -280,7 +255,5 @@ export function tabMatchesPath(tab: HeaderTab, pathname: string): boolean {
         tab,
         pathname,
       );
-    case "home":
-      return TAB_KINDS.home.descriptor.matchesPath(tab, pathname);
   }
 }

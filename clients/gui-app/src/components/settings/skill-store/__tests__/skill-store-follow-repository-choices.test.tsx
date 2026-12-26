@@ -21,6 +21,7 @@ import {
   mountSkillsPage,
   noticeIsShown,
   unmountSkillsPage,
+  PICKER_NAME,
 } from "./skill-store-test-support";
 import {
   COULD_NOT_SET_NEW_SKILLS,
@@ -124,16 +125,18 @@ describe("the one setting and who gets the skills", () => {
     const dialog = await findAcmeSkills(user);
 
     await user.click(
-      within(dialog).getByRole("button", { name: "Applies to All of Acme" }),
+      within(dialog).getByRole("button", {
+        name: `${PICKER_NAME} All of Acme`,
+      }),
     );
-    const panel = await screen.findByRole("dialog", { name: "Applies to" });
+    const panel = await screen.findByRole("dialog", { name: PICKER_NAME });
     await user.click(
       await within(panel).findByRole("checkbox", { name: "Release bot" }),
     );
     await user.click(within(panel).getByRole("button", { name: "Apply" }));
     expect(
       await within(dialog).findByRole("button", {
-        name: "Applies to Only Release bot",
+        name: `${PICKER_NAME} Only Release bot`,
       }),
     ).toBeTruthy();
 

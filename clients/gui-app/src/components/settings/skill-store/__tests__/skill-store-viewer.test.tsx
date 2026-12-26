@@ -16,6 +16,7 @@ import {
 import {
   binOf,
   ENVIRONMENT_ID,
+  RESTORE_NAME,
   SkillStoreShell,
   deletedSkill,
   findListRow,
@@ -32,7 +33,10 @@ import {
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
+  PICKER_NAME,
+  whoGetsItButtonName,
 } from "./skill-store-test-support";
+import { closeDialog, openRow } from "./skill-activity-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -120,7 +124,7 @@ async function addSkillComesOn(): Promise<void> {
 }
 
 function appliesToOf(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByRole("button", { name: /^Applies to/ });
+  return within(dialog).getByRole("button", { name: whoGetsItButtonName() });
 }
 
 async function restoreThisVersionOf(
@@ -184,7 +188,7 @@ describe("the Skills page for a viewer of the team", () => {
     },
     { state: "that is Frozen", fields: { mode: "frozen" as const } },
   ])(
-    "has Applies to, Restore this version and Delete off on a skill $state, each saying the viewer's reason",
+    "has Who gets it, Restore this version and Delete off on a skill $state, each saying the viewer's reason",
     async ({ fields }) => {
       const shell = shellOf(notes(fields));
       mountSkillsPage(shell, "team", "viewer");
@@ -192,7 +196,7 @@ describe("the Skills page for a viewer of the team", () => {
       const dialog = await openSkill(user, "notes");
 
       await expectLocked(user, appliesToOf(dialog));
-      expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
+      expect(screen.queryByRole("dialog", { name: PICKER_NAME })).toBeNull();
       await expectLocked(user, await restoreThisVersionOf(user, dialog));
       await expectBinLocked(user, dialog, "notes");
 
@@ -200,7 +204,7 @@ describe("the Skills page for a viewer of the team", () => {
     },
   );
 
-  it("leaves Applies to on a followed skill an admin's", async () => {
+  it("leaves Who gets it on a followed skill an admin's", async () => {
     mountSkillsPage(
       shellOf(
         notes({
@@ -245,7 +249,7 @@ describe("the Skills page for a viewer of the team", () => {
     expect(shell.callsTo("traycer-skill")).toEqual([]);
   });
 
-  it("draws Restore off on every deleted skill, and keeps the dot where a restore already waits", async () => {
+  it("draws Restore off in a deletion's box on History, and says a restore is waiting where one does", async () => {
     // The store offers a viewer no restore, so the off button comes from the seat.
     const shell = shellOf(
       notes({
@@ -265,17 +269,21 @@ describe("the Skills page for a viewer of the team", () => {
     const user = userEvent.setup();
     await openPageTab("History");
     const history = await screen.findByRole("table", { name: "History" });
-    const rowOf = async (name: string): Promise<HTMLElement> =>
-      rowAround(await within(history).findByText(name));
+    const opened = async (name: string): Promise<HTMLElement> =>
+      openRow(user, rowAround(await within(history).findByText(name)));
 
+    const removed = await opened("removed");
     await expectLocked(
       user,
-      within(await rowOf("removed")).getByRole("button", { name: "Restore" }),
+      within(removed).getByRole("button", { name: RESTORE_NAME }),
     );
+    await closeDialog(user, removed);
 
-    const waiting = await rowOf("restoring");
+    const waiting = await opened("restoring");
     expect(within(waiting).getByText("A restore is waiting.")).toBeTruthy();
-    expect(within(waiting).queryByRole("button")).toBeNull();
+    expect(
+      within(waiting).queryByRole("button", { name: RESTORE_NAME }),
+    ).toBeNull();
     expect(shell.writes()).toEqual([]);
   });
 

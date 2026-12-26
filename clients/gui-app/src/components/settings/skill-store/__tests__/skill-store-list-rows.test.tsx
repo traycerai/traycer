@@ -129,7 +129,7 @@ describe("the list's rows", () => {
     expect(bot.querySelector(".lucide-bot")).not.toBeNull();
     expect(drawnIn(await findListRow("on-all"), "All of Acme")).toBeTruthy();
     expect(
-      drawnIn(await findListRow("on-everywhere"), "Everywhere"),
+      drawnIn(await findListRow("on-everywhere"), "Acme and Personal"),
     ).toBeTruthy();
   });
 
@@ -299,7 +299,7 @@ describe("a row under a task's heading", () => {
     );
   }
 
-  it("says Whole task or Whole factory where the skill is for all of it, and nothing under the environment's or Everywhere's", async () => {
+  it("says Whole task or Whole factory where the skill is for all of it, and nothing under the environment's or everyone's", async () => {
     mountListOf([
       skillOn(TEAM_OWNER, "for-the-task", [RELEASE_TASK]),
       skillOn(TEAM_OWNER, "for-the-factory", [FACTORY]),
@@ -353,7 +353,7 @@ describe("pressing a row", () => {
 describe("a skill a computer sets differently", () => {
   it.each([
     ["the whole environment", WHOLE_ENVIRONMENT],
-    ["everywhere", EVERYWHERE],
+    ["everyone", EVERYWHERE],
     ["one bot", RELEASE_BOT],
   ])(
     "on %s keeps its Differs on link beside its row, and no other row has one",

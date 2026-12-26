@@ -57,7 +57,6 @@ const PANE_BY_KIND: ReadonlyArray<
   { kind: "epic", top: "task", left: "task", right: "task" },
   { kind: "draft", top: "surface", left: "surface", right: "surface" },
   { kind: "settings", top: "surface", left: "panel", right: "surface" },
-  { kind: "home", top: "canvas", left: "canvas", right: "canvas" },
   { kind: "history", top: "canvas", left: "canvas", right: "canvas" },
   { kind: "sample-workspace", top: "canvas", left: "canvas", right: "canvas" },
 ];
@@ -143,16 +142,6 @@ const SETTINGS_TAB: HeaderTab = {
   lastPath: null,
 };
 
-const HOME_TAB: HeaderTab = {
-  kind: "home",
-  id: "home",
-  route: "/",
-  name: "Home",
-  icon: null,
-  canDuplicate: false,
-  canOpenInNewWindow: false,
-};
-
 const SAMPLE_WORKSPACE_TAB: HeaderTab = {
   kind: "sample-workspace",
   id: "sample-workspace-1",
@@ -168,7 +157,6 @@ const HEADER_TAB_BY_KIND: Readonly<Record<HeaderTabKind, HeaderTab>> = {
   epic: EPIC_TAB,
   draft: DRAFT_TAB,
   settings: SETTINGS_TAB,
-  home: HOME_TAB,
   history: HISTORY_TAB,
   "sample-workspace": SAMPLE_WORKSPACE_TAB,
 };
@@ -530,7 +518,7 @@ describe("headerItemJoinPane", () => {
       ).toBe("surface");
     });
 
-    it("a lone task, Settings, Home and History ignore a draft's full panel", () => {
+    it("a lone task, Settings and History ignore a draft's full panel", () => {
       for (const { kind, top } of PANE_BY_KIND) {
         if (kind === "draft") continue;
         expect(

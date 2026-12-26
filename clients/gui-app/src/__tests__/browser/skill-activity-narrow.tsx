@@ -26,8 +26,7 @@ import { createPageQueryClient } from "./page-query-client";
  * The real `HistoryTab` over changes and two pull requests, some by a bot with a
  * very long name, a repository's own update, whose words are long, a declined
  * deletion, which opens nothing, an accepted change from someone other than the
- * admin, whose name follows the decision, and a deleted skill, with its Restore.
- * The newest change came after the seen moment, so it has a dot. Whether the
+ * admin, whose name follows the decision, and a deleted skill. Whether the
  * columns sit under their heads, a row stacks and nothing runs over, or a
  * heading stays over its rows, is layout, which jsdom does not do.
  * `?width=<px>` is the tab's width, `?extra=<n>` adds n changes to today and as
@@ -88,7 +87,6 @@ function edited(skillId: string, minutes: number) {
         at: NOW - minutes * MINUTE,
         change: { kind: "changed", text: true, places: false },
         by: BOT,
-        mine: false,
         told: false,
       },
     ],
@@ -119,7 +117,6 @@ const ACTIVITY = {
           at: NOW - 5 * MINUTE,
           change: { kind: "changed", text: true, places: true },
           by: BOT,
-          mine: false,
           told: false,
         },
         {
@@ -128,7 +125,6 @@ const ACTIVITY = {
           at: NOW - 120 * MINUTE,
           change: { kind: "created" },
           by: DANA,
-          mine: false,
           told: false,
         },
       ],
@@ -151,7 +147,6 @@ const ACTIVITY = {
             source: "tinyforge/agent-skills",
             agent: null,
           },
-          mine: false,
           told: false,
         },
       ],
@@ -169,7 +164,6 @@ const ACTIVITY = {
           at: NOW - 140 * MINUTE,
           change: { kind: "removed" },
           by: DANA,
-          mine: false,
           told: false,
         },
       ],
@@ -188,7 +182,6 @@ const ACTIVITY = {
       version: null,
       by: DANA,
       askedBy: BOT,
-      mine: false,
     },
     {
       request: "on-call-guide-v2",
@@ -208,7 +201,6 @@ const ACTIVITY = {
         source: null,
         agent: null,
       },
-      mine: false,
     },
   ],
   pullRequests: [
@@ -240,7 +232,7 @@ const ACTIVITY = {
   ],
 };
 
-/** The deleted skill, which can be restored. */
+/** The deleted skill, whose row opens with its Restore. */
 const DELETED: DeletedSkillsView = {
   rows: [
     {
@@ -251,6 +243,7 @@ const DELETED: DeletedSkillsView = {
         restore: "retired-v1",
       },
       restore: "retired-v1",
+      admin: true,
       waiting: false,
     },
   ],

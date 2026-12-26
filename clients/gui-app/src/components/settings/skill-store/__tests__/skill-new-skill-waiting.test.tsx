@@ -165,7 +165,7 @@ describe("the review of a new skill waiting for approval", () => {
       "Review a pull request before it merges.",
     );
     const whyAt = text.indexOf("Why: Tightened the steps.");
-    const appliesAt = text.indexOf("Applies to");
+    const appliesAt = text.indexOf("Who gets it");
     const onceAt = text.indexOf("Once accepted");
     const matterAt = text.indexOf("name: pr-review");
     const bodyAt = text.indexOf("Read the whole diff first.");
@@ -328,7 +328,7 @@ describe("the review of a new skill waiting for approval", () => {
       within(review).queryByText("Review a pull request before it merges."),
     ).toBeNull();
     expect(within(review).queryByText("Why: Tightened the steps.")).toBeNull();
-    expect(within(review).queryByText("Applies to")).toBeNull();
+    expect(within(review).queryByText("Who gets it")).toBeNull();
     expect(within(review).queryByText("All of Acme")).toBeNull();
     expect(
       within(review).queryByRole("combobox", { name: "Once accepted" }),
@@ -359,7 +359,7 @@ describe("the review of a new skill waiting for approval", () => {
       within(review).getByText("Review a pull request before it merges."),
     ).toBeTruthy();
     expect(within(review).getByText("Why: Tightened the steps.")).toBeTruthy();
-    expect(within(review).getByText("Applies to")).toBeTruthy();
+    expect(within(review).getByText("Who gets it")).toBeTruthy();
     expect(within(review).getByText("All of Acme")).toBeTruthy();
     expect(
       within(review).getByRole("combobox", { name: "Once accepted" }),

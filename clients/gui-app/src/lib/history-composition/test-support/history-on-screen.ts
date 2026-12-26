@@ -111,7 +111,7 @@ async function servedHistory(
   const { queryClient } = serving;
   let reply = initial;
   let localHistory: LocalHistoryReply = () => emptyLocalHistory;
-  // As a peer this old answers: Home then pins from the list's own page.
+  // As a peer this old answers: the Start Page then pins from the list's own page.
   let pinned = (): Promise<ListPinnedTasksResponse> =>
     Promise.reject(
       receivedUnsupportedMethodError("history-on-screen", "epic.listPinned"),

@@ -963,13 +963,13 @@ describe("the bell row's line for a waiting change", () => {
       line: "Change · Scribe",
     },
     {
-      what: "a change of where it applies alone",
+      what: "a change of who gets it alone",
       change: { changes: { text: false, places: true } },
       skill: {},
-      line: "Where it applies · Scribe",
+      line: "Who gets it · Scribe",
     },
     {
-      what: "a change of its text and where it applies",
+      what: "a change of its text and who gets it",
       change: { changes: { text: true, places: true } },
       skill: {},
       line: "Change · Scribe",
@@ -1014,7 +1014,7 @@ describe("the bell row's line for a waiting change", () => {
       line: "Deletion · Scribe",
     },
     {
-      what: "a deletion that reads as a change of where it applies",
+      what: "a deletion that reads as a change of who gets it",
       change: { gone: true, changes: { text: false, places: true } },
       skill: {},
       line: "Deletion · Scribe",
@@ -1085,7 +1085,7 @@ describe("the bell row's line for a waiting change", () => {
     },
   );
 
-  it("adds no place when the change applies to the environment, to Everywhere or to several places", async () => {
+  it("adds no place when the change applies to the environment, to everyone or to several places", async () => {
     const rows = await rowsFor([
       waitingFromScribe(
         "environment-wide",

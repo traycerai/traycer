@@ -202,7 +202,7 @@ describe("Needs approval rows and Variation A header", () => {
     ]);
     expect(rowSays("triage")[1]).toBe("Change");
     expect(rowSays("legacy-hook")[1]).toBe("Deletion");
-    expect(rowSays("scope-only")[1]).toBe("Where it applies");
+    expect(rowSays("scope-only")[1]).toBe("Who gets it");
     expect(rowSays("scope-only")[3]).toBe("Task · Checkout");
     expect(rowSays("bundled").slice(1, 3)).toEqual(["Update", "acme/skills"]);
     expect(rowSays("review-rules")).toEqual([

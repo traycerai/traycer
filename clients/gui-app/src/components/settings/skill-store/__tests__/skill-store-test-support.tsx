@@ -32,6 +32,7 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { WHO_GETS_IT } from "@/lib/skill-store/skill-store-words";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import {
   PERSONAL_PICK,
@@ -426,7 +427,6 @@ type ActivityChangeEntry = {
         readonly places: boolean;
       };
   readonly by: Author;
-  readonly mine: boolean;
   readonly told: boolean;
 };
 
@@ -442,7 +442,6 @@ export function activityChange(fields: {
   readonly text?: boolean;
   readonly places?: boolean;
   readonly by?: Author;
-  readonly mine?: boolean;
   readonly told?: boolean;
 }): ActivityChangeEntry {
   const kind = fields.kind ?? "changed";
@@ -457,7 +456,6 @@ export function activityChange(fields: {
         ? { kind, text: fields.text ?? true, places: fields.places ?? false }
         : { kind },
     by: fields.by ?? byBot("Integration head"),
-    mine: fields.mine ?? false,
     told: fields.told ?? true,
   };
 }
@@ -476,7 +474,6 @@ export function skillDecision(fields: {
   readonly version?: string | null;
   readonly by?: Author;
   readonly askedBy?: Author;
-  readonly mine?: boolean;
 }) {
   const held = fields.kind === "new" ? null : "before";
   // A removal has no text of its own, accepted or declined.
@@ -494,7 +491,6 @@ export function skillDecision(fields: {
     version: fields.version === undefined ? made : fields.version,
     by: fields.by ?? byPerson("Ada"),
     askedBy: fields.askedBy ?? byBot("Scout"),
-    mine: fields.mine ?? false,
   };
 }
 
@@ -506,9 +502,7 @@ export function pullRequestEvent(fields: {
   readonly skillId: string | null;
   readonly name: string;
   readonly by: Author;
-  readonly mine?: boolean;
 }): {
-  readonly mine?: boolean;
   readonly at: number;
   readonly kind: "raised" | "merged" | "closed";
   readonly number: number;
@@ -724,6 +718,11 @@ export function fingerprintOf(text: string): string {
   return `sha-${text}`;
 }
 
+/** A file's bytes by its fingerprint: the text {@link fingerprintOf} made it of. */
+function fileBytesOf(sha256: string) {
+  return { sha256, content: btoa(sha256.replace(/^sha-/, "")) };
+}
+
 /** What the shell answers with: a status and the answer's text. */
 export interface ShellAnswer {
   readonly status: number;
@@ -781,6 +780,11 @@ export class SkillStoreShell {
   /** A skill with no entry answers History without saying what it was drafted from, as an older server does. */
   derivations = new Map<string, SkillDerivation>();
   versions = new Map<string, VersionAnswer>();
+  /**
+   * What `version` says of its `SKILL.md`'s bytes: nothing, as an older server
+   * does; the bytes; or null, where the server could not read them.
+   */
+  entryFile: "unsent" | "sent" | "unread" = "unsent";
   /** `null` answers the route as the field holds it; a result answers instead of it. */
   failing = new Map<SkillsRoute, SkillsRequestResult>();
   /** Fails reads of one specific `version` while other versions still answer. */
@@ -918,6 +922,20 @@ export class SkillStoreShell {
 
   callsTo(route: SkillsRoute): ShellCall[] {
     return this.calls.filter((call) => call.route === route);
+  }
+
+  /** The files asked for, by their trimmed text: each call asks for one. */
+  textsAsked(): string[] {
+    return this.callsTo("files").map((call) =>
+      String(call.body.sha256).replace("sha-", "").trim(),
+    );
+  }
+
+  private entryFileOf(version: VersionAnswer) {
+    if (this.entryFile === "unsent") return undefined;
+    const entry = version.files.find((file) => file.path === "SKILL.md");
+    if (this.entryFile === "unread" || entry === undefined) return null;
+    return fileBytesOf(entry.sha256);
   }
 
   /** The environments whose list was asked for, in the order it was asked. */
@@ -1078,16 +1096,13 @@ export class SkillStoreShell {
         const found = this.versions.get(String(body.version));
         return found === undefined
           ? { status: 404, body: { code: "skill_version_not_found" } }
-          : answered(found);
+          : answered({ ...found, entryFile: this.entryFileOf(found) });
       }
       case "files":
       case "traycer-files": {
         const wanted = Array.isArray(body.sha256) ? body.sha256 : [];
         return answered({
-          files: wanted.map((sha) => ({
-            sha256: String(sha),
-            content: btoa(String(sha).replace(/^sha-/, "")),
-          })),
+          files: wanted.map((sha) => fileBytesOf(String(sha))),
         });
       }
       case "activity": {
@@ -1344,14 +1359,25 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
-/** The "Applies to" button of an opened skill, by the reach it says. */
+/** What a deletion's Restore is called: a case that only presses it finds it by this. */
+export const RESTORE_NAME = "Restore";
+
+/** What the picker is called, and Add skill's field that opens it. */
+export const PICKER_NAME = "Who gets it";
+
+/** The name of an opened skill's button that says who gets it, whatever it says. */
+export function whoGetsItButtonName(): RegExp {
+  return new RegExp(`^${WHO_GETS_IT}`);
+}
+
+/** The "Who gets it" button of an opened skill, by the reach it says. */
 export function appliesToButton(
   container: HTMLElement,
   reachText: string,
 ): HTMLElement {
   const escaped = reachText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return within(container).getByRole("button", {
-    name: new RegExp(`^Applies to\\s*${escaped}$`),
+    name: new RegExp(`^${WHO_GETS_IT}\\s*${escaped}$`),
   });
 }
 
@@ -1632,6 +1658,17 @@ export function whenQueryState(
       if (JSON.stringify(event.query.queryKey) === serializedKey) check();
     });
     check();
+  });
+}
+
+/**
+ * Keeps the page's skill reads, as the app does. The harness drops a read the
+ * moment nothing shows it, and so a read ahead, or a text that came with its
+ * version, would be gone before anything showed it.
+ */
+export function keepSkillReads(harness: TeamPageHarness): void {
+  harness.queryClient.setQueryDefaults(["skillStore"], {
+    gcTime: Number.POSITIVE_INFINITY,
   });
 }
 
