@@ -10,6 +10,7 @@ import {
   type ProbeWindow,
   serveBoardsFromPage,
   waitForSettle,
+  walkBothPagesInFullView,
 } from "./support/canvas-play.ts";
 import {
   ANOTHER_PAGE,
@@ -849,14 +850,52 @@ test.describe("the box's label", () => {
 
     await page.getByRole("button", { name: "Back to canvas" }).click();
 
-    // On the board's page, not the one full view was opened from, and at that
-    // page's view: the box is under its element on the canvas.
-    await expect(
-      page.getByRole("button", { name: "Pages", exact: true }),
-    ).toHaveText("Page");
+    // Full view turns no page: the canvas is on the one it was opened from.
+    const pages = page.getByRole("button", { name: "Pages", exact: true });
+    await expect(pages).toHaveText("Page 2");
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
+
+    await label(page).click();
+
+    await expect(pages).toHaveText("Page");
     await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
     await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
     await expect(field(page)).toHaveText(WORDS);
+  });
+
+  // A canvas page turned under full view moves the frames of the boards it has
+  // run, and a moved frame loads again and cannot.
+  test("shows the comment's board again from another page's, pressed after full view has walked both pages", async ({
+    page,
+  }) => {
+    await walkBothPagesInFullView(page);
+    await commentsToggle(page).first().click();
+    const at = await pointOnBoard(page, "C", NAME);
+    await page.mouse.click(at.x, at.y);
+    await writeWords(page);
+    // Each load of a page writes a token of its own into it.
+    const token = board(page, "C").locator('[data-tid="token"]');
+    const loaded = await token.innerText();
+    await page.getByRole("button", { name: "Next board" }).click();
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
+
+    await label(page).click();
+
+    await expect(page.getByRole("button", { name: "Choose board" })).toHaveText(
+      "C",
+    );
+    await expect(token).toHaveText(loaded);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+    await expect
+      .poll(async () => {
+        const box = await boxOf(commentBox(page));
+        const on = await boxOnBoard(page, "C", NAME);
+        return Math.max(
+          Math.abs(box.x - on.x),
+          Math.abs(box.y - (on.y + on.height + GAP)),
+        );
+      })
+      .toBeLessThanOrEqual(1);
   });
 
   test("stands under an element of another page's board, picked in full view", async ({

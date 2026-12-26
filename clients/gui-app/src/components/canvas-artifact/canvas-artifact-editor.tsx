@@ -1404,23 +1404,6 @@ function CanvasEditorSurface({
       return next;
     });
   }, [playingBoard]);
-  /** Turns the canvas to a page, at the view the person left there. */
-  const turnToPage = useCallback(
-    (id: string): void => {
-      setChosenPage(id);
-      if (id === page) return;
-      // Ends a running gesture first, so the page left keeps the view on screen.
-      cancelWheelSettlement();
-      const shown = pageViews.switchTo(
-        id,
-        canvasPageItems(snapshot, id, boardFiles).boards,
-        viewportRef.current,
-      );
-      setViewport(shown);
-      setSettledViewport(shown);
-    },
-    [snapshot, boardFiles, page, pageViews, cancelWheelSettlement, setViewport],
-  );
   const revealCanvasPin = useCallback(
     (pageId: string, pin: StackedPin): boolean => {
       // A vanished page keeps the sidebar thread where it is: no silent
@@ -1494,16 +1477,15 @@ function CanvasEditorSurface({
       if (flow === null || !Object.hasOwn(snapshot.boards, path)) return false;
       const board = snapshot.boards[path];
       rememberBoard(path);
-      const boardPage = canvasItemPage(snapshot.pages, board);
-      // A page switch stops play, here as everywhere.
-      if (boardPage !== page) stopPlay();
       if (activeFullscreen !== null) {
-        turnToPage(boardPage);
         setFullscreen(path);
         return true;
       }
+      const boardPage = canvasItemPage(snapshot.pages, board);
       cancelWheelSettlement();
       pageViews.moveTo(boardPage, viewportRef.current);
+      // A page switch stops play, here as everywhere.
+      if (boardPage !== page) stopPlay();
       setChosenPage(boardPage);
       const frame = boardFrame(board);
       startReveal({
@@ -1522,7 +1504,6 @@ function CanvasEditorSurface({
       startReveal,
       flow,
       rememberBoard,
-      turnToPage,
       activeFullscreen,
       setFullscreen,
     ],
@@ -1973,8 +1954,18 @@ function CanvasEditorSurface({
     pointer.clear();
     endLiveDrag();
     stopPlay();
+    setChosenPage(id);
     setInteractions({});
-    turnToPage(id);
+    if (id === page) return;
+    // Ends a running gesture first, so the page left keeps the view on screen.
+    cancelWheelSettlement();
+    const shown = pageViews.switchTo(
+      id,
+      canvasPageItems(snapshot, id, boardFiles).boards,
+      viewportRef.current,
+    );
+    setViewport(shown);
+    setSettledViewport(shown);
   };
   // Arming a tool never stops play; only the stop icon, Escape with nothing
   // more local to do, a play elsewhere, a link hop or a page switch does.

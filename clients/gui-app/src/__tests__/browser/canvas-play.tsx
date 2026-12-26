@@ -108,6 +108,16 @@ const BOARD_A_SHA = "a".repeat(64);
 const BOARD_B_PATH = "boards/b.html";
 const BOARD_B_TITLE = "B";
 const BOARD_B_SHA = "b".repeat(64);
+/**
+ * `?threeBoards` adds board C to the first page, between A and B in the reading
+ * order, and puts board B on a second page.
+ */
+const THREE_BOARDS = new URLSearchParams(location.search).has("threeBoards");
+const BOARD_C_PATH = "boards/c.html";
+const BOARD_C_TITLE = "C";
+const BOARD_C_SHA = "f".repeat(64);
+/** The hashes of the boards as they open, told apart from a board read again. */
+const BOARD_SHAS = new Set([BOARD_A_SHA, BOARD_B_SHA, BOARD_C_SHA]);
 
 // `?pictures` gives board A pictures of every kind from one file, a solid
 // green 40 x 20 PNG that the spec takes away and brings back.
@@ -284,6 +294,9 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 
 const boardABytes = new TextEncoder().encode(BOARD_A_HTML);
 const boardBBytes = new TextEncoder().encode(BOARD_B_HTML);
+const boardCBytes = new TextEncoder().encode(
+  boardHtml(BOARD_C_TITLE, null, false),
+);
 const BOARD_A_REWRITTEN_SHA = "d".repeat(64);
 const boardARewrittenBytes = new TextEncoder().encode(
   boardHtml("A2", { href: "b.html?step=2", label: "Go to B" }, true),
@@ -291,6 +304,7 @@ const boardARewrittenBytes = new TextEncoder().encode(
 const bytesBySha = new Map<string, Uint8Array>([
   [BOARD_A_SHA, boardABytes],
   [BOARD_B_SHA, boardBBytes],
+  [BOARD_C_SHA, boardCBytes],
   [BOARD_A_REWRITTEN_SHA, boardARewrittenBytes],
   ...PICTURE_STYLES.map(({ sha256, bytes }) => [sha256, bytes] as const),
 ]);
@@ -320,6 +334,16 @@ const files: Record<string, ArtifactObjectRef> = {
     mediaType: "text/html",
     status: "local-only",
   },
+  ...(THREE_BOARDS
+    ? {
+        [BOARD_C_PATH]: {
+          sha256: BOARD_C_SHA,
+          byteLength: boardCBytes.length,
+          mediaType: "text/html",
+          status: "local-only" as const,
+        },
+      }
+    : {}),
   ...(WITH_PICTURES
     ? {
         ...Object.fromEntries(
@@ -373,8 +397,8 @@ const rowTitle = query.has("rowTitle");
 if (rowTitle)
   document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
 
-// `?twoPages` puts board B on a second page.
-const twoPages = query.has("twoPages");
+// `?twoPages` puts board B on a second page, as `?threeBoards` does.
+const twoPages = query.has("twoPages") || THREE_BOARDS;
 const canvasLayout: CanvasLayoutSnapshot = {
   v: 1,
   title: "Play",
@@ -401,11 +425,26 @@ const canvasLayout: CanvasLayoutSnapshot = {
       page: twoPages ? "page-2" : "page",
       pos: "1",
     },
+    ...(THREE_BOARDS
+      ? {
+          [BOARD_C_PATH]: {
+            x: 900,
+            y: 0,
+            w: 640,
+            h: 420,
+            title: BOARD_C_TITLE,
+            page: "page",
+            pos: "1",
+          },
+        }
+      : {}),
   },
   notes: rowTitle
     ? { "row-title": { type: "title", x: 0, y: -150, text: "Sign-up flow" } }
     : {},
-  order: [BOARD_A_PATH, BOARD_B_PATH],
+  order: THREE_BOARDS
+    ? [BOARD_A_PATH, BOARD_C_PATH, BOARD_B_PATH]
+    : [BOARD_A_PATH, BOARD_B_PATH],
   extra: {},
 };
 
@@ -1370,8 +1409,7 @@ createRoot(container).render(
                         if (
                           holdBoardReloadRead &&
                           gate !== null &&
-                          hash !== BOARD_A_SHA &&
-                          hash !== BOARD_B_SHA
+                          !BOARD_SHAS.has(hash)
                         ) {
                           heldBoardReloadReads += 1;
                           await new Promise<void>((resolve, reject) => {
@@ -1394,7 +1432,7 @@ createRoot(container).render(
                         const bytes = bytesBySha.get(hash);
                         if (bytes === undefined)
                           return { unavailable: "missing" };
-                        if (hash !== BOARD_A_SHA && hash !== BOARD_B_SHA)
+                        if (!BOARD_SHAS.has(hash))
                           completedBoardReloadReads += 1;
                         return {
                           bytes: bytes.slice(offset, offset + length),
