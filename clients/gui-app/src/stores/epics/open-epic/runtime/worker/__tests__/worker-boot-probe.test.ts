@@ -159,9 +159,9 @@ function openCurrent(
  */
 function declareRecords(records: RecordedSession, major: 1 | 2): unknown {
   expect(records.requiredVersion?.major).toBe(major);
-  openOn(records, major, major === 1 ? 7 : 0);
   const declared = records.declare();
   expect(declared).not.toBeNull();
+  openOn(records, major, major === 1 ? 7 : 0);
   return declared;
 }
 
@@ -625,8 +625,12 @@ describe("fresh status and records on an open task", () => {
       expect(rig.view().epic?.title).toBe("Original metadata");
 
       rig.status.emitStatus("reconnecting", null);
-      records.emitStatus("reconnecting", null);
-      openOn(records, 1, 7);
+      records.emitContinuity("reconnecting", "held");
+      records.emitContinuity("open", "continued");
+      await rig.settle();
+      expect(rig.sessions(RECORDS)).toEqual([records]);
+      expect(records.closeCount()).toBe(0);
+
       records.emitFrame(
         { ...stateSnapshot(EPOCH, "Unchecked metadata"), ...LEGACY_ROWS },
         null,

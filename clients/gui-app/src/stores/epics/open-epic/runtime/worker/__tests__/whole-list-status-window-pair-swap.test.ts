@@ -40,6 +40,11 @@ describe("a whole-list task that turns paged while its status is down", () => {
     worker.status.emitFrame(statusSnapshot(EPOCH, "state1"), null);
     await worker.settle();
     const records = worker.latest(RECORDS);
+    expect(records.requiredVersion?.major).toBe(1);
+    expect(records.declare()).toEqual({
+      epicId: "worker-records-task",
+      resume: null,
+    });
     openOn(records, 1, 7);
     records.emitFrame(
       { ...stateSnapshot(EPOCH, "Whole-list task"), ...LEGACY_ROWS },
