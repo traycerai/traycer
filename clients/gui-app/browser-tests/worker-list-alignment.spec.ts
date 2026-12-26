@@ -5,8 +5,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // The worker lists above a bot's message box (the working list and the failed
 // list) as columns every row shares, and the muted working line beside the
 // chips. The fixture seeds six working workers (Claude, Codex, an unknown
-// harness and none; titles from three characters to exactly 120; Working,
-// Waiting and host activity that worker rows do not show) and four failed ones.
+// harness and none; titles from three characters to exactly 120; Working and
+// Waiting) and four failed ones.
 // Layout is read from boundingBox and computed style, never from a picture;
 // the shots test only saves pictures.
 
@@ -387,7 +387,7 @@ for (const root of ROOTS) {
         });
 
         if (list === "working") {
-          test("host activity does not replace Working or change the shared columns", async ({
+          test("the rows say Working or Waiting in one shared column", async ({
             page,
           }) => {
             await open(page, { list, tile: size.tile, root });
