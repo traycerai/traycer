@@ -3,7 +3,10 @@ import { BootDesktopMenus } from "@/components/host/boot-desktop-menus";
 import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
 import { cn } from "@/lib/utils";
-import { BRAND_DARK_GROUND_CLASS } from "@/components/auth/brand-surface";
+import {
+  BRAND_DARK_GROUND_CLASS,
+  BRAND_DARK_TOKENS_CLASS,
+} from "@/components/auth/brand-surface";
 import { isMobileApp } from "@/lib/mobile-app";
 
 /**
@@ -27,36 +30,22 @@ export function HostRuntimeBootFallback(props: {
    */
   readonly onMenuOpenSettings: () => void;
 }): ReactNode {
-  // On the installed mobile app this window is a KEYCHAIN READ, not a host
-  // start: there is no bundled local host to install or boot (`onLocalHostChange`
-  // emits `null` and never transitions). A plain dark surface says nothing, on
-  // the same ground as the native launch image so the handoff is invisible.
-  if (isMobileApp()) {
-    return (
-      <div
-        // `#root` reserves the top and both horizontal insets app-wide as its
-        // own PADDING, so a surface inside it can never paint those strips -
-        // they keep showing the app background while this fills the content
-        // box, and a launch would open on a dark card inside a lighter frame.
-        // The marker lets `index.css` paint `#root` itself for exactly this
-        // phase; a second `fixed inset-0` full-bleed surface is not available,
-        // because the contract test asserts that marker appears exactly once.
-        data-boot-ground=""
-        className={cn(
-          "flex min-h-safe-svh w-full flex-col",
-          BRAND_DARK_GROUND_CLASS,
-        )}
-        data-testid="host-runtime-boot-fallback"
-      />
-    );
-  }
-
+  const mobile = isMobileApp();
   return (
     <div
-      className="flex min-h-safe-svh w-full flex-col bg-background text-foreground"
+      // Paint the safe-area padding on #root to match the native launch image.
+      data-boot-ground={mobile ? "" : undefined}
+      className={cn(
+        "flex min-h-safe-svh w-full flex-col text-foreground",
+        mobile
+          ? [BRAND_DARK_GROUND_CLASS, BRAND_DARK_TOKENS_CLASS]
+          : "bg-background",
+      )}
       data-testid="host-runtime-boot-fallback"
     >
-      <BootDesktopMenus onMenuOpenSettings={props.onMenuOpenSettings} />
+      {mobile ? null : (
+        <BootDesktopMenus onMenuOpenSettings={props.onMenuOpenSettings} />
+      )}
       <DesktopMenuHeader variant="boot" />
       <div className="flex flex-1 items-center justify-center p-6">
         <HostBootSurface testId="host-runtime-boot-surface" />
