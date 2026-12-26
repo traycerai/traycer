@@ -281,6 +281,8 @@ export const hostState: {
   boundFolder: BoundFolder;
   sessionSettings: ChatRunSettings | null;
   sessionOwnerUserId: string;
+  /** Who wrote the chat's first message. */
+  firstSenderUserId: string;
   /** Whether the chat runs with no folder by choice: its binding has no entries. */
   folderless: boolean;
   /**
@@ -300,6 +302,7 @@ export const hostState: {
   boundFolder: LOCAL_FOLDER,
   sessionSettings: QUEUED_SETTINGS,
   sessionOwnerUserId: "owner-1",
+  firstSenderUserId: "owner-1",
   folderless: false,
   begunQueuedMessageIds: [],
   queuePaused: false,
@@ -336,7 +339,7 @@ export function emitChatSnapshot(
           {
             role: "user",
             messageId: "message-1",
-            sender: { type: "user", userId: "owner-1" },
+            sender: { type: "user", userId: hostState.firstSenderUserId },
             message: {
               kind: "user",
               content: {
@@ -571,6 +574,7 @@ export function resetQueueEditTileTest(): void {
   hostState.boundFolder = LOCAL_FOLDER;
   hostState.sessionSettings = QUEUED_SETTINGS;
   hostState.sessionOwnerUserId = "owner-1";
+  hostState.firstSenderUserId = "owner-1";
   hostState.folderless = false;
   hostState.shells = [];
   hostState.begunQueuedMessageIds = [];

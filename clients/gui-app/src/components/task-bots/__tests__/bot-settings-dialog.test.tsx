@@ -956,7 +956,7 @@ describe("closing a confirmation opened from Bot settings", () => {
 describe("a bot's Delete bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
 
-  it("offers Delete bot, and says why it is off, in an ordinary task only, with Archive bot in both", async () => {
+  it("offers Archive bot and Delete bot, with why Delete is off, in an ordinary task only", async () => {
     const family = botFamily({ bot: {}, thread: NOT_THEIRS });
     const note = "Delete bot: Someone else has a chat under this bot.";
     const ordinary = mountScenario(scenarioOf(family, {}));
@@ -971,7 +971,7 @@ describe("a bot's Delete bot", () => {
     mountScenario(scenarioOf(family, {}));
     await screen.findByRole("dialog");
 
-    expect(screen.getByRole("button", { name: "Archive bot" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Archive bot" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete bot" })).toBeNull();
     expect(screen.queryByText(note)).toBeNull();
   });

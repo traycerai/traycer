@@ -7914,8 +7914,9 @@ level`, `Host log level` and the host's log tails described the selected host.
   - **Ticket 12 removed the ambient epic-canvas cost badge** (this panel's
     former `UsageSummaryPanel` reuse target,
     `epic-canvas/panels/epic-cost-badge.tsx`) per the user ruling that no
-    dollar figure belongs ambient anywhere. The task's menu now carries a
-    numberless Usage entry (`EpicUsageMenuItem`) instead, opening
+    dollar figure belongs ambient anywhere. A task's
+    usage is the Usage tab of its Dashboard. On a computer without one, the
+    task's menu carries a numberless Usage entry (`EpicUsageMenuItem`), opening
     `EpicUsageDialog` (headline, small trend chart, by-chat/agent breakdown,
     window options including "entire epic") on click - see that panel's own
     doc comments, not this file, since it is not a Settings surface.

@@ -17,7 +17,6 @@ import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import type { AgentHostProjection } from "@/hooks/epic/use-agent-host-projection";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
-import { isLeftPanelAvailable } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -488,14 +487,13 @@ function HostFilesAction(props: {
   const setHost = useSurfaceHostSelectionStore((state) => state.setSelection);
   const fileTreeShown = useRegionValue("railFileTree", "shown") === "shown";
   const taskFilesReachable = useTaskPanelViewReachable("artifacts");
-  const hasFileTree = isLeftPanelAvailable(
-    "file-tree",
-    useIsAssistantTask(props.epicId),
-  );
+  const assistantTask = useIsAssistantTask(props.epicId);
   // A host's files open in File Tree and the task's in Artifacts, so with that
   // panel off the action would land on another panel and show none of them.
-  // The phone's drawer offers Artifacts whatever the rail says.
-  if (props.hostId !== null && !(hasFileTree && fileTreeShown)) return null;
+  // The phone's drawer offers Artifacts whatever the rail says. The
+  // assistant's screen has no panels at all.
+  if (assistantTask) return null;
+  if (props.hostId !== null && !fileTreeShown) return null;
   if (props.hostId === null && !taskFilesReachable) return null;
   return (
     <Button
