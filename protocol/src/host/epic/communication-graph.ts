@@ -877,8 +877,8 @@ export const hostCommunicationGraphReadPairPageV10 = defineRpcContract({
  *   page then ends at that row. A read with `includeCursor: false` never does.
  *   Its `next` is always further on, or null.
  * - A page can be short, or empty, and still have a `next`: a read judges a
- *   bounded number of rows, and a peer leaves out a row whose `kind` this
- *   version cannot represent.
+ *   bounded number of rows and looks for a bounded number of chats, and a peer
+ *   leaves out a row whose `kind` this version cannot represent.
  * - What a page does not hold proves nothing. An empty page is not the end, a
  *   partial page is not a deletion, a missing entry is not a deleted chat,
  *   and `unknown` is not "no such agent".
@@ -979,7 +979,10 @@ export const hostCommunicationGraphFeedPageChatSchemaV10 = lazySchema(() =>
       hostId: z.string().min(1),
       harnessId: z.string().nullable(),
       archived: z.boolean(),
-      /** Null on an archived chat whose archive time the cloud does not hold. */
+      /** Null exactly when `archived` is false. The chat list's value, and not
+       * always the moment of archiving: when another computer last archived or
+       * unarchived the chat or, where none did, the chat's last metadata
+       * update. */
       archivedAt: z.number().int().nullable(),
       createdAt: z.number().int(),
     }),
