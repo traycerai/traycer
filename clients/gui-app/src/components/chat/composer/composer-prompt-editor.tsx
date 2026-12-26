@@ -58,6 +58,7 @@ import { usePaneFocusProbe } from "@/components/epic-tabs/pane-visibility-contex
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 
 import { buildComposerExtensions } from "./editor/editor-config";
+import { composerDocumentJson } from "./editor/extensions/dropped-path-extension";
 import { useComposerCompositionReport } from "./composer-composition";
 import { ComposerStartupTextContext } from "./composer-startup-text-context";
 import { useComposerChipSelection } from "@/lib/composer/composer-chip-selection";
@@ -685,7 +686,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         const authored =
           !applyingContentRef.current &&
           isAuthoredComposerUpdate(updatedEditor, transaction);
-        onDocumentChange(updatedEditor.getJSON(), {
+        onDocumentChange(composerDocumentJson(updatedEditor), {
           from: updatedEditor.state.selection.from,
           to: updatedEditor.state.selection.to,
         });
@@ -999,7 +1000,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   const getJSON = useCallback((): JsonContent => {
     if (editor === null) return normalizedInitial.content;
-    return editor.getJSON();
+    return composerDocumentJson(editor);
   }, [editor, normalizedInitial.content]);
 
   const isEmpty = useCallback((): boolean => {

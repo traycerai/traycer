@@ -71,6 +71,8 @@ export interface TaskSearchMessageHit {
 export interface TaskSearchResult {
   readonly key: string;
   readonly subject: TaskSearchSubject;
+  /** Whether the current query matched this chat's title. */
+  readonly titleMatched: boolean;
   /** Its matching messages, when its message text matched. */
   readonly message: TaskSearchMessageHit | null;
 }
@@ -162,6 +164,7 @@ export function taskSearchResults(
     results.push({
       key,
       subject,
+      titleMatched: true,
       message: ownChat ? (hits.get(key) ?? null) : null,
     });
     if (ownChat) listed.add(key);
@@ -170,6 +173,7 @@ export function taskSearchResults(
     if (listed.has(chatId)) continue;
     results.push({
       key: chatId,
+      titleMatched: false,
       subject: subjects.get(chatId) ?? {
         kind: "other",
         chatId,
