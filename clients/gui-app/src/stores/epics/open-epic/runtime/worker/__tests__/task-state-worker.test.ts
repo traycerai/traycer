@@ -258,14 +258,24 @@ describe("a task-selected worker's state subscription", () => {
 
     worker.status.emitStatus("reconnecting", null);
     await worker.settle();
+    expect(first.closeCount()).toBe(1);
+    expect(worker.view().artifactRecordMode).toBeNull();
+
+    sendDelta(first, 5, "Late title from the old session");
+    await worker.settle();
+    expect(worker.view().epic?.title).toBe("applied title");
+
     openOn(worker.status, 1, 4);
+    await worker.settle();
+    expect(worker.sessions(RECORDS)).toHaveLength(1);
+
     attest(worker, EPOCH, "state2Index1");
     await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(2));
     const same = worker.latest(RECORDS);
     same.setNegotiatedVersion({ major: 2, minor: 0 });
     expect(same.declare()).toMatchObject({
       epicId: TASK_ID,
-      resume: { major: 2, authorityEpoch: EPOCH },
+      resume: { major: 2, authorityEpoch: EPOCH, projectedPosition: 4 },
     });
 
     worker.status.emitStatus("reconnecting", null);
