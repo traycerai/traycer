@@ -1636,14 +1636,15 @@ for (const { surface, width, row } of [
     await expect(undo).toBeVisible();
     await page.screenshot({ path: info.outputPath(`undo-1-${surface}.png`) });
     if (surface === "phone") {
-      await page.setViewportSize({ width: 320, height: 844 });
-      await largestText(page);
-      await expectButtonsBelow(page, added, [
-        "Try an incident",
-        "Edit Code review",
-        "Undo",
-      ]);
-      await expectNothingBeyond(page);
+      for (const size of phoneSizes) {
+        await setPhoneSize(page, size);
+        await expectButtonsBelow(page, added, [
+          "Try an incident",
+          "Edit Code review",
+          "Undo",
+        ]);
+        await expectNothingBeyond(page);
+      }
     }
     await hold(page, "bots usage.list");
 
@@ -1693,53 +1694,81 @@ for (const { surface, width, row } of [
   });
 }
 
-async function largestText(page: Page): Promise<void> {
+const phoneSizes = [15, 20].flatMap((font) =>
+  [320, 325, 390].map((width) => ({ width, font })),
+);
+
+async function setPhoneSize(
+  page: Page,
+  size: { width: number; font: number },
+): Promise<void> {
+  await page.setViewportSize({ width: size.width, height: 844 });
   const root = page.locator("html");
-  await root.evaluate((node) => {
-    node.style.fontSize = "20px";
-  });
-  await expect(root).toHaveCSS("font-size", "20px");
+  await root.evaluate((node, font) => {
+    node.style.fontSize = font;
+  }, `${size.font}px`);
+  await expect(root).toHaveCSS("font-size", `${size.font}px`);
 }
 
-for (const [scene, id, title, status, actions] of [
+for (const [scene, id, title, actions] of [
   [
     "pagerDutyPaused",
     "pagerduty",
     "Incident triage",
-    /^Paused$/u,
     ["Resume Incident triage", "Edit Incident triage"],
   ],
   [
     "gitlabTriggers",
     "gitlab",
     "Release notes",
-    /^Last event /u,
     ["Edit Release notes", "More for Release notes"],
   ],
+  ["manyBots", "discord", /^acme_production/u, [/^Edit acme_production/u]],
 ] as const) {
-  test(`${scene}: large text leaves the name readable above the bot buttons at 320`, async ({
+  test(`${scene}: only text buttons that would crowd a bot's name move below it`, async ({
     page,
   }, info) => {
     await page.setViewportSize({ width: 320, height: 844 });
     await open(page, scene);
-    await largestText(page);
-    await buttonIn(page, id, "1 bot").click();
+    await buttonIn(
+      page,
+      id,
+      scene === "manyBots" ? "30 bots" : "1 bot",
+    ).click();
     const bot = connector(page, id)
       .getByRole("listitem")
       .filter({ hasText: title });
     const name = bot.getByText(title, { exact: true });
-    const last = bot.getByText(status);
-    await expect(last).toBeVisible();
-    await bot.screenshot({ path: info.outputPath("large.png") });
-    expect(
-      await name.evaluate((node) => node.scrollWidth <= node.clientWidth),
-    ).toBe(true);
-    const text = await box(last);
-    for (const action of actions) {
-      const control = await box(buttonIn(page, id, action));
-      expect(control.top).toBeGreaterThanOrEqual(text.bottom);
+    await expect(name).toBeVisible();
+    for (const size of phoneSizes) {
+      await setPhoneSize(page, size);
+      const text = await box(name);
+      if (scene === "manyBots")
+        expect(text.right - text.left).toBeGreaterThan(100);
+      expect(
+        await name.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      ).toBe(true);
+      for (const action of actions) {
+        const control = await box(
+          bot.getByRole("button", { name: action, exact: true }),
+        );
+        if (
+          scene === "pagerDutyPaused" &&
+          (size.font === 20 || size.width === 320)
+        ) {
+          const paused = await box(bot.getByText("Paused", { exact: true }));
+          expect(control.top).toBeGreaterThanOrEqual(paused.bottom);
+        } else {
+          expect(control.left).toBeGreaterThanOrEqual(text.right);
+          expect(
+            Math.abs(control.top + control.bottom - text.top - text.bottom),
+          ).toBeLessThanOrEqual(2);
+        }
+      }
+      if (size.font === 20 && size.width === 320)
+        await bot.screenshot({ path: info.outputPath("large.png") });
+      await expectNothingBeyond(page);
     }
-    await expectNothingBeyond(page);
   });
 }
 

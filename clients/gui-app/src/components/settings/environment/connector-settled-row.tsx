@@ -46,7 +46,7 @@ import {
   endsAdminWait,
   endsOwnLinear,
   linearStandingLine,
-  linearWithoutBots,
+  showsNoBots,
   listedBots,
   listingWithEnabled,
   serverActionOffered,
@@ -952,7 +952,7 @@ function rowLine(
 ): StandingLine | null {
   const need = shownNeed(listing);
   if (need !== null) return linearStandingLine(need, personal);
-  if (linearWithoutBots(listing, page.usage))
+  if (showsNoBots(listing, page.usage))
     return {
       tone: "done",
       line: COPY.noBots(connectorShownAccount(listing.service)),

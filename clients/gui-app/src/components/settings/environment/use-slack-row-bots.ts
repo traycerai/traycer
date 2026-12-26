@@ -1,3 +1,4 @@
+import { slackDisconnectReach } from "@traycer/protocol/environment/connector-list";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import {
   connectorUsageBots,
@@ -22,7 +23,6 @@ import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { actingPermissionRole } from "@/stores/epics/open-epic/task-access";
 import { slackStanding, type ConnectorListing } from "./connector-list-model";
 import type { ConnectorListPage } from "./connector-settled-row";
-import { slackDisconnectReach } from "./mcp-skills-copy";
 import { useKnownConfigurationName } from "./mcp-servers-model";
 
 /** The open task's bots that a person can add to Slack. Never empty. */

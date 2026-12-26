@@ -26,7 +26,7 @@ import {
 } from "./configuration-source";
 import {
   endsAdminWait,
-  linearWithoutBots,
+  showsNoBots,
   type ConnectorListing,
 } from "./connector-list-model";
 import type { ConnectorListPage } from "./connector-settled-row";
@@ -51,7 +51,7 @@ export function LinearActions(props: {
   if (!page.canEdit || service === undefined || page.environmentId === null)
     return null;
   if (need === null)
-    return linearWithoutBots(listing, page.usage) ? <NewBotButton /> : null;
+    return showsNoBots(listing, page.usage) ? <NewBotButton /> : null;
   switch (need.kind) {
     case "admin":
       return (

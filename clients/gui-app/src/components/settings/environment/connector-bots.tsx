@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { useEnvironmentMembers } from "@/hooks/environment/use-environment-members-query";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
 import { useHostClient } from "@/lib/host";
+import { cn } from "@/lib/utils";
 import { displayPersonName } from "@/lib/identity/person-name";
 import {
   authorizesCloudCapability,
@@ -339,6 +340,7 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
   return (
     <BotRow
       bot={bot}
+      multipleTextButtons={mayResume}
       lines={bot.triggers?.map(({ bindingId, line, answers }) => (
         <Fragment key={bindingId}>
           <TriggerLine>{line}</TriggerLine>
@@ -400,6 +402,7 @@ function BotRow(props: {
   readonly bot: ConnectorUsageBot;
   readonly lines: ReactNode;
   readonly activity: ReactNode;
+  readonly multipleTextButtons?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const { bot } = props;
@@ -415,7 +418,13 @@ function BotRow(props: {
       <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden has-[>:only-child:empty]:hidden max-sm:order-2 max-sm:col-[2/-1] sm:contents">
         {props.activity}
       </div>
-      <div className="flex flex-wrap items-center gap-2 empty:hidden @max-[18rem]:order-3 @max-[18rem]:col-span-full @max-[18rem]:justify-end sm:contents">
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-2 empty:hidden sm:contents",
+          props.multipleTextButtons &&
+            "@max-[18rem]:order-3 @max-[18rem]:col-span-full @max-[18rem]:justify-end",
+        )}
+      >
         {props.children}
       </div>
     </li>

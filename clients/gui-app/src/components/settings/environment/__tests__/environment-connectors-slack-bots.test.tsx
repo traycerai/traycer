@@ -191,20 +191,21 @@ describe("the bots that use Slack", () => {
     await mountPage(server, CONNECTED);
 
     expect(await within(slack()).findByText("Unknown")).not.toBeNull();
+    expect(lineOf(slack())).toBe("Connected · Acme");
     expect(
       within(slack()).queryByRole("button", { name: /bots?/iu }),
     ).toBeNull();
     expect(menuOf(slack())).toEqual(["Disconnect for Acme"]);
   });
 
-  it("offers to add one where Slack has none, and says it alone of another connector", async () => {
+  it("says when both connections have no bots and offers to add one to Slack", async () => {
     openTask("editor", [openTaskBot("chat-new", "Newcomer", {})]);
     await mountPage(new SlackServer(), CONNECTED);
 
     expect(
       await within(slack()).findByRole("button", { name: ADD }),
     ).not.toBeNull();
-    expect(lineOf(slack())).toBe("Connected · Acme");
+    expect(lineOf(slack())).toBe("Connected · Acme · No bots yet");
     expect(lineOf(connectorNamed("Linear"))).toBe(
       "Connected · Guild · No bots yet",
     );
