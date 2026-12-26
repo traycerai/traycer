@@ -839,7 +839,9 @@ afterEach(() => {
 });
 
 describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and legacy fallback", () => {
-  async function openWithPendingSnapshot(strictMode: boolean) {
+  async function openWithPendingSnapshot(
+    at: "first read" | "StrictMode" | "stale plan",
+  ) {
     const snapshot = localMoveSnapshot();
     const gate = Promise.withResolvers<HostEffectiveSettingsSnapshot>();
     const started = Promise.withResolvers<void>();
@@ -847,16 +849,20 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       started.resolve();
       return gate.promise;
     });
+    if (at === "stale plan") read.mockResolvedValueOnce(snapshot);
     const harness = mountE2eDialog({
       initialSnapshot: snapshot,
-      strictMode,
+      strictMode: at === "StrictMode",
       destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
       storedSourceTeamSnapshot: null,
       environments: [personalDescriptor(0)],
       registeredOwner: undefined,
       manifest: fullHostManifest(),
       acceptanceResponder: () => null,
-      executeResponder: null,
+      executeResponder: () => ({
+        outcome: "plan_stale",
+        newEnvironmentId: null,
+      }),
       extraHostHandlers: { "host.effectiveSettings.read": read },
     });
     openFor({
@@ -864,6 +870,9 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       from: "local",
       to: { kind: "personal" },
     });
+    if (at === "stale plan") {
+      fireEvent.click(await screen.findByTestId("one-plan-move-confirm"));
+    }
     await started.promise;
     return {
       harness,
@@ -877,33 +886,36 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
   }
 
   it("reaches Move to Personal confirmation in StrictMode", async () => {
-    const { harness, finish } = await openWithPendingSnapshot(true);
+    const { harness, finish } = await openWithPendingSnapshot("StrictMode");
     await finish();
     await screen.findByTestId("one-plan-move-confirm");
     expect(harness.planCalls).toHaveLength(1);
   });
 
-  it("offers Try again if the host snapshot alone is cancelled", async () => {
-    const { harness, read, finish } = await openWithPendingSnapshot(false);
-    await act(() =>
-      harness.queryClient.cancelQueries({
-        queryKey: hostQueryKeys.methodScope(
-          TEST_HOST_ID,
-          "host.effectiveSettings.read",
-        ),
-      }),
-    );
-    await finish();
-    await screen.findByRole("button", { name: "Try again" });
-    expect(screen.getByTestId("one-plan-move-plan-error").textContent).toBe(
-      "Could not read what this move changes.",
-    );
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(harness.planCalls).toEqual([]);
-  });
+  it.each(["first read", "stale plan"] as const)(
+    "offers Try again if only the host snapshot is cancelled (%s)",
+    async (at) => {
+      const { harness, read, finish } = await openWithPendingSnapshot(at);
+      await act(() =>
+        harness.queryClient.cancelQueries({
+          queryKey: hostQueryKeys.methodScope(
+            TEST_HOST_ID,
+            "host.effectiveSettings.read",
+          ),
+        }),
+      );
+      await finish();
+      await screen.findByRole("button", { name: "Try again" });
+      expect(screen.getByTestId("one-plan-move-plan-error").textContent).toBe(
+        "Could not read what this move changes.",
+      );
+      expect(read).toHaveBeenCalledTimes(at === "first read" ? 1 : 2);
+      expect(harness.planCalls).toHaveLength(at === "first read" ? 0 : 1);
+    },
+  );
 
   it("closes quietly while the host snapshot is pending", async () => {
-    const { harness, finish } = await openWithPendingSnapshot(false);
+    const { harness, finish } = await openWithPendingSnapshot("first read");
     const errors: unknown[] = [];
     const unsubscribe = harness.queryClient
       .getQueryCache()

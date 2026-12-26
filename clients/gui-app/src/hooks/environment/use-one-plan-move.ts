@@ -1,6 +1,5 @@
 import { useCallback } from "react";
 import {
-  CancelledError,
   queryOptions,
   useQuery,
   useQueryClient,
@@ -201,7 +200,7 @@ export function useOnePlanMovePlanQuery(args: {
   });
   // Only the plan read drives this query. Every retry needs a new snapshot
   // and an invalidation must never independently replace a reviewed snapshot.
-  const { refetch: readSnapshot } = useHostQuery<
+  const { refetch: readSnapshot, entryHash } = useHostQuery<
     HostRpcRegistry,
     "host.effectiveSettings.read"
   >({
@@ -226,19 +225,20 @@ export function useOnePlanMovePlanQuery(args: {
         const operation = cloud();
         let sourceSnapshot: OnePlanMoveTarget["sourceSnapshot"] = null;
         if (source === "live") {
-          // The plan must cancel with its snapshot when the dialog leaves.
-          // A cancellation of just the snapshot is a failed plan read: Query
-          // would otherwise leave the still-observed plan fetching forever.
+          // Cancel the plan with the dialog. A host-only cancellation can
+          // restore a previous successful snapshot, even after plan_stale.
           const { signal } = context;
-          const snapshot = await readSnapshot({ throwOnError: true }).catch(
-            (error: unknown) => {
-              if (!signal.aborted && error instanceof CancelledError)
-                throw new Error("Could not read what this move changes.");
-              throw error;
-            },
-          );
+          const entry = context.client.getQueryCache().get(entryHash);
+          const before = entry?.state.dataUpdateCount ?? 0;
+          const snapshot = await readSnapshot();
           signal.throwIfAborted();
-          if (!snapshot.isSuccess) throw new OnePlanMovePlanStaleError();
+          if (snapshot.isError) throw snapshot.error;
+          if (
+            !snapshot.isSuccess ||
+            entry === undefined ||
+            entry.state.dataUpdateCount <= before
+          )
+            throw new Error("Could not read what this move changes.");
           sourceSnapshot = snapshot.data;
         }
         const target: OnePlanMoveTarget = {
