@@ -28,6 +28,7 @@ import {
   DISABLED_SLACK,
   ENABLED_SLACK,
   ENABLED_TELEGRAM,
+  UNCONNECTED_GITHUB,
   NOT_CONNECTED_SLACK,
   binding,
   chatMention,
@@ -130,6 +131,171 @@ async function openGeneralRule(
   await user.click(rule);
   return screen.findByRole("group", { name: "Starts on for #general" });
 }
+
+describe("a press waiting for a Jira name check", () => {
+  async function editJira() {
+    const gate = Promise.withResolvers<void>();
+    onTestFinished(() => gate.resolve());
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      descriptors: [
+        MENTIONED_JIRA,
+        {
+          ...UNCONNECTED_GITHUB,
+          installs: [{ installKey: "GH1", accountDisplayName: "Acme" }],
+        },
+      ],
+      mentions: [
+        {
+          provider: "jira",
+          state: "everywhere",
+          scopes: [],
+          names: [
+            {
+              installKey: "L1",
+              scopeKey: null,
+              mentionName: "Reviewer",
+              workspaceKey: "a".repeat(64),
+              workspaceLabel: "Acme",
+              followsDisplayName: false,
+            },
+          ],
+        },
+        { provider: "github", state: "everywhere", scopes: [] },
+      ],
+      chatMentions: [chatMention("teams")],
+      nameCheckGate: gate.promise,
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.click(await dialog.findByRole("button", { name: "Jira" }));
+    const jira = within(await screen.findByRole("dialog", { name: "Jira" }));
+    await user.click(jira.getByRole("button", { name: "Edit mention name" }));
+    const field = await jira.findByRole("textbox", { name: "Mention name" });
+    await user.clear(field);
+    await user.type(field, "Night Watch");
+    const checked = () =>
+      waitFor(() =>
+        expect(opsOf(server, "mention-name.check")).toHaveLength(1),
+      );
+    const answer = async () => {
+      await act(async () => {
+        gate.resolve();
+        await gate.promise;
+      });
+      await writesSettled();
+    };
+    const retire = async (outcome: "retry" | "unread" | "both unread") => {
+      await checked();
+      const { mentions } = server.state;
+      server.state.mentions = mentions.filter(
+        ({ provider }) => provider !== "jira",
+      );
+      server.state.mentionsFailed = ["jira"];
+      if (outcome === "both unread") {
+        server.state.mentionsFailed.push("teams");
+        server.state.chatMentions = [];
+      }
+      await act(() =>
+        dialogState.queryClient.invalidateQueries({
+          queryKey: ["bot-connector-settings", "mentions"],
+        }),
+      );
+      await screen.findByText("Couldn't load Jira.");
+      await screen.findByText("Couldn't save Mention name.");
+      expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
+      if (outcome === "retry") {
+        server.state.mentions = mentions;
+        server.state.mentionsFailed = [];
+        await user.click(dialog.getByRole("button", { name: "Retry" }));
+        await dialog.findByRole("switch", { name: "Jira" });
+      }
+    };
+    return { user, server, dialog, checked, answer, retire };
+  }
+
+  it.each([
+    { retry: false, refused: false },
+    { retry: true, refused: false },
+    { retry: true, refused: true },
+  ])(
+    "sends the held Teams switch once after Jira fails (retry $retry, late refusal $refused)",
+    async ({ retry, refused }) => {
+      const { user, server, dialog, retire, answer } = await editJira();
+      if (refused)
+        server.state.mentionNameCheckFailureByInstall.L1 = {
+          kind: "mention_taken",
+        };
+      await user.click(dialog.getByRole("switch", { name: "Teams" }));
+      await retire(retry ? "retry" : "unread");
+      await answer();
+      await waitFor(() =>
+        expect(opsOf(server, "mentions.update")).toMatchObject([
+          { write: { provider: "teams", scopeKeys: [] } },
+        ]),
+      );
+      await writesSettled();
+      expect(opsOf(server, "mention-name.update")).toEqual([]);
+      expect(isChecked(dialog.getByRole("switch", { name: "Teams" }))).toBe(
+        false,
+      );
+    },
+  );
+
+  it("opens the requested Slack panel after Jira is retired", async () => {
+    const { user, server, dialog, retire, answer } = await editJira();
+    await user.click(dialog.getByRole("button", { name: "Slack" }));
+    await retire("unread");
+    await answer();
+    await screen.findByRole("dialog", { name: "Slack" });
+    expect(opsOf(server, "mention-name.update")).toEqual([]);
+  });
+
+  it("closes the Channels panel for Profile after Jira recovers", async () => {
+    const { user, server, dialog, retire, answer } = await editJira();
+    await user.click(dialog.getByRole("tab", { name: "Profile" }));
+    await retire("retry");
+    await answer();
+    await dialog.findByRole("textbox", { name: "Name" });
+    expect(opsOf(server, "mention-name.update")).toEqual([]);
+  });
+
+  it("rechecks Teams before releasing the switch held by Jira", async () => {
+    const { user, server, dialog, retire, answer } = await editJira();
+    await user.click(dialog.getByRole("switch", { name: "Teams" }));
+    await retire("both unread");
+    await answer();
+    await screen.findByText("Couldn't load Teams.");
+    expect(opsOf(server, "mentions.update")).toEqual([]);
+    expect(opsOf(server, "mention-name.update")).toEqual([]);
+  });
+
+  it("keeps Jira closed after Retry when the old check refuses its name", async () => {
+    const { user, server, retire, answer } = await editJira();
+    server.state.mentionNameCheckFailureByInstall.L1 = {
+      kind: "mention_taken",
+    };
+    await user.click(screen.getByRole("button", { name: "Close Jira" }));
+    await retire("retry");
+    await answer();
+    expect(screen.queryByRole("dialog", { name: "Jira" })).toBeNull();
+    expect(opsOf(server, "mention-name.update")).toEqual([]);
+  });
+
+  it("leaves the switch and panel alone when Jira refuses the live name", async () => {
+    const { user, server, dialog, checked, answer } = await editJira();
+    server.state.mentionNameCheckFailureByInstall.L1 = {
+      kind: "mention_taken",
+    };
+    await user.click(dialog.getByRole("switch", { name: "Teams" }));
+    await checked();
+    await answer();
+    await screen.findByText("Taken in Jira · Traycer");
+    expect(isChecked(dialog.getByRole("switch", { name: "Teams" }))).toBe(true);
+    expect(opsOf(server, "mentions.update")).toEqual([]);
+  });
+});
 
 describe("the bot settings dialog's Channels section", () => {
   it("returns from Connect to the same tab and keeps the unsaved bot draft", async () => {

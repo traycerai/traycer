@@ -113,6 +113,7 @@ export interface MentionNames {
   readonly change: (text: string) => void;
   readonly display: (workspace: MentionWorkspace) => string;
   readonly accept: () => Promise<boolean>;
+  readonly mayLeave: () => Promise<boolean>;
   readonly save: () => Promise<boolean | "unread">;
   readonly discardUnavailable: () => void;
   /** Drops the accepted names; the one being edited stays. */
@@ -184,9 +185,11 @@ export function useMentionNames(input: {
   const invalid =
     lostTarget ||
     [...edits.values()].some((edit) => !targetService(edit, services));
-  const checking = useRef<{ edit: NameEdit; result: Promise<boolean> } | null>(
-    null,
-  );
+  const checking = useRef<{
+    edit: NameEdit;
+    result: Promise<boolean>;
+    retired: boolean;
+  } | null>(null);
 
   function recordName(
     provider: MentionProvider,
@@ -304,6 +307,13 @@ export function useMentionNames(input: {
   });
 
   useLayoutEffect(() => {
+    const pending = checking.current;
+    if (
+      pending &&
+      pending.edit === latest.current.editing &&
+      input.unread(pending.edit.provider)
+    )
+      pending.retired = true;
     latest.current = state;
     if (begin.isPending && input.unread(begin.variables.service.provider)) {
       opening.current = null;
@@ -408,8 +418,22 @@ export function useMentionNames(input: {
     const result = check.mutateAsync(editing).finally(() => {
       if (checking.current?.edit === editing) checking.current = null;
     });
-    checking.current = { edit: editing, result };
+    checking.current = { edit: editing, result, retired: false };
     return result;
+  }
+
+  // A failed read retires this edit even if Retry restores the same install
+  // before the answer. Only the press waiting to leave may proceed.
+  async function mayLeave(): Promise<boolean> {
+    const result = accept();
+    const pending = checking.current;
+    return (
+      (await result) ||
+      (pending?.edit === editing &&
+        pending.retired &&
+        latest.current.stamp === stamp &&
+        latest.current.editing === null)
+    );
   }
 
   function retire(id: string) {
@@ -493,6 +517,7 @@ export function useMentionNames(input: {
         : workspace.mentionName;
     },
     accept,
+    mayLeave,
     save,
     discardUnavailable: () =>
       retain((edit) => targetService(edit, services) !== undefined),

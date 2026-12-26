@@ -529,7 +529,7 @@ export function useBotMentions(
       names.giveUp();
       close(next);
     } else
-      void names.accept().then((ok) => {
+      void names.mayLeave().then((ok) => {
         if (ok) close(next);
       });
   }
