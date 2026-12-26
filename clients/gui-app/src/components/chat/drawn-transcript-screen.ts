@@ -1,5 +1,6 @@
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
+  liveBackingLookup,
   transcriptListRows,
   visibleOrdinalRange,
   type TranscriptListRow,
@@ -51,41 +52,90 @@ function replacementStart(
   return at < 0 ? lastStart : Math.min(at, lastStart);
 }
 
-// New live and pending rows are after the former end. An older page that
-// has just arrived, even with new row ids, cannot become a second tail.
-function appendedRows(
+// The list has already put indexed messages and unplaced sends in order.
+// A named placeholder can locate a neighbour even when that neighbour's
+// body is missing. Never use this ordering pass to replace its content.
+function inListOrder(screen: DrawnScreen, rows: readonly TranscriptListRow[]) {
+  const saved = new Map(screen.rows.map((row) => [row.model.id, row.model]));
+  const ordered: ChatMessage[] = [];
+  for (const row of rows) {
+    const body = row.kind === "hydrated" ? row.model : saved.get(row.key);
+    if (body && ordered.at(-1)?.id !== body.id) ordered.push(body);
+  }
+  return ordered;
+}
+
+function isPerson(row: ChatMessage) {
+  return row.role === "user" && row.agentSenderInfo === null;
+}
+
+// Acknowledgement may rename the temporary assistant after a pending
+// send. Walk back from the newest row and insert each steer before its
+// surviving neighbour, even when the former last key no longer exists.
+function tailChanges(
   screen: DrawnScreen,
   rendered: readonly ChatMessage[],
-): readonly ChatMessage[] {
+  window: TranscriptWindow,
+  unavailable: ReadonlySet<string>,
+) {
   const end = rendered.findLastIndex((row) => row.id === screen.tailId);
-  const after =
-    end >= 0
-      ? rendered.slice(end + 1)
-      : rendered.filter(
-          (row) =>
-            row.createdAt > screen.tailTime || row.persistentMessageId === null,
-        );
-  return after
-    .filter((row) => !screen.ids.has(row.id))
-    .slice(-EAGER_TAIL_ROW_COUNT);
+  const first = rendered.findIndex((row) => screen.runIds.has(row.id));
+  const live = liveBackingLookup(window, rendered);
+  const appended: ChatMessage[] = [];
+  const before = new Map<string, ChatMessage[]>();
+  let next: string | undefined;
+  let budget = EAGER_TAIL_ROW_COUNT;
+  for (let i = rendered.length - 1; i >= 0 && budget > 0; i--) {
+    const row = rendered[i];
+    if (screen.ids.has(row.id)) {
+      if (screen.runIds.has(row.id)) next = row.id;
+      continue;
+    }
+    if (screen.retiredIds.has(row.id) || unavailable.has(row.id)) continue;
+    const recent = row.createdAt > screen.tailTime;
+    if (next && isPerson(row) && (i > first || recent || live(row))) {
+      const batch = before.get(next) ?? [];
+      batch.push(row);
+      before.set(next, batch);
+    } else if (
+      end >= 0 ? i > end : recent || row.persistentMessageId === null
+    ) {
+      appended.push(row);
+    } else continue;
+    budget--;
+  }
+  return { before, appended: appended.reverse() };
 }
 
 function draw(
   screen: DrawnScreen,
   rendered: readonly ChatMessage[],
   window: TranscriptWindow,
+  rows: readonly TranscriptListRow[],
 ): readonly TranscriptListRow[] {
   const current = new Map(rendered.map((row) => [row.id, row]));
   const named =
     window.skeletonComplete && !window.invalidated
       ? skeletonOrdinalByRowId(window.skeleton)
       : null;
+  const unavailable = new Set(window.unavailableRowIds);
+  const { before, appended } = tailChanges(
+    screen,
+    named ? inListOrder(screen, rows) : rendered,
+    window,
+    unavailable,
+  );
   const updated: TranscriptListRow[] = [];
   const streamed = new Set<string>();
   for (const row of screen.rows) {
     const { id, persistentMessageId } = row.model;
+    const inserted = before.get(id);
+    if (inserted) {
+      updated.push(...asRows(inserted.reverse()));
+      before.delete(id);
+    }
     const latest = current.get(id);
-    if (window.unavailableRowIds.includes(id)) continue;
+    if (unavailable.has(id)) continue;
     if (
       !latest &&
       (persistentMessageId === null ||
@@ -102,7 +152,7 @@ function draw(
       streamed.add(id);
     } else updated.push(row);
   }
-  return [...updated, ...asRows(appendedRows(screen, rendered))];
+  return [...updated, ...asRows(appended)];
 }
 
 function asRows(
@@ -222,7 +272,7 @@ export function heldPresentation({
   // Only a position confirmed by this stream is eligible for a read.
   const range = visibleOrdinalRange(rows, from, to);
   const demand = confirmedDemand(range, complete, window);
-  const picture = draw(screen, rendered, window);
+  const picture = draw(screen, rendered, window, rows);
   if (!picture.length) return null;
   return {
     token: screen.token,
