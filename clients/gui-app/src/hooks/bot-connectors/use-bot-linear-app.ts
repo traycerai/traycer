@@ -120,26 +120,25 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
   const renamed = useRecentBotRename(bot.taskId, bot.botChatId);
   const queryKey = botConnectorQueryKeys.linearApp(viewer, bot);
   const mutationKey = botConnectorMutationKeys.writeLinearApp(viewer, bot);
-  const query = useQuery(
-    queryOptions<Row>({
-      queryKey,
-      enabled: viewer.ready,
-      meta: signInReadMeta(viewer.userId, null),
-      retry: retryBotConnectorRead,
-      staleTime: 0,
-      refetchInterval: ({ state }) =>
-        renamed &&
-        state.data?.state === "connected" &&
-        state.data.name !== renamed.title
-          ? 1_000
-          : interval(state.data),
-      queryFn: async ({ signal, client }) => {
-        const { linearApp } = await linearClient(viewer).getLinearApp(bot);
-        if (!signal.aborted) refreshRelated(client, viewer, bot, linearApp);
-        return linearApp;
-      },
-    }),
-  );
+  const options = queryOptions<Row>({
+    queryKey,
+    enabled: viewer.ready,
+    meta: signInReadMeta(viewer.userId, null),
+    retry: retryBotConnectorRead,
+    staleTime: 0,
+    refetchInterval: ({ state }) =>
+      renamed &&
+      state.data?.state === "connected" &&
+      state.data.name !== renamed.title
+        ? 1_000
+        : interval(state.data),
+    queryFn: async ({ signal, client }) => {
+      const { linearApp } = await linearClient(viewer).getLinearApp(bot);
+      if (!signal.aborted) refreshRelated(client, viewer, bot, linearApp);
+      return linearApp;
+    },
+  });
+  const query = useQuery(options);
   useReadOnReturn(query.refetch, viewer.ready);
   const mayEdit = useLiveFlag(canEdit && viewer.ready);
   const currentKey = useRef(mutationKey[1]);
@@ -158,7 +157,8 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
     data.actions.includes(action) &&
     (action === "connect" || data.ref !== null) &&
     (data.state !== "naming" || action === "disconnect");
-  const mutation = usePressCapturedMutation(() => viewer, {
+  const read = () => client.getQueryState<Row>(queryKey);
+  const mutation = usePressCapturedMutation(read, {
     mutationKey,
     retry: false,
     mutationFn: async (
@@ -166,29 +166,43 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
         action,
         deliver,
       }: { action: Action; deliver: ((url: string) => void) | null },
-      pressed,
+      before,
     ) => {
       if (!current() || !allowed(action) || !data)
         throw new BotConnectorSettingsError({ kind: "unauthorized" });
       const origin = runner && platformOriginFromSignInUrl(runner.signInUrl);
-      const outgoing = linearClient(pressed);
+      const outgoing = linearClient(viewer);
       const { ref } = data;
       let reply: Reply;
       if (action === "connect") reply = await outgoing.connectLinearApp(bot);
       else if (ref)
         reply = await outgoing.changeLinearApp(action, { ...bot, ...ref });
       else throw new BotConnectorSettingsError({ kind: "unavailable" });
-      await client.cancelQueries({ queryKey, exact: true });
-      refreshRelated(client, viewer, bot, reply.linearApp);
-      client.setQueryData(queryKey, reply.linearApp);
-      if (deliver) deliver(adminLink(reply, current(), origin));
+      // Query state changes even if structural sharing kept the same row.
+      // Another window may have cancelled and returned to the original state.
+      if (before !== read() || before?.fetchStatus !== "idle") {
+        await client.cancelQueries({ queryKey, exact: true });
+        await client.fetchQuery(options);
+      } else {
+        refreshRelated(client, viewer, bot, reply.linearApp);
+        client.setQueryData(queryKey, reply.linearApp);
+      }
+      const stillActive = () => {
+        const latest = read();
+        return (
+          current() &&
+          latest?.status === "success" &&
+          matchesReply(latest.data, reply.linearApp)
+        );
+      };
+      if (deliver) deliver(adminLink(reply, stillActive(), origin));
       else if (
         reply.launchUrl &&
         origin &&
         isLinearUiUrl(reply.launchUrl, origin, "/connect/launch") &&
         ["connect", "reconnect", "approve"].includes(action)
       )
-        await openLaunch(new URL(reply.launchUrl).hash.slice(1), current);
+        await openLaunch(new URL(reply.launchUrl).hash.slice(1), stillActive);
     },
     onError: () => client.invalidateQueries({ queryKey, exact: true }),
   });
@@ -204,6 +218,15 @@ export function useBotLinearApp(bot: Key, canEdit: boolean): BotLinearApp {
       .catch(() => link?.reject(new Error("Couldn't copy the link.")));
   };
   return { query, busy, allowed, press };
+}
+
+function matchesReply(row: Row | undefined, reply: Row): boolean {
+  return (
+    row?.state === reply.state &&
+    row.ref?.installKey === reply.ref?.installKey &&
+    row.ref?.ownershipGeneration === reply.ref?.ownershipGeneration &&
+    row.ref?.stamp === reply.ref?.stamp
+  );
 }
 
 function adminLink(

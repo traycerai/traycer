@@ -1,3 +1,4 @@
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
@@ -157,6 +158,37 @@ function kept({ harness }: LinearPage): string {
 }
 
 describe("Copy link for an admin", () => {
+  it("drops a late link after a newer read sees the wait cancelled", async () => {
+    answerClipboard(() => Promise.resolve());
+    const mounted = await mountWaitingRow("team", LINEAR_ASKED_MINE, WAITING);
+    const sent = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    mounted.harness.cloudResponses.set(
+      `POST ${linkPath(mounted)}`,
+      async () => {
+        sent.resolve();
+        await gate.promise;
+        return {
+          status: 200,
+          text: JSON.stringify({ url: ADDRESS, expiresAt: LINEAR_LINK_LATER }),
+        };
+      },
+    );
+    fireEvent.click(button("Copy link again"));
+    await sent.promise;
+    mounted.world.state = LINEAR_ADMIN_NEEDED;
+    await act(() =>
+      mounted.harness.queryClient.refetchQueries({
+        queryKey: connectorServicesEnvironmentKey("env-a"),
+      }),
+    );
+    await rowSays(NEEDS);
+    act(() => gate.resolve());
+    await settled(mounted.harness);
+    expect(clipboard).not.toHaveBeenCalled();
+    expect(await screen.findByText(COPY_FAILED)).toBeTruthy();
+  });
+
   it("asks once for two presses, copies the answer's address and keeps it nowhere", async () => {
     answerClipboard(() => Promise.resolve());
     const logged = recordAppLoggerCalls();

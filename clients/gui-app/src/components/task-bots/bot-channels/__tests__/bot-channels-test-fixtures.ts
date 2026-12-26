@@ -456,6 +456,8 @@ interface ServerState extends PlacesState {
   /** The bot's own Linear app; the service and naming approval live elsewhere. */
   linearApp: LinearAppReply;
   linearAppFailure: BotConnectorSettingsFailure | null;
+  /** Holds each Linear read or write after its answer is captured. */
+  linearAppGates: Array<Promise<void>>;
   onLinearApp: (
     request: Extract<
       BotConnectorSettingsRequest,
@@ -1899,6 +1901,7 @@ export function createServer(init: Partial<ServerState>): Server {
       },
     },
     linearAppFailure: null,
+    linearAppGates: [],
     onLinearApp: () => ({ kind: "not_found" }),
     jiraApp: noJiraApp,
     onDiscord: null,
@@ -1931,6 +1934,12 @@ export function createServer(init: Partial<ServerState>): Server {
     requests.push(request);
     const own = ownAnswer(state, request);
     if (own !== null) return own;
+    if (request.op.startsWith("linear-app.")) {
+      const asked = answer(request);
+      const gate = state.linearAppGates.shift();
+      if (gate !== undefined) await gate;
+      return asked;
+    }
     if (request.op === "channels.list") {
       const asked = answer(request);
       if (state.channelsGate !== null) await state.channelsGate;

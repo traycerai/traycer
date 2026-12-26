@@ -666,6 +666,171 @@ describe("Linear’s app states", () => {
   const waiting: Row = { ...rowWith("waiting", null, ["cancel"]), number: 1 };
   const naming: Row = { ...waiting, state: "naming", actions: ["disconnect"] };
 
+  it("does not deliver a held Add after another client cancels before delivery", async () => {
+    const server = linearServer({
+      ...ADDED,
+      choice: null,
+      app: linearAppNone(),
+      onAppAction: (request) => {
+        if (request.op === "linear-app.connect")
+          return { linearApp: waiting, launchUrl };
+        return linearAppNone();
+      },
+    });
+    const first = mountReviewer(server, EDITABLE);
+    await sectionLoaded();
+    const held = Promise.withResolvers<void>();
+    server.state.linearAppGates.push(held.promise);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add to Linear" }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.connect")).toHaveLength(1),
+    );
+
+    const second = mountReviewer(server, EDITABLE);
+    await screen.findByRole("button", { name: "Cancel" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.change")).toMatchObject([
+        { action: "cancel" },
+      ]),
+    );
+
+    const reads = opsOf(server, "linear-app.get").length;
+    act(() =>
+      first.runnerHost.emitSystemResumed({
+        backgroundedForMs: 1000,
+        screenLocked: false,
+      }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(reads),
+    );
+    await waitFor(() => expect(first.queryClient.isFetching()).toBe(0));
+    const beforeDelivery = opsOf(server, "linear-app.get").length;
+    held.resolve();
+    await waitFor(() => expect(first.queryClient.isMutating()).toBe(0));
+    expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(
+      beforeDelivery,
+    );
+
+    expect(first.runnerHost.openedExternalLinks).toEqual([]);
+    expect(
+      screen.getAllByRole("button", { name: "Add to Linear" }),
+    ).toHaveLength(2);
+    second.unmount();
+  });
+
+  it("launches a held Add once when the fresh read still matches it", async () => {
+    const server = linearServer({
+      ...ADDED,
+      choice: null,
+      app: linearAppNone(),
+      onAppAction: (request) =>
+        request.op === "linear-app.connect"
+          ? { linearApp: waiting, launchUrl }
+          : linearAppNone(),
+    });
+    const first = mountReviewer(server, EDITABLE);
+    await sectionLoaded();
+    const held = Promise.withResolvers<void>();
+    server.state.linearAppGates.push(held.promise);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add to Linear" }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.connect")).toHaveLength(1),
+    );
+    mountReviewer(server, EDITABLE);
+    await screen.findAllByRole("button", { name: "Cancel" });
+
+    const reads = opsOf(server, "linear-app.get").length;
+    act(() =>
+      first.runnerHost.emitSystemResumed({
+        backgroundedForMs: 1000,
+        screenLocked: false,
+      }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(reads),
+    );
+    await waitFor(() => expect(first.queryClient.isFetching()).toBe(0));
+    const beforeDelivery = opsOf(server, "linear-app.get").length;
+    held.resolve();
+    await waitFor(() => expect(first.queryClient.isMutating()).toBe(0));
+    expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(
+      beforeDelivery,
+    );
+    expect(first.runnerHost.openedExternalLinks).toEqual([launchUrl]);
+  });
+
+  it("does not copy a held admin link after another client cancels it", async () => {
+    const url = `https://auth.example/linear/approve#${"C".repeat(43)}`;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const server = linearServer({
+      ...ADDED,
+      app: { linearApp: rowWith("needs_admin", null, ["copy"]) },
+      onAppAction: (request) =>
+        request.op === "linear-app.change" && request.action === "copy"
+          ? {
+              linearApp: rowWith("waiting_admin", null, ["copy", "cancel"]),
+              adminLink: { url, expiresAt: "2099-12-26T12:00:00.000Z" },
+            }
+          : linearAppNone(),
+    });
+    const first = mountReviewer(server, EDITABLE);
+    await screen.findByRole("button", { name: "Copy link for an admin" });
+    const held = Promise.withResolvers<void>();
+    server.state.linearAppGates.push(held.promise);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy link for an admin" }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.change")).toHaveLength(1),
+    );
+
+    const second = mountReviewer(server, EDITABLE);
+    await screen.findByRole("button", { name: "Copy link again" });
+    fireEvent.keyDown(screen.getByRole("button", { name: "More for Linear" }), {
+      key: "Enter",
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.change")).toMatchObject([
+        { action: "copy" },
+        { action: "cancel" },
+      ]),
+    );
+
+    const reads = opsOf(server, "linear-app.get").length;
+    act(() =>
+      first.runnerHost.emitSystemResumed({
+        backgroundedForMs: 1000,
+        screenLocked: false,
+      }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(reads),
+    );
+    await waitFor(() => expect(first.queryClient.isFetching()).toBe(0));
+    const beforeDelivery = opsOf(server, "linear-app.get").length;
+    held.resolve();
+    await waitFor(() => expect(first.queryClient.isMutating()).toBe(0));
+    expect(opsOf(server, "linear-app.get").length).toBeGreaterThan(
+      beforeDelivery,
+    );
+
+    expect(writeText).not.toHaveBeenCalled();
+    expect(first.runnerHost.openedExternalLinks).toEqual([]);
+    second.unmount();
+  });
+
   it("offers only Remove while naming an installed app for the first time", async () => {
     const { server } = await show(
       { ...ADDED, app: { linearApp: naming } },
