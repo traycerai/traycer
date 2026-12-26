@@ -1324,6 +1324,7 @@ describe("Settings does not infer another computer's environment from failover",
       )?.hostId,
     ).toBe(WINDOW_HOST_ID);
 
+    const listed = world.registry;
     act(() => {
       world.registry = world.registry.filter(
         (item) => item.hostId !== WINDOW_HOST_ID,
@@ -1337,7 +1338,9 @@ describe("Settings does not infer another computer's environment from failover",
         ),
       ).toBeNull();
     });
-    world.registry = [ownAccountItem("offline"), ...world.registry];
+    // The same row returns: a new one is last seen at another minute, which
+    // the row shows, so it is not the row that was picked.
+    world.registry = listed;
     expect(
       liveSwitcherHost(
         switcherScope,

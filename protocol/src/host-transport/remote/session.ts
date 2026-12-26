@@ -29,6 +29,7 @@ import {
   STREAM_CAPABILITY_MUX_V1,
   STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
   STREAM_CAPABILITY_READS_AGAIN_AFTER_SLEEP,
+  STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES,
   hostStreamFatalErrorFrameSchema,
   hostStreamOpenAckFrameSchema,
   type ClientStreamOpenFrame,
@@ -789,6 +790,9 @@ export interface LocalSessionOptions<
   readonly onHostCredentialState: (
     state: HostCredentialState,
     canProvision: boolean,
+    sessionId: string,
+    /** Last definite sign-in while the local handshake was in flight. */
+    signInState: "active" | "needs-reauth" | undefined,
   ) => void;
 }
 
@@ -1544,6 +1548,7 @@ export class RemoteSession<
     readonly generation: number;
     readonly ack: SessionOpenAckPayload;
     readonly credentialState: HostCredentialState | null;
+    readonly signInState: "active" | "needs-reauth" | undefined;
   } | null = null;
   private localHostProvisionSupported = false;
   private readonly localPreparedOpens = new WeakMap<
@@ -3925,6 +3930,7 @@ export class RemoteSession<
     const capabilities = new Set(frame.capabilities ?? []);
     capabilities.add(STREAM_CAPABILITY_MUX_V1);
     capabilities.add(CLIENT_CAPABILITY_FINAL_STOP);
+    capabilities.add(STREAM_CAPABILITY_HOST_CREDENTIAL_STATE_UPDATES);
     if (options.takesOwnDeleteVerdict === true)
       capabilities.add(CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1);
     if (options.showsLocalRecordStalled === true)
@@ -4025,6 +4031,11 @@ export class RemoteSession<
     this.localPendingAck = {
       generation,
       credentialState: ack.data.hostCredentialState,
+      signInState:
+        ack.data.hostCredentialState === "active" ||
+        ack.data.hostCredentialState === "needs-reauth"
+          ? ack.data.hostCredentialState
+          : undefined,
       ack: {
         manifest: {
           rpc: this.clientManifests.rpc,
@@ -4914,6 +4925,27 @@ export class RemoteSession<
       "localUrl" in this.options &&
       this.localPendingAck?.generation === generation
     ) {
+      // The host subscribes to changes as soon as it sends its ACK. Keep
+      // the latest statement with that ACK until this leg passes its PONG.
+      if (
+        message.streamId === SESSION_CONTROL_STREAM_ID &&
+        message.type === MuxFrameType.HOST_CREDENTIAL_STATE &&
+        message.binary === null
+      ) {
+        const parsed = hostCredentialStatePayloadSchema.safeParse(message.json);
+        if (parsed.success) {
+          this.localPendingAck = {
+            ...this.localPendingAck,
+            credentialState: parsed.data.state,
+            signInState:
+              parsed.data.state === "active" ||
+              parsed.data.state === "needs-reauth"
+                ? parsed.data.state
+                : this.localPendingAck.signInState,
+          };
+          return;
+        }
+      }
       // The host can announce a restart or final stop as soon as it switches
       // framing. Match the notice against this leg's ACK without opening any
       // subscriptions before the first PONG.
@@ -4965,11 +4997,15 @@ export class RemoteSession<
         return;
       }
       case MuxFrameType.HOST_CREDENTIAL_STATE: {
-        if (!("localUrl" in this.options) || !this.localHostProvisionSupported)
-          return;
+        if (!("localUrl" in this.options)) return;
         const parsed = hostCredentialStatePayloadSchema.safeParse(message.json);
         if (parsed.success)
-          this.options.onHostCredentialState(parsed.data.state, true);
+          this.options.onHostCredentialState(
+            parsed.data.state,
+            this.localHostProvisionSupported,
+            this.announcedSessionId ?? this.openingSessionId(),
+            undefined,
+          );
         return;
       }
       case MuxFrameType.LOCAL_PONG: {
@@ -5438,6 +5474,8 @@ export class RemoteSession<
         this.options.onHostCredentialState(
           localAck.credentialState,
           this.localHostProvisionSupported,
+          this.openingSessionId(),
+          localAck.signInState,
         );
       if (
         !this.isCurrent(generation) ||
@@ -9653,10 +9691,7 @@ export class RemoteSession<
       this.dialAttemptId(this.connectGeneration),
       connection.hostInstanceId,
     );
-    this.announceSession(
-      `${this.evidenceScope}:s${this.connectGeneration}`,
-      connection.hostInstanceId,
-    );
+    this.announceSession(this.openingSessionId(), connection.hostInstanceId);
     // Recovery is NOT held behind the dwell either: every ready boundary is
     // availability evidence, the clean first open included - queries that
     // raced this session's first dial have already errored pre-send and
@@ -9769,6 +9804,10 @@ export class RemoteSession<
   private endPark(parkId: string | null): void {
     if (parkId === null) return;
     this.evidence?.hostAbsenceEnded(this.options.hostId, parkId);
+  }
+
+  private openingSessionId(): string {
+    return `${this.evidenceScope}:s${this.connectGeneration}`;
   }
 
   private announceSession(

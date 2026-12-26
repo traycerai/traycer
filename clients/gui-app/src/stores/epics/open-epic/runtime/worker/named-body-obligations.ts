@@ -22,6 +22,7 @@ import type {
   HotBodyBudget,
   MainThreadBodyDocs,
 } from "./artifact-body-lease-bridge";
+import type { PlacementReceipts } from "./owed-body-work";
 import type { SessionRecords } from "../session-records";
 import { bodyOwesWork, type BodyWorkHolders } from "../body-work-custody";
 import type { MainThreadBodyDocStore } from "./main-thread-body-docs";
@@ -70,6 +71,7 @@ export interface RestoredBodyEdits {
 }
 
 export interface StagedBodySettlement {
+  readonly receipts?: PlacementReceipts;
   readonly update: Uint8Array;
   readonly completion: ReplayCompletion;
 }
@@ -986,7 +988,38 @@ export function createNamedBodyObligations(options: Options) {
     if (room.holders.size === 0) afterLastHolder(room, "linger");
   }
 
+  // A subsequent edit can depend on the identities in this settlement.
+  // Keep the order even if the journal transaction is still in flight.
+  const writing = new WeakMap<PendingSettlement, Promise<boolean>>();
   function submitSettlement(room: Room, pending: PendingSettlement): void {
+    const { receipts } = pending.staged;
+    const written = receipts?.pending();
+    if (!written || !receipts) {
+      dispatchSettlement(room, pending);
+      return;
+    }
+    pending.sending = true;
+    const expected = binding;
+    const sent = written.then(() => {
+      if (!roomIsCurrent(room, expected) || room.pending !== pending)
+        return false;
+      if (
+        !receipts.current() ||
+        !workerAlive ||
+        usableDisplay(room) !== pending.target
+      ) {
+        pending.sending = false;
+        pending.awaitingSubmission = false;
+        wakeCapture(room, false);
+        return false;
+      }
+      dispatchSettlement(room, pending);
+      return true;
+    });
+    writing.set(pending, sent);
+  }
+
+  function dispatchSettlement(room: Room, pending: PendingSettlement): void {
     const { completion, update } = pending.staged;
     const expected = binding;
     pending.sending = true;
@@ -1720,7 +1753,17 @@ export function createNamedBodyObligations(options: Options) {
           },
         );
     };
-    send();
+    const ahead = room.pending && writing.get(room.pending);
+    if (ahead)
+      void ahead.then((sent) => {
+        if (sent && usableDisplay(room) === target) send();
+        else {
+          const retained = room.edits.get(edit.sequence);
+          if (retained) retained.inFlight = false;
+          wakeCapture(room, false);
+        }
+      });
+    else send();
     return true;
   }
 

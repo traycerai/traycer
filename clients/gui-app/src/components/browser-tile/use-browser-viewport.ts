@@ -55,8 +55,10 @@ import {
 } from "@/hooks/ui/use-virtual-keyboard-inset";
 import {
   confirmBrowserGuestViewport,
+  ownsPhoneFit,
   readBrowserGuestViewport,
   subscribeBrowserGuestViewport,
+  type BrowserGuestTilePlacement,
   type BrowserGuestViewportPresentation,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 
@@ -110,13 +112,7 @@ export interface BrowserViewportPresentation {
   readonly captureArea: BrowserViewportGeometry | null;
   readonly areaRef: RefObject<HTMLDivElement | null>;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
-  readonly guestViewport: {
-    readonly width: number;
-    readonly height: number;
-    readonly scale: number;
-    readonly autoFit: boolean;
-    readonly requestId: string | null;
-  } | null;
+  readonly guestViewport: BrowserGuestTilePlacement["viewport"];
   readonly paintedSize: {
     readonly width: number;
     readonly height: number;
@@ -1848,7 +1844,7 @@ function fitsLocally(
   );
 }
 
-function viewportLayout(input: {
+interface LayoutInput {
   readonly chromeHeight: number;
   readonly state: BrowserViewportState;
   readonly area: { readonly width: number; readonly height: number };
@@ -1857,12 +1853,42 @@ function viewportLayout(input: {
   readonly viewerId: string;
   readonly expanded: boolean;
   readonly previewScaleSetting: number | null;
-  readonly nativeViewport: BrowserViewGuestViewportRequested | null;
+  readonly nativeViewport: BrowserGuestViewportPresentation | null;
   readonly followPeerFit: boolean;
   readonly takingFit: boolean;
   readonly hostSizesPage: boolean;
   readonly keptArea: { readonly width: number; readonly height: number } | null;
-}): {
+}
+
+function previewPresentation(
+  {
+    native,
+    nativeViewport: request,
+    area,
+    chromeHeight,
+    expanded,
+    previewScaleSetting: setting,
+  }: LayoutInput,
+  intrinsic: BrowserViewportPresentation["paintedSize"],
+): { readonly scale: number; readonly clipped: boolean } {
+  const phone =
+    native &&
+    setting === null &&
+    request?.phoneFit &&
+    !request.fitBlocked &&
+    !request.fitDeferred;
+  if (phone && request.heldFit) return request.heldFit;
+  const preview =
+    setting ?? autoPreviewScale(intrinsic, area, chromeHeight, expanded);
+  // Chromium clamps the divisor for compositor scroll deltas at 0.25.
+  // Keep one displayed pixel per page pixel below that limit so the phone
+  // retains its ordinary drag threshold and momentum as well as its density.
+  const clipped =
+    phone === true && preview / (request.densityScale ?? 1) < 0.25;
+  return { scale: clipped ? 1 : preview, clipped };
+}
+
+function viewportLayout(input: LayoutInput): {
   readonly size: BrowserViewportController["size"];
   readonly scale: number;
   readonly resizeScale: number;
@@ -1884,9 +1910,7 @@ function viewportLayout(input: {
     localFit && area.width > 0
       ? area
       : (input.keptArea ?? dimensions.intrinsic);
-  const scale =
-    input.previewScaleSetting ??
-    autoPreviewScale(intrinsic, area, input.chromeHeight, input.expanded);
+  const { scale, clipped } = previewPresentation(input, intrinsic);
   const layout = {
     size,
     scale,
@@ -1904,6 +1928,7 @@ function viewportLayout(input: {
       ...intrinsic,
       scale,
       autoFit: input.previewScaleSetting === null,
+      ...(clipped && { clipped }),
       requestId: request?.requestId ?? null,
     },
     paintedSize: {
@@ -1968,5 +1993,8 @@ function useNativeViewportPresentation(
   useEffect(() => {
     confirmBrowserGuestViewport({ registrationId, state, zoom });
   }, [registrationId, state, zoom, request]);
+  if (request?.phoneFit && state && !ownsPhoneFit(request, state)) {
+    return { ...request, phoneFit: false, heldFit: null };
+  }
   return request;
 }

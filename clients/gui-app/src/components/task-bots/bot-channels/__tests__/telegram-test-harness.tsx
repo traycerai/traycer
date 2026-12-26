@@ -20,6 +20,7 @@ function Channel(props: {
     canEdit: props.canEdit,
     locked: props.locked,
     removalsOnly: props.removalsOnly,
+    takesConnectors: true,
     leave: (then) => then(),
   });
   return (

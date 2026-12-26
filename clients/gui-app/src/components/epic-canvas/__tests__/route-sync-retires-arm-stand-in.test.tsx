@@ -144,6 +144,7 @@ vi.mock("@/lib/host", async (importOriginal) => ({
               null,
             onChange: () => ({ dispose: () => undefined }),
             hasConcludedDiscovery: () => true,
+            awaitsFirstListing: () => false,
             hasFailedDiscovery: () => false,
           },
         },

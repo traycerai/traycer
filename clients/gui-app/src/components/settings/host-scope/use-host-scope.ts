@@ -7,6 +7,7 @@ import {
   useSelectionAuthorityStore,
 } from "@/stores/host/selection-authority-store";
 import { useHostLease } from "@/hooks/host/use-host-lease";
+import { useAwaitsFirstListing } from "@/hooks/host/use-host-discovery-concluded";
 import {
   readLiveSettingsOwnHostId,
   useSettingsDefaultHostId,
@@ -923,6 +924,7 @@ function useHostScopeWithOptions(
   // The rule itself lives in `transientClientEntry`, where a test can reach it.
   // No client is built for an away computer, so nothing here dials it.
   const listedOffline = useListedAway(host);
+  const awaitsFirstListing = useAwaitsFirstListing();
   const overrideEntry = useMemo(
     () => transientClientEntry(listedOffline ? null : host, isFollowing),
     [isFollowing, host, listedOffline],
@@ -943,6 +945,7 @@ function useHostScopeWithOptions(
     hasRequestAuthority,
     listsResolved,
     listedOffline,
+    awaitsFirstListing,
   });
 
   // `overrideClient` is null for `connecting`, `unreachable` and `vanished`

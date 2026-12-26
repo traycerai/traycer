@@ -1458,6 +1458,44 @@ describe("DesktopVideoHelperHost", () => {
     };
   }
 
+  it("uses only a live helper's boolean false without changing the capture result", async () => {
+    const h = createVideoHelperHarness();
+    const owner = Symbol();
+    const failed = vi.fn();
+    const args = {
+      helperId: "vh",
+      owner,
+      entry: createNativeCaptureEntry(new FakeWebContents()),
+      url: "http://127.0.0.1:7777/browser-helper",
+      callbacks: h.callbacks,
+      viewportProbe: (expression: string) =>
+        expression === "check()" ? failed : null,
+    };
+    await h.host.openHelper(args);
+    const debug = h.createdViews[0]!.webContents.debugger;
+    const evaluate = (expression: string) =>
+      h.host.sendCdp("vh", owner, "Runtime.evaluate", { expression });
+    const miss = { result: { type: "boolean", value: false } };
+    debug.nextEvaluateResult = miss;
+    await evaluate("other()");
+    debug.nextEvaluateResult = { ...miss, exceptionDetails: {} };
+    await evaluate("check()");
+    debug.nextEvaluateResult = { result: { type: "number", value: 0 } };
+    await evaluate("check()");
+    expect(failed).not.toHaveBeenCalled();
+    debug.nextEvaluateResult = miss;
+    expect(await evaluate("check()")).toBe(miss);
+    expect(failed).toHaveBeenCalledTimes(1);
+    const later = Promise.withResolvers<unknown>();
+    debug.nextEvaluateResult = later.promise;
+    const stale = evaluate("check()");
+    await h.host.openHelper(args);
+    later.resolve(miss);
+    expect(await stale).toBe(miss);
+    expect(failed).toHaveBeenCalledTimes(1);
+    h.host.dispose();
+  });
+
   it("shares one hidden BrowserWindow across concurrent helpers and destroys it when the last closes", async () => {
     const h = createVideoHelperHarness();
     const ownerA = Symbol("owner-a");

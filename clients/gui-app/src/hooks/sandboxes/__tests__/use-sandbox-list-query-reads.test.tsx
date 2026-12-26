@@ -27,6 +27,7 @@ import { sandboxSummaryFixture } from "./sandbox-fixtures";
 import {
   recordSandboxRowAnswer,
   sandboxListQueryOptions,
+  sandboxListReadAfter,
   sandboxListReadBoundary,
   sandboxListReadSentAt,
   sandboxListReadSequence,
@@ -99,6 +100,31 @@ function signIn(userId: string): void {
       [],
     );
 }
+
+it("hashes a sandbox list read and its pending lookup independently of cache size", async () => {
+  async function hashesForRead(unrelated: number) {
+    const hash = vi.fn(hashAppQueryKey);
+    const client = new QueryClient({
+      defaultOptions: { queries: { queryKeyHashFn: hash } },
+    });
+    onTestFinished(() => client.clear());
+    const auth = { listSandboxes: () => Promise.resolve(listIn("awake")) };
+    for (let i = 0; i < unrelated; i++) {
+      const other = sandboxListQueryOptions(auth, String(i), true);
+      client.setQueryData(other.queryKey, null);
+    }
+    const options = sandboxListQueryOptions(auth, null, true);
+    const boundary = sandboxListReadBoundary();
+    hash.mockClear();
+    const read = client.fetchQuery(options);
+    const shared = sandboxListReadAfter(client, options.queryKey, boundary);
+    expect(shared).not.toBeNull();
+    expect(await shared).toBe(await read);
+    return hash.mock.calls.length;
+  }
+
+  expect(await hashesForRead(300)).toBe(await hashesForRead(0));
+});
 
 it.each(["network failure", "rejected value"] as const)(
   "orders a shared list retry after a Destroy answer and setup return in the same millisecond (%s)",

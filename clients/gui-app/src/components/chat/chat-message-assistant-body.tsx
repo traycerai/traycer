@@ -169,6 +169,12 @@ import {
   useChatRowTurnId,
 } from "./chat-row-turn-context";
 import type { RoutingSettledNotice } from "@/components/chat/fallback/routing-settled-card";
+import { settledNoticeOnRow } from "@/components/chat/fallback/settled-notice-on-row";
+import { FailureRun } from "@/components/chat/segments/failure-run";
+import {
+  courierFailure,
+  courierFailuresOf,
+} from "@/components/courier/courier-failures";
 import { FileChangeGroupSegment } from "./segments/file-change-group-segment";
 import { FileChangeSegment } from "./segments/file-change-segment";
 import { InterviewSegment } from "./segments/interview-segment";
@@ -281,45 +287,6 @@ interface AssistantBodyProps {
    * `stores/chats/assistant-turn-parts.ts`.
    */
   part?: TranscriptRowPart | null;
-}
-
-type ProviderNoticeMessageSegment = Extract<
-  MessageSegment,
-  { kind: "provider_notice" }
->;
-
-/**
- * The settled notice on this row, as the card reads it - or `null` when the
- * row absorbs none, or when the id names no receipt-carrying notice here
- * (which the projection rules out, and which then leaves the divider and the
- * plain card exactly as an older host's transcript has them).
- *
- * Only beside an anchor on this row: the settled card IS the anchor's card,
- * and a notice with no card to fold into stays a divider.
- */
-function settledNoticeOnRow(
-  segments: ReadonlyArray<MessageSegment>,
-  routingSettledNoticeId: string | null,
-  manualRungAnchorId: string | null,
-): { readonly id: string; readonly notice: RoutingSettledNotice } | null {
-  if (routingSettledNoticeId === null || manualRungAnchorId === null) {
-    return null;
-  }
-  const segment = segments.find(
-    (candidate): candidate is ProviderNoticeMessageSegment =>
-      candidate.kind === "provider_notice" &&
-      candidate.id === routingSettledNoticeId,
-  );
-  if (segment === undefined || segment.receipt === null) return null;
-  return {
-    id: segment.id,
-    notice: {
-      title: segment.title,
-      message: segment.message,
-      details: segment.details,
-      receipt: segment.receipt,
-    },
-  };
 }
 
 /** The recovery props one timeline item renders with. */
@@ -648,12 +615,16 @@ export function AssistantMessageBody({
             );
             if (line !== undefined) return line;
             if (courierSkin) {
-              const requestCard = courierRequestItem(
-                key,
-                item.id,
-                item.segment,
-              );
-              if (requestCard !== null) return requestCard;
+              const ownItem = courierOwnItem(key, item.id, item.segment, {
+                segments,
+                turnId,
+                manualRungAnchorId,
+                routingSettledNoticeId,
+                meta,
+                completedAt,
+                elapsedStartedAt,
+              });
+              if (ownItem !== null) return ownItem;
             }
             return (
               <ChatBlockNavigationAnchor key={key} blockId={item.id}>
@@ -745,6 +716,40 @@ function courierLineItem(
 ): ReactNode {
   if (!isCourierLine(segment)) return undefined;
   return leading ? null : <CourierLine key={key} item={segment} />;
+}
+
+/** A request or a failure as a bot's conversation draws it, else `null`. */
+function courierOwnItem(
+  key: string,
+  itemId: string,
+  segment: MessageSegment,
+  row: Pick<
+    AssistantBodyProps,
+    | "segments"
+    | "turnId"
+    | "manualRungAnchorId"
+    | "routingSettledNoticeId"
+    | "meta"
+    | "completedAt"
+    | "elapsedStartedAt"
+  >,
+): ReactNode {
+  if (segment.kind !== "error") return courierRequestItem(key, itemId, segment);
+  const failures = courierFailuresOf(segment) ?? [
+    courierFailure(
+      {
+        ...row,
+        provider: row.meta === null ? null : row.meta.provider,
+        endedAt: row.completedAt ?? row.elapsedStartedAt,
+      },
+      segment,
+    ),
+  ];
+  return (
+    <ChatBlockNavigationAnchor key={key} blockId={segment.id}>
+      <FailureRun failures={failures} />
+    </ChatBlockNavigationAnchor>
+  );
 }
 
 /**

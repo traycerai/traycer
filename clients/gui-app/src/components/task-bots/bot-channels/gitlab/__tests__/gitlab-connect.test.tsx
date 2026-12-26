@@ -1,7 +1,11 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { GitlabBotResponse } from "@traycer/protocol/environment/gitlab-bots";
 import {
@@ -341,6 +345,10 @@ describe("connecting GitLab from a bot's settings", () => {
       startsForBot: true,
       role: "editor",
     });
+    recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
+      "environment.status",
+    ]);
+    onTestFinished(resetNegotiatedManifests);
     openOn(BOT, mockLocalHostEntry.hostId);
 
     const tile = await screen.findByRole("button", { name: "Add to GitLab" });

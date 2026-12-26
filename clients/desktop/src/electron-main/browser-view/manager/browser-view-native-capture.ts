@@ -92,7 +92,13 @@ export type BrowserViewNativeDialogEvent =
       readonly answeredBy: BrowserDialogAnsweredBy;
     };
 
+interface PhoneFitCapture {
+  readonly probe: (expression: string) => (() => void) | null;
+  readonly detach: () => void;
+}
+
 export interface BrowserViewNativeCaptureOptions {
+  readonly attachPhoneFit?: (entry: BrowserViewEntry) => PhoneFitCapture;
   readonly debugSessions: BrowserViewDebugSessions;
   /** Keeps the guest producing frames for as long as a capture runs. */
   readonly drawing: BrowserViewGuestDrawingHolds;
@@ -282,18 +288,36 @@ export class BrowserViewNativeCapture {
     let releaseTouchZoom: (() => void) | null = null;
     let releaseTouchGestures: (() => void) | null = null;
     const helperOwner = Symbol("native-capture-video-helper-owner");
+    let fit: PhoneFitCapture | undefined;
+    const viewportProbe = (expression: string): (() => void) | null => {
+      const failed = fit?.probe(expression);
+      if (!failed || this.isPageChanging(entry)) return null;
+      const document = this.touchDocument(entry);
+      return () => {
+        if (
+          !stopped &&
+          document !== null &&
+          document === this.touchDocument(entry) &&
+          !this.isPageChanging(entry)
+        )
+          failed();
+      };
+    };
     return {
       videoHelper: {
-        open: (helperId, url, callbacks) =>
-          stopped
-            ? Promise.reject(new Error("Capture source is stopped."))
-            : this.videoHelpers.openHelper({
-                helperId,
-                owner: helperOwner,
-                entry,
-                url,
-                callbacks,
-              }),
+        open: (helperId, url, callbacks) => {
+          if (stopped)
+            return Promise.reject(new Error("Capture source is stopped."));
+          fit ??= this.options.attachPhoneFit?.(entry);
+          return this.videoHelpers.openHelper({
+            helperId,
+            owner: helperOwner,
+            entry,
+            url,
+            callbacks,
+            viewportProbe,
+          });
+        },
         sendCdp: (helperId, method, params) =>
           this.videoHelpers.sendCdp(helperId, helperOwner, method, params),
         repaint: (helperId) => this.videoHelpers.repaint(helperId, helperOwner),
@@ -359,6 +383,7 @@ export class BrowserViewNativeCapture {
         releaseTouchZoom = null;
         releaseTouchGestures?.();
         releaseTouchGestures = null;
+        fit?.detach();
         this.videoHelpers.closeAllForOwner(helperOwner);
         fieldSubscription?.release();
         fieldSubscription = null;

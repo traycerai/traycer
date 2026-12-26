@@ -8491,9 +8491,11 @@ function useChatTileSessionViewModel(
           onBindingCommitted: clearMissingPathsAfterBindingCommit,
           onMoveToHost: picksHost ? moveToPickedHost : null,
           readOnly: inputClosed,
-          folderless: assistantTask || isFolderlessWorkspace,
+          folderless: assistantTask,
           inheritedFolder:
-            queueEditWorkspace === null && openingBinding === null
+            !isFolderlessWorkspace &&
+            queueEditWorkspace === null &&
+            openingBinding === null
               ? inheritedFolder
               : null,
         }}

@@ -667,7 +667,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         releaseKeptRecords(kind === "delta" || kind === "snapshot");
         return false;
       }
-      if (kind === "snapshot" || kind === "resumed") missedLead = true;
+      missedLead = true;
       forgetRecordsLead();
       return false;
     }

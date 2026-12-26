@@ -764,6 +764,7 @@ vi.mock("@/lib/host", () => ({
       getLocalHostId: () => null,
       findById: (hostId: string) => directoryRowsMock.current[hostId] ?? null,
       hasConcludedDiscovery: () => true,
+      awaitsFirstListing: () => false,
       hasFailedDiscovery: () => false,
     },
   }),

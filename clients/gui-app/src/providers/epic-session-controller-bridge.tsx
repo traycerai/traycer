@@ -1,11 +1,25 @@
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { redialRemoteSessionsFor } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   useAuthService,
   useHostBinding,
   type HostRpcRegistry,
 } from "@/lib/host";
+import { selectChatPrewarmRefs } from "@/components/epic-canvas/chat-prewarm-selection";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
+import { subscribeWakeSignals } from "@/lib/host/stream-wake-reconnect";
+import { hostTransportKeyFor } from "@/lib/host/transport-key";
+import { isMobileApp } from "@/lib/mobile-app";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import {
   useDurableStreamTransportFactory,
@@ -100,5 +114,77 @@ export function EpicSessionControllerBridge(): ReactNode {
     };
   }, [environment]);
 
+  return isMobileApp() ? (
+    <PhoneChatConnectionPrewarm attempt={attemptSharedSession} />
+  ) : null;
+}
+
+/**
+ * The phone knows the selected chat before the pool has opened its task.
+ * Warm only its computer's connection. ChatStreamPrewarm and the tile still
+ * decide when to subscribe, adopting the attempt through the session cache.
+ */
+function PhoneChatConnectionPrewarm({
+  attempt,
+}: {
+  readonly attempt: NonNullable<
+    EpicSessionControllerEnvironment["attemptSharedSession"]
+  >;
+}): null {
+  const runnerHost = useRunnerHostOrNull();
+  const chat = useEpicCanvasStore(
+    useShallow((state) => {
+      const tabId = state.activeTabId;
+      if (tabId === null) return null;
+      const canvas = state.canvasByTabId[tabId];
+      if (canvas === undefined) return null;
+      return (
+        selectChatPrewarmRefs(
+          canvas,
+          true,
+          state.pendingCreateArtifactIds,
+          state.selfDeletedArtifactIds,
+        )[0] ?? null
+      );
+    }),
+  );
+  const row = useHostDirectoryEntry(chat?.hostId ?? null);
+  const userId = useAuthStore((state) =>
+    authorizesCloudCapability(state.status)
+      ? (state.contextMetadata?.userId ?? null)
+      : null,
+  );
+  useEffect(() => {
+    if (
+      runnerHost === null ||
+      userId === null ||
+      chat === null ||
+      row === null ||
+      !isRemoteHostDirectoryEntry(row) ||
+      row.sandbox !== null ||
+      hostTransportKeyFor(row, false) === null
+    )
+      return;
+    // The attempt releases on ready or failure. Bound a parked attach too.
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(),
+      ESTABLISHING_DEADLINE_MS,
+    );
+    void attempt(chat.hostId, controller.signal)
+      .catch(() => undefined)
+      .finally(() => clearTimeout(timer));
+    // A failed grant can leave the session lingering on backoff, outside the
+    // wake sweep of held sessions. Only bring forward a waiting retry.
+    redialRemoteSessionsFor(chat.hostId, "active-chat");
+    const unsubscribe = subscribeWakeSignals(runnerHost, (reason) => {
+      redialRemoteSessionsFor(chat.hostId, reason);
+    });
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [attempt, chat, row, runnerHost, userId]);
   return null;
 }

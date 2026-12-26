@@ -425,6 +425,39 @@ describe("useEnvironmentListQuery - error retry pause and recovery", () => {
     };
   }
 
+  it.each(["success", "error"] as const)(
+    "keeps the same team list enabled after %s when a chat leaves rest",
+    async (status) => {
+      startEnvironmentListClock();
+      const fixture = mountFailingListFixture();
+      try {
+        viewer.current = "user-a";
+        setSignedInViewer("user-a");
+        if (status === "success") fixture.allow();
+        const reader = renderHook(
+          (atRest: boolean) =>
+            useEnvironmentListQuery(atRest ? "at-once" : true),
+          { wrapper: fixture.Wrapper, initialProps: true },
+        );
+        await advanceEnvironmentTime(1_000);
+        expect(reader.result.current.status).toBe(status);
+        expect(fixture.reads()).toBe(1);
+        reader.rerender(false);
+        expect(reader.result.current.isEnabled).toBe(true);
+        fixture.allow();
+        await advanceEnvironmentTime(5_000);
+        reader.rerender(true);
+        await advanceEnvironmentTime(5_000);
+        expect(fixture.reads()).toBe(1);
+        reader.rerender(false);
+        await advanceEnvironmentTime(30_000);
+        expect(fixture.reads()).toBe(1);
+      } finally {
+        fixture.stopReask();
+      }
+    },
+  );
+
   it("shares the last directory failure across full and Personal at-once readers", async () => {
     startEnvironmentListClock();
     const fixture = mountFailingListFixture();

@@ -33,9 +33,10 @@ import {
 import { toast, type ExternalToast } from "sonner";
 import {
   APP_LOCAL_NOTIFICATION_SEVERITY,
+  hostFeedId,
   rowFromAppLocalEntry,
   rowFromCloudFeedRow,
-  rowFromHostEntry,
+  rowFromHostEntryForOrigin,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
@@ -1058,7 +1059,11 @@ export async function displayHostChannelEmission(
     ) {
       continue;
     }
-    const row = rowFromHostEntry(entry);
+    const row = rowFromHostEntryForOrigin(
+      entry,
+      originHostId,
+      hostFeedId(entry.id),
+    );
     if (settledAsRefused(row, key, target)) continue;
     rows.push(row);
     kept.push({ key, entry, requestIdentity });
@@ -1070,7 +1075,6 @@ export async function displayHostChannelEmission(
         row,
         key: kept[index].key,
         userId,
-        originHostId,
         feedSource: "host",
         entry: kept[index].entry,
       }),
@@ -1151,7 +1155,6 @@ export async function displayCloudSnapshotArrivals(
             row,
             key,
             userId,
-            originHostId: entry.originHostId,
             feedSource: "cloud",
             entry: entry.entry,
           }),
@@ -1168,18 +1171,17 @@ function feedOccurrenceDisplay({
   row,
   key,
   userId,
-  originHostId,
   feedSource,
   entry,
 }: {
   readonly row: MergedNotificationRow;
   readonly key: string;
   readonly userId: string | null;
-  readonly originHostId: string | null;
   readonly feedSource: "host" | "cloud";
   readonly entry: HostNotificationCloudEntryV216;
 }): NotificationFeedOccurrence {
   const content = buildNotificationToastContent([row]);
+  const { originHostId } = row;
   return {
     key,
     userId,

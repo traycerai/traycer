@@ -183,6 +183,8 @@ function typedRanges(
 
 /** What the held edits of a document delete, where it is not known what arrived. */
 export interface UnansweredDeletes {
+  /** Source blocks whose deletion this pass left out of a changed line. */
+  readonly skippedDeletes: Set<string>;
   /**
    * All that was gone from the document once the last of them was made, whoever
    * deleted it, whichever of them is placed first.
@@ -201,6 +203,8 @@ export class ArrivedEdits {
   private readonly held = new Map<string, (() => BodyBatchProof)[]>();
   /** The last held edit of each document. */
   private readonly last = new Map<string, HeldSource>();
+  /** Placement continues across steps even when hold or settle changes the proofs. */
+  private readonly skippedDeletes = new Map<string, Set<string>>();
   private readonly unanswered = new Map<string, UnansweredDeletes>();
   /** What the held edits typed that are shown to have arrived. */
   private readonly arrived = new Map<string, BodyBatchProof[]>();
@@ -284,7 +288,10 @@ export class ArrivedEdits {
       shown === undefined
         ? deleted
         : Y.mergeDeleteSets([deleted, Y.decodeUpdate(shown).ds]);
-    const deletes = { all, takenBack };
+    const skippedDeletes =
+      this.skippedDeletes.get(docGuid) ?? new Set<string>();
+    this.skippedDeletes.set(docGuid, skippedDeletes);
+    const deletes = { all, takenBack, skippedDeletes };
     this.unanswered.set(docGuid, deletes);
     return deletes;
   }
