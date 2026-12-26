@@ -17,6 +17,8 @@ import {
   mockRemoteHostEntry,
 } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import {
   hostRpcRegistry,
@@ -26,7 +28,10 @@ import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  disposeAllOpenEpicSessions,
   EpicSessionContext,
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
@@ -101,10 +106,22 @@ const CHATS: ReadonlyArray<ChatProjection> = [
   }),
 ];
 
-const DIRECTORY = [
+/** A sandbox whose row the directory still holds after its destroy. */
+function destroyedSandbox(
+  hostId: string,
+  state: "destroying" | "destroyed",
+): RemoteHostDirectoryEntry {
+  const entry = sandboxHostEntry(hostId, null);
+  if (entry.sandbox === null) throw new Error("expected sandbox facts");
+  return { ...entry, sandbox: { ...entry.sandbox, state } };
+}
+
+const DIRECTORY: ReadonlyArray<HostDirectoryEntry> = [
   mockLocalHostEntry,
   mockRemoteHostEntry,
   mockInProcessHostEntry,
+  destroyedSandbox("listed-destroying", "destroying"),
+  destroyedSandbox("listed-destroyed", "destroyed"),
 ];
 
 /**
@@ -113,13 +130,24 @@ const DIRECTORY = [
  */
 const requestedOwners = new Map<string, string>();
 
+/** The host each chat runs on, where that isn't {@link HOST_ID}. */
+const chatHosts = new Map<string, string>();
+
+/** The chats whose archive fails outright. */
+const refusedChats = new Set<string>();
+
 const onArchived = vi.fn<() => void>();
 
 afterEach(() => {
   cleanup();
+  // Each case opens the task anew, with its own chats.
+  disposeAllOpenEpicSessions();
   __setAgentActivityStateForTests({}, "local", null);
   onArchived.mockClear();
   requestedOwners.clear();
+  chatHosts.clear();
+  refusedChats.clear();
+  useAuthStore.getState().setSignedOut();
   useAnchoredDraftStore.getState().clearDrafts();
   // A bot stays leaving until the task shows it archived, which this one never does.
   useBotLeavingStore.setState(useBotLeavingStore.getInitialState(), true);
@@ -140,7 +168,11 @@ function mountDialog(working: ReadonlyArray<string>): string {
       registry: hostRpcRegistry,
       requestId: () => "archive-bot-req",
       handlers: {
+        "epic.listChatRecords": () => {
+          throw new Error("the list could not be read");
+        },
         "epic.setChatArchived": ({ chatId }) => {
+          if (refusedChats.has(chatId)) throw new Error("refused");
           const ownerHostId = requestedOwners.get(chatId);
           return ownerHostId === undefined
             ? { updated: true, outcome: "applied" }
@@ -156,11 +188,15 @@ function mountDialog(working: ReadonlyArray<string>): string {
     }),
   );
   spineRef.value = spine;
+  const chats = CHATS.map((chat) => ({
+    ...chat,
+    hostId: chatHosts.get(chat.id) ?? chat.hostId,
+  }));
   const epic = newEmptyEpicSession(TASK_ID, HOST_ID).handle;
   epic.store.setState({
     chats: {
-      allIds: CHATS.map((chat) => chat.id),
-      byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
+      allIds: chats.map((chat) => chat.id),
+      byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
     },
     tree: fixtureTreeSlice(
       CHATS.map((chat) => ({
@@ -329,6 +365,17 @@ describe("<ArchiveBotDialog /> toast for what another host archived", () => {
       ],
     },
     {
+      name: "leaves out destroyed sandboxes that are still listed",
+      owners: [
+        [WORKER_ID, "listed-destroying"],
+        [THREAD_ID, "listed-destroyed"],
+        [BOT_ID, OFFLINE.hostId],
+      ],
+      toasts: [
+        "Archived Release helper. Mock Remote Host will finish when it is back",
+      ],
+    },
+    {
       name: "names two offline computers in the same line",
       owners: [
         [WORKER_ID, OFFLINE.hostId],
@@ -360,5 +407,66 @@ describe("<ArchiveBotDialog /> toast for what another host archived", () => {
     await waitFor(() => expect(onArchived).toHaveBeenCalledOnce());
 
     expect(success.mock.calls.map(([message]) => message)).toEqual(toasts);
+  });
+
+  /** Every toast raised, whatever its kind, as its kind and message. */
+  function watchToasts(): () => ReadonlyArray<readonly [string, unknown]> {
+    const raised: Array<readonly [string, unknown]> = [];
+    for (const kind of ["success", "error", "warning", "message"] as const) {
+      const spy = vi.spyOn(toast, kind).mockImplementation((message) => {
+        raised.push([kind, message]);
+        return kind;
+      });
+      onTestFinished(() => spy.mockRestore());
+    }
+    return () => raised;
+  }
+
+  /** The worker and the thread run on another live host, whose list can't be read back. */
+  function unreadableOwners(): void {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "viewer", userName: "viewer", email: "viewer@example.com" },
+        { userId: "viewer", username: "viewer" },
+        [],
+      );
+    chatHosts.set(WORKER_ID, OFFLINE.hostId);
+    chatHosts.set(THREAD_ID, OFFLINE.hostId);
+  }
+
+  it("tells a failed refresh and an offline computer in one toast", async () => {
+    unreadableOwners();
+    requestedOwners.set(BOT_ID, OTHER_OFFLINE.hostId);
+    const toasts = watchToasts();
+    mountDialog([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(onArchived).toHaveBeenCalledOnce());
+
+    expect(toasts()).toEqual([
+      [
+        "error",
+        "Archived Release helper, but couldn't refresh its status. Mock In-Process Host will finish when it is back",
+      ],
+    ]);
+  });
+
+  it("still tells a failed refresh once when the bot itself could not be archived", async () => {
+    unreadableOwners();
+    refusedChats.add(BOT_ID);
+    const toasts = watchToasts();
+    mountDialog([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    await screen.findByTestId("archive-bot-failed");
+
+    const refreshes = toasts().filter(([, message]) =>
+      String(message).includes("refresh"),
+    );
+    expect(refreshes).toEqual([
+      ["error", "Agents updated, but couldn't refresh their status."],
+    ]);
+    expect(onArchived).not.toHaveBeenCalled();
   });
 });

@@ -20,7 +20,11 @@ import { useEpicRecordMutationClient } from "@/hooks/epic/use-epic-record-mutati
 import { useHostBinding } from "@/lib/host";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { displayTitle } from "@/lib/display-title";
-import { toastRequestedArchive } from "@/lib/epics/record-write-outcome-toast";
+import {
+  toastArchiveNotices,
+  type ArchiveNotices,
+} from "@/lib/epics/record-write-outcome-toast";
+import { toastFromHostError } from "@/lib/host-error-toast";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
   getEpicAgentActivity,
@@ -44,11 +48,7 @@ interface GroupEntry extends BotGroupMember {
 }
 
 type ArchiveBotResult =
-  | {
-      readonly kind: "archived";
-      /** The owners of what another host archived for them. */
-      readonly requestedOwnerHostIds: ReadonlyArray<string>;
-    }
+  | { readonly kind: "archived" }
   | { readonly kind: "failed"; readonly reason: string };
 
 /**
@@ -128,7 +128,10 @@ export function ArchiveBotDialog(props: {
       [self, ...threads, ...agents].map((entry) => entry.id),
     );
     const archived = new Set<GroupEntry>();
-    const requestedOwnerHostIds: string[] = [];
+    const notices: ArchiveNotices = {
+      requestedOwnerHostIds: [],
+      refreshErrors: [],
+    };
     const archiveStep = async (
       entries: ReadonlyArray<GroupEntry>,
     ): Promise<number> => {
@@ -136,6 +139,7 @@ export function ArchiveBotDialog(props: {
       const results = await archiveChats.mutateAsync({
         epicId,
         archived: true,
+        notices,
         chats: entries.map((entry) => ({
           chatId: entry.id,
           hostId: hostOf(entry),
@@ -145,37 +149,44 @@ export function ArchiveBotDialog(props: {
       });
       let failures = 0;
       for (const [index, entry] of entries.entries()) {
-        const result = results[index];
-        if (result.status === "rejected") {
-          failures += 1;
-          continue;
-        }
-        archived.add(entry);
-        if (result.value.outcome === "requested") {
-          requestedOwnerHostIds.push(result.value.ownerHostId ?? hostOf(entry));
-        }
+        if (results[index].status === "fulfilled") archived.add(entry);
+        else failures += 1;
       }
       return failures;
+    };
+    const stoppedAt = (what: string): ArchiveBotResult => {
+      // What went before this step is archived, though the bot is not.
+      if (notices.refreshErrors.length > 0) {
+        toastFromHostError(
+          notices.refreshErrors[0],
+          "Agents updated, but couldn't refresh their status.",
+        );
+      }
+      return failed(what, botName);
     };
     try {
       const agentFailures = await archiveStep(agents);
       if (agentFailures > 0) {
-        return failed(
+        return stoppedAt(
           `Couldn't archive ${String(agentFailures)} of its workers.`,
-          botName,
         );
       }
       const threadFailures = await archiveStep(threads);
       if (threadFailures > 0) {
-        return failed(
+        return stoppedAt(
           `Couldn't archive ${String(threadFailures)} of its threads.`,
-          botName,
         );
       }
       if ((await archiveStep([self])) > 0) {
-        return failed(`Couldn't archive ${botName}.`, botName);
+        return stoppedAt(`Couldn't archive ${botName}.`);
       }
-      return { kind: "archived", requestedOwnerHostIds };
+      toastArchiveNotices({
+        name: botName,
+        gestureKey: bot.id,
+        notices,
+        binding,
+      });
+      return { kind: "archived" };
     } finally {
       closeChatTiles(
         epicId,
@@ -224,14 +235,7 @@ export function ArchiveBotDialog(props: {
       }
     },
     onSuccess: (result) => {
-      if (result.kind !== "archived") return;
-      toastRequestedArchive({
-        write: "archive",
-        name: botName,
-        ownerHostIds: result.requestedOwnerHostIds,
-        binding,
-      });
-      props.onArchived();
+      if (result.kind === "archived") props.onArchived();
     },
   });
   const outcome = archive.data;
