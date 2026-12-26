@@ -1403,6 +1403,21 @@
   }
 }
 
+/* A sent bubble can be much narrower than the viewport, especially in a
+   split pane. Leave room for the chip's two inline margins. */
+[data-user-message-display] [data-composer-chip] {
+  max-width: min(32rem, 100% - 2px);
+}
+
+/* A command's suffix identifies the action. Keep it readable on another
+   line while leaving the editor and the hidden clipboard text alone. */
+[data-user-message-display]
+  [data-composer-chip="slash-command"]
+  > :not([data-composer-chip-twin]) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /*
  * A chip the selection covers (`lib/composer/composer-chip-selection.ts`)
  * takes the colour `::selection` gives text and keeps its shape. Unlayered so

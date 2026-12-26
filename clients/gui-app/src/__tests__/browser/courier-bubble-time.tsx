@@ -245,11 +245,29 @@ function lastRow(
   accepted: boolean,
   at: number | null,
 ): ChatMessage {
-  const base = person(6, START + 11 * MINUTE, text);
+  const commandName = PARAMS.get("command");
+  const base = person(
+    6,
+    START + 11 * MINUTE,
+    commandName === null ? text : `/${commandName}`,
+  );
+  const command: JsonContent | null =
+    commandName === null
+      ? null
+      : {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "slashCommand", attrs: { commandName } }],
+            },
+          ],
+        };
   const row = {
     ...base,
     ...(at === null ? {} : { sentAt: at }),
     ...(BLOCK_ENDING ? { structuredContent: BLOCK_CONTENT } : {}),
+    ...(command === null ? {} : { structuredContent: command }),
   };
   if (accepted) return row;
   return { ...row, statusLabel: SETTING_UP ? null : STATUS };
