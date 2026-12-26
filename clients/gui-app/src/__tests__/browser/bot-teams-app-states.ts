@@ -6,6 +6,7 @@ import type {
 } from "@traycer/protocol/environment/connector-places";
 import type {
   TeamsAppChoices,
+  TeamsConnection,
   TeamsAppState,
 } from "@traycer/protocol/environment/connector-teams-app";
 import type { ReturnView } from "@/components/settings/environment/connector-return-broker";
@@ -16,6 +17,13 @@ import type {
 import type { TeamsPanelKind } from "@/components/task-bots/bot-channels/use-teams-row";
 
 export const INSTALL_KEY = "55555555-5555-4555-8555-555555555555";
+export const TEAMS_PAGE_CONNECTION: TeamsConnection = {
+  state: "connected",
+  access: "full",
+  organization: "Acme",
+  fullAsked: null,
+  signIn: null,
+};
 const LINK = "https://traycer.example/connect/teams/7k4mq2xd";
 const TEAMS = ["Engineering", "Marketing", "Sales", "Support"].map(
   (name, index) => ({

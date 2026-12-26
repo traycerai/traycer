@@ -75,7 +75,11 @@ import {
   type BotServiceNeed,
 } from "@/stores/task-bots/bot-service-needs-store";
 import { BotDiscordWorld } from "./bot-discord-world";
-import { TEAMS_PAGE_STATES } from "./bot-teams-app-states";
+import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
+import {
+  TEAMS_PAGE_CONNECTION,
+  TEAMS_PAGE_STATES,
+} from "./bot-teams-app-states";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import { jiraAppOf } from "./jira-app-world";
 import {
@@ -1120,6 +1124,11 @@ const BOT_SESSION: TriggerProposalSession = {
 const MESSAGES = transcript();
 const connectorClient = new FixtureConnectorClient();
 const queryClient = createPageQueryClient();
+if (TEAMS_STATE !== null)
+  queryClient.setQueryData(
+    [...connectorServicesScopeKey("env-1", OWNER_ID), "teams-connection"],
+    TEAMS_PAGE_CONNECTION,
+  );
 const runnerHost = createFixtureRunnerHost();
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "bot-chat-outside",

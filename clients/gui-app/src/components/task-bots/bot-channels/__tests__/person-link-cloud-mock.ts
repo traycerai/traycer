@@ -5,6 +5,8 @@ import type {
   EnvironmentTransportRequest,
 } from "@traycer-clients/shared/environment/environment-cloud";
 
+import { TEAMS_PAGE_CONNECTION } from "@/__tests__/browser/bot-teams-app-states";
+
 export const PERSON_LINK = "https://t.me/triage_bot?start=me";
 
 /**
@@ -34,6 +36,11 @@ function source(): EnvironmentCloud {
     authnBaseUrl: "https://authn.example.test",
     bearer: { kind: "cloud", getBearerToken: () => "token" },
     transport: async (request) => {
+      if (request.method === "GET" && request.url.endsWith("/teams/connection"))
+        return {
+          status: 200,
+          text: JSON.stringify({ teams: TEAMS_PAGE_CONNECTION }),
+        };
       personLinkCloud.requests.push(request);
       if (personLinkCloud.gate !== null) await personLinkCloud.gate;
       return personLinkCloud.answer;

@@ -35,8 +35,6 @@ interface TeamsAppChannelProps {
   readonly menu: ChannelRowMenu | null;
   /** The bot's app may be changed or taken away. */
   readonly canEdit: boolean;
-  /** The bot's computer is gone, so its app can only be taken away. */
-  readonly removalsOnly: boolean;
   /** The editor is saving. */
   readonly disabled: boolean;
 }
@@ -193,7 +191,7 @@ function TeamsStanding(
       >
         <TeamsRowFrame
           status={status}
-          menu={inTeams === null ? null : props.menu}
+          menu={inTeams === null || teams.removalsOnly ? null : props.menu}
           buttons={buttons}
           end={
             menuApp === null ? (
@@ -263,7 +261,7 @@ function TeamsMenu(
       disabled: false,
       onSelect: () => copy(handle),
     },
-    ...(props.removalsOnly || teams.appStays
+    ...(teams.removalsOnly || teams.appStays
       ? []
       : [
           {
@@ -275,7 +273,7 @@ function TeamsMenu(
             onSelect: () => teams.openPanel("change"),
           },
         ]),
-    ...(props.removalsOnly || app.access === "full" || addUrl === null
+    ...(teams.removalsOnly || app.access === "full" || addUrl === null
       ? []
       : [
           {
@@ -326,7 +324,11 @@ function TeamsMenu(
 }
 
 /** What a person loses by it, naming the teams the bot is in. */
-function removeLine(app: ConnectedTeamsApp, appStays: boolean): string | null {
+function removeLine(
+  app: ConnectedTeamsApp,
+  appStays: boolean | null,
+): string | null {
+  if (appStays === null) return null;
   const names = teamNames(
     app.teams.flatMap(({ state, name }) => (state === "failed" ? [] : [name])),
   );

@@ -67,7 +67,7 @@ export interface TeamsRowInput {
   /** The environment by name. Null where it isn't known. */
   readonly environment: string | null;
   readonly canEdit: boolean;
-  /** The bot's computer is gone, so its app can only be taken away. */
+  /** The app can only be taken away. */
   readonly removalsOnly: boolean;
   /** Somebody pressed Teams for this bot and hasn't left it since. */
   readonly adding: boolean;
@@ -150,14 +150,35 @@ export function teamsRow(input: TeamsRowInput): TeamsRow | null {
       if (removalsOnly) return null;
       return canEdit ? addableRow(input, app) : askingRow(input, app);
   }
-  if (removalsOnly)
+  if (removalsOnly) {
+    const name = missingName(input, row);
     return {
       ...row,
+      ...(name === null ? {} : { line: `@${name}`, detail: ` · ${row.line}` }),
       request: null,
       action: null,
-      end: canEdit ? row.end : null,
+      end:
+        canEdit && row.inTeams === null
+          ? { label: "Cancel", step: disconnect(app.installKey) }
+          : null,
     };
+  }
   return canEdit ? row : { ...row, action: null, end: null };
+}
+
+/** Waiting for approval or for a first team normally shows just the next step. */
+function missingName(
+  { app, bot }: TeamsRowInput,
+  row: TeamsRow,
+): string | null {
+  if (app.state === "submitted") return bot.name;
+  if (
+    app.state === "connected" &&
+    app.teams.length === 0 &&
+    row.tone !== "waiting"
+  )
+    return app.name;
+  return null;
 }
 
 function addingRow(name: string, installKey: string | null): TeamsRow {

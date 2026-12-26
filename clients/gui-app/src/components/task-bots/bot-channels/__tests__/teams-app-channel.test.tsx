@@ -24,6 +24,7 @@ import type {
 import {
   INSTALL_KEY,
   TEAMS_PAGE_CHOICES,
+  TEAMS_PAGE_CONNECTION,
   TEAMS_PAGE_STATES,
 } from "@/__tests__/browser/bot-teams-app-states";
 import {
@@ -109,6 +110,7 @@ const ASKED: TeamsAppState = {
 interface Cloud {
   readonly sent: EnvironmentTransportRequest[];
   connection: TeamsConnection;
+  connectionRead: Promise<EnvironmentTransportAnswer> | null;
   /** Answers each change of the connection; a held one is awaited. */
   answerChange: () => Promise<EnvironmentTransportAnswer>;
   /** How the open trip stands, when read; null is a read that fails. */
@@ -124,13 +126,8 @@ function answered(body: unknown): EnvironmentTransportAnswer {
 function cloudSide(): Cloud {
   const side: Cloud = {
     sent: [],
-    connection: {
-      state: "connected",
-      access: "full",
-      organization: "Acme",
-      fullAsked: null,
-      signIn: null,
-    },
+    connectionRead: null,
+    connection: TEAMS_PAGE_CONNECTION,
     answerChange: () =>
       Promise.resolve(
         answered({ teams: { state: "not_connected", askName: null } }),
@@ -152,7 +149,8 @@ function cloudSide(): Cloud {
     const path = new URL(request.url).pathname;
     if (path.endsWith("/connector-installs/teams/connection"))
       return request.method === "GET"
-        ? Promise.resolve(answered({ teams: side.connection }))
+        ? (side.connectionRead ??
+            Promise.resolve(answered({ teams: side.connection })))
         : side.answerChange();
     if (path.endsWith("/connector-returns/capabilities"))
       return Promise.resolve(
@@ -1219,6 +1217,106 @@ describe("removing a bot from Teams", () => {
         "It stops answering in Engineering and Marketing. Its app stays there until an admin deletes it.",
       ),
     ).not.toBeNull();
+  });
+});
+
+describe("a bot without a Teams app maker", () => {
+  it.each(["full", "each"] as const)(
+    "keeps only Open, Copy and Remove with %s access and hides the row after removal",
+    async (access) => {
+      cloud.connection = { state: "unavailable" };
+      const server = teamsServer(
+        { ...CONNECTED, access },
+        {
+          onTeamsWrite: () => ({ state: "unavailable" }),
+        },
+      );
+      const user = userEvent.setup();
+      const view = open(server);
+      await screen.findByText("@Reviewer");
+      await screen.findByRole("button", { name: "Open in Teams" });
+      await openMenu(user);
+      expect(
+        screen.getAllByRole("menuitem").map((item) => item.textContent),
+      ).toEqual(["Copy @Reviewer", "Remove from Teams"]);
+      await user.click(
+        screen.getByRole("menuitem", { name: "Remove from Teams" }),
+      );
+      const dialog = await screen.findByRole("dialog", { name: /^Remove @/ });
+      expect(dialog.textContent).toContain("Its app stays there");
+      await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+      await vi.waitFor(() => {
+        expect(writes(server)).toEqual([
+          {
+            op: "teams-app.disconnect",
+            write: { ...BOT, installKey: INSTALL_KEY },
+          },
+        ]);
+        expect(view.queryClient.isMutating()).toBe(0);
+        expect(screen.queryByText("@Reviewer")).toBeNull();
+      });
+      expect(screen.queryByRole("button", { name: "Add to Teams" })).toBeNull();
+    },
+  );
+
+  it.each(["submitted", "submitted-refused"])(
+    "keeps Cancel and the bot's name for %s",
+    async (page) => {
+      cloud.connection = { state: "unavailable" };
+      const server = teamsServer(TEAMS_PAGE_STATES[page].app, {
+        onTeamsWrite: () => ({ state: "unavailable" }),
+      });
+      const user = userEvent.setup();
+      open(server);
+
+      await screen.findByText("@Reviewer");
+      expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Send again" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(writes(server)).toEqual([
+        {
+          op: "teams-app.disconnect",
+          write: { ...BOT, installKey: INSTALL_KEY },
+        },
+      ]);
+    },
+  );
+
+  it("keeps Cancel when no request came with the app", async () => {
+    cloud.connection = { state: "unavailable" };
+    const app = TEAMS_PAGE_STATES.submitted.app;
+    if (app.state !== "submitted") throw new Error("not submitted");
+    open(teamsServer({ ...app, request: null }, {}));
+    await screen.findByRole("button", { name: "Cancel" });
+  });
+
+  it("keeps changes out of the menu while the connection is unknown, then restores them", async () => {
+    const read = Promise.withResolvers<EnvironmentTransportAnswer>();
+    cloud.connectionRead = read.promise;
+    const user = userEvent.setup();
+    const view = open(teamsServer(CONNECTED, {}));
+    await openMenu(user);
+    const change = { name: "Change teams" };
+    expect(screen.queryByRole("menuitem", change)).toBeNull();
+    read.resolve({ status: 503, text: "{}" });
+    await vi.waitFor(() => expect(view.queryClient.isFetching()).toBe(0));
+    expect(screen.queryByRole("menuitem", change)).toBeNull();
+    expect(
+      screen.getByRole("menuitem", { name: "Remove from Teams" }),
+    ).not.toBeNull();
+
+    cloud.connectionRead = null;
+    await readAgain(view);
+    await user.click(await screen.findByRole("menuitem", change));
+    await teamBox(ENGINEERING.name);
+    cloud.connection = { state: "unavailable" };
+    await readAgain(view);
+    await vi.waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Teams with @Reviewer" }),
+      ).toBeNull(),
+    );
   });
 });
 

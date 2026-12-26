@@ -1232,7 +1232,6 @@ function ChannelList(props: ChannelListProps): ReactNode {
             teams.closePanel();
           })}
           canEdit={form.canEdit}
-          removalsOnly={sandboxRemoved}
           disabled={props.disabled}
         />
       ),
@@ -1311,9 +1310,14 @@ function ChannelList(props: ChannelListProps): ReactNode {
           title={<ChannelTitle provider={mentions.active.provider} />}
         />
       ) : null}
-      {chatListening.panels.map((listeningPanel) => (
-        <BotListeningPanel key={listeningPanel.provider} {...listeningPanel} />
-      ))}
+      {chatListening.panels
+        .filter((panel) => panel.provider !== "teams" || !teams.removalsOnly)
+        .map((listeningPanel) => (
+          <BotListeningPanel
+            key={listeningPanel.provider}
+            {...listeningPanel}
+          />
+        ))}
       <DiscordServerDialog {...discord.picker} locked={locked} />
       {active === undefined ? null : (
         <ChannelSheet

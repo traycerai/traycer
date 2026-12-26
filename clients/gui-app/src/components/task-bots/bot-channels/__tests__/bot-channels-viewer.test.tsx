@@ -12,7 +12,10 @@ import type {
 } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import type { TeamsAppState } from "@traycer/protocol/environment/connector-teams-app";
-import { TEAMS_PAGE_STATES } from "@/__tests__/browser/bot-teams-app-states";
+import {
+  TEAMS_PAGE_CONNECTION,
+  TEAMS_PAGE_STATES,
+} from "@/__tests__/browser/bot-teams-app-states";
 import {
   addTile,
   createServer,
@@ -56,7 +59,7 @@ vi.mock("@/hooks/environment/use-environment-cloud", async (importOriginal) => {
 
 const OPTIONS = { ...EDITABLE, botName: "Reviewer" };
 
-/** What was sent to the environment cloud, which answers nothing here. */
+/** What was sent to the environment cloud, including reads of the Teams connection. */
 let cloudSent: EnvironmentTransportRequest[] = [];
 let environments = 0;
 
@@ -68,6 +71,11 @@ beforeEach(() => {
     onOriginSignIn: () => true,
     transport: (request) => {
       cloudSent.push(request);
+      if (request.method === "GET" && request.url.endsWith("/teams/connection"))
+        return Promise.resolve({
+          status: 200,
+          text: JSON.stringify({ teams: TEAMS_PAGE_CONNECTION }),
+        });
       return Promise.resolve({ status: 404, text: "{}" });
     },
   };

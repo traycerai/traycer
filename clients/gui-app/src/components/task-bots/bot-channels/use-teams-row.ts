@@ -72,11 +72,13 @@ export interface TeamsRowControl {
   readonly openPanel: (kind: TeamsPanelKind) => void;
   readonly closePanel: () => void;
   readonly choices: UseQueryResult<TeamsAppChoices>;
+  /** The bot's app can only be taken away. */
+  readonly removalsOnly: boolean;
   /**
    * Traycer can't take the bot out of Teams: its app stays there, and its
-   * teams can't be changed from here.
+   * teams can't be changed from here. Null until the connection is known.
    */
-  readonly appStays: boolean;
+  readonly appStays: boolean | null;
 }
 
 type TeamsRowControlArgs = {
@@ -85,6 +87,7 @@ type TeamsRowControlArgs = {
   /** The bot as saved. */
   readonly named: TeamsRowInput["bot"];
   readonly canEdit: boolean;
+  /** The bot's computer is gone. */
   readonly removalsOnly: boolean;
   /** Channels where the bot hears everything, for the connected status line. */
   readonly everythingIn: readonly string[];
@@ -165,18 +168,24 @@ function useBotEnvironment(args: TeamsRowControlArgs) {
   };
 }
 
-/** Whether removing the bot leaves its app in Teams. */
-function useAppStays(
+/** Keep removal available even if the connection cannot be read. */
+function useAppReach(
   app: OwnTeamsAppState | null,
   environmentId: string | null,
-): boolean {
-  const access = app?.state === "connected" ? app.access : null;
-  const { data } = useTeamsConnectionQuery(
-    access === "full" ? environmentId : null,
-  );
-  if (access === "full")
-    return data?.state === "connected" && data.signIn !== null;
-  return access === "each";
+  computerRemoved: boolean,
+): Pick<TeamsRowControl, "removalsOnly" | "appStays"> {
+  const held = hasApp(app);
+  const connection = useTeamsConnectionQuery(held ? environmentId : null);
+  const known = connection.isSuccess && !connection.isFetching;
+  const unavailable = connection.data?.state === "unavailable";
+  const signInMissing =
+    connection.data?.state === "connected" && connection.data.signIn !== null;
+  const fullStays = known ? unavailable || signInMissing : null;
+  return {
+    removalsOnly: computerRemoved || (held && (!known || unavailable)),
+    appStays:
+      app?.state === "connected" && app.access === "each" ? true : fullStays,
+  };
 }
 
 type TeamsRowAbout = Omit<TeamsRowInput, "app" | "noTeams">;
@@ -203,13 +212,13 @@ function useRowWithTeams(args: {
   const rowWith = (noTeams: TeamsRowInput["noTeams"]) =>
     app === null ? null : teamsRow({ ...about, app, noTeams });
   const picks = listed && args.trip === null && picksTeams(rowWith(null));
-  const choices = useBotTeamsChoicesQuery(
-    args.bot,
-    picks || args.opened !== null,
-  );
+  const opened = about.removalsOnly ? null : args.opened;
+  const choices = useBotTeamsChoicesQuery(args.bot, picks || opened !== null);
   const noTeams =
     choices.data?.choices.length === 0 ? { ofName: choices.data.ofName } : null;
-  return { row: rowWith(noTeams), choices, adds: picks && noTeams === null };
+  const adds = picks && noTeams === null;
+  const panel: TeamsPanelKind | null = adds ? "add" : opened;
+  return { row: rowWith(noTeams), choices, adds, panel };
 }
 
 function connectedAppOf(
@@ -336,12 +345,17 @@ async function runTeamsStep(
 
 /** What a bot's Teams row shows, and what each press on it does. */
 export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
-  const { teamsApp, bot, named, canEdit, removalsOnly } = args;
+  const { teamsApp, bot, named, canEdit } = args;
   const { pending, failed, query } = teamsApp;
   const app = ownState(teamsApp);
   const answered = useAdminAnswered(bot);
   const { environmentId, environment, adding, begin, leave } =
     useBotEnvironment(args);
+  const { removalsOnly, appStays } = useAppReach(
+    app,
+    environmentId,
+    args.removalsOnly,
+  );
   const mayAdd = canEdit && !removalsOnly;
   const connect = useTeamsConnect({
     environmentId,
@@ -355,7 +369,6 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
       }),
   });
   const change = useTeamsConnectionChange(useLiveFlag(canEdit));
-  const appStays = useAppStays(app, environmentId);
   const openLink = useOpenLink();
   const [refusalSeen, setRefusalSeen] = useState(false);
   // Not kept as `adding` is, which adds the bot once this person may.
@@ -375,7 +388,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     refusalSeen,
     everythingIn: args.everythingIn,
   };
-  const { row, choices, adds } = useRowWithTeams({
+  const { row, choices, adds, panel } = useRowWithTeams({
     app,
     about,
     bot,
@@ -484,13 +497,14 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     run,
     pending,
     busy: pending.length > 0 || change.isPending,
-    panel: adds ? "add" : opened,
+    panel,
     openPanel,
     closePanel: () => {
       setOpened(null);
       if (adds) leave();
     },
     choices,
+    removalsOnly,
     appStays,
   };
 }

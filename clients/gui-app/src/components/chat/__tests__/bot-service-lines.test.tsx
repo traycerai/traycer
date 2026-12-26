@@ -154,6 +154,17 @@ vi.mock(
     };
   },
 );
+vi.mock(
+  "@/hooks/environment/use-environment-cloud",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/environment/use-environment-cloud")
+    >()),
+    useEnvironmentCloud: (
+      await import("@/components/task-bots/bot-channels/__tests__/person-link-cloud-mock")
+    ).useEnvironmentCloud,
+  }),
+);
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 vi.mock(
   "@/hooks/bot-connectors/use-slack-page",
