@@ -13,6 +13,7 @@ import {
   TEAM_OWNER,
   WHOLE_ENVIRONMENT,
   skillOn,
+  skillWithCopy,
 } from "./skill-list-world";
 import { writableRepository } from "./skill-repository-world";
 import { groupBy, heading } from "./skill-store-list-test-support";
@@ -31,6 +32,7 @@ import {
   traycerSkill,
   unmountSkillsPage,
   waitingChange,
+  minutesAgo,
   type ListedSkill,
   type ShellAnswer,
 } from "./skill-store-test-support";
@@ -120,6 +122,39 @@ function switchOf(row: HTMLElement, name: string): HTMLElement {
 }
 
 describe("a skill's controls in its row", () => {
+  // Not the mode, whose list gives it the keyboard back whatever the row does.
+  it.each<{
+    readonly control: string;
+    readonly skill: string;
+    readonly of: (row: HTMLElement) => HTMLElement;
+  }>([
+    {
+      control: "box",
+      skill: "notes",
+      of: (row) => within(row).getByRole("checkbox", { name: "Select notes" }),
+    },
+    {
+      control: "switch",
+      skill: "traycer-review",
+      of: (row) => switchOf(row, "traycer-review"),
+    },
+    { control: "bin", skill: "notes", of: (row) => binOf(row, "notes") },
+  ])(
+    "keep the keyboard on a pressed $control, which is not handed to the name",
+    async ({ skill, of }) => {
+      mountSkillsPage(shellOfEveryKind(), "team", "admin");
+      const user = userEvent.setup();
+      const control = of(await findListRow(skill));
+
+      await user.click(control);
+      // The bin's question opens over the row.
+      await user.keyboard("{Escape}");
+
+      await waitFor(() => expect(noDialogIsOpen()).toBe(true));
+      await waitFor(() => expect(document.activeElement).toBe(control));
+    },
+  );
+
   it("set its mode without opening it", async () => {
     const shell = shellOfEveryKind();
     mountSkillsPage(shell, "team", "admin");
@@ -557,7 +592,11 @@ describe("the skills that are ticked", () => {
     shell.skills = [
       skillOn(TEAM_OWNER, "handover", [EVERYWHERE]),
       {
-        ...skillOn(ACME_OWNER, "releases", [EVERYWHERE]),
+        // Changed before "handover", so that the list and the sentence name it second.
+        ...skillWithCopy(ACME_OWNER, "releases", {
+          places: [EVERYWHERE],
+          changedAt: minutesAgo(20),
+        }),
         reviewer: false,
       },
     ];

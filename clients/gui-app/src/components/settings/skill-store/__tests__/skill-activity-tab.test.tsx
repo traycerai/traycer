@@ -424,7 +424,12 @@ describe("the History tab", () => {
     expect(
       within(unlistedBox).queryByRole("button", { name: "Open skill" }),
     ).toBeNull();
-    await closeDialog(user, unlistedBox);
+    // Pressed beside the name, and the keyboard is on the name as that closes.
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(openerOf(unlisted)),
+    );
 
     act(() => openerOf(listed)?.focus());
     await user.keyboard("{Enter}");
