@@ -1,6 +1,8 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { CommGraphOpenAction } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
 import {
+  createContext,
+  use,
   useCallback,
   useEffect,
   useMemo,
@@ -456,9 +458,137 @@ type TaskPanelDialog = "dashboard" | "usage" | "sweep" | "write-commands";
  * marks the button ({@link useMenuMark}).
  *
  * In the column's title row (`titleRow`) the actions the person chose also
- * stand as buttons before the "…", each chosen by a pin on its row. The drawer
- * and the collapsed strip have no place for buttons, so no pins either.
+ * stand as buttons before the "…", each chosen by a pin on its row. On the
+ * collapsed strip (`TaskPanelDialogScope`), those same buttons sit at the
+ * bottom of the strip and the menu keeps its pins. The drawer has no place for
+ * buttons, so no pins either.
  */
+const TaskPanelDialogContext = createContext<
+  ((dialog: TaskPanelDialog) => void) | null
+>(null);
+
+/**
+ * Shares one set of task dialogs between the collapsed strip's top "…" menu
+ * and its bottom pinned action buttons, keeping `ColumnRail` between them in
+ * DOM order without mounting duplicate dialog instances.
+ */
+export function TaskPanelDialogScope(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly active: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { epicId, tabId, active, children } = props;
+  const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
+  return (
+    <TaskPanelDialogContext value={active ? setDialog : null}>
+      {children}
+      {active ? (
+        <TaskPanelDialogsHost
+          epicId={epicId}
+          tabId={tabId}
+          dialog={dialog}
+          onClose={() => setDialog(null)}
+        />
+      ) : null}
+    </TaskPanelDialogContext>
+  );
+}
+
+/**
+ * The pinned task actions drawn at the bottom of the collapsed sidebar strip.
+ * Reads the shared dialog opener from {@link TaskPanelDialogScope}.
+ */
+export function TaskCollapsedActionButtons(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+}): ReactNode {
+  const chosen = useArrangementValue("taskTitleActions");
+  const shown = useEpicShown();
+  const openDialog = use(TaskPanelDialogContext);
+  if (!shown || chosen.length === 0 || openDialog === null) return null;
+  return (
+    <div
+      data-testid="epic-sidebar-collapsed-actions"
+      className="flex w-12 shrink-0 flex-col items-center gap-1 pb-2 empty:hidden"
+    >
+      {chosen.map((id) => (
+        <PinnableTaskAction
+          key={id}
+          id={id}
+          surface="collapsed"
+          epicId={props.epicId}
+          tabId={props.tabId}
+          openDialog={openDialog}
+        />
+      ))}
+    </div>
+  );
+}
+
+function TaskPanelDialogsHost(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly dialog: TaskPanelDialog | null;
+  readonly onClose: () => void;
+}): ReactNode {
+  const shown = useEpicShown();
+  return (
+    <TaskPanelDialogs
+      epicId={props.epicId}
+      tabId={props.tabId}
+      shown={shown}
+      dialog={props.dialog}
+      onClose={props.onClose}
+    />
+  );
+}
+
+function TaskPanelDialogs(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly shown: boolean;
+  readonly dialog: TaskPanelDialog | null;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { epicId, tabId, shown, dialog, onClose } = props;
+  const closeDialog = (open: boolean): void => {
+    if (!open) onClose();
+  };
+  return (
+    <>
+      {shown ? (
+        <>
+          {dialog === "dashboard" ? (
+            <TaskDashboardMenuDialog
+              viewTabId={tabId}
+              epicId={epicId}
+              open
+              onOpenChange={closeDialog}
+            />
+          ) : null}
+          <EpicUsageMenuDialog
+            epicId={epicId}
+            viewTabId={tabId}
+            open={dialog === "usage"}
+            onOpenChange={closeDialog}
+          />
+          <EpicSweepMenuFlow
+            epicId={epicId}
+            tabId={tabId}
+            open={dialog === "sweep"}
+            onClose={onClose}
+          />
+        </>
+      ) : null}
+      <EpicWriteCommandsDialog
+        open={dialog === "write-commands"}
+        onOpenChange={closeDialog}
+      />
+    </>
+  );
+}
+
 export function TaskPanelMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -599,7 +729,9 @@ function TaskPanelMoreMenuBody(props: {
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useMoreMenuPlacement(titleRow);
-  const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
+  const sharedOpenDialog = use(TaskPanelDialogContext);
+  const [localDialog, setLocalDialog] = useState<TaskPanelDialog | null>(null);
+  const openDialog = sharedOpenDialog ?? setLocalDialog;
   // A row that opens a dialog waits for the menu to finish closing, then
   // focuses the "…" before the dialog opens, so the dialog records the "…"
   // and hands the focus back there when it closes, not to the row, which is
@@ -607,13 +739,11 @@ function TaskPanelMoreMenuBody(props: {
   const chosenDialog = useRef<TaskPanelDialog | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const mark = useMenuMark(status, inDrawer);
-  const closeDialog = (open: boolean): void => {
-    if (!open) setDialog(null);
-  };
+  const canPin = titleRow || sharedOpenDialog !== null;
   const pinnableRow = (id: TaskTitleActionId): ReactNode => (
     <PinnableTaskAction
       id={id}
-      surface={titleRow ? "pinnable-menu" : "menu"}
+      surface={canPin ? "pinnable-menu" : "menu"}
       epicId={epicId}
       tabId={tabId}
       openDialog={(next) => {
@@ -627,7 +757,7 @@ function TaskPanelMoreMenuBody(props: {
         <TaskTitleButtons
           epicId={epicId}
           tabId={tabId}
-          openDialog={setDialog}
+          openDialog={openDialog}
         />
       ) : null}
       <DropdownMenu
@@ -676,7 +806,7 @@ function TaskPanelMoreMenuBody(props: {
             chosenDialog.current = null;
             event.preventDefault();
             triggerRef.current?.focus();
-            setDialog(chosen);
+            openDialog(chosen);
           }}
         >
           <EpicConnectionStatusLine status={status} />
@@ -717,34 +847,15 @@ function TaskPanelMoreMenuBody(props: {
       <span className="sr-only" role="status" aria-live="polite">
         {status.announcement}
       </span>
-      {shown ? (
-        <>
-          {dialog === "dashboard" ? (
-            <TaskDashboardMenuDialog
-              viewTabId={tabId}
-              epicId={epicId}
-              open
-              onOpenChange={closeDialog}
-            />
-          ) : null}
-          <EpicUsageMenuDialog
-            epicId={epicId}
-            viewTabId={tabId}
-            open={dialog === "usage"}
-            onOpenChange={closeDialog}
-          />
-          <EpicSweepMenuFlow
-            epicId={epicId}
-            tabId={tabId}
-            open={dialog === "sweep"}
-            onClose={() => setDialog(null)}
-          />
-        </>
+      {sharedOpenDialog === null ? (
+        <TaskPanelDialogs
+          epicId={epicId}
+          tabId={tabId}
+          shown={shown}
+          dialog={localDialog}
+          onClose={() => setLocalDialog(null)}
+        />
       ) : null}
-      <EpicWriteCommandsDialog
-        open={dialog === "write-commands"}
-        onOpenChange={closeDialog}
-      />
     </>
   );
 }
