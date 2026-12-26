@@ -24,6 +24,10 @@ vi.mock("@/lib/host", () => ({
   }),
 }));
 
+vi.mock("@/hooks/epic/use-chat-target-attachment", () => ({
+  useChatTargetAttachment: () => cloneTargetState.attachTarget,
+}));
+
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => cloneTargetState.hostId,
   useDerivedEffectiveHostId: () => cloneTargetState.hostId,
@@ -49,6 +53,7 @@ vi.mock("@/lib/commands/actions/clone-chat-on-host-switch", () => ({
 const cloneTargetState = {
   hostId: "host-B" as string | null,
   client: {} as object | null,
+  attachTarget: null as (() => Promise<boolean>) | null,
 };
 
 const ARGS = {
@@ -74,6 +79,7 @@ beforeEach(() => {
   queryClient = createAppQueryClient();
   cloneTargetState.hostId = "host-B";
   cloneTargetState.client = {};
+  cloneTargetState.attachTarget = null;
   cloneOnHostSwitchMock.mockClear();
   cloneOnHostSwitchMock.mockReturnValue(() => undefined);
   vi.mocked(toast).mockClear();
@@ -124,5 +130,26 @@ describe("useChatCloneOnHostSwitch - S6 same-host refusal", () => {
       "This agent already runs on the connected computer.",
     );
     expect(result.current.cloning).toBe(true);
+  });
+
+  it("keeps the chat on its source when attaching it to the target team is refused", async () => {
+    const attachment = Promise.withResolvers<boolean>();
+    cloneTargetState.attachTarget = vi.fn(() => attachment.promise);
+    const { result } = renderHook(() => useChatCloneOnHostSwitch(ARGS), {
+      wrapper: Wrapper,
+    });
+
+    act(() => {
+      result.current.clone();
+    });
+    expect(cloneTargetState.attachTarget).toHaveBeenCalledTimes(1);
+    expect(cloneOnHostSwitchMock).not.toHaveBeenCalled();
+    expect(result.current.cloning).toBe(true);
+
+    attachment.resolve(false);
+    await act(() => attachment.promise);
+
+    expect(cloneOnHostSwitchMock).not.toHaveBeenCalled();
+    expect(result.current.cloning).toBe(false);
   });
 });

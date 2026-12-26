@@ -1,3 +1,4 @@
+import { useChatTargetAttachment } from "@/hooks/epic/use-chat-target-attachment";
 import {
   useCallback,
   useEffect,
@@ -202,6 +203,11 @@ export function useChatCloneOnHostSwitch(
   const cloneTargetClient = useHostClientForHostId(cloneTargetHostId);
   const unavailableOnPool = usePoolComputerUnavailable(cloneTargetHostId);
   const createChat = useEpicCreateChatForHostClient(cloneTargetClient);
+  const attachTarget = useChatTargetAttachment(
+    args.epicId,
+    cloneTargetHostId,
+    "fork",
+  );
   const navigateNestedFocus = useEpicNestedFocusNavigation();
   const queryClient = useQueryClient();
   const viewerUserId = useCloudChatViewerId();
@@ -235,7 +241,7 @@ export function useChatCloneOnHostSwitch(
     };
   }, []);
 
-  const clone = useCallback(() => {
+  const startClone = useCallback(async () => {
     if (binding === null) {
       toast(`Can't clone this ${noun} - no host connection.`);
       return;
@@ -289,6 +295,22 @@ export function useChatCloneOnHostSwitch(
     const signInUnchanged = () =>
       readCloudChatViewerId() === viewerUserId &&
       currentViewerGeneration() === viewerGeneration;
+    // The clone has ended: release its target and end anything still asked
+    // of the source under its deadline.
+    const settle = (): void => {
+      cancel.abort();
+      setCloning(false);
+      setPressedTargetHostId(null);
+    };
+    if (attachTarget !== null) {
+      cancelRef.current = () => cancel.abort();
+      const attached = await attachTarget(signInUnchanged);
+      if (cancel.signal.aborted) return;
+      if (!attached) {
+        settle();
+        return;
+      }
+    }
     const readCloneHostSettings = createCloneSettingsReader(
       queryClient,
       viewerUserId,
@@ -314,13 +336,6 @@ export function useChatCloneOnHostSwitch(
       params: { epicId: source.epicId, chatId: source.chatId },
       deadline: sourceReadDeadline,
     }).then((answer) => answer?.settings ?? null);
-    // The clone has ended: release its target and end anything still asked
-    // of the source under its deadline.
-    const settle = (): void => {
-      cancel.abort();
-      setCloning(false);
-      setPressedTargetHostId(null);
-    };
     const cancelClone = cloneChatOnHostSwitch({
       epicId: args.epicId,
       tabId: args.tabId,
@@ -411,6 +426,7 @@ export function useChatCloneOnHostSwitch(
     noun,
     cloneTargetClient,
     cloneTargetHostId,
+    attachTarget,
     createChat,
     navigateNestedFocus,
     queryClient,
@@ -432,7 +448,9 @@ export function useChatCloneOnHostSwitch(
   ]);
 
   return {
-    clone,
+    clone: () => {
+      void startClone();
+    },
     cloning,
     unavailableOnPool,
     readUnavailableOnPool: () => readPoolComputerUnavailable(cloneTargetHostId),
