@@ -9,6 +9,7 @@ import {
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import type { ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { connectionNoteId } from "@traycer/protocol/persistence/epic/connection-note-id";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -512,6 +513,25 @@ function reactedOutside(displayName: string, at: number): OpenMessage {
   };
 }
 
+/** What a bot is told once its service is connected to another account. */
+function changedAccount(messageId: string, at: number): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: VIEWER_ID },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender: { displayName: null, provider: "pagerduty", standing: "app" },
+      replyable: false,
+      late: false,
+      note: { kind: "account_changed", from: "acme", to: "globex" },
+    },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
 /** What a trigger brought: one event, or several told in one message. */
 function broughtByTrigger(
   messageId: string,
@@ -608,6 +628,25 @@ function displayColumnOf(id: string): HTMLElement {
 }
 
 describe("messages from outside, in a bot's thread", () => {
+  it("gives a connection's note the bot's face", async () => {
+    const id = connectionNoteId("install-1", "delivery-1");
+    mount(
+      scene(
+        null,
+        rowsOf([
+          sentFromOutside(VIEWER_ID, "Dan Kim", 1),
+          changedAccount(id, 2),
+        ]),
+      ),
+    );
+    await settle();
+
+    const note = rowOfMessage(id);
+    expect(note.querySelector('[data-courier-author="bot"]')).not.toBeNull();
+    expect(note.querySelector(MASCOT)).not.toBeNull();
+    expect(within(note).queryByTestId("person-avatar")).toBeNull();
+  });
+
   it("gives each writer their own face and names them once on a team's computer", async () => {
     mount(
       scene(

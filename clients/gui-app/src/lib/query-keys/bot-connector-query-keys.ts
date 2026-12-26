@@ -15,11 +15,27 @@ export interface BotConnectorCountsScope {
   readonly scopeKeys: readonly string[];
   readonly want: string;
   readonly levels?: readonly string[] | undefined;
+  readonly serviceIds?: readonly string[] | undefined;
+  readonly priorityIds?: readonly string[] | undefined;
+}
+
+/** What one connection sent a bot. */
+export interface BotConnectorReceivedScope {
+  readonly environmentId: string;
+  readonly provider: string;
+  readonly installKey: string;
 }
 
 function compareText(left: string, right: string): number {
   if (left < right) return -1;
   return left > right ? 1 : 0;
+}
+
+/** The same filter in any order is one key. Null for none. */
+function filterPart(values: readonly string[] | undefined) {
+  return values === undefined || values.length === 0
+    ? null
+    : [...new Set(values)].sort(compareText);
 }
 
 /**
@@ -118,6 +134,18 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  /** That the bindings were read again for a trigger the list lacked. */
+  bindingsReadFor: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    originRef: string | null,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "bindings-read-for",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    originRef,
+  ],
   options: (
     scope: BotConnectorReadScope,
     bot: ConnectorBotKey,
@@ -144,9 +172,22 @@ export const botConnectorQueryKeys = {
     asked.installKey,
     asked.want,
     asked.scopeKeys,
-    asked.levels === undefined || asked.levels.length === 0
-      ? null
-      : [...new Set(asked.levels)].sort(compareText),
+    filterPart(asked.levels),
+    filterPart(asked.serviceIds),
+    filterPart(asked.priorityIds),
+  ],
+  received: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+    from: BotConnectorReceivedScope,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "received",
+    ...scopeParts(scope),
+    ...botParts(bot),
+    from.environmentId,
+    from.provider,
+    from.installKey,
   ],
   mentions: (
     scope: BotConnectorReadScope,
@@ -400,6 +441,14 @@ export function isUnnamedBotRead(queryKey: readonly unknown[]): boolean {
   return (
     usagePrefix.every((part, index) => queryKey[index] === part) &&
     queryKey.at(-1) === UNNAMED_BOT
+  );
+}
+
+/** The places and numbers a service itself has, which no trigger moves. */
+export function isConnectorServiceRead(queryKey: readonly unknown[]): boolean {
+  return (
+    queryKey[0] === "bot-connector-settings" &&
+    (queryKey[1] === "options" || queryKey[1] === "counts")
   );
 }
 

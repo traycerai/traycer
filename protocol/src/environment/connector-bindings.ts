@@ -190,6 +190,48 @@ export const CONNECTOR_USAGE_WEBHOOKS_CAPABILITY = "connector-usage-webhooks";
 export const CONNECTOR_USAGE_TRIGGERS_CAPABILITY = "connector-usage-triggers";
 
 /**
+ * Sent on the usage read and on the read of a bot's triggers by a caller that
+ * reads the bot's `computer`.
+ */
+export const CONNECTOR_USAGE_COMPUTER_CAPABILITY = "connector-usage-computer";
+
+/**
+ * Sent on the usage read and on the read of a bot's triggers by a caller that
+ * reads a trigger's `answers`.
+ */
+export const CONNECTOR_TRIGGER_ANSWERS_CAPABILITY = "connector-trigger-answers";
+
+/**
+ * Sent on the usage read, with the one for `triggers`, by a caller that reads a
+ * bot's `paused`. Any other caller would take a paused bot for one that
+ * listens, so the server leaves such a bot out for it.
+ */
+export const CONNECTOR_USAGE_PAUSED_CAPABILITY = "connector-usage-paused";
+
+/** The computer a bot runs on. */
+export const connectorBotComputerSchema = lazySchema(() =>
+  z.strictObject({
+    name: z.string().min(1).max(1_000),
+    /**
+     * When it was last heard of, while the bot can't answer because its
+     * computer is off. Null otherwise, and for a sandbox: an event wakes it.
+     */
+    offSince: z.string().datetime({ offset: true }).nullable(),
+  }),
+);
+export type ConnectorBotComputer = z.infer<typeof connectorBotComputerSchema>;
+
+/** The longest line a bot may write about where its answers go. */
+export const CONNECTOR_TRIGGER_ANSWERS_MAX = 255;
+/**
+ * Where a trigger's answers go, in the bot's own words: "a note on the
+ * incident, and #oncall if it's high". Null when it wrote none.
+ */
+export const connectorTriggerAnswersSchema = lazySchema(() =>
+  z.string().min(1).max(CONNECTOR_TRIGGER_ANSWERS_MAX).nullable(),
+);
+
+/**
  * A trigger in one line, such as "All projects · Issue created · All levels".
  * The server writes it, for every place that shows the trigger.
  */
@@ -212,7 +254,20 @@ const usageBot = lazySchema(() =>
        * whole answer.
        */
       appearance: chatAppearanceSchema.optional().catch(undefined),
-      triggers: z.array(connectorTriggerLineSchema).max(1_000).optional(),
+      triggers: z
+        .array(
+          connectorTriggerLineSchema.extend({
+            answers: connectorTriggerAnswersSchema.optional(),
+          }),
+        )
+        .max(1_000)
+        .optional(),
+      /**
+       * All its triggers for this service are paused: no event reaches it until
+       * one is resumed. A bot with one that runs isn't paused, and `triggers`
+       * leaves out its paused ones.
+       */
+      paused: z.literal(true).optional(),
       /** The last event that reached the bot. Null before the first one. */
       lastEvent: z
         .strictObject({
@@ -226,6 +281,11 @@ const usageBot = lazySchema(() =>
         .optional(),
       /** Whether this reader may change the bot. */
       canEdit: z.boolean().optional(),
+      /**
+       * The computer it runs on. Absent when that couldn't be read. One this
+       * build cannot read counts as absent, like `appearance`.
+       */
+      computer: connectorBotComputerSchema.optional().catch(undefined),
     }),
 );
 

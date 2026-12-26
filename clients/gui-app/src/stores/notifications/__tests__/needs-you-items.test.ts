@@ -171,6 +171,11 @@ describe("selectNeedsYouItems", () => {
       account: null,
       ask: "Its AI account can’t be used right now",
     },
+    {
+      cause: "access_ended" as const,
+      account: null,
+      ask: "Slack access ended",
+    },
   ])("asks '$ask' for a bot kept from answering", ({ cause, account, ask }) => {
     const row = rowFromHostEntry(
       botServiceEntry({

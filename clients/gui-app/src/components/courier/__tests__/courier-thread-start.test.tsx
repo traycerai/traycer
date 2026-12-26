@@ -22,6 +22,7 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { INCIDENT } from "@/components/chat/__tests__/incident-fixtures";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import {
   BOT_CHAT_ID,
@@ -2141,11 +2142,48 @@ describe("who the opening line says started a thread with a conversation outside
     },
   );
 
+  it.each([
+    ["you", READER.userId],
+    ["Dana Okafor", COLLEAGUE_ID],
+  ])(
+    "names PagerDuty, not %s, where only its incident says it came from outside",
+    (_name, starterUserId) => {
+      const incident = fromOutside("m-0", null, {
+        sender: { displayName: null, provider: "pagerduty" },
+        event: INCIDENT,
+      });
+
+      openThread({ outside: false, starterUserId })([incident], null);
+
+      expect(openingLine(THREAD_ID)).toBe(`Started by PagerDuty ${AT_START}`);
+    },
+  );
+
   it("names no one where the service gave the writer no name", () => {
     openThread(OUTSIDE_READERS)([fromOutside("m-0", null, {})], null);
 
     expect(openingLine(THREAD_ID)).toBe(`Started ${AT_START}`);
   });
+
+  it.each([
+    ["nobody caused", null, "pagerduty", "PagerDuty"],
+    ["somebody caused", "Priya Shah", "github", "GitHub"],
+  ])(
+    "names the service of an event %s",
+    (_who, displayName, provider, service) => {
+      openThread(OUTSIDE_READERS)(
+        [
+          fromOutside("m-0", displayName, {
+            sender: { displayName, provider },
+            event: INCIDENT,
+          }),
+        ],
+        null,
+      );
+
+      expect(openingLine(THREAD_ID)).toBe(`Started by ${service} ${AT_START}`);
+    },
+  );
 
   it.each([
     ["you to the person its record names", READER.userId, "you"],

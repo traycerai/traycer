@@ -48,6 +48,7 @@ import {
   connectorAccessEnded,
   connectorApprovalEnded,
   connectorApprovalWait,
+  connectorWebhookStopped,
 } from "./connector-approval";
 import type { ConnectorTone } from "./connector-list-row";
 import type { ReturnView } from "./connector-return-broker";
@@ -435,6 +436,8 @@ type ConnectorStanding =
   | "unfinished"
   /** The service ended the connection. */
   | "lost"
+  /** It is connected, and the service sends the bots nothing. */
+  | "stopped"
   /** It waits for the service's own admin. */
   | "approval"
   | "signed-out"
@@ -490,8 +493,9 @@ function serverStanding(
 /** A connection somebody has to act on before it works, whatever its tools have. */
 function interruptedStanding(
   service: EnvironmentConnectorSummary | undefined,
-): "lost" | "approval" | null {
+): "lost" | "stopped" | "approval" | null {
   if (connectorApprovalWait(service) !== null) return "approval";
+  if (connectorWebhookStopped(service) !== null) return "stopped";
   return connectorAccessEnded(service) ? "lost" : null;
 }
 
@@ -806,6 +810,8 @@ export interface ConnectorUse {
   readonly installKey: string | null;
   /** The account ID of who connected it, where that is known. */
   readonly connectedBy: string | null;
+  /** Whether it is connected now. A paused trigger can't go on before. */
+  readonly connected: boolean;
   readonly bots: readonly ConnectorUsageBot[];
   /** Bots that `bots` doesn't name. They are counted, and can't be opened. */
   readonly more: number;
@@ -833,8 +839,36 @@ export function takesBots(
   service: EnvironmentConnectorSummary | undefined,
 ): boolean {
   return (
-    service?.events?.status === "connected" && !connectorApprovalEnded(service)
+    service?.events?.status === "connected" &&
+    !connectorApprovalEnded(service) &&
+    connectorWebhookStopped(service) === null
   );
+}
+
+/**
+ * What a row that is drawn anew may say of its bots. While they are read again
+ * that is the `last` answer, unless the connection is newer than it.
+ */
+export function usageForRow(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+  last: ConnectorUsageRead,
+): ConnectorUsageRead {
+  return usage === "loading" &&
+    last !== "loading" &&
+    last !== undefined &&
+    service !== undefined &&
+    usageInstalls(service, last).length > 0
+    ? last
+    : usage;
+}
+
+/** Whether a connected service's bots have yet to be read. */
+export function awaitsBots(
+  service: EnvironmentConnectorSummary | undefined,
+  usage: ConnectorUsageRead,
+): boolean {
+  return usage === "loading" && service?.events?.status === "connected";
 }
 
 export function connectorBots(
@@ -867,6 +901,7 @@ function connectorUse(
     environmentId: usage.environmentId,
     installKey: only?.installKey ?? null,
     connectedBy: only?.connectedBy ?? null,
+    connected: service.events?.status === "connected",
     bots,
     more: 0,
   };
@@ -883,6 +918,7 @@ export function listedBots(usedBy: ConnectorBots): ConnectorUse | null {
 
 const ADD_TO_BOT_TITLES: ReadonlyMap<string | null, string> = new Map([
   ["sentry", "Add Sentry to a bot"],
+  ["pagerduty", "Add PagerDuty to a bot"],
 ]);
 
 /** What the picker is called for a connector that its row adds to a bot. */
@@ -892,6 +928,7 @@ export function addToBotTitle(catalogueId: string | null): string | null {
 
 const NEW_BOT_MESSAGES: ReadonlyMap<string | null, string> = new Map([
   ["sentry", "Look into every new Sentry issue"],
+  ["pagerduty", "Look into every new PagerDuty incident"],
   ["teams", "Answer questions in Microsoft Teams"],
   ["telegram", "Add yourself to Telegram"],
 ]);

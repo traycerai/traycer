@@ -6,8 +6,15 @@ import {
   type RefObject,
 } from "react";
 import { Bot, Pencil, Trash2 } from "lucide-react";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type {
+  ConnectorBindingDetails,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
 import { PROJECT_OFF_NOTE } from "@/components/task-bots/bot-channels/mention-model";
+import {
+  PagerDutyTriggerLines,
+  PagerDutyTriggerTry,
+} from "@/components/task-bots/bot-triggers/pagerduty-trigger-lines";
 import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { TriggerServiceMark } from "@/components/task-bots/bot-triggers/trigger-service-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -29,12 +36,16 @@ import { cn } from "@/lib/utils";
 
 interface TriggerRowProps {
   readonly bot: ConnectorBotKey;
+  /** The bot's computer. */
+  readonly hostId: string;
   readonly item: ListedTrigger;
   readonly service: BotTriggerServiceAdvertisement;
   /** Whether it can be paused and edited, not only removed. */
   readonly live: boolean;
-  /** Whether the list is on the screen, so its names are worth reading. */
+  /** Whether the list is on the screen, so what it says is worth reading. */
   readonly shown: boolean;
+  /** Keeps out the reads of the names. */
+  readonly namesHeld: boolean;
   readonly supportsPause: boolean;
   readonly projectOff: boolean;
   /** The row says what there is, with nothing to press. */
@@ -57,11 +68,12 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
   const { bot, item, service, live, stacked } = props;
   const { binding, removed } = item;
   const { provider, account, serviceName } = serviceLabels(service);
+  const read = live && props.shown;
   const { lines, gone } = useTriggerText({
     bot,
     binding,
     descriptor: service.descriptor,
-    read: live && props.shown,
+    read: read && !props.namesHeld,
   });
   const row = useRef<HTMLLIElement>(null);
   useFocusKept(row, removed, props.onFocusLost);
@@ -82,14 +94,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
               {account}
             </span>
           )}
-          <Receiver
-            taskId={binding.taskId}
-            chatId={
-              binding.receiverChatId === bot.botChatId
-                ? null
-                : (binding.receiverChatId ?? null)
-            }
-          />
+          <Receiver taskId={binding.taskId} chatId={headingReceiver(binding)} />
         </span>
         {lines.map((line) => (
           <span
@@ -102,6 +107,13 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
             {line}
           </span>
         ))}
+        {binding.provider === "pagerduty" && !removed ? (
+          <PagerDutyTriggerLines
+            binding={binding}
+            hostId={props.hostId}
+            read={read}
+          />
+        ) : null}
         {props.projectOff && !removed ? (
           <span className="text-ui-xs text-muted-foreground">
             {PROJECT_OFF_NOTE}
@@ -116,6 +128,10 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
         className={cn(
           "flex shrink-0 items-center gap-1 pointer-coarse:gap-3",
           stacked && "w-full justify-end gap-3",
+          // Four controls have to fit the narrowest phone.
+          stacked &&
+            binding.provider === "pagerduty" &&
+            "gap-2 pointer-coarse:gap-2",
         )}
       >
         {item.pending ? (
@@ -141,7 +157,8 @@ function Controls(
 ): ReactNode {
   const { item, service, live, name, disabled, onChange } = props;
   const { binding, removed, pending } = item;
-  const { id, paused } = binding;
+  const { id, paused, provider } = binding;
+  const read = live && props.shown;
   if (removed)
     return (
       <Button
@@ -163,6 +180,14 @@ function Controls(
   const removable = removal !== null && (removal.keep === null || live);
   return (
     <>
+      {provider === "pagerduty" ? (
+        <PagerDutyTriggerTry
+          binding={binding}
+          hostId={props.hostId}
+          read={read}
+          disabled={disabled}
+        />
+      ) : null}
       {live &&
       props.supportsPause &&
       canPauseBinding(service, binding.triggers) ? (
@@ -239,8 +264,18 @@ function standingOf(
 ): string {
   if (removed) return "Removed";
   if (binding.paused) return "Paused";
+  // Its row says when an incident last came instead.
+  if (binding.provider === "pagerduty") return "";
   const origin = binding.origin === "chat" ? "From chat" : "By hand";
   return author === null ? origin : `${origin} · ${author}`;
+}
+
+/** The chat a row's heading names. PagerDuty's lines link to theirs instead. */
+function headingReceiver(binding: ConnectorBindingDetails): string | null {
+  const { provider, receiverChatId, botChatId } = binding;
+  return provider === "pagerduty" || receiverChatId === botChatId
+    ? null
+    : (receiverChatId ?? null);
 }
 
 /** The agent of the bot that gets the events, where that isn't the bot. */

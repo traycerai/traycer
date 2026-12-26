@@ -61,6 +61,46 @@ export type ListedChoices = {
 
 export type TriggerParameterChoices = FixedChoices | ListedChoices;
 
+/** What each shared filter keeps, by its parameter; null leaves nothing out. */
+export type SharedFilterValues = Readonly<
+  Record<string, readonly string[] | null>
+>;
+
+export type SharedFilterGroup = {
+  readonly parameter: string;
+} & (
+  | { readonly items: readonly TriggerChoice[] }
+  /**
+   * Only the service can name the choices. Where it doesn't, `on` is said of a
+   * stored filter.
+   */
+  | { readonly items: null; readonly on: string }
+);
+
+/**
+ * Filters the form shows once, for all of a trigger's events. Every ticked
+ * event stores the same.
+ */
+export type SharedTriggerFilters = {
+  /** Several places at once, each stored by its ID, where the trigger has all. */
+  readonly places: { readonly parameter: string; readonly most: number };
+  readonly groups: readonly SharedFilterGroup[];
+  /** Said of a trigger whose events had different places, groups or both. */
+  readonly evened: {
+    readonly places: string;
+    readonly groups: string;
+    readonly both: string;
+  };
+  /**
+   * The groups in one line of the trigger's row. `named` are the choices only
+   * the service can name; null while they aren't known.
+   */
+  readonly summary: (
+    values: SharedFilterValues,
+    named: readonly TriggerChoice[] | null,
+  ) => string;
+};
+
 export type TriggerServiceForm = {
   /** What a new trigger starts with, on all places. */
   readonly start: readonly TriggerDraft[];
@@ -71,7 +111,66 @@ export type TriggerServiceForm = {
     readonly kind: string;
     readonly parameter: string;
   } | null;
+  readonly shared?: SharedTriggerFilters;
+  /** Add makes the trigger it starts with, which a person can edit after. */
+  readonly addsAtOnce?: boolean;
 };
+
+const URGENCIES: readonly TriggerChoice[] = [
+  { value: "high", label: "High" },
+  { value: "low", label: "Low" },
+];
+
+/** What a priority filter stores for incidents without one. */
+export const NO_PRIORITY: TriggerChoice = {
+  value: "none",
+  label: "No priority",
+};
+
+/** As in "High and low urgency · P1, P2 and no priority". */
+function pagerDutySummary(
+  values: SharedFilterValues,
+  priorities: readonly TriggerChoice[] | null,
+): string {
+  const urgencies = (
+    values.urgencies ?? URGENCIES.map(({ value }) => value)
+  ).map(
+    (value) => URGENCIES.find((item) => item.value === value)?.label ?? value,
+  );
+  const urgency = inWords(
+    urgencies.map((label, index) =>
+      index === 0 ? label : label.toLowerCase(),
+    ),
+  );
+  return [
+    `${urgency} urgency`,
+    ...(values.priorityIds === null
+      ? []
+      : [priorityWords(values.priorityIds, priorities) ?? "Priority filter"]),
+  ].join(" · ");
+}
+
+function priorityWords(
+  kept: readonly string[],
+  priorities: readonly TriggerChoice[] | null,
+): string | null {
+  const named = (priorities ?? []).filter(({ value }) => kept.includes(value));
+  if (named.length < kept.length) return null;
+  return inWords(
+    named.map(({ value, label }, index) =>
+      value === NO_PRIORITY.value && index > 0 ? label.toLowerCase() : label,
+    ),
+  );
+}
+
+/** "P1", "P1 and P2", "P1, P2 and P3". */
+function inWords(items: readonly string[]): string {
+  const last = items.slice(-1);
+  const rest = items.slice(0, -1);
+  return rest.length === 0
+    ? last.join("")
+    : `${rest.join(", ")} and ${last.join("")}`;
+}
 
 const PLAIN_FORM: TriggerServiceForm = {
   start: [],
@@ -142,6 +241,29 @@ const SERVICE_FORMS: Partial<Record<ConnectorProviderId, TriggerServiceForm>> =
       },
       counted: { kind: "issue.created", parameter: "levels" },
     },
+    pagerduty: {
+      start: [{ kind: "incident.triggered", parameters: {} }],
+      choices: {},
+      counted: null,
+      shared: {
+        places: { parameter: "serviceIds", most: 64 },
+        groups: [
+          { parameter: "urgencies", items: URGENCIES },
+          {
+            parameter: "priorityIds",
+            items: null,
+            on: "A priority filter is on",
+          },
+        ],
+        evened: {
+          places: "Services now apply to every event",
+          groups: "Urgency and priority now apply to every event",
+          both: "Services, urgency and priority now apply to every event",
+        },
+        summary: pagerDutySummary,
+      },
+      addsAtOnce: true,
+    },
   };
 
 /** The kind a service's places are listed by. */
@@ -209,24 +331,71 @@ export function withKnownChoices(
       Object.entries(trigger.parameters).map(([key, stored]) => {
         const known = Object.hasOwn(choices, key) ? choices[key] : null;
         return known?.source === "fixed" && Array.isArray(stored)
-          ? [key, [...new Set(stored.map((value) => knownValue(known, value)))]]
+          ? [
+              key,
+              [
+                ...new Set(
+                  stored.map((value) =>
+                    typeof value === "string"
+                      ? knownChoice(known, value)
+                      : value,
+                  ),
+                ),
+              ],
+            ]
           : [key, stored];
       }),
     ),
   }));
 }
 
-type TriggerScalar = string | number | boolean | null;
-
-function knownValue(
-  choices: FixedChoices,
-  value: TriggerScalar,
-): TriggerScalar {
-  return typeof value === "string" ? knownChoice(choices, value) : value;
-}
-
 /** The value of the choice a typed entry means, or the entry as it is. */
-export function knownChoice({ items }: FixedChoices, entry: string): string {
+export function knownChoice(
+  { items }: Pick<FixedChoices, "items">,
+  entry: string,
+): string {
   const typed = entry.trim().toLowerCase();
   return items.find((item) => item.value === typed)?.value ?? entry;
+}
+
+/** What a filter keeps; null when it leaves nothing out, as an empty list does. */
+export function storedList(
+  value: TriggerDraft["parameters"][string] | undefined,
+): readonly string[] | null {
+  if (!Array.isArray(value)) return null;
+  const stored = value.filter((item) => typeof item === "string");
+  return stored.length === 0 ? null : stored;
+}
+
+/** Whether a draft holds a list of places the person emptied. */
+export function placesEmptied(
+  { places }: SharedTriggerFilters,
+  triggers: readonly TriggerDraft[],
+): boolean {
+  return triggers.some(({ parameters }) => {
+    const chosen = parameters[places.parameter];
+    return Array.isArray(chosen) && chosen.length === 0;
+  });
+}
+
+/**
+ * False while a list the person emptied waits for a pick: the service reads
+ * an empty list as no filter at all.
+ */
+export function everyListPicked(
+  provider: ConnectorProviderId,
+  triggers: readonly TriggerDraft[],
+): boolean {
+  const { shared } = triggerServiceForm(provider);
+  return shared === undefined || !placesEmptied(shared, triggers);
+}
+
+/** The parameters the form writes the same on every event. */
+export function sharedParameters(
+  shared: SharedTriggerFilters,
+): readonly string[] {
+  return [
+    shared.places.parameter,
+    ...shared.groups.map(({ parameter }) => parameter),
+  ];
 }

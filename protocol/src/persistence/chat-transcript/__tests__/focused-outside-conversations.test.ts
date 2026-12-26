@@ -9,6 +9,11 @@ import { richTextCopy } from "@traycer/protocol/persistence/chat-transcript/focu
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import {
+  connectorLineSchema,
+  externalMessageEventSchema,
+  RECEIVED_TRIGGERS_MAX,
+} from "@traycer/protocol/persistence/epic/outside-conversation";
+import {
   EXTERNAL_MESSAGE,
   STAMPS,
 } from "../../../host/agent/gui/__tests__/outside-conversations-fixtures";
@@ -83,6 +88,25 @@ function drawnIds(body: FocusedTurnBody): readonly string[] {
 
 beforeEach(() => {
   resetBlockSeq();
+});
+
+describe("what a receiver gets, on its line", () => {
+  const line = {
+    kind: "receiver",
+    provider: "pagerduty",
+    receiver: { chatId: "worker-1", name: "PagerDuty triage" },
+  };
+
+  it.each([
+    { name: "a later kind", gets: { later: true } },
+    { name: "no trigger", gets: [] },
+    {
+      name: "more triggers than a card lists",
+      gets: Array.from({ length: RECEIVED_TRIGGERS_MAX + 1 }, () => "words"),
+    },
+  ])("reads as absent for $name, and keeps the line", ({ gets }) => {
+    expect(connectorLineSchema.parse({ ...line, gets })).toEqual(line);
+  });
 });
 
 describe("the bots view and conversations outside Traycer", () => {
@@ -196,5 +220,34 @@ describe("the bots view and conversations outside Traycer", () => {
       event: EXTERNAL_MESSAGE.event,
       ended: true,
     });
+  });
+
+  it("keeps that an event waited where nobody knows since when", () => {
+    const waited = { computer: "Sam's Mac", offAt: null, onAt: 3000 };
+    const event = externalMessageEventSchema.parse({
+      ...EXTERNAL_MESSAGE.event,
+      waited,
+    });
+
+    const copy = personRecordCopy(
+      userMessageWith("m-ext", PERSON_SENDER, EXTERNAL_MESSAGE.content, {
+        message: { ...EXTERNAL_MESSAGE, event },
+      }),
+    );
+
+    expect(copy?.message).toMatchObject({ event: { waited } });
+  });
+
+  it.each([
+    { kind: "events_ended", reason: "webhook_off", at: 1_767_225_600_000 },
+    { kind: "account_changed", from: "acme", to: "globex" },
+  ] as const)("keeps all of a $kind note", (note) => {
+    const copy = personRecordCopy(
+      userMessageWith("m-ext", PERSON_SENDER, EXTERNAL_MESSAGE.content, {
+        message: { ...EXTERNAL_MESSAGE, note },
+      }),
+    );
+
+    expect(copy?.message).toHaveProperty("note", note);
   });
 });

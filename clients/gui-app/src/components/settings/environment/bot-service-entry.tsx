@@ -109,6 +109,7 @@ export function BotServiceRow(
             usedBy={usedBy}
             catalogueId={service.id}
             canEdit={false}
+            adding={null}
           />
         </ConnectorRowPanel>
       ) : null}

@@ -214,6 +214,7 @@ function usedBy(
   return {
     environmentId: "env-a",
     installKey: EVENTS_INSTALL_KEY,
+    connected: true,
     connectedBy,
     bots,
     more: 0,
@@ -240,6 +241,7 @@ function Row(props: RowProps): ReactNode {
             usedBy={props.usedBy}
             catalogueId={catalogueId}
             canEdit={canEdit}
+            adding={null}
             held={false}
           />
         }
@@ -251,6 +253,7 @@ function Row(props: RowProps): ReactNode {
           usedBy={listed}
           catalogueId={catalogueId}
           canEdit={canEdit}
+          adding={null}
         />
       )}
     </section>

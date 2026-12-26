@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { Fragment, useMemo, useRef, type ReactNode, type Ref } from "react";
 import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
@@ -22,13 +22,23 @@ import {
 } from "@/stores/auth/auth-store";
 import { AddToBotButton } from "./add-to-bot-button";
 import { BotTriggerActivity } from "./bot-trigger-activity";
+import { isAddedTo, type AddingBots } from "./connector-added-bot";
 import {
   addToBotTitle,
   botCount,
   type ConnectorBots,
   type ConnectorUse,
 } from "./connector-list-model";
+import {
+  AddedBotActions,
+  BotActions,
+  BotStanding,
+  PagerDutyStanding,
+  PagerDutyWeek,
+  ResumeBotButton,
+} from "./pagerduty-bot";
 import { UsageBotMascot } from "./usage-bot-mascot";
+import { usePausedBot } from "./use-paused-bot";
 import { useUsageBotLinks } from "./use-usage-bot-links";
 
 /**
@@ -85,6 +95,8 @@ export function AddToFirstBotButton(props: {
   readonly catalogueId: string | null;
   /** Whether this person may give the connector to a bot from here. */
   readonly canEdit: boolean;
+  /** Null in a row that can't show what a pick added. */
+  readonly adding: AddingBots | null;
   /** While the row is being written. */
   readonly held: boolean;
 }): ReactNode {
@@ -96,6 +108,8 @@ export function AddToFirstBotButton(props: {
       environmentId={usedBy.environmentId}
       catalogueId={catalogueId}
       triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
+      using={usedBy.bots}
+      adding={props.adding}
       variant="default"
       size="default"
       held={props.held}
@@ -127,6 +141,8 @@ interface BotListProps {
   readonly catalogueId: string | null;
   /** Whether this person may give the connector to a bot from here. */
   readonly canEdit: boolean;
+  /** Null in a row that can't show what a pick added. */
+  readonly adding: AddingBots | null;
 }
 
 /**
@@ -217,7 +233,9 @@ function BotsByTrigger(props: BotListProps): ReactNode {
             key={usageBotKey(bot)}
             bot={bot}
             catalogueId={catalogueId}
-            installKey={usedBy.installKey}
+            usedBy={usedBy}
+            canEdit={props.canEdit}
+            adding={props.adding}
           />
         ))}
       </ul>
@@ -234,6 +252,8 @@ function BotsByTrigger(props: BotListProps): ReactNode {
               environmentId={usedBy.environmentId}
               catalogueId={catalogueId}
               triggersOn={newTriggerOpening(catalogueId, usedBy.installKey)}
+              using={usedBy.bots}
+              adding={props.adding}
               variant="outline"
               size="sm"
               held={false}
@@ -245,59 +265,173 @@ function BotsByTrigger(props: BotListProps): ReactNode {
   );
 }
 
-function UsingBot(props: {
+interface UsingBotProps {
   readonly bot: ConnectorUsageBot;
   readonly catalogueId: string | null;
-  readonly installKey: string | null;
-}): ReactNode {
-  const { bot, catalogueId } = props;
-  const { editing, opened, edit } = useUsageBotLinks();
+  readonly usedBy: ConnectorUse;
+  readonly canEdit: boolean;
+  readonly adding: AddingBots | null;
+}
+
+function UsingBot(props: UsingBotProps): ReactNode {
+  return props.catalogueId === "pagerduty" ? (
+    <PagerDutyUsingBot {...props} />
+  ) : (
+    <BotRow
+      bot={props.bot}
+      lines={props.bot.triggers?.map(({ bindingId, line }) => (
+        <TriggerLine key={bindingId}>{line}</TriggerLine>
+      ))}
+    >
+      <BotTriggerActivity
+        bot={props.bot}
+        catalogueId={props.catalogueId}
+        installKey={props.usedBy.installKey}
+      />
+      <EditBotButton
+        bot={props.bot}
+        catalogueId={props.catalogueId}
+        label="Edit"
+      />
+    </BotRow>
+  );
+}
+
+function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
+  const { bot, usedBy, adding } = props;
+  const { installKey } = usedBy;
+  const pausing = usePausedBot(bot);
+  const { paused, resuming, resume } = pausing;
+  const editButton = useRef<HTMLButtonElement>(null);
+  // Without the right to change the bot there is no Edit either.
+  const mayResume = paused && usedBy.connected && bot.canEdit !== false;
+  const onResume = async (button: HTMLButtonElement): Promise<void> => {
+    const goesOn = await resume();
+    const { activeElement } = document;
+    // The pressed button is about to go, or went with a read that came first.
+    if (goesOn && (activeElement === button || activeElement === document.body))
+      editButton.current?.focus();
+  };
+  const added =
+    !paused &&
+    adding !== null &&
+    installKey !== null &&
+    isAddedTo(bot, adding.added)
+      ? { trigger: adding.added, installKey, done: () => adding.setAdded(null) }
+      : null;
   return (
-    <li className="flex min-w-0 items-center gap-2 py-2">
+    <BotRow
+      bot={bot}
+      lines={bot.triggers?.map(({ bindingId, line, answers }) => (
+        <Fragment key={bindingId}>
+          <TriggerLine>{line}</TriggerLine>
+          {added?.trigger.bindingId === bindingId ? (
+            <TriggerLine>
+              <PagerDutyWeek bot={bot} installKey={added.installKey} />
+            </TriggerLine>
+          ) : null}
+          {/* An older server doesn't say where the answers go. */}
+          {paused || added !== null || answers === undefined ? null : (
+            <TriggerLine>Answers: {answers ?? "in its chat"}</TriggerLine>
+          )}
+        </Fragment>
+      ))}
+    >
+      {added === null ? (
+        <>
+          <BotStanding>
+            <PagerDutyStanding
+              pausing={pausing}
+              mayResume={mayResume}
+              bot={bot}
+              environmentId={usedBy.environmentId}
+              installKey={installKey}
+              canEdit={props.canEdit}
+            />
+          </BotStanding>
+          <BotActions>
+            {mayResume ? (
+              <ResumeBotButton
+                title={bot.title}
+                resuming={resuming}
+                onPress={(button) => void onResume(button)}
+              />
+            ) : null}
+            <EditBotButton
+              buttonRef={editButton}
+              bot={bot}
+              catalogueId={props.catalogueId}
+              label="Edit bot"
+            />
+          </BotActions>
+        </>
+      ) : (
+        <AddedBotActions bot={bot} added={added.trigger} onDone={added.done} />
+      )}
+    </BotRow>
+  );
+}
+
+/** A bot, what it listens to, and on its right how that goes. */
+function BotRow(props: {
+  readonly bot: ConnectorUsageBot;
+  readonly lines: ReactNode;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { bot } = props;
+  return (
+    <li className="flex min-w-0 items-center gap-2 py-2 max-sm:flex-wrap">
       <UsageBotMascot bot={bot} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate">{bot.title}</span>
-        {bot.triggers?.map(({ bindingId, line }) => (
-          <span
-            key={bindingId}
-            className="text-ui-xs wrap-anywhere text-muted-foreground"
-          >
-            {line}
-          </span>
-        ))}
+        {props.lines}
       </span>
-      <BotTriggerActivity
-        bot={bot}
-        catalogueId={catalogueId}
-        installKey={props.installKey}
-      />
-      {/* An older server doesn't say who may change it; the editor does then. */}
-      {bot.canEdit === false ? null : (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          aria-label={`Edit ${bot.title}`}
-          // Not `disabled`, which would drop the focus until the bot is drawn.
-          aria-disabled={editing || undefined}
-          className="aria-disabled:opacity-50"
-          onClick={(event) =>
-            edit(
-              bot,
-              usesChannels(catalogueId) ? "channels" : "triggers",
-              event.currentTarget,
-              null,
-            )
-          }
-        >
-          Edit
-          {opened?.taskId === bot.taskId &&
-          opened.botChatId === bot.botChatId ? (
-            <MutedAgentSpinner />
-          ) : null}
-        </Button>
-      )}
+      {props.children}
     </li>
+  );
+}
+
+function TriggerLine(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <span className="text-ui-xs wrap-anywhere text-muted-foreground empty:hidden">
+      {props.children}
+    </span>
+  );
+}
+
+function EditBotButton(props: {
+  readonly buttonRef?: Ref<HTMLButtonElement>;
+  readonly bot: ConnectorUsageBot;
+  readonly catalogueId: string | null;
+  readonly label: string;
+}): ReactNode {
+  const { bot, catalogueId, label, buttonRef } = props;
+  const { editing, opened, edit } = useUsageBotLinks();
+  // An older server doesn't say who may change it; the editor does then.
+  return bot.canEdit === false ? null : (
+    <Button
+      ref={buttonRef}
+      type="button"
+      size="sm"
+      variant="outline"
+      aria-label={`Edit ${bot.title}`}
+      // Not `disabled`, which would drop the focus until the bot is drawn.
+      aria-disabled={editing || undefined}
+      className="aria-disabled:opacity-50"
+      onClick={(event) =>
+        edit(
+          bot,
+          usesChannels(catalogueId) ? "channels" : "triggers",
+          event.currentTarget,
+          null,
+        )
+      }
+    >
+      {label}
+      {opened?.taskId === bot.taskId && opened.botChatId === bot.botChatId ? (
+        <MutedAgentSpinner />
+      ) : null}
+    </Button>
   );
 }
 

@@ -296,7 +296,12 @@ function browserTrip(
   if (code === "connector_organisation_install") return ORGANISATION_WIDE;
   const { retry, line } = connectorFailureLine(
     view.failure ?? { code, reason: null, approvalUrl: null },
-    { catalogueId: "slack", name: "Slack", environment: null },
+    {
+      catalogueId: "slack",
+      name: "Slack",
+      environment: null,
+      connectorsUrl: null,
+    },
   );
   return retry ? COULD_NOT_CONNECT : row(failed(line), [], "Dismiss");
 }

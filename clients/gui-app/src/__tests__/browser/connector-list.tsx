@@ -20,6 +20,7 @@ import "@/index.css";
 import {
   ConnectorListWorld,
   ENVIRONMENT_ID,
+  EVERY_INCIDENT,
   HOST_ID,
   TEAMS_REQUEST,
   githubAccount,
@@ -364,6 +365,89 @@ const SCENES: Readonly<Record<string, () => void>> = {
   sentryApprovalEnded: () => {
     world.connect("slack", "Acme", 1);
     world.endSentryApproval("Acme", 1);
+  },
+  pagerDutyWebhookOff: () => {
+    world.connect("slack", "Acme", 2);
+    world.connect("pagerduty", "acme", 1);
+    world.change("pagerduty", { reason: "webhook_off" });
+  },
+  pagerDutyWebhookLimit: () => {
+    world.connect("pagerduty", "acme", 1);
+    world.change("pagerduty", { reason: "webhook_off" });
+    world.webhookRefusal = "webhook_limit";
+  },
+  pagerDutyBots: () => {
+    world.connect("pagerduty", "acme", 1);
+    world.firstBotName = "Incident triage";
+    world.editable = [
+      ["Incident triage", "On-call"],
+      ["Code review", "Checkout"],
+      ["Release notes", "Releases"],
+    ];
+  },
+  pagerDutyPaused: () => {
+    world.connect("pagerduty", "acme", 1);
+    world.firstBotName = "Incident triage";
+    world.connectedBy = "Sam Rivera";
+    world.editable = [["Incident triage", "On-call"]];
+    world.botDetails = {
+      canEdit: true,
+      paused: true,
+      lastEvent: {
+        at: new Date(new Date().setHours(14, 22, 0, 0)).toISOString(),
+        chatId: "chat-0",
+        deliveryId: "delivery-1",
+      },
+      triggers: [
+        { bindingId: "binding-1", line: EVERY_INCIDENT, answers: null },
+      ],
+    };
+  },
+  pagerDutyIncident: () => {
+    world.connect("pagerduty", "acme", 1);
+    world.firstBotName = "Incident triage";
+    world.editable = [
+      ["Incident triage", "On-call"],
+      ["Code review", "Checkout"],
+    ];
+    const at = (minute: number) =>
+      new Date(new Date().setHours(14, minute, 0, 0)).toISOString();
+    world.botDetails = {
+      canEdit: true,
+      lastEvent: { at: at(31), chatId: "chat-0", deliveryId: "delivery-2" },
+      triggers: [
+        { bindingId: "binding-1", line: EVERY_INCIDENT, answers: null },
+      ],
+    };
+    // One incident, two that were missed, and an event that an older server sent.
+    world.received = [
+      ...["resolved", "acknowledged", "triggered"].map((happened, index) => ({
+        deliveryId: `delivery-${String(2 - index)}`,
+        at: at(31 - index * 4),
+        title: "Checkout is answering with errors",
+        kind: `incident.${happened}`,
+        level: "high",
+        place: "checkout-api",
+        chatId: "chat-0",
+      })),
+      {
+        deliveryId: "delivery-missed",
+        at: at(12),
+        title: "2 incidents",
+        missed: { count: 2, open: 1 },
+        level: null,
+        place: null,
+        chatId: "chat-0",
+      },
+      {
+        deliveryId: "delivery-older",
+        at: at(2),
+        title: "Search is slow",
+        level: "low",
+        place: "search",
+        chatId: "chat-0",
+      },
+    ];
   },
   unreadBots: () => {
     world.connect("slack", "Acme", 3);

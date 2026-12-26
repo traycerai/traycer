@@ -1,14 +1,15 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A bot's conversation with people in Slack or Teams, in dark, at 1280 and 390
 // wide: nothing runs past the column, and on a phone an open request card's
 // buttons are at least 44px tall.
 //
 // Pictures, saved with each test's output path, named after the query:
-// <view>-<width>.png, <view>-long-<width>.png for long names, and
-// fold-opened-<width>.png for the fold pressed open.
+// <view>-<width>.png, <view>-long-<width>.png for long names,
+// fold-opened-<width>.png for the fold pressed open, and
+// incidents-opened-<width>.png for a card of resolved incidents pressed open.
 
 interface Picture {
   readonly view: string;
@@ -28,6 +29,10 @@ const PICTURES: ReadonlyArray<Picture> = [
   { view: "rows", long: true, press: null, ready: "Try again" },
   shown("fold", "Omar Farouk ·"),
   { view: "fold", long: true, press: null, ready: "Omar Farouk ·" },
+  shown("incidents", "Four are still open."),
+  shown("incidents-resolved", "Checkout errors started"),
+  shown("notes", "Added a note on 5 incidents"),
+  shown("waited", "The payments one still needs someone."),
   shown("ask-asked", "Add to Slack"),
   {
     view: "ask-waiting",
@@ -151,6 +156,29 @@ for (const form of FORMS) {
           expect(await runsPast(page)).toEqual([]);
         }
 
+        if (view === "incidents") {
+          // One of five is resolved: the card stays, with every incident it names.
+          await expect(page.getByTestId("outside-fold")).toHaveCount(0);
+          await expect(page.getByText(/^2 more incidents/)).toBeVisible();
+        }
+        if (view === "incidents-resolved") {
+          const dividers = page.getByTestId("outside-fold").getByRole("button");
+          await expect(dividers).toHaveText([
+            "PagerDuty · search",
+            "PagerDuty · 5 incidents",
+            "PagerDuty · checkout-api · 5",
+          ]);
+          await expect(page.getByText(/more incidents/)).toHaveCount(0);
+          await dividers.nth(1).click();
+          await expect(page.getByText(/^2 more incidents/)).toBeVisible();
+          await picture(
+            page,
+            testInfo,
+            `incidents-opened-${String(form.width)}`,
+          );
+          expect(await runsPast(page)).toEqual([]);
+        }
+
         if (form.touch && OPEN_CARDS.includes(view)) {
           // A closed card's line is not measured: only what a card asks with.
           const card = page
@@ -169,5 +197,40 @@ for (const form of FORMS) {
         }
       });
     }
+
+    test("Change host stands under the list of what waited", async ({
+      page,
+    }) => {
+      await page.goto(`${fixture("bot-chat-outside")}?view=waited`);
+      const list = page.getByRole("group", {
+        name: "PagerDuty incidents that waited",
+      });
+      const button = page.getByRole("button", { name: "Change host" });
+      await expect(button).toBeVisible();
+      await nextFrames(page, 2);
+
+      const card = await boxOf(list);
+      const box = await boxOf(button);
+      const gap = box.y - (card.y + card.height);
+      expect(Math.abs(box.x - card.x)).toBeLessThanOrEqual(0.5);
+      expect(gap).toBeGreaterThanOrEqual(6);
+      expect(gap).toBeLessThanOrEqual(12);
+
+      // A finger reaches 21px either way from the button's middle.
+      if (form.touch) {
+        const reached = await button.evaluate((element) => {
+          const { left, width, top, height } = element.getBoundingClientRect();
+          return [-21, 21].map((step) =>
+            element.contains(
+              document.elementFromPoint(
+                left + width / 2,
+                top + height / 2 + step,
+              ),
+            ),
+          );
+        });
+        expect(reached).toEqual([true, true]);
+      }
+    });
   });
 }

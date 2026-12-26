@@ -76,6 +76,7 @@ export function useTeamsConnect(args: {
         refused: (_code, _serverId, failed) => {
           if (failed === null) toast.error(CONNECT_FAILED);
         },
+        needsBots: true,
       });
     },
     copyRequest:

@@ -15,8 +15,9 @@ import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/c
  * `rules-failed` (both only after the list's first read), `rules-unsent`,
  * `rules-same-name` (two alerts of one name, in two projects),
  * `counting` (only All projects and the first project ever get a number),
- * `save-failed`, `stored` and `many-projects`. `&settings-triggers-long` gives
- * a project and a rule 120-character names.
+ * `save-failed`, `stored`, `many-projects` and `github-events` (GitHub alone,
+ * with every event it offers). `&settings-triggers-long` gives a project and a
+ * rule 120-character names.
  *
  * The list's own scenes hold what a press changes: `listed` (one by hand on
  * every project, one from chat), `listed-worker` (both for the bot's worker),
@@ -80,6 +81,30 @@ const GITHUB: ConnectorTriggerDescriptor = {
   installs: [{ installKey: GITHUB_KEY, accountDisplayName: "acme" }],
 };
 
+/** GitHub with every event it offers, the longest list of any service. */
+const GITHUB_EVENTS: ConnectorTriggerDescriptor = {
+  ...GITHUB,
+  bindingSchema: {
+    triggers: [
+      ["pull_request_opened", "Pull request opened"],
+      ["pull_request_updated", "Pull request updated"],
+      ["pull_request_merged", "Pull request merged"],
+      ["pull_request_closed", "Pull request closed"],
+      ["review_requested", "Review requested"],
+      ["review_submitted", "Review submitted"],
+      ["issue_opened", "Issue opened"],
+      ["issue_assigned", "Issue assigned"],
+      ["issue_labeled", "Issue labeled"],
+      ["check_run_failed", "Check run failed"],
+      ["check_suite_failed", "Check suite failed"],
+    ].map(([kind, label]) => ({
+      ...event(kind, label, "branches"),
+      parameters: [],
+    })),
+    scopeKinds: ["repo", "all"],
+  },
+};
+
 const LINEAR: ConnectorTriggerDescriptor = {
   provider: "linear",
   bindingSchema: {
@@ -91,6 +116,7 @@ const LINEAR: ConnectorTriggerDescriptor = {
 
 function descriptorsOf(scene: string): readonly ConnectorTriggerDescriptor[] {
   if (scene === "listed-lost") return [{ ...DESCRIPTOR, installs: [] }];
+  if (scene === "github-events") return [GITHUB_EVENTS];
   return scene === "listed-services"
     ? [DESCRIPTOR, GITHUB, LINEAR]
     : [DESCRIPTOR];
@@ -129,6 +155,20 @@ const CONNECTOR_SERVICES = {
   ],
 };
 
+/** PagerDuty's own test reached the environment's webhook at 13:58. */
+const PAGERDUTY_WEBHOOK = {
+  installKey: "99999999-9999-4999-8999-999999999999",
+  ownershipGeneration: "88888888-8888-4888-8888-888888888888",
+  state: "on",
+  testAskedAt: null,
+  testArrivedAt: new Date(new Date().setHours(13, 58, 0, 0)).toISOString(),
+};
+
+function connectorAnswer(path: string): object | null {
+  if (path.endsWith("/connector-services")) return CONNECTOR_SERVICES;
+  return path.endsWith("/pagerduty/webhook") ? PAGERDUTY_WEBHOOK : null;
+}
+
 /** A signed-in runner whose one environment is the person's own. */
 class TriggerRunner extends ConnectorPageRunner {
   constructor(hostId: string) {
@@ -143,10 +183,10 @@ class TriggerRunner extends ConnectorPageRunner {
         displayName: "This computer",
         availability: "available",
       },
-      onRequest: ({ url }) =>
-        new URL(url).pathname.endsWith("/connector-services")
-          ? { status: 200, text: JSON.stringify(CONNECTOR_SERVICES) }
-          : null,
+      onRequest: ({ url }) => {
+        const answer = connectorAnswer(new URL(url).pathname);
+        return answer && { status: 200, text: JSON.stringify(answer) };
+      },
       answerBots: () => Promise.resolve({ kind: "unavailable" }),
     });
   }

@@ -193,11 +193,14 @@ function ListedTelegramBots(props: {
             environmentId,
             installKey: null,
             connectedBy: null,
+            // Only a paused trigger waits for this, and Telegram has none.
+            connected: false,
             bots: bots.bots,
             more: 0,
           }}
           catalogueId={TELEGRAM}
           canEdit={false}
+          adding={null}
         />
       )}
       {others > 0 ? (
@@ -243,6 +246,7 @@ function TelegramBotPicker(
       open={open}
       onOpenChange={(next) => setAsked(next && !held)}
       bots={editableBots(editable, telegram.read, "not in Telegram")}
+      taken={null}
       onPick={(bot) => {
         props.onPicked?.();
         telegram.pick(bot);

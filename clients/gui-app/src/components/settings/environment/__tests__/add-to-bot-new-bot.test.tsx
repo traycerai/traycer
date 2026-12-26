@@ -164,6 +164,7 @@ function usedBy(
     environmentId,
     installKey: "install-sentry",
     connectedBy: null,
+    connected: true,
     bots,
     more: 0,
   };
@@ -214,6 +215,7 @@ describe("making a new bot from Add to a bot", () => {
               usedBy={usedBy(environmentId, [])}
               catalogueId="sentry"
               canEdit
+              adding={null}
               held={false}
             />
           }
@@ -230,6 +232,7 @@ describe("making a new bot from Add to a bot", () => {
           usedBy={usedBy(environmentId, [USING_BOT])}
           catalogueId="sentry"
           canEdit
+          adding={null}
         />
       ),
     },
@@ -270,6 +273,8 @@ describe("making a new bot from Add to a bot", () => {
           triggersOn={null}
           variant="default"
           size="default"
+          using={[]}
+          adding={null}
           held={false}
         />
       </NewBotWindowHost>
@@ -293,6 +298,45 @@ describe("making a new bot from Add to a bot", () => {
     expect(firstMessage().value).toBe("");
   });
 
+  it("still opens NewBotWindow when every bot has PagerDuty already, and gives the focus back", async () => {
+    await draw([EDITABLE_BOT], () => (
+      <NewBotWindowHost>
+        <ConnectorBotList
+          usedBy={usedBy("env-pagerduty", [USING_BOT])}
+          catalogueId="pagerduty"
+          canEdit
+          adding={null}
+        />
+      </NewBotWindowHost>
+    ));
+    const button = addButton();
+    await userEvent.click(button);
+    const picker = within(
+      screen.getByRole("dialog", { name: "Add PagerDuty to a bot" }),
+    );
+    expect(
+      picker
+        .getByRole("option", { name: /Build bot.*Added/u })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+
+    await userEvent.click(picker.getByRole("option", { name: "New bot" }));
+
+    const dialog = screen.getByRole("dialog", {
+      name: "New bot: choose a task",
+    });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(lastEnvironmentIds()).toEqual(["env-pagerduty"]);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Ship the release" }),
+    );
+    expect(firstMessage().value).toBe("Look into every new PagerDuty incident");
+
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(button);
+  });
+
   it("skips the picker and opens NewBotWindow immediately when the environment has no editable bots", async () => {
     const { server } = await draw([], () => (
       <NewBotWindowHost>
@@ -303,6 +347,7 @@ describe("making a new bot from Add to a bot", () => {
               usedBy={usedBy("env-empty", [])}
               catalogueId="sentry"
               canEdit
+              adding={null}
               held={false}
             />
           }
@@ -334,6 +379,7 @@ describe("making a new bot from Add to a bot", () => {
         usedBy={usedBy("env-held", [])}
         catalogueId="sentry"
         canEdit
+        adding={null}
         held
       />
     ));
@@ -355,6 +401,7 @@ describe("making a new bot from Add to a bot", () => {
           usedBy={usedBy("env-focus", [USING_BOT])}
           catalogueId="sentry"
           canEdit
+          adding={null}
         />
       </NewBotWindowHost>
     ));
@@ -384,6 +431,7 @@ describe("making a new bot from Add to a bot", () => {
           usedBy={usedBy("env-asked", [USING_BOT])}
           catalogueId="sentry"
           canEdit
+          adding={null}
         />
       </NewBotWindowHost>
     ));
@@ -437,6 +485,7 @@ describe("making a new bot from Add to a bot", () => {
                 usedBy={usedBy("env-redraw", row.bots)}
                 catalogueId="sentry"
                 canEdit
+                adding={null}
                 held={false}
               />
             }

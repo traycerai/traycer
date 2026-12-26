@@ -10,6 +10,7 @@ import {
 } from "@/hooks/environment/team/use-mcp-servers";
 import { useConfigurationIsPersonal } from "./configuration-source";
 import { StoppingBots } from "./connector-bots";
+import { catalogueEntry } from "./connector-list-model";
 import { useConfigurationName } from "./mcp-servers-model";
 import {
   REMOVE_SERVER_LABEL,
@@ -69,9 +70,9 @@ function useQuestion(props: RemoveServerDialogProps): {
     ? {
         title: disconnectTitle(displayName),
         reach: disconnectReach(
-          personal,
-          name,
+          { personal, name },
           displayName,
+          catalogueEntry(props.server.url)?.id ?? null,
           bots?.length ?? null,
         ),
       }

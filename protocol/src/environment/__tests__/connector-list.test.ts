@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  CONNECTOR_LIST_COPY,
   CONNECTOR_LIST_SERVICES,
+  peopleToAsk,
   connectorAddress,
+  connectorComputersOff,
   connectorFailureLine,
   connectRequestMessage,
   sentryAdminMessage,
@@ -23,6 +26,7 @@ const SLACK: Connector = {
   catalogueId: "slack",
   name: "Slack",
   environment: "Acme",
+  connectorsUrl: "https://traycer.example/team/acme/connectors",
 };
 const LINEAR: Connector = { ...SLACK, catalogueId: "linear", name: "Linear" };
 const JIRA: Connector = {
@@ -47,6 +51,7 @@ const CUSTOM: Connector = {
   catalogueId: null,
   name: "wiki",
   environment: null,
+  connectorsUrl: null,
 };
 
 const SENTRY_URL = "https://sentry.io/settings/acme/approve/";
@@ -56,6 +61,8 @@ const retriable = (line: string): ConnectorFailureLine => ({
   waitsForSomeone: false,
   retry: true,
   message: null,
+  note: null,
+  site: null,
 });
 const final = (line: string): ConnectorFailureLine => ({
   ...retriable(line),
@@ -71,9 +78,8 @@ function failure(
 
 const APPROVAL_URL = "https://login.microsoftonline.com/common/adminconsent";
 const adminNeeded = (message: string): ConnectorFailureLine => ({
-  line: "A Microsoft 365 admin has to approve it",
+  ...retriable("A Microsoft 365 admin has to approve it"),
   waitsForSomeone: true,
-  retry: true,
   message,
 });
 const UNKNOWN = "Something went wrong in Traycer";
@@ -441,6 +447,222 @@ describe("connectorFailureLine", () => {
   });
 });
 
+const PAGERDUTY: Connector = {
+  catalogueId: "pagerduty",
+  name: "PagerDuty",
+  environment: "Acme",
+  connectorsUrl: "https://traycer.example/team/acme/connectors",
+};
+const PAGERDUTY_PERSONAL: Connector = {
+  ...PAGERDUTY,
+  environment: "Personal",
+  connectorsUrl: null,
+};
+const INSTALL_URL = "https://app.pagerduty.com/install/traycer";
+const NAMED = { signedIn: "acme-ops", connected: "acme-main" };
+const refusedFor = (
+  reason: string,
+  extra: Partial<ConnectorFailure>,
+): ConnectorFailure =>
+  failure("connector_provider_refused", { reason, ...extra });
+const asked = (
+  line: string,
+  message: string,
+  note: string,
+): ConnectorFailureLine => ({ ...retriable(line), message, note });
+const full = (line: string): ConnectorFailureLine => ({
+  ...retriable(line),
+  site: { label: "Open PagerDuty", url: "https://identity.pagerduty.com/" },
+});
+
+const ADMIN_LINE = "A PagerDuty admin has to connect this";
+const INSTALL_LINE = "A PagerDuty admin has to install Traycer first";
+
+describe("connectorFailureLine for PagerDuty", () => {
+  it.each<readonly [string, ConnectorFailure, Connector, ConnectorFailureLine]>(
+    [
+      [
+        "a role that can't connect, in a team",
+        refusedFor("service_permission", {
+          accounts: { signedIn: "acme-ops" },
+        }),
+        PAGERDUTY,
+        asked(
+          ADMIN_LINE,
+          "Can you connect PagerDuty (acme-ops) to Acme in Traycer? You need to be an admin in PagerDuty and able to change connectors in Traycer: https://traycer.example/team/acme/connectors",
+          "Can you connect PagerDuty (acme-ops) to Acme in Traycer? You need to be an admin in PagerDuty and able to change connectors in Traycer: traycer.example/team/acme/connectors",
+        ),
+      ],
+      [
+        "a role that can't connect, in a team, with no account name",
+        refusedFor("service_permission", {}),
+        PAGERDUTY,
+        asked(
+          ADMIN_LINE,
+          "Can you connect PagerDuty to Acme in Traycer? You need to be an admin in PagerDuty and able to change connectors in Traycer: https://traycer.example/team/acme/connectors",
+          "Can you connect PagerDuty to Acme in Traycer? You need to be an admin in PagerDuty and able to change connectors in Traycer: traycer.example/team/acme/connectors",
+        ),
+      ],
+      [
+        "a role that can't connect, in Personal",
+        refusedFor("service_permission", {
+          accounts: { signedIn: "acme-ops" },
+        }),
+        PAGERDUTY_PERSONAL,
+        asked(
+          ADMIN_LINE,
+          "Can you give me an admin role in PagerDuty (acme-ops)? I need it to connect PagerDuty to Traycer.",
+          "Can you give me an admin role in PagerDuty (acme-ops)? I need it to connect PagerDuty to Traycer.",
+        ),
+      ],
+      [
+        "a role that can't connect, in Personal, with no account name",
+        refusedFor("service_permission", {}),
+        PAGERDUTY_PERSONAL,
+        asked(
+          ADMIN_LINE,
+          "Can you give me an admin role in PagerDuty? I need it to connect PagerDuty to Traycer.",
+          "Can you give me an admin role in PagerDuty? I need it to connect PagerDuty to Traycer.",
+        ),
+      ],
+      [
+        "an account without Traycer, in a team",
+        refusedFor("app_not_installed", {
+          approvalUrl: INSTALL_URL,
+          accounts: { signedIn: "acme-ops" },
+        }),
+        PAGERDUTY,
+        asked(
+          INSTALL_LINE,
+          "Can you install Traycer in our PagerDuty account (acme-ops)? Then I can connect it: https://app.pagerduty.com/install/traycer",
+          "Can you install Traycer in our PagerDuty account (acme-ops)? Then I can connect it: app.pagerduty.com/install/traycer",
+        ),
+      ],
+      [
+        "an account without Traycer, in Personal, with no name or address",
+        refusedFor("app_not_installed", {}),
+        PAGERDUTY_PERSONAL,
+        asked(
+          INSTALL_LINE,
+          "Can you install Traycer in our PagerDuty account? Then I can connect it.",
+          "Can you install Traycer in our PagerDuty account? Then I can connect it.",
+        ),
+      ],
+      [
+        "a full account, in a team",
+        refusedFor("webhook_limit", { accounts: { signedIn: "acme-ops" } }),
+        PAGERDUTY,
+        full("acme-ops already has 10 webhooks, PagerDuty's limit"),
+      ],
+      [
+        "a full account, in Personal, with no name",
+        refusedFor("webhook_limit", {}),
+        PAGERDUTY_PERSONAL,
+        full(
+          "This PagerDuty account already has 10 webhooks, PagerDuty's limit",
+        ),
+      ],
+      [
+        "another account, in a team",
+        failure("connector_account_mismatch", { accounts: NAMED }),
+        PAGERDUTY,
+        retriable("You signed in to acme-ops. Your bots use acme-main."),
+      ],
+      [
+        "another account, in Personal",
+        failure("connector_account_mismatch", { accounts: NAMED }),
+        PAGERDUTY_PERSONAL,
+        retriable("You signed in to acme-ops. Your bots use acme-main."),
+      ],
+      [
+        "another account that has no names",
+        failure("connector_account_mismatch", {}),
+        PAGERDUTY,
+        retriable("You signed in to another PagerDuty account"),
+      ],
+    ],
+  )("says what to do about %s", (_label, refused, connector, expected) => {
+    expect(connectorFailureLine(refused, connector)).toEqual(expected);
+  });
+
+  const roleRefused: ConnectorFailureLine = {
+    ...retriable("Your Linear role can't add apps"),
+    message:
+      "Can you let me add the Traycer app in our Linear workspace, or connect it from Traycer yourself?",
+  };
+
+  it.each<readonly [string, ConnectorFailure, ConnectorFailureLine]>([
+    [
+      "service_permission",
+      refusedFor("service_permission", { accounts: NAMED }),
+      roleRefused,
+    ],
+    [
+      "app_not_installed",
+      refusedFor("app_not_installed", { accounts: NAMED }),
+      retriable("Linear refused the connection"),
+    ],
+    [
+      "webhook_limit",
+      refusedFor("webhook_limit", { accounts: NAMED }),
+      retriable("Linear refused the connection"),
+    ],
+    [
+      "connector_account_mismatch",
+      failure("connector_account_mismatch", { accounts: NAMED }),
+      retriable("Choose the workspace that is already connected"),
+    ],
+  ])("leaves another service's %s as it was", (_reason, refused, expected) => {
+    expect(connectorFailureLine(refused, LINEAR)).toEqual(expected);
+  });
+});
+
+describe("connectorComputersOff", () => {
+  const on = (name: string) => ({ name, offSince: null });
+  const off = (name: string) => ({ name, offSince: "2026-12-12T10:00:00Z" });
+  const bot = (botChatId: string) => ({ botChatId });
+
+  it.each([
+    ["no bots", [], null],
+    ["a bot whose computer isn't known", [bot("a")], null],
+    ["a computer that is on", [{ ...bot("a"), computer: on("Mac") }], null],
+    [
+      "one computer off with one bot",
+      [
+        { ...bot("a"), computer: off("Mac") },
+        { ...bot("b"), computer: on("Box") },
+      ],
+      "Mac is off, 1 bot can't answer",
+    ],
+    [
+      "one computer off with two bots",
+      [
+        { ...bot("a"), computer: off("Mac") },
+        { ...bot("b"), computer: off("Mac") },
+      ],
+      "Mac is off, 2 bots can't answer",
+    ],
+    [
+      "two computers off",
+      [
+        { ...bot("a"), computer: off("Mac") },
+        { ...bot("b"), computer: off("Box") },
+      ],
+      "2 computers are off, 2 bots can't answer",
+    ],
+    [
+      "a computer that is off with a paused bot, which has nothing to answer",
+      [
+        { ...bot("a"), computer: off("Mac"), paused: true },
+        { ...bot("b"), computer: off("Box") },
+      ],
+      "Box is off, 1 bot can't answer",
+    ],
+  ])("reads %s", (_label, bots, expected) => {
+    expect(connectorComputersOff(bots)).toBe(expected);
+  });
+});
+
 // Everyone who sees the list reads this line, and the search looks in it.
 describe("connectorAddress", () => {
   const run = (program: string, args: readonly string[]) =>
@@ -644,5 +866,20 @@ describe("connectorAddress", () => {
 
   it("is empty for a server with no address", () => {
     expect(http(null)).toBe("");
+  });
+});
+
+describe("whom a Viewer asks for a connector", () => {
+  it.each([
+    [["Dana Reed"], "Ask Dana Reed to add one"],
+    [["Dana Reed", "Sam Rivera"], "Ask Dana Reed or Sam Rivera to add one"],
+    [["Dana Reed", "Sam Rivera", "Kim Sato"], "Ask an admin to add one"],
+    [
+      ["sam@acme.example", "Member", " ", "Dana Reed"],
+      "Ask Dana Reed to add one",
+    ],
+    [[], "Ask an admin to add one"],
+  ])("says for %j: %s", (names, line) => {
+    expect(CONNECTOR_LIST_COPY.askToAdd(peopleToAsk(names))).toBe(line);
   });
 });

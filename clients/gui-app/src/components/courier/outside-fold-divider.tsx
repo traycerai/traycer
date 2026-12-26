@@ -21,7 +21,8 @@ import { cn } from "@/lib/utils";
 export function OutsideFoldDivider(props: {
   readonly head: OutsideFoldHead;
 }): ReactNode {
-  const { events, label, count, requests, open } = props.head;
+  const { events, label, count, noun, requests, open } = props.head;
+  const counted = requests === true ? "requests" : noun;
   const setOpen = useSetActivityGroupOpen();
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
@@ -48,7 +49,9 @@ export function OutsideFoldDivider(props: {
           <span className="min-w-0 truncate">
             {label}
             {count > 1 ? (
-              <span className="text-muted-foreground/80">{` · ${String(count)}${requests === true ? " requests" : ""}`}</span>
+              <span className="text-muted-foreground/80">
+                {` · ${String(count)}${counted === undefined ? "" : ` ${counted}`}`}
+              </span>
             ) : null}
           </span>
           <Chevron className="size-3 shrink-0" aria-hidden />
