@@ -35,6 +35,7 @@ import {
   type AppliesTo,
 } from "@/lib/skill-store/skill-applies-to";
 import type { DroppedSkill } from "@/lib/skill-store/skill-drop";
+import { editedFiles } from "@/lib/skill-store/skill-edit";
 import {
   isNewSkill,
   skillIsCustomized,
@@ -49,6 +50,7 @@ import {
   type SkillSetting,
   type SkillWritten,
   type WaitingChange,
+  type SkillVersion,
 } from "@/lib/skill-store/skill-store-answers";
 import {
   followSkillRepository,
@@ -56,6 +58,7 @@ import {
   scanSkillRepository,
   writeNewSkillsSetting,
   writeSkillStore,
+  type SkillStoreCaller,
 } from "@/lib/skill-store/skill-store-call";
 import {
   addedOutsideTable,
@@ -90,9 +93,17 @@ export type SkillWriteResult =
 /** A skill of the environment's list as a change left it. */
 type LeavesSkill = (skill: ListedSkill) => ListedSkill;
 
+/** One of the store's, with the fields that its kind has. */
+interface StoreOperation {
+  readonly kind: string;
+  readonly [field: string]: unknown;
+}
+
 interface SkillWrite {
-  /** Sent as the store's operation, with the fixed reason it records. */
-  readonly operation: object;
+  /** Sent as the store's operation, with the fixed reason it records; what makes it, where the store has to be read first. */
+  readonly operation:
+    | StoreOperation
+    | ((caller: SkillStoreCaller) => Promise<StoreOperation>);
   /**
    * What the app says once it is written; null for an answer this write cannot
    * give. It throws for an answer that says why nothing was written.
@@ -159,8 +170,19 @@ function useSkillStoreWrite<TVariables>(
             throw new Error("Sign in again.");
           const caller = { auth, environmentId, userId };
           const described = prepare(variables);
-          const result = await sendOnPress(write, "skills.write", null, () =>
-            writeSkillStore(caller, described.operation, null),
+          const { operation } = described;
+          const result = await sendOnPress(
+            write,
+            "skills.write",
+            null,
+            async () =>
+              writeSkillStore(
+                caller,
+                typeof operation === "function"
+                  ? await operation(caller)
+                  : operation,
+                null,
+              ),
           );
           if (result.kind === "stale") return result;
           const notice = described.notice(result.answer);
@@ -314,6 +336,43 @@ export function useSkillSetMode(
   );
 }
 
+/** What an admin typed into a skill's files. */
+interface SkillEdit {
+  /** The one whose other files stay. */
+  readonly version: SkillVersion;
+  /** By their paths. */
+  readonly texts: ReadonlyMap<string, string>;
+  /** The shared version, which the edit replaces for everyone. */
+  readonly base: string;
+}
+
+/** Makes one version of all that was typed, which agents then use. */
+export function useSkillEdit(
+  environmentId: string,
+  skill: ListedSkill,
+): UseMutationResult<SkillWriteResult, Error, SkillEdit> {
+  const { skillId } = skill;
+  return useSkillStoreWrite(
+    environmentId,
+    skillId,
+    skillStoreMutationKeys.write(skillId, "edit"),
+    {
+      failure: () => `Couldn't save ${skillName(skill)}.`,
+      prepare: ({ version, texts, base }: SkillEdit) => ({
+        operation: async (caller: SkillStoreCaller) => ({
+          kind: "edit",
+          skillId,
+          base,
+          places: null,
+          files: await editedFiles(caller, skillId, version, texts),
+          reason: "Edited",
+        }),
+        notice: liveOrSentNotice("Saved"),
+      }),
+    },
+  );
+}
+
 /** Turns a skill off (`false`), so that no agent is given it, or back on, for everyone it reaches. */
 export function useSkillTurn(
   environmentId: string,
@@ -344,7 +403,7 @@ export function useSkillTurn(
   );
 }
 
-export function turnOperation(skillId: string, on: boolean): object {
+export function turnOperation(skillId: string, on: boolean): StoreOperation {
   return {
     kind: "turn",
     skillId,
@@ -544,7 +603,7 @@ function settleWrite(
 function settleOperation(
   skill: ListedSkill,
   settlement: SkillSettlement,
-): object {
+): StoreOperation {
   const accept = settlement.choice === "accept";
   return {
     kind: "reconcile",

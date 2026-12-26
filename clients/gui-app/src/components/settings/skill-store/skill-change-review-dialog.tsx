@@ -798,6 +798,7 @@ function CompetingNewSkillReview(props: {
             environmentId={props.environmentId}
             skillId={props.skill.skillId}
             version={version}
+            renderText={null}
           />
         </div>
       </TabsContent>
@@ -1204,6 +1205,7 @@ function NewSkillReview(props: {
                 environmentId={props.environmentId}
                 skillId={props.skill.skillId}
                 version={version}
+                renderText={null}
               />
             </div>
           </>

@@ -322,6 +322,8 @@ export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
 /** The tooltip on Restore this version of a skill whose text stays as it is. */
+/** Why the text of a Frozen skill cannot be edited, by an admin either. */
+export const FROZEN_EDIT = "Frozen. Change the mode to edit it.";
 export const UNAVAILABLE_WHILE_FROZEN = "Unavailable while it is Frozen.";
 
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
