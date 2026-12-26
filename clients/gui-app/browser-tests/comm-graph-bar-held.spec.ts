@@ -46,6 +46,17 @@ async function markPlaces(page: Page) {
   );
 }
 
+/** Narrows or widens the box the bar is in, as dragging a panel does. */
+async function resizeBar(page: Page, width: number): Promise<void> {
+  await bar(page).evaluate(async (element, pixels) => {
+    element.parentElement?.style.setProperty("width", `${String(pixels)}px`);
+    // Resize observers run after the first frame's callbacks, before the second's.
+    await new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done)),
+    );
+  }, width);
+}
+
 async function heightOf(page: Page): Promise<number> {
   return (await boxOf(bar(page))).height;
 }
@@ -124,6 +135,52 @@ test.describe("communication graph transport bar over part of a log", () => {
     expect((await boxOf(track(page))).width).toBe(width);
     await page.mouse.up();
   });
+
+  for (const end of [
+    { name: "Earlier messages", mark: earlier },
+    { name: "Later messages", mark: later },
+  ]) {
+    test(`a focused ${end.name} mark that hides hands its focus to the slider`, async ({
+      page,
+    }) => {
+      await openBar(page, "");
+      await end.mark(page).focus();
+      await expect(end.mark(page)).toBeFocused();
+
+      await resizeBar(page, 240);
+
+      await expect(end.mark(page)).toBeHidden();
+      await expect(track(page)).toBeFocused();
+    });
+  }
+
+  const speedButton = (page: Page) =>
+    page.getByTestId("comm-graph-transport-speed");
+  for (const move of [
+    {
+      to: "the speed button",
+      leave: (page: Page) => speedButton(page).focus(),
+      holder: speedButton,
+    },
+    {
+      to: "the page",
+      leave: (page: Page) => earlier(page).blur(),
+      holder: (page: Page) => page.locator("body"),
+    },
+  ]) {
+    test(`a bar that narrows leaves the focus a person moved from an end mark to ${move.to}`, async ({
+      page,
+    }) => {
+      await openBar(page, "");
+      await earlier(page).focus();
+      await move.leave(page);
+
+      await resizeBar(page, 240);
+
+      await expect(earlier(page)).toBeHidden();
+      await expect(move.holder(page)).toBeFocused();
+    });
+  }
 
   test("a mouse drag keeps the bar it began on while pages come and go", async ({
     page,

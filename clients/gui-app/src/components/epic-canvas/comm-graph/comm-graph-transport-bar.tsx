@@ -253,8 +253,8 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
 
 /**
  * The mark of an end with more messages beyond it, which leads to them. It goes
- * once they are held, and a person who pressed it by keyboard must not be left
- * without a place in the bar.
+ * once they are held, or hides in a bar that gets too narrow for it, and a
+ * person who had it focused must not be left without a place in the bar.
  */
 function CommGraphEndMark(props: {
   readonly label: string;
@@ -267,9 +267,33 @@ function CommGraphEndMark(props: {
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     const button = buttonRef.current;
+    if (button === null) return;
+    const isHidden = () => button.getClientRects().length === 0;
+    // A hidden button has lost its focus by the time its size is reported, so
+    // the mark keeps in mind that it had it. Leaving the window keeps it too.
+    let hadFocus = document.activeElement === button;
+    const handleFocus = () => {
+      hadFocus = true;
+    };
+    const handleBlur = () => {
+      hadFocus = isHidden() || document.activeElement === button;
+    };
+    const observer = new ResizeObserver(() => {
+      if (!hadFocus || !isHidden()) return;
+      hadFocus = false;
+      // Unless it has gone to something else since.
+      const { activeElement, body } = document;
+      if (activeElement === body || activeElement === button) onFocusLost();
+    });
+    button.addEventListener("focus", handleFocus);
+    button.addEventListener("blur", handleBlur);
+    observer.observe(button);
     return () => {
-      // The button is still in the document here, and so still has its focus.
-      if (button !== null && document.activeElement === button) onFocusLost();
+      observer.disconnect();
+      button.removeEventListener("focus", handleFocus);
+      button.removeEventListener("blur", handleBlur);
+      // Here the button is still in the document, and so still has its focus.
+      if (document.activeElement === button) onFocusLost();
     };
   }, [onFocusLost]);
   return (
