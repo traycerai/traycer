@@ -1,4 +1,4 @@
-import { chatViewPersistenceIdentity } from "./chat-tab-persistence-key";
+import { chatViewTabKeys } from "./chat-tab-persistence-key";
 import { forgetChatScreens, forgetDrawnScreens } from "./drawn-screen";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import {
@@ -563,16 +563,7 @@ export function promoteChatTabStateToDurable(
 }
 
 export function evictChatTabState(keys: ReadonlyArray<string>): void {
-  forgetDrawnScreens(keys);
-  forgetDrawnScreens(
-    keys.map(
-      (tileInstanceId) =>
-        chatViewPersistenceIdentity(
-          { tileInstanceId, chatId: "", epicId: "" },
-          true,
-        ).tileInstanceId,
-    ),
-  );
+  forgetDrawnScreens(chatViewTabKeys(keys));
   deleteReadingPositionViews(keys);
 }
 

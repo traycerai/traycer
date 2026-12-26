@@ -40,6 +40,11 @@ export function chatViewPersistenceIdentity(
   };
 }
 
+/** Both per-view keys become unreachable when their tile permanently closes. */
+export function chatViewTabKeys(tileInstanceIds: readonly string[]): string[] {
+  return tileInstanceIds.flatMap((id) => [id, COURIER_KEY_PREFIX + id]);
+}
+
 export function chatTabPersistenceTabKey(
   identity: Pick<ChatTabPersistenceIdentity, "tileInstanceId">,
 ): string {

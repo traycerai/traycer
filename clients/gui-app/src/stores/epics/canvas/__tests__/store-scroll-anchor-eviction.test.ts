@@ -42,7 +42,10 @@ import {
 import { scopedChatOpenId } from "@/stores/chats/open-store-scope";
 import { useTileFindStore } from "@/stores/tile-find";
 import type { TileFindCapability, TileFindUiState } from "@/stores/tile-find";
-import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
+import {
+  chatViewPersistenceIdentity,
+  type ChatTabPersistenceIdentity,
+} from "@/stores/chats/chat-tab-persistence-key";
 import {
   pendingHydrationRestore,
   rememberPendingHydrationRestore,
@@ -371,6 +374,37 @@ describe("canvas store scroll-anchor sweep", () => {
 });
 
 describe("canvas store ticket-5 per-tab persistence sweep", () => {
+  it("keeps courier stores across a hide and releases them on permanent close", () => {
+    const epicId = "epic-t5-evict";
+    const store = useEpicCanvasStore.getState();
+    const tabId = store.openEpicTab(epicId, "Chat");
+    store.openTileInTab(tabId, CHAT_A);
+    const view = chatViewPersistenceIdentity(identityFor(epicId), true);
+    const key = view.tileInstanceId;
+    const a2a = getOrCreateA2AOpenStore(view);
+    const activity = getOrCreateActivityGroupOpenStore(view);
+    rememberPendingHydrationRestore(view, {
+      mode: "free-scrolling",
+      anchorMessageId: "pending",
+      anchorIndex: 1,
+      offset: 12,
+    });
+    toolOpenInitializedScopes.add(key);
+    subagentOpenInitializedScopes.add(key);
+
+    store.closeTab(tabId);
+    expect(getOrCreateA2AOpenStore(view)).toBe(a2a);
+    expect(getOrCreateActivityGroupOpenStore(view)).toBe(activity);
+
+    store.closeTabsForEpics([epicId]);
+    expect(getOrCreateA2AOpenStore(view)).not.toBe(a2a);
+    expect(getOrCreateActivityGroupOpenStore(view)).not.toBe(activity);
+    expect(pendingHydrationRestore(view)).toBeNull();
+    expect(toolOpenInitializedScopes.has(key)).toBe(false);
+    expect(subagentOpenInitializedScopes.has(key)).toBe(false);
+    clearTicket5PerTabState(key, epicId);
+  });
+
   it("evicts tab-key chat-tab-state, activity-group/A2A registries, tool/subagent scopes, and tile-find ui on permanent close - AND the sweep itself promotes durable state (ticket 15 review round 3)", () => {
     const epicId = "epic-t5-evict";
     const store = useEpicCanvasStore.getState();
