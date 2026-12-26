@@ -13,7 +13,10 @@ import {
 } from "@/lib/comm-graph/office/office-layout";
 import { OFFICE_TILE } from "@/lib/comm-graph/office/office-types";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
-import { withOfficeLettering } from "@/lib/comm-graph/office/office-room-plates";
+import {
+  officeAgentIsShown,
+  withOfficeLettering,
+} from "@/lib/comm-graph/office/office-room-plates";
 import type {
   OfficeFacts,
   OfficePlanInput,
@@ -133,6 +136,7 @@ interface SlotFill {
   agentId: string | null;
   teamId: string | null;
   hostId: string | null;
+  /** Its team's spare console, also while somebody still to come has it. */
   reserveForTeamId: string | null;
 }
 
@@ -366,6 +370,28 @@ function podiumAgentId(
   return best === null ? null : best.id;
 }
 
+/**
+ * A team's consoles: whoever is there, the spare one, and then whoever is still
+ * to come, so that those keep nobody who is there apart.
+ */
+function teamPlacements(
+  partition: OfficePopulation,
+  team: { readonly teamId: string; readonly hostId: string | null },
+  memberIds: ReadonlyArray<string>,
+): ReadonlyArray<Placement> {
+  const placed = (agentId: string): Placement => ({
+    ...team,
+    agentId,
+    reserveForTeamId: null,
+  });
+  const isShown = (agentId: string) => officeAgentIsShown(partition, agentId);
+  return [
+    ...memberIds.filter(isShown).map(placed),
+    { ...team, agentId: null, reserveForTeamId: team.teamId },
+    ...memberIds.filter((agentId) => !isShown(agentId)).map(placed),
+  ];
+}
+
 function placementsFor(
   input: OfficePlanInput,
   hqId: string | null,
@@ -380,22 +406,14 @@ function placementsFor(
         reserveForTeamId: null,
       });
     }
-    for (const team of host.teams) {
-      for (const memberId of team.memberAgentIds) {
-        if (memberId === hqId) continue;
-        placements.push({
-          agentId: memberId,
-          teamId: team.teamId,
-          hostId: host.hostId,
-          reserveForTeamId: null,
-        });
-      }
-      placements.push({
-        agentId: null,
-        teamId: team.teamId,
-        hostId: host.hostId,
-        reserveForTeamId: team.teamId,
-      });
+    for (const { memberAgentIds, teamId } of host.teams) {
+      placements.push(
+        ...teamPlacements(
+          input.partition,
+          { teamId, hostId: host.hostId },
+          memberAgentIds,
+        ),
+      );
     }
     for (const solo of host.solos) {
       if (solo.agentId === hqId) continue;
@@ -512,20 +530,24 @@ function fillRun(
             placement.agentId !== null && placement.reserveForTeamId === null,
         )
       : namedLead;
-  const reserve = run.find((placement) => placement.reserveForTeamId !== null);
-  const members = run.filter(
-    (placement) => placement !== leadPlacement && placement !== reserve,
+  const others = run.filter((placement) => placement !== leadPlacement);
+  const reserveAt = others.findIndex(
+    (placement) => placement.reserveForTeamId !== null,
   );
+  // Somebody whose team is on another computer sits alone, with none to spare.
+  const spare = reserveAt < 0 ? others.length : reserveAt;
   const leadSlot = preferAisleEnd(left, right);
   const leadAtLeft = leadSlot.index === left.index;
   const ordered: Placement[] = [];
   if (leadAtLeft) {
     if (leadPlacement !== undefined) ordered.push(leadPlacement);
-    ordered.push(...members);
-    if (reserve !== undefined) ordered.push(reserve);
+    ordered.push(...others);
   } else {
-    if (reserve !== undefined) ordered.push(reserve);
-    ordered.push(...members);
+    ordered.push(
+      ...others.slice(spare + 1),
+      ...others.slice(spare, spare + 1),
+      ...others.slice(0, spare),
+    );
     if (leadPlacement !== undefined) ordered.push(leadPlacement);
   }
   for (let offset = 0; offset < ordered.length; offset += 1) {
@@ -770,9 +792,10 @@ function restoreTeamReserves(
     const index = consoleIndexFromSeatId(entry.seatId);
     if (index === null || index >= fills.length) continue;
     reserveByTeam.set(entry.teamId, index);
-    if (fills[index].agentId === null) {
+    const { agentId } = fills[index];
+    if (agentId === null) fills[index].teamId = entry.teamId;
+    if (agentId === null || !officeAgentIsShown(partition, agentId)) {
       fills[index].reserveForTeamId = entry.teamId;
-      fills[index].teamId = entry.teamId;
     }
   }
   return reserveByTeam;
@@ -881,12 +904,14 @@ function seatOneArrival(request: {
     teamId,
   });
   if (index < 0) return;
+  const { partition } = request.input;
   fills[index] = {
     agentId: agent.id,
-    teamId:
-      teamId ?? request.input.partition.members.get(agent.id)?.teamId ?? null,
+    teamId: teamId ?? partition.members.get(agent.id)?.teamId ?? null,
     hostId: hostOfAgent(request.input, agent.id),
-    reserveForTeamId: null,
+    reserveForTeamId: officeAgentIsShown(partition, agent.id)
+      ? null
+      : fills[index].reserveForTeamId,
   };
   takenAgents.add(agent.id);
   if (teamId !== null && reserveByTeam.get(teamId) === index) {
@@ -944,21 +969,11 @@ function placeNewTeamRun(request: {
     start = firstAisleAlignedStart(slots, fillOccupied(fills), length);
   }
   if (start < 0) return;
-  const run: Placement[] = [];
-  for (const agent of members) {
-    run.push({
-      agentId: agent.id,
-      teamId,
-      hostId,
-      reserveForTeamId: null,
-    });
-  }
-  run.push({
-    agentId: null,
-    teamId,
-    hostId,
-    reserveForTeamId: teamId,
-  });
+  const run = teamPlacements(
+    request.input.partition,
+    { teamId, hostId },
+    members.map((agent) => agent.id),
+  );
   fillRun(fills, slots, start, run);
   for (const agent of members) takenAgents.add(agent.id);
   for (let i = start; i < start + length; i += 1) {
@@ -1159,7 +1174,6 @@ function finishPacking(request: {
   for (let i = 0; i < request.fills.length; i += 1) {
     const fill = request.fills[i];
     if (fill.reserveForTeamId === null) continue;
-    if (fill.agentId !== null) continue;
     if (seen.has(fill.reserveForTeamId)) continue;
     seen.add(fill.reserveForTeamId);
     teamReserves.push({
@@ -1674,18 +1688,22 @@ function buildSigns(
   byId: ReadonlyMap<string, OfficeAgentInput>,
 ): ReadonlyArray<OfficeSign> {
   const signs: OfficeSign[] = [];
-  const agentIds = facts.agents.map((agent) => agent.id);
+  const agentIds = facts.agents
+    .map((agent) => agent.id)
+    .filter((agentId) => officeAgentIsShown(facts.partition, agentId));
   const hq = packing.hqId === null ? null : byId.get(packing.hqId);
-  signs.push({
-    kind: "hq-board",
-    tile: { col: packing.boardOriginCol, row: 0 },
-    widthTiles: Math.min(8, BOARD_COLS),
-    text: hq === undefined || hq === null ? "" : hq.name,
-    ownerAgentId: packing.hqId,
-    hostId: hq === undefined || hq === null ? null : hq.hostId,
-    agentIds,
-    civicRoomId: null,
-  });
+  if (agentIds.length > 0) {
+    signs.push({
+      kind: "hq-board",
+      tile: { col: packing.boardOriginCol, row: 0 },
+      widthTiles: Math.min(8, BOARD_COLS),
+      text: hq === undefined || hq === null ? "" : hq.name,
+      ownerAgentId: packing.hqId,
+      hostId: hq === undefined || hq === null ? null : hq.hostId,
+      agentIds,
+      civicRoomId: null,
+    });
+  }
   // A PLATE IS ITS OWN ARC SEGMENT WIDE, and hangs over it rather than beside
   // it. It used to be one tile at the lead's aisle end, which is a budget no
   // reading of a name ever fits: the drawing step sizes the box from the
@@ -2435,7 +2453,8 @@ export function redressMissionControl(
   for (const { agentId, seatId } of layout.desks.values()) {
     const index = consoleIndexFromSeatId(seatId);
     const member = partition.members.get(agentId);
-    if (index === null || member === undefined) continue;
+    // The console of somebody still to come says what an empty one does.
+    if (index === null || member?.shown !== true) continue;
     const { hostId, teamId } = member;
     fills[index] = { agentId, teamId, hostId, reserveForTeamId: null };
   }

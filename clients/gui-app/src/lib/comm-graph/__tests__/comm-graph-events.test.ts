@@ -159,7 +159,7 @@ describe("a cursor saved without an event id", () => {
   it("is on its own row once reconciled with the cloud rows", () => {
     useCommGraphTimelineStore.getState().setCursor(EPIC, SAVED);
 
-    reconcileCommGraphCloudAuthorityCursor(EPIC, ROWS);
+    reconcileCommGraphCloudAuthorityCursor(EPIC, ROWS, true);
 
     const cursor =
       useCommGraphTimelineStore.getState().stateByEpicId[EPIC]?.cursor;
@@ -168,4 +168,21 @@ describe("a cursor saved without an event id", () => {
       ROWS.slice(0, 3),
     );
   });
+
+  it.each([
+    { rows: "all in", isComplete: true, cursor: null, playing: false },
+    { rows: "still coming", isComplete: false, cursor: SAVED, playing: true },
+  ])(
+    "without a row of its own, with the rows $rows",
+    ({ isComplete, cursor, playing }) => {
+      useCommGraphTimelineStore.getState().setCursor(EPIC, SAVED);
+      useCommGraphTimelineStore.getState().setPlaying(EPIC, true);
+
+      reconcileCommGraphCloudAuthorityCursor(EPIC, [EARLIER], isComplete);
+
+      expect(
+        useCommGraphTimelineStore.getState().stateByEpicId[EPIC],
+      ).toMatchObject({ cursor, playing });
+    },
+  );
 });

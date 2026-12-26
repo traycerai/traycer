@@ -211,11 +211,13 @@ export function returnCommGraphToLive(epicId: string): void {
  * Rebinds a held host-local cursor when cloud history becomes authoritative.
  * Equivalent rows keep their timeline position but gain the cloud eventId
  * tiebreaker; if cloud has no equivalent row, the cursor returns to live so a
- * local-only sort key cannot project an empty prefix over the cloud feed.
+ * local-only sort key cannot project an empty prefix over the cloud feed. While
+ * `isComplete` is false, rows are still coming and one of them may be it.
  */
 export function reconcileCommGraphCloudAuthorityCursor(
   epicId: string,
   cloudEvents: ReadonlyArray<CommGraphEvent>,
+  isComplete: boolean,
 ): void {
   const current = readCommGraphTimelineEpicState(epicId);
   if (current.cursor === null || current.cursor.eventId !== undefined) return;
@@ -226,7 +228,7 @@ export function reconcileCommGraphCloudAuthorityCursor(
       event.id === current.cursor.id,
   );
   if (equivalentCloudEvent === undefined) {
-    returnCommGraphToLive(epicId);
+    if (isComplete) returnCommGraphToLive(epicId);
     return;
   }
   if (!commGraphCursorMatchesEvent(current.cursor, equivalentCloudEvent)) {

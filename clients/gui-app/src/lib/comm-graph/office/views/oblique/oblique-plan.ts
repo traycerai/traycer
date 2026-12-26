@@ -9,6 +9,7 @@ import {
 } from "@/lib/comm-graph/office/office-layout";
 import { officeSpriteSize } from "@/lib/comm-graph/office/office-pixel-art";
 import {
+  officeAgentIsShown,
   officeGroupOf,
   officePlateSpans,
   officeRoomPlates,
@@ -1773,7 +1774,7 @@ interface StoreyFacts {
   readonly holders: ReadonlyMap<string, string>;
   readonly names: ReadonlyMap<string, string>;
 }
-/** The HQ's board, which reads everybody in the building. */
+/** The HQ's board, which reads everybody there is in the building. */
 function hqBoardSign(
   { facts, packing }: StoreyFacts,
   storey: Storey,
@@ -1790,7 +1791,8 @@ function hqBoardSign(
     hostId,
     agentIds: facts.agents
       .filter((agent) => agent.hostId === hostId)
-      .map((agent) => agent.id),
+      .map((agent) => agent.id)
+      .filter((agentId) => officeAgentIsShown(facts.partition, agentId)),
   };
 }
 function plateText(
@@ -1881,7 +1883,9 @@ function letteringOf(
   const signs: OfficeSign[] = [];
   for (const storey of packing.storeys) {
     if (storey.kind === "hq" && storey.wing === 0) {
-      sign(signs, hqBoardSign(storeyFacts, storey));
+      const board = hqBoardSign(storeyFacts, storey);
+      // A computer that people are still to come to has desks, and no news.
+      if (board.agentIds.length > 0) sign(signs, board);
     }
     const { aisle } = storeyLocation(packing, storey);
     for (const room of storey.rooms) {

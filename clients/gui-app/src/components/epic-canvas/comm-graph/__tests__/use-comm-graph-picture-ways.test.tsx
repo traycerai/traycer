@@ -1080,6 +1080,28 @@ describe("the screen at a message", () => {
     },
   );
 
+  it("holds the newest message's time again on Back, after Live", () => {
+    vi.useFakeTimers();
+    const feed = openFeed(FEED.slice(0, AT + 1));
+    const tile = openTile(feed, "building");
+    arrive(feed, [LATE.inside, LATE.beforeStart]);
+    seek(tile, AT - 3);
+    act(() => tile.transport().togglePlay());
+    playUntil(tile, AT);
+    act(() => tile.transport().togglePlay());
+
+    act(() => tile.transport().followLive());
+    const live = tile.screen();
+    expect(live.agents).toContain("born-after");
+    expect(live.archived).toEqual(["gone-later"]);
+    expect(live.office.there).toContain("born-after");
+    expect(live.office.archived).toEqual(["gone-later"]);
+
+    act(() => tile.transport().returnToReplay());
+    expect(tile.screen()).toEqual(screenAt("building"));
+    expect(tile.transport().position?.eventId).toBe(feedId(AT));
+  });
+
   it.each(VIEWS)(
     "changes nothing for a row just ahead until the position reaches it, in %s",
     (officeView) => {

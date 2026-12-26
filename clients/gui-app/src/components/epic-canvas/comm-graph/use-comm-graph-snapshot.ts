@@ -309,18 +309,6 @@ export function useCommGraphComposition(
     () => cloudManager.getPublishedRelayStatus(),
     (): CommGraphHostStatus => "connecting",
   );
-  useEffect(() => {
-    // Old persisted local cursors may still exist after upgrading. Reconcile
-    // them only after the cloud relay has accounted for its initial history;
-    // never reinterpret a local row id as a cloud cursor.
-    if (!cloudAuthorized || !cloudSnapshot.initialHistoryCaughtUp) return;
-    reconcileCommGraphCloudAuthorityCursor(epicId, cloudSnapshot.events);
-  }, [
-    cloudAuthorized,
-    cloudSnapshot.events,
-    cloudSnapshot.initialHistoryCaughtUp,
-    epicId,
-  ]);
 
   // The task's team environments' events, which only the pool serves to a
   // member (`COMM_GRAPH_COMPOSED_VIEW`).
@@ -330,6 +318,20 @@ export function useCommGraphComposition(
     [arm.events, cloudSnapshot],
   );
   const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
+  useEffect(() => {
+    // Old persisted local cursors may still exist after upgrading. Reconcile
+    // them only after the cloud relay has accounted for its initial history;
+    // never reinterpret a local row id as a cloud cursor. Its row can also be
+    // an environment's, whose history may still be loading.
+    if (!cloudAuthorized || !snapshot.initialHistoryCaughtUp) return;
+    reconcileCommGraphCloudAuthorityCursor(epicId, snapshot.events, caughtUp);
+  }, [
+    caughtUp,
+    cloudAuthorized,
+    epicId,
+    snapshot.events,
+    snapshot.initialHistoryCaughtUp,
+  ]);
   const cursor = useCommGraphCursor(epicId);
   // Its row is gone and so is every one before it. Until the whole history is
   // in, one may still come.
