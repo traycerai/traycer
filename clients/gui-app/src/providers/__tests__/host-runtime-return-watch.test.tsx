@@ -8,6 +8,7 @@ import {
   remoteEntry,
   sandboxFacts,
 } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { SELECTION_AUTHORITY_CONTRACT_VERSION } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import {
@@ -44,6 +45,9 @@ import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { PoolSessionMount } from "@/providers/pool-session-mount";
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
 import { ESTABLISHING_DEADLINE_MS } from "@/lib/host/bounded-load-budgets";
+import { rememberHosts } from "@/lib/host/remembered-hosts";
+import { dialableHostEndpoint } from "@/lib/host/transport-key";
+import { rememberedHostsKey } from "@/lib/persist";
 import { isMobileApp, setMobileApp } from "@/lib/mobile-app";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
@@ -478,6 +482,80 @@ describe("the active task on a phone", () => {
     disposeAllChatSessions();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     setMobileApp(wasMobile);
+  });
+
+  it("dials only the online computer from a remembered fleet while the registry is pending", async () => {
+    const hosts = Array.from({ length: 97 }, (_, index): HostListItem => {
+      const row =
+        index === 0 ? rowFor() : remoteEntry(`retired-${index}`, null);
+      return {
+        hostId: row.hostId,
+        displayName: row.label,
+        kind: "personal",
+        platform: "Linux",
+        createdAt: "2026-08-01T00:00:00.000Z",
+        updatePolicy: "manual",
+        publicKey: row.publicKey,
+        pqPublicKey: row.pqPublicKey,
+        owner: { kind: "user", id: USER_ID },
+        status: {
+          ...row.remoteStatus,
+          connectivity: index === 0 ? "connectable" : "offline",
+        },
+      };
+    });
+    rememberHosts(USER_ID, hosts);
+    openChatTab();
+    authority.fleet.publish(
+      authority.identity.current().generation,
+      null,
+      hosts.map(({ hostId }) => fleetHost(hostId, "remote")),
+    );
+    const registry = Promise.withResolvers<Response>();
+    const originalFetch = globalThis.fetch;
+    const grants: string[] = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+        );
+        if (url.pathname === "/api/v3/hosts") return registry.promise;
+        const grant = /^\/api\/v3\/hosts\/([^/]+)\/attach-grant$/.exec(
+          url.pathname,
+        );
+        if (grant) grants.push(grant[1]);
+        return originalFetch(input, init);
+      });
+    try {
+      const view = await mountRuntimeWindow({
+        runnerHost: await signedInRunnerHost(),
+        authority,
+        rows: null,
+        awaitedHostId: REMOTE_ID,
+        children: <EpicSessionControllerBridge />,
+        onBinding: (current) => {
+          binding = current;
+        },
+      });
+      poolServes();
+      await vi.waitFor(() =>
+        expect(hasReadyRemoteSession(REMOTE_ID)).toBe(true),
+      );
+      expect(binding?.directory.awaitsFirstListing()).toBe(true);
+      expect(grants).toEqual([REMOTE_ID]);
+      expect(
+        binding?.directory
+          .snapshot()
+          .filter((row) => dialableHostEndpoint(row) !== null)
+          .map((row) => row.hostId),
+      ).toEqual([REMOTE_ID]);
+      view.unmount();
+    } finally {
+      registry.resolve(Response.json({ hosts: [] }));
+      fetchSpy.mockRestore();
+      window.localStorage.removeItem(rememberedHostsKey(USER_ID));
+    }
   });
 
   function openChatTab() {
