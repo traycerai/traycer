@@ -7,6 +7,7 @@ import {
   CHAT_SUBSCRIBE_DEFERRED_TRIGGER_PROPOSAL_MINOR,
   CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR,
   CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+  CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
   CHAT_SUBSCRIBE_HISTORY_FACT_MINOR,
   CHAT_SUBSCRIBE_STEER_SETTINGS_RESTART_MINOR,
   CHAT_SUBSCRIBE_LOW_PORT_FORWARDS_MINOR,
@@ -81,6 +82,7 @@ import {
   chatSubscribeV170,
   chatSubscribeV171,
   chatSubscribeV172,
+  chatSubscribeV173,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -18376,7 +18378,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -18689,6 +18691,9 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         // @1.72: Focused view's own index (`focused` on the open, `snapshot.focusedIndex`, entries' `focusedClass`; stripped below).
         [CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR]: {
           contract: chatSubscribeV172,
+        },
+        [CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR]: {
+          contract: chatSubscribeV173,
         },
       },
     },

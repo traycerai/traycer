@@ -76,3 +76,6 @@ export const CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR = 71;
  * stream is 1.71's. Below this minor the host strips all of it.
  */
 export const CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR = 72;
+
+/** A snapshot can seat the new tail of an otherwise unchanged index. */
+export const CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR = 73;
