@@ -53,6 +53,14 @@ import {
   signInAsSkillBellUser,
   SKILL_BELL_USER_ID,
 } from "./skill-bell-fixtures";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import { permissionRequest } from "@/stores/chats/__tests__/request-test-support";
+import {
+  EPIC,
+  holdSession,
+  requestRow,
+  seedRows,
+} from "@/components/chat/__tests__/child-request-support";
 
 const activeHostIdRef = vi.hoisted(() => ({
   value: null as string | null,
@@ -259,6 +267,7 @@ describe("NotificationsBell", () => {
 
   afterEach(() => {
     cleanup();
+    disposeAllChatSessions();
     useNotificationsPopoverStore.getState().setOpen(false);
     useTitleBarDragStore.setState({ suppressors: new Set() });
     useSettingsStore.setState({
@@ -545,6 +554,54 @@ describe("NotificationsBell", () => {
       screen.getByTestId("notifications-needs-you-count").textContent,
     ).toBe("1");
   });
+
+  it.each([
+    {
+      session: "still holds a prompt",
+      requests: [permissionRequest("req-1", {})],
+      shown: ["host:row-chat-1-permission-epic-kids", "host:other"],
+    },
+    {
+      session: "says nothing waits",
+      requests: [],
+      shown: ["host:other"],
+    },
+  ])(
+    "counts and draws a filed request by what its chat's live session says: $session",
+    async ({ requests, shown }) => {
+      holdSession("chat-1", "host-a", requests);
+      // `other` has no session here: it waits whatever `chat-1`'s says.
+      seedRows([
+        {
+          ...requestRow({
+            chatId: "chat-1",
+            requestKind: "permission",
+            epicId: EPIC,
+            resolvedAt: null,
+          }),
+          updatedAt: 20,
+        },
+        {
+          ...requestRow({
+            chatId: "chat-2",
+            requestKind: "permission",
+            epicId: EPIC,
+            resolvedAt: null,
+          }),
+          id: "other",
+        },
+      ]);
+      mountBell(createRunnerHost(), undefined);
+
+      fireEvent.click(screen.getByTestId("notifications-bell"));
+
+      const rows = await screen.findAllByTestId("needs-you-item");
+      expect(rows.map((row) => row.dataset.notificationId)).toEqual(shown);
+      expect(
+        screen.getByTestId("notifications-needs-you-count").textContent,
+      ).toBe(String(shown.length));
+    },
+  );
 
   it("hides the amber Needs you mark when Needs action is switched off", () => {
     useSettingsStore.setState({

@@ -22,7 +22,7 @@ import {
   type NeedsYouItem,
 } from "@/stores/notifications/needs-you-items";
 import {
-  useNeedsYouItemsStillWaiting,
+  useNeedsYouItemsUnsettled,
   useNeedsYouPrompts,
   type NeedsYouPrompt,
 } from "@/stores/task-bots/needs-you-prompts";
@@ -351,12 +351,12 @@ function nameOrNull(title: string): string | null {
 
 /**
  * {@link needsYouConversations} for `items`, read against the tasks open in
- * this window and less the requests a live session here has answered.
+ * this window and less the requests a live session here says are answered.
  */
 export function useNeedsYouConversations(
   items: ReadonlyArray<NeedsYouItem>,
 ): ReadonlyArray<NeedsYouConversation> {
-  const waiting = useNeedsYouItemsStillWaiting(items, true);
+  const waiting = useNeedsYouItemsUnsettled(items);
   const epicIds = useMemo(
     () => [
       ...new Set(

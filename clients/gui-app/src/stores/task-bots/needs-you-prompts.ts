@@ -265,6 +265,48 @@ export function useNeedsYouItemsStillWaiting(
   return keepWaiting(items, answers);
 }
 
+const keepUnsettled = weakMapMemoize(
+  (
+    items: ReadonlyArray<NeedsYouItem>,
+    answers: ReadonlyMap<string, LiveSessionAnswer>,
+  ): ReadonlyArray<NeedsYouItem> =>
+    answers.size === 0
+      ? items
+      : items.filter((item) => !settledLive(item, answers)),
+);
+
+/** Whether the request's chat has a live session here that says nothing waits. */
+function settledLive(
+  item: NeedsYouItem,
+  answers: ReadonlyMap<string, LiveSessionAnswer>,
+): boolean {
+  const epicId = needsYouItemEpicId(item);
+  const chatId = needsYouItemChatId(item);
+  if (epicId === null || chatId === null || item.reason === "secret") {
+    return false;
+  }
+  const answer = answers.get(answerKey(epicId, chatId));
+  return answer !== undefined && answer.reason === null;
+}
+
+/**
+ * `items` less the ones whose chat's live session in this window says nothing
+ * waits. A request whose session still holds a prompt keeps its row: the row
+ * is what a list of requests draws for it, where
+ * {@link useNeedsYouItemsStillWaiting} hands the chat to its session's own
+ * prompts.
+ */
+export function useNeedsYouItemsUnsettled(
+  items: ReadonlyArray<NeedsYouItem>,
+): ReadonlyArray<NeedsYouItem> {
+  const answers = useSyncExternalStore(
+    subscribeLiveAnswers,
+    () => liveAnswersFor(null),
+    () => NO_ANSWERS,
+  );
+  return keepUnsettled(items, answers);
+}
+
 function needsYouPromptsOf(
   items: ReadonlyArray<NeedsYouItem>,
   answers: ReadonlyMap<string, LiveSessionAnswer>,
