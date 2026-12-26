@@ -14,7 +14,7 @@ const INLINE_LEAF_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /** How many editor positions `node` spans; an empty block spans two. */
-function editorNodeSize(node: JsonContent): number {
+export function editorNodeSize(node: JsonContent): number {
   if (node.type === "text") return (node.text ?? "").length;
   if (node.type !== undefined && INLINE_LEAF_TYPES.has(node.type)) return 1;
   return (node.content ?? []).reduce(
