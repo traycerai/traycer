@@ -8,6 +8,7 @@ import {
   downloadAndStageHost,
   type HostDownloadOutcome,
 } from "../installer/download-stage";
+import { CLI_ERROR_CODES } from "../runner/errors";
 import type { CommandFn, CommandResult } from "../runner/runner";
 import { hostHomeDir } from "../store/paths";
 
@@ -57,15 +58,22 @@ export function buildHostDownloadCommand(args: HostDownloadArgs): CommandFn {
         ownAttempt: null,
       });
     } catch (err) {
+      const failure = errorFacts(err);
+      // Force, Continue or Defer can win while a replacement downloads.
+      // Losing promotion is still a refusal, even after a successful transfer.
+      const downloadOutcome =
+        failure.code === CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE
+          ? "refused"
+          : outcomeOfThrow(err, target.transferring);
       await writeHostUpdateLastAttempt(
         home,
         {
           command: "host download",
           initiator: runByDesktop() ? "desktop" : "manual",
-          outcome: outcomeOfThrow(err, target.transferring),
+          outcome: downloadOutcome,
           targetVersion: target.version,
           attemptId: null,
-          ...errorFacts(err),
+          ...failure,
         },
         ctx.runtime.logger,
       );
