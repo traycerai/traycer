@@ -2913,6 +2913,107 @@ export type RevokeEpicCollaboratorResponse = z.infer<
   typeof revokeEpicCollaboratorResponseSchema
 >;
 
+// ─── Artifact sharing (epic.getArtifactShare / updateArtifactShare) ──────────
+// One artifact, read-only, for people outside its task. The answer's `audience`
+// says who a link opens for:
+// - `personal`: whoever the task's owner lets in, by a public link and by
+//   invited email addresses;
+// - `team`: signed-in members who can already read the task. Nothing to change;
+// - `none`: `reason` says why there is nothing to offer. An update that answers
+//   it changed nothing.
+
+export const getArtifactShareRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+  }),
+);
+export type GetArtifactShareRequest = z.infer<
+  typeof getArtifactShareRequestSchema
+>;
+
+export const updateArtifactShareRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+    /**
+     * `rotate` replaces a link that is on, so the old one stops working, and
+     * leaves one that is off as it is. Null changes nothing.
+     */
+    publicLink: z.enum(["on", "off", "rotate"]).nullable(),
+    /** Null changes nothing. */
+    commentingEnabled: z.boolean().nullable(),
+    /** Each address not yet invited is sent an email. */
+    addInvites: z.array(z.string()),
+    /** Applied before `addInvites`. */
+    removeInvites: z.array(z.string()),
+  }),
+);
+export type UpdateArtifactShareRequest = z.infer<
+  typeof updateArtifactShareRequestSchema
+>;
+
+const personalArtifactShareSchema = lazySchema(() =>
+  z.object({
+    audience: z.literal("personal"),
+    /** False where the cloud cannot make public links at all. */
+    publicLinkAvailable: z.boolean(),
+    /** Null while the public link is off, or not available. */
+    publicUrl: z.string().nullable(),
+    commentingEnabled: z.boolean(),
+    invites: z.array(
+      z.object({
+        /** As it was typed. */
+        email: z.string(),
+        invitedAt: z.number().int().nonnegative(),
+      }),
+    ),
+  }),
+);
+export type PersonalArtifactShare = z.infer<typeof personalArtifactShareSchema>;
+
+const artifactShareUnavailableReasonSchema = lazySchema(() =>
+  z.enum([
+    /** The caller can open the personal task and does not own it. */
+    "not-owner",
+    /** The task has no such artifact, or it was deleted. */
+    "artifact-missing",
+    /** This kind of artifact cannot be shared. */
+    "kind-unsupported",
+  ]),
+);
+
+export const getArtifactShareResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("audience", [
+    personalArtifactShareSchema,
+    z.object({ audience: z.literal("team"), url: z.string() }),
+    z.object({
+      audience: z.literal("none"),
+      reason: artifactShareUnavailableReasonSchema,
+    }),
+  ]),
+);
+export type GetArtifactShareResponse = z.infer<
+  typeof getArtifactShareResponseSchema
+>;
+
+export const updateArtifactShareResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("audience", [
+    personalArtifactShareSchema,
+    z.object({
+      audience: z.literal("none"),
+      reason: z.enum([
+        ...artifactShareUnavailableReasonSchema.options,
+        /** A team task's link has no settings. */
+        "team-task",
+      ]),
+    }),
+  ]),
+);
+export type UpdateArtifactShareResponse = z.infer<
+  typeof updateArtifactShareResponseSchema
+>;
+
 export const createCommentThreadRequestSchemaPreHtml = lazySchema(() =>
   z.object({
     epicId: z.string(),

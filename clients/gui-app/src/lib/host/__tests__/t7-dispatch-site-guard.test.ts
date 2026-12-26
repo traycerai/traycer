@@ -562,6 +562,7 @@ const t7WriteMethods = [
   "epic.revokeCollaborator",
   "epic.setCommentThreadResolved",
   "epic.setPinned",
+  "epic.updateArtifactShare",
   "epic.updateArtifactStatus",
   "epic.updateTitle",
 ] as const;
