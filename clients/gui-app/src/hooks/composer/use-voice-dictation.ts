@@ -21,6 +21,7 @@ import { useSurfaceHostStreamBinding } from "@/hooks/host/use-surface-host-strea
 import { appLogger, describeLogError, type AppLogFields } from "@/lib/logger";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import {
   Analytics,
@@ -639,6 +640,9 @@ export function useVoiceDictation(
     // not be able to open the microphone after Voice input is off, and
     // nothing in this hook opens it on its own. Only `start` does.
     if (!useSettingsStore.getState().voiceInputEnabled) return;
+    // A call has the microphone until it ends, read at call time for the same
+    // reason.
+    if (useVoiceSessionStore.getState().phase !== "idle") return;
     if (state === "recording" || state === "requesting") return;
     // Clear everything the PREVIOUS attempt left behind FIRST - before any
     // failure path below can read it or outlive it.
@@ -957,6 +961,25 @@ export function useVoiceDictation(
     voiceInputWasEnabledRef.current = voiceInputEnabled;
     if (wasEnabled && !voiceInputEnabled) cancelRef.current();
   }, [voiceInputEnabled]);
+
+  // A call that starts takes the microphone in the same step: what was already
+  // dictated is transcribed, and a capture still being opened is let go.
+  const yieldToCallRef = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    yieldToCallRef.current = () => {
+      if (stateRef.current === "recording") stop();
+      else if (stateRef.current === "requesting") cancel();
+    };
+  }, [cancel, stop]);
+  useEffect(
+    () =>
+      useVoiceSessionStore.subscribe((voice, previous) => {
+        if (previous.phase === "idle" && voice.phase !== "idle") {
+          yieldToCallRef.current();
+        }
+      }),
+    [],
+  );
 
   // Tear everything down on unmount. Mark closing first so a stream-close
   // callback that lands after teardown is treated as an expected close, not the
