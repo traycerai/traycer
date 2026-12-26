@@ -109,7 +109,7 @@ export function useArtifactRenameDelete(args: {
   }, [canMutate, epicHandle, nodeId, nodeName]);
 
   const commitRename = useCallback(() => {
-    if (readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
+    if (!canMutate || readWriteFieldBusy(epicHandle, "rename", nodeId)) return;
     const trimmed = renameValue.trim();
     if (trimmed.length === 0) {
       setIsRenaming(false);
@@ -144,6 +144,7 @@ export function useArtifactRenameDelete(args: {
         () => {},
       );
   }, [
+    canMutate,
     epicHandle,
     epicId,
     nodeName,

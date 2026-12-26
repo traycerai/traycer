@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -71,6 +72,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({
     store: {
       getState: () => ({
+        artifactRecordMode: WHOLE_LIST_MODE,
         acquireResidentArtifactBodyLease,
         getArtifactFragment,
         artifacts: { byId: artifactRecords.current },

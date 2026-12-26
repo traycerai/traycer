@@ -10,7 +10,7 @@ import {
   describeTreeDeleteDisclosure,
   selectionDescendantCounts,
 } from "@/lib/epic-tree-cascade";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 interface ArtifactRowDeleteDialogProps {
@@ -62,7 +62,7 @@ function TreeArtifactDeleteDialog(props: ArtifactRowDeleteDialogProps) {
  * touches no host query.
  */
 export function ArtifactRowDeleteDialog(props: ArtifactRowDeleteDialogProps) {
-  const session = useArtifactIndexSession();
+  const session = useArtifactIndexDisplaySession();
   const projected = useMaybeEpicStore(
     projectionHasArtifactRecords,
     projectionHasArtifactRecords(null),

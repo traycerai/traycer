@@ -70,7 +70,11 @@ export function IndexedBulkDeleteScope(props: {
   } | null>(null);
   if (index === null || selection === null) return props.children;
   const requestDelete = (opener: HTMLElement): void => {
-    if (selection.selectedCount === 0) return;
+    if (
+      !index.session.store.getState().indexConfirmed ||
+      selection.selectedCount === 0
+    )
+      return;
     const revision = selection.readSelectionRevision();
     setConfirmation((previous) => {
       if (previous?.session === index.session && previous.tabId === props.tabId)

@@ -2574,11 +2574,12 @@ function IndexedArtifactsPanelActions(props: LeftPanelHeaderSlotProps) {
   const active = useArtifactIndexSession();
   const role = useEpicPermissionRole();
   const connection = useEpicConnectionStatus();
-  if (index === null || active !== index.session) return null;
+  if (index === null) return null;
   if (index.state.active)
     return (
       <SidebarBulkSelectionActions epicId={props.epicId} tabId={props.tabId} />
     );
+  if (active !== index.session) return null;
   return (
     <ArtifactHeaderActions
       {...props}
@@ -2680,10 +2681,12 @@ function IndexedBulkSelectionActions(props: LeftPanelSlotProps) {
   const requestDelete = use(IndexedBulkDeleteRequestContext);
   const selection = useArtifactIndexSelection();
   const index = useSidebarArtifactIndexTree();
+  const active = useArtifactIndexSession();
   const role = useEpicPermissionRole();
   const connection = useEpicConnectionStatus();
   if (selection === null || index === null) return null;
-  const canMutate = isEditableRole(role) && connection !== "closed";
+  const canMutate =
+    active === index.session && isEditableRole(role) && connection !== "closed";
   return (
     <div className="flex items-center gap-0.5">
       <BulkSelectionHeaderControls

@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
 import type { EpicStateSnapshotFrame } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
@@ -42,6 +43,7 @@ export interface EpicSessionFixture {
     readonly status: number;
     readonly artifact: number;
   };
+  waitForStateStream(index: number): Promise<void>;
   openLaneStreams(index: number): void;
   deliverLaneSnapshots(index: number): void;
   dispose(): void;
@@ -134,6 +136,26 @@ export function createEpicSessionFixture(): EpicSessionFixture {
     },
   };
 
+  const stateOpenings = new Map<number, () => void>();
+  const attested = new WeakSet<RecordedSession>();
+  const openedRecords = new WeakSet<RecordedSession>();
+  function attestStatus(status: RecordedSession): void {
+    if (attested.has(status) || status.closeCount() > 0) return;
+    attested.add(status);
+    status.setNegotiatedVersion(epicStatusSubscribeV11.schemaVersion);
+    status.emitStatus("open", null);
+    status.emitFrame(statusSnapshot(), null);
+  }
+
+  function acceptRecords(state: RecordedSession): void {
+    if (openedRecords.has(state) || state.closeCount() > 0) return;
+    openedRecords.add(state);
+    state.setNegotiatedVersion(epicStateSubscribeV11.schemaVersion);
+    if (state.declare() === null)
+      throw new Error("the state declaration was refused");
+    state.emitStatus("open", null);
+  }
+
   const durableTransports = fakeDurableStreamTransports();
   const previousOpener = durableTransports.opener;
   const opener = (hostId: string) => {
@@ -158,6 +180,20 @@ export function createEpicSessionFixture(): EpicSessionFixture {
         throw new Error("expected one recorded stream session");
       }
       openedSessions.push(recorded);
+      if (recorded.method === epicStatusSubscribeV11.method) {
+        // A server can grant and select a lane without sending its records.
+        queueMicrotask(() => attestStatus(recorded));
+      }
+      if (recorded.method === epicStateSubscribeV11.method) {
+        const status = recording
+          .opened()
+          .find((entry) => entry.method === epicStatusSubscribeV11.method);
+        if (status === undefined || !attested.has(status))
+          throw new Error("state declared before its status lead");
+        const index = opens.state - 1;
+        stateOpenings.get(index)?.();
+        stateOpenings.delete(index);
+      }
       return session;
     };
     const subscribe = <Method extends keyof HostStreamRpcRegistry & string>(
@@ -177,6 +213,23 @@ export function createEpicSessionFixture(): EpicSessionFixture {
     transport.wsStreamClient.subscribe = subscribe;
     transport.wsStreamClient.subscribeWithParamsProvider =
       subscribeWithParamsProvider;
+    transport.wsStreamClient.subscribeWithParamsProviderAtVersion = <
+      Method extends keyof HostStreamRpcRegistry & string,
+    >(
+      method: Method,
+      version: SchemaVersion,
+      paramsProvider: StreamParamsProvider<HostStreamRpcRegistry, Method>,
+    ) =>
+      capture(() => {
+        const session = recording.client.subscribeWithParamsProviderAtVersion?.(
+          method,
+          version,
+          paramsProvider,
+        );
+        if (session === undefined)
+          throw new Error("fixture does not record pinned streams");
+        return session;
+      });
     transport.wsStreamClient.getMethodSupport = (method) => {
       transportSupportReads.push(method);
       return support(method);
@@ -201,24 +254,23 @@ export function createEpicSessionFixture(): EpicSessionFixture {
       return sessionsFor("artifact.subscribe");
     },
     opens,
+    waitForStateStream: (index) => {
+      if (index < opens.state) return Promise.resolve();
+      return new Promise((resolve) => stateOpenings.set(index, resolve));
+    },
     openLaneStreams: (index) => {
       const status = sessionsFor("epic.status.subscribe").at(index);
+      if (status === undefined) throw new Error("expected a status stream");
+      attestStatus(status);
       const state = sessionsFor("epic.state.subscribe").at(index);
-      if (status === undefined || state === undefined) {
-        throw new Error("expected state and status streams");
-      }
-      status.setNegotiatedVersion(epicStatusSubscribeV11.schemaVersion);
-      state.setNegotiatedVersion(epicStateSubscribeV11.schemaVersion);
-      status.emitStatus("open", null);
-      state.emitStatus("open", null);
+      if (state === undefined)
+        throw new Error("expected the selected state stream");
+      acceptRecords(state);
     },
     deliverLaneSnapshots: (index) => {
-      const status = sessionsFor("epic.status.subscribe").at(index);
       const state = sessionsFor("epic.state.subscribe").at(index);
-      if (status === undefined || state === undefined) {
-        throw new Error("expected state and status streams");
-      }
-      status.emitFrame(statusSnapshot(), null);
+      if (state === undefined || !openedRecords.has(state))
+        throw new Error("expected an open state stream");
       state.emitFrame(stateSnapshot(sourceRoot), null);
     },
     dispose: () => {

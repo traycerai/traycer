@@ -1,3 +1,4 @@
+import { useEpicIndexConfirmation } from "@/hooks/epic/use-epic-index-question";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useEffect, useLayoutEffect, useRef, type CSSProperties } from "react";
 import type {
@@ -301,7 +302,8 @@ function IndexedArtifactRow(
   const level = index.tree.layout.levels.get(row.level);
   const position: EpicIndexPosition = { kind: "artifact", artifactId: id };
   const canEdit = edit && row.current;
-  const canMutate = canEdit && !disconnected;
+  const confirmation = useEpicIndexConfirmation(index.session);
+  const canMutate = canEdit && !disconnected && confirmation !== null;
   const childPending = index.childCreates.get(id) ?? null;
   if (level === undefined) return null;
   const selectionChain = rowSelectionChain(index, id, row.level, pinned);

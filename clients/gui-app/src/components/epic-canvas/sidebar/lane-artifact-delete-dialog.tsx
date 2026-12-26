@@ -1,3 +1,10 @@
+import { useEpicIndexConfirmation } from "@/hooks/epic/use-epic-index-question";
+import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
+import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
+import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
+import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
+import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -48,6 +55,65 @@ function ReadSubtree(props: {
   return null;
 }
 
+function identityAtOpen(
+  session: ArtifactIndexSession,
+  artifactId: string,
+): LaneArtifactIdentity | null {
+  const pin = readArtifactPin(session, artifactId, "row");
+  if (pin.state === "live" && session.pinAnswerConfirmed(artifactId))
+    return pin.row.artifact;
+  return listedArtifactsOf(session.store.getState(), artifactId)[0] ?? null;
+}
+
+function useOpenArtifactIdentity(args: {
+  readonly session: ArtifactIndexSession;
+  readonly nodeId: string;
+  readonly open: boolean;
+  readonly active: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
+  const { session, nodeId, open, active, onOpenChange } = args;
+  const { pin, confirmed } = useConfirmedArtifactRow(
+    session,
+    open ? nodeId : null,
+  );
+  const [target, setTarget] = useState(() => ({
+    open,
+    identity: open ? identityAtOpen(session, nodeId) : null,
+  }));
+  if (open !== target.open)
+    setTarget({
+      open,
+      identity: open ? identityAtOpen(session, nodeId) : null,
+    });
+
+  const { identity } = target;
+  const live = active && confirmed && pin?.state === "live";
+  const named =
+    live && identity !== null && sameLaneIdentity(identity, pin.row.artifact);
+  const missing =
+    active &&
+    confirmed &&
+    (pin?.state === "deleted" || pin?.state === "unknownId");
+  useLayoutEffect(() => {
+    if (open && (missing || (live && identity !== null && !named)))
+      onOpenChange(false);
+  }, [identity, live, missing, named, onOpenChange, open]);
+
+  return {
+    named,
+    isCurrent: () => {
+      const current = readArtifactPin(session, nodeId, "row");
+      return (
+        identity !== null &&
+        session.pinAnswerConfirmed(nodeId) &&
+        current.state === "live" &&
+        sameLaneIdentity(identity, current.row.artifact)
+      );
+    },
+  };
+}
+
 export function LaneArtifactDeleteDialog(props: {
   readonly session: ArtifactIndexSession;
   readonly tabId: string;
@@ -58,6 +124,15 @@ export function LaneArtifactDeleteDialog(props: {
   readonly returnFocusTo?: HTMLElement | null;
 }) {
   const { session, tabId, nodeId, open, onOpenChange } = props;
+  const active = useArtifactIndexSession() === session;
+  const confirmation = useEpicIndexConfirmation(session);
+  const target = useOpenArtifactIdentity({
+    session,
+    nodeId,
+    open,
+    active,
+    onOpenChange,
+  });
   const restoreAvailable = useDeletedArtifactsAvailable(useEpicSessionHostId());
   const [held, setSummary] = useState<HeldSubtreeAnswer | null>(null);
   const summary =
@@ -70,6 +145,8 @@ export function LaneArtifactDeleteDialog(props: {
     setWasOpen(open);
     if (open) setSummary(null);
   }
+  const currentSummary =
+    summary?.authority.confirmation === confirmation ? summary : null;
   const committedSummary = useRef<EpicIndexSubtreeAnswer | null>(null);
   useLayoutEffect(() => {
     committedSummary.current = open ? summary : null;
@@ -89,15 +166,22 @@ export function LaneArtifactDeleteDialog(props: {
   const confirm = async (): Promise<void> => {
     if (
       !open ||
+      !target.named ||
       confirming.current ||
-      summary === null ||
-      summary.subtreeToken === null
+      currentSummary === null ||
+      currentSummary.subtreeToken === null
     )
       return;
     const action = deleteSubtrees(
-      summary.authority,
-      [{ artifactId: nodeId, subtreeToken: summary.subtreeToken }],
-      () => committedSummary.current === summary,
+      currentSummary.authority,
+      [
+        {
+          artifactId: nodeId,
+          subtreeToken: currentSummary.subtreeToken,
+          identityIsCurrent: target.isCurrent,
+        },
+      ],
+      () => committedSummary.current === currentSummary,
     );
     if (action === null) {
       refresh();
@@ -159,7 +243,7 @@ export function LaneArtifactDeleteDialog(props: {
   });
   return (
     <>
-      {open ? (
+      {open && active ? (
         <ReadSubtree
           key={read}
           session={session}
@@ -177,7 +261,10 @@ export function LaneArtifactDeleteDialog(props: {
         cascadeNestedUnder={disclosure.cascadeNestedUnder}
         actionLabel="Delete"
         blockedReason={
-          !canDelete || summary === null || summary.subtreeToken === null
+          !target.named ||
+          !canDelete ||
+          currentSummary === null ||
+          currentSummary.subtreeToken === null
             ? ""
             : null
         }

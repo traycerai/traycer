@@ -1,3 +1,4 @@
+import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { useContext } from "react";
@@ -14,10 +15,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useEpicIndexSubtreeDescendants } from "@/hooks/epic/use-epic-index-subtree-descendants";
 import type { EpicExportArtifactsInput } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import {
-  useIndexArtifactExportAvailability,
-  useIndexArtifactExportRow,
-} from "@/hooks/epic/use-index-artifact-export";
+import { useIndexArtifactExportAvailability } from "@/hooks/epic/use-index-artifact-export";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import {
   countsNestedMarkdown,
@@ -25,7 +23,10 @@ import {
 } from "@/lib/artifacts/artifact-export-selection";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 
 export interface ArtifactRowMenuInput {
   readonly epicId: string;
@@ -235,20 +236,22 @@ function LaneArtifactRowMenuItems(
   props: RowMenuItemsProps & { readonly session: ArtifactIndexSession },
 ) {
   const { session, ...items } = props;
+  const active = useArtifactIndexSession() === session;
   const availability = useIndexArtifactExportAvailability(session);
   const { epicId, nodeId, markdown } = items.input;
   const open = useContext(RowMenuOpenContext);
-  const { pin, confirmed } = useIndexArtifactExportRow(
+  const { pin, confirmed } = useConfirmedArtifactRow(
     session,
-    open && markdown && availability.body ? nodeId : null,
+    open && markdown ? nodeId : null,
   );
   const exportAvailable =
+    active &&
     availability.body &&
     pin?.state === "live" &&
     confirmed &&
     isMarkdownArtifactKind(pin.row.artifact.kind);
   const descendants = useEpicIndexSubtreeDescendants({
-    session,
+    session: active ? session : null,
     client: useEpicSessionHostClient(),
     epicId,
     artifactId: open && markdown ? nodeId : null,
@@ -258,12 +261,14 @@ function LaneArtifactRowMenuItems(
     answered = descendants === null ? null : countsNestedMarkdown(descendants);
   }
   const nested = useRemovedWhileOpen(answered, open);
+  const nestedExportAvailable = active && availability.plan;
   return (
     <RowMenuEntries
       {...items}
+      input={{ ...items.input, canMutate: active && items.input.canMutate }}
       nested={nested}
       exportAvailable={exportAvailable}
-      nestedExportAvailable={availability.plan}
+      nestedExportAvailable={nestedExportAvailable}
     />
   );
 }
@@ -276,7 +281,7 @@ function LaneArtifactRowMenuItems(
  * the menu is open (`RowMenuOpenContext`).
  */
 export function ArtifactRowMenuItems(props: RowMenuItemsProps) {
-  const session = useArtifactIndexSession();
+  const session = useArtifactIndexDisplaySession();
   const projected = useMaybeEpicStore(
     projectionHasArtifactRecords,
     projectionHasArtifactRecords(null),

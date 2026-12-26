@@ -2,6 +2,10 @@
  * `refreshNegative`: a stale negative answer is asked again, once per answer,
  * and only while the index is confirmed now.
  */
+import {
+  pinFrameCount,
+  waitForPinFrame,
+} from "@/stores/epics/artifact-index/test-support/pin-frame";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import {
@@ -111,7 +115,8 @@ describe("ArtifactRecordPort.refreshNegative", () => {
     lane.remove([markerOf(ARTIFACT_ID)]);
     const rig = openRig(lane);
     rig.port.hold(ARTIFACT_ID);
-    await answered(rig);
+    await waitForPinFrame(lane, ARTIFACT_ID, 1);
+    expect(rig.port.read(ARTIFACT_ID)?.state).toBe("pending");
 
     rig.port.refreshNegative(ARTIFACT_ID);
 
@@ -119,17 +124,21 @@ describe("ArtifactRecordPort.refreshNegative", () => {
   });
 
   it("asks a stale negative once, never again for the same answer, and again for a new stale answer", async () => {
-    const rig = openRig(
-      new FakeEpicIndexLane({ autoConnect: true, mode: "sync" }),
-    );
+    const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
+    const rig = openRig(lane);
     rig.port.hold(ARTIFACT_ID);
     await answered(rig);
+    const before = pinFrameCount(lane, ARTIFACT_ID);
+    lane.mode = "queued";
     await flap(rig);
+    await waitForPinFrame(lane, ARTIFACT_ID, before + 1);
 
     rig.port.refreshNegative(ARTIFACT_ID);
     rig.port.refreshNegative(ARTIFACT_ID);
     expect(rig.reanswers.count()).toBe(1);
+    expect(rig.session.pinAnswerConfirmed(ARTIFACT_ID)).toBe(false);
 
+    lane.flush();
     await until(rig.session, () => rig.session.pinAnswerConfirmed(ARTIFACT_ID));
     await flap(rig);
     rig.port.refreshNegative(ARTIFACT_ID);

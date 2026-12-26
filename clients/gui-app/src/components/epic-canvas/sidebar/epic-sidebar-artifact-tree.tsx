@@ -1559,6 +1559,7 @@ function ArtifactNodeShellContent(
             iconStyle={iconStyle}
             renameInputRef={renameInputRef}
             renameValue={renameValue}
+            readOnly={!canMutate}
             onRenameValueChange={onRenameValueChange}
             onBlur={onCommitRename}
             onKeyDown={onRenameKeyDown}
@@ -1670,6 +1671,7 @@ interface ArtifactRenameRowProps {
   readonly iconStyle: { color: string | undefined } | undefined;
   readonly renameInputRef: React.RefObject<HTMLInputElement | null>;
   readonly renameValue: string;
+  readonly readOnly: boolean;
   readonly onRenameValueChange: (value: string) => void;
   readonly onBlur: () => void;
   readonly onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
@@ -1685,6 +1687,7 @@ function ArtifactRenameRow(props: ArtifactRenameRowProps) {
     iconStyle,
     renameInputRef,
     renameValue,
+    readOnly,
     onRenameValueChange,
     onBlur,
     onKeyDown,
@@ -1713,6 +1716,7 @@ function ArtifactRenameRow(props: ArtifactRenameRowProps) {
       <input
         ref={renameInputRef}
         value={renameValue}
+        readOnly={readOnly}
         onChange={(e) => {
           onRenameValueChange(e.target.value);
         }}

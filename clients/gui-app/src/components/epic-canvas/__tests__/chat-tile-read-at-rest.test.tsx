@@ -3,6 +3,7 @@
 // on the computer, and sends the offline computer nothing. Dispatch is the
 // real `HostClient` through `decideHostRpcDispatch`, with one recording
 // transport per peer (`chat-tile-read-at-rest-peers`).
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -1387,6 +1388,7 @@ describe("a chat link in a tile bound to Traycer cloud", () => {
     __getOpenEpicRegistryForTests()
       .peek(EPIC_ID)
       ?.store.setState({
+        artifactRecordMode: WHOLE_LIST_MODE,
         artifacts: {
           byId: { [LINKED_SPEC_ID]: LINKED_SPEC },
           allIds: [LINKED_SPEC_ID],

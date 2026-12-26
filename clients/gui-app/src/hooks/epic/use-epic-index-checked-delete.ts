@@ -60,13 +60,15 @@ interface CheckedDelete {
   readonly request: EpicIndexDeleteSubtreeRequest;
   readonly requester: HostClient<HostRpcRegistry>;
   readonly isCurrent: () => boolean;
+  readonly identityIsCurrent: (() => boolean) | undefined;
   firstSend: ReceiptStart | null;
 }
 
-type CheckedTarget = Pick<
-  EpicIndexDeleteSubtreeRequest,
-  "artifactId" | "subtreeToken"
->;
+interface CheckedTarget {
+  readonly artifactId: EpicIndexDeleteSubtreeRequest["artifactId"];
+  readonly subtreeToken: EpicIndexDeleteSubtreeRequest["subtreeToken"];
+  readonly identityIsCurrent?: () => boolean;
+}
 
 interface DeleteBatch {
   readonly route: DeleteRoute;
@@ -115,7 +117,8 @@ const dispatchOptions: Omit<
   mapVariables: ({ request }) => request,
   dispatchSignalFor: (attempt) =>
     guardHostDispatch(AbortSignal.any([]), () => {
-      if (!canSend(attempt)) return false;
+      if (!canSend(attempt) || attempt.identityIsCurrent?.() === false)
+        return false;
       startReceiptWindow(attempt);
       return true;
     }),
@@ -135,6 +138,7 @@ async function sendCheckedDelete(
     },
     requester: batch.requester,
     isCurrent: batch.isCurrent,
+    identityIsCurrent: target.identityIsCurrent,
     firstSend: null,
   };
   let awaitingReceipt = false;
@@ -339,10 +343,14 @@ export function useEpicIndexCheckedDelete(session: ArtifactIndexSession) {
         requester: client.createRequesterForHostId(authority.hostId),
         isCurrent: current,
         press,
-        targets: targets.map((target) => ({
-          target,
-          pinIsCurrent: legacyPinGuard(session, target.artifactId),
-        })),
+        targets: targets.map((target) => {
+          const pinIsCurrent = legacyPinGuard(session, target.artifactId);
+          return {
+            target,
+            pinIsCurrent: () =>
+              pinIsCurrent() && (target.identityIsCurrent?.() ?? true),
+          };
+        }),
       }),
     };
   };

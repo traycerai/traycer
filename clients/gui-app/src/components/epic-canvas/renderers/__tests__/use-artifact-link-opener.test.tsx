@@ -8,6 +8,7 @@ import type { ProjectedSidebarNodeOpenArgs } from "@/components/epic-canvas/side
 import type { MarkdownFileLink } from "@/markdown/links/markdown-link-context";
 import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { LinkClickEvent } from "@/lib/links/open-link";
+import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import { useArtifactLinkOpener } from "../use-artifact-link-opener";
 
 const mocks = vi.hoisted(() => {
@@ -26,6 +27,13 @@ const mocks = vi.hoisted(() => {
     data: { rows: [{ runningDir: "/tab/repo", disabledReason: null }] },
     isError: false,
   };
+  const artifactRecordMode: ArtifactRecordMode = {
+    pair: "state1",
+    authorityEpoch: "whole-list",
+    replicaGeneration: 1,
+    cycle: 1,
+  };
+  const epicState = { artifactRecordMode };
   return {
     tabClient: { request: vi.fn() },
     worktreeQuery,
@@ -43,8 +51,8 @@ const mocks = vi.hoisted(() => {
     openTile,
     epicHandle: {
       store: {
-        getState: () => ({ artifactRecordMode: null }),
-        getInitialState: () => ({ artifactRecordMode: null }),
+        getState: () => epicState,
+        getInitialState: () => epicState,
         subscribe: () => () => undefined,
       },
     },

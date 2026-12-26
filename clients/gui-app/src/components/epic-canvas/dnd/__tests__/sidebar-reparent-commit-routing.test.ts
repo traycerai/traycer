@@ -10,6 +10,8 @@
  * imperatively through it, so stubbing it is what lets a drop be committed
  * without an app shell.
  */
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
+import { sidebarDragBinding } from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import { forwardWriteSubmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { TreeNode, TreeSlice } from "@/stores/epics/open-epic/types";
@@ -45,30 +47,32 @@ const seam = vi.hoisted(() => {
   };
 });
 
+const tab = {
+  store: {
+    getState: () => ({
+      artifactRecordMode: WHOLE_LIST_MODE,
+      tree: seam.tree,
+      reparentArtifact: seam.reparentArtifact,
+      beginReparentMutation: seam.beginReparentMutation,
+      enqueueWriteCommand: seam.enqueueWriteCommand,
+      submitWriteCommand: forwardWriteSubmission(seam.enqueueWriteCommand),
+    }),
+  },
+};
+
 vi.mock("@/lib/registries/epic-session-registry", () => ({
   getOpenEpicRegistry: () => ({
     subscribe: (_listener: () => void) => () => undefined,
     nextByteEvictionGraceDeadlineMs: () => null,
-    peek: () => ({
-      store: {
-        getState: () => ({
-          tree: seam.tree,
-          reparentArtifact: seam.reparentArtifact,
-          beginReparentMutation: seam.beginReparentMutation,
-          enqueueWriteCommand: seam.enqueueWriteCommand,
-          submitWriteCommand: forwardWriteSubmission(seam.enqueueWriteCommand),
-        }),
-      },
-    }),
+    peek: () => tab,
   }),
   getEpicSessionHandleHostClient: () => ({ request: seam.request }),
   getEpicSessionHandleHostId: () => "host-1",
 }));
 
-// The task has no index session: its drops decide from the projected tree.
 vi.mock("@/lib/registries/epic-session-controller", () => ({
   getEpicSessionController: () => ({
-    readTabSnapshot: () => ({ handle: null, artifactIndexSession: null }),
+    readTabSnapshot: () => ({ handle: tab, artifactIndexSession: null }),
   }),
 }));
 
@@ -106,7 +110,11 @@ function dropArtifact(): void {
     newParentId: "spec-parent",
     panelId: "artifacts",
     viewTabId: "tab-1",
-    binding: { kind: "projection" },
+    binding: sidebarDragBinding({
+      epicId: "epic-1",
+      viewTabId: "tab-1",
+      nodeId: "spec-1",
+    }),
   });
 }
 
@@ -161,7 +169,11 @@ describe("commitSidebarReparentDrop", () => {
       newParentId: parent,
       panelId: "chats",
       viewTabId: "tab-1",
-      binding: { kind: "projection" },
+      binding: sidebarDragBinding({
+        epicId: "epic-1",
+        viewTabId: "tab-1",
+        nodeId: source,
+      }),
     });
 
     expect(seam.request).not.toHaveBeenCalled();

@@ -2,6 +2,7 @@
  * `holdAgentArtifactRecord`: one click's or focus request's hold on its task's
  * index lane, on a real open epic store over a real record port.
  */
+import { waitForPinFrame } from "@/stores/epics/artifact-index/test-support/pin-frame";
 import {
   afterEach,
   beforeEach,
@@ -22,7 +23,6 @@ import {
   openLaneListing,
   replaceInRegistry,
   untilIndexConfirmed,
-  untilPinAnswered,
   untilRecordIs,
   type LaneListing,
   type LaneListingInput,
@@ -387,14 +387,21 @@ describe("holdAgentArtifactRecord", () => {
     const index = view.session();
     if (index === null) throw new Error("no index session is open");
     const { hold } = holdOn(view.handle, new AbortController().signal);
-    await untilPinAnswered(index, CHAT_ID);
+    await waitForPinFrame(lane, CHAT_ID, 1);
     expect(
       view.handle.pinnedArtifactRecordIn(view.handle.store.getState(), CHAT_ID)
         ?.state,
     ).toBe("pending");
     expect(pinFramesFor(lane)).toBe(1);
 
+    lane.mode = "queued";
     lane.setIndexConfirmed(true);
+    await waitForPinFrame(lane, CHAT_ID, 2);
+    expect(
+      view.handle.pinnedArtifactRecordIn(view.handle.store.getState(), CHAT_ID)
+        ?.state,
+    ).toBe("pending");
+    lane.flush();
     await hold.settled;
 
     expect(

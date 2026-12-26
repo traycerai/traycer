@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -104,6 +105,7 @@ let openEpic: OpenedStoreForTest;
 
 function projectArtifacts(artifacts: readonly ArtifactProjection[]): void {
   openEpic.store.setState({
+    artifactRecordMode: WHOLE_LIST_MODE,
     artifacts: {
       byId: Object.fromEntries(
         artifacts.map((artifact) => [artifact.id, artifact]),

@@ -3,6 +3,7 @@
  * click holds the chat id's record for its own run and opens only once the
  * lane has said no artifact holds the id.
  */
+import { waitForPinFrame } from "@/stores/epics/artifact-index/test-support/pin-frame";
 import {
   CHAT_A,
   CHAT_A_ID,
@@ -22,7 +23,6 @@ import {
   openLaneListing,
   replaceInRegistry,
   untilIndexConfirmed,
-  untilPinAnswered,
   untilRecordIs,
   untilUnpinned,
   type LaneListing,
@@ -430,13 +430,17 @@ describe("a click on a chat of a task read through the index lane", () => {
     const index = task.session();
     if (index === null) throw new Error("no index session is open");
     await clickChip(task);
-    await untilPinAnswered(index, CHAT_A_ID);
+    await waitForPinFrame(lane, CHAT_A_ID, 1);
     expect(mocks.openTile).not.toHaveBeenCalled();
     const before = pinFramesFor(lane);
 
+    lane.mode = "queued";
     act(() => {
       lane.setIndexConfirmed(true);
     });
+    await waitForPinFrame(lane, CHAT_A_ID, before + 1);
+    expect(mocks.openTile).not.toHaveBeenCalled();
+    act(() => lane.flush());
 
     await waitFor(() => {
       expect(mocks.openTile).toHaveBeenCalledTimes(1);

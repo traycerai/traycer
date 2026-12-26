@@ -1,3 +1,5 @@
+import { publishMountedSidebarTask } from "./mount-projected-sidebar-task";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CHAT_ARTIFACT_DND_TYPE,
@@ -137,12 +139,14 @@ describe("sourceToTileRef - sidebar-node branch", () => {
       writeCommand: null,
     });
     handle.store.setState((s) => ({
+      artifactRecordMode: WHOLE_LIST_MODE,
       chats: {
         byId: { ...s.chats.byId, "chat-1": SIDEBAR_CHAT },
         allIds: [...s.chats.allIds, "chat-1"],
       },
     }));
     registry.acquireMounted("epic-dnd", () => handle);
+    publishMountedSidebarTask("epic-dnd", "tab-1");
 
     const source: EpicCanvasSidebarNodeDragData = {
       kind: SIDEBAR_NODE_DND_TYPE,

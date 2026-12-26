@@ -1,3 +1,5 @@
+import { publishMountedSidebarTask } from "./mount-projected-sidebar-task";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
   afterAll,
   beforeAll,
@@ -554,6 +556,7 @@ describe("an artifact row dragged on a task with no index session", () => {
 
   beforeEach(() => {
     openTaskSession().store.setState((state) => ({
+      artifactRecordMode: WHOLE_LIST_MODE,
       artifacts: {
         byId: {
           ...state.artifacts.byId,
@@ -576,14 +579,17 @@ describe("an artifact row dragged on a task with no index session", () => {
   });
 
   it("resolves its overlay chip from the projected row, with the drag's host, and opens its tile on a canvas drop", () => {
-    expect(resolveOverlayTileForSource(source)).toMatchObject({
+    const canvasStore = useEpicCanvasStore.getState();
+    const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
+    publishMountedSidebarTask(EPIC_ID, tabId);
+    expect(
+      resolveOverlayTileForSource({ ...source, viewTabId: tabId }),
+    ).toMatchObject({
       id: ARTIFACT_ID,
       type: "spec",
       name: "Projected spec",
       hostId: HOST_ID,
     });
-    const canvasStore = useEpicCanvasStore.getState();
-    const tabId = canvasStore.openEpicTab(EPIC_ID, "Task");
     canvasStore.openTileInTab(tabId, tile("anchor"));
     const paneId = paneAt(tabId, 0).id;
 

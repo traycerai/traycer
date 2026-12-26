@@ -32,6 +32,17 @@ import {
   setTestEpicSessionHostClientResolver,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
+import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
+import { absentLaneUnaries } from "@/stores/epics/open-epic/test-support/absent-lane-unaries";
+import {
+  createLaneSessionDriver,
+  servePagedTask,
+  type LaneSessionDriver,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
@@ -73,7 +84,54 @@ export function createIndexLaneRig(args: {
   };
 }
 
+export interface AttestedIndexLaneRig extends IndexLaneRig {
+  serveCurrentEpoch(): void;
+}
+
+let restoreTaskWorker: (() => void) | null = null;
+
+/** A single provider owns both the paged task handle and its confirmed index. */
+export function createAttestedIndexLaneRig(args: {
+  readonly epicId: string;
+  readonly tabId: string;
+}): AttestedIndexLaneRig {
+  const rig = createIndexLaneRig({ ...args, lane: true });
+  const previous = getEpicRuntimeWorkerFactoryOverride();
+  let live = true;
+  let latest: LaneSessionDriver | null = null;
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const lanes = createLaneSessionDriver({
+      unaries: absentLaneUnaries(),
+      onLanesOpened: () => {
+        queueMicrotask(() => {
+          if (live) servePagedTask(lanes, rig.lane.authorityEpoch);
+        });
+      },
+    });
+    latest = lanes;
+    return createInProcessEpicRuntimeWorker(lanes.factories).createWorker();
+  });
+  restoreTaskWorker = () => {
+    live = false;
+    __setEpicRuntimeWorkerFactoryForTests(previous);
+  };
+  setTestArtifactIndexLane({
+    streamClientFor: () => rig.lane,
+    serves: (_client, state) =>
+      state?.artifactRecordMode?.pair === "state2Index1" ? true : null,
+  });
+  return {
+    ...rig,
+    serveCurrentEpoch() {
+      if (latest === null) throw new Error("the task has not opened");
+      servePagedTask(latest, rig.lane.authorityEpoch);
+    },
+  };
+}
+
 export function disposeIndexLaneRig(): void {
+  restoreTaskWorker?.();
+  restoreTaskWorker = null;
   setTestEpicSessionHostClientResolver(null);
   __getOpenEpicRegistryForTests().disposeAll();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);

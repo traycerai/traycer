@@ -3,6 +3,7 @@
 // task's projection, and open a workspace file link without asking the chat's
 // computer anything. The chat is read from the cloud when its attachment scope
 // names the pool, which is how `useChatReadAtRest` answers.
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -72,6 +73,7 @@ const EPIC_HANDLE = {
   epicId: OPEN_EPIC_ID,
   store: {
     getState: () => ({
+      artifactRecordMode: WHOLE_LIST_MODE,
       artifacts: {
         byId: Object.fromEntries(
           PROJECTED_ARTIFACTS.map((artifact) => [artifact.id, artifact]),
