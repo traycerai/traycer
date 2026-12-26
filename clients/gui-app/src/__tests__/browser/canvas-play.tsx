@@ -32,8 +32,14 @@ import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { CanvasArtifactSurface } from "@/components/canvas-artifact/canvas-artifact-surface";
 import { CanvasSelectionProvider } from "@/components/canvas-artifact/canvas-selection-provider";
-import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
+import type {
+  CanvasBoard,
+  CanvasLayoutSnapshot,
+  CanvasNote,
+} from "@traycer/protocol/persistence/epic/canvas-layout";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
+import { FakePeer } from "@/components/canvas-artifact/__tests__/canvas-peer-test-support";
+import { RecordsCanvasLayoutStore } from "@/components/canvas-artifact/records-canvas-layout-store";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -90,6 +96,16 @@ const BOARD_A_SHA = "a".repeat(64);
 const BOARD_B_PATH = "boards/b.html";
 const BOARD_B_TITLE = "B";
 const BOARD_B_SHA = "b".repeat(64);
+/**
+ * `?threeBoards` adds board C to the first page, between A and B in the reading
+ * order, and puts board B on a second page.
+ */
+const THREE_BOARDS = new URLSearchParams(location.search).has("threeBoards");
+const BOARD_C_PATH = "boards/c.html";
+const BOARD_C_TITLE = "C";
+const BOARD_C_SHA = "f".repeat(64);
+/** The hashes of the boards as they open, told apart from a board read again. */
+const BOARD_SHAS = new Set([BOARD_A_SHA, BOARD_B_SHA, BOARD_C_SHA]);
 
 // `?pictures` gives board A pictures of every kind from one file, a solid
 // green 40 x 20 PNG that the spec takes away and brings back.
@@ -204,6 +220,14 @@ interface PlayProbe {
   readonly draftAnchor: () => unknown;
   /** Puts an item on the canvas, as an agent's write of one does. */
   readonly addNote: (noteId: string, note: CanvasNote) => void;
+  /**
+   * With `?teammate`, someone else changes these of the boards named, and the
+   * reading order.
+   */
+  readonly changeAsTeammate: (change: {
+    readonly boards: Readonly<Record<string, Partial<CanvasBoard>>>;
+    readonly order: readonly string[];
+  }) => void;
   /** A comment, on a drawn item or board A's element, with no answer yet. */
   readonly addSavingComment: (
     threadId: string,
@@ -256,6 +280,9 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 
 const boardABytes = new TextEncoder().encode(BOARD_A_HTML);
 const boardBBytes = new TextEncoder().encode(BOARD_B_HTML);
+const boardCBytes = new TextEncoder().encode(
+  boardHtml(BOARD_C_TITLE, null, false),
+);
 const BOARD_A_REWRITTEN_SHA = "d".repeat(64);
 const boardARewrittenBytes = new TextEncoder().encode(
   boardHtml("A2", { href: "b.html?step=2", label: "Go to B" }, true),
@@ -263,6 +290,7 @@ const boardARewrittenBytes = new TextEncoder().encode(
 const bytesBySha = new Map<string, Uint8Array>([
   [BOARD_A_SHA, boardABytes],
   [BOARD_B_SHA, boardBBytes],
+  [BOARD_C_SHA, boardCBytes],
   [BOARD_A_REWRITTEN_SHA, boardARewrittenBytes],
   ...PICTURE_STYLES.map(({ sha256, bytes }) => [sha256, bytes] as const),
 ]);
@@ -291,6 +319,16 @@ const files: Record<string, ArtifactObjectRef> = {
     mediaType: "text/html",
     status: "local-only",
   },
+  ...(THREE_BOARDS
+    ? {
+        [BOARD_C_PATH]: {
+          sha256: BOARD_C_SHA,
+          byteLength: boardCBytes.length,
+          mediaType: "text/html",
+          status: "local-only" as const,
+        },
+      }
+    : {}),
   ...(WITH_PICTURES
     ? {
         ...Object.fromEntries(
@@ -344,10 +382,15 @@ const rowTitle = query.has("rowTitle");
 if (rowTitle)
   document.documentElement.style.fontSize = `${String(DEFAULT_UI_FONT_SIZE)}px`;
 
-const canvasStore = openProofCanvas(ARTIFACT_ID, {
+// `?twoPages` puts board B on a second page, as `?threeBoards` does.
+const twoPages = query.has("twoPages") || THREE_BOARDS;
+const canvasLayout: CanvasLayoutSnapshot = {
   v: 1,
   title: "Play",
-  pages: [{ id: "page", name: "Page", pos: "0" }],
+  pages: [
+    { id: "page", name: "Page", pos: "0" },
+    ...(twoPages ? [{ id: "page-2", name: "Page 2", pos: "1" }] : []),
+  ],
   boards: {
     [BOARD_A_PATH]: {
       x: 0,
@@ -364,16 +407,52 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
       w: 640,
       h: 420,
       title: BOARD_B_TITLE,
-      page: "page",
+      page: twoPages ? "page-2" : "page",
       pos: "1",
     },
+    ...(THREE_BOARDS
+      ? {
+          [BOARD_C_PATH]: {
+            x: 900,
+            y: 0,
+            w: 640,
+            h: 420,
+            title: BOARD_C_TITLE,
+            page: "page",
+            pos: "1",
+          },
+        }
+      : {}),
   },
   notes: rowTitle
     ? { "row-title": { type: "title", x: 0, y: -150, text: "Sign-up flow" } }
     : {},
-  order: [BOARD_A_PATH, BOARD_B_PATH],
+  order: THREE_BOARDS
+    ? [BOARD_A_PATH, BOARD_C_PATH, BOARD_B_PATH]
+    : [BOARD_A_PATH, BOARD_B_PATH],
   extra: {},
-});
+};
+
+// `?teammate` opens the canvas on a peer the probe speaks for, so that a spec
+// can have someone else drag an item. `?threeBoards` does too: its cases go on
+// to have the boards reordered.
+const teammate =
+  query.has("teammate") || THREE_BOARDS ? new FakePeer(1, "teammate") : null;
+/** The canvas as the teammate has last sent it, and how often they have. */
+let teammateLayout = canvasLayout;
+let teammatePosition = 1;
+
+function openOnPeer(peer: FakePeer): RecordsCanvasLayoutStore {
+  const store = new RecordsCanvasLayoutStore("canvas-proof", ARTIFACT_ID);
+  store.setPeer(peer);
+  peer.last.snapshot(canvasLayout, 1, 0);
+  return store;
+}
+
+const canvasStore =
+  teammate === null
+    ? openProofCanvas(ARTIFACT_ID, canvasLayout)
+    : openOnPeer(teammate);
 
 useAuthStore
   .getState()
@@ -805,6 +884,20 @@ probeWindow.__playProbe = {
   draftAnchor: () =>
     useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.anchor ?? null,
   addNote: (noteId, note) => canvasStore.addNote(noteId, note),
+  changeAsTeammate: ({ boards, order }) => {
+    teammateLayout = {
+      ...teammateLayout,
+      boards: Object.fromEntries(
+        Object.entries(teammateLayout.boards).map(([path, board]) => [
+          path,
+          { ...board, ...boards[path] },
+        ]),
+      ),
+      order: [...order],
+    };
+    teammatePosition += 1;
+    teammate?.last.snapshot(teammateLayout, teammatePosition, 0);
+  },
   addSavingComment: (threadId, on) => {
     const anchor =
       "noteId" in on
@@ -1200,8 +1293,7 @@ createRoot(container).render(
                         if (
                           holdBoardReloadRead &&
                           gate !== null &&
-                          hash !== BOARD_A_SHA &&
-                          hash !== BOARD_B_SHA
+                          !BOARD_SHAS.has(hash)
                         ) {
                           heldBoardReloadReads += 1;
                           await new Promise<void>((resolve, reject) => {
@@ -1224,7 +1316,7 @@ createRoot(container).render(
                         const bytes = bytesBySha.get(hash);
                         if (bytes === undefined)
                           return { unavailable: "missing" };
-                        if (hash !== BOARD_A_SHA && hash !== BOARD_B_SHA)
+                        if (!BOARD_SHAS.has(hash))
                           completedBoardReloadReads += 1;
                         return {
                           bytes: bytes.slice(offset, offset + length),

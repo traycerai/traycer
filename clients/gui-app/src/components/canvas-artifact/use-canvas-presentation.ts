@@ -8,6 +8,7 @@ import {
 import {
   adjacentFullscreenBoard,
   boardFrame,
+  fullscreenBoardSequence,
   selectLiveBoards,
   type CanvasPageItems,
 } from "./canvas-model";
@@ -24,6 +25,27 @@ function currentFullscreen(
   path: string | null,
 ): string | null {
   return path !== null && Object.hasOwn(boards, path) ? path : null;
+}
+
+/**
+ * The boards in the order their frames came into the document, whatever page
+ * is shown and however they are ordered since. A frame that changes places
+ * there loads again, which a board's page refuses.
+ */
+function useFrameOrder(boards: readonly string[]): readonly string[] {
+  const [frames, setFrames] = useState({ boards, order: boards });
+  if (frames.boards === boards) return frames.order;
+  const order = frames.order.filter((path) => boards.includes(path));
+  // A new frame goes before the board that follows it in reading order, which
+  // moves none that is there. From the last, so that one has its place.
+  for (let index = boards.length - 1; index >= 0; index -= 1) {
+    if (order.includes(boards[index])) continue;
+    const isLast = index === boards.length - 1;
+    const place = isLast ? order.length : order.indexOf(boards[index + 1]);
+    order.splice(place, 0, boards[index]);
+  }
+  setFrames({ boards, order });
+  return order;
 }
 
 interface StageSize {
@@ -145,18 +167,16 @@ export function useCanvasPresentation({
     desiredBoards,
     paneVisible && tabSelected,
   );
+  const framedBoards = useMemo(() => {
+    const onPage = new Set(items.boards.map(([path]) => path));
+    return fullscreenBoardSequence(snapshot).filter(
+      (path) => onPage.has(path) || liveBoards.has(path),
+    );
+  }, [items.boards, liveBoards, snapshot]);
+  const frameOrder = useFrameOrder(framedBoards);
   const renderedBoards = useMemo(
-    () => [
-      ...items.boards,
-      ...[...liveBoards]
-        .filter(
-          (path) =>
-            Object.hasOwn(snapshot.boards, path) &&
-            !items.boards.some(([item]) => item === path),
-        )
-        .map((path) => [path, snapshot.boards[path]] as const),
-    ],
-    [items.boards, liveBoards, snapshot.boards],
+    () => frameOrder.map((path) => [path, snapshot.boards[path]] as const),
+    [frameOrder, snapshot.boards],
   );
   const fullscreenFrame =
     activeFullscreen === null

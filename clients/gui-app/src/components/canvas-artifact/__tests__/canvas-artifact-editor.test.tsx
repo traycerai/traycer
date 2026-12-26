@@ -560,6 +560,60 @@ describe("CanvasArtifactEditor opening a board in full view", () => {
   });
 });
 
+// A board that full view has run stays loaded as another page is shown, and is
+// drawn among the boards in reading order: before that page's own.
+describe("CanvasArtifactEditor boards of another page, still loaded", () => {
+  const PRICING = "boards/pricing.html";
+  const threeThenOne: CanvasFixtureFile = {
+    ...file,
+    boards: {
+      ...file.boards,
+      [PRICING]: { x: 2100, y: 0, w: 640, h: 480, title: "Pricing" },
+    },
+    notes: {
+      "note-2": {
+        type: "sticky",
+        page: "page-2",
+        x: 100,
+        y: 200,
+        text: "on specs",
+      },
+    },
+    order: [HOME, CHECKOUT, PRICING, DETAILS],
+  };
+
+  it("keeps a note above the shown page's board", () => {
+    render(
+      <TooltipProvider>
+        <CanvasArtifactEditor
+          artifactId={ARTIFACT_ID}
+          store={storeFromFixture(threeThenOne)}
+          user={{ name: "Ada", color: "#112233" }}
+          sourceForBoard={() => null}
+          boardFiles={null}
+          frameEvents={null}
+          liveSlotBudget={8}
+          boardByteLengths={null}
+        />
+      </TooltipProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Play Home fullscreen" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Next board" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next board" }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to canvas" }));
+    openPageMenu();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+
+    // Still loaded, with the other page shown.
+    expect(flow.nodes.map((node) => node.id)).toContain(`board:${PRICING}`);
+    expect(nodeNamed("note:note-2").zIndex).toBeGreaterThan(
+      nodeNamed(`board:${DETAILS}`).zIndex ?? 0,
+    );
+  });
+});
+
 describe("CanvasArtifactEditor pages and boards", () => {
   it("names the current page on the menu button and marks it in the list", () => {
     mountEditor();

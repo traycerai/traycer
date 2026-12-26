@@ -803,7 +803,7 @@ function keyboardIsFree(surface: HTMLElement | null): boolean {
 function buildBoardFlowNode(input: {
   readonly path: string;
   readonly board: CanvasBoard;
-  readonly index: number;
+  readonly zIndex: number;
   readonly local: NodeInteraction | undefined;
   readonly remoteDrag: CanvasDragItemWire | undefined;
   readonly editingDisabled: boolean;
@@ -824,7 +824,7 @@ function buildBoardFlowNode(input: {
     // Board removal belongs to the host file-write path; removing only
     // its map entry would be immediately undone by layout repair.
     deletable: false,
-    zIndex: input.index,
+    zIndex: input.zIndex,
     style: { visibility: input.hidden ? "hidden" : "visible" },
     data: {
       path: input.path,
@@ -1184,14 +1184,15 @@ function CanvasEditorSurface({
   const [builtNodes] = useState<BuiltNodes>(() => new WeakMap());
   const nodes = useMemo<CanvasFlowNode[]>(
     () => [
-      ...renderedBoards.map(([path, board], index): CanvasFlowNode =>
+      ...renderedBoards.map(([path, board]): CanvasFlowNode =>
         reuseNode(
           builtNodes,
           board,
           {
             path,
             board,
-            index,
+            // Where boards overlap, the later one in reading order is on top.
+            zIndex: snapshot.order.indexOf(path),
             local: interactions[`board:${path}`],
             remoteDrag: remoteBoardDrags.get(path),
             editingDisabled,
@@ -1211,7 +1212,7 @@ function CanvasEditorSurface({
             note,
             // By value: every note is placed anew when one of them changes.
             ...frame,
-            zIndex: items.boards.length + 1,
+            zIndex: snapshot.order.length,
             local: interactions[`note:${path}`],
             editingDisabled,
             activeFullscreen,
@@ -1223,6 +1224,7 @@ function CanvasEditorSurface({
     [
       builtNodes,
       items,
+      snapshot.order,
       renderedBoards,
       interactions,
       remoteBoardDrags,
