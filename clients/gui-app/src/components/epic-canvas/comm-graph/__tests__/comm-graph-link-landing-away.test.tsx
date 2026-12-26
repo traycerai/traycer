@@ -7,6 +7,7 @@ import {
   mountGraphCanvas,
   offlineRow,
   received,
+  shownIn,
   tileOf,
   watchHighlights,
 } from "./comm-graph-link-landing-test-support";
@@ -20,14 +21,11 @@ import {
   realDirectory,
 } from "@/components/epic-canvas/renderers/__tests__/published-chat-tile-test-support";
 
-import { act, screen, waitFor } from "@testing-library/react";
+import { act } from "@testing-library/react";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { mountReadyRemoteSession } from "@traycer-clients/shared/host-transport/remote/__tests__/ready-session-fixture";
 import { chatSubscribeV18 } from "@traycer/protocol/host/agent/gui/subscribe";
-import {
-  advanceLegendListTime,
-  settleLegendList,
-} from "@/components/chat/__tests__/legend-list-test-environment";
+import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type {
   EpicCanvasState,
@@ -194,23 +192,20 @@ describe("where a graph link lands when the chat's computer cannot serve it", ()
   it("says there is no published copy when an agent known by its card has none", async () => {
     graph.readTaskElsewhere();
     environments.pool = false;
-    canvas.openCanvasChat(
-      graph.otherOwnersCopy("u-2", LEGACY_TEAM_SANDBOX_HOST_ID),
-    );
+    const fork = graph.otherOwnersCopy("u-2", LEGACY_TEAM_SANDBOX_HOST_ID);
+    canvas.openCanvasChat(fork);
     graph.knowOnlyByCard("u-1");
     graph.goOffline();
     useGraph.setState({ events: [received(1, COPY_ROW.messageId)] });
     await graph.renderTask();
-    await screen.findByText(COPY_ROW.text);
+    await shownIn(fork.instanceId, COPY_ROW.text);
     publishNothing();
     const before = graph.canvasState();
     const highlights = watchHighlights();
 
     await follow(MESSAGE_LINK);
 
-    // The copy's read is given time to come back with its answer.
-    await advanceLegendListTime(5_000);
-    expect(tileOf(graph.frontTab()).textContent).toContain(NEVER_PUBLISHED);
+    await shownIn(graph.frontTab(), NEVER_PUBLISHED);
     await settleLegendList();
     expect(highlights).toEqual([]);
     expectOneTabAdded(before);
@@ -221,15 +216,16 @@ describe("where a graph link lands when the chat's computer cannot serve it", ()
     async (published) => {
       graph.readTaskElsewhere();
       environments.pool = false;
-      graph.openSideBySide(
+      const forks = [
         graph.otherOwnersCopy("u-2", LEGACY_TEAM_SANDBOX_HOST_ID),
         graph.otherOwnersCopy("u-3", LEGACY_TEAM_SANDBOX_HOST_ID),
-      );
+      ];
+      graph.openSideBySide(forks[0], forks[1]);
       useGraph.setState({ events: [received(1, COPY_ROW.messageId)] });
       await graph.renderTask();
-      await waitFor(() =>
-        expect(screen.getAllByText(COPY_ROW.text)).toHaveLength(2),
-      );
+      for (const fork of forks) {
+        await shownIn(fork.instanceId, COPY_ROW.text);
+      }
       if (published === "no published copy") {
         act(() => {
           canvas.session.store.setState({ chatRecordHeads: {} });
@@ -247,12 +243,11 @@ describe("where a graph link lands when the chat's computer cannot serve it", ()
         id: OWNER_NODE.id,
         hostId: OWNER_NODE.hostId,
       });
-      // The read behind the tab is given time to answer.
-      await advanceLegendListTime(5_000);
-      await settleLegendList();
-      expect(tileOf(graph.frontTab()).textContent).toContain(
+      await shownIn(
+        graph.frontTab(),
         published === "a published copy" ? COPY_ROW.text : NEVER_PUBLISHED,
       );
+      await settleLegendList();
       expect(highlights).toEqual([]);
       expectOneTabAdded(before);
     },

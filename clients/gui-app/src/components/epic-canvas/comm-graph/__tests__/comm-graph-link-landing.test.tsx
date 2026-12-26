@@ -9,6 +9,7 @@ import {
   mountGraphCanvas,
   received,
   SECOND_ROW,
+  shownIn,
   START_LINK,
   tileOf,
   watchHighlights,
@@ -117,9 +118,8 @@ describe("which tab a graph link moves", () => {
       await graph.renderTask();
       await canvas.waitForCanvasHandle(live, "owner");
       graph.deliverRows(canvas.canvasStreamCallbacks[0], [liveRow]);
-      await screen.findByText(COPY_ROW.text);
-      await advanceLegendListTime(0);
-      expect(tileOf(live.instanceId).textContent).toContain(liveRow.text);
+      await shownIn(copy.instanceId, COPY_ROW.text);
+      await shownIn(live.instanceId, liveRow.text);
       const highlights = watchHighlights();
 
       await follow(MESSAGE_LINK);
@@ -141,7 +141,7 @@ describe("which tab a graph link moves", () => {
     useGraph.setState({ events: [created(1)] });
     await graph.renderTask();
     await canvas.waitForCanvasHandle(OWNER_NODE, "owner");
-    await screen.findByText(COPY_ROW.text);
+    await shownIn(fork.instanceId, COPY_ROW.text);
     const highlights = watchHighlights();
 
     await follow(START_LINK);
@@ -170,8 +170,8 @@ describe("which tab a graph link moves", () => {
     graph.openSideBySide(OWNER_NODE, fork);
     useGraph.setState({ events: [created(1)] });
     await graph.renderTask();
-    await screen.findByText(COPY_ROW.text);
     await graph.refuseLiveStream(OWNER_NODE);
+    await shownIn(fork.instanceId, COPY_ROW.text);
     await settleLegendList();
     const highlights = watchHighlights();
 

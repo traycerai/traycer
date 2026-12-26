@@ -16,7 +16,7 @@ import {
 
 import { createHash } from "node:crypto";
 import type { ReactNode } from "react";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, onTestFinished, vi } from "vitest";
 import { servingBehaviour } from "@traycer-clients/shared/cloud-chat/__tests__/__fixtures__/published-cloud-chat";
 import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -167,6 +167,11 @@ export async function expectHighlighted(
 ): Promise<void> {
   await settleLegendList();
   expect(highlightedIn(instanceId)).toContain(text);
+}
+
+/** Resolves once the tile of the tab `instanceId` shows `text`. */
+export async function shownIn(instanceId: string, text: string): Promise<void> {
+  await waitFor(() => expect(tileOf(instanceId).textContent).toContain(text));
 }
 
 /** Press a panel's link, which has to be there. */
@@ -458,7 +463,7 @@ export function mountGraphCanvas() {
         null,
       );
     });
-    await screen.findByText(COPY_ROW.text);
+    await shownIn(node.instanceId, COPY_ROW.text);
   }
 
   /** Another owner's chat under the same id, as its published copy's tab. */
