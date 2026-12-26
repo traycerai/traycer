@@ -472,7 +472,7 @@ describe("Telegram in the list of connectors", () => {
     expect(search.value).toBe("");
     expect(telegramLine()).toBe("Waiting for Telegram · Build bot");
     expect(await screen.findByText(SCAN)).toBeTruthy();
-    expect(server.sent("telegram.claim")).toHaveLength(1);
+    await waitFor(() => expect(server.sent("telegram.claim")).toHaveLength(1));
     const tileDrawn = watchForTile();
 
     // Create was pressed in Telegram, and the list is slow to count the bot.
@@ -588,6 +588,7 @@ describe("Telegram in the list of connectors", () => {
     await pickFrom(telegramTile(), /Build bot/u);
 
     expect(await screen.findByText(SCAN)).toBeTruthy();
+    await waitFor(() => expect(server.sent("telegram.claim")).toHaveLength(1));
     expect(
       server.requests
         .map((request) => request.op)
@@ -1002,7 +1003,7 @@ describe("Telegram in the list of connectors", () => {
     );
 
     expect(await screen.findByText(SCAN)).toBeTruthy();
-    expect(server.sent("telegram.claim")).toHaveLength(1);
+    await waitFor(() => expect(server.sent("telegram.claim")).toHaveLength(1));
   });
 
   it("gives up on a bot that couldn't be read on Cancel", async () => {
@@ -1075,6 +1076,6 @@ describe("Telegram in the list of connectors", () => {
     await pickFrom(telegramTile(), /Build bot/u);
 
     expect(await screen.findByText(SCAN)).toBeTruthy();
-    expect(server.sent("telegram.claim")).toHaveLength(1);
+    await waitFor(() => expect(server.sent("telegram.claim")).toHaveLength(1));
   });
 });
