@@ -1235,13 +1235,26 @@ const QUOTE_GLIDE_DURATION_MS = 350;
  *  are measured before the glide starts, for at most this many frames. */
 const QUOTE_GLIDE_MEASURE_MAX_FRAMES = 15;
 
-// When New moves to an older page the former row shrinks immediately.
+// Until its predecessor loads, a reply may open the day. Land the
+// message itself at the usual offset with that heading above it.
+function dayHeadingMayMove(
+  request: PendingScrollRequestLanding,
+  courierSkin: boolean,
+  glide: boolean,
+  previous: TranscriptListRow | undefined,
+): boolean {
+  return (
+    courierSkin &&
+    !glide &&
+    request.kind === "message" &&
+    previous?.kind === "placeholder"
+  );
+}
+
+// When New or a day heading moves to an older page the former row shrinks.
 // Legend List defers web shrink measurements by a frame, leaving a gap
 // below that row. Publish its new size in this same layout pass.
-function measureFormerUnreadRow(
-  list: LegendListRef | null,
-  key: string,
-): boolean {
+function measureDividerRow(list: LegendListRef | null, key: string): boolean {
   if (!list) return false;
   const state = list.getState();
   const index = state.indexByKey(key);
@@ -7430,9 +7443,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // The day heading and New can leave this reply before its landing
       // settles. Keep the body at the same position through a retry.
       let boundary: SavedCourierAnchorBodyInset | null = null;
+      const pendingDay = dayHeadingMayMove(
+        request,
+        courierSkin,
+        glide,
+        listRowsRef.current[initialIndex - 1],
+      );
       const viewOffset = (): number => {
-        if (request.kind === "message")
-          return CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX;
+        if (request.kind === "message") {
+          const offset = CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX;
+          if (!pendingDay) return offset;
+          const row = queryMountedChatRowRoot(scrollNode, landingRow().rowKey);
+          const heading = row?.querySelector("[data-courier-day-heading]");
+          return offset - (heading?.getBoundingClientRect().height ?? 0);
+        }
         const { rowKey } = landingRow();
         const row = queryMountedChatRowRoot(scrollNode, rowKey);
         const divider = row?.querySelector<HTMLElement>(
@@ -7806,13 +7830,14 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         onDividerLayout: (key, mounted) => {
           if (
             landingFinished ||
-            request.source !== "new-line" ||
+            (request.source !== "new-line" && !pendingDay) ||
             anchorUserScrollGenerationRef.current !== generationAtIssue ||
             (boundary !== null && boundary.key !== key)
           )
             return;
           const { rowKey, index } = landingRow();
           if (rowKey !== key || index === undefined) return;
+          if (pendingDay) measureDividerRow(list, key);
           // Measuring the neighbours can move the list again after React
           // layout. Only watch this jump's row until navigation settles.
           if (mounted && courierSkin) {
@@ -8690,7 +8715,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (
         (previous.rowKey !== rowKey ||
           previous.hasDayHeading !== unreadLine.hasDayHeading) &&
-        measureFormerUnreadRow(chatTimelineRef.current, previous.rowKey)
+        measureDividerRow(chatTimelineRef.current, previous.rowKey)
       ) {
         activeNavigationSettleCleanupRef.current?.onDividerLayout?.(
           previous.rowKey,
@@ -10102,7 +10127,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (row) {
         firstRowMount.current?.(row);
         const pending = pendingScrollRequestLandingRef.current;
-        if (pending?.unread && pending.messageId === messageId) {
+        if (pending?.messageId === messageId) {
           const target = row.querySelector<HTMLElement>("[data-row-key]");
           if (target?.dataset.rowKey)
             activeNavigationSettleCleanupRef.current?.onDividerLayout?.(
