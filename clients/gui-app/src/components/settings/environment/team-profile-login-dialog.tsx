@@ -107,7 +107,7 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
   const tooOld = teamComputerTooOld({ client, startVersion, awaitVersion });
   const canRead = canManage && !tooOld;
   const records = useTeamProviderSignInRead(props.environmentId, canRead);
-  const readingRecords = canRead && (records.isIdle || records.isPending);
+  const readingRecords = canRead && records.isPending;
   const refusalReason = teamLoginRefusal({
     tooOld,
     canManage,
