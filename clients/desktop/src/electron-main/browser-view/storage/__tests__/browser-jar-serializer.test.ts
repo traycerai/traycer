@@ -328,7 +328,7 @@ describe("BrowserJarSerializer.readBehindBarrier", () => {
   });
 
   it.each([
-    { waitMs: null, readBy: 2_000 },
+    { waitMs: null, readBy: 10_000 },
     { waitMs: 1_000, readBy: 500 },
   ])(
     "reads after $readBy ms at the latest behind a site's work that never ends, given $waitMs",

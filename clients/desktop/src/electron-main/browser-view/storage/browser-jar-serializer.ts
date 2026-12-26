@@ -79,7 +79,7 @@ export const BARRIER_ACTION_TIMEOUT_MS = 30_000;
 export const BARRIER_SETTLE_GRACE_MS = BARRIER_ACTION_TIMEOUT_MS;
 
 /** How long a whole-jar read waits for the single-site work ahead of it. */
-const SITE_WORK_WAIT_MS = 2_000;
+const SITE_WORK_WAIT_MS = 10_000;
 
 export class BrowserJarSerializer {
   /**
@@ -122,7 +122,7 @@ export class BrowserJarSerializer {
    *
    * The per-site work: a home offers its sign-ins and then asks for the jar.
    * Read before those cookies are written, the jar says they are gone, and
-   * the home drops them. The wait for it is short, and under a `waitMs` at
+   * the home drops them. The wait for it is bounded, and under a `waitMs` at
    * most half of what the gate left: a write that never ends must not cost the
    * read, nor a quit its capture.
    */
