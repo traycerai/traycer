@@ -44,6 +44,7 @@ import type {
 import {
   BROWSER_SCREENCAST_PINCH_SPAN_MINOR,
   BROWSER_SCREENCAST_RELAY_HANDOFF_MINOR,
+  BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR,
   BROWSER_SCREENCAST_VIDEO_MARK_MINOR,
   browserScreencastV26,
   type BrowserScreencastServerFrame,
@@ -278,12 +279,13 @@ function emitLogicalViewport(
   dpr: number,
 ): void {
   act(() => {
+    const minor = liveStream().negotiatedSchemaVersion?.minor ?? 0;
     liveStream().emit(
       {
         kind: "viewportEpoch",
         hasBinaryPayload: false,
         epoch,
-        ...(liveStream().negotiatedSchemaVersion?.minor === 16
+        ...(minor >= BROWSER_SCREENCAST_TOUCH_PICTURE_MINOR
           ? { touchPictures: "video" }
           : {}),
         logicalViewport: { width, height, dpr },
