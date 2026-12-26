@@ -6,7 +6,10 @@ import {
 } from "react";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
-import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
+import {
+  confirmedLevelArtifact,
+  confirmedLevelArtifacts,
+} from "@/stores/epics/artifact-index/artifact-index-store";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
@@ -41,20 +44,22 @@ function openingOn(
   session: ArtifactIndexSession,
   artifactId: string,
   fromRow: boolean,
+  rowBaseline: LaneWriteBaseline | undefined,
 ): Opening {
   const state = session.store.getState();
   const pin = readArtifactPin(session, artifactId, "row");
   const pinned = pin.state === "live" ? pin.row.artifact : null;
   const confirmed = session.pinAnswerConfirmed(artifactId) ? pinned : null;
-  const listed = listedArtifactsOf(state, artifactId).at(0) ?? null;
+  const listed = confirmedLevelArtifact(state, artifactId);
   const known = fromRow ? (listed ?? confirmed) : (confirmed ?? listed);
+  const openedOn = rowBaseline ?? (known === null ? null : baselineOf(known));
   return {
     open: true,
     session,
     epoch: state.authorityEpoch,
     // A tab draws its pin whether or not it is confirmed. A row does not.
-    identity: known ?? (fromRow ? null : pinned),
-    openedOn: known === null ? null : baselineOf(known),
+    identity: openedOn?.identity ?? (fromRow ? null : pinned),
+    openedOn,
   };
 }
 
@@ -85,11 +90,13 @@ function useListedAsAnother(
 ): boolean {
   const read = useCallback(() => {
     if (session === null || identity === null) return false;
-    const listed = listedArtifactsOf(session.store.getState(), artifactId);
-    return (
-      listed.length > 0 &&
-      !listed.some((artifact) => sameLaneIdentity(identity, artifact))
-    );
+    let listed = false;
+    for (const artifact of confirmedLevelArtifacts(session.store.getState())) {
+      if (artifact.id !== artifactId) continue;
+      if (sameLaneIdentity(identity, artifact)) return false;
+      listed = true;
+    }
+    return listed;
   }, [session, artifactId, identity]);
   return useSyncExternalStore(
     session?.store.subscribe ?? NO_SUBSCRIPTION,
@@ -143,6 +150,8 @@ export function useOpenedArtifact(args: {
   readonly nodeId: string;
   /** A list row opened it, and names the artifact ahead of its pin. */
   readonly fromRow: boolean;
+  /** The creation and title from a current result outside the held levels. */
+  readonly rowBaseline?: LaneWriteBaseline;
   readonly open: boolean;
   readonly onEnded: () => void;
 }): {
@@ -162,7 +171,7 @@ export function useOpenedArtifact(args: {
   const { session, nodeId, fromRow, open, onEnded } = args;
   const begin = (): Opening =>
     open && session !== null
-      ? openingOn(session, nodeId, fromRow)
+      ? openingOn(session, nodeId, fromRow, args.rowBaseline)
       : { open, session, epoch: null, identity: null, openedOn: null };
   const [opening, setOpening] = useState<Opening>(begin);
   const { identity, openedOn } = opening;

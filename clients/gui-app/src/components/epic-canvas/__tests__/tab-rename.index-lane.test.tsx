@@ -422,6 +422,52 @@ afterEach(() => {
 });
 
 describe("renaming an artifact from a tab while its level is held", () => {
+  it("keeps a tab Rename after a pre-hold watch answers with a replacement during the hold", async () => {
+    const computer = holdRenames();
+    const input = await startEditing(desktop);
+    const session = activeIndex();
+    if (session === null) throw new Error("expected the index session");
+    const previousConfirmation = session.store.getState().indexConfirmations;
+    rig.lane.mode = "queued";
+    act(() => {
+      session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    });
+    await waitFor(() =>
+      expect(rig.lane.session.queued.map((frame) => frame.kind)).toContain(
+        "watch",
+      ),
+    );
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    expect(activeIndex()).toBeNull();
+    act(() => {
+      rig.lane.remove([markerOf("a-1")]);
+      rig.lane.upsert([rowEntry("a-1", 2)]);
+      const { session: subscription } = rig.lane;
+      for (const frame of subscription.queued.splice(0)) {
+        if (frame.kind === "watch") rig.lane.answer(subscription, frame);
+        else subscription.queued.push(frame);
+      }
+    });
+
+    expect(session.store.getState().indexConfirmed).toBe(false);
+    expect(
+      listedArtifactsOf(session.store.getState(), "a-1").map(
+        (artifact) => artifact.createdAt,
+      ),
+    ).toEqual([2]);
+    expect(desktop.input()).toBe(input);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    await waitFor(() => expect(activeIndex()).toBe(session));
+    expect(session.store.getState().indexConfirmations).toBe(
+      previousConfirmation + 1,
+    );
+    expect(session.pinAnswerConfirmed("a-1")).toBe(false);
+    expect(desktop.input()?.getAttribute("value")).toBe("Local draft");
+    expect(computer.sent).toEqual([]);
+  });
+
   it("closes as soon as a current row is another creation, with the pin still silent, and sends nothing", async () => {
     const computer = holdRenames();
     const input = await startEditing(desktop);

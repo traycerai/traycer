@@ -561,6 +561,66 @@ describe("the phone's Rename on an artifact row", () => {
     },
   );
 
+  it("does not send a confirmed Type result's queued rename to a replacement that answers its first pin", async () => {
+    holder.search = INACTIVE_SEARCH;
+    typeFilterFinds();
+    const computer = holdRenames();
+    await enabledRow();
+    const session = indexSession();
+    expect(listedArtifactsOf(session.store.getState(), TARGET)).toEqual([]);
+
+    const other = { epicId: EPIC_ID, artifactId: "p-1", title: "Other" };
+    act(() => {
+      void task?.store.getState().enqueueWriteCommand({
+        kind: "rename-artifact",
+        artifactId: "p-1",
+        title: "Other",
+      });
+    });
+    await waitFor(() => expect(computer.sent).toEqual([other]));
+
+    rig.lane.mode = "queued";
+    const input = await openRename();
+    expect(input).toHaveProperty("value", "Far ticket");
+    fireEvent.change(input, { target: { value: "Local draft" } });
+    expect(session.pinAnswerConfirmed(TARGET)).toBe(false);
+    await waitFor(() => expect(isDisabled(save())).toBe(false));
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(
+        task?.store.getState().writeCommands.map((command) => command.state),
+      ).toEqual(["pending", "pending"]),
+    );
+
+    act(() => {
+      rig.lane.remove([markerOf(TARGET)]);
+      rig.lane.upsert([
+        entryOf(TARGET, {
+          kind: "ticket",
+          title: "Far ticket",
+          parentId: "p-1",
+          createdAt: 2,
+        }),
+      ]);
+      rig.lane.mode = "sync";
+      rig.lane.flush();
+    });
+    await waitFor(() => expect(session.pinAnswerConfirmed(TARGET)).toBe(true));
+    expect(session.store.getState().pins[TARGET]?.answer).toMatchObject({
+      state: "live",
+      row: { artifact: { createdAt: 2 } },
+    });
+    expect(computer.sent).toEqual([other]);
+
+    act(() => computer.reply("updated"));
+    await waitFor(() => {
+      const tail = task?.store.getState().writeCommands.at(-1);
+      expect(tail?.intent).toMatchObject({ artifactId: TARGET });
+      expect(tail?.state !== "pending" || computer.sent.length > 1).toBe(true);
+    });
+    expect(computer.sent).toEqual([other]);
+  });
+
   it("takes a draft and saves it once while the row's pin is unanswered", async () => {
     const wire = vi.spyOn(MockHostMessenger.prototype, "request");
     await enabledRow();

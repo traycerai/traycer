@@ -323,6 +323,30 @@ describe("a rename that says what its editor opened on", () => {
     start.cancel();
   });
 
+  it("keeps the editor's title when the level answered during a hold", () => {
+    const rig = openRig([entryOf(ARTIFACT, { title: "listed" })]);
+    rig.lane.mode = "queued";
+    rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    rig.settle();
+    rig.lane.setIndexConfirmed(false);
+    rig.settle();
+    for (const frame of rig.lane.session.queued.splice(0)) {
+      if (frame.kind === "watch") rig.lane.answer(rig.lane.session, frame);
+      else rig.lane.session.queued.push(frame);
+    }
+    rig.settle();
+    rig.lane.setIndexConfirmed(true);
+    rig.settle();
+    expect(rig.port.indexConfirmed()).toBe(true);
+    expect(rig.port.answerConfirmed(ARTIFACT)).toBe(false);
+    expect(rig.port.listedArtifact(ARTIFACT)?.title).toBe("listed");
+
+    const start = begin(rig.overlay, renameFrom(OPENED));
+
+    expect(start.baseline).toEqual(OPENED);
+    start.cancel();
+  });
+
   it("takes the pin's title once that answer is confirmed", () => {
     const rig = openRig([entryOf(ARTIFACT, { title: "base" })]);
     rig.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
@@ -1412,6 +1436,7 @@ describe("the child counts a move in flight shifts", () => {
         read: () => ({ state: "live", kind: "spec" }),
         pinnedRow: () => null,
         listedArtifact: (id) => (id === "q" ? destination : row),
+        confirmedListedArtifact: (id) => (id === "q" ? destination : row),
         listedUnder: () => listed,
         authorityEpoch: () => "authority",
         indexConfirmed: () => true,

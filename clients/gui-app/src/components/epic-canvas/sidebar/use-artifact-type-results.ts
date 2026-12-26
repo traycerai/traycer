@@ -42,6 +42,7 @@ export interface ArtifactTypeHit {
   readonly artifactId: string;
   readonly kind: EpicArtifactKind;
   readonly title: string;
+  readonly createdAt: number;
   readonly breadcrumb: readonly string[];
   readonly ancestors: readonly EpicIndexAncestor[] | null;
   readonly status: number | null;
@@ -198,6 +199,7 @@ export function useArtifactTypeResults({
             artifactId: artifact.id,
             kind: artifact.kind,
             title: artifact.title,
+            createdAt: artifact.createdAt,
             breadcrumb: ancestors.map((step) =>
               step.step === "folder"
                 ? step.name
@@ -445,6 +447,7 @@ function projectPage(
         artifactId: id,
         kind: artifact.kind,
         title: artifact.title,
+        createdAt: artifact.createdAt,
         breadcrumb: projectedBreadcrumb(artifact, artifacts),
         ancestors: null,
         status: artifact.status,

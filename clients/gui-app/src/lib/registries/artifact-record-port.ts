@@ -1,6 +1,7 @@
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
+  confirmedLevelArtifact,
   indexPinOf,
   isHeldRangeCurrent,
   type ArtifactIndexState,
@@ -127,6 +128,12 @@ export function createArtifactRecordPort(
       return session === null
         ? null
         : (listedArtifactsOf(session.store.getState(), artifactId)[0] ?? null);
+    },
+    confirmedListedArtifact(artifactId) {
+      const session = laneSession();
+      return session === null
+        ? null
+        : confirmedLevelArtifact(session.store.getState(), artifactId);
     },
     listedUnder(artifactId, parentId, identity) {
       const session = laneSession();

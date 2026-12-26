@@ -55,6 +55,7 @@ import { displayTitle } from "@/lib/display-title";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   useArtifactIndexDisplaySession,
@@ -311,6 +312,7 @@ function IndexedSwitcherArtifacts(
 
   const renderHit = (
     hit: Pick<ArtifactTypeHit, "artifactId" | "kind" | "title" | "status">,
+    rowBaseline: LaneWriteBaseline | undefined,
   ) => (
     <IndexedSwitcherArtifactRow
       key={hit.artifactId}
@@ -328,14 +330,25 @@ function IndexedSwitcherArtifacts(
       openDisabled={openDisabled || searchQuery !== debouncedQuery}
       pressOpensMenu={props.pressOpensMenu}
       // The index answers a Type result's title. It does not answer a search.
-      nameUnconfirmed={!typeActive || !page.resultsAnswered}
+      nameUnconfirmed={rowBaseline === undefined}
+      rowBaseline={rowBaseline}
     />
   );
   if (typeActive) {
     return (
       <ArtifactTypePage page={page}>
         <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1 pb-safe-bottom">
-          {page.results.map(renderHit)}
+          {page.results.map((hit) =>
+            renderHit(
+              hit,
+              page.resultsAnswered
+                ? {
+                    identity: { kind: hit.kind, createdAt: hit.createdAt },
+                    value: hit.title,
+                  }
+                : undefined,
+            ),
+          )}
         </div>
       </ArtifactTypePage>
     );
@@ -355,7 +368,7 @@ function IndexedSwitcherArtifacts(
   const hits = search.results;
   return (
     <SwitcherArtifactSearchResults search={search} resultCount={hits.length}>
-      {hits.map(renderHit)}
+      {hits.map((hit) => renderHit(hit, undefined))}
     </SwitcherArtifactSearchResults>
   );
 }
@@ -1148,6 +1161,7 @@ interface SwitcherArtifactRowProps {
   readonly openDisabled: boolean;
   readonly pressOpensMenu: boolean;
   readonly nameUnconfirmed?: boolean;
+  readonly rowBaseline?: LaneWriteBaseline;
 }
 
 function SwitcherArtifactRow(props: SwitcherArtifactRowProps) {
@@ -1199,6 +1213,7 @@ function SwitcherArtifactRow(props: SwitcherArtifactRowProps) {
                 nodeId={record.id}
                 name={record.name}
                 nameUnconfirmed={props.nameUnconfirmed}
+                rowBaseline={props.rowBaseline}
                 pressHandle={pressOpensMenu ? menuRef : null}
               />
             }

@@ -430,27 +430,33 @@ export function isHeldRangeCurrent(
   return range.revision === level.revision;
 }
 
-/**
- * The held row the index answered for `artifactId` in its present
- * confirmation, at its level's latest revision, or `null` with none.
- */
-export function confirmedLevelArtifact(
+/** Artifact rows answered at the latest revision in the present confirmation. */
+export function* confirmedLevelArtifacts(
   state: ArtifactIndexState,
-  artifactId: string,
-): EpicIndexArtifact | null {
-  if (!state.indexConfirmed) return null;
+): Generator<EpicIndexArtifact> {
+  const confirmation = presentConfirmation(state);
+  if (confirmation === null) return;
   for (const level of Object.values(state.levels)) {
     for (const range of level.ranges) {
       if (
-        range.answeredUnder !== state.indexConfirmations ||
+        range.answeredUnder !== confirmation ||
         !isHeldRangeCurrent(level, range)
       )
         continue;
       for (const row of range.rows) {
-        if (row.row === "artifact" && row.artifact.id === artifactId)
-          return row.artifact;
+        if (row.row === "artifact") yield row.artifact;
       }
     }
+  }
+}
+
+/** The first level answer for an artifact in the present confirmation. */
+export function confirmedLevelArtifact(
+  state: ArtifactIndexState,
+  artifactId: string,
+): EpicIndexArtifact | null {
+  for (const artifact of confirmedLevelArtifacts(state)) {
+    if (artifact.id === artifactId) return artifact;
   }
   return null;
 }

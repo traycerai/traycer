@@ -87,6 +87,7 @@ import {
 } from "@/stores/epics/canvas/canvas-selectors";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
 interface SwitcherRowActionsProps {
   readonly epicId: string;
@@ -97,6 +98,7 @@ interface SwitcherRowActionsProps {
   readonly name: string;
   /** Set unless the row knows the index answered `name` in its present confirmation. */
   readonly nameUnconfirmed?: boolean;
+  readonly rowBaseline?: LaneWriteBaseline;
   /**
    * Set where the row's own long press opens the menu (`SwitcherRowMenuPress`):
    * the row opens it through this, and no "…" is drawn. `null` draws the "…".
@@ -453,6 +455,7 @@ function SwitcherRowActionsBody(
     session: laneDeleteSession,
     nodeId,
     fromRow: true,
+    rowBaseline: props.rowBaseline,
     open: renameOpen || renameSent,
     onEnded: closeRename,
   });

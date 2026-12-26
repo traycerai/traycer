@@ -890,12 +890,13 @@ export function createLaneWriteOverlay(
   ): EpicIndexArtifact | null {
     const { artifactId } = intent;
     const pinned = records.pinnedRow(artifactId)?.artifact ?? null;
-    const listed = records.listedArtifact(artifactId);
-    if (openedOn === undefined) return pinned ?? listed;
+    if (openedOn === undefined)
+      return pinned ?? records.listedArtifact(artifactId);
     if (openedOn === null) return null;
     const isOpened = (row: EpicIndexArtifact | null): boolean =>
       row !== null && sameLaneIdentity(row, openedOn.identity);
     if (records.answerConfirmed(artifactId) && isOpened(pinned)) return pinned;
+    const listed = records.confirmedListedArtifact(artifactId);
     return isOpened(listed) ? listed : null;
   }
 

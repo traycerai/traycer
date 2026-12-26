@@ -4,7 +4,7 @@ import type {
   ArtifactIndexSession,
   ArtifactPinOutcome,
 } from "@/stores/epics/artifact-index/artifact-index-session";
-import { isHeldRangeCurrent } from "@/stores/epics/artifact-index/artifact-index-store";
+import { confirmedLevelArtifacts } from "@/stores/epics/artifact-index/artifact-index-store";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { sameLaneIdentity } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { useEpicIndexConfirmation } from "./use-epic-index-question";
@@ -33,15 +33,8 @@ export function knownDeleteRows(
     if (row !== null) known.set(artifactId, row);
   }
   if (known.size === wanted.size) return known;
-  for (const level of Object.values(session.store.getState().levels)) {
-    for (const range of level.ranges) {
-      if (!isHeldRangeCurrent(level, range)) continue;
-      for (const row of range.rows) {
-        if (row.row !== "artifact") continue;
-        const { id } = row.artifact;
-        if (wanted.has(id) && !known.has(id)) known.set(id, row.artifact);
-      }
-    }
+  for (const row of confirmedLevelArtifacts(session.store.getState())) {
+    if (wanted.has(row.id) && !known.has(row.id)) known.set(row.id, row);
   }
   return known;
 }

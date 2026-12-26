@@ -42,6 +42,10 @@ export interface ArtifactRecordPort {
    * none does or the handle reads its projection.
    */
   readonly listedArtifact: (artifactId: string) => EpicIndexArtifact | null;
+  /** The held level's answer in the present confirmation. */
+  readonly confirmedListedArtifact: (
+    artifactId: string,
+  ) => EpicIndexArtifact | null;
   /**
    * Whether a current range of a held level lists the artifact `identity`
    * names, not another under its id, under this parent; `false` where the
