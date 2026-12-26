@@ -143,7 +143,7 @@ describe("Group by", () => {
     expect(headingIsOpen("acme/skills")).toBe(true);
   });
 
-  it("puts them under their mode, and under on or off, where Traycer's that are off stand too", async () => {
+  it("puts them under their mode, as Filter counts them, and under on or off, where Traycer's that are off stand too", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       { ...skill("gamma", [WHOLE_ENVIRONMENT], 5), mode: "frozen" },
@@ -157,14 +157,17 @@ describe("Group by", () => {
     const user = userEvent.setup();
     await findListRow("gamma");
 
+    // Traycer's are on the mode of a skill the app updates.
+    const filter = await openFilter(user);
+    expect(box(filter, "Auto-update").textContent).toBe("Auto-update2");
+    await user.keyboard("{Escape}");
+
     await groupBy(user, "Mode");
     await waitFor(() => {
       expect(heading("Frozen").textContent).toBe("Frozen1");
     });
     expect(heading("Self-evolving").textContent).toBe("Self-evolving1");
-    expect(heading("Updates with the app").textContent).toBe(
-      "Updates with the app2",
-    );
+    expect(heading("Auto-update").textContent).toBe("Auto-update2");
 
     await groupBy(user, "On or off");
     await waitFor(() => {

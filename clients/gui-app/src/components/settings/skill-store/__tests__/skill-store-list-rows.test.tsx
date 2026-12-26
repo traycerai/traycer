@@ -91,9 +91,10 @@ describe("the list's rows", () => {
       "Self-evolving",
     );
     expect(within(traycers).getByText("Traycer")).toBeTruthy();
-    // They follow the app, so there is no mode to pick.
-    expect(within(traycers).getByText("Updates with the app")).toBeTruthy();
+    // The app updates them, so there is no mode to pick.
+    const mode = within(traycers).getByText("Auto-update");
     expect(within(traycers).queryByRole("combobox")).toBeNull();
+    expect(await tooltipOf(mode)).toBe("Updates with the app.");
   });
 
   it("name at most two places and then …, say them all with their kind on hover and to a screen reader, and mark a bot with the plain sign", async () => {

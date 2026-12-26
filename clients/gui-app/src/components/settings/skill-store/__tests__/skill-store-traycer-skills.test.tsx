@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
 import {
   RELEASE_BOT,
   TEAM_OWNER,
@@ -96,8 +97,8 @@ describe("Traycer's skills on the Skills page", () => {
       for (const name of ["traycer-debate", "traycer-housekeeping"]) {
         const row = within(await findListRow(name));
         expect(row.getByText("Traycer")).toBeTruthy();
-        // In place of a mode.
-        expect(row.getByText("Updates with the app")).toBeTruthy();
+        // The mode of a skill the app updates.
+        expect(row.getByText(skillModeLabel("auto_update"))).toBeTruthy();
       }
       const list = screen.getByRole("tabpanel", { name: /^Shared/ });
       expect(within(list).queryByText(/computer|online/i)).toBeNull();
