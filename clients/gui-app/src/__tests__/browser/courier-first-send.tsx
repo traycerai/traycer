@@ -63,6 +63,7 @@ import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-s
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import "@/lib/theme-applier";
 import "@/index.css";
+import { enableTestCalls, measuredReply } from "./first-send-calls";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
@@ -395,20 +396,7 @@ function applyBotRecord(): void {
   SESSION.store.getState().applyChatRecords(rows, null);
 }
 
-if (CALL) {
-  const voice = useVoiceSessionStore.getState;
-  useVoiceSessionStore.setState({
-    availability: "live",
-    driver: {
-      start: (target, title) => {
-        voice().sessionConnecting(target, title);
-        useVoiceSessionStore.setState({ phase: "live" });
-      },
-      end: () => voice().sessionEnded(null),
-      setMuted: (muted) => voice().setMuted(muted),
-    },
-  });
-}
+if (CALL) enableTestCalls();
 
 const HANDOFF_SCOPE = { hostId: HOST_ID, userId: OWNER_ID, epicId: EPIC_ID };
 
@@ -786,9 +774,10 @@ window.__firstSendProbe = {
       { length: lineCount },
       (_unused, index) => `Reply line ${String(index + 1)}`,
     ).join("\n");
+    const reply = CALL ? measuredReply : bubbleReply;
     transcript = [
       userMessage(PROMPT_ID, PROMPT_TEXT, BASE_AT),
-      bubbleReply(REPLY_ID, lines, BASE_AT + 10),
+      reply(REPLY_ID, lines, BASE_AT + 10),
     ];
     if (liveCallbacks !== null) sendSnapshot(liveCallbacks, lineCount < 3);
   },

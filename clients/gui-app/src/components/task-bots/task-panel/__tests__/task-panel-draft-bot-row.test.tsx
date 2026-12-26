@@ -245,6 +245,30 @@ describe("a New bot tab's row in the Bots list", () => {
     expect(draftRow().dataset.chatId).toBe(draft.chatId);
   });
 
+  it.each([
+    { hostId: "another-host" },
+    { userId: "another-person" },
+    { epicId: "another-task" },
+  ])("ignores a sent draft outside the row's scope (%o)", async (other) => {
+    mountPanel([]);
+    const draft = await createDraft({});
+    openDraftTab(draft);
+    send(draft);
+    const sent = useInitialChatHandoffStore.getState().sentDrafts.get(draft.id);
+    if (!sent) throw new Error("expected the sent draft");
+    act(() => {
+      useInitialChatHandoffStore.setState({
+        sentDrafts: new Map([[draft.id, { ...sent, ...other }]]),
+      });
+    });
+    recordArrives(draft.chatId);
+    expect(
+      screen
+        .getAllByTestId("task-panel-bot-row")
+        .some((row) => row.classList.contains("bg-foreground/6")),
+    ).toBe(false);
+  });
+
   it("reads Draft again when the send fails", async () => {
     mountPanel([]);
     const draft = await createDraft({});
