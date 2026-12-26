@@ -26,35 +26,52 @@ export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   readonly startedByViewer: boolean;
   readonly closedLine: string | null;
   readonly teamName: string | null;
+  readonly retryPersonal: (() => void) | null;
   readonly personalEnvironmentId: string | null;
   readonly askedBy: string | null;
   readonly expiresAt: number | null;
 } {
   const viewerId = useCloudChatViewerId();
   const read = useTaskMoveQuery(target.taskId, true);
-  const environments = useEnvironmentListQuery(true).data?.environments ?? [];
   const move = requestMoveOf(read.data, target.moveId);
   const fromId = move?.from.kind === "team" ? move.from.environmentId : null;
-  const team = environments.find(
-    (environment) => environment.environmentId === fromId,
-  );
+  const destination = useHandoffEnvironments(fromId);
   const members = useEnvironmentMembersList(fromId, fromId !== null).members;
   const startedByViewer = startedBy(move, viewerId);
   const closedLine = acceptClosedLine(read.data, move, viewerId, {
     failed: readGaveUp(read),
-    teamName: team?.label ?? null,
+    teamName: destination.teamName,
   });
-  const personal = environments.find(
-    (environment) => environment.kind === "personal",
-  );
   const open = move?.state === "requested" && closedLine === null;
   return {
     checking: !open && closedLine === null && !startedByViewer,
     startedByViewer,
     closedLine,
-    teamName: team?.label ?? null,
-    personalEnvironmentId: personal?.environmentId ?? null,
+    ...destination,
     ...askedOf(move, members),
+  };
+}
+
+function useHandoffEnvironments(fromId: string | null) {
+  const directory = useEnvironmentListQuery(true);
+  const environments = directory.data?.environments ?? [];
+  const team = environments.find(
+    (environment) => environment.environmentId === fromId,
+  );
+  const personal = environments.find(
+    (environment) => environment.kind === "personal",
+  );
+  return {
+    teamName: team?.label ?? null,
+    retryPersonal:
+      personal === undefined &&
+      !directory.isFetching &&
+      (directory.isError || directory.isSuccess)
+        ? () => {
+            void directory.refetch();
+          }
+        : null,
+    personalEnvironmentId: personal?.environmentId ?? null,
   };
 }
 

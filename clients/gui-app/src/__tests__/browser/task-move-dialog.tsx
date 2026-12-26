@@ -828,6 +828,7 @@ function RequestFixture(): ReactElement {
             expiresAt: REQUEST_EXPIRES_AT,
             declining: false,
             onDecline: NO_OP,
+            retryPersonal: null,
           }}
           overview={acceptOverview}
           rechecking={false}
@@ -914,6 +915,7 @@ function OverviewFixture(): ReactElement {
                       expiresAt: REQUEST_EXPIRES_AT,
                       declining: false,
                       onDecline: NO_OP,
+                      retryPersonal: null,
                     }
                   : {
                       kind: "direct",

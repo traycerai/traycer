@@ -16,6 +16,8 @@ const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   loading: false,
   personalAvailable: true,
+  directoryFailed: false,
+  retry: vi.fn(),
   declineGate: null as Promise<void> | null,
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -37,30 +39,34 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
 }));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
-    data: {
-      environments: [
-        {
-          environmentId: "env-acme",
-          ownerKind: "organization",
-          kind: "team",
-          ownerId: "team-acme",
-          effectiveRole: "admin",
-          label: "Acme Platform",
+    isError: harness.directoryFailed,
+    refetch: harness.retry,
+    data: harness.directoryFailed
+      ? undefined
+      : {
+          environments: [
+            {
+              environmentId: "env-acme",
+              ownerKind: "organization",
+              kind: "team",
+              ownerId: "team-acme",
+              effectiveRole: "admin",
+              label: "Acme Platform",
+            },
+            ...(harness.personalAvailable
+              ? [
+                  {
+                    environmentId: "env-personal",
+                    ownerKind: "user",
+                    kind: "personal",
+                    ownerId: "user-me",
+                    effectiveRole: "owner",
+                    label: "Personal",
+                  },
+                ]
+              : []),
+          ],
         },
-        ...(harness.personalAvailable
-          ? [
-              {
-                environmentId: "env-personal",
-                ownerKind: "user",
-                kind: "personal",
-                ownerId: "user-me",
-                effectiveRole: "owner",
-                label: "Personal",
-              },
-            ]
-          : []),
-      ],
-    },
   }),
 }));
 vi.mock("@/hooks/environment/use-environment-members-list", () => ({
@@ -133,6 +139,8 @@ function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
 beforeEach(() => {
   harness.loading = false;
   harness.personalAvailable = true;
+  harness.directoryFailed = false;
+  harness.retry.mockClear();
   harness.declineGate = null;
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
@@ -229,6 +237,20 @@ describe("task move request acceptance", () => {
     const decline = await screen.findByRole("button", { name: "Decline" });
     expect(decline).toHaveProperty("disabled", false);
     await user.click(decline);
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+  });
+
+  it("lets the recipient retry a failed directory read or decline without accepting", async () => {
+    harness.directoryFailed = true;
+    const user = userEvent.setup();
+    mountAccept();
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    expect(
+      screen.getByRole("button", { name: "Accept and move" }),
+    ).toHaveProperty("disabled", true);
+    await user.click(retry);
+    expect(harness.retry).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "Decline" }));
     await waitFor(() => expect(calls("decline")).toHaveLength(1));
   });
 

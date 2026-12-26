@@ -321,6 +321,7 @@ function TaskMoveAcceptDialog(props: {
         mode={{
           kind: "accept",
           fromTeamName: request.teamName,
+          retryPersonal: request.retryPersonal,
           askedBy: request.askedBy,
           expiresAt: request.expiresAt,
           declining: decline.isPending,
@@ -379,6 +380,7 @@ function reviewModeOf(
     return {
       kind: "accept",
       fromTeamName: acceptContext.fromTeamName,
+      retryPersonal: null,
       askedBy: acceptContext.askedBy,
       expiresAt: acceptContext.expiresAt,
       declining: acceptContext.declining,

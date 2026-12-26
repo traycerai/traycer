@@ -79,6 +79,7 @@ export type TaskMoveReviewMode =
       readonly fromTeamName: string | null;
       readonly askedBy: string | null;
       readonly expiresAt: number | null;
+      readonly retryPersonal: (() => void) | null;
       readonly declining: boolean;
       readonly onDecline: () => void;
     };
@@ -122,20 +123,7 @@ export function TaskMoveOverviewView(props: {
         data-testid="task-move-overview"
       >
         {overview === null ? (
-          <p
-            className="flex items-center gap-2 text-muted-foreground"
-            data-testid="task-move-checking"
-          >
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-              tone="muted"
-            />
-            {mode.kind === "accept"
-              ? "Checking your computers and setup"
-              : "Checking bots and setup"}
-          </p>
+          <PendingOverview mode={mode} busy={busy} />
         ) : (
           <OverviewBody
             overview={overview}
@@ -237,6 +225,47 @@ function reviewHeaderOf(
     title: `Move “${taskTitle}” to ${mode.teamName}?`,
     description: `${mode.teamName} will own and pay for this task. Local folders stay on ${folderWhere}.`,
   };
+}
+
+function PendingOverview({
+  mode,
+  busy,
+}: {
+  readonly mode: TaskMoveReviewMode;
+  readonly busy: boolean;
+}): ReactNode {
+  if (mode.kind === "accept" && mode.retryPersonal !== null) {
+    return (
+      <div className="flex items-center justify-between gap-3">
+        <p role="alert">Couldn’t load your personal computers.</p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={busy}
+          onClick={mode.retryPersonal}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <p
+      className="flex items-center gap-2 text-muted-foreground"
+      data-testid="task-move-checking"
+    >
+      <AgentSpinningDots
+        className={undefined}
+        testId={undefined}
+        variant={undefined}
+        tone="muted"
+      />
+      {mode.kind === "accept"
+        ? "Checking your computers and setup"
+        : "Checking bots and setup"}
+    </p>
+  );
 }
 
 function choicesLeftWords(overview: MoveOverview | null): string | null {
