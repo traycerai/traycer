@@ -64,13 +64,15 @@ describe("isUnreadLineSeen", () => {
     expect(isUnreadLineSeen(lineAt(showing, "b", second), detailed)).toBe(true);
   });
 
-  it("goes by the send times while a closed fold hides a reply's row", () => {
+  it.each([
+    { name: "a closed fold hides the seen reply's row", hidden: first },
+    { name: "both are of one row", hidden: { ...first, rowKey: "b" } },
+  ])("does not take a reply for a later one when $name", ({ hidden }) => {
     const showing = { after: 0, openedAt: 30 };
-    const focused = rowsOf("issue", "a");
-    markUnreadLineSeen(lineAt(showing, "a", first));
+    markUnreadLineSeen(lineAt(showing, "issue", hidden));
 
-    expect(isUnreadLineSeen(lineAt(showing, "issue", second), focused)).toBe(
-      true,
-    );
+    expect(
+      isUnreadLineSeen(lineAt(showing, "b", second), rowsOf("issue", "b")),
+    ).toBe(false);
   });
 });

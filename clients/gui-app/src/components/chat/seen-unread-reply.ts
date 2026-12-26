@@ -39,20 +39,21 @@ export function isUnreadLineSeen(
 }
 
 /**
- * By their places among the rows, which also list the unloaded ones: replies
- * can share a send time, and a computer's clock can be set back. By the time
- * when a fold hides one of the rows, or both are of one row.
+ * By their places among the rows, which also list the unloaded ones. Send
+ * times cannot tell: two replies can share one, and a subagent's stands in its
+ * card, before replies sent sooner. Where a fold hides one of the rows, or both
+ * are of one row, the order is unknown and the chip has to stay.
  */
 function isLaterReply(
   reply: BotSend,
   than: BotSend,
   rows: readonly TranscriptListRow[],
 ): boolean {
-  const place = rows.findIndex((row) => row.key === reply.rowKey);
   const thanPlace = rows.findIndex((row) => row.key === than.rowKey);
-  if (place !== -1 && thanPlace !== -1 && place !== thanPlace)
-    return place > thanPlace;
-  return reply.at > than.at;
+  return (
+    thanPlace !== -1 &&
+    rows.findIndex((row) => row.key === reply.rowKey) > thanPlace
+  );
 }
 
 export function markUnreadLineSeen(line: CourierUnreadLine): void {
