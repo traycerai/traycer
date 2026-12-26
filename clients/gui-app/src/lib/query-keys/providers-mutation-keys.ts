@@ -55,6 +55,7 @@ export const providersMutationKeys = {
   refresh: () => ["providers.refresh"] as const,
   mcpMutate: () => ["providers.mcpMutate"] as const,
   mcpDiscover: () => ["providers.mcpDiscover"] as const,
+  awaitMcpAuth: () => ["providers.awaitMcpAuth"] as const,
   mcpAuth: () => ["providers.mcpAuth"] as const,
   modelProviderAuth: () => ["providers.modelProviderAuth"] as const,
   awaitModelProviderAuth: () => ["providers.awaitModelProviderAuth"] as const,

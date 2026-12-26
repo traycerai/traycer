@@ -124,7 +124,6 @@ function McpToolReads(props: {
     scope: "global",
     workspaceRoot: null,
     enabled: providerId !== undefined && providerId !== "antigravity",
-    pollWhilePending: false,
   });
   if (providerId === undefined) return props.children(props.lists);
   return (
