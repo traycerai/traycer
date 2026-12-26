@@ -7,7 +7,8 @@
  * One "world" is one app instance: see `held-body-worlds.ts` and
  * `held-body-journal-suite.ts`.
  */
-import { waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
@@ -255,6 +256,9 @@ describe("the app closes after a kept edit was placed in another document", () =
         expect(faulty.durabilities()).toEqual(["strict", "strict"]);
         expect(writesToServers(world.rig)).toBe(before);
         if (finish === "timeout") {
+          // Seeding already drives React. Wait for that scope to close before
+          // driving again, while the staged write is still held.
+          await seeding;
           await waitFor(async () => {
             await world.rig.drive();
             expect(world.rig.computerSaved()).toEqual(line(WORD_1));
@@ -262,8 +266,8 @@ describe("the app closes after a kept edit was placed in another document", () =
         }
       } finally {
         slow.release();
+        await seeding;
       }
-      await seeding;
       await waitFor(async () => {
         await world.rig.drive();
         expect(world.rig.computerSaved()).toEqual(line(WORD_1));
@@ -424,4 +428,10 @@ describe("the app closes after a placing and before the server has its statement
     },
     20_000,
   );
+});
+
+// A leaked act scope would keep the next file's render from committing.
+it("leaves React able to render after the held writes", () => {
+  render(createElement("p", null, "rendered after placement"));
+  expect(screen.getByText("rendered after placement")).toBeTruthy();
 });
