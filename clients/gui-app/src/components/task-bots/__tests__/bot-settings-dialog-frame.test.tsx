@@ -519,6 +519,23 @@ describe("the tab the window opens on", () => {
   it.each([
     { name: "in Slack", init: { channels: [ENABLED_SLACK] } },
     {
+      name: "whose Slack status is unread",
+      init: {
+        channels: [DISABLED_SLACK],
+        slackApp: { state: "sign_in" as const },
+        chatServices: [],
+        chatServicesFailed: ["slack"],
+      },
+    },
+    {
+      name: "whose Teams channel is unread",
+      init: { channels: [DISABLED_SLACK], channelsFailed: ["teams"] },
+    },
+    {
+      name: "whose Teams mention is unread",
+      init: { channels: [DISABLED_SLACK], mentionsFailed: ["teams"] },
+    },
+    {
       name: "in Discord",
       init: {
         channels: [DISABLED_SLACK],

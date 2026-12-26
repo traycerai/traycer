@@ -13,6 +13,7 @@ import type {
 } from "@traycer/protocol/environment/connector-chat-services";
 import {
   botConnectorReadsOf,
+  BotConnectorSettingsError,
   refreshBotConnectorReads,
   retryBotConnectorRead,
   sendBotConnectorRead,
@@ -21,7 +22,10 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { mergeServices } from "@/hooks/bot-connectors/service-unread";
+import {
+  mergeServices,
+  serviceUnread,
+} from "@/hooks/bot-connectors/service-unread";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   botConnectorMutationKeys,
@@ -33,7 +37,7 @@ const STALE_MS = 60_000;
 export const PAUSED_POLL_MS = 60_000;
 const ADMIN_POLL_MS = 15 * 60_000;
 
-type ChatServices = {
+export type ChatServices = {
   readonly services: readonly ChatService[];
   readonly failed?: readonly string[] | undefined;
 } | null;
@@ -129,6 +133,21 @@ export function useChatServicePress(
     PressedChatService
   >(() => ({ queryClient, viewer, bot }), {
     mutationKey: botConnectorMutationKeys.writeChatService(viewer, bot),
-    mutationFn: writeChatService,
+    mutationFn: async (press, pressed) => {
+      const assertRead = () => {
+        const status = pressed.queryClient.getQueryState<ChatServices>(
+          botConnectorQueryKeys.chatServices(pressed.viewer, pressed.bot),
+        );
+        if (
+          status?.status === "error" ||
+          serviceUnread(status?.data, press.provider)
+        )
+          throw new BotConnectorSettingsError({ kind: "unavailable" });
+      };
+      assertRead();
+      const url = await writeChatService(press, pressed);
+      if (press.action === "dismiss") assertRead();
+      return url;
+    },
   });
 }

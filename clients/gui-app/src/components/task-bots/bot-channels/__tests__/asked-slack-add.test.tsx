@@ -59,6 +59,25 @@ afterEach(() => {
 });
 
 describe("Channels opened to add the bot to Slack", () => {
+  it.each(["partial", "whole"])(
+    "never starts Add with %s status failure",
+    async (failure) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        slackApp: NONE,
+        chatServices: [],
+        chatServicesFailed: failure === "partial" ? ["slack"] : [],
+      });
+      if (failure === "whole")
+        server.state.chatServicesFailure = { kind: "unavailable" };
+      mount(server, EDITABLE);
+      await screen.findByText("Couldn't load Slack.");
+      expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
+      expect(asked()).toBe(false);
+      expect(connects(server)).toBe(0);
+    },
+  );
+
   it.each([false, true])(
     "sends the add once, in Strict Mode %s",
     async (reactStrictMode) => {

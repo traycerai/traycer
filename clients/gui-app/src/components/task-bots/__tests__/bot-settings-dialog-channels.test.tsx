@@ -30,6 +30,7 @@ import {
   ENABLED_TELEGRAM,
   NOT_CONNECTED_SLACK,
   binding,
+  chatMention,
   buttonOf,
   createServer,
   opsOf,
@@ -759,6 +760,40 @@ describe("the bot settings dialog's Channels section", () => {
     );
     await writesSettled();
     expect(sent()).toEqual([1, 0]);
+  });
+
+  it("retires a handle still being typed if Slack alone fails and saves Teams", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      chatMentions: [chatMention("teams")],
+    });
+    const user = userEvent.setup();
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("button", { name: "Slack" });
+    const sheet = await openSlackSheet(user, dialog);
+    await user.click(
+      within(sheet).getByRole("button", { name: "Edit handle" }),
+    );
+    const field = within(sheet).getByRole("textbox", { name: "Handle" });
+    await user.type(field, "-new");
+    server.state.channels = [];
+    server.state.channelsFailed = ["slack"];
+    await act(() => dialogState.queryClient.invalidateQueries());
+    await screen.findByText("Couldn't load Slack.");
+    await screen.findByText("Couldn't save Channels.");
+    await writesSettled();
+    expect(screen.queryByRole("dialog", { name: "Slack" })).toBeNull();
+    expect(screen.queryByRole("switch", { name: "Slack" })).toBeNull();
+    await user.click(within(dialog).getByRole("switch", { name: "Teams" }));
+    await waitFor(() =>
+      expect(opsOf(server, "mentions.update")).toHaveLength(1),
+    );
+    await writesSettled();
+    expect(opsOf(server, "channels.update")).toEqual([]);
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't save Channels.")).toBeNull(),
+    );
   });
 
   it("re-reads shared bindings before enabling a switched Slack install", async () => {

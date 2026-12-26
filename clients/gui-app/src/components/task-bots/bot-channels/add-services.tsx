@@ -35,7 +35,7 @@ function showOpened(tiles: HTMLDivElement | null): void {
 export function AddServices(props: {
   readonly children: ReactNode;
   readonly services: readonly AddableService[];
-  readonly inChatService: boolean;
+  readonly inChatService: boolean | null;
 }): ReactNode {
   const { inChatService, services } = props;
   const [opened, setOpened] = useState(false);
@@ -69,7 +69,7 @@ export function AddServices(props: {
           aria-label="Add"
           className="flex min-w-0 flex-col gap-2"
         >
-          {inChatService ? null : (
+          {inChatService !== false ? null : (
             <span aria-hidden className="text-ui-sm text-muted-foreground">
               Add
             </span>

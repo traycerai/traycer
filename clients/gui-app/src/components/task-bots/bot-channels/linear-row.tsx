@@ -80,6 +80,8 @@ export function LinearChannelRow(
     readonly linear: MentionService;
     /** What the server says of Linear beyond the bot's name there. */
     readonly service: ChatService | null;
+    readonly retry: (() => void) | null;
+    readonly fetching: boolean;
   },
 ): ReactNode {
   const { bot, linear, mentions, locked } = props;
@@ -142,6 +144,15 @@ export function LinearChannelRow(
         status={linearStatus(handle, pending || linear.naming, props.service)}
         menu={listening.menu}
       >
+        {props.retry === null ? null : (
+          <ServiceRowButton
+            quiet={false}
+            disabled={props.fetching}
+            onClick={props.retry}
+          >
+            Retry
+          </ServiceRowButton>
+        )}
         <ServiceRowButton
           quiet={false}
           onClick={(event) => void openLink(url, "app", event)}

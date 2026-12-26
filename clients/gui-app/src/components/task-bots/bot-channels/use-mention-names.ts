@@ -39,6 +39,7 @@ interface NameEdit {
 }
 
 interface Names {
+  readonly unsaved: boolean;
   readonly stamp: string;
   readonly editing: NameEdit | null;
   readonly accepted: ReadonlyMap<string, NameEdit>;
@@ -46,7 +47,13 @@ interface Names {
 }
 
 function initial(stamp: string): Names {
-  return { stamp, editing: null, accepted: new Map(), failed: new Set() };
+  return {
+    stamp,
+    unsaved: false,
+    editing: null,
+    accepted: new Map(),
+    failed: new Set(),
+  };
 }
 
 function writeFor(
@@ -94,6 +101,8 @@ export interface MentionNames {
   /** A name is being read for editing, and nothing can leave it yet. */
   readonly opening: boolean;
   readonly dirty: boolean;
+  readonly unsaved: boolean;
+  readonly reportUnsaved: () => Promise<boolean>;
   readonly unavailable: boolean;
   readonly lostTarget: boolean;
   readonly editingService: MentionService | undefined;
@@ -104,13 +113,27 @@ export interface MentionNames {
   readonly change: (text: string) => void;
   readonly display: (workspace: MentionWorkspace) => string;
   readonly accept: () => Promise<boolean>;
-  readonly save: () => Promise<boolean>;
+  readonly save: () => Promise<boolean | "unread">;
   readonly discardUnavailable: () => void;
   /** Drops the accepted names; the one being edited stays. */
   readonly revert: () => void;
   /** Drops the one being edited. */
   readonly giveUp: () => void;
   readonly discardProvider: (provider: MentionProvider) => void;
+}
+
+function retireUnread(
+  state: Names,
+  unread: (provider: string) => boolean,
+): Names {
+  const editing =
+    state.editing && unread(state.editing.provider) ? null : state.editing;
+  const accepted = new Map(
+    [...state.accepted].filter(([, edit]) => !unread(edit.provider)),
+  );
+  if (editing === state.editing && accepted.size === state.accepted.size)
+    return state;
+  return { ...state, accepted, editing, unsaved: true };
 }
 
 export function useMentionNames(input: {
@@ -120,6 +143,8 @@ export function useMentionNames(input: {
   services: readonly MentionService[];
   ready: () => boolean;
   currentRows: () => readonly MentionService[];
+  unread: (provider: string) => boolean;
+  unreadNow: (provider: string) => boolean;
 }): MentionNames {
   const { bot, viewer, stamp, services } = input;
   function verified(target: NameTarget) {
@@ -129,7 +154,8 @@ export function useMentionNames(input: {
   }
   const client = useQueryClient();
   const [held, setHeld] = useState(() => initial(stamp));
-  const state = held.stamp === stamp ? held : initial(stamp);
+  const state =
+    held.stamp === stamp ? retireUnread(held, input.unread) : initial(stamp);
   if (state !== held) setHeld(state);
   const update = (fn: (current: Names) => Names) =>
     setHeld((current) => (current.stamp === stamp ? fn(current) : current));
@@ -368,8 +394,14 @@ export function useMentionNames(input: {
     });
   }
 
-  async function save(): Promise<boolean> {
+  async function save(): Promise<boolean | "unread"> {
+    let skipped = false;
     for (const [id, edit] of edits) {
+      if (input.unreadNow(edit.provider)) {
+        retire(id);
+        skipped = true;
+        continue;
+      }
       const write = writeFor(bot, edit);
       if (!write || !verified(edit)) {
         retire(id);
@@ -393,7 +425,7 @@ export function useMentionNames(input: {
         return false;
       }
     }
-    return true;
+    return skipped ? "unread" : true;
   }
   function retain(keep: (edit: NameEdit) => boolean) {
     update((current) => ({
@@ -407,6 +439,11 @@ export function useMentionNames(input: {
     editing,
     failed: state.failed,
     dirty: edits.size > 0,
+    unsaved: state.unsaved,
+    reportUnsaved: () => {
+      update((current) => ({ ...current, unsaved: false }));
+      return Promise.resolve(false);
+    },
     unavailable: invalid,
     lostTarget,
     editingService,
@@ -429,7 +466,12 @@ export function useMentionNames(input: {
     save,
     discardUnavailable: () =>
       retain((edit) => targetService(edit, services) !== undefined),
-    revert: () => update((current) => ({ ...current, accepted: new Map() })),
+    revert: () =>
+      update((current) => ({
+        ...current,
+        unsaved: false,
+        accepted: new Map(),
+      })),
     giveUp: () => update((current) => ({ ...current, editing: null })),
     discardProvider: (provider) => retain((edit) => edit.provider !== provider),
   };

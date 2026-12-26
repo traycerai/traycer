@@ -1,3 +1,4 @@
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -223,11 +224,12 @@ export async function sendMissingPicture(
       bot,
     });
     if (picture.pictureId !== null) return true;
-    const { channels } = await sendBotConnectorRead(viewer, {
+    const answer = await sendBotConnectorRead(viewer, {
       op: "channels.list",
       bot,
     });
-    const inTelegram = channels.some(
+    if (serviceUnread(answer, "telegram")) return true;
+    const inTelegram = answer.channels.some(
       (channel) =>
         channel.provider === "telegram" && channel.state === "connected",
     );

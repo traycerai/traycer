@@ -13,6 +13,7 @@ import { CopyRequestButton } from "./copy-request-button";
 import {
   ServiceRow,
   ServiceRowActions,
+  ServiceRowButton,
   type ServiceRowAction,
 } from "./service-row";
 import { slackRemovalLine, type SlackRowState } from "./slack-row-model";
@@ -40,7 +41,20 @@ export function SlackServiceRow(
   // It stays beside ✕ itself, since moving it would close its open menu.
   const under = phone || (state.attempt !== null && state.buttons.length > 0);
   const code = useCodeEntry(state.attempt);
-  const buttons = <SlackRowButtons {...props} />;
+  const buttons = (
+    <>
+      {props.slack.statusUnread ? (
+        <ServiceRowButton
+          quiet={false}
+          disabled={props.slack.statusFetching}
+          onClick={props.slack.retryStatus}
+        >
+          Retry
+        </ServiceRowButton>
+      ) : null}
+      <SlackRowButtons {...props} />
+    </>
+  );
   const waysOn = (
     <SlackWaysOn
       {...props}
@@ -164,7 +178,7 @@ function SlackRowEnd({ slack, state, locked }: SlackRowProps): ReactNode {
             label: "Remove from Slack",
             external: false,
             destructive: true,
-            disabled,
+            disabled: disabled || slack.statusUnread,
             onSelect: () => setAsking(true),
           },
         ]
@@ -202,7 +216,7 @@ function SlackRowEnd({ slack, state, locked }: SlackRowProps): ReactNode {
         </Button>
       )}
       <ConfirmDestructiveDialog
-        open={state.menu === "in_slack" ? asking : false}
+        open={state.menu === "in_slack" && !slack.statusUnread && asking}
         onOpenChange={setAsking}
         onCloseAutoFocus={(event) => {
           event.preventDefault();

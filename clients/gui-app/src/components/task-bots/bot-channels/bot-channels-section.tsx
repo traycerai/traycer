@@ -33,6 +33,7 @@ import { BotListeningPanel } from "@/components/task-bots/bot-channels/listening
 import { useBotListening } from "@/components/task-bots/bot-channels/listening/use-bot-listening";
 import {
   inChatService,
+  chatMembershipUnread,
   type BotChannelsForm,
   type SlackChannelRow,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
@@ -53,6 +54,7 @@ import {
   jiraAppStands,
   offersJiraApp,
 } from "@/hooks/bot-connectors/use-bot-jira-app";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useSlackAppArrivalRefresh } from "@/hooks/bot-connectors/use-bot-slack-app";
 import { useRenamedBotMentionsQuery } from "@/hooks/bot-connectors/use-renamed-bot-mentions-query";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
@@ -567,7 +569,12 @@ function ChannelsReadStatus(props: {
 
 function offersNothing(form: BotChannelsForm): boolean {
   const { channels, slackApp, teamsApp } = form;
-  return !slackApp.own && !teamsApp.own && channels.data?.channels.length === 0;
+  return (
+    !slackApp.own &&
+    !teamsApp.own &&
+    !channels.data?.failed?.length &&
+    channels.data?.channels.length === 0
+  );
 }
 
 function jiraAppOutage({ query }: BotChannelsForm["jiraApp"]): boolean {
@@ -642,6 +649,7 @@ function drawsOtherChats(
     discord.read.kind === "answered" ||
     discord.read.kind === "failed" ||
     gitlab.view.kind !== "none" ||
+    ["github", "linear", "jira", "teams"].some(mentions.unread) ||
     mentions.services.length > 0 ||
     mentions.unavailable ||
     mentionsUnread ||
@@ -674,7 +682,13 @@ export function BotChannelsSection(props: ChannelSectionProps): ReactNode {
   });
   // Slack draws from the channels read, and the rest from reads of their own:
   // none hides another by failing.
-  const chats = channels.isSuccess ? channels.data.channels : null;
+  const chats = channels.isSuccess
+    ? channels.data.channels.filter(
+        ({ provider }) =>
+          !serviceUnread(channels.data, provider) &&
+          (provider !== "teams" || !mentions.unread(provider)),
+      )
+    : null;
   const mentionsUnread =
     mentions.failed && !mentionsRefused(form, mentions, sandboxRemoved);
   // A bot's own Teams app keeps its row through a reload that fails: what the
@@ -901,15 +915,32 @@ type ChannelListProps = ChannelSectionProps & {
 
 /** Whether the bot is in any chat service, by an account of its own or not. */
 function inAnyChat(
-  { channels, mentions, telegram, discord }: ChannelListProps,
+  { form, channels, mentions, telegram, discord }: ChannelListProps,
   ownApps: ReadonlyArray<ListedService | AddableService>,
-): boolean {
-  return (
+): boolean | null {
+  const connected =
     telegram.connected ||
     discord.rows.length > 0 ||
     ownApps.some((app) => "row" in app) ||
-    inChatService(channels, mentions)
-  );
+    inChatService(channels, mentions);
+  if (connected) return true;
+  return chatMembershipUnread(form, mentions) ? null : false;
+}
+
+function unreadChats({ form, mentions, slack }: ChannelListProps) {
+  const slackMissing = serviceUnread(form.channels.data, "slack");
+  const slackUnread =
+    form.slackApp.app?.state !== "connected" &&
+    ((form.slackApp.own && slack.statusUnread) ||
+      (slackMissing &&
+        (!form.slackApp.own ||
+          slack.state === null ||
+          form.slackApp.query.isError)));
+  const teamsUnread =
+    mentions.unread("teams") ||
+    (serviceUnread(form.channels.data, "teams") &&
+      !mentions.services.some(({ provider }) => provider === "teams"));
+  return { slackUnread, teamsUnread };
 }
 
 function ChannelList(props: ChannelListProps): ReactNode {
@@ -1011,6 +1042,34 @@ function ChannelList(props: ChannelListProps): ReactNode {
   ): AddableService | null {
     return sandboxRemoved ? null : { provider, disabled, onPress };
   }
+  function unreadRow(provider: ChannelService): ListedService {
+    const fromChannels = serviceUnread(form.channels.data, provider);
+    const status = provider === "slack" && slack.statusUnread;
+    const retryApp =
+      provider === "slack" ? form.slackApp.query : form.jiraApp.query;
+    const appFailed =
+      (provider === "slack" || provider === "jira") && retryApp.isError;
+    return {
+      provider,
+      row: (
+        <UnreadServiceRow
+          provider={provider}
+          fetching={
+            mentions.pending ||
+            form.channels.isFetching ||
+            (status && slack.statusFetching) ||
+            (appFailed && retryApp.isFetching)
+          }
+          onRetry={() => {
+            if (fromChannels) void form.channels.refetch();
+            if (status) slack.retryStatus();
+            if (appFailed) void retryApp.refetch();
+            mentions.retryService(provider);
+          }}
+        />
+      ),
+    };
+  }
   function chatRow(entry: BotChannel): ListedService | AddableService | null {
     const { provider } = entry;
     // Until the two reads agree, the mentions' row is the only one.
@@ -1111,6 +1170,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
   }
   function ownSlack(): ListedService | AddableService | null {
     if (!chatsRead || !ownSlackShown(form, sandboxRemoved)) return null;
+    if (slackUnread) return null;
     if (slack.state === null)
       return addable("slack", ownAppLocked || slack.busy || !slack.canAdd, () =>
         slack.press("add"),
@@ -1146,6 +1206,8 @@ function ChannelList(props: ChannelListProps): ReactNode {
     const { jiraApp } = form;
     const service = mentions.services.find((item) => item.provider === "jira");
     const { data } = jiraApp.query;
+    if (mentions.unread("jira") && !jiraAppStands(jiraApp))
+      return unreadRow("jira");
     if (data === undefined)
       return jiraUnreadRow(jiraApp, service, () =>
         service === undefined ? null : mentionRow(service, null),
@@ -1176,6 +1238,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
       ),
     };
   }
+  const { slackUnread, teamsUnread } = unreadChats(props);
   useAskedSlackAdd(slack, form, chatsRead && !locked);
   function onGitlab(): ListedService | AddableService | null {
     const { view, add } = gitlab;
@@ -1224,6 +1287,7 @@ function ChannelList(props: ChannelListProps): ReactNode {
     provider !== "discord" || discord.read.kind === "absent";
   function ownTeams(): ListedService | AddableService | null {
     if (form.channels.data === undefined || !form.teamsApp.own) return null;
+    if (!teamsRowShown(teams) && teamsUnread) return null;
     if (!teamsRowShown(teams))
       return teams.add === null
         ? null
@@ -1246,11 +1310,22 @@ function ChannelList(props: ChannelListProps): ReactNode {
     };
   }
   const ownApps = [ownSlack(), ownTeams()].filter((app) => app !== null);
+  function failedRows() {
+    return [
+      slackUnread ? unreadRow("slack") : null,
+      teamsUnread && !ownApps.some((app) => app.provider === "teams")
+        ? unreadRow("teams")
+        : null,
+      mentions.unread("github") ? unreadRow("github") : null,
+      mentions.unread("linear") ? linear : null,
+    ];
+  }
   const others = [
     telegram.row === null
       ? telegram.tile
       : { provider: "telegram" as const, row: telegram.row },
     ownDiscord(),
+    ...failedRows(),
     ...channels
       .filter(older)
       .filter(({ provider }) => provider !== "teams" || !form.teamsApp.own)

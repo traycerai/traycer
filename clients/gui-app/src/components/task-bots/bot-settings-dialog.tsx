@@ -59,6 +59,7 @@ import {
 import {
   HANDLE_FIELD,
   inChatService,
+  chatMembershipUnread,
   useBotChannelsForm,
   type BotChannelsForm,
   type BotSettingsFieldWrite as FieldWrite,
@@ -679,18 +680,20 @@ function openingTab(
     discord.data?.servers.some((server) => server.bots.length > 0) === true;
   const reads = [
     channels,
-    ...(slackApp.own ? [slackApp.query] : []),
+    ...(slackApp.own ? [slackApp.query, slackApp.status] : []),
     ...(teamsApp.own ? [teamsApp.query] : []),
   ];
   if (sandboxRemoved || mentions.failed || reads.some((read) => read.isError))
     return "profile";
   if (
     !channels.isSuccess ||
-    mentions.pending ||
+    // The first mentions read can name Teams even with no descriptors.
+    [mentions.canEditUnread, mentions.pending].some(Boolean) ||
     discord.isLoading ||
     reads.some((read) => read.isLoading)
   )
     return null;
+  if (chatMembershipUnread(connectors.channels, mentions)) return "profile";
   const offered =
     slackApp.own || teamsApp.own || channels.data.channels.length > 0;
   const inChats = [
@@ -2420,6 +2423,7 @@ async function unsavedFields(
   // Trigger writes need a settled binding list, and each install refreshes
   // all the connector reads.
   const failed = new Set<string>();
+  let nameRefused = false;
   for (const phase of [
     "trigger",
     "mention-name",
@@ -2427,7 +2431,7 @@ async function unsavedFields(
     undefined,
     "install",
   ] as const) {
-    if (failed.has(MENTION_NAME_FIELD)) {
+    if (nameRefused) {
       for (const item of writes)
         if (item.phase === phase) failed.add(item.field);
       continue;
@@ -2442,10 +2446,15 @@ async function unsavedFields(
         skipInstall ? Promise.resolve(false) : item.write(),
       ),
     );
-    results.forEach((result, index) => {
-      if (result.status === "fulfilled" && result.value) return;
+    for (const [index, result] of results.entries()) {
+      if (result.status === "fulfilled" && result.value === true) continue;
+      if (
+        phase === "mention-name" &&
+        (result.status === "rejected" || result.value !== "unread")
+      )
+        nameRefused = true;
       failed.add(fields[index].field);
-    });
+    }
   }
   return [...failed];
 }

@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import { UnreadServiceRow } from "./unread-service-row";
 import { useBotChatServicesQuery } from "@/hooks/bot-connectors/use-bot-chat-services";
 import type { AddableService } from "./add-services";
 import {
@@ -32,14 +34,62 @@ export function useLinearChannel(
   );
   const services = useBotChatServicesQuery(bot, linear !== undefined);
   const [asked, setAsked] = useState(false);
+  const unread = services.isError || serviceUnread(services.data, "linear");
+  const retry = () => {
+    if (unread) void services.refetch();
+    mentions.retryService("linear");
+  };
+  if (mentions.unread("linear") || (unread && linear && !linear.answers))
+    return {
+      provider: "linear",
+      row: (
+        <UnreadServiceRow
+          provider="linear"
+          fetching={mentions.pending || services.isFetching}
+          onRetry={retry}
+        />
+      ),
+    };
   if (linear === undefined) return null;
-  const service = linearService(services.data?.services);
+  const service = unread ? null : linearService(services.data?.services);
   const { choice } = linear;
   if (choice !== null && choice.state !== "removed")
     return {
       provider: "linear",
-      row: <LinearChannelRow {...args} linear={linear} service={service} />,
+      row: (
+        <LinearChannelRow
+          {...args}
+          linear={linear}
+          service={service}
+          retry={unread ? retry : null}
+          fetching={services.isFetching}
+        />
+      ),
     };
+  return offerLinear(args, service, {
+    enable: choice === null ? null : () => mentions.toggle(linear, true),
+    reading: services.isLoading,
+    asked,
+    setAsked,
+  });
+}
+
+function offerLinear(
+  args: LinearChannelArgs,
+  service: ChatService | null,
+  {
+    enable,
+    reading,
+    asked,
+    setAsked,
+  }: {
+    readonly enable: (() => void) | null;
+    readonly reading: boolean;
+    readonly asked: boolean;
+    readonly setAsked: (value: boolean) => void;
+  },
+): LinearChannel | null {
+  const { mentions } = args;
   if (args.sandboxRemoved) return null;
   const toAsk = service === null ? null : whomToAsk(service, "Linear");
   if (asked && toAsk !== null)
@@ -56,12 +106,13 @@ export function useLinearChannel(
   return {
     provider: "linear",
     disabled:
-      (choice === null || toAsk !== null ? args.connectLocked : args.locked) ||
+      (enable === null || toAsk !== null ? args.connectLocked : args.locked) ||
+      reading ||
       mentions.pending ||
       mentions.names.opening,
     onPress: () => {
       if (toAsk !== null) setAsked(true);
-      else if (choice !== null) mentions.toggle(linear, true);
+      else if (enable !== null) enable();
       else args.onConnect();
     },
   };

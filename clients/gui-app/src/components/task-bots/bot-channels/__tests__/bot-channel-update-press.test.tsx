@@ -106,6 +106,29 @@ afterEach(() => {
 });
 
 describe("a Connect pressed on a mounted mutation", () => {
+  it("checks the channel again after the picture upload", async () => {
+    const server = createServer({});
+    const key = botConnectorQueryKeys.channels(
+      { client: server.client, signIn: clientSignIn(server) },
+      BOT,
+    );
+    const read = { channels: server.state.channels, mayChange: true };
+    queryClient.setQueryData<BotChannelsRead>(key, read);
+    const hook = mountHook(server, () => {
+      queryClient.setQueryData<BotChannelsRead>(key, {
+        ...read,
+        failed: ["slack"],
+      });
+      return Promise.resolve();
+    });
+    await act(async () => {
+      await expect(
+        hook.result.current.mutateAsync(CONNECT),
+      ).rejects.toMatchObject({ failure: { kind: "unavailable" } });
+    });
+    expect(opsOf(server, "channels.update")).toEqual([]);
+  });
+
   it("runs wholly for the bot it was pressed for, though the same hook is drawn for another bot before it answers", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({ channelUpdateGate: gate.promise });
