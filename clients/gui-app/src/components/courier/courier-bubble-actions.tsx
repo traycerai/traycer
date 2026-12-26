@@ -34,6 +34,7 @@ import {
   viewersThreadAt,
   type BotThreadAnchor,
 } from "@/lib/bots-in-tasks/start-thread";
+import { watchAfterLayout } from "@/lib/dom/after-layout";
 import { cn } from "@/lib/utils";
 import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -369,22 +370,39 @@ function CourierBubbleCapsule(props: {
     // Its place depends on the bubble, its column and its own width alone, not
     // on the scroll: it moves only when one of them changes size, or when a
     // hover gives it another place.
-    const placeNow = (): void => {
+    let placed = false;
+    const placement = (): (() => void) | null => {
       // A bubble not laid out has no place to measure: its actions keep their
       // place until it is.
-      if (bubble.getBoundingClientRect().width === 0) return;
-      placeCapsule({ rail, line, bubble, column, end, place });
+      if (bubble.getBoundingClientRect().width === 0) return null;
+      const stand = capsulePlacement({
+        rail,
+        line,
+        bubble,
+        column,
+        end,
+        place,
+      });
+      if (stand === null) return null;
+      return () => {
+        placed = true;
+        stand();
+      };
     };
-    placeNow();
-    // Placed again as a size changes; a capsule the pointer shows is then
-    // checked again, as it may now stand over a control or have left one.
-    const observer = new ResizeObserver(() => {
-      placeNow();
-      recheck();
+    const placeNow = (): void => {
+      placement()?.();
+    };
+    // Placed once the bubble is laid out, before it is painted, and again as a
+    // size changes; a capsule the pointer shows is then checked again, as it
+    // may now stand over a control or have left one. Every capsule in the list
+    // is measured before any is moved.
+    const afterLayout = watchAfterLayout([bubble, column, line], () => {
+      const stand = placement();
+      return () => {
+        stand?.();
+        recheck();
+      };
     });
-    observer.observe(bubble);
-    observer.observe(column);
-    observer.observe(line);
     // Escape on one of its keys hands the focus back to the bubble, without
     // a key's ring, so the actions go once the pointer is off the row, even
     // while that key's label shows. A menu or card open from them takes its
@@ -424,8 +442,12 @@ function CourierBubbleCapsule(props: {
         line.removeAttribute(YIELD);
         return;
       }
+      // A hover or a focus can come before the first placement, and nothing
+      // may be checked where the capsule does not yet stand.
       if (fresh && place !== "edge") {
         place = "edge";
+        placeNow();
+      } else if (!placed) {
         placeNow();
       }
       let blocked = blockedAt();
@@ -534,7 +556,7 @@ function CourierBubbleCapsule(props: {
       subtree: true,
     });
     return () => {
-      observer.disconnect();
+      afterLayout.stop();
       menus.disconnect();
       // A line removed with its menu open hands the pane back once it is gone.
       queueMicrotask(markMenuOpen);
@@ -721,7 +743,7 @@ function onTopEdge(place: CapsulePlace): boolean {
 }
 
 /**
- * Stands the capsule at `place`: on the bubble's top edge, its lower edge
+ * Measures where the capsule stands at `place` and returns what puts it there: on the bubble's top edge, its lower edge
  * {@link CAPSULE_OVERLAP_REM} into the bubble, or inside the bubble,
  * {@link CAPSULE_DROP_PX} under its top or under the quote strip it leads
  * with; kept inside the column. On a bubble wide enough for it, it ends
@@ -730,10 +752,10 @@ function onTopEdge(place: CapsulePlace): boolean {
  * reaches out past that corner. This places its rail ({@link CAPSULE_RAIL});
  * the capsule follows the scroll inside it by CSS.
  */
-function placeCapsule(parts: CapsuleParts): void {
+function capsulePlacement(parts: CapsuleParts): (() => void) | null {
   const { rail, line, bubble, column, end, place } = parts;
   const holder = rail.offsetParent;
-  if (!(holder instanceof HTMLElement)) return;
+  if (!(holder instanceof HTMLElement)) return null;
   const scale = screenScale(holder);
   const rem = remPx() * scale;
   const width = line.offsetWidth * scale;
@@ -763,9 +785,11 @@ function placeCapsule(parts: CapsuleParts): void {
     stop === null
       ? b.bottom
       : stop.getBoundingClientRect().top - CAPSULE_STOP_GAP_PX * scale;
-  rail.style.left = `${(left - h.left) / scale}px`;
-  rail.style.top = `${(top - h.top) / scale}px`;
-  rail.style.height = `${(Math.max(foot, top + height) - top) / scale}px`;
+  return () => {
+    rail.style.left = `${(left - h.left) / scale}px`;
+    rail.style.top = `${(top - h.top) / scale}px`;
+    rail.style.height = `${(Math.max(foot, top + height) - top) / scale}px`;
+  };
 }
 
 /**

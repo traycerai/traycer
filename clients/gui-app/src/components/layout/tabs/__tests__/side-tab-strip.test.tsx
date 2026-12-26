@@ -1003,7 +1003,10 @@ interface RevealShim {
  * shimmed.
  */
 function installRevealGeometry(
-  memberBox: () => { readonly top: number; readonly bottom: number },
+  memberBox: (member: HTMLElement) => {
+    readonly top: number;
+    readonly bottom: number;
+  },
 ): RevealShim {
   const realRect = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
@@ -1027,9 +1030,11 @@ function installRevealGeometry(
     const holdsSelection =
       this.querySelector('[aria-selected="true"]') !== null ||
       this.getAttribute("aria-selected") === "true";
-    if (!holdsSelection) return new DOMRect(0, 0, 0, 0);
-    if (this.hasAttribute("data-strip-item-id") || isSection(this)) reads += 1;
-    const box = memberBox();
+    const isRow = this.hasAttribute("data-strip-item-id");
+    // A row keeps its box when another one takes the selection.
+    if (!holdsSelection && !isRow) return new DOMRect(0, 0, 0, 0);
+    if (holdsSelection && (isRow || isSection(this))) reads += 1;
+    const box = memberBox(this);
     if (isSection(this)) return new DOMRect(0, 0, 200, box.bottom + 200);
     if (!isScroller(this.parentElement) && !isSection(this.parentElement)) {
       return new DOMRect(0, 0, 0, 0);
@@ -1558,7 +1563,7 @@ describe("<SideTabStrip />", () => {
     }
   });
 
-  it("scrolls a row that becomes active while clipped into view", async () => {
+  it("scrolls a row that becomes active while clipped into view once the page is laid out", async () => {
     const refs = openEpicTabs(["Alpha", "Beta"]);
     let selected = { top: 0, bottom: 32 };
     const geometry = installRevealGeometry(() => selected);
@@ -1578,6 +1583,12 @@ describe("<SideTabStrip />", () => {
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(beta) });
       });
+      // The commit that switches also builds the arriving tile: nothing is
+      // measured in it.
+      expect(geometry.reads()).toBe(0);
+      expect(geometry.scrolled()).toBe(0);
+
+      act(() => DeliverableResizeObserver.deliver());
       expect(geometry.reads()).toBeGreaterThan(0);
       expect(geometry.scrolled()).toBe(100);
 
@@ -1612,6 +1623,7 @@ describe("<SideTabStrip />", () => {
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(beta) });
       });
+      act(() => DeliverableResizeObserver.deliver());
 
       expect(geometry.reads()).toBe(0);
       expect(geometry.scrolled()).toBe(0);
@@ -1628,8 +1640,8 @@ describe("<SideTabStrip />", () => {
     const beta = refs.at(1);
     if (alpha === undefined || beta === undefined)
       throw new Error("expected two tabs");
-    const geometry = installRevealGeometry(() =>
-      useTabsStore.getState().activeItemId === tabItemId(alpha)
+    const geometry = installRevealGeometry((row) =>
+      row.dataset.stripItemId === tabItemId(alpha)
         ? { top: 260, bottom: 292 }
         : { top: 292, bottom: 324 },
     );
@@ -1646,11 +1658,11 @@ describe("<SideTabStrip />", () => {
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(beta) });
       });
-      expect(geometry.scrolled()).toBe(24);
-
       act(() => {
         useTabsStore.setState({ activeItemId: tabItemId(alpha) });
       });
+      act(() => DeliverableResizeObserver.deliver());
+      // Beta's reveal, then Alpha's from there: Alpha alone would stay at 0.
       expect(geometry.scrolled()).toBe(24);
     } finally {
       geometry.restore();
