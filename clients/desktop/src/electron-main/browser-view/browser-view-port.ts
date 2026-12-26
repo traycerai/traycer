@@ -61,6 +61,16 @@ export interface BrowserViewEnsureTab extends BrowserViewNativeTabKey {
 }
 
 /**
+ * Asks the stream that holds `tab` for the saved logins of an address the
+ * person typed in it. `null` when it is not that stream's tab, or its home
+ * gives none this way; the promise answers `null` when nothing came.
+ */
+export type BrowserViewTypedAddressLogins = (
+  tab: BrowserViewNativeTabCapability,
+  url: string,
+) => Promise<BrowserViewEnsureTab | null> | null;
+
+/**
  * A home's sign-ins for one tab, and the forget-ledger revision the
  * connection it came on had acked when the `createElectronTab` frame
  * arrived. The home built the seed before it pruned anything above that, so

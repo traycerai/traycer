@@ -3,8 +3,8 @@ import {
   useMobileStripForm,
   useSideStripDrawnCollapsed,
 } from "@/components/layout/tabs/mobile-strip-form-context";
-import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
 import { useArrangementValue } from "@/lib/layout-overrides";
+import { useTabStripPlacement } from "@/components/layout/tabs/use-tab-strip-placement";
 
 /**
  * Whether the strip's own rows list their tasks' live agents (D9): the
