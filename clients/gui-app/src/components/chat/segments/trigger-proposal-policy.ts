@@ -1,3 +1,4 @@
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import type { ProposalConfirmation } from "./trigger-proposal-context";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import {
@@ -131,7 +132,9 @@ function unseenView({
   if (descriptors === undefined) return unavailable;
   const provider = connectorCatalogueProvider(proposal.catalogueId);
   const live = descriptors.providers.find(
-    (entry) => entry.provider === provider,
+    (entry) =>
+      entry.provider === provider &&
+      !serviceUnread(descriptors, entry.provider),
   );
   if (
     !live ||

@@ -14,6 +14,7 @@ import {
   UNKEYED_BOT,
   useBotConnectorBindings,
 } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { scopeOptionsQuery } from "@/hooks/bot-triggers/use-bot-connector-options";
 import {
@@ -255,7 +256,12 @@ export function useGithubEventTriggers(
     bot ?? UNKEYED_BOT,
     bot !== null,
   ).data;
-  if (list === undefined || descriptors === undefined) return null;
+  if (
+    list === undefined ||
+    descriptors === undefined ||
+    serviceUnread(descriptors, "github")
+  )
+    return null;
   const accounts = advertisementsFromDescriptors(descriptors.providers).filter(
     ({ provider }) => provider === "github",
   );

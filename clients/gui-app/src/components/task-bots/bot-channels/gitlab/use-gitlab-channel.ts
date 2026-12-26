@@ -10,6 +10,7 @@ import {
   useBotGitlabWrites,
   type BotGitlabWrites,
 } from "@/hooks/bot-connectors/use-bot-gitlab";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { useNegotiatedStreamMethodVersion } from "@/hooks/host/use-host-supports-method";
 import { gitlabView, type GitlabView } from "./gitlab-channel-model";
@@ -20,6 +21,7 @@ export interface GitlabChannel {
   /** GitLab's last answer. */
   readonly answer: GitlabBotResponse | undefined;
   readonly view: GitlabView;
+  readonly descriptorUnread: boolean;
   readonly writes: BotGitlabWrites;
   readonly editable: boolean;
   /** Removing outlives the bot's sandbox, which locks everything else. */
@@ -69,6 +71,38 @@ function gitlabRights(args: {
   };
 }
 
+function useGitlabRead(bot: ConnectorBotKey) {
+  const descriptors = useBotTriggerDescriptorsQuery(bot, true);
+  const unread = serviceUnread(descriptors.data, "gitlab");
+  const offered =
+    unread ||
+    descriptors.data?.providers.some(
+      ({ provider }) => provider === "gitlab",
+    ) === true;
+  const query = useBotGitlabQuery(bot, offered);
+  const { data } = query;
+  const unconnected =
+    data !== undefined &&
+    (data.connection === null || data.connection.state === "ended");
+  const retryRead = (): void => {
+    if (unread) void descriptors.refetch();
+    if (
+      !unread ||
+      (query.isError && botConnectorRefusal(query.error) !== "not_found")
+    )
+      void query.refetch();
+  };
+  return {
+    query,
+    data,
+    offered,
+    unconnected,
+    unread,
+    reading: query.isFetching || (unread && descriptors.isFetching),
+    retryRead,
+  };
+}
+
 /** GitLab in a bot's Channels. Each action applies at once, without Save. */
 export function useGitlabChannel(args: {
   readonly bot: ConnectorBotKey;
@@ -87,18 +121,9 @@ export function useGitlabChannel(args: {
   const hostTooOld = isHostTooOld(
     useNegotiatedStreamMethodVersion(args.hostId, "chat.subscribe"),
   );
-  const descriptors = useBotTriggerDescriptorsQuery(bot, true);
-  const offered =
-    descriptors.data?.providers.some(
-      ({ provider }) => provider === "gitlab",
-    ) === true;
-  const query = useBotGitlabQuery(bot, offered);
-  const { data } = query;
-  const retryRead = (): void => void query.refetch();
+  const { query, data, offered, unconnected, unread, reading, retryRead } =
+    useGitlabRead(bot);
   const writes = useBotGitlabWrites(bot, removable);
-  const unconnected =
-    data !== undefined &&
-    (data.connection === null || data.connection.state === "ended");
   /** Why the last press put the bot nowhere. */
   const [refusal, setRefusal] = useState<string | null>(null);
   // A bot in the answer settles that press: once removed, it is offered anew.
@@ -125,18 +150,23 @@ export function useGitlabChannel(args: {
   const press = unconnected
     ? (connect.press ?? (() => openConnectors(connected)))
     : () => settle(writes.write({ op: "add" }));
+  const view = gitlabView({
+    offered,
+    answer: data,
+    notFound: botConnectorRefusal(query.error) === "not_found",
+    failed: query.isError,
+    adding: writes.holder === "add",
+    attempt: connect.attempt,
+    refusal,
+  });
   return {
     bot,
     answer: data,
-    view: gitlabView({
-      offered,
-      answer: data,
-      notFound: botConnectorRefusal(query.error) === "not_found",
-      failed: query.isError,
-      adding: writes.holder === "add",
-      attempt: connect.attempt,
-      refusal,
-    }),
+    descriptorUnread: unread,
+    view:
+      unread && (view.kind === "tile" || view.kind === "old")
+        ? { kind: "unread" }
+        : view,
     writes,
     editable,
     removable,
@@ -150,9 +180,9 @@ export function useGitlabChannel(args: {
           }
         : null,
     dismissRefusal: () => setRefusal(null),
-    openConnectors: () => openConnectors(retryRead),
+    openConnectors: () => openConnectors(() => void query.refetch()),
     environment: connect.environment,
-    reading: query.isFetching,
+    reading,
     retryRead,
   };
 }

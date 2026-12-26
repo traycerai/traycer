@@ -36,6 +36,7 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import {
   bindingsSnapshot,
@@ -43,6 +44,7 @@ import {
   refreshBindings,
   refreshBotReads,
   settledBindingList,
+  triggerServiceUnread,
   withAnswer,
   type BindingsWrite,
 } from "@/hooks/bot-triggers/bindings-cache";
@@ -85,6 +87,7 @@ import {
   selectionComplete,
   showsStoredTriggers,
   touchAt,
+  triggerProvider,
   visibleTriggerServices,
   type BindingTouch,
   type BotTriggerServiceAdvertisement,
@@ -150,6 +153,8 @@ export type BotTriggersController = {
   /** Whether the drawn sign-in may edit the current read. */
   readonly canEdit: boolean;
   readonly supportsPause: boolean;
+  readonly unread: (provider: string) => boolean;
+  readonly available: readonly BotTriggerServiceAdvertisement[];
   /** The server refused this person the list itself. */
   readonly refused: boolean;
   readonly adding: AddingTrigger;
@@ -287,14 +292,18 @@ export function useBotTriggers(input: {
   const queryBot = bot ?? UNKEYED_BOT;
   const descriptors = useBotTriggerDescriptorsQuery(queryBot, keyed);
   const offered = offeredTriggerServices(services, descriptors);
-  useConnectionRefresh(offered.services, bot, viewer, queryClient);
+  const unread = (provider: string) =>
+    serviceUnread(descriptors.data, provider);
+  const partial = hasFailedTriggers(descriptors.data);
+  useConnectionRefresh(offered.services, descriptors.data, bot, viewer);
   const bindingsQuery = useBotConnectorBindings(bot);
   const read = triggerRead({
     bot,
     viewerReady: viewer.ready,
     services: offered.services,
+    partial,
     descriptorOutage: offered.outage,
-    descriptorFetching: offered.fetching,
+    descriptorFetching: descriptors.isFetching,
     bindings: bindingsQuery,
   });
   const settled = bindingsSettled(
@@ -314,7 +323,8 @@ export function useBotTriggers(input: {
       rememberProviderClosed(current, key, next),
     );
   }, []);
-  const planned = servicesForWrites(read.visible, closed);
+  const available = read.visible.filter(({ provider }) => !unread(provider));
+  const planned = servicesForWrites(available, closed);
   const stamp = heldStamp(bot, viewer);
   const [held, setHeld] = useState<Held>(() => emptyHeld(stamp, viewer.client));
   const [saveFailure, setSaveFailure] = useState<SaveFailure | null>(null);
@@ -342,13 +352,19 @@ export function useBotTriggers(input: {
     stamp,
     client: viewer.client,
     settled,
+    unread,
     descriptorsFetching: descriptors.isFetching,
     planned,
   });
   const draft = input.removalsOnly ? withoutForms(reconciled) : reconciled;
   if (draft !== held) setHeld(draft);
-  const shown = shownDrafts(read.owned, draft.touches, draft.pruned);
-  const open = openDrafts(draft);
+  const { touches, open, heldEdit, failedEdit, unreadEdit } = openEdits(
+    draft,
+    read,
+    unread,
+    saveFailure,
+  );
+  const shown = shownDrafts(read.owned, touches, draft.pruned);
   const ready = read.phase === "ready" && settled;
   // A complete catalogue can retire the last ordinary card. Held edits
   // still need a way out even when there is no longer a service to draw.
@@ -366,11 +382,12 @@ export function useBotTriggers(input: {
     ready,
     saving,
     owned: read.owned,
-    touches: draft.touches,
+    touches,
     newDrafts: open,
     shown,
     planned,
     scopeUnavailable,
+    unreadEdit,
     placesHoldSave: placesHoldSave(form, scopeUnavailable),
   });
   const update = (change: (current: Held) => Held): void => {
@@ -407,8 +424,8 @@ export function useBotTriggers(input: {
       newId,
     });
   const save = async (): Promise<BotTriggerSaveResult> => {
-    const result = await send(draft.touches, open, false);
-    void rereadGitlabProjects(queryClient, draft.touches, open);
+    const result = await send(touches, open, false);
+    void rereadGitlabProjects(queryClient, touches, open);
     return result;
   };
   /** Whether the bot has it now. The server can make it and its answer be lost. */
@@ -445,13 +462,15 @@ export function useBotTriggers(input: {
     setSaveFailure(null);
     setHeld((current) =>
       current.stamp === stamp && current.client === viewer.client
-        ? change(withoutForms(current))
+        ? change(closeForm(current, unread))
         : current,
     );
   };
 
   return {
     phase: read.phase,
+    unread,
+    available,
     canEdit:
       allowed && (read.phase === "ready" || discardUnavailableEdits !== null),
     supportsPause: bindingsQuery.data?.supportsPause === true,
@@ -489,16 +508,17 @@ export function useBotTriggers(input: {
     bindingsSettled: settled,
     newDrafts: read.phase === "ready" ? draft.newDrafts : {},
     saving,
-    held: holdsEdit(draft.touches, open, read.owned),
+    // A draft kept for Retry must not block saving the rest of the dialog.
+    held: heldEdit,
     canSave,
     saveBlocked,
     discardUnavailableEdits,
-    saveFailed: saveFailure !== null,
+    saveFailed: failedEdit,
     saveDuplicate: saveFailure === "duplicate",
     loadFailed: read.loadFailed,
     loadFetching: read.loadFetching,
     retryLoad: () => {
-      void bindingsQuery.refetch();
+      if (!partial || bindingsQuery.isError) void bindingsQuery.refetch();
       if (keyed) void descriptors.refetch();
     },
     writes: unsaved
@@ -582,22 +602,32 @@ function bindingReadInvalidated(
  */
 function useConnectionRefresh(
   services: readonly BotTriggerServiceAdvertisement[],
+  descriptors: ConnectorTriggerDescriptors | undefined,
   bot: ConnectorBotKey | null,
   viewer: BotConnectorViewer,
-  queryClient: QueryClient,
 ): void {
-  const connection = serviceConnectionKey(services);
-  const connectionRef = useRef<string | null>(null);
+  const queryClient = useQueryClient();
+  const connectionRef = useRef<{
+    services: readonly BotTriggerServiceAdvertisement[];
+    descriptors: ConnectorTriggerDescriptors | undefined;
+  } | null>(null);
   const { ready, client, userId, signIn } = viewer;
   const identity = signIn === null ? null : signIn.identity;
   const session = signIn === null ? null : signIn.session;
   useEffect(() => {
     const previous = connectionRef.current;
-    if (previous === null) {
-      connectionRef.current = connection;
+    connectionRef.current = { services, descriptors };
+    if (previous === null) return;
+    // A first answer after a failure is not a new connection.
+    const known = ({ provider }: BotTriggerServiceAdvertisement) =>
+      !serviceUnread(descriptors, provider) &&
+      (!serviceUnread(previous.descriptors, provider) ||
+        previous.services.some((entry) => entry.provider === provider));
+    if (
+      serviceConnectionKey(previous.services.filter(known)) ===
+      serviceConnectionKey(services.filter(known))
+    )
       return;
-    }
-    if (previous === connection) return;
     if (
       bot === null ||
       !isBotKey(bot) ||
@@ -608,12 +638,21 @@ function useConnectionRefresh(
     ) {
       return;
     }
-    connectionRef.current = connection;
     void refreshBotConnectorReads(
       queryClient,
       botConnectorReadsOf({ client, signIn: { identity, session } }, bot),
     );
-  }, [connection, bot, ready, client, userId, identity, session, queryClient]);
+  }, [
+    services,
+    descriptors,
+    bot,
+    ready,
+    client,
+    userId,
+    identity,
+    session,
+    queryClient,
+  ]);
 }
 
 type SaveOwner = {
@@ -683,6 +722,50 @@ function emptyHeld(stamp: string, client: BotConnectorSettingsClient): Held {
     newDrafts: {},
     adding: null,
     editing: null,
+  };
+}
+
+function hasFailedTriggers(
+  descriptors: ConnectorTriggerDescriptors | undefined,
+): boolean {
+  return descriptors?.failed?.some(triggerProvider) === true;
+}
+
+function closeForm(current: Held, unread: (provider: string) => boolean): Held {
+  const { adding, editing } = current;
+  const provider =
+    editing === null ? undefined : current.touches[editing]?.row.provider;
+  const active = adding && adding !== "choose" ? adding.provider : provider;
+  if (active !== undefined && unread(active))
+    return { ...current, adding: null, editing: null };
+  return withoutForms(current);
+}
+
+function openEdits(
+  draft: Held,
+  read: TriggerRead,
+  unread: (provider: string) => boolean,
+  saveFailure: SaveFailure | null,
+) {
+  // Switching to a working service leaves the other edits in Held. Only
+  // the form being edited can contribute to this press of Save.
+  const editing = draft.editing;
+  const touches =
+    editing !== null && Object.hasOwn(draft.touches, editing)
+      ? { [editing]: draft.touches[editing] }
+      : {};
+  const open = openDrafts(draft);
+  const unreadEdit =
+    Object.values(touches).some(({ row }) => unread(row.provider)) ||
+    Object.values(open).some(
+      (entry) => unread(entry.provider) && newDraftChanged(entry),
+    );
+  return {
+    touches,
+    open,
+    unreadEdit,
+    heldEdit: !unreadEdit && holdsEdit(touches, open, read.owned),
+    failedEdit: saveFailure !== null || unreadEdit,
   };
 }
 
@@ -768,6 +851,7 @@ function reconcileHeld(
     readonly stamp: string;
     readonly client: BotConnectorSettingsClient;
     readonly settled: boolean;
+    readonly unread: (provider: string) => boolean;
     readonly descriptorsFetching: boolean;
     readonly planned: readonly BotTriggerServiceAdvertisement[];
   },
@@ -780,11 +864,13 @@ function reconcileHeld(
     : owned;
   const drafts = settleNewDrafts(
     confirmed.newDrafts,
-    read.visible,
-    read.phase,
+    read,
+    context.unread,
     settled,
   );
-  const newDrafts = stopped ? replacingAsRead(drafts, read.owned) : drafts;
+  const newDrafts = stopped
+    ? replacingAsRead(drafts, context.unread, read.owned)
+    : drafts;
   if (confirmed === held && newDrafts === held.newDrafts) return held;
   return { ...confirmed, newDrafts };
 }
@@ -810,11 +896,10 @@ function offeredTriggerServices(
 ): {
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly outage: boolean;
-  readonly fetching: boolean;
 } {
   const outage = descriptors.isError && isBotConnectorOutage(descriptors.error);
   if (!descriptors.isSuccess && !outage) {
-    return { services: injected, outage: false, fetching: false };
+    return { services: injected, outage: false };
   }
   return {
     services:
@@ -822,7 +907,6 @@ function offeredTriggerServices(
         ? []
         : advertisementsFromDescriptors(descriptors.data.providers),
     outage,
-    fetching: outage && descriptors.isFetching,
   };
 }
 
@@ -830,6 +914,7 @@ function triggerRead(input: {
   readonly bot: ConnectorBotKey | null;
   readonly viewerReady: boolean;
   readonly services: readonly BotTriggerServiceAdvertisement[];
+  readonly partial: boolean;
   readonly descriptorOutage: boolean;
   readonly descriptorFetching: boolean;
   readonly bindings: UseQueryResult<BotBindingsList>;
@@ -839,11 +924,12 @@ function triggerRead(input: {
   }
   // Triggers reports a bindings outage only when a card is advertised.
   const visible = visibleTriggerServices(input.services);
-  if (!input.descriptorOutage && visible.length === 0) return idleRead();
+  if (!input.partial && !input.descriptorOutage && visible.length === 0)
+    return idleRead();
   const { bindings } = input;
   if (input.descriptorOutage || bindings.isError) {
     const refused = bindings.isError && !isBotConnectorOutage(bindings.error);
-    const loadFailed = input.descriptorOutage || !refused;
+    const loadFailed = input.partial || input.descriptorOutage || !refused;
     return {
       ...idleRead(),
       loadFailed,
@@ -854,8 +940,8 @@ function triggerRead(input: {
   if (bindings.isPending) return { ...idleRead(), phase: "loading" };
   return {
     phase: "ready",
-    loadFailed: false,
-    loadFetching: false,
+    loadFailed: input.partial,
+    loadFetching: input.partial && input.descriptorFetching,
     visible,
     owned: ownedBindings(bindings.data.bindings, visible),
   };
@@ -875,8 +961,8 @@ function ownedBindings(
 
 function settleNewDrafts(
   current: Readonly<Record<string, NewTriggerDraft>>,
-  services: readonly BotTriggerServiceAdvertisement[],
-  phase: BotTriggersController["phase"],
+  { visible: services, phase }: TriggerRead,
+  unread: (provider: string) => boolean,
   settled: boolean,
 ): Readonly<Record<string, NewTriggerDraft>> {
   const filled = fillNewDrafts(current, phase === "ready" ? services : []);
@@ -884,7 +970,11 @@ function settleNewDrafts(
   let next: Record<string, NewTriggerDraft> | null = null;
   for (const key of Object.keys(filled)) {
     const draft = filled[key];
-    if (newDraftService(services, draft) !== undefined) continue;
+    if (
+      unread(draft.provider) ||
+      newDraftService(services, draft) !== undefined
+    )
+      continue;
     next = next ?? { ...filled };
     delete next[key];
   }
@@ -975,13 +1065,15 @@ function asNewTrigger(
  */
 function replacingAsRead(
   drafts: Readonly<Record<string, NewTriggerDraft>>,
+  unread: (provider: string) => boolean,
   owned: readonly ConnectorBindingDetails[],
 ): Readonly<Record<string, NewTriggerDraft>> {
   return Object.fromEntries(
     Object.entries(drafts).map(([key, draft]) => {
       const { provider, proposed, start, triggers } = draft;
       const replaces = proposed?.proposal.replaces;
-      if (proposed === undefined || replaces === undefined) return [key, draft];
+      if (unread(provider) || proposed === undefined || replaces === undefined)
+        return [key, draft];
       const old = owned.find(({ id }) => id === replaces.bindingId);
       const shown = new Set(
         [...start, ...triggers].map((trigger) => trigger.kind),
@@ -1058,12 +1150,15 @@ function sectionSaveState(input: {
   readonly planned: readonly BotTriggerServiceAdvertisement[];
   readonly scopeUnavailable: Readonly<Record<string, true>>;
   /** Whether the places of the stored trigger being edited hold Save. */
+  readonly unreadEdit: boolean;
   readonly placesHoldSave: boolean;
 }): Pick<BotTriggersController, "canSave" | "saveBlocked"> & {
   /** Whether Save would send something a person set, not only what was laid. */
   readonly unsaved: boolean;
 } {
   const { ready, owned, touches, newDrafts, shown, planned } = input;
+  if (input.unreadEdit)
+    return { canSave: false, saveBlocked: false, unsaved: false };
   const scopeRetryBlocking =
     input.placesHoldSave ||
     Object.entries(newDrafts).some(
@@ -1128,23 +1223,22 @@ function unavailableRecovery(input: {
   planned: readonly BotTriggerServiceAdvertisement[];
   setHeld: Dispatch<SetStateAction<Held>>;
 }) {
-  const { settled, descriptors, read, draft, planned, setHeld } = input;
-  if (!settled || descriptors.fetchStatus !== "idle") return null;
-  if (read.phase !== "ready" && !descriptors.isSuccess) return null;
-  return discardUnavailableAction(draft, read.owned, planned, setHeld);
-}
-
-/**
- * A missing row may still exist on a disconnected account. Only discard
- * the unavailable edits the user saw, leaving editable drafts intact.
- */
-function discardUnavailableAction(
-  held: Held,
-  owned: readonly ConnectorBindingDetails[],
-  services: readonly BotTriggerServiceAdvertisement[],
-  setHeld: Dispatch<SetStateAction<Held>>,
-): (() => void) | null {
+  const {
+    settled,
+    descriptors: query,
+    read,
+    draft: held,
+    planned: services,
+    setHeld,
+  } = input;
+  if (!settled || query.fetchStatus !== "idle") return null;
+  if (read.phase !== "ready" && !query.isSuccess) return null;
+  const descriptors = query.data;
+  const owned = read.owned;
+  // A missing row may still exist on a disconnected account. Only discard
+  // the unavailable edits the user saw, leaving editable drafts intact.
   const bindingIds = Object.keys(held.touches).filter((id) => {
+    if (serviceUnread(descriptors, held.touches[id].row.provider)) return false;
     const binding = owned.find((row) => row.id === id);
     if (binding === undefined) return true;
     const service = connectedService(services, binding);
@@ -1156,6 +1250,7 @@ function discardUnavailableAction(
   const open = openDrafts(held);
   const draftKeys = Object.keys(open).filter(
     (key) =>
+      !serviceUnread(descriptors, open[key].provider) &&
       newDraftChanged(open[key]) &&
       newDraftService(services, open[key]) === undefined,
   );
@@ -1715,7 +1810,10 @@ async function sendUpdates(
     if (listed === null) return "idle";
     // A refresh can hide a disconnected install while an earlier write runs.
     // Keep the original version for listed rows so the server detects conflicts.
-    if (!listed.some((row) => row.id === binding.id)) {
+    if (
+      !listed.some((row) => row.id === binding.id) ||
+      triggerServiceUnread(io.queryClient, io.scope, io.bot, binding.provider)
+    ) {
       result = "partial";
       continue;
     }
@@ -1735,7 +1833,19 @@ async function sendCreates(
   io: WriteIO,
   creates: readonly PlannedCreate[],
 ): Promise<DraftWriteResult> {
+  let result: DraftWriteResult = "saved";
   for (const created of creates) {
+    if (
+      triggerServiceUnread(
+        io.queryClient,
+        io.scope,
+        io.bot,
+        created.draft.provider,
+      )
+    ) {
+      result = "partial";
+      continue;
+    }
     if (settledBindingList(io) === null) return "idle";
     const { proposed } = created.draft;
     if (proposed === undefined) {
@@ -1750,7 +1860,7 @@ async function sendCreates(
       return "unavailable";
     io.setHeld(retireNewDraft(io.stamp, created.key, created.draft));
   }
-  return "saved";
+  return result;
 }
 
 /**
@@ -1798,7 +1908,11 @@ async function allowProposed(
   )
     return true;
   const content = bindingWrite(binding, scopeKey, wanted);
-  if (content === null) return false;
+  if (
+    content === null ||
+    triggerServiceUnread(io.queryClient, io.scope, io.bot, provider)
+  )
+    return false;
   const before = bindingsSnapshot(io);
   const answer = await sendBotConnectorCall(
     io.client,

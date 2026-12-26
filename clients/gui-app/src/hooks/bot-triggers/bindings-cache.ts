@@ -1,3 +1,5 @@
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { Query, QueryClient } from "@tanstack/react-query";
 import type {
   ConnectorBindingDetails,
@@ -30,6 +32,21 @@ export interface BindingsWrite {
    * cache refused its answer, or a read already in flight may replace it.
    */
   readonly cacheBehind: { current: boolean };
+}
+
+/** A press can outlive the render that offered it, including a preceding write. */
+export function triggerServiceUnread(
+  queryClient: QueryClient,
+  scope: BotConnectorReadScope,
+  bot: ConnectorBotKey,
+  provider: string,
+): boolean {
+  return serviceUnread(
+    queryClient.getQueryData<ConnectorTriggerDescriptors>(
+      botConnectorQueryKeys.descriptors(scope, bot),
+    ),
+    provider,
+  );
 }
 
 /** The bindings read this write may send against. Null once it is not a settled list. */

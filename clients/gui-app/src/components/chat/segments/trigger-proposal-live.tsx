@@ -39,6 +39,8 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import { triggerServiceUnread } from "@/hooks/bot-triggers/bindings-cache";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { useBotStanding } from "@/hooks/bot-triggers/use-bot-standing";
 import { useHostOwnEnvironment } from "@/hooks/environment/use-host-own-environment";
@@ -285,6 +287,12 @@ function useProposalRead(
   return {
     view,
     loading,
+    retryDescriptors:
+      provider !== null &&
+      serviceUnread(descriptors.data, provider) &&
+      !list.isError
+        ? descriptors.refetch
+        : null,
     // Only a card that offers Allow is about the trigger there is now.
     replaces:
       view.action === "allow"
@@ -412,6 +420,9 @@ function useProposalWrites(
           // An older or unavailable read endpoint cannot decide this.
           throw new BotConnectorSettingsError({ kind: "unavailable" });
         });
+        const provider = connectorCatalogueProvider(proposal.catalogueId);
+        if (provider === null || serviceUnread(fresh.descriptors, provider))
+          throw new BotConnectorSettingsError({ kind: "unavailable" });
         const current = triggerProposalView({
           blockId,
           proposal,
@@ -421,6 +432,8 @@ function useProposalWrites(
           duplicateId: null,
         });
         await checkGithub(confirmed, pressed.cloud, installKey);
+        if (triggerServiceUnread(queries, viewer, bot, provider))
+          throw new BotConnectorSettingsError({ kind: "unavailable" });
         const origin = liveSignIn(viewer.client, viewer.signIn);
         if (
           origin === null ||
@@ -725,11 +738,8 @@ function EditableCard(props: EditableProps) {
     inFlight,
     isAdded,
   } = useProposalWrites(props, client, confirmed);
-  const { view, loading, replaces, label, disconnected } = useProposalRead(
-    props,
-    stillConfirmed(confirmed, allow.error),
-    duplicate,
-  );
+  const { view, loading, replaces, label, disconnected, retryDescriptors } =
+    useProposalRead(props, stillConfirmed(confirmed, allow.error), duplicate);
   const [selection, select] = useState("");
   const right = useBotConnectorRight(bot);
   const chosen = selectedAccount(view, selection);
@@ -826,7 +836,8 @@ function EditableCard(props: EditableProps) {
             disabled={!canPress}
             onClick={() => {
               if (placement.failed) placement.retry();
-              void refresh();
+              if (retryDescriptors !== null) void retryDescriptors();
+              else void refresh();
             }}
           >
             Retry

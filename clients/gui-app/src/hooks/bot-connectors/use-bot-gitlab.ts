@@ -32,6 +32,7 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendRecordedPicture } from "@/hooks/bot-connectors/bot-picture-upload";
+import { triggerServiceUnread } from "@/hooks/bot-triggers/bindings-cache";
 import { UNKEYED_BOT } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
@@ -246,6 +247,11 @@ async function runGitlabWrite(
   const { viewer, client, bot } = pressed;
   const queryKey = botConnectorQueryKeys.gitlab(viewer, bot);
   const bindings = { queryKey: botConnectorQueryKeys.bindings(viewer, bot) };
+  if (
+    (write.op === "pause" || write.op === "remove") &&
+    triggerServiceUnread(client, viewer, bot, "gitlab")
+  )
+    throw new BotConnectorSettingsError({ kind: "unavailable" });
   const wasOn = isKnownOnGitlab(client, viewer, bot);
   try {
     const answer = await sendGitlabWrite(pressed, write);

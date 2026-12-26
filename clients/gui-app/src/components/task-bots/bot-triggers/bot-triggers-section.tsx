@@ -1,3 +1,4 @@
+import { FailedLine } from "@/components/task-bots/bot-triggers/read-lines";
 import { AskAdminLine } from "@/components/task-bots/bot-triggers/ask-admin-line";
 import {
   useLayoutEffect,
@@ -188,7 +189,7 @@ function BotTriggers(props: SectionProps & { readonly bot: ConnectorBotKey }) {
         <ListeningTriggers bot={bot} provider="slack" rows={listening.rows} />
         {phone ? addButtons : null}
       </div>
-      {services.map((service) => (
+      {controller.available.map((service) => (
         <BotTriggerService
           key={cardKey(service)}
           service={service}
@@ -279,7 +280,7 @@ function offersTriggers(props: SectionProps): boolean {
   return (
     props.sandboxRemoved !== true &&
     (webhooks?.offered === true ||
-      (controller.canEdit && controller.services.length > 0))
+      (controller.canEdit && controller.available.length > 0))
   );
 }
 
@@ -318,6 +319,11 @@ function SectionNotices(props: {
           tone="muted"
         />
       ) : null}
+      {controller.form === null &&
+      controller.saveFailed &&
+      controller.loadFailed ? (
+        <FailedLine text="Couldn't save" className={undefined} />
+      ) : null}
       <UnavailableEdits controller={controller} />
     </>
   );
@@ -337,7 +343,7 @@ function ServiceChooser(props: {
         <WebhookServiceRow form={props.webhooks} disabled={controller.saving} />
       }
       services={
-        controller.canEdit || controller.saving ? controller.services : []
+        controller.canEdit || controller.saving ? controller.available : []
       }
       disabled={controller.saving}
       onPick={(picked) => {

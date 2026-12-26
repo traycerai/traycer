@@ -21,9 +21,13 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import type { ConnectorBindingWrite } from "@traycer/protocol/environment/connector-bot-settings";
 import {
+  BOT,
   BOT_B,
+  readScope,
+  linearDescriptors,
   LATER,
   PUSH_DESCRIPTOR,
   LINEAR,
@@ -72,6 +76,87 @@ beforeEach(startTriggersTest);
 afterEach(endTriggersTest);
 
 describe("Triggers held across sign-in, disconnect, and undo", () => {
+  it("does not show an empty tab or refresh bindings when a first read fails for two services", async () => {
+    const server = createServer({
+      descriptors: { providers: [], failed: ["jira", "linear"] },
+      bindings: [MAIN_ONLY],
+    });
+    const user = userEvent.setup();
+    mount(server, { ...BASE, services: [], onAsk: () => undefined });
+    await screen.findByText("Couldn't load Triggers.");
+    expect(screen.queryByText("No triggers")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add by hand" })).toBeNull();
+    const reads = only(server, "bindings.list").length;
+    server.state.descriptors = linearDescriptors(PUSH_DESCRIPTOR);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await openEdit(user, "Repo One");
+    expect(only(server, "bindings.list")).toHaveLength(reads);
+  });
+
+  it("keeps the Jira draft when only Linear answers and retries only descriptors", async () => {
+    const linear = linearDescriptors(PUSH_DESCRIPTOR);
+    const descriptors = {
+      providers: [
+        ...linear.providers,
+        {
+          provider: "jira" as const,
+          bindingSchema: PUSH_DESCRIPTOR,
+          installs: [{ installKey: "J1", accountDisplayName: null }],
+        },
+      ],
+    };
+    const server = createServer({
+      bindings: [MAIN_ONLY, JIRA_ROW],
+      descriptors,
+    });
+    const user = userEvent.setup();
+    const client = mount(server, { ...BASE, services: [] });
+    await scopeLoaded("Jira");
+    await choosePlace(user, "jira", "Repo One");
+    await user.click(screen.getByRole("checkbox", { name: "Push" }));
+    fireEvent.change(branchInput(), { target: { value: "hotfix" } });
+    expect(saveButton().disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("triggers-capture-write"));
+
+    server.state.descriptors = { ...linear, failed: ["jira"] };
+    const queryKey = botConnectorQueryKeys.descriptors(
+      readScope(server.client),
+      BOT,
+    );
+    await act(() => client.invalidateQueries({ queryKey }));
+    await screen.findByText("Couldn't load Triggers.");
+    expect(screen.getAllByText("Couldn't save")).toHaveLength(1);
+    expect(screen.getByTestId("triggers-save-blocked").textContent).toBe(
+      "open",
+    );
+    expect(screen.getByTestId("triggers-writes").textContent).toBe("0");
+    expect(screen.queryByText("Discard unavailable edits")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Branch" })).toBeNull();
+    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-j1"))).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByTestId("triggers-run-captured"));
+    await openEdit(user, "Repo One");
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(only(server, "bindings.update")).toHaveLength(1),
+    );
+    expect(single(only(server, "bindings.update")).binding.id).toBe("b1");
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    await screen.findByRole("button", { name: "Add by hand" });
+
+    const lists = only(server, "bindings.list").length;
+    server.state.descriptors = descriptors;
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't load Triggers.")).toBeNull(),
+    );
+    await scopeLoaded("Jira");
+    expect(branchInput().value).toBe("hotfix");
+    expect(only(server, "bindings.list")).toHaveLength(lists);
+  });
+
   it("drops an edit when the sign-in changes and does not send it", async () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const user = userEvent.setup();

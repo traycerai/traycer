@@ -17,6 +17,7 @@ import type {
 
 /** The fake connector server, which also answers what the chat services say. */
 export class SlackChatServer implements BotConnectorSettingsClient {
+  statusFailure: "whole" | "service" | null = null;
   service: ChatService = { ...SLACK_SERVICE, channels: 0 };
   onUpdate:
     | ((
@@ -48,9 +49,14 @@ export class SlackChatServer implements BotConnectorSettingsClient {
   ): Promise<BotConnectorSettingsResult> {
     if (request.op === "chat-services.list") {
       this.serviceRequests.push(request);
+      if (this.statusFailure === "whole")
+        return Promise.resolve({ kind: "unavailable" });
       return Promise.resolve({
         kind: "ok",
-        answer: { op: request.op, services: [this.service] },
+        answer:
+          this.statusFailure === "service"
+            ? { op: request.op, services: [], failed: [this.service.provider] }
+            : { op: request.op, services: [this.service] },
       });
     }
     if (request.op === "chat-services.update") {

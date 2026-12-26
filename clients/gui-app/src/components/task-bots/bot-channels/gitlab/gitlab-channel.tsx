@@ -40,9 +40,10 @@ import {
   type GitlabView,
 } from "./gitlab-channel-model";
 import { GitlabNameDialog } from "./gitlab-name-dialog";
-import { GitlabPanel } from "./gitlab-panel";
+import { GitlabPanel, GitlabTriggersFailed } from "./gitlab-panel";
 import { GitlabRemoveQuestion } from "./gitlab-remove-question";
 import type { GitlabChannel } from "./use-gitlab-channel";
+import { UnreadServiceRow } from "../unread-service-row";
 import { useGitlabTriggers, type GitlabTriggers } from "./use-gitlab-triggers";
 
 const GITLAB = "GitLab";
@@ -63,6 +64,14 @@ export function GitlabRow(props: GitlabRowProps): ReactNode {
     case "tile":
       return null;
     case "unread":
+      if (channel.descriptorUnread)
+        return (
+          <UnreadServiceRow
+            provider="gitlab"
+            fetching={channel.reading}
+            onRetry={channel.retryRead}
+          />
+        );
       return (
         <PlainRow
           tone="attention"
@@ -361,6 +370,11 @@ function BotRow(
           setAnchor,
           onPress: () => setOpen(!open),
         }}
+        below={
+          open || triggers.read !== "failed" ? null : (
+            <GitlabTriggersFailed triggers={triggers} />
+          )
+        }
         status={gitlabBotLine(
           connection,
           bot,

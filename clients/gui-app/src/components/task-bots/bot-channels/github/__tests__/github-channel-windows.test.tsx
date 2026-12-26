@@ -1,6 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { toast } from "sonner";
+import { describe, expect, it, vi } from "vitest";
 import { opsOf } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import {
   ACME,
@@ -35,6 +36,23 @@ async function close(
 }
 
 describe("the focus after a window of the row", () => {
+  it("reports an open name once when GitHub becomes unread", async () => {
+    const failed = vi.spyOn(toast, "error").mockClear();
+    const user = userEvent.setup();
+    const server = githubServer([ACME], {});
+    const view = await world.mountConnect(server, {}, {});
+    await rowSaying(ADDRESS);
+    await pick(user, "Change name");
+    await user.type(await screen.findByRole("textbox"), " Two");
+    server.state.mentionsFailed = ["github"];
+    server.state.mentions = [];
+    await view.readAgain();
+    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+    await view.readAgain();
+    expect(failed).toHaveBeenCalledOnce();
+    expect(opsOf(server, "mention-name.update")).toEqual([]);
+  });
+
   it.each([
     {
       item: "Change name",

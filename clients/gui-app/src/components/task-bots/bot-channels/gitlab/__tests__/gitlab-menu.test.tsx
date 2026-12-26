@@ -321,6 +321,24 @@ describe("Remove from GitLab", () => {
     expect(removeButton(dialog)).toHaveProperty("disabled", false);
   });
 
+  it("keeps the GitLab bot and holds Remove until its descriptors answer", async () => {
+    const server = triggeredServer();
+    server.state.descriptors = [];
+    server.state.descriptorsFailed = ["gitlab"];
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+    const dialog = await askToRemove(user);
+    await within(dialog).findByText("Couldn't load Triggers.");
+    expect(removeButton(dialog)).toHaveProperty("disabled", true);
+    const reads = opsOf(server, "bindings.list").length;
+    server.state.descriptors = [GITLAB_EVENTS];
+    server.state.descriptorsFailed = [];
+    await user.click(within(dialog).getByRole("button", { name: "Retry" }));
+    await within(dialog).findByText(TWO_TRIGGERS_STOP);
+    expect(removeButton(dialog)).toHaveProperty("disabled", false);
+    expect(opsOf(server, "bindings.list")).toHaveLength(reads);
+  });
+
   it("removes nothing while the triggers couldn't be read, and reads them again on Retry", async () => {
     const server = triggeredServer();
     server.state.bindingsFailure = { kind: "unavailable" };

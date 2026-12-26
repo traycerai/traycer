@@ -32,6 +32,7 @@ const TASKS = [BOT.taskId];
 
 /** The server's chat-services route, behind the app's own HTTP client. */
 class ServicesServer implements BotConnectorSettingsClient {
+  unread = false;
   reads = 0;
   status = 200;
   service: ChatService = SLACK_SERVICE;
@@ -65,7 +66,8 @@ class ServicesServer implements BotConnectorSettingsClient {
               {
                 botOwnerKey: BOT.botOwnerKey,
                 botChatId: BOT.botChatId,
-                services: [this.service],
+                services: this.unread ? [] : [this.service],
+                failed: this.unread ? ["slack"] : undefined,
               },
             ],
           }),
@@ -284,6 +286,26 @@ describe("BotServiceNeeds", () => {
 
     await advance(10 * 60_000);
     expect(server.reads).toBe(2);
+  });
+
+  it("keeps the need and polls the pause across partial replies until Slack answers", async () => {
+    server.service = { ...PAUSED, permissions: "needs_request" };
+    openTask();
+    await answered();
+    server.unread = true;
+    for (const reads of [2, 3]) {
+      await advance(60_001);
+      expect(server.reads).toBe(reads);
+      expect(paused()?.get(BOT.botChatId)).toBe("Slack");
+      expect(needs()?.map((need) => need.reason)).toEqual(["permissions"]);
+    }
+    server.unread = false;
+    server.service = SLACK_SERVICE;
+    await advance(60_001);
+    expect(paused()).toBeUndefined();
+    expect(needs()).toBeUndefined();
+    await advance(60_001);
+    expect(server.reads).toBe(4);
   });
 
   it("does not read by itself while nothing is paused", async () => {

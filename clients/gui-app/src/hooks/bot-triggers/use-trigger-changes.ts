@@ -23,6 +23,7 @@ import {
   refreshBindings,
   refreshBotReads,
   sendPause,
+  triggerServiceUnread,
   withAnswer,
   type BindingsWrite,
 } from "@/hooks/bot-triggers/bindings-cache";
@@ -34,7 +35,12 @@ import { botConnectorMutationKeys } from "@/lib/query-keys";
 /** One press on what a bot listens to, sent as it is made. */
 export type TriggerChange =
   | {
-      readonly op: "pause" | "resume" | "undo";
+      readonly op: "undo";
+      readonly provider: ConnectorBindingDetails["provider"];
+      readonly bindingIds: readonly string[];
+    }
+  | {
+      readonly op: "pause" | "resume";
       /** Several where several triggers brought the same event. */
       readonly bindingIds: readonly string[];
     }
@@ -181,11 +187,13 @@ async function sendPart(
   switch (change.op) {
     case "pause":
     case "resume": {
-      const { updatedAt } = await listedBinding(io, id);
+      const { updatedAt, provider } = await listedBinding(io, id);
+      requireRead(io, provider);
       await sendPause(io, id, change.op === "pause", updatedAt);
       return null;
     }
     case "undo":
+      requireRead(io, change.provider);
       await sendUndo(io, id);
       return null;
     case "remove":
@@ -216,6 +224,11 @@ async function listedBinding(
   return row;
 }
 
+function requireRead(io: ChangeWrite, provider: string): void {
+  if (triggerServiceUnread(io.queryClient, io.scope, io.bot, provider))
+    throw new Error("trigger service unread");
+}
+
 async function sendUndo(io: BindingsWrite, bindingId: string): Promise<void> {
   const seen = bindingsSnapshot(io);
   const { binding } = await sendBotConnectorCall(
@@ -231,6 +244,7 @@ async function sendRemove(
   { bindingId, keep }: Extract<TriggerChange, { readonly op: "remove" }>,
 ): Promise<ConnectorBindingDetails | null> {
   const row = await listedBinding(io, bindingId);
+  requireRead(io, row.provider);
   const seen = bindingsSnapshot(io);
   if (keep !== null) {
     const write = bindingWrite(row, row.scopeKey, keep);

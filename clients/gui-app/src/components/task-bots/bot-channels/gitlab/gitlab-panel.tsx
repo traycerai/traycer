@@ -81,6 +81,28 @@ function usePanelButtonSize(): "default-touch" | "xs" {
   return useBotEditorSheet() ? "default-touch" : "xs";
 }
 
+export function GitlabTriggersFailed({
+  triggers,
+}: {
+  readonly triggers: GitlabTriggers;
+}): ReactNode {
+  return triggers.read === "failed" ? (
+    <div className="flex items-center gap-2 px-3.5 py-3">
+      <span role="alert" className="text-ui-xs text-destructive">
+        Couldn't load Triggers.
+      </span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        onClick={triggers.retryRead}
+      >
+        Retry
+      </Button>
+    </div>
+  ) : null;
+}
+
 function PanelRows(props: GitlabPanelProps): ReactNode {
   const { channel, connection, bot, name, triggers } = props;
   const { writes, editable } = channel;
@@ -95,6 +117,7 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
   return (
     <>
       <div className="flex min-w-0 flex-col divide-y">
+        <GitlabTriggersFailed triggers={triggers} />
         {triggers.rows.map((trigger) => (
           <TriggerRow
             key={trigger.id}

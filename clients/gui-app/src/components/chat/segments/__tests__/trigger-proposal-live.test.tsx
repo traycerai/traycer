@@ -80,6 +80,7 @@ const state = vi.hoisted(() => ({
   invalidationSettled: 0,
   descriptorProvider: "sentry" as "sentry" | "github" | "gitlab",
   descriptorFailure: false,
+  failedServices: [] as ConnectorTriggerDescriptor["provider"][],
   listFailure: false,
   decision: { state: "unseen" } as ConnectorProposalDecision | undefined,
   binding: null as ConnectorBindingDetails | null,
@@ -97,7 +98,7 @@ const state = vi.hoisted(() => ({
   noConnectorRight: false,
   placementFailed: false,
   mentionsFailure: false,
-  requests: [] as unknown[],
+  requests: [] as BotConnectorSettingsRequest[],
   allowWrites: [] as unknown[],
   dismissRequests: [] as unknown[],
   viewer: null as {
@@ -383,7 +384,13 @@ function answer(
         kind: "ok",
         answer: {
           op: "descriptors.list",
-          descriptors: descriptors(state.installKeys, state.descriptorProvider),
+          descriptors: {
+            providers: state.failedServices.includes(state.descriptorProvider)
+              ? []
+              : descriptors(state.installKeys, state.descriptorProvider)
+                  .providers,
+            failed: state.failedServices,
+          },
         },
       };
     case "mentions.list":
@@ -500,6 +507,7 @@ beforeEach(() => {
   state.invalidationSettled = 0;
   state.descriptorProvider = "sentry";
   state.descriptorFailure = false;
+  state.failedServices = [];
   state.listFailure = false;
   state.decision = { state: "unseen" };
   state.binding = null;
@@ -828,6 +836,27 @@ describe("TriggerProposalLive", () => {
     view.unmount();
   });
 
+  it("leaves a failed Sentry verification unconfirmed even after Retry", async () => {
+    mount(PROPOSAL, { canEdit: true });
+    fireEvent.click(await pressable("Connect"));
+    await screen.findByTestId("connector-settings-visit");
+    state.installKeys = ["sentry-install-1"];
+    state.failedServices = ["sentry"];
+    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+    await screen.findByText("Unavailable");
+    const reads = state.requests.filter(
+      ({ op }) => op === "bindings.list",
+    ).length;
+    state.failedServices = [];
+    fireEvent.click(await pressable("Retry"));
+    await pressable("Connect");
+    expect(screen.queryByText("Connection changed")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    expect(
+      state.requests.filter(({ op }) => op === "bindings.list"),
+    ).toHaveLength(reads);
+  });
+
   it("requires a new Connect visit when A is replaced by B during descriptor refresh", async () => {
     let releaseInvalidation = (): void => undefined;
     state.invalidationGate = new Promise<void>((resolve) => {
@@ -942,23 +971,27 @@ describe("TriggerProposalLive", () => {
     expect(kept.disabled).toBe(true);
   });
 
-  it("turns a failed fresh descriptor read into Unavailable", async () => {
-    state.installKeys = ["sentry-install-1"];
-    const proposal: TriggerProposalStamp = {
-      ...PROPOSAL,
-      installSnapshot: {
-        state: "connected",
-        installKeys: ["sentry-install-1"],
-      },
-    };
-    mount(proposal, { canEdit: true });
-    const allow = await pressable("Allow");
-    state.descriptorFailure = true;
-    fireEvent.click(allow);
-    await screen.findByText("Unavailable");
-    expect(state.allowWrites).toHaveLength(0);
-    expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
-  });
+  it.each(["whole read", "Sentry"])(
+    "turns a fresh descriptor failure for %s into Unavailable",
+    async (failure) => {
+      state.installKeys = ["sentry-install-1"];
+      const proposal: TriggerProposalStamp = {
+        ...PROPOSAL,
+        installSnapshot: {
+          state: "connected",
+          installKeys: ["sentry-install-1"],
+        },
+      };
+      mount(proposal, { canEdit: true });
+      const allow = await pressable("Allow");
+      if (failure === "whole read") state.descriptorFailure = true;
+      else state.failedServices = ["sentry"];
+      fireEvent.click(allow);
+      await screen.findByText("Unavailable");
+      expect(state.allowWrites).toHaveLength(0);
+      expect(screen.queryByRole("button", { name: "Allow" })).toBeNull();
+    },
+  );
 
   it.each(RECOVERY_VIEWS)(
     "asks for another proposal when Allow refuses the scope in $name",
@@ -987,6 +1020,7 @@ describe("TriggerProposalLive", () => {
 
   it("requires an explicit choice from the proposal's original accounts", async () => {
     const user = userEvent.setup();
+    state.failedServices = ["jira"];
     state.installKeys = [
       "sentry-install-1",
       "sentry-install-2",
@@ -1457,11 +1491,7 @@ describe("Always allow on a trigger the bot may not set up by itself", () => {
   });
 
   function ops(): string[] {
-    return state.requests.flatMap((request) =>
-      typeof request === "object" && request !== null && "op" in request
-        ? [String(request.op)]
-        : [],
-    );
+    return state.requests.map(({ op }) => op);
   }
 
   function writes(): string[] {

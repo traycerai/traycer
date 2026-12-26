@@ -19,14 +19,58 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import { currentMentionRows } from "@/components/task-bots/bot-channels/use-bot-mentions";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { botConnectorMutationKeys } from "@/lib/query-keys";
+import type { MentionListing } from "@/components/task-bots/bot-channels/mention-model";
+import { triggerServiceUnread } from "@/hooks/bot-triggers/bindings-cache";
+import {
+  botConnectorQueryKeys,
+  botConnectorMutationKeys,
+} from "@/lib/query-keys";
 
 interface Pressed {
   readonly client: QueryClient;
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
+}
+
+function githubUnread({ client, viewer, bot }: Pressed): boolean {
+  return (
+    triggerServiceUnread(client, viewer, bot, "github") ||
+    serviceUnread(
+      client.getQueryData<MentionListing>(
+        botConnectorQueryKeys.mentions(viewer, bot),
+      ),
+      "github",
+    )
+  );
+}
+
+/** The row and its windows may have closed by the time a press settles. */
+export function useGithubUnread(bot: ConnectorBotKey): () => boolean {
+  const capture = useCapture(bot);
+  return () => githubUnread(capture());
+}
+
+/** A preceding press refreshes the accounts before the next one can run. */
+function requireGithub(
+  { client, viewer, bot }: Pressed,
+  targets: readonly { readonly installKey: string }[],
+): void {
+  const service = currentMentionRows(client, viewer, bot).find(
+    ({ provider }) => provider === "github",
+  );
+  if (
+    !service ||
+    !targets.every((target) =>
+      service.installs.some(
+        ({ installKey }) => installKey === target.installKey,
+      ),
+    )
+  )
+    throw new BotConnectorSettingsError({ kind: "unavailable" });
 }
 
 function useCapture(bot: ConnectorBotKey): () => Pressed {
@@ -81,6 +125,7 @@ export function useGithubBotReachSave<Reach>(
     mutationKey: botConnectorMutationKeys.githubReach(viewer, bot),
     scope: inPressOrder(viewer, bot),
     mutationFn: async ({ write }, pressed) => {
+      requireGithub(pressed, [write, ...(write.otherInstalls ?? [])]);
       try {
         await sendBotConnectorRead(pressed.viewer, {
           op: "mentions.update",
@@ -160,11 +205,22 @@ export function useGithubBotAdd(bot: ConnectorBotKey): GithubBotAdd {
 }
 
 /** Reads how the bot stands itself: its account may be a moment old. */
-async function addToGithub({ viewer, bot }: Pressed): Promise<void> {
-  const [{ descriptors }, { mentions, githubRemoved }] = await Promise.all([
+async function addToGithub(pressed: Pressed): Promise<void> {
+  const { viewer, bot } = pressed;
+  if (githubUnread(pressed))
+    throw new BotConnectorSettingsError({ kind: "unavailable" });
+  const [{ descriptors }, listing] = await Promise.all([
     sendBotConnectorRead(viewer, { op: "descriptors.list", bot }),
     sendBotConnectorRead(viewer, { op: "mentions.list", bot }),
   ]);
+  if (
+    githubUnread(pressed) ||
+    serviceUnread(descriptors, "github") ||
+    serviceUnread(listing, "github") ||
+    !listing.canEdit
+  )
+    throw new BotConnectorSettingsError({ kind: "unavailable" });
+  const { mentions, githubRemoved } = listing;
   const install = descriptors.providers
     .find(({ provider }) => provider === "github")
     ?.installs.at(0);
@@ -191,6 +247,7 @@ export function useGithubBotRemove(
     mutationKey: botConnectorMutationKeys.githubRemove(viewer, bot),
     scope: inPressOrder(viewer, bot),
     mutationFn: async (_none, pressed) => {
+      requireGithub(pressed, []);
       try {
         await sendBotConnectorRead(pressed.viewer, {
           op: "github.remove",
@@ -228,15 +285,17 @@ function taken(error: unknown): boolean {
 }
 
 async function sendNames(
-  { viewer, bot }: Pressed,
+  pressed: Pressed,
   name: string,
   targets: readonly GithubNameTarget[],
 ): Promise<void> {
+  const { viewer, bot } = pressed;
   const inAccount = async (
     target: GithubNameTarget,
     send: () => Promise<unknown>,
   ): Promise<void> => {
     try {
+      requireGithub(pressed, targets);
       await send();
     } catch (error) {
       throw taken(error) ? new GithubNameTakenError(target.account) : error;
@@ -248,6 +307,7 @@ async function sendNames(
   }[] = [];
   // Every account is asked first: a name taken in one changes it in none.
   for (const target of targets) {
+    requireGithub(pressed, targets);
     const place = {
       ...bot,
       provider: "github",

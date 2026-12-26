@@ -50,9 +50,11 @@ export function TriggerList(props: {
   const disabled = controller.saving || !controller.canEdit;
   const rows = triggers.flatMap((item) => {
     const service = serviceOf(services, item.binding);
-    return service === undefined ? [] : [{ item, service }];
+    return service === undefined
+      ? []
+      : [{ item, service, unread: controller.unread(service.provider) }];
   });
-  const ended = services.filter(
+  const ended = controller.available.filter(
     (service) =>
       accessEnded(service) &&
       rows.some((row) => row.service === service && !row.item.removed),
@@ -103,20 +105,21 @@ export function TriggerList(props: {
         aria-label="Event triggers"
         className="flex min-w-0 flex-col divide-y divide-border/60 rounded-lg border border-border/60"
       >
-        {rows.map(({ item, service }) => (
+        {rows.map(({ item, service, unread }) => (
           <TriggerRow
             key={item.binding.id}
             bot={props.bot}
             hostId={props.hostId}
             item={item}
             service={service}
-            live={!sandboxRemoved && !accessEnded(service)}
+            unread={unread}
+            live={!sandboxRemoved && !unread && !accessEnded(service)}
             shown={props.shown}
             namesHeld={props.readsHeld}
             readOnly={props.readOnly}
             supportsPause={controller.supportsPause}
-            projectOff={props.projectOff(item.binding)}
-            disabled={disabled}
+            projectOff={!unread && props.projectOff(item.binding)}
+            disabled={disabled || unread}
             stacked={props.stacked}
             onChange={(change) => props.onChange(item.binding, change)}
             onEdit={() => controller.setEditing(item.binding.id)}

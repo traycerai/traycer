@@ -244,6 +244,8 @@ export interface GithubWorldHandle {
   readonly state: GithubWorld;
   /** Waits until nothing on screen is being read. */
   readonly settled: () => Promise<void>;
+  readonly failedWrites: () => number;
+  readonly writesSettled: () => Promise<void>;
   /** Opens the bot's task around what is mounted next. */
   readonly openTask: () => void;
   /** The links the app opened outside. */
@@ -540,6 +542,10 @@ export function setupGithubWorld(): GithubWorldHandle {
 
   return {
     state,
+    failedWrites: () =>
+      queryClient.getMutationCache().findAll({ status: "error" }).length,
+    writesSettled: () =>
+      waitFor(() => expect(queryClient.isMutating()).toBe(0)),
     settled: () => waitFor(() => expect(queryClient.isFetching()).toBe(0)),
     openTask: () => {
       const task = openStoreForTestAtHost(

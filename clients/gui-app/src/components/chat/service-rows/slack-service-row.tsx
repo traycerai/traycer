@@ -1,3 +1,6 @@
+import type { UseQueryResult } from "@tanstack/react-query";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import { UnreadServiceRow } from "@/components/task-bots/bot-channels/unread-service-row";
 import type { ReactNode } from "react";
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import { ReturnCodeEntry } from "@/components/settings/environment/connector-attempt";
@@ -20,6 +23,7 @@ import { openBotTab } from "@/components/task-bots/bot-settings-dialog-store";
 import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { sendBotPicture } from "@/hooks/bot-connectors/bot-picture-upload";
 import {
+  type BotChannelsRead,
   useBotChannelsQuery,
   useMayChangeBotChannels,
 } from "@/hooks/bot-connectors/use-bot-channels-query";
@@ -29,6 +33,32 @@ import {
 } from "@/hooks/bot-connectors/use-bot-slack-app";
 import type { ServiceRowProps, ServiceRowView } from "./service-row-view";
 import { StandingStatus } from "./standing-status";
+
+function unreadSlack(
+  channels: UseQueryResult<BotChannelsRead>,
+  slack: SlackRow,
+  added: ServiceRowView["added"],
+): ServiceRowView | null {
+  const unread = serviceUnread(channels.data, "slack");
+  if (slack.statusUnread || (unread && added === null)) {
+    return {
+      added,
+      standing: (
+        <UnreadServiceRow
+          provider="slack"
+          fetching={channels.isFetching || slack.statusFetching}
+          onRetry={() => {
+            if (unread) void channels.refetch();
+            if (slack.statusUnread) slack.retryStatus();
+          }}
+        />
+      ),
+      add: null,
+      leave: { label: "Dismiss", disabled: true, run: slack.leaveAll },
+    };
+  }
+  return null;
+}
 
 /** A bot's Slack row, the one of its Channels, in the bot's chat. */
 export function SlackRowInChat(props: ServiceRowProps): ReactNode {
@@ -63,6 +93,8 @@ export function SlackRowInChat(props: ServiceRowProps): ReactNode {
   const { app } = slackApp;
   const added =
     app?.state === "connected" ? { name: app.name, url: app.openUrl } : null;
+  const failure = unreadSlack(channels, slack, added);
+  if (failure !== null) return children(failure);
   if (channels.isPending || (state !== null && isReading(state)))
     return children({ added, standing: null, add: null, leave: null });
   if (state === null || (added !== null && isFine(state, slack.service))) {

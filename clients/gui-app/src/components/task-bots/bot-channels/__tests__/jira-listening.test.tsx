@@ -121,6 +121,24 @@ function heard(panel: HTMLElement): readonly string[] {
 }
 
 describe("the Jira row", () => {
+  it("keeps the own app and retries only its unread project choice", async () => {
+    const server = ownAppServer(ONLY_SUPPORT);
+    const saved = server.state.mentions;
+    server.state.mentions = [];
+    server.state.mentionsFailed = ["jira"];
+    const user = userEvent.setup();
+    const panel = await openPanel(server, user, EDITABLE);
+    await within(panel).findByText("Couldn’t load where it answers.");
+    expect(within(panel).queryByRole("button", { name: /^Where:/ })).toBeNull();
+    const reads = opsOf(server, "descriptors.list").length;
+
+    server.state.mentions = saved;
+    server.state.mentionsFailed = [];
+    await user.click(within(panel).getByRole("button", { name: "Retry" }));
+    await openWhere(panel, user, "Support");
+    expect(opsOf(server, "descriptors.list")).toHaveLength(reads);
+  });
+
   it("is the only one of a bot in Jira by its own name", async () => {
     const server = ownAppServer(EVERYWHERE);
     const view = mount(server, EDITABLE);

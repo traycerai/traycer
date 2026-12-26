@@ -449,6 +449,33 @@ describe("a request to add the bot to Slack", () => {
     ]);
   });
 
+  it.each(["whole", "service"] as const)(
+    "withholds Add and the request while Slack's %s read fails",
+    async (failure) => {
+      const server = new SlackChatServer(NONE);
+      server.service = {
+        ...server.service,
+        waiting: { for: "workspace", turnedDown: false },
+        requestText: "Please approve Reviewer.",
+      };
+      const defaults = queryClient.getDefaultOptions();
+      queryClient.setDefaultOptions({
+        ...defaults,
+        queries: { ...defaults.queries, retryDelay: 0 },
+      });
+      server.statusFailure = failure;
+      mount(server, proposal("slack", ASKED, false), CONVERSATION);
+      await screen.findByText("Couldn't load Slack.");
+      expect(screen.queryByRole("button", { name: "Add to Slack" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+      expect(writes(server)).toEqual([]);
+
+      server.statusFailure = null;
+      fireEvent.click(button("Retry"));
+      await screen.findByText("Waiting for approval");
+    },
+  );
+
   it("says Waiting for approval, with the request to copy and Slack's page", async () => {
     const server = new SlackChatServer({
       state: "waiting",
@@ -889,6 +916,37 @@ describe("a request to add the bot to Slack", () => {
       expectFoundOnce(segment);
     },
   );
+
+  it("does not show a teammate's old Teams request when status is unread", async () => {
+    const server = new SlackChatServer(NONE);
+    server.service = {
+      ...server.service,
+      provider: "teams",
+      canEdit: false,
+      whoCanConnect: "Dana Reed",
+      requestText: "Please connect Teams.",
+    };
+    mount(server, proposal("teams", ASKED, false), READER);
+    await screen.findByText("Dana Reed can let you add it to Teams.");
+    server.statusFailure = "service";
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText("Couldn't load Teams.");
+    expect(
+      screen.queryByText("Dana Reed can let you add it to Teams."),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+    server.statusFailure = null;
+    server.service = {
+      ...server.service,
+      whoCanConnect: null,
+      requestText: null,
+    };
+    fireEvent.click(button("Retry"));
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't load Teams.")).toBeNull(),
+    );
+    expect(screen.queryByRole("button", { name: "Copy request" })).toBeNull();
+  });
 
   it("opens the bot's Channels for a service with no row of its own", () => {
     const segment = proposal("telegram", ASKED, false);

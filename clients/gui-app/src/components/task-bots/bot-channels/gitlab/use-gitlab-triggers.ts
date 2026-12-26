@@ -2,6 +2,7 @@ import type {
   ConnectorBindingDetails,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
 import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import {
   ALL_SCOPE,
@@ -40,6 +41,17 @@ export function useGitlabTriggers(
 ): GitlabTriggers {
   const { data, isError, isFetching, refetch } = useBotConnectorBindings(bot);
   const descriptors = useBotTriggerDescriptorsQuery(bot, true);
+  if (serviceUnread(descriptors.data, "gitlab")) {
+    return {
+      rows: [],
+      read: descriptors.isFetching ? "reading" : "failed",
+      supportsPause: false,
+      retryRead: () => {
+        void descriptors.refetch();
+        if (data === undefined && isError) void refetch();
+      },
+    };
+  }
   const events =
     descriptors.data?.providers.find(({ provider }) => provider === "gitlab")
       ?.bindingSchema.triggers ?? [];

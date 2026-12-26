@@ -1,3 +1,5 @@
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import { UnreadServiceRow } from "@/components/task-bots/bot-channels/unread-service-row";
 import type { ReactNode } from "react";
 import {
   addedTeams,
@@ -43,7 +45,8 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   const { key, name, saved } = bot;
   // This read is what tells whether the server takes this person's changes,
   // so until it has answered the row offers and sends nothing.
-  const read = useBotChannelsQuery(key).data !== undefined;
+  const channels = useBotChannelsQuery(key);
+  const read = channels.data !== undefined;
   const mayChange = useMayChangeBotChannels(key);
   const canEdit = props.canEdit && read && mayChange;
   const viewer = useBotConnectorViewer();
@@ -75,6 +78,19 @@ export function TeamsRowInChat(props: ServiceRowProps): ReactNode {
   if (!read) return children({ added, standing: null, add: null, leave: null });
   const parts = partsInChat({ teams, code, added, locked, look });
   if (parts === null) {
+    if (!teamsApp.own && serviceUnread(channels.data, "teams"))
+      return children({
+        added,
+        standing: (
+          <UnreadServiceRow
+            provider="teams"
+            fetching={channels.isFetching}
+            onRetry={() => void channels.refetch()}
+          />
+        ),
+        add: null,
+        leave: null,
+      });
     const openChannels = () =>
       openBotTab(key.taskId, key.botChatId, "channels");
     const waits = locked || teamsApp.query.isPending || !teams.canAdd;

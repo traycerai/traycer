@@ -91,6 +91,10 @@ export function isBotKey(bot: ConnectorBotKey): boolean {
   );
 }
 
+export function triggerProvider(provider: string): boolean {
+  return !CHANNEL_PROVIDERS.has(provider) && provider !== "webhook";
+}
+
 /**
  * The server filters bindings to the environment's current installs.
  * Channel providers have a separate section in the dialog, and a bot's
@@ -102,8 +106,7 @@ export function visibleTriggerServices(
   return services.filter(
     (service) =>
       connectorProviderIdSchema.safeParse(service.provider).success &&
-      !CHANNEL_PROVIDERS.has(service.provider) &&
-      service.provider !== "webhook" &&
+      triggerProvider(service.provider) &&
       service.descriptor.triggers.some((def) => !def.addressesBot),
   );
 }

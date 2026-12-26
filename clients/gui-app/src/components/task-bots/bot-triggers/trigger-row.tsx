@@ -42,6 +42,7 @@ interface TriggerRowProps {
   readonly service: BotTriggerServiceAdvertisement;
   /** Whether it can be paused and edited, not only removed. */
   readonly live: boolean;
+  readonly unread: boolean;
   /** Whether the list is on the screen, so what it says is worth reading. */
   readonly shown: boolean;
   /** Keeps out the reads of the names. */
@@ -119,7 +120,7 @@ export function TriggerRow(props: TriggerRowProps): ReactNode {
             {PROJECT_OFF_NOTE}
           </span>
         ) : null}
-        <Standing item={item} gone={gone} />
+        <Standing item={item} gone={props.unread ? null : gone} />
         {item.failed ? (
           <FailedLine text="Couldn't save" className="text-ui-xs" />
         ) : null}
@@ -170,7 +171,7 @@ function Controls(
         aria-busy={pending}
         disabled={disabled}
         data-trigger-focus
-        onClick={() => onChange({ op: "undo", bindingIds: [id] })}
+        onClick={() => onChange({ op: "undo", provider, bindingIds: [id] })}
       >
         Undo
       </Button>

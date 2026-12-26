@@ -1,4 +1,10 @@
-import { useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
@@ -13,6 +19,7 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import {
   GithubNameTakenError,
   useGithubBotRemove,
+  useGithubUnread,
   useGithubBotRename,
   type GithubNameTarget,
 } from "@/hooks/bot-connectors/use-github-bot-writes";
@@ -248,6 +255,12 @@ function GithubRename(
 ): ReactNode {
   const { onClose, targets } = props;
   const rename = useGithubBotRename(props.bot);
+  const unread = useGithubUnread(props.bot);
+  const edited = useRef(false);
+  const reportLost = useEffectEvent(() => {
+    if (edited.current && unread()) toast.error(COPY.saveFailed);
+  });
+  useEffect(() => () => reportLost(), []);
   const slot = useWriteSlot<"rename">();
   const current = normalizeConnectorMentionName(props.name);
   return (
@@ -260,6 +273,7 @@ function GithubRename(
       pending={slot.holder !== null}
       returnFocusTo={props.opener}
       onEdit={() => {
+        edited.current = true;
         if (rename.isError) rename.reset();
       }}
       onSave={(raw) => {
@@ -271,10 +285,13 @@ function GithubRename(
         }
         const release = slot.take("rename");
         if (release === null) return;
+        edited.current = false;
         void rename
           .mutateAsync({ name, targets })
           .then(onClose)
-          .catch(() => undefined)
+          .catch(() => {
+            if (unread()) toast.error(COPY.saveFailed);
+          })
           .finally(release);
       }}
       onClose={onClose}

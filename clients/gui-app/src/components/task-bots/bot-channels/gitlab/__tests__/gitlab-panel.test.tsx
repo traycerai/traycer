@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -65,6 +65,26 @@ function writes(gitlab: Server, op: "gitlab.mentions" | "bindings.state") {
 }
 
 describe("what starts a bot on GitLab", () => {
+  it("keeps the panel but hides pause and counts until descriptors return", async () => {
+    const gitlab = server({});
+    gitlab.state.bindings = [
+      gitlabTrigger("b-hears", "project:42", "merge_request.opened", false),
+    ];
+    const { user, panel, view } = await openPanel(gitlab);
+    const pause = { name: "New merge requests: On" };
+    await within(panel).findByRole("button", pause);
+    gitlab.state.descriptors = [];
+    gitlab.state.descriptorsFailed = ["gitlab"];
+    await act(() => view.queryClient.invalidateQueries());
+    await within(panel).findByText("Couldn't load Triggers.");
+    expect(within(panel).queryByRole("button", pause)).toBeNull();
+    expect(screen.queryByText(/1 trigger$/)).toBeNull();
+    gitlab.state.descriptors = [GITLAB_EVENTS];
+    gitlab.state.descriptorsFailed = [];
+    await user.click(within(panel).getByRole("button", { name: "Retry" }));
+    await within(panel).findByRole("button", pause);
+  });
+
   it("lists its triggers, and pauses or resumes each at once", async () => {
     const gitlab = server({});
     gitlab.state.bindings = [

@@ -51,6 +51,8 @@ import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import { useBotTriggerDescriptorsQuery } from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { useMentionReads } from "./use-bot-mentions";
 
 const EVENT_TITLES: ReadonlyMap<string, string> = new Map([
@@ -261,6 +263,7 @@ function Hears(props: {
   const read = useBotSetPlacesQuery(bot, "jira", null, true);
   useRefetchOnWindowFocus(read.refetch);
   const triggers = useJiraAppTriggerBindings(bot, props.installKey);
+  const descriptors = useBotTriggerDescriptorsQuery(bot, false);
   const { bindings } = triggers;
   const issues = issueRows(
     read.data ? [...read.data.places, ...read.data.threads] : [],
@@ -276,7 +279,7 @@ function Hears(props: {
           bot={bot}
           binding={binding}
           pausable={triggers.supportsPause}
-          locked={props.locked}
+          locked={props.locked || serviceUnread(descriptors.data, "jira")}
         />
       ))}
       {issues.map((row) => (
@@ -514,6 +517,20 @@ function whereLabel(
   return names.join(", ");
 }
 
+function useWhereRead(bot: ConnectorBotKey) {
+  const reads = useMentionReads(bot, false);
+  const unread = reads.unread("jira");
+  const service = unread
+    ? undefined
+    : reads.lastKnown.find(({ provider }) => provider === "jira");
+  const failure = whereUnread(
+    unread
+      ? { ...reads, failed: true, retry: () => reads.retryService("jira") }
+      : reads,
+  );
+  return { service, failure, canEdit: reads.facts.canEdit };
+}
+
 /** "Where": every project, or the ticked ones. Each tick saves at once. */
 function Where(props: {
   readonly bot: ConnectorBotKey;
@@ -521,8 +538,7 @@ function Where(props: {
   readonly locked: boolean;
 }): ReactNode {
   const { bot, installKey } = props;
-  const reads = useMentionReads(bot, false);
-  const service = reads.lastKnown.find(({ provider }) => provider === "jira");
+  const { service, failure, canEdit } = useWhereRead(bot);
   const { sent, write, refused } = useWhereWrites(bot, installKey);
   const where = service?.where ?? null;
   const places = useBotTriggerScopeOptions({
@@ -544,7 +560,6 @@ function Where(props: {
     places,
     picked.some((key) => !projects.some((project) => project.key === key)),
   );
-  const failure = whereUnread(reads);
   // A server that keeps no choice for this bot's app draws no control.
   if (choice === null)
     return failure === null ? null : (
@@ -560,7 +575,7 @@ function Where(props: {
     <div className="flex min-w-0 flex-col gap-1.5 px-3.5 py-3">
       <div className="flex min-w-0 items-center justify-between gap-2">
         <span className="text-ui-sm text-foreground">Where</span>
-        {props.locked || !reads.facts.canEdit ? (
+        {props.locked || !canEdit ? (
           <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
             {label}
           </span>

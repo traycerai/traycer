@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import {
   useEffect,
   useRef,
@@ -14,6 +15,7 @@ import { connectorFailureLine } from "@traycer/protocol/environment/connector-li
 import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   useGithubBotAdd,
+  useGithubUnread,
   useGithubBotReachSave,
   useGithubBotReread,
   type GithubBotAdd,
@@ -289,6 +291,7 @@ function useGithubReachSave(
   /** Drops what `refusal` says. */
   readonly forget: () => void;
 } {
+  const unread = useGithubUnread(bot);
   const mutation = useGithubBotReachSave<GithubChosenReach>(bot);
   const [state, setState] = useState<{
     readonly botId: string;
@@ -316,12 +319,17 @@ function useGithubReachSave(
     void mutation
       .mutateAsync({ write, reach })
       .catch((error: unknown) => {
-        if (latest.current.botId === botId && latest.current.ticket === ticket)
-          setState((shown) =>
-            shown.botId === botId
-              ? { ...shown, refusal: reachRefusal(error) }
-              : shown,
-          );
+        if (latest.current.botId !== botId || latest.current.ticket !== ticket)
+          return;
+        if (unread()) {
+          toast.error(COPY.saveFailed);
+          return;
+        }
+        setState((shown) =>
+          shown.botId === botId
+            ? { ...shown, refusal: reachRefusal(error) }
+            : shown,
+        );
       })
       .finally(() => {
         if (

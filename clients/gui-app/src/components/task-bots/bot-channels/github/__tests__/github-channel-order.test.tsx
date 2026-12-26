@@ -89,6 +89,24 @@ async function pressAddHeld(
 }
 
 describe("what is written about a bot goes out in the order of the presses", () => {
+  it("stops a queued tick and Remove when the previous tick refreshes to unread GitHub", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = githubServer([ACME], { mentionsUpdateGate: gate.promise });
+    const user = userEvent.setup();
+    world.mount(server, {});
+    await openPanel(user);
+    await tick(user, "All repositories", "acme/api");
+    await tick(user, "acme/api", "acme/docs");
+    await closePanel(user);
+    await remove(user);
+
+    server.state.descriptors = [];
+    server.state.descriptorsFailed = ["github"];
+    await release(gate);
+    await world.writesSettled();
+    expect(writesOf(server)).toEqual(["repo:1"]);
+  });
+
   it("removes after two ticks that are still being saved", async () => {
     const gate = Promise.withResolvers<void>();
     const server = githubServer([ACME], { mentionsUpdateGate: gate.promise });
@@ -106,6 +124,27 @@ describe("what is written about a bot goes out in the order of the presses", () 
     await addPress();
     expect(writesOf(server)).toEqual(["repo:1", "repo:1+repo:2", "remove"]);
   });
+
+  it.each(["descriptors", "mentions"])(
+    "does not put the bot back when fresh GitHub %s fail",
+    async (read) => {
+      const server = githubServer([ACME], { mentions: OFF });
+      const user = userEvent.setup();
+      world.mount(server, {});
+      const add = await addPress();
+      if (read === "descriptors") {
+        server.state.descriptors = [];
+        server.state.descriptorsFailed = ["github"];
+      } else {
+        server.state.mentions = [];
+        server.state.mentionsFailed = ["github"];
+      }
+      await user.click(add);
+      await world.writesSettled();
+      expect(world.failedWrites()).toBe(1);
+      expect(writesOf(server)).toEqual([]);
+    },
+  );
 
   it("removes after an Add that is still on its way", async () => {
     const server = githubServer([ACME], { mentions: OFF });

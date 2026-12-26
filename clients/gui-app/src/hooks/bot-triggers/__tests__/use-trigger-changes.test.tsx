@@ -152,6 +152,7 @@ async function mount(bindings: ConnectorBindingDetails[]) {
     server,
     answers,
     fake,
+    queryClient,
     hook,
     settled,
     b2,
@@ -177,6 +178,32 @@ async function mount(bindings: ConnectorBindingDetails[]) {
 }
 
 describe("useTriggerChanges", () => {
+  it("refuses a press after its service becomes unread", async () => {
+    const page = await mount([MAIN_ONLY]);
+    const provider = MAIN_ONLY.provider;
+    page.queryClient.setQueryData(
+      botConnectorQueryKeys.descriptors(readScope(page.fake.client), BOT),
+      {
+        providers: [],
+        failed: [provider],
+      },
+    );
+    for (const change of [
+      { op: "pause", bindingIds: ["b1"] },
+      { op: "remove", bindingId: "b1", keep: null },
+      { op: "undo", bindingIds: ["b1"], provider },
+    ] as const) {
+      expect(await page.apply(change)).toMatchObject({
+        saved: false,
+        refused: ["b1"],
+      });
+      await page.settled();
+    }
+    expect(page.fake.sent("bindings.state")).toEqual([]);
+    expect(page.fake.sent("bindings.remove")).toEqual([]);
+    expect(page.fake.sent("bindings.restore")).toEqual([]);
+  });
+
   it("pauses with the listed row's stamp, and puts the answered row in the read only once it answers", async () => {
     const page = await mount([MAIN_ONLY]);
     const before = page.hook.result.current.list.data;
@@ -343,7 +370,11 @@ describe("useTriggerChanges", () => {
     page.answers.removed = MAIN_ONLY;
     page.holdList();
 
-    const answer = await page.apply({ op: "undo", bindingIds: ["b1"] });
+    const answer = await page.apply({
+      op: "undo",
+      provider: MAIN_ONLY.provider,
+      bindingIds: ["b1"],
+    });
 
     expect(answer).toEqual({
       saved: true,

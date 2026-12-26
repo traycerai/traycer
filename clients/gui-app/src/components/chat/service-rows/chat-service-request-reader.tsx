@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
+import { serviceUnread } from "@/hooks/bot-connectors/service-unread";
+import { UnreadServiceRow } from "@/components/task-bots/bot-channels/unread-service-row";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { CopyRequestButton } from "@/components/task-bots/bot-channels/copy-request-button";
 import { ServiceStatusLine } from "@/components/task-bots/bot-channels/service-row";
@@ -17,10 +18,19 @@ export function ChatServiceRequestReader({
   provider,
   children,
 }: ServiceRequestReaderProps & {
-  readonly provider: ChatService["provider"];
+  readonly provider: "slack" | "teams";
 }): ReactNode {
   const phone = useBotEditorSheet();
-  const service = useBotChatServicesQuery(bot, true).data?.services.find(
+  const query = useBotChatServicesQuery(bot, true);
+  if (query.isError || serviceUnread(query.data, provider))
+    return children(
+      <UnreadServiceRow
+        provider={provider}
+        fetching={query.isFetching}
+        onRetry={() => void query.refetch()}
+      />,
+    );
+  const service = query.data?.services.find(
     (entry) => entry.provider === provider,
   );
   const line =

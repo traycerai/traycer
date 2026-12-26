@@ -1,3 +1,5 @@
+import { currentMentionRows } from "@/components/task-bots/bot-channels/use-bot-mentions";
+import { triggerServiceUnread } from "@/hooks/bot-triggers/bindings-cache";
 import {
   useQueryClient,
   type QueryClient,
@@ -28,6 +30,8 @@ async function savePaused(
   paused: boolean,
   { queryClient, viewer, bot, binding }: Pressed,
 ): Promise<void> {
+  if (triggerServiceUnread(queryClient, viewer, bot, "jira"))
+    throw new Error("Jira triggers unread");
   try {
     await sendBotConnectorRead(viewer, {
       op: "bindings.state",
@@ -95,7 +99,14 @@ async function saveWhere(
   scopeKeys: readonly string[],
   { queryClient, viewer, bot, installKey }: PressedWhere,
 ): Promise<void> {
-  if (installKey === null) return;
+  const jira = currentMentionRows(queryClient, viewer, bot).find(
+    ({ provider }) => provider === "jira",
+  );
+  if (
+    installKey === null ||
+    !jira?.installs.some((install) => install.installKey === installKey)
+  )
+    throw new Error("Jira projects unavailable");
   try {
     await sendBotConnectorRead(viewer, {
       op: "mentions.update",

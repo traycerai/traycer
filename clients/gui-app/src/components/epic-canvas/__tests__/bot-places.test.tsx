@@ -41,6 +41,7 @@ import { givenPlace } from "@/stores/task-bots/__tests__/given-place-fixture";
 
 /** The routes `BotPlaces` reads: the task's services, and a service's places. */
 class PlacesServer implements BotConnectorSettingsClient {
+  unread = false;
   placeReads = 0;
   serviceReads = 0;
   service: ChatService = SLACK_SERVICE;
@@ -80,7 +81,8 @@ class PlacesServer implements BotConnectorSettingsClient {
           {
             botOwnerKey: BOT.botOwnerKey,
             botChatId: BOT.botChatId,
-            services: [this.service],
+            services: this.unread ? [] : [this.service],
+            failed: this.unread ? ["slack"] : undefined,
           },
         ],
       },
@@ -244,6 +246,26 @@ describe("BotPlaces", () => {
 
     expect([server.serviceReads, server.placeReads]).toEqual([2, 1]);
     expect(result.current).toBe("slack");
+  });
+
+  it("still follows changes to given places while Slack status is unread", async () => {
+    server.places = GIVEN;
+    openTask("triage");
+    await answered();
+    server.unread = true;
+    await act(() => queryClient.invalidateQueries());
+    await answered();
+    await turnOf(BOT.botChatId, true);
+    const before = server.placeReads;
+    await turnOf(BOT.botChatId, false);
+    expect(server.placeReads).toBe(before + 1);
+    expect(receivers()).toEqual(["triage", "checkout"]);
+
+    server.unread = false;
+    server.service = { ...SLACK_SERVICE, channels: 0, threads: 0 };
+    await act(() => queryClient.invalidateQueries());
+    await answered();
+    expect(receivers()).toEqual([]);
   });
 
   it("reads nothing when a worker's turn ends", async () => {
