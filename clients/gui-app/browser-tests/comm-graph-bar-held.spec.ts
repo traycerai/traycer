@@ -316,6 +316,55 @@ test.describe("communication graph transport bar over part of a log", () => {
     });
   }
 
+  const liveButton = (page: Page) =>
+    page.getByTestId("comm-graph-transport-follow-live");
+  const liveIcon = (page: Page) => liveButton(page).locator("svg.lucide-radio");
+  const liveLabel = (page: Page) => liveButton(page).locator(".truncate");
+
+  test("a 240px bar with a 20px font keeps its controls in one row, with the live button an icon named on hover", async ({
+    page,
+  }) => {
+    await openBar(page, "?width=240&font=20");
+    await expect(liveIcon(page)).toBeVisible();
+    // Kept for its name alone.
+    expect((await boxOf(liveLabel(page))).width).toBeLessThanOrEqual(1);
+    const slider = await boxOf(track(page));
+    const controls = await bar(page).locator("button:visible").all();
+    const centres = await Promise.all(
+      controls.map(async (control) => (await centreOf(control)).y),
+    );
+    expect(centres.length).toBe(3);
+    for (const centre of centres) {
+      expect(centre).toBeGreaterThan(slider.y + slider.height);
+      expect(Math.abs(centre - centres[0])).toBeLessThanOrEqual(1);
+    }
+
+    await expect(liveButton(page)).toHaveAccessibleName(/ Live$/);
+    await liveButton(page).hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Live");
+
+    await pressOn(page, 15);
+    await expect(liveButton(page)).toHaveAccessibleName(/ Follow live$/);
+    await liveButton(page).hover();
+    await expect(page.getByRole("tooltip")).toHaveText("Follow live");
+  });
+
+  // 14rem of content, the narrowest that has room for the label.
+  test("a 240px bar with the default font shows the live button's label, with no hover text", async ({
+    page,
+  }) => {
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await openBar(page, "?width=240");
+    await expect(liveIcon(page)).toBeHidden();
+    expect((await boxOf(liveLabel(page))).width).toBeGreaterThan(1);
+
+    await liveButton(page).hover();
+    // Past the delay a tooltip opens after.
+    await page.clock.runFor(2_000);
+
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  });
+
   test("the narrowest bar holds Follow live and still moves by key", async ({
     page,
   }) => {

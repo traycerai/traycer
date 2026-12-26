@@ -46,7 +46,9 @@ import {
   ChevronLastIcon,
   PauseIcon,
   PlayIcon,
+  RadioIcon,
 } from "lucide-react";
+import { OverflowButtonTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { cn, formatSingleLine } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
@@ -886,6 +888,7 @@ function CommGraphFollowLiveButton(props: {
 }) {
   const { transport } = props;
   const canReturn = transport.following && transport.returnCursor !== null;
+  const label = transport.following ? "Live" : FOLLOW_LIVE_LABEL;
   const button = (
     <Button
       type="button"
@@ -913,12 +916,22 @@ function CommGraphFollowLiveButton(props: {
         beside it holds its own: a drag that leaves live must not narrow the
         track under the pointer.
       */}
-      <ReservedText longest={FOLLOW_LIVE_LABEL}>
-        {transport.following ? "Live" : FOLLOW_LIVE_LABEL}
-      </ReservedText>
+      <span className="truncate @max-[14rem]:sr-only">
+        <ReservedText longest={FOLLOW_LIVE_LABEL}>{label}</ReservedText>
+      </span>
+      {/*
+        Under a track of their own the controls take 13.6rem with the label,
+        measured in Chrome. In less it would need a third row, and this icon
+        stands for it beside the dot, which alone does not say what it is.
+      */}
+      <RadioIcon aria-hidden className="hidden @max-[14rem]:block" />
     </Button>
   );
-  if (!canReturn) return button;
+  if (!canReturn) {
+    return (
+      <OverflowButtonTooltip label={label}>{button}</OverflowButtonTooltip>
+    );
+  }
   return (
     <TooltipWrapper
       label="Back to replay position"
