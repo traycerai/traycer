@@ -919,7 +919,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 15 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 16 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1115,7 +1115,7 @@ describe("browser.sessions epic scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 15 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 16 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });

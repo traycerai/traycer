@@ -35,7 +35,8 @@ const NO_TEAMS: TaskMoveTeams = {
  * the environment switcher already read. Empty until it answers.
  */
 export function useTaskMoveTeams(enabled: boolean): TaskMoveTeams {
-  const environments = useEnvironmentListQuery(enabled).data?.environments;
+  const environments = useEnvironmentListQuery(enabled ? "while-open" : false)
+    .data?.environments;
   if (environments === undefined) return NO_TEAMS;
   const teams = environments.filter(
     (environment) =>

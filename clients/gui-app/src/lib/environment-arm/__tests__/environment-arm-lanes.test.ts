@@ -139,6 +139,21 @@ describe("createEnvironmentArmLanes", () => {
     expect(lanes.read("k", [])).toEqual([]);
   });
 
+  it("interrupts only the unanswered first read and continues receiving snapshots", () => {
+    const release = lanes.acquire({
+      ...spec("k"),
+      interrupted: ["interrupted"],
+      reduce: (_state, frame) => [frame.value],
+    });
+    const session = sessions[0];
+    session.emitStatus("reconnecting");
+    expect(lanes.read("k", [])).toEqual(["interrupted"]);
+    session.emitStatus("open");
+    session.emit(frameEnvelope(0, "received"), null);
+    session.emitStatus("reconnecting");
+    expect(lanes.read("k", [])).toEqual(["received"]);
+    release();
+  });
   it("applies frames in order and discards one built under an older generation", () => {
     lanes.acquire(spec("k"));
     const session = sessions[0];

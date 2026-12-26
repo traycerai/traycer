@@ -20,9 +20,11 @@ import {
   Globe,
   Lock,
   Smartphone,
+  Layers,
   LayoutDashboard,
   Trash2,
   ArrowLeftRight,
+  type LucideIcon,
 } from "lucide-react";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { LEFT_PANEL_RAIL_TILE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
@@ -63,7 +65,6 @@ import {
   isBlankTileRef,
   isBrowserSessionTileRef,
   isCommGraphTileRef,
-  isDeletedArtifactsTileRef,
   isAgentConversationTileRef,
   isChatOpeningTileRef,
   isPublishedChatTileRef,
@@ -74,7 +75,10 @@ import {
   isPrDiffTileRef,
   isSimulatorTileRef,
   type BlankTileRef,
+  type BotsDepthTileRef,
   type BrowserSessionTileRef,
+  type DashboardTileRef,
+  type DeletedArtifactsTileRef,
   type ManagedCommandOutputTileRef,
   type EpicCanvasTileRef,
   type EpicNodeRef,
@@ -90,6 +94,22 @@ import {
   gitStageLabel,
 } from "@/lib/git/git-diff-tile";
 import { getBasename } from "@/lib/path/cross-platform-path";
+
+type TaskViewTileRef =
+  | DashboardTileRef
+  | DeletedArtifactsTileRef
+  | BotsDepthTileRef;
+
+/** The task's own views, each a plain icon beside its name. */
+const TASK_VIEW_ICONS: Readonly<Record<TaskViewTileRef["type"], LucideIcon>> = {
+  dashboard: LayoutDashboard,
+  "deleted-artifacts": Trash2,
+  "bots-depth": Layers,
+};
+
+function isTaskViewTileRef(node: EpicCanvasTileRef): node is TaskViewTileRef {
+  return Object.hasOwn(TASK_VIEW_ICONS, node.type);
+}
 
 const CHIP_CLASS =
   "pointer-events-none flex h-9 w-max max-w-[min(80vw,24rem)] cursor-grabbing select-none items-center gap-1.5 rounded-md border border-canvas-border/80 bg-canvas px-3 text-ui-sm text-canvas-foreground shadow-lg";
@@ -353,11 +373,8 @@ function EpicCanvasNodeDragOverlay(props: {
       </m.div>
     );
   }
-  if (
-    props.node.type === "dashboard" ||
-    isDeletedArtifactsTileRef(props.node)
-  ) {
-    const Icon = props.node.type === "dashboard" ? LayoutDashboard : Trash2;
+  if (isTaskViewTileRef(props.node)) {
+    const Icon = TASK_VIEW_ICONS[props.node.type];
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
         <Icon className="size-3.5 shrink-0 text-muted-foreground" />

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
@@ -9,6 +9,9 @@ import type {
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { RenderProposalRequest } from "@/components/chat/segments/request-shell";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   recordNegotiatedHostMethods,
@@ -28,6 +31,7 @@ import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { ProposedRepository } from "@/components/chat/segments/github-repository-proposal";
 import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
 import { TriggerProposalProvider } from "@/components/chat/segments/trigger-proposal-provider";
 import {
@@ -44,6 +48,7 @@ import {
   environmentStatusFixture,
 } from "@/lib/environment/__tests__/environment-test-support";
 import type { HostRpcRegistry } from "@/lib/host";
+import type { LinkKind } from "@/lib/links/link-kind";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { MessageSegment, ToolSegment } from "@/stores/composer/chat-store";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
@@ -74,10 +79,17 @@ import {
   type EpicShareableTeam,
 } from "@/stores/auth/auth-store";
 
+const openedLinks = vi.hoisted(
+  (): Array<{ readonly url: string; readonly kind: LinkKind }> => [],
+);
+
 // The mounted runtime only opens a link to take a team's page; no tile is needed.
 vi.mock("@/lib/links/open-link", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
-  useOpenLink: () => () => Promise.resolve(),
+  useOpenLink: () => (url: string, kind: LinkKind) => {
+    openedLinks.push({ url, kind });
+    return harness.openLink(url);
+  },
 }));
 
 export const EPIC_ID = "epic-1";
@@ -123,10 +135,15 @@ interface LiveHarness {
   runtime: OwnEnvironmentAuthRuntime | null;
   transport: OwnEnvironmentTransport | null;
   servicesCalls: string[];
+  readonly openedLinks: Array<{
+    readonly url: string;
+    readonly kind: LinkKind;
+  }>;
   servicesRoute: (
     environmentId: string,
     nth: number,
   ) => Response | Promise<Response> | undefined;
+  openLink: (url: string) => Promise<void>;
 }
 
 /** The state a test file assigns, one object so importers can write it. */
@@ -135,7 +152,9 @@ export const harness: LiveHarness = {
   runtime: null,
   transport: null,
   servicesCalls: [],
+  openedLinks,
   servicesRoute: () => undefined,
+  openLink: () => Promise.resolve(),
 };
 
 let previousAuth: AuthSnapshot | null = null;
@@ -149,6 +168,7 @@ function releaseRegistration(): void {
 export function installLiveHarness(): void {
   beforeEach(async () => {
     releaseRegistration();
+    openedLinks.length = 0;
     harness.servicesCalls = [];
     harness.servicesRoute = () => undefined;
     const state = useAuthStore.getState();
@@ -295,6 +315,7 @@ export interface LiveRender {
   replacePrimaryBlock(blockId: string): void;
   unmount(): void;
   unmountPrimary(): void;
+  mountPrimary(): void;
 }
 
 export function renderLive(props: {
@@ -309,12 +330,25 @@ export function renderLive(props: {
   readonly transcriptHostId?: string;
   readonly binding?: HostRuntimeBinding<HostRpcRegistry>;
   readonly catalogueId?: string;
+  readonly repository?: ProposedRepository;
   readonly canEdit?: boolean;
+  /** Whether the chat takes messages; what the person may edit unless given. */
+  readonly canWrite?: boolean;
+  /** Whether "Not now" is theirs; what the person may edit unless given. */
+  readonly canDismissConnect?: boolean;
   readonly viewer?: boolean;
   readonly hasSession?: boolean;
   readonly focusedSegment?: ToolSegment;
   /** Mounts the signed-in app's own Connect runtime over this runner. */
   readonly runner?: IRunnerHost;
+  /** The bot whose conversation this is; absent is a chat without one. */
+  readonly bot?: ConnectorBotKey;
+  readonly dismissed?: boolean;
+  readonly place?: ConnectorProposalStamp["place"];
+  /** Draws the card as a bot's conversation does. */
+  readonly renderRequest?: RenderProposalRequest;
+  /** Providers a card needs beyond the harness's own. */
+  readonly around?: (tree: ReactNode) => ReactNode;
 }): LiveRender {
   if (harness.runtime === null) throw new Error("auth runtime was not started");
   const client = new QueryClient({
@@ -337,7 +371,7 @@ export function renderLive(props: {
   const shown = {
     primary: true,
     primaryBlockId: props.blockId ?? BLOCK_ID,
-    primaryDismissed: false,
+    primaryDismissed: props.dismissed ?? false,
     viewer: props.viewer ?? false,
     canEdit: props.canEdit ?? true,
   };
@@ -354,9 +388,12 @@ export function renderLive(props: {
       blockId={blockId}
       catalogueId={catalogueId ?? CATALOGUE_ID}
       dismissed={dismissed}
+      repository={props.repository}
+      place={props.place}
       environmentResolver={props.environmentResolver}
       connect={props.connect}
       dismiss={props.dismiss}
+      renderRequest={props.renderRequest}
     />
   );
   const primaryProposal = (): ReactNode =>
@@ -397,9 +434,11 @@ export function renderLive(props: {
       <RunnerHostScope runner={props.runner}>
         <OwnEnvironmentAuthProvider binding={holder.binding}>
           <TriggerProposalProvider
-            bot={null}
+            bot={props.bot ?? null}
             hostId={HOST_ID}
             canEdit={shown.canEdit}
+            canWrite={props.canWrite ?? shown.canEdit}
+            canDismissConnect={props.canDismissConnect ?? shown.canEdit}
           >
             <ChatViewerContext value={shown.viewer}>
               <ChatTileSessionContext value={chatSession}>
@@ -423,39 +462,45 @@ export function renderLive(props: {
       </RunnerHostScope>
     </QueryClientProvider>
   );
-  const rendered = render(tree());
+  const whole = (): ReactNode =>
+    props.around === undefined ? tree() : props.around(tree());
+  const rendered = render(whole());
   return {
     queryClient: client,
     rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void {
       holder.binding = binding;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     moveHost(hostId: string): void {
       hostHolder.hostId = hostId;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     dismissPrimary(): void {
       shown.primaryDismissed = true;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     makeViewer(): void {
       shown.viewer = true;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     makeNonEditor(): void {
       shown.canEdit = false;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     replacePrimaryBlock(blockId: string): void {
       shown.primaryBlockId = blockId;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     unmount(): void {
       rendered.unmount();
     },
     unmountPrimary(): void {
       shown.primary = false;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
+    },
+    mountPrimary(): void {
+      shown.primary = true;
+      rendered.rerender(whole());
     },
   };
 }
@@ -486,6 +531,23 @@ function focusedConnectorSegment(catalogueId: string): ToolSegment {
       catalogueId,
       reason: "Use Slack for team updates.",
       dismissed: false,
+    },
+  };
+}
+
+export function focusedRepositorySegment(
+  repository: ProposedRepository,
+  dismissed: boolean,
+): ToolSegment {
+  return {
+    ...personSend("focused-repository-proposal", "", 1),
+    toolName: "proposal",
+    agentMessageSend: null,
+    connectorProposal: {
+      catalogueId: "github",
+      reason: "Read the billing repository.",
+      dismissed,
+      repository,
     },
   };
 }
@@ -560,7 +622,7 @@ export const teamDirectory: EnvironmentListResponseV11 = {
 
 export function serveDirectory(
   directory: EnvironmentListResponseV11,
-  route: (url: URL, method: string) => Response | undefined,
+  route: (url: URL, method: string) => Response | Promise<Response> | undefined,
 ): void {
   harness.transport?.restore();
   harness.transport = installOwnEnvironmentTransport(
@@ -706,6 +768,32 @@ export function holdConnect(environmentId: string): HeldConnect {
       return admitted;
     },
   };
+}
+
+/** The card's Connect, once it can be pressed: until its reads are in it waits. */
+export function pressableConnect(): Promise<HTMLButtonElement> {
+  return waitFor(() => {
+    const button = screen.getByRole<HTMLButtonElement>("button", {
+      name: /^Connect/,
+    });
+    expect(button.disabled).toBe(false);
+    return button;
+  });
+}
+
+/** While a read is out the card has its Connect, and nobody can press it. */
+export function expectConnectWaits(): void {
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", { name: /^Connect/ })
+      .disabled,
+  ).toBe(true);
+}
+
+/** The card has the environment and may not read its services: no Connect. */
+export async function expectConnectGone(): Promise<void> {
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /^Connect/ })).toBeNull(),
+  );
 }
 
 export function expectNoUrlOrReason(): void {

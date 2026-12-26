@@ -124,10 +124,19 @@ describe("chatTitleKind", () => {
     ).toBe("chat");
   });
 
-  it("keeps `chat` for a kind-less chat whose parent kind is not confirmed", () => {
+  it("reads a kind-less chat whose parent kind is not confirmed as an agent when its parent is in the task", () => {
     expect(
       chatTitleKind(
         source("c", { parentId: "root", parentKind: "unconfirmed" }),
+        TASK_CENSUS,
+      ),
+    ).toBe("agent");
+  });
+
+  it("keeps `chat` for a kind-less chat whose parent kind is not confirmed and parent is absent", () => {
+    expect(
+      chatTitleKind(
+        source("c", { parentId: "not-here", parentKind: "unconfirmed" }),
         TASK_CENSUS,
       ),
     ).toBe("chat");

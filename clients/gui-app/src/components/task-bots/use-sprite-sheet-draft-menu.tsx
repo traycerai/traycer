@@ -17,6 +17,7 @@ import { useTaskSpriteSheetSource } from "./use-task-sprite-sheet-source";
 
 /** What a drafted sheet's menu offers, and the confirmation it asks through. */
 export interface SpriteSheetDraftMenu {
+  readonly onOpenChange: (open: boolean) => void;
   /** Whether the environment has a sheet of the draft's file name. */
   readonly exists: boolean;
   /** Whether the sheet can be named for new bots once it is added. */
@@ -58,11 +59,19 @@ export function useSpriteSheetDraftMenu(input: {
     canAdd && source.supported,
     false,
   );
-  const canEdit = useCanEditEnvironment(environmentId);
+  const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const sheets = list.data?.outcome === "listed" ? list.data.sheets : null;
+  const shown = canAdd && environmentId !== null && sheets !== null;
+  const canEdit = useCanEditEnvironment(
+    environmentId,
+    shown && (open || confirming),
+  );
   const moving = useTaskMoveFreeze(taskId) !== null;
   const addition = useSpriteSheetDraftAdd(source.client);
-  const [confirming, setConfirming] = useState(false);
-  if (!canAdd || environmentId === null || list.data?.outcome !== "listed") {
+  if (!shown) {
+    // Removing the dropdown does not fire its close callback.
+    if (open) setOpen(false);
     return null;
   }
   const busy = addition.isPending;
@@ -85,7 +94,8 @@ export function useSpriteSheetDraftMenu(input: {
   if (moving) replaceRefusal = TASK_MOVING_REASON;
   else if (!canEdit) replaceRefusal = "";
   return {
-    exists: list.data.sheets.some((sheet) => sheet.fileName === draft.fileName),
+    onOpenChange: setOpen,
+    exists: sheets.some((sheet) => sheet.fileName === draft.fileName),
     canUse,
     disabled,
     busy,

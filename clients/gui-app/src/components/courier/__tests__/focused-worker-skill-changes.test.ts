@@ -12,6 +12,7 @@ import {
   laidInto,
   workerChange,
 } from "@/components/chat/__tests__/worker-skill-change-fixture";
+import { workerSkillChangesByTurn } from "@/components/chat/worker-skill-changes";
 import { personReactionOfRow } from "@/lib/chat/person-reaction-rows";
 import { withholdPersonReactionRows } from "@/components/chat/chat-special-segment";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
@@ -27,6 +28,8 @@ import {
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import {
+  applySkeletonChunk,
+  applyWindowedSnapshot,
   focusedIndexLeavesOut,
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
@@ -592,6 +595,89 @@ describe("a worker's skill change in a turn the Focused index does not name yet"
   );
   const newest = window.rowCount - 1;
 
+  it("keeps the middle separate from both the prefix and the tail until it is known", () => {
+    const middle = workerChange("earlier", 150);
+    const all = [middle, ...changes];
+    const complete = workerSkillChangesByTurn(all, rows, window, true);
+    expect([...complete.values()]).toEqual([[middle], changes]);
+    for (const end of [1, 2]) {
+      const partial = {
+        ...window,
+        skeleton: window.skeleton.slice(0, end),
+        spans: window.spans.filter(
+          ({ fromOrdinal }) => fromOrdinal < end || fromOrdinal === newest,
+        ),
+        skeletonComplete: false,
+      };
+      // The tail can be a loaded block alone or come with an index preview.
+      const preview = window.skeleton.map((entry, i) =>
+        i === newest ? entry : undefined,
+      );
+      for (const carriedSkeleton of [[], preview]) {
+        const held = { ...partial, carriedSkeleton };
+        expect([
+          ...workerSkillChangesByTurn(all, rows, held, true).values(),
+        ]).toEqual([changes]);
+      }
+      // On replacement the previous index still names the middle.
+      expect(
+        workerSkillChangesByTurn(
+          all,
+          rows,
+          {
+            ...partial,
+            carriedSkeleton: window.skeleton,
+          },
+          true,
+        ),
+      ).toEqual(complete);
+    }
+  });
+
+  it("keeps the latest change on the last reply when the body tail is longer than the preview", () => {
+    // The block includes the earlier reply. Only the last reply and its
+    // question have index entries so far.
+    const preview = {
+      ...window,
+      skeleton: [],
+      skeletonStreamCoveredThrough: 0,
+      skeletonComplete: false,
+      carriedSkeleton: window.skeleton.map((entry, i) =>
+        i < 2 ? undefined : entry,
+      ),
+      spans: [
+        { ...window.spans[1], rowIds: rows.slice(1).map((row) => row.id) },
+      ],
+    };
+    const held = rows.slice(1);
+    expect(laidInto(held, changes, preview)).toEqual(
+      laidInto(held, changes, window),
+    );
+    expect([
+      ...workerSkillChangesByTurn(changes, held, preview, true).keys(),
+    ]).toEqual(["t-b"]);
+  });
+
+  it("does not give earlier changes to a running turn beyond a gap", () => {
+    const running = rows.map((row, i): ChatMessage =>
+      i === newest ? { ...row, runState: "running" } : row,
+    );
+    const partial = {
+      ...window,
+      rowCount: newest,
+      skeleton: window.skeleton.slice(0, 1),
+      skeletonComplete: false,
+      spans: window.spans.slice(0, 1),
+    };
+    const byTurn = workerSkillChangesByTurn(
+      [workerChange("earlier", 150), ...changes],
+      running,
+      partial,
+      true,
+    );
+    expect([...byTurn.values()]).toEqual([changes]);
+  });
+
   it("stands in the turn while it runs", () => {
     const running = rows.map((row, at): ChatMessage =>
       at === newest ? { ...row, runState: "running" } : row,
@@ -683,4 +769,146 @@ describe("a worker's skill change from before the first row Focused draws", () =
 
     expect(laidInto(rows, [workerChange("notes", 5)], window)).toBe(rows);
   });
+});
+describe("a new reply in an old tail slot while the Focused index is replaced", () => {
+  const reply = (key: string, at: number) =>
+    assistant(key, [sendToPerson(key, at, {})], at + 1);
+  const first = reply("first", 10);
+  const gone = reply("gone", 110);
+  const last = reply("last", 210);
+  const newest = reply("new", 310);
+  const chat = (messages: Message[]) =>
+    focused(
+      {
+        name: "three replies",
+        messages,
+        events: [],
+        changedAt: [320],
+      },
+      "drawn",
+    );
+  const previous = chat([first, gone, last]).window;
+  const { rows, window } = chat([first, last, newest]);
+  const entries = window.skeleton.filter(
+    (entry): entry is RowSkeletonEntry => entry !== undefined,
+  );
+
+  it.each([
+    { epoch: 2, preview: false },
+    { epoch: 1, preview: false },
+    { epoch: 1, preview: true },
+  ])(
+    "trusts the named tail at epoch $epoch (preview $preview)",
+    ({ epoch, preview }) => {
+      const fromOrdinal = preview ? 1 : 2;
+      const tail = entries.slice(fromOrdinal);
+      const opened = applyWindowedSnapshot(
+        preview ? previous : { ...previous, spans: [] },
+        {
+          epoch,
+          rowCount: 3,
+          indexRevision: null,
+          ...(preview
+            ? {
+                indexSuffix: {
+                  base: null,
+                  indexRevision: 0,
+                  fromOrdinal,
+                  entries: tail,
+                },
+              }
+            : {}),
+          tail: {
+            fromOrdinal,
+            rowIds: tail.map((entry) => entry.rowId),
+            messages: [first, last, newest].slice(fromOrdinal),
+            events: [],
+          },
+        },
+        null,
+        null,
+      );
+      const begun = applySkeletonChunk(opened, {
+        epoch,
+        fromOrdinal: 0,
+        entries: entries.slice(0, 2),
+        isFinal: false,
+      });
+      const complete = applySkeletonChunk(begun, {
+        epoch,
+        fromOrdinal: 2,
+        entries: entries.slice(2),
+        isFinal: true,
+      });
+      expect(
+        [opened, begun, complete].map((state) => [
+          ...workerSkillChangesByTurn(
+            [workerChange("latest", 320)],
+            rows,
+            state,
+            true,
+          ).keys(),
+        ]),
+      ).toEqual([["new"], ["new"], ["new"]]);
+    },
+  );
+});
+
+it("does not put a fresh change on a carried turn across an unnamed person and a new turn", () => {
+  const past = { ...skeletonEntry("assistant:old"), createdAt: 100 };
+  const prompt = {
+    ...skeletonEntry("person"),
+    role: "user" as const,
+    createdAt: 200,
+  };
+  const newest = { ...skeletonEntry("assistant:new"), createdAt: 300 };
+  const rows = renderedRows(
+    [
+      assistant("old", [sendToPerson("old", 100, {})], 101),
+      person("person", 200),
+    ],
+    [],
+  );
+  const partial = windowOf({
+    rowCount: 3,
+    skeleton: [past],
+    carriedSkeleton: [past],
+    skeletonComplete: false,
+    invalidated: false,
+    spans: [
+      { fromOrdinal: 0, rowIds: [past.rowId] },
+      { fromOrdinal: 2, rowIds: [newest.rowId] },
+    ],
+  });
+  const complete = {
+    ...partial,
+    skeleton: [past, prompt, newest],
+    skeletonComplete: true,
+    skeletonStreamCoveredThrough: 3,
+  };
+  const early = workerChange("earlier", 105);
+  const late = workerChange("later", 305);
+  const place = (state: TranscriptWindow) =>
+    workerSkillChangesByTurn([early, late], rows, state, true);
+  const positional = windowOf({
+    rowCount: 2,
+    skeleton: [past],
+    carriedSkeleton: [past],
+    skeletonComplete: false,
+    invalidated: false,
+    spans: [{ fromOrdinal: 1, rowIds: [""] }],
+  });
+  const moved = windowOf({
+    rowCount: 3,
+    skeleton: [past],
+    carriedSkeleton: [skeletonEntry("discard"), past],
+    skeletonComplete: false,
+    invalidated: false,
+    spans: [{ fromOrdinal: 2, rowIds: [""] }],
+  });
+  expect(place(moved).has("old")).toBe(false);
+  expect(place(positional).get("old")).toEqual([early]);
+  expect(place(partial).get("old") ?? []).not.toContain(late);
+  expect(place(complete).get("old")).toEqual([early]);
+  expect(place(complete).get("new")).toEqual([late]);
 });

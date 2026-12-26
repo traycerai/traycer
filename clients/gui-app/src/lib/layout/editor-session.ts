@@ -445,7 +445,7 @@ function openSampleWorkspace(
         return item;
       // A capture pointing at the sample tab itself is a tab that returns to
       // itself, which `removeLayoutRef` would resolve to a tab it has just
-      // removed. `null` is the honest answer - it means Home.
+      // removed. Leave the selection to the normal close fallback.
       return {
         ...item,
         sampleReturnItemId:

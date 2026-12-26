@@ -64,6 +64,7 @@ export type { DialPriority };
  * | `epic.chatBackupStatus` | none. The Epic connection pill's backup chip - `useEpicChatBackupStatus` answers `null` until known and the pill renders without it. |
  * | `browser.sessions` | none. The composer's @-mention list (`use-mention-items.ts`), resolved when the picker opens. |
  * | `epic.listCollaborators` | none. The chat sidebar's shared-with-task glyph (`taskHasCollaborators`) and the sharing panel (user-opened); the rows render before it answers. |
+ * | `epic.getArtifactShare` | none. The artifact tile's share control; the tile renders before it answers. |
  * | `epic.listCommentThreads` | none. Comment anchors DECORATE an already-rendered tile body, and the state lane is the primary source (`resolveArtifactCommentThreads` treats this poll as the fallback); the comment sidebar and hover popover are user-opened. |
  * | `worktree.listBindingsForEpic` | none. The @-mention picker and the git-diff panel, both user-opened; the landing composer calls it at SUBMIT rather than at mount. |
  *
@@ -103,6 +104,7 @@ const BACKGROUND_METHODS: ReadonlySet<string> = new Set([
   "epic.chatBackupStatus",
   "browser.sessions",
   "epic.listCollaborators",
+  "epic.getArtifactShare",
   "epic.listCommentThreads",
   // Decorates the agent rows' reach marks and the composer's mirror line; answers second.
   "epic.listTaskHosts",

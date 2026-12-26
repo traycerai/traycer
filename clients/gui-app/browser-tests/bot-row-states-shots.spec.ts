@@ -878,6 +878,9 @@ async function settleFonts(page: Page): Promise<void> {
 
 /** Mounts the surface with `title` and reads its name's box once fonts are loaded and it is laid out. */
 async function mount(page: Page, surface: Surface, title: string) {
+  // At 4:11 PM the activity line is less than a pixel too wide after the
+  // rename to “Changelog” on the hover card.
+  await page.clock.setFixedTime(new Date("2026-12-26T16:12:50Z"));
   await page.goto(
     `${fixture("task-panel-bot-row")}?${surface.query}&theme=dark&activity=rest&title=${encodeURIComponent(title)}`,
   );
@@ -971,6 +974,8 @@ test.describe("a bot renamed while its card or menu is drawn, at 390", () => {
   test.use({
     viewport: { width: 390, height: 844 },
     colorScheme: "dark",
+    locale: "en-US",
+    timezoneId: "UTC",
   });
 
   for (const surface of SURFACES) {

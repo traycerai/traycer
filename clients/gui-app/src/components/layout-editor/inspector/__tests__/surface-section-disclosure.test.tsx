@@ -86,20 +86,6 @@ afterEach(() => {
   useLayoutEditorStore.getState().endSession();
 });
 
-describe("a row with nothing to disclose (G6)", () => {
-  it("draws no chevron and no detail for a region with neither detail rows nor a hint", () => {
-    // Home tab: rows: [], hint: null - the case the audit named.
-    expect(regionFacts("homeTab").hint).toBeNull();
-
-    render(<Card surface="topBar" />);
-    const node = row("homeTab");
-
-    expect(chevronOf(node)).toBeNull();
-    expect(grabOf(node).getAttribute("aria-expanded")).toBeNull();
-    expect(node.querySelector("[data-sortable-detail]")).toBeNull();
-  });
-});
-
 describe("a row with a detail row discloses (G6)", () => {
   it("draws a chevron for a region with a position-side detail row, and toggles it open on click", () => {
     // Minimap: a position-side row, no hint - the "detail rows" half of the
@@ -169,7 +155,7 @@ describe("every chevron opens something with content (G6, every area)", () => {
   // detail draws nothing (a row kind that returns null, a hint-only region
   // with an empty hint) is a failure here rather than a chevron that opens
   // onto blank space.
-  // Task tabs (Home tab is its only row and has no detail), Agent (one choice)
+  // Task tabs (Tracy is its only row and has no detail), Agent (one choice)
   // and Usage and resources (its readings are always-open sections) have nothing to
   // disclose, so they are asserted to draw none; the others draw at least one, which is what keeps a broken selector from passing vacuously.
   const DISCLOSING_ROWS_AT_LEAST: Readonly<Record<SurfaceGroupId, number>> = {

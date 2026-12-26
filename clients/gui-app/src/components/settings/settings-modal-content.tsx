@@ -46,8 +46,10 @@ import { LocalMovePageOr } from "@/components/settings/environment/local-move-pa
 import { StorageSettingsPanel } from "@/components/settings/environment/storage-settings-panel";
 import { TeamMessageReview } from "@/components/settings/environment/team-message-review";
 import { MembersSettingsPanel } from "@/components/settings/environment/members-settings-panel";
+import { useConnectorsPageStore } from "@/stores/settings/connectors-page-store";
 import { useSandboxesPageStore } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { useApplyRequestedConnectorsPage } from "@/hooks/settings/use-apply-requested-connectors-page";
 import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-apply-requested-sandboxes-configuration";
 import { useAdoptRetiredLayout } from "@/components/settings/appearance/use-adopt-retired-layout";
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
@@ -133,7 +135,7 @@ const SETTINGS_PANELS = {
   // (`shownSettingsSection`), as their routes redirect there.
   "browser-agent-access": PermissionsSettingsPanel,
   appearance: AppearanceSettingsPanel,
-  // Retired: a tab of Customization, opened by its route.
+  // Retired: a tab of Appearance, opened by its route.
   layout: AppearanceSettingsPanel,
   "opening-behavior": OpeningBehaviorPanel,
   "app-notifications": AppNotificationsSettingsPanel,
@@ -188,11 +190,15 @@ export function SettingsPanelForSection(props: {
   const pendingSandboxRequest = useSandboxesPageStore(
     (state) => section === "sandboxes" && state.requestedConfiguration !== null,
   );
+  const pendingConnectorsRequest = useConnectorsPageStore(
+    (state) => section === "mcp-servers" && state.requested !== null,
+  );
   return (
     <SettingsSectionContext value={section}>
       <SettingsRetiredHostTabContext value={retiredHostTab}>
         <EnvironmentPickUpkeep />
         {pendingSandboxRequest ? <ApplySandboxesPageRequest /> : null}
+        {pendingConnectorsRequest ? <ApplyConnectorsPageRequest /> : null}
         {/* Outside the frame: a Local pick's offer page reads no configuration. */}
         <LocalMovePageOr section={section}>
           <PersonalPageFrame section={section}>
@@ -207,5 +213,10 @@ export function SettingsPanelForSection(props: {
 // Resolve the destination even when the current Local pick has no Sandboxes page.
 function ApplySandboxesPageRequest(): null {
   useApplyRequestedSandboxesConfiguration();
+  return null;
+}
+
+function ApplyConnectorsPageRequest(): null {
+  useApplyRequestedConnectorsPage();
   return null;
 }

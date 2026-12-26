@@ -479,7 +479,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
   describe("ChatTile absolute lower interaction wrapper (source-shape)", () => {
     it("keeps both dock overlays transparent and aligned with the transcript gutter", () => {
       const source = sourceOf(
-        "components/chat/composer/restored-chat-composer.tsx",
+        "components/chat/composer/opening-chat-composer.tsx",
       );
       const overlays = Array.from(
         source.matchAll(
@@ -504,7 +504,7 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
       expect(
         sourceOf("components/epic-canvas/renderers/chat-tile.tsx"),
       ).toMatch(
-        /<ChatLowerDock\s+tile=\{startupTile\}\s+onElement=\{setLowerSurfacesElement\}\s+useRestoredDock=\{hasRestoredDock\}\s*>\s*<div className="pointer-events-none">/,
+        /<ChatLowerDock\s+tile=\{startupTile\}\s+onElement=\{setLowerSurfacesElement\}\s+useOpeningDock=\{hasOpeningDock\}\s*>\s*<div className="pointer-events-none">/,
       );
     });
   });

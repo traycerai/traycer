@@ -10,6 +10,7 @@ import { PersonAvatar } from "@/components/identity/person-avatar";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { Button } from "@/components/ui/button";
+import { useThreadStarter } from "@/components/courier/thread-starter";
 import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
@@ -132,6 +133,7 @@ function ThreadChip(props: {
           </span>
           {summary === null ? null : (
             <ThreadChipNewest
+              threadId={thread.id}
               scope={scope}
               summary={summary}
               words={words.newest}
@@ -148,6 +150,7 @@ function ThreadChip(props: {
  * has yet, said only when the whole thread is loaded and holds nothing.
  */
 function ThreadChipNewest(props: {
+  readonly threadId: string;
   readonly scope: CourierChatScope;
   readonly summary: CourierThreadSummary;
   readonly words: string;
@@ -159,7 +162,8 @@ function ThreadChipNewest(props: {
         data-find-skip=""
         className="truncate text-ui-xs text-muted-foreground"
       >
-        Started by you. No replies yet.
+        <ThreadChipStarter threadId={props.threadId} />
+        No replies yet.
       </span>
     ) : null;
   }
@@ -174,6 +178,13 @@ function ThreadChipNewest(props: {
       )}
     </span>
   );
+}
+
+/** Who started a thread nobody has written in yet, where that is known. */
+function ThreadChipStarter(props: { readonly threadId: string }): ReactNode {
+  const starter = useThreadStarter(props.threadId, null);
+  if (starter === null) return null;
+  return `Started by ${starter.kind === "you" ? "you" : starter.name}. `;
 }
 
 /** The newest message's writer: the bot's mascot, or a person's picture, and the name. */

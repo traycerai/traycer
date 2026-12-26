@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
-// A file artifact's version picker sits beside Download and Share, in the
-// image and document preview toolbars and in the file viewer's own header, and
+// A file artifact's version picker sits beside Share link, Download and Share,
+// in the image and document preview toolbars and in the file viewer's own header, and
 // is touch-sized on a phone. jsdom has no boxes and evaluates no media queries,
 // so only a real browser can tell whether a 360px tile still holds every
 // control, and whether a 480px header still takes one row.
@@ -63,7 +63,7 @@ function readToolbar(page: Page, name: string): Promise<ToolbarReading> {
 }
 
 for (const { toolbar, tile, shot } of TOOLBARS) {
-  test(`the ${toolbar} hold the version picker, Download and Share in a 360px tile on touch`, async ({
+  test(`the ${toolbar} hold the version picker, Share link, Download and Share in a 360px tile on touch`, async ({
     page,
   }) => {
     await page.goto(fixture("file-version-toolbar"));
@@ -97,6 +97,7 @@ for (const { toolbar, tile, shot } of TOOLBARS) {
     expect(reading.shown).toEqual(
       expect.arrayContaining([
         "File version history: v12 of 15",
+        "Share link",
         "Download",
         "Share",
       ]),
@@ -165,7 +166,10 @@ test.describe("a tile wider than its file's actions", () => {
       };
     });
     expect(reading.tileWidth, "premise: a 480px tile").toBeCloseTo(480, 0);
-    expect(reading.controlCount, "premise: picker, Download and Share").toBe(3);
+    expect(
+      reading.controlCount,
+      "premise: picker, Share link, Download and Share",
+    ).toBe(4);
     expect(
       reading.nameTruncated,
       "premise: the name is longer than its room",

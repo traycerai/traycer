@@ -1,6 +1,8 @@
 import "./environment-mcp-servers-test-support";
 import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import { LINEAR_ADMIN_NEEDED } from "@traycer/protocol/environment/__fixtures__/linear-service-fixture";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import { drawnFromNow } from "@/hooks/environment/__tests__/drawn-from-now";
 import {
@@ -37,6 +39,7 @@ import {
   moreOf,
   pastedTokenServer,
 } from "./environment-connectors-plain-row-fixtures";
+import { linearReported } from "./environment-connectors-linear-support";
 
 const ITEMS_PATH = "/api/v3/environments/env-a/items/mcp_server";
 const SERVERS_READ = `GET ${MCP_SERVERS_PATH}`;
@@ -44,7 +47,8 @@ const CUSTOM_URL = "https://tools.example.com/mcp";
 
 function mountFencedSwitchedOff(options: {
   readonly id: string;
-  readonly events: unknown;
+  /** What it reports beside its connected tools, or instead of them. */
+  readonly service: Partial<EnvironmentConnectorSummary>;
 }) {
   const entry = catalogueEntryById(options.id);
   let enabled = false;
@@ -66,7 +70,7 @@ function mountFencedSwitchedOff(options: {
       connectors: [
         {
           ...connectedToolsService(options.id, SELECTED_TOOLS_SERVER_ID),
-          events: options.events,
+          ...options.service,
         },
       ],
     }),
@@ -168,7 +172,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     async ({ firstRoute, secondRoute }) => {
       const { harness, name } = mountFencedSwitchedOff({
         id: "square",
-        events: null,
+        service: {},
       });
       await openConnectors(harness, () => buttonIn(name, `Turn on ${name}`));
 
@@ -285,7 +289,7 @@ describe("connector switch guards, ordering, and sibling controls", () => {
   it("disables Reconnect on a switched-off service with disconnected events while Turn on is in flight", async () => {
     const { harness, name } = mountFencedSwitchedOff({
       id: "linear",
-      events: { status: "disconnected", installs: [] },
+      service: { events: { status: "disconnected", installs: [] } },
     });
     await openConnectors(harness, () => buttonIn(name, `Turn on ${name}`));
 
@@ -305,6 +309,32 @@ describe("connector switch guards, ordering, and sibling controls", () => {
     await waitFor(() =>
       expect(buttonIn(name, "Reconnect")).toHaveProperty("disabled", false),
     );
+    await settled(harness);
+  });
+
+  it("disables what Linear's row offers for its admin while Turn on is in flight", async () => {
+    const { harness, name } = mountFencedSwitchedOff({
+      id: "linear",
+      service: linearReported("env-a", LINEAR_ADMIN_NEEDED, true),
+    });
+    await openConnectors(harness, () => buttonIn(name, `Turn on ${name}`));
+
+    const write = await pressHeld(
+      harness,
+      `PUT ${ITEMS_PATH}`,
+      name,
+      `Turn on ${name}`,
+    );
+
+    const offered = ["Copy link for an admin", "Cancel"];
+    for (const label of offered)
+      expect(buttonIn(name, label)).toHaveProperty("disabled", true);
+
+    write.release(null);
+    await waitFor(() => {
+      for (const label of offered)
+        expect(buttonIn(name, label)).toHaveProperty("disabled", false);
+    });
     await settled(harness);
   });
 

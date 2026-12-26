@@ -1,4 +1,20 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
+import { createElement } from "react";
+import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
+import { Toaster } from "@/components/ui/sonner";
+import {
+  displayHostChannelEmission,
+  resetNotificationFeedDisplayReceiptsForTests,
+} from "@/lib/notifications/notification-display";
 import type {
   NavigateOptions,
   UseNavigateResult,
@@ -8,7 +24,10 @@ import {
   parseNotificationPayload,
   routeNotificationForHost,
 } from "@/lib/notifications/payload";
-import { notificationPayloadRequiresOriginHost } from "@/hooks/notifications/use-notification-activation";
+import {
+  notificationPayloadRequiresOriginHost,
+  useNotificationActivationWithNavigate,
+} from "@/hooks/notifications/use-notification-activation";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -267,6 +286,75 @@ describe("parked browser session notification routing", () => {
       "host-a",
     );
     expect(routed).toBe(true);
+  });
+
+  it("opens the requested tab in the current task when its host toast is clicked", async ({
+    onTestFinished,
+  }) => {
+    seedCanvasWithTile(
+      makeBrowserSessionTileRef({
+        hostId: "host-a",
+        sessionId: "other-session",
+        tabId: "other-tab",
+      }),
+      "host-a",
+    );
+    const { navigate, calls } = navigateRecorder();
+    const { result } = renderHook(() =>
+      useNotificationActivationWithNavigate(navigate),
+    );
+    resetNotificationFeedDisplayReceiptsForTests();
+    onTestFinished(() => {
+      toast.dismiss();
+      cleanup();
+      resetNotificationFeedDisplayReceiptsForTests();
+    });
+    render(createElement(Toaster));
+    await act(async () => {
+      await displayHostChannelEmission(
+        [
+          {
+            id: "needs-browser",
+            updatedAt: 10,
+            readAt: null,
+            kind: "browser.human.needed",
+            sourceRef: PARKED_PAYLOAD.sessionId,
+            severity: "needs_action",
+            outcome: null,
+            resolvedAt: null,
+            epicId: PARKED_PAYLOAD.epicId,
+            chatId: PARKED_PAYLOAD.chatId,
+            payload: PARKED_PAYLOAD,
+          },
+        ],
+        {
+          showNotification: () =>
+            Promise.resolve<NotificationShowOutcome>("presented"),
+          playChime: vi.fn(),
+          notifies: () => true,
+          onToastClick: (row) => {
+            if (row.payload === null) throw new Error("Missing toast route");
+            result.current.activate({
+              payload: row.payload,
+              originHostId: row.originHostId,
+              feedId: row.feedId,
+              receivedAt: row.createdAt,
+              onResult: null,
+            });
+          },
+        },
+        "host-b",
+      );
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Browser needs you/ }));
+    expect(calls).toHaveLength(1);
+    assertActiveBrowserTile(
+      "view-tab-1",
+      "browser-session:session-9:browser-tab-3",
+      "host-b",
+    );
   });
 
   it("keeps a browser notification on the canvas under PiP placement", () => {

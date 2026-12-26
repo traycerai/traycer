@@ -976,11 +976,18 @@ export const userCollaboratorSchema = lazySchema(() =>
 );
 export type UserCollaborator = z.infer<typeof userCollaboratorSchema>;
 
-export const teamCollaboratorSchema = lazySchema(() =>
+const teamCollaboratorSchemaPre12 = lazySchema(() =>
   z.object({
     teamId: z.string(),
     teamName: z.string(),
     teamMembers: z.array(userCollaboratorSchema),
+  }),
+);
+export const teamCollaboratorSchema = lazySchema(() =>
+  teamCollaboratorSchemaPre12.extend({
+    // An environment host gets no member lookup. Older peers omit the
+    // distinction between a missing lookup and a completed empty list.
+    teamMembersAvailable: z.boolean().optional(),
   }),
 );
 export type TeamCollaborator = z.infer<typeof teamCollaboratorSchema>;
@@ -994,7 +1001,7 @@ export type TeamCollaborator = z.infer<typeof teamCollaboratorSchema>;
  * Owner row from a plain team share - a client never infers it from names
  * or roles.
  */
-export const collaboratorEntrySchema = lazySchema(() =>
+const collaboratorEntrySchemaPre12 = lazySchema(() =>
   z.object({
     role: LatestPermissionRoleSchema,
     accessType: accessTypeSchema,
@@ -1002,6 +1009,11 @@ export const collaboratorEntrySchema = lazySchema(() =>
     grantedAt: z.number(),
     grantedBy: z.string(),
     user: userCollaboratorSchema.nullable().optional(),
+    team: teamCollaboratorSchemaPre12.nullable().optional(),
+  }),
+);
+export const collaboratorEntrySchema = lazySchema(() =>
+  collaboratorEntrySchemaPre12.extend({
     team: teamCollaboratorSchema.nullable().optional(),
   }),
 );
@@ -1020,7 +1032,7 @@ export const collaboratorEntrySchemaPre11 = lazySchema(() =>
     grantedAt: z.number(),
     grantedBy: z.string(),
     user: userCollaboratorSchema.nullable().optional(),
-    team: teamCollaboratorSchema.nullable().optional(),
+    team: teamCollaboratorSchemaPre12.nullable().optional(),
   }),
 );
 export type CollaboratorEntryPre11 = z.infer<
@@ -1035,6 +1047,13 @@ export const listEpicCollaboratorsRequestSchema = lazySchema(() =>
 export type ListEpicCollaboratorsRequest = z.infer<
   typeof listEpicCollaboratorsRequestSchema
 >;
+
+export const listEpicCollaboratorsResponseSchemaPre12 = lazySchema(() =>
+  z.object({
+    collaborators: z.array(collaboratorEntrySchemaPre12),
+    collaboratorsAvailable: z.boolean(),
+  }),
+);
 
 export const listEpicCollaboratorsResponseSchema = lazySchema(() =>
   z.object({
@@ -2911,6 +2930,122 @@ export const revokeEpicCollaboratorResponseSchema =
   listEpicCollaboratorsResponseSchema;
 export type RevokeEpicCollaboratorResponse = z.infer<
   typeof revokeEpicCollaboratorResponseSchema
+>;
+
+// ─── Artifact sharing (epic.getArtifactShare / updateArtifactShare) ──────────
+// One artifact, read-only, for people outside its task. The answer's `audience`
+// says who a link opens for:
+// - `personal`: whoever the task's owner lets in, by a public link and by
+//   invited email addresses;
+// - `team`: signed-in members who can already read the task. Nothing to change;
+// - `none`: `reason` says why there is nothing to offer. An update that answers
+//   it changed nothing.
+
+export const getArtifactShareRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+  }),
+);
+export type GetArtifactShareRequest = z.infer<
+  typeof getArtifactShareRequestSchema
+>;
+
+export const updateArtifactShareRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string().min(1),
+    artifactId: z.string().min(1),
+    /**
+     * `rotate` replaces a link that is on, so the old one stops working, and
+     * leaves one that is off as it is. Null changes nothing.
+     */
+    publicLink: z.enum(["on", "off", "rotate"]).nullable(),
+    /** Null changes nothing. */
+    commentingEnabled: z.boolean().nullable(),
+    /**
+     * Each address not yet invited is sent an email, unless it had one about
+     * this artifact in the last 24 hours or the caller has reached the daily
+     * limit. It is invited either way.
+     */
+    addInvites: z.array(z.string()),
+    /** Applied before `addInvites`. */
+    removeInvites: z.array(z.string()),
+  }),
+);
+export type UpdateArtifactShareRequest = z.infer<
+  typeof updateArtifactShareRequestSchema
+>;
+
+const personalArtifactShareSchema = lazySchema(() =>
+  z.object({
+    audience: z.literal("personal"),
+    /** False where the cloud cannot make public links at all. */
+    publicLinkAvailable: z.boolean(),
+    /** Null while the public link is off, or not available. */
+    publicUrl: z.string().nullable(),
+    /**
+     * Where an invited person reads it, once signed in. It carries no token.
+     * Absent when the cloud does not say.
+     */
+    url: z.string().optional(),
+    commentingEnabled: z.boolean(),
+    invites: z.array(
+      z.object({
+        /** As it was typed. */
+        email: z.string(),
+        invitedAt: z.number().int().nonnegative(),
+      }),
+    ),
+  }),
+);
+export type PersonalArtifactShare = z.infer<typeof personalArtifactShareSchema>;
+
+const artifactShareUnavailableReasonSchema = lazySchema(() =>
+  z.enum([
+    /** The caller can open the personal task and does not own it. */
+    "not-owner",
+    /** The task has no such artifact, or it was deleted. */
+    "artifact-missing",
+    /** This kind of artifact cannot be shared. */
+    "kind-unsupported",
+  ]),
+);
+
+export const getArtifactShareResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("audience", [
+    personalArtifactShareSchema,
+    z.object({ audience: z.literal("team"), url: z.string() }),
+    z.object({
+      audience: z.literal("none"),
+      reason: artifactShareUnavailableReasonSchema,
+    }),
+  ]),
+);
+export type GetArtifactShareResponse = z.infer<
+  typeof getArtifactShareResponseSchema
+>;
+
+export const updateArtifactShareResponseSchema = lazySchema(() =>
+  z.discriminatedUnion("audience", [
+    personalArtifactShareSchema.extend({
+      /**
+       * How many addresses this change invited without an email because the
+       * caller has reached the daily limit. Absent when the cloud does not say.
+       */
+      invitesNotEmailed: z.number().int().nonnegative().optional(),
+    }),
+    z.object({
+      audience: z.literal("none"),
+      reason: z.enum([
+        ...artifactShareUnavailableReasonSchema.options,
+        /** A team task's link has no settings. */
+        "team-task",
+      ]),
+    }),
+  ]),
+);
+export type UpdateArtifactShareResponse = z.infer<
+  typeof updateArtifactShareResponseSchema
 >;
 
 export const createCommentThreadRequestSchemaPreHtml = lazySchema(() =>

@@ -692,7 +692,11 @@ export async function commitExecutorAttemptMutation(
       intent: { kind: "supersede", request: intent.request },
     });
   }
-  if (intent.kind === "park-staged-apply" || intent.kind === "retire-park") {
+  if (
+    intent.kind === "park-staged-apply" ||
+    intent.kind === "replace-automatic-park" ||
+    intent.kind === "retire-park"
+  ) {
     return commitExecutorOnlyAttemptMutation({ handle: state.handle, intent });
   }
   return commitAttemptMutation({ handle: state.handle, intent });

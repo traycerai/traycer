@@ -2,6 +2,7 @@ import {
   DESKTOP_RETENTION_PROFILE,
   getRetentionProfile,
 } from "@/stores/replica-memory/retention-profile";
+import { isTopLevelSurfaceHeld } from "@/stores/tabs/held-top-level-surfaces";
 
 /**
  * The global top-level-surface MRU/retention policy, shared by
@@ -44,7 +45,8 @@ export function advanceTopLevelSurfaceRecency(
 
 /**
  * The retained subset of `availableKeys`: every active key, plus enough of
- * `recency` (in order) to fill {@link MAX_RETAINED_TOP_LEVEL_SURFACES}.
+ * `recency` (in order) to fill {@link MAX_RETAINED_TOP_LEVEL_SURFACES}, plus
+ * every held key.
  */
 export function retainedTopLevelSurfaceKeys(
   availableKeys: ReadonlyArray<string>,
@@ -60,5 +62,7 @@ export function retainedTopLevelSurfaceKeys(
   const retained = new Set(
     ordered.slice(0, getRetentionProfile().retainedTopLevelSurfaces),
   );
-  return availableKeys.filter((key) => retained.has(key));
+  return availableKeys.filter(
+    (key) => retained.has(key) || isTopLevelSurfaceHeld(key),
+  );
 }

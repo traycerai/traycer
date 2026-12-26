@@ -2991,6 +2991,93 @@ describe("the press relay on a guest", () => {
 });
 
 describe("persistent browser guest host phone density scaling", () => {
+  it.each(["resize", "probe", "both", "replacement"])(
+    "waits for the active finger to cancel before shrinking a drawn guest on %s",
+    async (reason) => {
+      vi.useFakeTimers();
+      const bridge = new FakeBrowserViewBridge({});
+      startHost(bridge, NOOP_ACTIVATE);
+      bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
+      const { webview } = guestNodes(REGISTRATION_A);
+      const id = { registrationId: REGISTRATION_A, requestId: "full-page" };
+      setMeasuredGuestSize(webview, 400, 680);
+      bridge.emitGuestViewportRequested({
+        ...id,
+        revision: 1,
+        width: 400,
+        height: 680,
+        intent: { mode: "fit" },
+        zoom: 1,
+        remoteHolder: true,
+        phoneFit: true,
+      });
+      setOwnedPlacement(Symbol("tile"), {
+        registrationId: REGISTRATION_A,
+        instanceId: INSTANCE_A,
+        viewTabId: "view-1",
+        viewTabKind: "epic",
+        paneId: "pane-1",
+        presented: true,
+        viewport: {
+          width: 400,
+          height: 680,
+          scale: 1,
+          autoFit: true,
+          clipped: true,
+          requestId: id.requestId,
+        },
+      });
+      await waitForViewportRequest();
+      expect(bridge.guestViewportResultCalls.at(-1)).toMatchObject({
+        clipped: true,
+      });
+      bridge.emitGuestViewportRequested({ ...id, holdScale: true });
+      const cancel = Promise.withResolvers<void>();
+      const reports = vi
+        .spyOn(bridge, "reportGuestViewportResult")
+        .mockReturnValueOnce(cancel.promise);
+      if (reason === "resize" || reason === "both") {
+        vi.stubGlobal("innerHeight", 480);
+        window.dispatchEvent(new Event("resize"));
+        window.dispatchEvent(new Event("resize"));
+      }
+      if (reason !== "resize")
+        bridge.emitGuestViewportRequested({
+          ...id,
+          revision: 1,
+          fitBlocked: true,
+        });
+      expect(readBrowserGuestViewport(REGISTRATION_A)?.fitBlocked).not.toBe(
+        true,
+      );
+      expect(reports).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ ...id, beforeFitShrink: true }),
+      );
+      if (reason === "replacement")
+        bridge.emitGuestViewportRequested({
+          ...id,
+          revision: 1,
+          fitBlocked: false,
+        });
+      else bridge.emitGuestViewportRequested({ ...id, holdScale: false });
+      expect(readBrowserGuestViewport(REGISTRATION_A)?.fitDeferred).toBeFalsy();
+      await act(async () => {
+        cancel.resolve();
+        await cancel.promise;
+      });
+      expect(readBrowserGuestViewport(REGISTRATION_A)).toMatchObject({
+        fitDeferred: reason !== "probe",
+        fitBlocked: reason === "probe" || reason === "both",
+      });
+      if (reason === "replacement") {
+        bridge.emitGuestViewportRequested({ ...id, holdScale: false });
+        expect(readBrowserGuestViewport(REGISTRATION_A)?.fitDeferred).toBe(
+          false,
+        );
+      }
+    },
+  );
+
   it("applies enlarged density box, transform displayScale / densityScale, confirmed viewport, and logical retained size", async () => {
     vi.useFakeTimers();
     const bridge = new FakeBrowserViewBridge({});
@@ -3026,6 +3113,7 @@ describe("persistent browser guest host phone density scaling", () => {
       zoom: 1,
       remoteHolder: true,
       densityScale: 2.5,
+      phoneFit: true,
     });
 
     expect(webview.style.width).toBe("975px");
@@ -3068,7 +3156,17 @@ describe("persistent browser guest host phone density scaling", () => {
       densityScale: 2.5,
     });
 
-    // Hiding and draw-holding preserves the logical 390x844 wrapper size.
+    bridge.emitGuestViewportRequested({
+      registrationId: REGISTRATION_A,
+      requestId: "req-density-1",
+      holdScale: true,
+    });
+    expect(readBrowserGuestViewport(REGISTRATION_A)?.heldFit).toEqual({
+      scale: displayScale,
+      clipped: false,
+    });
+
+    // Hiding preserves the held scale until the matching release arrives.
     setOwnedPlacement(owner, {
       registrationId: REGISTRATION_A,
       instanceId: INSTANCE_A,
@@ -3078,6 +3176,16 @@ describe("persistent browser guest host phone density scaling", () => {
       presented: false,
       viewport: null,
     });
+    expect(webview.style.transform).toBe(`scale(${displayScale / 2.5})`);
+    bridge.emitGuestViewportRequested({
+      registrationId: REGISTRATION_A,
+      requestId: "req-density-1",
+      holdScale: false,
+    });
+    expect(readBrowserGuestViewport(REGISTRATION_A)?.heldFit).toBeNull();
+    expect(webview.style.transform).toBe("scale(0.4)");
+
+    // Draw-holding preserves the logical 390x844 wrapper size.
     bridge.emitGuestDrawHoldRequested({
       holdId: "hold-density-1",
       registrationId: REGISTRATION_A,

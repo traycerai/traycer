@@ -1,3 +1,4 @@
+import { fixturePid } from "./fixture-pid";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   afterAll,
@@ -2697,12 +2698,18 @@ printf '%s\\n' "$@" > ${JSON.stringify(oldArgs)}
   // of the call awaits lock verification, and a host published during that
   // await has to be read.
   describe("a CLI-owned restart's stop confirmed for one host process", () => {
-    const CONFIRMED_HOST = { pid: 4242, startIdentity: "linux:boot-a 4242" };
+    const CONFIRMED_HOST = {
+      pid: fixturePid(4242),
+      startIdentity: "linux:boot-a 4242",
+    };
 
     // A record naming an instance that is neither the confirmed host nor
     // running. Classifying it takes a liveness probe, and a replacement can
     // publish while that probe runs.
-    const STALE_INSTANCE = { pid: 31337, startIdentity: "linux:boot-z 31337" };
+    const STALE_INSTANCE = {
+      pid: fixturePid(31337),
+      startIdentity: "linux:boot-z 31337",
+    };
 
     type Published = {
       readonly kind: "read";

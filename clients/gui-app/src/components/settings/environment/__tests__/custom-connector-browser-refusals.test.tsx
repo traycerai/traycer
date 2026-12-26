@@ -146,7 +146,7 @@ describe("A browser login of the custom connector form that goes wrong", () => {
     });
     fake.render();
     await waitFor(() => expect(fake.harness.queryClient.isFetching()).toBe(0));
-    fireEvent.click(await screen.findByRole("button", { name: /^Connect/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
 
     await screen.findByRole("dialog");
     expect(dialog().getByRole("heading", { name: "Add Acme" })).toBeTruthy();

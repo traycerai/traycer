@@ -29,6 +29,7 @@ export {
   landingTerminalsKey,
   mobileWindowIdKey,
   readingPositionKeyPrefix,
+  rememberedHostsKey,
   openEpicKey,
   persistKey,
   scopeBucket,

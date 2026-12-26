@@ -34,7 +34,10 @@ export function ActionToastContent(props: {
   }
 
   return (
-    <div className="flex items-center gap-4">
+    <div
+      data-action-toast-id={props.toastId}
+      className="flex items-center gap-4"
+    >
       <div className="min-w-0 flex-1">
         {props.eyebrow === null ? null : (
           <div className="mb-1 font-mono text-ui-xs tracking-[0.07em] text-muted-foreground uppercase">

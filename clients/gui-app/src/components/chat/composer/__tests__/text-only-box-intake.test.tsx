@@ -31,8 +31,7 @@ const SETTINGS: ChatRunSettings = {
 };
 
 async function mountBox(hold: (content: JsonContent) => void) {
-  const { OpeningChatComposerOwner } =
-    await import("../restored-chat-composer");
+  const { OpeningChatComposerOwner } = await import("../opening-chat-composer");
   const { ThemeProvider } = await import("@/providers/theme-provider");
   render(
     <QueryClientProvider client={queryClient}>
@@ -53,7 +52,7 @@ async function mountBox(hold: (content: JsonContent) => void) {
               sendDisabledNotice: "toast",
               activeTurnStatus: "running",
               stopDisabled: false,
-              restoredDraft: {
+              openingDraft: {
                 mayEdit: () => true,
                 onConfirmation: undefined,
                 unsent: {

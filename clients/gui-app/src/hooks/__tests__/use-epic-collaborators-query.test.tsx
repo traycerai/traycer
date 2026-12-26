@@ -356,6 +356,51 @@ describe("useEpicCollaboratorsQuery", () => {
     ]);
   });
 
+  it("projects a legacy placeholder with no environment id as a shared team", () => {
+    const teamId = "team-legacy-placeholder";
+    const legacyPlaceholder = makeTeamEntry({
+      teamId,
+      environmentId: null,
+      memberId: "user-not-returned-by-team-host",
+    });
+    const teamEntry = {
+      ...legacyPlaceholder,
+      team: {
+        teamId,
+        teamName: teamId,
+        teamMembers: [],
+      },
+    };
+    mockQueryResult.current = {
+      data: {
+        collaborators: [teamEntry],
+        collaboratorsAvailable: true,
+      },
+      error: null,
+      isError: false,
+      isFetching: false,
+      isLoading: false,
+    };
+
+    const hook = renderHook(() =>
+      useEpicCollaboratorsQuery("epic-open", {
+        client: fakeClient,
+        enabled: true,
+        poll: true,
+        staleTime: EPIC_COLLABORATORS_OPEN_REFRESH_MS,
+      }),
+    );
+
+    expect(hook.result.current.data?.ownerTeam).toBeNull();
+    expect(hook.result.current.data?.teams).toMatchObject([
+      { teamId, teamName: teamId, members: [] },
+    ]);
+    expect(
+      hook.result.current.data?.teams[0]?.teamMembersAvailable,
+    ).toBeUndefined();
+    expect(hook.result.current.data?.flatRows).toEqual([]);
+  });
+
   it("leaves the owner team empty when no team entry carries an environment id", () => {
     mockQueryResult.current = {
       data: makeTeamCollaboratorResponse(),

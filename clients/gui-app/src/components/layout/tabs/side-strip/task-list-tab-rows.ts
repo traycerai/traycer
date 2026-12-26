@@ -655,7 +655,6 @@ function listsTab(tab: HeaderTab, inFront: boolean): boolean {
       return inFront;
     case "history":
     case "settings":
-    case "home":
       return false;
   }
 }

@@ -9,9 +9,12 @@ import type { EnvironmentTransportRequest } from "@traycer-clients/shared/enviro
 import {
   CONNECTOR_RETRY_LINK_CAPABILITY,
   type GithubConnectorAccount,
+  type GithubSignIn,
 } from "@traycer/protocol/environment/connector-installs";
 import { authRecordRegistry } from "@traycer/protocol/auth/registry";
 import { loadRecord } from "@traycer/protocol/framework";
+import { connectGithubAccountDirectly } from "@/hooks/environment/github-account-operations";
+import { useGithubAccountsStore } from "@/stores/settings/github-accounts-store";
 import { deliverConnectorReturn } from "@/components/settings/environment/connector-return-broker";
 import {
   LAUNCH_PATH,
@@ -27,6 +30,8 @@ import {
   GITHUB_AUTHORIZE_URL,
   GITHUB_AWAITING_RESULT,
   GITHUB_CAPABILITY_HEADER,
+  GITHUB_SELECTION_VERSION,
+  githubConnectedLink,
   githubAccount,
   githubConnectedResult,
   githubRow,
@@ -132,6 +137,8 @@ describe("Connect GitHub from an unreadable private repository", () => {
     /** Hands the system browser's receipt to the app; false when no attempt owns it. */
     readonly deliver: () => boolean;
     readonly setAccounts: (accounts: GithubConnectorAccount[]) => void;
+    /** The row's read says the person's GitHub user from here on. */
+    readonly setSignIn: (signIn: GithubSignIn) => void;
     readonly redeem: (result: Redemption) => void;
   }
 
@@ -180,6 +187,7 @@ describe("Connect GitHub from an unreadable private repository", () => {
     const base = `/api/v3/environments/${String(shell.environmentId)}`;
     const returns = `${base}/connector-returns`;
     let accounts = [githubAccount(1, { status: "disconnected" })];
+    let signIn: GithubSignIn | undefined;
     let redemption: Redemption = "connected";
     let attemptId = "";
     function envelope(request: EnvironmentTransportRequest, result: unknown) {
@@ -189,9 +197,12 @@ describe("Connect GitHub from an unreadable private repository", () => {
         WIRE_PHASE_ID,
       );
     }
-    harness.cloudResponses.set(`GET ${base}/connector-services`, () =>
-      wireJson(200, { connectors: [githubRow(accounts, false)] }),
-    );
+    harness.cloudResponses.set(`GET ${base}/connector-services`, () => {
+      const row = githubRow(accounts, false);
+      return wireJson(200, {
+        connectors: [{ ...row, github: { ...row.github, signIn } }],
+      });
+    });
     harness.cloudResponses.set(`GET ${returns}/capabilities`, () =>
       wireJson(200, {
         version: 1,
@@ -275,6 +286,9 @@ describe("Connect GitHub from an unreadable private repository", () => {
       },
       setAccounts: (next) => {
         accounts = next;
+      },
+      setSignIn: (next) => {
+        signIn = next;
       },
       redeem: (next) => {
         redemption = next;
@@ -403,11 +417,11 @@ describe("Connect GitHub from an unreadable private repository", () => {
         page.requests(from, "POST", "connector-returns/github/start"),
       );
       expect(headerOf(freshRead, GITHUB_CAPABILITY_HEADER.name)).toBe(
-        "github-connect,connector-return",
+        `${GITHUB_CAPABILITY_HEADER.value},connector-return`,
       );
       for (const request of [prepared, started]) {
         expect(headerOf(request, GITHUB_CAPABILITY_HEADER.name)).toBe(
-          `github-connect,${CONNECTOR_RETRY_LINK_CAPABILITY}`,
+          `${GITHUB_CAPABILITY_HEADER.value},${CONNECTOR_RETRY_LINK_CAPABILITY}`,
         );
       }
       expect(prepared.body).toEqual({
@@ -481,6 +495,74 @@ describe("Connect GitHub from an unreadable private repository", () => {
       );
     },
   );
+
+  it("opens no browser for a known GitHub user, and searches again once the list's Connect lands", async () => {
+    const page = await openPrivateImport("team", "admin");
+    await within(page.dialog).findByRole("button", { name: "Connect GitHub" });
+    page.setSignIn({
+      status: "known",
+      login: "octo-user",
+      version: GITHUB_SELECTION_VERSION,
+      severalUsers: false,
+    });
+    await act(() => page.harness.queryClient.invalidateQueries());
+    const from = page.harness.cloudRequests.length;
+    useGithubAccountsStore.setState({
+      environments: new Map(),
+      views: new Map(),
+    });
+
+    await page.user.click(
+      within(page.dialog).getByRole("button", { name: "Connect GitHub" }),
+    );
+
+    const environment = [
+      ...useGithubAccountsStore.getState().environments.entries(),
+    ];
+    expect(environment).toHaveLength(1);
+    const [environmentId, { cloud, listOpen }] = environment[0];
+    expect(listOpen).toBe(true);
+    expect(page.runtime.opened).toEqual([]);
+    expect(page.steps(from)).not.toContain(
+      "POST connector-returns/github/prepare",
+    );
+
+    const account = githubAccount(1, { status: "connected", revision: 3 });
+    page.harness.cloudResponses.set(
+      `POST /api/v3/environments/${environmentId}/connector-installs/github/accounts/connect`,
+      () =>
+        wireJson(200, {
+          kind: "connected",
+          actionSnapshot: { tools: null, install: null },
+          githubLink: githubConnectedLink(account),
+        }),
+    );
+    page.setAccounts([account]);
+    const listsView = vi.fn();
+    // What the list's Connect does, from whichever view shows the list.
+    await act(() =>
+      connectGithubAccountDirectly(
+        {
+          client: page.harness.queryClient,
+          cloud,
+          environmentId,
+          viewerId: useAuthStore.getState().contextMetadata?.userId ?? "",
+        },
+        {
+          installationId: "111",
+          accountLogin: "octo-1",
+          accountType: "Organization",
+        },
+        GITHUB_SELECTION_VERSION,
+        [listsView],
+      ),
+    );
+
+    expect(await within(page.dialog).findByText("private-skill")).toBeTruthy();
+    expect(page.scans()).toBe(2);
+    // The view that shows the list is told with the one that opened it.
+    expect(listsView).toHaveBeenCalledTimes(1);
+  });
 
   it("creates no connector timer, reads the status once on a focus and writes nothing while the visit waits", async () => {
     const page = await openPrivateImport("team", "admin");

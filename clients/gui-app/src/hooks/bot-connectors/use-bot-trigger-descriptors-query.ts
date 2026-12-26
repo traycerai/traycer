@@ -11,10 +11,11 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { mergeServices } from "@/hooks/bot-connectors/service-unread";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
-function botTriggerDescriptorsQueryOptions(
+export function botTriggerDescriptorsQueryOptions(
   viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
   enabled: boolean,
@@ -23,9 +24,22 @@ function botTriggerDescriptorsQueryOptions(
   return queryOptions<ConnectorTriggerDescriptors>({
     queryKey: botConnectorQueryKeys.descriptors(viewer, bot),
     meta: signInReadMeta(userId, null),
-    queryFn: async () =>
-      (await sendBotConnectorRead(viewer, { op: "descriptors.list", bot }))
-        .descriptors,
+    queryFn: async ({ client, queryKey }) => {
+      const { descriptors } = await sendBotConnectorRead(viewer, {
+        op: "descriptors.list",
+        bot,
+      });
+      const previous =
+        client.getQueryData<ConnectorTriggerDescriptors>(queryKey);
+      return {
+        ...descriptors,
+        providers: mergeServices(
+          descriptors,
+          descriptors.providers,
+          previous?.providers,
+        ),
+      };
+    },
     enabled: enabled && viewer.ready,
     retry: retryBotConnectorRead,
   });
@@ -35,10 +49,7 @@ function botTriggerDescriptorsQueryOptions(
  * `GET /api/connector-bindings/descriptors`: each provider the deployment
  * serves, with its binding definition and the installs a new binding of
  * this bot may use, for the environment the server resolves from the bot.
- * A provider the answer leaves out is not offered; one listed with no
- * installs is offered with none connected. An install set the server
- * cannot prove fails the read; it is never answered as empty. A server that
- * serves no such route answers `not_found`.
+ * A failed provider keeps its last known installs for display only.
  */
 export function useBotTriggerDescriptorsQuery(
   bot: ConnectorBotKey,

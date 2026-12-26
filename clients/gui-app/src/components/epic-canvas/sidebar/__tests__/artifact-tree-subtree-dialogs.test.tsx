@@ -51,7 +51,6 @@ import {
   ArtifactRowMenuItems,
   type ArtifactRowMenuInput,
 } from "@/components/epic-canvas/sidebar/artifact-row-menu-items";
-import { SidebarRowMoreMenuFrame } from "@/components/epic-canvas/sidebar/sidebar-row-more-menu";
 import { ArtifactTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import {
   openSeededArtifactStore,
@@ -60,6 +59,12 @@ import {
   type SeededArtifact,
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
+import {
+  serveArtifactShare,
+  SHARE_METHODS,
+} from "@/components/epic-canvas/artifact-share/__tests__/artifact-share-rig";
+import { createArtifactShareServer } from "@/components/epic-canvas/artifact-share/test-support/artifact-share-server";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createIndexLaneRig,
   disposeIndexLaneRig,
@@ -140,7 +145,9 @@ vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
 vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
   useEpicSessionHostId: () => "host-1",
 }));
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async () => ({
+  hostRpcRegistry: (await import("@traycer/protocol/host/index"))
+    .hostRpcRegistry,
   useHostBinding: () => null,
   useAuthService: () => ({
     revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
@@ -1199,20 +1206,45 @@ describe("the nested export entries of an artifact row without an index session"
   });
 });
 
-describe("an artifact row's menu and dialog without an index session, mounted with no query client", () => {
-  const INPUT: ArtifactRowMenuInput = {
-    epicId: EPIC_ID,
-    nodeId: TARGET,
-    nodeName: "Spec row",
-    markdown: true,
-    canMutate: true,
-    renameBusy: false,
-    exportPending: false,
-    onExport: () => undefined,
-    onStartRename: () => undefined,
-    onPerformDelete: () => undefined,
-  };
+describe("an artifact row's Share dialog", () => {
+  afterEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
 
+  it("hands focus back to the row's … button when it closes", async () => {
+    if (handle === null) throw new Error("no store");
+    const server = createArtifactShareServer({});
+    const host = serveArtifactShare({
+      handle,
+      methods: SHARE_METHODS,
+      read: server.read,
+      update: server.update,
+    });
+    // The panel asks which host serves the task; this file names it.
+    recordNegotiatedHostMethods("host-1", SHARE_METHODS);
+    render(<Panel />, { wrapper: host.Wrapper });
+    await screen.findByRole("button", {
+      name: `Artifact actions for Spec ${TARGET}`,
+    });
+    openMoreMenu();
+    const share = await screen.findByRole("menuitem", { name: "Share" });
+    await waitFor(() => expect(isDisabled(share)).toBe(false));
+    fireEvent.click(share);
+    const opened = await screen.findByRole("dialog", {
+      name: "Share artifact",
+    });
+
+    fireEvent.click(within(opened).getByRole("button", { name: "Close" }));
+
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByTestId(`epic-sidebar-more-${TARGET}`),
+      ),
+    );
+  });
+});
+
+describe("an artifact row's Delete dialog without an index session, mounted with no query client", () => {
   it("opens its Delete dialog, counting from its tree, without touching TanStack Query", async () => {
     if (handle === null) throw new Error("no store");
     render(
@@ -1233,27 +1265,6 @@ describe("an artifact row's menu and dialog without an index session, mounted wi
       expect(within(dialog()).getByText(/1 spec/)).toBeTruthy(),
     );
   });
-
-  it("opens its row menu, with the nested export entries from its tree, without touching TanStack Query", async () => {
-    if (handle === null) throw new Error("no store");
-    render(
-      <EpicSessionContext.Provider value={handle}>
-        <SidebarRowMoreMenuFrame
-          nodeId={TARGET}
-          label="Row actions"
-          drawn={{ className: "", size: "icon-xs" }}
-        >
-          <ArtifactRowMenuItems input={INPUT} surface="dropdown" />
-        </SidebarRowMoreMenuFrame>
-      </EpicSessionContext.Provider>,
-    );
-
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Row actions" }), {
-      button: 0,
-    });
-
-    expect(await screen.findByTestId(NESTED_MARKDOWN)).toBeTruthy();
-  });
 });
 
 describe("a lane row menu whose content stays mounted after it closes", () => {
@@ -1262,10 +1273,12 @@ describe("a lane row menu whose content stays mounted after it closes", () => {
     nodeId: TARGET,
     nodeName: "Spec row",
     markdown: true,
+    artifactType: "spec",
     canMutate: true,
     renameBusy: false,
     exportPending: false,
     onExport: () => undefined,
+    onShare: () => undefined,
     onStartRename: () => undefined,
     onPerformDelete: () => undefined,
   };

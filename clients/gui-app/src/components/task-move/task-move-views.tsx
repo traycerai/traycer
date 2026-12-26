@@ -8,7 +8,7 @@ import {
   Plug,
   Server,
 } from "lucide-react";
-import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
+import { ConnectorMarkBox } from "@/components/settings/environment/connector-mark";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -536,23 +536,21 @@ function OverviewBody(props: {
           onPickTarget={actions.onPickTarget}
         />
 
-        {mode.kind === "direct" ? (
-          <OverviewRow label="Access" action={null}>
-            {overview.access.lossLine !== null ? (
-              <>
-                <p>{overview.access.lossLine}</p>
-                <Sub>
-                  {overview.access.readersLine} {overview.access.governanceLine}
-                </Sub>
-              </>
-            ) : (
-              <>
-                <p>{overview.access.readersLine}</p>
-                <Sub>{overview.access.governanceLine}</Sub>
-              </>
-            )}
-          </OverviewRow>
-        ) : null}
+        <OverviewRow label="Access" action={null}>
+          {overview.access.lossLine !== null ? (
+            <>
+              <p>{overview.access.lossLine}</p>
+              <Sub>
+                {overview.access.readersLine} {overview.access.governanceLine}
+              </Sub>
+            </>
+          ) : (
+            <>
+              <p>{overview.access.readersLine}</p>
+              <Sub>{overview.access.governanceLine}</Sub>
+            </>
+          )}
+        </OverviewRow>
 
         {overview.localGit === null ? null : (
           <LocalGitRow
@@ -1013,27 +1011,16 @@ export function SetupMarkBox(props: {
   const initial = props.fallbackName.trim().slice(0, 1).toUpperCase();
   const fallback =
     initial.length > 0 ? (
-      <span className="text-ui-xs font-semibold text-muted-foreground">
-        {initial}
-      </span>
+      <span className="text-ui-xs font-semibold">{initial}</span>
     ) : (
-      <Plug className="size-4 text-muted-foreground" />
+      <Plug className="size-4" />
     );
   return (
-    <span
-      aria-hidden
-      className="flex size-8 shrink-0 items-center justify-center rounded-md bg-foreground/6"
-    >
-      {props.catalogueId === null ? (
-        fallback
-      ) : (
-        <ConnectorMarkImage
-          id={props.catalogueId}
-          className="size-4"
-          fallback={fallback}
-        />
-      )}
-    </span>
+    <ConnectorMarkBox
+      id={props.catalogueId}
+      className="size-8 rounded-md text-muted-foreground"
+      fallback={fallback}
+    />
   );
 }
 

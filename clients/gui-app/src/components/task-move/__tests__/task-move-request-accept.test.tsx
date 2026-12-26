@@ -194,6 +194,14 @@ describe("task move request acceptance", () => {
     ).toBeTruthy();
     expect(screen.getByText(/Asked by Dana/)).toBeTruthy();
     expect(
+      screen.getByText(
+        /All team chats in the task move with it, and Acme Platform loses access/,
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/Priya Shah loses access.*share link stops working/),
+    ).toBeTruthy();
+    expect(
       screen.getByRole("button", { name: "Accept and move" }),
     ).toBeTruthy();
     expect(document.body.textContent).not.toContain("dana@acme.com");
@@ -214,6 +222,9 @@ describe("task move request acceptance", () => {
       teamName: "Acme Platform",
     });
     expect(await screen.findByRole("radio", { name: /You/ })).toBeTruthy();
+    expect(
+      screen.getByText(/all team chats in this task move with it/),
+    ).toBeTruthy();
     expect(screen.getByText("Dana")).toBeTruthy();
     expect(screen.getByText("Editor")).toBeTruthy();
     expect(

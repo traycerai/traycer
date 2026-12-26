@@ -40,6 +40,15 @@ import {
   useNavigate,
   type RouterHistory,
 } from "@tanstack/react-router";
+import "fake-indexeddb/auto";
+import {
+  createChatDraft,
+  useChatDrafts,
+} from "@/stores/task-bots/chat-draft-store";
+import {
+  openSentDraft,
+  closeSentDraft,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { pointerEvent } from "@/components/epic-canvas/canvas/__tests__/test-pointer-events";
 import { useLandingPaneAnchorStore } from "@/components/home/terminal-panel/landing-pane-anchor-store";
 import { NotificationFeedModeContext } from "@/lib/notifications/notification-feed-mode-context";
@@ -694,6 +703,7 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
     ...actual,
     isMobileViewport: () => phone.viewport,
     useIsMobileViewport: () => phone.viewport,
+    useIsMobileViewportWhen: (enabled: boolean) => enabled && phone.viewport,
   };
 });
 
@@ -891,13 +901,6 @@ function listNothingUnderTasks(): void {
   useLayoutStore.setState((state) => ({
     arrangement: { ...state.arrangement, sideTabView: "tabs" },
   }));
-}
-
-function setHomeTabEnabled(enabled: boolean): void {
-  useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
-  useLayoutStore
-    .getState()
-    .setRegionValues("homeTab", { shown: enabled ? "shown" : "hidden" });
 }
 
 function resetStores(): void {
@@ -1159,7 +1162,7 @@ describe("<SideTabStrip />", () => {
     listing.tasks = [];
     listing.viewerId = null;
     motion.enabled = false;
-    setHomeTabEnabled(false);
+    useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
     resetStores();
   });
 
@@ -1167,17 +1170,16 @@ describe("<SideTabStrip />", () => {
     cleanup();
     delete (window as { runnerHost?: unknown }).runnerHost;
     queryClient.clear();
-    setHomeTabEnabled(false);
+    useLayoutStore.setState({ ...OPEN_SIDEBAR_SNAPSHOT });
     resetStores();
   });
 
-  it("keeps the top block and the foot with no tabs, Home off, on the landing route", async () => {
+  it("keeps the top block and the foot with no tabs, on the landing route", async () => {
     const strip = await renderStrip("/", LEFT_STRIP);
 
     expect(strip.getAttribute("data-edge")).toBe("left");
     expect(strip.getAttribute("data-collapsed")).toBe("false");
     expectTopBlockAndFoot();
-    expect(screen.queryByTestId("tab-home")).toBeNull();
     const scroller = screen.getByTestId("header-tab-strip-scroll");
     expect(scroller.querySelectorAll("[data-strip-item-id]")).toHaveLength(0);
     // The drag spacer is the nav's own child, between the rows and the foot.
@@ -1318,18 +1320,6 @@ describe("<SideTabStrip />", () => {
   });
 
   describe("in the phone shell's expanded strip", () => {
-    it("draws Home in the top block when it is shown", async () => {
-      setHomeTabEnabled(true);
-      await renderStrip("/", PHONE_EXPANDED_STRIP);
-
-      const home = screen.getByTestId("tab-home");
-      expect(home.getAttribute("role")).toBe("tab");
-      expect(home.getAttribute("aria-selected")).toBe("true");
-      expect(screen.getByTestId("side-strip-top-block").contains(home)).toBe(
-        true,
-      );
-    });
-
     it("lists History's tasks, open in a tab or not, and no open-tab rows", async () => {
       openEpicTabs(["Alpha"]);
       historyRows.unopened = ["Never opened"];
@@ -1991,16 +1981,7 @@ describe("<SideTabStrip />", () => {
     ).toBe(screen.getByTestId("split-quick-actions-split-a"));
   });
 
-  describe("Home's fixed row over the task list (Home on)", () => {
-    const follows = (earlier: HTMLElement, later: HTMLElement): boolean =>
-      (earlier.compareDocumentPosition(later) &
-        Node.DOCUMENT_POSITION_FOLLOWING) !==
-      0;
-
-    beforeEach(() => {
-      setHomeTabEnabled(true);
-    });
-
+  describe("Fixed system tabs over the task list", () => {
     it("shows the held Settings row selected on its route and closes it from the strip", async () => {
       openHeldSettingsTab();
       await renderStrip("/settings/general", LEFT_STRIP);
@@ -2440,99 +2421,6 @@ describe("<SideTabStrip />", () => {
         expect(screen.queryByTestId("tab-settings-settings")).toBeNull();
       });
     });
-
-    it("draws one row in the top block, under the controls and above the list, selected only while no task is in front", async () => {
-      await renderStrip("/", LEFT_STRIP);
-
-      const home = screen.getByTestId("tab-home");
-      expect(screen.getAllByTestId("tab-home")).toHaveLength(1);
-      expect(home.getAttribute("role")).toBe("tab");
-      expect(home.getAttribute("aria-label")).toBe("Home");
-      expect(screen.getByTestId("side-strip-top-block").contains(home)).toBe(
-        true,
-      );
-      expect(
-        follows(screen.getByTestId("side-strip-list-controls"), home),
-      ).toBe(true);
-      expect(follows(home, screen.getByTestId("header-tab-strip-scroll"))).toBe(
-        true,
-      );
-      expect(home.getAttribute("aria-selected")).toBe("true");
-      cleanup();
-
-      openEpicTabs(["Alpha"]);
-      await renderStrip("/elsewhere", LEFT_STRIP);
-      expect(screen.getByTestId("tab-home").getAttribute("aria-selected")).toBe(
-        "false",
-      );
-    });
-
-    it.each([
-      { how: "a click", act: (home: HTMLElement) => fireEvent.click(home) },
-      {
-        how: "Enter",
-        act: (home: HTMLElement) =>
-          fireEvent.keyDown(home, { key: "Enter", code: "Enter" }),
-      },
-    ])("opens Home on $how", async ({ act }) => {
-      openEpicTabs(["Alpha"]);
-      const router = buildRouter("/elsewhere", LEFT_STRIP, undefined);
-      render(<RouterProvider router={router} />);
-      const home = await screen.findByTestId("tab-home");
-      expect(router.state.location.pathname).toBe("/elsewhere");
-
-      act(home);
-      await flushNav();
-
-      expect(router.state.location.pathname).toBe("/home");
-    });
-
-    it("keeps the row out of the macOS title row and after it", async () => {
-      await renderStrip("/", { ...LEFT_STRIP, ownsTitleBar: true });
-
-      const home = screen.getByTestId("tab-home");
-      const titleRow = screen.getByTestId("side-strip-title-row");
-      expect(titleRow.contains(home)).toBe(false);
-      expect(follows(titleRow, home)).toBe(true);
-    });
-
-    it("draws the rail's divider and then Home's tile, above the rail's list", async () => {
-      useSideTabStripStore.setState({ collapsed: true });
-      openEpicTabs(["Alpha"]);
-      await renderStrip("/", LEFT_STRIP);
-
-      const toggle = screen.getByTestId("side-tab-strip-collapse");
-      const divider = screen.getByTestId("side-strip-rail-divider");
-      const home = screen.getByTestId("tab-home");
-      expect(follows(toggle, divider)).toBe(true);
-      expect(follows(divider, home)).toBe(true);
-      expect(follows(home, screen.getByTestId("header-tab-strip-scroll"))).toBe(
-        true,
-      );
-    });
-
-    it("draws neither the rail's divider nor Home's tile on the desktop with Home off", async () => {
-      setHomeTabEnabled(false);
-      useSideTabStripStore.setState({ collapsed: true });
-      await renderStrip("/", LEFT_STRIP);
-
-      expect(screen.queryByTestId("tab-home")).toBeNull();
-      expect(screen.queryByTestId("side-strip-rail-divider")).toBeNull();
-    });
-
-    // A collapse kept from a wide desktop window draws no rail on a phone.
-    it.each([false, true])(
-      "draws Home once in the phone's strip with the collapse stored as %s",
-      async (collapsed) => {
-        useSideTabStripStore.setState({ collapsed });
-        await renderStrip("/", PHONE_EXPANDED_STRIP);
-
-        expect(screen.getAllByTestId("tab-home")).toHaveLength(1);
-        expect(
-          screen.getByTestId("side-tab-strip").getAttribute("data-collapsed"),
-        ).toBe("false");
-      },
-    );
   });
 
   it("leaves Enter and Space on a row's close button to the button, never activating the row", async () => {
@@ -3081,6 +2969,92 @@ describe("<SideTabStrip />", () => {
           rowOf(id).classList.contains("text-foreground");
         const namedOnScreen = (id: string): boolean =>
           (rowOf(id).getAttribute("aria-label") ?? "").endsWith(", on screen");
+
+        it.each([
+          { device: "desktop", strip: LEFT_STRIP },
+          { device: "phone", strip: PHONE_EXPANDED_STRIP },
+        ])(
+          "marks the new bot on screen before its draft tab changes on $device",
+          async ({ strip }) => {
+            const epicId = "e-alpha";
+            const userId = AUTH_PROFILE.userId;
+            const chatId = "prestarted-bot";
+            const draft = await createChatDraft(
+              {
+                userId,
+                epicId,
+                hostId: HOST_ID,
+                thread: null,
+                fork: null,
+                anchorTitle: null,
+                anchorText: null,
+                startMessage: null,
+              },
+              null,
+            );
+            const instanceId = "draft-in-front";
+            phone.viewport = strip.phoneForm !== null;
+            try {
+              openEpicTabs(["Alpha"]);
+              warmEpic(epicId, [
+                chatProjection(chatId, { userId, chatKind: "bot" }),
+              ]);
+              busy(epicId, [chatId]);
+              const canvas = useEpicCanvasStore.getState();
+              canvas.openBotsPaneTileInTab(epicId, {
+                type: "chat-draft",
+                id: draft.id,
+                instanceId,
+                hostId: HOST_ID,
+                name: "New bot",
+              });
+              await renderStrip("/elsewhere", strip);
+              expect(isOnScreen(chatId)).toBe(false);
+              const send = () =>
+                openSentDraft({
+                  draftId: draft.id,
+                  userId,
+                  epicId,
+                  hostId: HOST_ID,
+                  chatId,
+                  messageId: draft.messageId,
+                  clientActionId: draft.clientActionId,
+                  content: draft.content,
+                  browserAnnotations: [],
+                  createdAt: 1,
+                  worktreeIntent: null,
+                  settings: {
+                    harnessId: "claude",
+                    model: "claude-sonnet",
+                    permissionMode: "supervised",
+                    reasoningEffort: null,
+                    serviceTier: null,
+                    agentMode: "regular",
+                    profileId: null,
+                    ultracode: false,
+                  },
+                });
+              act(send);
+              expect(isOnScreen(chatId)).toBe(true);
+              expect(namedOnScreen(chatId)).toBe(true);
+              act(() => closeSentDraft(draft.id));
+              expect(isOnScreen(chatId)).toBe(false);
+              act(send);
+              act(() => canvas.openBotsPaneTileInTab(epicId, chatTile(chatId)));
+              expect(isOnScreen(chatId)).toBe(true);
+              act(() =>
+                canvas.openBotsPaneTileInTab(epicId, chatTile("other")),
+              );
+              expect(isOnScreen(chatId)).toBe(false);
+            } finally {
+              phone.viewport = false;
+              act(() => {
+                closeSentDraft(draft.id);
+                useChatDrafts.setState(new Map(), true);
+              });
+            }
+          },
+        );
 
         it("reads a chat on screen in any pane as on screen, the focused pane's like the other, and leaves one behind a tab or not open muted", async () => {
           await renderAlphaWithChats();

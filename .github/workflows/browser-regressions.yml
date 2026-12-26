@@ -151,9 +151,9 @@ jobs:
       )
       && needs.changes.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    # A shard runs 11 to 15 minutes. Playwright bounds each test on its own
-    # (`timeout` in playwright.config.ts); this bounds the job, so a hung
-    # server or browser cannot hold the runner until GitHub's six-hour default.
+    # The slowest shard takes about 13 to 15 minutes. Playwright bounds
+    # each test with `timeout` in playwright.config.ts. This job limit keeps a hung
+    # server or browser from holding the runner until GitHub's six-hour default.
     # It also cancels a shard that has grown past it: refresh the timings or
     # add a shard before the slowest one gets close.
     timeout-minutes: 20
@@ -161,7 +161,7 @@ jobs:
       # One red shard must not cancel the others: each proves different claims.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
