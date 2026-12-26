@@ -1050,9 +1050,11 @@ describe("<EpicShell />", () => {
         const view = render(renderRestored(presentation, queryClient, false));
 
         expect(screen.queryByLabelText("Restored draft")).toBeNull();
-        expect(screen.queryByTestId("task-launch-mark") !== null).toBe(
-          kind === "establishing",
-        );
+        expect(screen.queryByTestId("task-launch-mark")).toBeNull();
+        if (kind === "establishing") {
+          expect(screen.getByText("Loading conversation…")).toBeTruthy();
+          expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        }
         expect(screen.queryByTestId("live-body")).toBeNull();
         expect(screen.queryByTestId("epic-repoint-failure") !== null).toBe(
           card,

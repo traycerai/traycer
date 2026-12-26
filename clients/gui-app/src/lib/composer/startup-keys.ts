@@ -277,8 +277,34 @@ export function saveStartupKeysBeforeMove(tabId: string): boolean {
   if (!text) return true;
   if (!backup || backup.userId !== current.userId || !backup.canSave())
     return false;
-  interrupt(current);
-  return !current.retryMove;
+  // replaceDraft applies the prefix locally even when desktop refuses the
+  // edit. Keep the exact retry, never insert the same words a second time.
+  endKeeping(current);
+  current.text = "";
+  const retry = backup.save(text);
+  if (retry) {
+    current.retryMove = retry;
+    notifyStartupEditors();
+    return false;
+  }
+  finish(current);
+  return true;
+}
+
+/** Only an original local draft can be saved outside its editor. */
+export function mayLeaveStartupTile(
+  tabId: string,
+  affected: (id: string) => boolean,
+): boolean {
+  const current = keeper;
+  if (
+    current?.binding.kind !== "chat" ||
+    current.protectedHost === undefined ||
+    current.binding.tile.viewTabId !== tabId ||
+    !affected(current.binding.tile.tileInstanceId)
+  )
+    return true;
+  return saveStartupKeysBeforeMove(tabId);
 }
 
 /** Ends keeping and forgets the kept text. Nothing is shown. */
