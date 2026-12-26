@@ -515,7 +515,6 @@ describe("a switcher artifact row on the index lane", () => {
     async ({ reply }) => {
       rig?.questions.answer("summarizeSubtrees", reply);
       await renderOnLane();
-      await screen.findByTestId(`switcher-more-${ROW}`);
       openMenu();
       fireEvent.click(await screen.findByTestId(`switcher-delete-${ROW}`));
       const dialog = await screen.findByRole("dialog");

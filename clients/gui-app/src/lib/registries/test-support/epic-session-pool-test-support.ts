@@ -76,7 +76,7 @@ import type { IHostMessenger } from "@traycer-clients/shared/host-transport/host
 import type { RefusalAwareAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import { hostNobodySignedIn } from "@/stores/host/host-door-state-store";
 import { recordingRefusedHost } from "@/lib/host/refused-host";
-import { act, waitFor } from "@testing-library/react";
+import { act } from "@testing-library/react";
 import { nextPoolConnectionLineageId } from "@/lib/host/window-lineage";
 import type { EpicRuntimeStreamFactories } from "@/stores/epics/open-epic/runtime/worker/epic-runtime-composition";
 import type { EpicLaneSelectionSources } from "@/stores/epics/open-epic/runtime/epic-replica-runtime";
@@ -639,16 +639,14 @@ export async function sendPoolTaskSnapshots(
       null,
     ),
   );
-  const state = await waitFor(() => {
-    const subscription = socket.subscriptions
-      .slice(statusIndex + 1)
-      .find(({ method }) => method === "epic.state.subscribe");
-    assertTestFixture(
-      subscription,
-      "expected the selected pool records subscription",
-    );
-    return subscription;
-  });
+  const state = await act(() =>
+    socket.endpoint.subscription(
+      socket,
+      (subscription) =>
+        subscription.method === "epic.state.subscribe" &&
+        socket.subscriptions.indexOf(subscription) > statusIndex,
+    ),
+  );
   act(() =>
     socket.sendStreamFrame(
       state.streamId,
@@ -783,6 +781,9 @@ export class FakePoolEndpoint {
   private acknowledgeOpen: boolean;
   /** A scripted server's view of the frames; none for a rig that only reads sockets. */
   observer: PoolWireObserver | null = null;
+  private readonly subscriptionWaiters = new Set<
+    (socket: PoolEndpointSocket, subscription: PoolTaskSubscription) => void
+  >();
   /** Capabilities the pool's OPEN_ACK advertises. */
   advertisedCapabilities: readonly string[] = [];
   /** A scripted answer to a unary REQUEST other than the liveness probe. */
@@ -852,6 +853,26 @@ export class FakePoolEndpoint {
     this.sockets.push(socket);
     queueMicrotask(() => socket.openFromServer());
     return socket;
+  }
+
+  /** The newest matching subscription on `socket`, or the next one to arrive. */
+  subscription(
+    socket: PoolEndpointSocket,
+    accepts: (subscription: PoolTaskSubscription) => boolean,
+  ): Promise<PoolTaskSubscription> {
+    const held = socket.subscriptions.findLast(accepts);
+    if (held !== undefined) return Promise.resolve(held);
+    return new Promise((resolve) => {
+      const waiter = (
+        from: PoolEndpointSocket,
+        subscription: PoolTaskSubscription,
+      ): void => {
+        if (from !== socket || !accepts(subscription)) return;
+        this.subscriptionWaiters.delete(waiter);
+        resolve(subscription);
+      };
+      this.subscriptionWaiters.add(waiter);
+    });
   }
 
   setAcknowledgeOpen(acknowledge: boolean): void {
@@ -960,7 +981,9 @@ export class FakePoolEndpoint {
     if (json !== null) this.observer?.onSubscribe(socket, streamId, json);
     const method = json?.method;
     if (typeof method !== "string") return;
-    socket.subscriptions.push({ method, streamId });
+    const subscription = { method, streamId };
+    socket.subscriptions.push(subscription);
+    for (const waiter of this.subscriptionWaiters) waiter(socket, subscription);
     if (method !== "epic.status.subscribe") return;
     const statusSnapshot = this.statusSnapshotsByBackend[socket.backendId];
     if (statusSnapshot !== undefined) {

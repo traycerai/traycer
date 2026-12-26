@@ -139,18 +139,18 @@ export function openPoolTaskOnShell(
     attempts: environment.attempts,
     openTask,
     serveTask: async (socket, { epicId }) => {
-      const streams = epicByStream.get(socket) ?? new Map<number, string>();
-      const streamOf = (method: string): number => {
-        const found = socket.subscriptions
-          .filter(
-            ({ method: candidate, streamId }) =>
-              candidate === method && streams.get(streamId) === epicId,
-          )
-          .at(-1);
-        assertTestFixture(found, `expected ${method} for ${epicId}`);
+      const streamOf = async (method: string): Promise<number> => {
+        const found = await act(() =>
+          endpoint.subscription(
+            socket,
+            (subscription) =>
+              subscription.method === method &&
+              epicByStream.get(socket)?.get(subscription.streamId) === epicId,
+          ),
+        );
         return found.streamId;
       };
-      const status = await waitFor(() => streamOf("epic.status.subscribe"));
+      const status = await streamOf("epic.status.subscribe");
       act(() =>
         socket.sendStreamFrame(
           status,
@@ -158,7 +158,7 @@ export function openPoolTaskOnShell(
           null,
         ),
       );
-      const state = await waitFor(() => streamOf("epic.state.subscribe"));
+      const state = await streamOf("epic.state.subscribe");
       act(() =>
         socket.sendStreamFrame(
           state,

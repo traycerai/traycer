@@ -5633,6 +5633,25 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         "artifact.subscribe",
       ),
     ).toBe("supported");
+    // The status lead opens the records subscription, still unanswered here.
+    const firstStatus = taskSubscription(
+      firstSocket,
+      "epic.status.subscribe",
+      0,
+    );
+    act(() => {
+      firstSocket.sendStreamFrame(
+        firstStatus.streamId,
+        statusLaneSnapshot("pool-first-socket"),
+        null,
+      );
+    });
+    await waitFor(() => {
+      expect(firstSocket.subscriptions.map(({ method }) => method)).toEqual([
+        "epic.status.subscribe",
+        "epic.state.subscribe",
+      ]);
+    });
     expect(registry.peek(EPIC_ID)).toBe(outgoingHandle);
     expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind).toBe(
       "establishing",

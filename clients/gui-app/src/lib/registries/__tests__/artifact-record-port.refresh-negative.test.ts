@@ -111,12 +111,27 @@ describe("ArtifactRecordPort.refreshNegative", () => {
 
   it("does nothing while the index is not confirmed", async () => {
     const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
-    lane.setIndexConfirmed(false);
     lane.remove([markerOf(ARTIFACT_ID)]);
     const rig = openRig(lane);
     rig.port.hold(ARTIFACT_ID);
-    await waitForPinFrame(lane, ARTIFACT_ID, 1);
-    expect(rig.port.read(ARTIFACT_ID)?.state).toBe("pending");
+    await answered(rig);
+    expect(rig.session.pinAnswerConfirmed(ARTIFACT_ID)).toBe(true);
+    const marker = indexPinOf(
+      rig.session.store.getState(),
+      ARTIFACT_ID,
+    )?.answer;
+    expect(marker?.state).toBe("deleted");
+    // No replacement answer arrives while the old marker is unconfirmed.
+    lane.mode = "queued";
+    lane.setIndexConfirmed(false);
+    await until(
+      rig.session,
+      () => !rig.session.store.getState().indexConfirmed,
+    );
+    expect(indexPinOf(rig.session.store.getState(), ARTIFACT_ID)?.answer).toBe(
+      marker,
+    );
+    expect(rig.port.read(ARTIFACT_ID)?.state).toBe("deleted");
 
     rig.port.refreshNegative(ARTIFACT_ID);
 
