@@ -584,6 +584,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
     findById: (hostId: string) => testState.hostDirectory[hostId] ?? null,
     onChange: () => ({ dispose: () => undefined }),
     hasConcludedDiscovery: () => true,
+    awaitsFirstListing: () => false,
     hasFailedDiscovery: () => false,
   };
   return {

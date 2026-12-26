@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { use, useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   hasReadyRemoteSession,
   poolSessionPresence,
@@ -9,9 +9,13 @@ import {
   POOL_HOST_ID,
   type HostKind,
 } from "@traycer-clients/shared/host-client/host-directory";
-import { useHostDirectoryReading } from "@/hooks/host/use-host-directory-reading";
+import {
+  HostDirectoryReadingContext,
+  useHostDirectoryReading,
+} from "@/hooks/host/use-host-directory-reading";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { useHostLease } from "@/hooks/host/use-host-lease";
+import { useHostListingUnsettled } from "@/hooks/host/use-host-discovery-concluded";
 import { HOST_STARTING_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
@@ -111,7 +115,8 @@ export interface HostReachability {
  *
  * "unreachable" is reserved for a directory that HAS entries but not the
  * bound host (foreign machine, past identity, or a host marked
- * unavailable). A resolved-but-EMPTY directory reports "host-starting"
+ * unavailable). On a shell with no local host, a host missing before the
+ * registry's first answer reports "checking" instead: nobody has said yet. A resolved-but-EMPTY directory reports "host-starting"
  * instead - the local host simply hasn't published yet. A listed computer
  * whose lease is dead `offline` reads "unreachable" `offline` while its row
  * still reads reachable, unless a session to it is ready.
@@ -153,6 +158,12 @@ export function useHostReachability(hostId: string): HostReachability {
     useHostDirectoryReading(true);
   const hasReadySession = useRemoteSessionPollReadiness(hostId);
   const poolRestartExpected = usePoolRestartExpected(hostId);
+  const shared = use(HostDirectoryReadingContext);
+  const ownUnsettled = useHostListingUnsettled(hostId, shared === null);
+  const listingUnsettled =
+    shared === null
+      ? ownUnsettled
+      : shared.listedHostIds === null || shared.listedHostIds.has(hostId);
   const directoryVerdict = useMemo(
     () =>
       hostDirectoryVerdict({
@@ -161,8 +172,16 @@ export function useHostReachability(hostId: string): HostReachability {
         directoryLoading,
         hasReadySession,
         poolRestartExpected,
+        listingUnsettled,
       }),
-    [hostId, directory, directoryLoading, hasReadySession, poolRestartExpected],
+    [
+      hostId,
+      directory,
+      directoryLoading,
+      hasReadySession,
+      poolRestartExpected,
+      listingUnsettled,
+    ],
   );
 
   // The lease learns that a listed computer went off well before the

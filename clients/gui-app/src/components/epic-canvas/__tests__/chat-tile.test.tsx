@@ -157,6 +157,7 @@ import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-s
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import { listedComputerReading } from "@/lib/host/test-support/listed-computer-entries";
 import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useKeptPicksStore } from "@/stores/composer/kept-picks-store";
@@ -788,6 +789,7 @@ const MOCK_HOST_DIRECTORY = {
     poolChatRoutingTestState.directoryEnabled
       ? poolChatRoutingTestState.directoryConcluded
       : poolChatRoutingTestState.enabled,
+  awaitsFirstListing: () => false,
   hasFailedDiscovery: () => false,
   getLocalHostId: () => MOCK_HOST_ENTRY.hostId,
   getLocalEntry: () => MOCK_HOST_ENTRY,
@@ -4367,7 +4369,7 @@ function AuthorityChatTileDirectory(props: { readonly children: ReactNode }) {
     .map((lease) => readAuthorityDirectoryEntry(lease.hostId))
     .filter((entry) => entry !== null);
   return (
-    <HostDirectoryReadingContext value={{ entries, loading: false }}>
+    <HostDirectoryReadingContext value={listedComputerReading(entries)}>
       {props.children}
     </HostDirectoryReadingContext>
   );
@@ -4384,7 +4386,7 @@ function chatTileProviders(
       content
     ) : (
       <HostDirectoryReadingContext
-        value={{ entries: directoryEntries, loading: false }}
+        value={listedComputerReading(directoryEntries)}
       >
         {content}
       </HostDirectoryReadingContext>

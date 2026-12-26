@@ -15,6 +15,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
+import { listedComputerReading } from "@/lib/host/test-support/listed-computer-entries";
 import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { beginPendingChatCreation } from "@/lib/chats/pending-chat-creations";
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
@@ -334,10 +335,9 @@ describe("the agents list across an in-place session swap", () => {
       });
       live.unmount();
 
-      const directory = {
-        entries: [{ ...mockLocalHostEntry, hostId: COMPUTER_HOST_ID }],
-        loading: false,
-      };
+      const directory = listedComputerReading([
+        { ...mockLocalHostEntry, hostId: COMPUTER_HOST_ID },
+      ]);
       const published = renderHook(useReadOpenRef, {
         wrapper: (props: { readonly children: ReactNode }) => (
           <QueryClientProvider client={queryClient}>

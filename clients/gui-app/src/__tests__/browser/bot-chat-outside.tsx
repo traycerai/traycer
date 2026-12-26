@@ -46,6 +46,7 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { listedComputerReading } from "@/lib/host/test-support/listed-computer-entries";
 import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import {
@@ -1105,7 +1106,7 @@ const BOT_COMPUTER: HostDirectoryEntry = {
   version: "0.0.0-fixture",
   transportDialability: "dialable",
 };
-const COMPUTERS = { entries: [BOT_COMPUTER], loading: false };
+const COMPUTERS = listedComputerReading([BOT_COMPUTER]);
 const BOT_SESSION: TriggerProposalSession = {
   bot: { taskId: EPIC_ID, botOwnerKey: OWNER_ID, botChatId: CHAT_ID },
   hostId: HOST_ID,

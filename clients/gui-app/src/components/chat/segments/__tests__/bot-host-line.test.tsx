@@ -27,6 +27,7 @@ import {
   personalSandbox,
   SOURCE_HOST_ID,
 } from "@/hooks/chats/__tests__/chat-move-hosts-fixture";
+import { listedComputerReading } from "@/lib/host/test-support/listed-computer-entries";
 import { HostDirectoryReadingContext } from "@/hooks/host/use-host-directory-reading";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { useChangeHostDialogStore } from "@/stores/chats/change-host-dialog-store";
@@ -83,7 +84,7 @@ function draw({ entries, role, bot, Part }: Drawing): void {
   };
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <HostDirectoryReadingContext value={{ entries, loading: false }}>
+      <HostDirectoryReadingContext value={listedComputerReading(entries)}>
         <EpicSessionContext value={epic}>
           <DetailedBotContext
             value={{

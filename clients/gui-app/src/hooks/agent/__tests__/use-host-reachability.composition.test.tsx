@@ -8,7 +8,7 @@
  * "unreachable" while both halves stayed green in isolation.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type {
@@ -73,6 +73,11 @@ function fireReadinessChanged(): void {
   }
 }
 
+import {
+  HostDirectoryReadingContext,
+  useHostDirectoryReading,
+  useSharedHostDirectoryReading,
+} from "@/hooks/host/use-host-directory-reading";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 
 const RELAY_BASE_URL = "wss://relay.example.test/attach";
@@ -122,8 +127,20 @@ function directoryEntry(
 
 function makeDirectory(entries: readonly HostDirectoryEntry[]) {
   const listeners = new Set<DirectoryListener>();
+  let waiting = false;
+  let snapshot = entries;
   return {
+    publish(awaiting: boolean, listed: readonly HostDirectoryEntry[]) {
+      waiting = awaiting;
+      snapshot = listed;
+      for (const listener of listeners) listener();
+    },
+    listenerCount: () => listeners.size,
     directory: {
+      awaitsFirstListing: () => waiting,
+      snapshot: () => snapshot,
+      findById: (hostId: string) =>
+        snapshot.find((entry) => entry.hostId === hostId) ?? null,
       list: () => Promise.resolve(entries),
       onChange: (listener: DirectoryListener) => {
         listeners.add(listener);
@@ -155,6 +172,51 @@ afterEach(() => {
 });
 
 describe("useHostReachability — composed against real hostListItemToDirectoryEntry output", () => {
+  it("shares listing changes with rows even when the query still returns the same computers", async () => {
+    const entries = [directoryEntry("other", "connectable", STALE_LAST_SEEN)];
+    const source = makeDirectory(entries);
+    directoryRef.value = source.directory;
+    source.publish(true, entries);
+    const client = makeQueryClient();
+    function Panel({ children }: { readonly children: ReactNode }) {
+      const reading = useSharedHostDirectoryReading(
+        useHostDirectoryReading(true),
+      );
+      return (
+        <HostDirectoryReadingContext value={reading}>
+          {children}
+        </HostDirectoryReadingContext>
+      );
+    }
+    const { result, unmount } = renderHook(
+      () => ({
+        listed: useHostReachability("other").status,
+        missing: useHostReachability("wanted").status,
+      }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>
+            <Panel>{children}</Panel>
+          </QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() => expect(result.current.listed).toBe("reachable"));
+    expect(result.current.missing).toBe("checking");
+    expect(source.listenerCount()).toBe(1);
+    act(() => source.publish(false, entries));
+    expect(result.current.missing).toBe("unreachable");
+    act(() =>
+      source.publish(false, [
+        ...entries,
+        directoryEntry("wanted", "connectable", STALE_LAST_SEEN),
+      ]),
+    );
+    expect(result.current.missing).toBe("checking");
+    unmount();
+    expect(source.listenerCount()).toBe(0);
+  });
+
   it("does NOT report unreachable for a degraded ('unknown') liveness read", async () => {
     const entry = directoryEntry("host-unknown", "unknown", STALE_LAST_SEEN);
     directoryRef.value = makeDirectory([entry]).directory;
