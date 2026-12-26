@@ -160,9 +160,18 @@ export const COMPOSER_HOST_REFRESH_EPOCH = Symbol("composerHostRefreshEpoch");
 // Keep a reference to the document the first unsaved edit started on.
 // This is local to the window, never part of a saved or mirrored draft.
 const EDIT_BASE = Symbol("composerEditBase");
+// What the box had when this window began to type. That can be text of another
+// window, newer than the base. A save of exactly it is in the box already.
+const EDIT_START = Symbol("composerEditStart");
+
+const editFrom = (content: JsonContent | undefined) => ({
+  [EDIT_BASE]: content,
+  [EDIT_START]: content,
+});
 
 export interface DraftState {
   readonly [EDIT_BASE]?: JsonContent | undefined;
+  readonly [EDIT_START]?: JsonContent | undefined;
   readonly [COMPOSER_HOST_REFRESH_EPOCH]?: number | undefined;
   readonly draftEditId?: string | undefined;
   readonly returnedDraftDeliveries?:
@@ -2334,6 +2343,10 @@ function touchLocalComposerDraft(
   const current = replacement === null ? held : detachedSubmittedRow(held);
   const draftId =
     replacement ?? current.draftId ?? mintSendableComposerDraftId();
+  const started =
+    current.generation === current.syncedGeneration
+      ? editFrom(current.content)
+      : { [EDIT_START]: current[EDIT_START] ?? current.content };
   const edit = () =>
     useComposerDraftStore.setState((state) => {
       return {
@@ -2341,10 +2354,7 @@ function touchLocalComposerDraft(
           ...state.drafts,
           [key]: {
             ...current,
-            [EDIT_BASE]:
-              current.generation === current.syncedGeneration
-                ? current.content
-                : current[EDIT_BASE],
+            ...started,
             content: patch.content,
             selection: patch.selection,
             draftId,
@@ -2430,8 +2440,13 @@ function joinedComposerRow(
     | null,
 ): DraftState {
   const incoming = saved?.portable.content ?? EMPTY_COMPOSER_CONTENT;
+  const start = row[EDIT_START];
+  const startedOnSaved =
+    saved !== null &&
+    start !== undefined &&
+    sameDraftHostContent(start, incoming);
   const joined = joinComposerEdits(
-    row[EDIT_BASE],
+    startedOnSaved ? incoming : row[EDIT_BASE],
     row.content,
     row.selection,
     incoming,
@@ -2441,7 +2456,7 @@ function joinedComposerRow(
   return {
     ...identity,
     ...joined,
-    [EDIT_BASE]: incoming,
+    ...editFrom(incoming),
     ...(saved && {
       hostRevision: saved.revision,
       numberedBy: saved.numberedBy,
@@ -2734,14 +2749,16 @@ function continuesComposerLine(
   );
 }
 
-function editBaseAfterSync(
+function editAfterSync(
   current: DraftState,
   sameLine: boolean,
   revision: number,
   savedContent: JsonContent | undefined,
 ) {
-  if (sameLine && current.hostRevision > revision) return current[EDIT_BASE];
-  return savedContent ?? current[EDIT_BASE];
+  return savedContent === undefined ||
+    (sameLine && current.hostRevision > revision)
+    ? {}
+    : editFrom(savedContent);
 }
 
 function draftsWithSync(
@@ -2782,9 +2799,9 @@ function draftsWithSync(
   const sameLine = continuesComposerLine(current, { numberedBy, ownerHostId });
   return withRowAt(drafts, found, {
     ...current,
-    [EDIT_BASE]: clearDirty
-      ? undefined
-      : editBaseAfterSync(current, sameLine, hostRevision, savedContent),
+    ...(clearDirty
+      ? editFrom(undefined)
+      : editAfterSync(current, sameLine, hostRevision, savedContent)),
     origin: syncedOrigin(
       current,
       hostRevision,
@@ -3091,7 +3108,7 @@ function draftsWithHostDocument(
       drafts: withRowAt(drafts, key, {
         ...current,
         draftId: document.draftId,
-        [EDIT_BASE]: document.portable.content,
+        ...editFrom(document.portable.content),
         hostRevision: document.revision,
         numberedBy: document.numberedBy,
         ownerHostId: document.ownerHostId,
