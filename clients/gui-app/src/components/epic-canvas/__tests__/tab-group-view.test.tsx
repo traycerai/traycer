@@ -347,8 +347,8 @@ interface TestState {
   readonly collaboratorChatHostById: Map<string, string>;
   /** Whether the cloud list is still resolving, answered, or failed. */
   cloudListState: "pending" | "success" | "error" | "unsupported";
-  /** Whether `epic.listChatRecords` has answered for this epic session. */
-  chatRecordListAuthoritative: boolean;
+  /** What says a chat with no record is gone, as `useChatGoneFact` does. */
+  chatGoneFact: "removed" | "absent" | null;
   /**
    * Per-chat record-plane retraction, as `useEpicChatRetraction` reads it off
    * `OpenEpicState.chatRetractions` (multi-host-chats record layer). Unlisted
@@ -403,7 +403,7 @@ const testState = vi.hoisted((): TestState => ({
   sessionHostClient: null,
   collaboratorChatHostById: new Map(),
   cloudListState: "success",
-  chatRecordListAuthoritative: true,
+  chatGoneFact: "removed",
   chatRetractionByChatId: new Map(),
   directoryEntries: new Map(),
   poolConfigured: false,
@@ -694,8 +694,6 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => {
     useEpicLiveArtifactTitleGenerating: () => false,
     useEpicPermissionRole: () => testState.permissionRole,
     useEpicSnapshotLoaded: () => true,
-    useEpicChatRecordListAuthoritative: () =>
-      testState.chatRecordListAuthoritative,
     useRegisteredEpicActiveAgentIds: () => new Set<string>(),
     useRegisteredEpicNodeArchived: () => false,
     useRegisteredEpicFileArtifactViewer: () => null,
@@ -866,6 +864,10 @@ function retainedData(): { chats: CloudChatSummary[] } | undefined {
     ? undefined
     : { chats: testState.retainedCloudRows };
 }
+
+vi.mock("@/hooks/chats/use-chat-lookups", () => ({
+  useChatGoneFact: () => testState.chatGoneFact,
+}));
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -2674,7 +2676,7 @@ describe("<TabGroupView /> stable tile surface host routing", () => {
     testState.cloudKnownChatIds.clear();
     testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
-    testState.chatRecordListAuthoritative = true;
+    testState.chatGoneFact = "removed";
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
     testState.projectedOwnerUserId = "user-1";
@@ -3122,7 +3124,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     testState.cloudKnownChatIds.clear();
     testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
-    testState.chatRecordListAuthoritative = true;
+    testState.chatGoneFact = "removed";
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -4506,7 +4508,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     testState.cloudKnownChatIds.clear();
     testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
-    testState.chatRecordListAuthoritative = true;
+    testState.chatGoneFact = "removed";
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
   });
@@ -4775,10 +4777,10 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     expect(liveChatSlot(container, CHAT.instanceId)).toBeNull();
   });
 
-  it("keeps the live surface until the local chat-record list answers after restart", async () => {
+  it("keeps the live surface until the chat is known to be gone after restart", async () => {
     testState.missingArtifactIds.add(CHAT.id);
     testState.sessionHostId = CHAT.hostId;
-    testState.chatRecordListAuthoritative = false;
+    testState.chatGoneFact = null;
     seedCanvas([CHAT], CHAT.instanceId);
     const { container } = render(groupView([CHAT], CHAT.instanceId, true));
 
@@ -4788,6 +4790,32 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
     expect(
       container.querySelector('[data-testid="deleted-node-body"]'),
     ).toBeNull();
+  });
+
+  it("closes on a chat read as absent only beside a cloud list that answered", async () => {
+    testState.missingArtifactIds.add(CHAT.id);
+    testState.sessionHostId = CHAT.hostId;
+    testState.chatGoneFact = "absent";
+    testState.cloudListState = "unsupported";
+    seedCanvas([CHAT], CHAT.instanceId);
+    const { container, rerender } = render(
+      groupView([CHAT], CHAT.instanceId, true),
+    );
+    await waitFor(() => {
+      expect(liveChatSlot(container, CHAT.instanceId)).not.toBeNull();
+    });
+    expect(
+      container.querySelector('[data-testid="deleted-node-body"]'),
+    ).toBeNull();
+
+    testState.cloudListState = "success";
+    rerender(groupView([CHAT], CHAT.instanceId, true));
+
+    await waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="deleted-node-body"]'),
+      ).not.toBeNull();
+    });
   });
 
   it("keeps the chat while the canvas host is unresolved", async () => {
@@ -4877,7 +4905,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     testState.cloudKnownChatIds.clear();
     testState.collaboratorChatHostById.clear();
     testState.cloudListState = "success";
-    testState.chatRecordListAuthoritative = true;
+    testState.chatGoneFact = "removed";
     testState.chatRetractionByChatId.clear();
     testState.sessionHostId = null;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -4903,7 +4931,7 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
     testState.sessionHostId = CHAT.hostId;
     // Positive deletion evidence must outrank both unresolved absence gates.
     testState.cloudListState = "pending";
-    testState.chatRecordListAuthoritative = false;
+    testState.chatGoneFact = null;
     seedCanvas([CHAT], CHAT.instanceId);
     const { container, rerender } = render(
       groupView([CHAT], CHAT.instanceId, true),

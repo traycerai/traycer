@@ -68,6 +68,43 @@ export function useTaskNeedsYouCountAlone(
   }, [epicId, filed, prompts, ancestries]);
 }
 
+/**
+ * How many of a task's counted conversations the rows drawn under it stand
+ * for: its count, less the count of the requests no drawn row represents, so
+ * a conversation the count leaves out is never taken from it. `drawnChats` are
+ * the chats the drawn rows are of; `drawnUnchatted` is how many drawn rows
+ * are of a request that names no chat.
+ */
+export function useTaskNeedsYouSaid(
+  epicId: string | null,
+  drawnChats: ReadonlySet<string>,
+  drawnUnchatted: number,
+): number {
+  const epicIds = useMemo(() => (epicId === null ? [] : [epicId]), [epicId]);
+  const prompts = useNeedsYouPrompts(epicId ?? NO_TASK);
+  const ancestries = useOpenTaskAncestries(epicIds);
+  return useMemo(() => {
+    if (epicId === null) return 0;
+    const ancestry = ancestries.get(epicId);
+    let unchattedLeft = drawnUnchatted;
+    const undrawn = prompts.filter((prompt) => {
+      if (prompt.chatId === null) {
+        unchattedLeft -= 1;
+        return unchattedLeft < 0;
+      }
+      const place = placeOf(prompt.chatId, ancestry);
+      return !(
+        drawnChats.has(prompt.chatId) ||
+        (place.kind === "conversation" && drawnChats.has(place.id))
+      );
+    });
+    const countOf = (of: ReadonlyArray<NeedsYouPrompt>): number =>
+      needsYouConversationsByEpic(NO_FILED, of, ancestries).get(epicId) ?? 0;
+    return countOf(prompts) - countOf(undrawn);
+  }, [epicId, prompts, ancestries, drawnChats, drawnUnchatted]);
+}
+
+const NO_FILED: ReadonlyArray<NeedsYouItem> = [];
 /** The id no task has, for the one-task reads of a row with no task. */
 const NO_TASK = "";
 

@@ -1,0 +1,173 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { centreOf, fixture, wheelsDelivered } from "./support/fixtures.ts";
+
+const LIST = "comm-graph-thread-panel-events";
+
+/** Loads the panel and returns its list, once the newest rows are drawn. */
+async function openPanel(page: Page): Promise<Locator> {
+  await page.goto(fixture("comm-graph-panel"));
+  const list = page.getByTestId(LIST);
+  await expect(list.getByTestId(/^comm-graph-detail-row-/)).toHaveCount(100);
+  return list;
+}
+
+function rowNumbered(list: Locator, id: number): Locator {
+  return list.getByTestId(`comm-graph-detail-row-host-a-${String(id)}`);
+}
+
+/**
+ * Wheels up to just short of where older rows are drawn, then crosses that line
+ * and measures a visible row on both sides of the draw. Both readings are taken
+ * in one page function, the first before the scroll event and the second once
+ * the oldest row of the step has mounted, so the reader's own movement is not
+ * counted.
+ */
+async function readAcrossTheDraw(page: Page, list: Locator) {
+  const { scrollTop, height } = await list.evaluate((element) => ({
+    scrollTop: element.scrollTop,
+    height: element.clientHeight,
+  }));
+  const pointer = await centreOf(list);
+  await page.mouse.move(pointer.x, pointer.y);
+  const shortOfTheLine = height * 1.5;
+  await wheelsDelivered(
+    page,
+    [{ deltaX: 0, deltaY: shortOfTheLine - scrollTop }],
+    0,
+  );
+  await expect
+    .poll(() => list.evaluate((element) => element.scrollTop))
+    .toBeLessThanOrEqual(shortOfTheLine + 1);
+  await expect(list.getByTestId(/^comm-graph-detail-row-/)).toHaveCount(100);
+
+  return list.evaluate(async (element) => {
+    element.scrollTop = element.clientHeight / 2;
+    const listTop = element.getBoundingClientRect().top;
+    const row = Array.from(element.children).find(
+      (child) => child.getBoundingClientRect().top >= listTop,
+    );
+    if (row === undefined) throw new Error("no row starts inside the list");
+    const before = {
+      top: row.getBoundingClientRect().top - listTop,
+      rowsAbove: Array.from(element.children).indexOf(row),
+    };
+    await new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        const prepended = element.querySelector(
+          '[data-testid="comm-graph-detail-row-host-a-51"]',
+        );
+        if (prepended === null) return;
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(element, { childList: true });
+    });
+    return {
+      before,
+      after: {
+        top: row.getBoundingClientRect().top - listTop,
+        rowsAbove: Array.from(element.children).indexOf(row),
+      },
+    };
+  });
+}
+
+async function expectPlaceKept(page: Page, list: Locator): Promise<void> {
+  const { before, after } = await readAcrossTheDraw(page, list);
+
+  // The premise: older rows were added above the row between the readings.
+  expect(after.rowsAbove).toBe(before.rowsAbove + 100);
+  expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
+}
+
+/** Scrolls to the middle of the drawn rows and says where one row stands. */
+async function readMidList(list: Locator) {
+  return list.evaluate((element) => {
+    element.scrollTop = element.scrollHeight / 2;
+    const listTop = element.getBoundingClientRect().top;
+    const row = Array.from(element.children).find(
+      (child) => child.getBoundingClientRect().top >= listTop,
+    );
+    const testId = row?.getAttribute("data-testid");
+    if (row === undefined || testId === null || testId === undefined) {
+      throw new Error("no row starts inside the list");
+    }
+    return { testId, top: row.getBoundingClientRect().top - listTop };
+  });
+}
+
+async function expectRowAt(
+  list: Locator,
+  place: { readonly testId: string; readonly top: number },
+): Promise<void> {
+  const top = await list.getByTestId(place.testId).evaluate((row) => {
+    const parent = row.parentElement;
+    if (parent === null) throw new Error("the row is in no list");
+    return row.getBoundingClientRect().top - parent.getBoundingClientRect().top;
+  });
+  expect(Math.abs(top - place.top)).toBeLessThanOrEqual(1);
+}
+
+test.describe("communication graph message panel", () => {
+  test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("opens at the newest row with 100 rows drawn", async ({ page }) => {
+    const list = await openPanel(page);
+
+    await expect(
+      list.getByTestId("comm-graph-detail-row-host-a-250"),
+    ).toBeInViewport();
+    await expect(
+      list.getByTestId("comm-graph-detail-row-host-a-151"),
+    ).not.toBeInViewport();
+  });
+
+  test("keeps the reader's place when older rows are drawn", async ({
+    page,
+  }) => {
+    const list = await openPanel(page);
+
+    await expectPlaceKept(page, list);
+  });
+
+  test("keeps the reader's place in a browser that does not anchor scrolling", async ({
+    page,
+  }) => {
+    const list = await openPanel(page);
+    await list.evaluate((element) => {
+      element.style.overflowAnchor = "none";
+    });
+    await expect(list).toHaveCSS("overflow-anchor", "none");
+
+    await expectPlaceKept(page, list);
+  });
+
+  test("leaves the reader mid-list when 101 newer rows arrive at once", async ({
+    page,
+  }) => {
+    const list = await openPanel(page);
+    const place = await readMidList(list);
+
+    await page.getByRole("button", { name: "Add newer rows" }).click();
+    await expect(rowNumbered(list, 350)).toBeAttached();
+
+    await expectRowAt(list, place);
+  });
+
+  test("leaves the reader mid-list when the oldest rows are dropped", async ({
+    page,
+  }) => {
+    const list = await openPanel(page);
+    // Without the browser's own anchoring, as at the top of a list.
+    await list.evaluate((element) => {
+      element.style.overflowAnchor = "none";
+    });
+    const place = await readMidList(list);
+
+    await page.getByRole("button", { name: "Drop the oldest rows" }).click();
+    await expect(rowNumbered(list, 170)).toHaveCount(0);
+    await expect(rowNumbered(list, 171)).toBeAttached();
+
+    await expectRowAt(list, place);
+  });
+});

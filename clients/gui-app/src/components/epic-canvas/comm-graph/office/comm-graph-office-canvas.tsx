@@ -4660,6 +4660,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         <CommGraphThreadPanel
           key={selectedEdge.id}
           edge={selectedEdge}
+          endNames={nameById}
           epicId={epicId}
           agentNames={nameById}
           initialHistoryCaughtUp={initialHistoryCaughtUp}

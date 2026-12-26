@@ -1644,12 +1644,6 @@ function TaskBotRow(props: {
             isDragging && "opacity-60",
           )}
         >
-          {props.unread ? (
-            <span
-              aria-hidden
-              className="absolute start-0 inset-y-1 w-0.5 rounded-full bg-info"
-            />
-          ) : null}
           <BotMascot
             chatId={bot.chat.id}
             appearance={bot.chat.appearance ?? null}
@@ -2401,8 +2395,7 @@ function TaskBotRowLine(props: {
       // The marks are laid out above the name's overlay, which covers the
       // row; they let every press and hover through to it, so a press on
       // the state opens the bot and the row's own tooltip says what it asks.
-      // The chip fits in the row's bottom padding without changing its height.
-      className={cn("pointer-events-none", bot.state.failed && "h-5 -mb-1")}
+      className="pointer-events-none"
     />
   );
 }

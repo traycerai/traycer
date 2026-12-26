@@ -256,16 +256,16 @@ describe("narrow (mobile-viewport-width) toolbar clusters draw fixed, non-reorde
     expect(rowOrder()).toEqual(["attachImage"]);
   });
 
-  it("draws Model then Microphone on the right: the phone's chip is the same picker, without its label", () => {
+  it("draws Model, Microphone and Call on the right: the phone's chip is the same picker, without its label", () => {
     render(
       renderToolbar("toolbarRight", arrangement({}), NARROW_BROWSER_SHELL),
     );
-    expect(rowOrder()).toEqual(["model", "mic"]);
+    expect(rowOrder()).toEqual(["model", "mic", "call"]);
   });
 
   it("leaves Microphone out of the installed app, which refuses dictation", () => {
     render(renderToolbar("toolbarRight", arrangement({}), INSTALLED_APP_SHELL));
-    expect(rowOrder()).toEqual(["model"]);
+    expect(rowOrder()).toEqual(["model", "call"]);
   });
 
   it("has no reorder gesture at all, not merely nothing left to reorder into", () => {

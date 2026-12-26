@@ -30,6 +30,8 @@ export interface LandingIndexArtifacts {
    * which are among the task's records already.
    */
   readonly records: ReadonlyArray<EpicTreeRecord>;
+  /** The requested artifact's pin has not answered yet. */
+  readonly requestedArtifactPending: boolean;
   /** The remembered artifact's pin has not answered yet. */
   readonly persistedFocusPending: boolean;
   /** Whether the task holds any artifact: its root level's total, once known. */
@@ -77,6 +79,7 @@ export function useLandingIndexArtifacts(args: {
   return {
     readsIndex: session !== null,
     records: pinnedRecords,
+    requestedArtifactPending: requestPin?.state === "pending",
     persistedFocusPending: persistedPin?.state === "pending",
     hasArtifacts: rootTotal !== null && rootTotal > 0,
   };

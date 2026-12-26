@@ -23,10 +23,7 @@
  * must never move anybody's desk.
  */
 import { compareByCreation } from "@/lib/comm-graph/office/office-layout";
-import {
-  isOfficeHotStatus,
-  officeArchivedAsOf,
-} from "@/lib/comm-graph/office/office-status";
+import { isOfficeHotStatus } from "@/lib/comm-graph/office/office-status";
 import type {
   OfficeAgentInput,
   OfficeAgentStatus,
@@ -840,80 +837,6 @@ export function partitionOfficePopulation(
       return teamsById.get(teamId) ?? null;
     },
   };
-}
-
-/**
- * HOW MANY OF EACH BUILDING'S AGENTS HAVE BEEN ARCHIVED, as of the cursor.
- *
- * What the archive's sign counts. It is asked of the PARTITION and the
- * archive MOMENT rather than of the scene's walk-outs, and that is the whole
- * point: a walk-out is a character that happened to leave while somebody was
- * watching, so a floor opened at a cursor where three hundred records were
- * already archived has seen none of them go. The partition knows which
- * building every record belongs to, so the count is right on the first frame
- * and at every cursor - including one scrubbed back to before an archival,
- * where the agent is at its desk and must not be in the tally.
- *
- * IT READS `archivedAt`, NOT THE RENDERED STATUS, and that distinction is the
- * whole of this function. `officeAgentStatuses` ranks `failure`, `attention`,
- * `awaiting` and `working` ABOVE `archived` on purpose - a ghosted desk is the
- * less informative reading of a record that is visibly doing something - so
- * `statusById.get(id) === "archived"` answers "how is this desk painted", not
- * "has this record been archived". An archived agent carrying an unread
- * failure reads `failure`; an archived sender whose request was never answered
- * reads `awaiting` at EVERY cursor, because `awaiting` is derived from the
- * event prefix and survives a historical one. Counting the paint would drop
- * both from their host's tally, and would move the number when somebody
- * cleared a notification or answered an old request - neither of which is an
- * archival. {@link officeArchivedAsOf} is the same predicate the scene departs
- * a character on, so the counter and the empty desk cannot disagree.
- *
- * Keyed by `hostId` with `null` a key of its own, because the unattributed
- * building is a building and its archive counts its own records.
- *
- * An agent the cursor has not revealed is not counted. That is the same filter
- * `officeAgentStatuses` applies before it gives anybody a status, and it is
- * asked for directly here rather than inferred from a status map's keys.
- *
- * NEVER CONSULT `member.hot` IN THIS LOOP. It is the paint in disguise:
- * `sealMembers` computes it as `isOfficeHotStatus(statusById.get(id))`, and the
- * four statuses that outrank `archived` in `statusFor` - `failure`,
- * `attention`, `awaiting`, `working` - are exactly the hot ones, while
- * `archived` is not. So for a record archived as of the cursor, `hot` is true
- * precisely when the paint overrode the archive, and one `if (member.hot)
- * continue;` here would rebuild the whole undercount this function was rewritten
- * to remove. Dropping `statusById` from the signature narrowed the way back in;
- * it did not close it, because the partition carries the paint's projection.
- */
-export function officeArchivedByHost(args: {
-  readonly partition: OfficePopulation;
-  /**
-   * The records themselves, for the one field the partition does not carry:
-   * `OfficePopulationMember` is an id, a host, a class and a team.
-   */
-  readonly agents: ReadonlyArray<{
-    readonly id: string;
-    readonly archivedAt: number | null;
-  }>;
-  readonly visibleAgentIds: ReadonlySet<string>;
-  /** Where the transport bar is; `null` means live. */
-  readonly cursorMs: number | null;
-}): ReadonlyMap<string | null, number> {
-  const { agents, cursorMs, partition, visibleAgentIds } = args;
-  const archivedAtById = new Map<string, number | null>(
-    agents.map((agent) => [agent.id, agent.archivedAt]),
-  );
-  const byHost = new Map<string | null, number>();
-  for (const member of partition.members.values()) {
-    if (!visibleAgentIds.has(member.agentId)) continue;
-    // A member the agent list does not carry cannot be shown to have been
-    // archived, so it is not counted: `undefined` is "no record", not "null".
-    const archivedAt = archivedAtById.get(member.agentId);
-    if (archivedAt === undefined) continue;
-    if (!officeArchivedAsOf(archivedAt, cursorMs)) continue;
-    byHost.set(member.hostId, (byHost.get(member.hostId) ?? 0) + 1);
-  }
-  return byHost;
 }
 
 /**

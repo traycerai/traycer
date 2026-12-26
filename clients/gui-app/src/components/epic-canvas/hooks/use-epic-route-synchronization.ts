@@ -8,6 +8,7 @@ import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,7 +24,15 @@ import { readOptionalFocusRequest } from "@/lib/optional-focus-requests";
 import { retireStaleTerminalTiles } from "@/lib/canvas/tile-open/retire-stale-terminal-tiles";
 import { observeOpenedAgentTile } from "@/components/chat/focus-loading-agent-tile";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  useChatLookupRevision,
+  useRequestedChat,
+  type RequestedChat,
+} from "@/hooks/chats/use-chat-lookups";
 import { useContinuedChatFirstId } from "@/hooks/chats/use-continued-chat";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
+import { chatFactClosesTab, chatGoneFact } from "@/lib/chats/ensure-chats-held";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   useActiveEpicArtifactId,
@@ -32,6 +41,7 @@ import {
   useEpicCanvasStore,
   type PlacedFocusTarget,
 } from "@/stores/epics/canvas/store";
+import { setLandingHeld } from "@/stores/epics/canvas/held-landing-store";
 import { agentOpenTaskServed } from "@/components/chat/agent-artifact-record-hold";
 import {
   agentFocusRefusalNoticeId,
@@ -218,6 +228,7 @@ import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import type { TaskChatCensus } from "@/lib/bots-in-tasks";
+import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useStore } from "zustand";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
@@ -646,14 +657,31 @@ export function useEpicRouteSynchronization(
     lastReturnSeq,
   });
 
-  // The bare id or the public id's answer, less an optional request the
-  // answered list does not hold. A public-id request is never optional.
+  const awaitsRequestedChat = useRequestedChat(
+    handle,
+    requestedChatOf({
+      epicId,
+      focusArtifactId,
+      focusedAt,
+      requestKey: focusRequestKey,
+      requestRetired: focusRequestRetired,
+      returnSeq: focusRequestRestored ? lastReturnSeq : null,
+      chatRecordsAnswered: chatRecordListAuthoritative,
+      artifactsAnswered:
+        snapshotLoaded && !landingIndex.requestedArtifactPending,
+      records: landingRecords,
+      sessionHostId: handle.hostId,
+    }),
+  );
+  // The bare id or the public id's answer, less an optional request no chat
+  // answers. A public-id request is never optional.
   const requestedArtifactId = awaitedFocusArtifactId({
     epicId,
     focusArtifactId: routeRequestedArtifactId,
     focusedAt,
     requestRetired: focusRequestRetired,
     chatRecordsAnswered: chatRecordListAuthoritative,
+    awaitsRequestedChat,
     records: landingRecords,
   });
   const requestedBoundHostId = boundHostOfRequest(
@@ -867,12 +895,16 @@ export function useEpicRouteSynchronization(
     ) {
       return;
     }
+    // It may name no chat, and would replace the focus the landing falls back
+    // to.
+    if (awaitsRequestedChat) return;
     const target = requestedArtifactId ?? persistedFocus;
     if (target === null) return;
     handle.store.getState().setLastFocusedArtifactId(target);
   }, [
     snapshotLoaded,
     requestedArtifactId,
+    awaitsRequestedChat,
     focusedAt,
     persistedFocus,
     legacyFocusHonorableAfterArtifactActivation,
@@ -1047,7 +1079,6 @@ export function useEpicRouteSynchronization(
         landingAwaitsFirstRecords,
         chatRecordsAnswered: chatRecordListAuthoritative,
         chatRecordListFailed,
-        epicId,
         tabId,
         handle,
         session: { epicId, sessionHostId, directory },
@@ -1290,6 +1321,19 @@ export function useEpicRouteSynchronization(
     census,
   ]);
 
+  // After the landing above, which opens the bot on a canvas with no layout.
+  useAssistantFixedChat({
+    tabId,
+    root: canvas.root,
+    ready: snapshotLoaded && chatRecordListAuthoritative,
+    records,
+    census,
+    handle,
+    epicId,
+    sessionHostId,
+    directory,
+  });
+
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
   useEffect(() => {
     if (!snapshotLoaded) return;
@@ -1347,8 +1391,8 @@ export function useEpicRouteSynchronization(
   );
   const recordSweepRuns =
     cloudChatsAuthorizeSweep || !cloudChatsCloudAuthorized;
-  const chatAbsenceAuthoritative =
-    chatRecordListAuthoritative && cloudChatsAuthorizeSweep;
+  const cloudChatsAnswered = cloudChats.isSuccess;
+  const chatLookups = useChatLookupRevision(handle);
   useEffect(() => {
     const projectionDecides = snapshotLoaded && recordSweepRuns;
     if (!projectionDecides && indexSession === null) return;
@@ -1389,11 +1433,9 @@ export function useEpicRouteSynchronization(
           chatId: id,
           hostId: activeHostId,
         }) !== null);
-    const recordContext = {
-      hasLiveRecord,
-      isCloudKnown,
-      recordListAuthorizesChatAbsence: chatAbsenceAuthoritative,
-    };
+    const isChatGone = (id: string) =>
+      cloudChatsAuthorizeSweep &&
+      chatFactClosesTab(chatGoneFact(handle, id), cloudChatsAnswered);
     // Where the task is read through the index lane, the projection holds no
     // artifact rows: an artifact tab closes only on its pin's `deleted`
     // answer. One not answered yet, or unknown to the computer, stays and its
@@ -1414,7 +1456,7 @@ export function useEpicRouteSynchronization(
         isTileRefRecordLive(
           tile,
           pendingCreateArtifactIds,
-          recordContext,
+          { hasLiveRecord, isCloudKnown, isChatGone },
           activeHostId,
         )
       );
@@ -1459,7 +1501,10 @@ export function useEpicRouteSynchronization(
   }, [
     snapshotLoaded,
     recordSweepRuns,
-    chatAbsenceAuthoritative,
+    chatRecordListAuthoritative,
+    cloudChatsAuthorizeSweep,
+    cloudChatsAnswered,
+    chatLookups,
     canvas,
     records,
     heldRecordIds,
@@ -1478,6 +1523,21 @@ export function useEpicRouteSynchronization(
     viewerUserId,
     resolvePerson,
   ]);
+
+  useHeldLanding(
+    tabId,
+    focusRequestKey,
+    optionalRequestHoldsLanding({
+      landingAwaitsFirstRecords,
+      epicId,
+      focusArtifactId,
+      focusedAt,
+      requestRetired: focusRequestRetired,
+      awaitsRequestedChat,
+      chatRecordsAnswered: chatRecordListAuthoritative,
+      chatRecordListFailed,
+    }),
+  );
 
   useReconcileMovedChatTabs({
     epicId,
@@ -1917,7 +1977,6 @@ function holdForLandingBotTabs(args: {
   readonly landingAwaitsFirstRecords: boolean;
   readonly chatRecordsAnswered: boolean;
   readonly chatRecordListFailed: boolean;
-  readonly epicId: string;
   readonly tabId: string;
   readonly handle: OpenEpicStoreHandle;
   readonly session: Omit<LandingSession, keyof LandingChatRecords>;
@@ -1926,27 +1985,7 @@ function holdForLandingBotTabs(args: {
   if (args.hasExplicitFocus || !args.landingAwaitsFirstRecords) return false;
   if (args.chatRecordListFailed) return false;
   if (!args.chatRecordsAnswered) return true;
-  const epicState = args.handle.store.getState();
-  const session = {
-    ...args.session,
-    chats: epicState.chats,
-    chatRecordHeads: epicState.chatRecordHeads,
-    evictedChatIds: epicState.evictedChatIds,
-  };
-  // In a pool-served task a bot opens as the landing opens any chat there:
-  // its published copy while its owner is not live here.
-  const nodes = landingBotTiles({
-    taskId: args.epicId,
-    chats: landingChoosableChats(epicState, args.session.sessionHostId),
-    census: taskChatCensus(epicState),
-    sessionHostId: args.handle.hostId,
-  }).map(
-    (node) =>
-      poolChatLandingTileRef(
-        { id: node.id, type: node.type, name: node.name, hostId: node.hostId },
-        session,
-      ) ?? node,
-  );
+  const nodes = landingBotNodes(args.handle, args.session);
   if (nodes.length === 0) return false;
   const canvasStore = useEpicCanvasStore.getState();
   const before = canvasStore.canvasByTabId[args.tabId];
@@ -1959,6 +1998,36 @@ function holdForLandingBotTabs(args: {
   if (before === after) return false;
   args.spendKey();
   return true;
+}
+
+/**
+ * The bot chats a landing opens. In a pool-served task a bot opens as the
+ * landing opens any chat there: its published copy while its owner is not live
+ * here.
+ */
+function landingBotNodes(
+  handle: OpenEpicStoreHandle,
+  lane: Omit<LandingSession, keyof LandingChatRecords>,
+): ReadonlyArray<EpicCanvasTileRef> {
+  const epicState = handle.store.getState();
+  const session = {
+    ...lane,
+    chats: epicState.chats,
+    chatRecordHeads: epicState.chatRecordHeads,
+    evictedChatIds: epicState.evictedChatIds,
+  };
+  return landingBotTiles({
+    taskId: lane.epicId,
+    chats: landingChoosableChats(epicState, lane.sessionHostId),
+    census: taskChatCensus(epicState),
+    sessionHostId: handle.hostId,
+  }).map(
+    (node) =>
+      poolChatLandingTileRef(
+        { id: node.id, type: node.type, name: node.name, hostId: node.hostId },
+        session,
+      ) ?? node,
+  );
 }
 
 /**
@@ -2073,6 +2142,58 @@ function useLegacyTaskPaneRoles(args: {
 }
 
 /**
+ * Keeps the chat of the assistant's bot in its canvas's fixed pane
+ * (`withFixedChatPane`), whatever the canvas held when the task's agent records
+ * named that bot. Every other task's canvas is left alone.
+ */
+function useAssistantFixedChat(args: {
+  readonly tabId: string;
+  readonly root: TileLayoutNode | null;
+  readonly ready: boolean;
+  /** Read again when they change: a bot can be named, or replaced, later. */
+  readonly records: ReadonlyArray<AutoOpenRecord>;
+  readonly census: TaskChatCensus;
+  readonly handle: OpenEpicStoreHandle;
+  readonly epicId: string;
+  readonly sessionHostId: string | null;
+  readonly directory: LandingSession["directory"];
+}): void {
+  const { tabId, root, ready, records, census, handle } = args;
+  const { epicId, sessionHostId, directory } = args;
+  const assistantTask = useIsAssistantTask(epicId);
+  useEffect(() => {
+    if (!assistantTask || !ready) return;
+    const bot = landingBotNodes(handle, {
+      epicId,
+      sessionHostId,
+      directory,
+    }).at(0);
+    if (bot === undefined) return;
+    const epicState = handle.store.getState();
+    useEpicCanvasStore
+      .getState()
+      .fixChatPaneInTab(
+        tabId,
+        bot,
+        (chatId) =>
+          isSettledBotChat(chatId, epicState) &&
+          epicState.chats.byId[chatId].archivedAt === null,
+      );
+  }, [
+    assistantTask,
+    ready,
+    root,
+    records,
+    census,
+    handle,
+    tabId,
+    epicId,
+    sessionHostId,
+    directory,
+  ]);
+}
+
+/**
  * Whether the canvas has no layout, or still exactly the empty opener pane
  * seeded in place of one: a task opened for the first time on this machine,
  * whose chat records come later from the polled record list. Only that
@@ -2142,10 +2263,114 @@ function gateLegacyAutoOpen(args: {
 }
 
 /**
- * The artifact the route still asks for. An optional request whose record the
- * answered chat list does not hold, on the host the request names when it
- * names one, is over, and the tab lands as it would have without it. One the
- * person has retired stays a request, so it spends its key.
+ * The bare-id request as a chat to read by id, which it is once the task's
+ * records have answered without the id: the chats alone for an optional
+ * request, which names no artifact. `null` for no request, for a retired one,
+ * and for one a public id made, which asks on its own.
+ */
+function requestedChatOf(args: {
+  readonly epicId: string;
+  readonly focusArtifactId: string | undefined;
+  readonly focusedAt: number | undefined;
+  readonly requestKey: string | null;
+  readonly requestRetired: boolean;
+  /** The return that brought the request back, which asks anew. */
+  readonly returnSeq: number | null;
+  readonly chatRecordsAnswered: boolean;
+  readonly artifactsAnswered: boolean;
+  readonly records: ReadonlyArray<{ readonly id: string }>;
+  readonly sessionHostId: string;
+}): RequestedChat | null {
+  const { epicId, focusArtifactId, focusedAt, requestKey } = args;
+  if (
+    focusArtifactId === undefined ||
+    requestKey === null ||
+    args.requestRetired
+  ) {
+    return null;
+  }
+  const mark = readOptionalFocusRequest({
+    epicId,
+    artifactId: focusArtifactId,
+    focusedAt,
+  });
+  const missing =
+    args.chatRecordsAnswered &&
+    (mark !== null || args.artifactsAnswered) &&
+    !args.records.some((record) => record.id === focusArtifactId);
+  return {
+    key: `${requestKey}|${args.returnSeq ?? ""}`,
+    chatId: missing ? focusArtifactId : null,
+    hostId: mark?.boundHostId ?? args.sessionHostId,
+    optional: mark !== null,
+  };
+}
+
+/**
+ * Whether a landing with nothing on its canvas yet waits for the chat of an
+ * optional request, which may name none: for the task's chat list, then for
+ * the read by id.
+ */
+function optionalRequestHoldsLanding(args: {
+  readonly landingAwaitsFirstRecords: boolean;
+  readonly epicId: string;
+  readonly focusArtifactId: string | undefined;
+  readonly focusedAt: number | undefined;
+  readonly requestRetired: boolean;
+  readonly awaitsRequestedChat: boolean;
+  readonly chatRecordsAnswered: boolean;
+  readonly chatRecordListFailed: boolean;
+}): boolean {
+  const { epicId, focusArtifactId, focusedAt } = args;
+  const awaitsList = !args.chatRecordsAnswered && !args.chatRecordListFailed;
+  return (
+    args.landingAwaitsFirstRecords &&
+    focusArtifactId !== undefined &&
+    !args.requestRetired &&
+    (args.awaitsRequestedChat || awaitsList) &&
+    readOptionalFocusRequest({
+      epicId,
+      artifactId: focusArtifactId,
+      focusedAt,
+    }) !== null
+  );
+}
+
+/**
+ * Has the tab's empty canvas show that it is loading while the landing waits
+ * for the request `requestKey`, at most {@link CHAT_ANSWER_WAIT_MS} from when
+ * it first waited: a list slower than that leaves the person the opener, and a
+ * wait that begins again later does not take it back. The hold shows in the
+ * frame it begins, and ends beside the landing it was for: ended any earlier,
+ * the opener would show for a frame before what the landing opens.
+ */
+function useHeldLanding(
+  tabId: string,
+  requestKey: string | null,
+  waits: boolean,
+): void {
+  const [heldFor, setHeldFor] = useState<string | null>(null);
+  if (waits && heldFor !== requestKey) setHeldFor(requestKey);
+  const late = useLoadDeadline(
+    heldFor === requestKey ? requestKey : null,
+    CHAT_ANSWER_WAIT_MS,
+  );
+  const held = waits && !late;
+  useLayoutEffect(() => {
+    if (held) setLandingHeld(tabId, true);
+  }, [tabId, held]);
+  useEffect(() => {
+    if (!held) setLandingHeld(tabId, false);
+  }, [tabId, held]);
+  useEffect(() => () => setLandingHeld(tabId, false), [tabId]);
+}
+
+/**
+ * The artifact the route still asks for. An optional request the task's
+ * records do not answer, on the host the request names when it names one, is
+ * over once nothing waits for its chat either, and the tab lands as it would
+ * have without it. One the person has retired stays a request, so it spends
+ * its key.
  */
 function awaitedFocusArtifactId(args: {
   readonly epicId: string;
@@ -2153,6 +2378,7 @@ function awaitedFocusArtifactId(args: {
   readonly focusedAt: number | undefined;
   readonly requestRetired: boolean;
   readonly chatRecordsAnswered: boolean;
+  readonly awaitsRequestedChat: boolean;
   readonly records: ReadonlyArray<{
     readonly id: string;
     readonly hostId: string;
@@ -2172,7 +2398,7 @@ function awaitedFocusArtifactId(args: {
       record.id === focusArtifactId &&
       (mark.boundHostId === null || record.hostId === mark.boundHostId),
   );
-  return held ? focusArtifactId : undefined;
+  return held || args.awaitsRequestedChat ? focusArtifactId : undefined;
 }
 
 /**

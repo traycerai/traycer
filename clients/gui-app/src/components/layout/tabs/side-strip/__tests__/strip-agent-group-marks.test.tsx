@@ -4,16 +4,24 @@
  * to open the mark its notification's chat or sender gives it.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import type { StripAgent } from "../strip-task-agents";
 import type { StripGroupRow, StripTaskGroup } from "../strip-task-group";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 import { StripAgentRow } from "../strip-agent-row";
 import { chatProjection, coolAllEpics, warmEpic } from "./warm-epic-fixture";
 
+const openTile = vi.hoisted(() => vi.fn());
+
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile: vi.fn() }),
+  useEpicTileNavigation: () => ({ openTile }),
 }));
 vi.mock("../use-needs-you-activation", () => ({
   useNeedsYouActivation: () => vi.fn(),
@@ -22,10 +30,16 @@ vi.mock("../strip-agent-on-screen", () => ({
   useAgentOnScreen: () => null,
 }));
 vi.mock("@/components/epic-canvas/sidebar/use-chat-row-open-ref", () => ({
-  useChatRowOpenRef: () => () => ({ type: "chat" }),
+  useChatRowOpenRef:
+    (args: { readonly nodeId: string; readonly nodeName: string }) => () => ({
+      type: "chat",
+      id: args.nodeId,
+      name: args.nodeName,
+    }),
 }));
 
 import { StripAgentGroup } from "../strip-agent-group";
+import { NO_DRAWN_FAILURES } from "../task-failures";
 
 const EPIC_ID = "epic-strip-marks";
 const OWNER = "owner-1";
@@ -38,10 +52,11 @@ afterEach(() => {
 function agent(id: string, title: string): StripAgent {
   return {
     id,
+    openId: id,
     title,
     titleKind: "agent",
     status: "turn",
-    kind: "running",
+    marks: { activity: "working", needsYou: null, failed: false },
     since: 0,
     unread: false,
   };
@@ -60,6 +75,12 @@ function groupOf(
     showAll: () => undefined,
     disclosure: null,
     undrawnNeedsYou: null,
+    says: {
+      needsYou: 0,
+      needsYouSaid: false,
+      failed: NO_DRAWN_FAILURES,
+      working: false,
+    },
   };
 }
 
@@ -83,19 +104,14 @@ function warmKinds(): void {
   ]);
 }
 
-function expectAfterGlyphBeforeName(row: HTMLElement, mark: HTMLElement): void {
-  const glyph = row.firstElementChild;
-  const name = row.querySelector(".header-tab-title-text");
-  expect(glyph).not.toBeNull();
-  expect(glyph).not.toBe(mark);
-  expect(name).not.toBeNull();
+function expectMarkLeadsName(row: HTMLElement, mark: HTMLElement): void {
+  const name = row.querySelector("span.truncate");
+  expect(row.firstElementChild?.contains(mark)).toBe(true);
   expect(
-    glyph?.compareDocumentPosition(mark) === Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBe(true);
-  expect(
-    mark.compareDocumentPosition(name as Node) ===
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBe(true);
+    name === null
+      ? null
+      : mark.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 }
 
 describe("an open task's nested agent row", () => {
@@ -103,12 +119,12 @@ describe("an open task's nested agent row", () => {
     ["bot-a", "bot-mascot-bot-a"],
     ["thread-a", "thread-mark"],
     ["worker-a", "worker-mark"],
-  ])("keeps its status glyph and draws %s's mark", (id, testId) => {
+  ])("leads %s's name with its mark", (id, testId) => {
     warmKinds();
     renderGroup(groupOf(EPIC_ID, [plainRow(agent(id, id))]));
 
     const row = screen.getByTestId(`strip-agent-${id}`);
-    expectAfterGlyphBeforeName(row, within(row).getByTestId(testId));
+    expectMarkLeadsName(row, within(row).getByTestId(testId));
   });
 
   it("keeps a bot's mascot in the 14px slot", () => {
@@ -135,6 +151,27 @@ describe("an open task's nested agent row", () => {
     expect(row.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
     expect(row.querySelector('[data-testid="thread-mark"]')).toBeNull();
     expect(row.querySelector('[data-testid="worker-mark"]')).toBeNull();
+  });
+});
+
+describe("a waiting row with no filed request", () => {
+  it("opens the worker it waits on, under the worker's name", () => {
+    warmKinds();
+    renderGroup(
+      groupOf(EPIC_ID, [
+        plainRow({
+          ...agent("bot-a", "bot-a"),
+          openId: "worker-a",
+          status: "waiting",
+        }),
+      ]),
+    );
+
+    fireEvent.click(screen.getByTestId("strip-agent-bot-a"));
+
+    expect(openTile.mock.calls).toMatchObject([
+      [{ node: { id: "worker-a", name: "worker-a" } }, "user"],
+    ]);
   });
 });
 
@@ -170,10 +207,11 @@ function promptRow(notification: MergedNotificationRow): StripGroupRow {
   return {
     agent: {
       id: notification.feedId,
+      openId: notification.feedId,
       title: "Needs approval",
       titleKind: "agent",
       status: "waiting",
-      kind: "approval",
+      marks: { activity: "idle", needsYou: "approval", failed: false },
       since: 0,
       unread: false,
     },
@@ -191,7 +229,7 @@ describe("a nested prompt row with no agent to open", () => {
     const row = screen.getByTestId(`strip-agent-${notification.feedId}`);
     const mark = within(row).getByTestId("notification-chat-mark");
     expect(mark.getAttribute("data-chat-mark")).toBe("thread");
-    expectAfterGlyphBeforeName(row, mark);
+    expectMarkLeadsName(row, mark);
   });
 
   it("draws the sender's bot mascot for a task not open in this window", () => {
@@ -228,7 +266,7 @@ describe("a nested prompt row with no agent to open", () => {
 });
 
 describe("StripAgentRow's lead mark", () => {
-  it("draws nothing between the glyph and the name when none is given", () => {
+  it("starts with the name when none is given", () => {
     render(
       <StripAgentRow
         agent={agent("plain", "Plain")}
@@ -238,10 +276,10 @@ describe("StripAgentRow's lead mark", () => {
       />,
     );
     const row = screen.getByTestId("strip-agent-plain");
-    expect(row.children[1]?.className).toContain("header-tab-title-text");
+    expect(row.firstElementChild?.className).toContain("truncate");
   });
 
-  it("draws the given mark right after the glyph", () => {
+  it("draws the given mark ahead of the name", () => {
     render(
       <StripAgentRow
         agent={agent("lead", "Lead")}
@@ -252,6 +290,6 @@ describe("StripAgentRow's lead mark", () => {
       />,
     );
     const row = screen.getByTestId("strip-agent-lead");
-    expect(row.children[1]).toBe(within(row).getByTestId("lead-mark"));
+    expect(row.firstElementChild).toBe(within(row).getByTestId("lead-mark"));
   });
 });

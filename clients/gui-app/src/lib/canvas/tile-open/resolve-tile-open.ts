@@ -11,7 +11,12 @@ import {
   type TileIdentity,
 } from "@/stores/epics/canvas/actions";
 import { TILE_KIND_BLANK } from "@/stores/epics/canvas/tile-kinds";
-import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
+import {
+  collectPanes,
+  findFixedPane,
+  findPaneById,
+  removePaneFromTree,
+} from "@/stores/epics/canvas/tile-tree";
 import type { TilePane } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
 import {
@@ -130,6 +135,15 @@ function emptyPaneId(canvas: EpicCanvasState): string | null {
     firstId ??= pane.id;
   }
   return firstId;
+}
+
+/** The canvas a new tile is placed on: all but its fixed pane. */
+function withoutFixedPane(canvas: EpicCanvasState): EpicCanvasState {
+  const { root, sizesByGroupId } = canvas;
+  const fixed = findFixedPane(root);
+  if (root === null || fixed === null) return canvas;
+  const rest = removePaneFromTree({ root, sizesByGroupId }, fixed.id);
+  return { ...canvas, root: rest?.root ?? null };
 }
 
 /** The pane an unanchored open lands in: the active one, else the first. */
@@ -424,7 +438,8 @@ export function resolveTileOpen(input: {
       : input.resolveTargetTabForEpic(intent.target.epicId);
 
   const modifiers = intent.modifiers ?? NO_MODIFIERS;
-  const beside = anchoredBeside(intent.placement, canvas);
+  const placeable = withoutFixedPane(canvas);
+  const beside = anchoredBeside(intent.placement, placeable);
   const category: TilePlacementCategory =
     intent.placement?.kind === "beside"
       ? intent.placement.category
@@ -492,14 +507,14 @@ export function resolveTileOpen(input: {
     return {
       kind: "open-in-pane",
       tabId,
-      paneId: affinityPaneId(canvas, category) ?? anchorPaneId(canvas),
+      paneId: affinityPaneId(placeable, category) ?? anchorPaneId(placeable),
       mode,
       index: null,
     };
   }
 
   return resolveConfiguredPlan({
-    canvas,
+    canvas: placeable,
     settings,
     category,
     modifiers,
