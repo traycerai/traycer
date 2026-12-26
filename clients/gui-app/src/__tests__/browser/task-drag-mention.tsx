@@ -1,15 +1,7 @@
 import { storedComposerRows } from "./stored-composer-rows";
 import { signInComposerViewer } from "./composer-viewer";
-import {
-  use,
-  useEffect,
-  useLayoutEffect,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { NO_WORKER_SKILL_CHANGES } from "@/components/chat/worker-skill-changes";
-import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import { useStore } from "zustand";
 import { cn } from "@/lib/utils";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
@@ -18,7 +10,7 @@ import type { ReadyTileSurfaceEnvironment } from "@/components/epic-canvas/surfa
 import {
   ChatComposerInSlot,
   ChatLowerDock,
-} from "@/components/chat/composer/restored-chat-composer";
+} from "@/components/chat/composer/opening-chat-composer";
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import {
   PaneFocusProbeContext,
@@ -27,10 +19,6 @@ import {
   PaneVisibilityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { PaneActivationFocusIntentContext } from "@/components/epic-canvas/pane-activation";
-import {
-  SelectedRestoredChatDraftContext,
-  type BoundRestoredChatDraft,
-} from "@/lib/composer/restored-chat-draft";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
@@ -136,8 +124,6 @@ interface TaskDragProbe {
   readonly attachmentsOf: (chatId: string) => number;
   /** Closes Build runner's tab and opens it again: its editor mounts afresh. */
   readonly remountRunner: () => Promise<void>;
-  /** Lets Build runner's pending restore settle as writable. */
-  readonly confirmRestore: () => void;
   /** The window's focused chat tile: the front tab of the active pane. */
   readonly focusedTile: () => string | null;
   /** Brings a chat's tab to the front of the one pane that holds both. */
@@ -556,11 +542,10 @@ const RELEASE_TILE_ID = "task-drag-tile-release";
 const RUNNER_TILE_ID = "task-drag-tile-runner";
 
 // `task-drag-mention-restored.html` hosts the chats the way the app does: in the
-// stable surface host, with Build runner a chat restored at startup whose
-// saved conversation has not arrived (its restore is pending).
+// stable surface host, with Build runner a chat restored at startup with its conversation.
 //
 // `task-drag-mention-restored-split.html` lays the same two chats side by side
-// instead: Build runner, restored and still pending, visible on the left, and
+// instead: Build runner, restored, visible on the left, and
 // Release helper on the right with the focus.
 const LAYOUT = document.documentElement.dataset.canvas;
 const SPLIT = LAYOUT === "stable-host-split";
@@ -568,13 +553,6 @@ const STABLE_HOST = LAYOUT === "stable-host" || SPLIT;
 const FIRST_FRONT_TILE_ID = STABLE_HOST ? RUNNER_TILE_ID : RELEASE_TILE_ID;
 const LEFT_PANE_ID = "task-drag-pane-left";
 const RIGHT_PANE_ID = "task-drag-pane-right";
-
-function frontTileId(): string | null {
-  const root = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]?.root;
-  return root !== undefined && root !== null && root.kind === "pane"
-    ? root.activeTabId
-    : null;
-}
 
 const RESTORED_TILE: StartupChatTile = {
   epicId: EPIC_ID,
@@ -636,52 +614,6 @@ if (SPLIT) {
     },
     true,
   );
-}
-
-// The split's restore settles when the page asks (`confirmRestore`), as the
-// chat's saved conversation arriving would.
-let confirmRequested = false;
-const confirmListeners = new Set<() => void>();
-
-function subscribeToConfirm(listener: () => void): () => void {
-  confirmListeners.add(listener);
-  return () => confirmListeners.delete(listener);
-}
-
-function requestConfirm(): void {
-  confirmRequested = true;
-  confirmListeners.forEach((listener) => listener());
-  // The record re-reads who may edit and confirm on a store change.
-  useEpicCanvasStore.setState({});
-}
-
-/**
- * Build runner's restore. Whole-page layout: it may be edited while its tab is
- * in front, and never settles. Split layout: it may be edited while it is the
- * focused chat tile, and may confirm once the page asks.
- */
-const RESTORED_BINDING: BoundRestoredChatDraft = {
-  tile: RESTORED_TILE,
-  hostId: HOST_ID,
-  canRetain: () => true,
-  mayConfirm: () => SPLIT && confirmRequested,
-  mayEdit: () =>
-    (SPLIT ? focusedTileInstanceId() : frontTileId()) === RUNNER_TILE_ID,
-};
-
-/** The live body of the restored chat: it settles the restore as writable when asked. */
-function RestoreVerdictBody(): ReactNode {
-  const owner = use(RestoredComposerContext);
-  const requested = useSyncExternalStore(
-    subscribeToConfirm,
-    () => confirmRequested,
-  );
-  // After the commit's layout effects, where the composer registers what it
-  // does on confirmation: a live chat's verdict arrives after its first paint.
-  useEffect(() => {
-    if (requested) owner?.settle(true);
-  }, [owner, requested]);
-  return null;
 }
 
 function chatTile(
@@ -1024,7 +956,7 @@ function CourierSkinMirror(): ReactNode {
   return null;
 }
 
-// The stable host's chats put their composer through the restored owner's slot.
+// The stable host's chats put their composer through the ordinary dock.
 const Composer = STABLE_HOST ? ChatComposerInSlot : ChatComposer;
 
 export function ChatPane(props: { readonly chatId: string }): ReactNode {
@@ -1074,8 +1006,6 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
       contentBlocksPreview: () => "",
     },
   );
-  // As the chat tile names its tile to the restored owner: without it a
-  // restored chat's composer would mount a second time inside the body.
   const startupTile: StartupChatTile = {
     epicId: EPIC_ID,
     chatId,
@@ -1229,18 +1159,13 @@ function ChatLayer(props: {
 
 /**
  * Where a chat's body is laid out in the stable surface host: the production
- * slot, one per tab, under the front one. Build runner's is the restore's, a
- * geometry-only slot that the dock of its restored composer fills.
+ * slot, one per tab, under the front one.
  */
 function StableChatSlot(props: {
   readonly tile: EpicCanvasTileRef;
   readonly paneId: string;
   readonly selected: boolean;
-  readonly restored: boolean;
 }): ReactNode {
-  // A restored chat with no live session has no slot once it is not in front:
-  // its record stays for its pending editor, with nothing presenting it.
-  if (props.restored && !props.selected) return null;
   return (
     <div
       className={cn(
@@ -1256,7 +1181,6 @@ function StableChatSlot(props: {
           viewTabId={VIEW_TAB_ID}
           tabSelected={props.selected}
           canvasPaneActive
-          restoreGeometryOnly={props.restored}
         />
       </TabBodySelectedContext>
     </div>
@@ -1287,7 +1211,6 @@ function renderHostedChat(environment: ReadyTileSurfaceEnvironment): ReactNode {
                 value={environment.canvasActivity.tabSelected}
               >
                 <div className="flex h-full min-h-0 flex-col">
-                  <RestoreVerdictBody />
                   <ChatPane chatId={environment.identity.contentId} />
                 </div>
               </TabBodySelectedContext>
@@ -1370,7 +1293,6 @@ export function CanvasPanes(): ReactNode {
                   tile={tile}
                   paneId={pane.id}
                   selected={selected}
-                  restored={layer.chatId === OTHER_BOT_ID && !SPLIT}
                 />
               );
             })}
@@ -1410,7 +1332,6 @@ export function Column(): ReactNode {
       editorText,
       attachmentsOf: draftAttachmentCount,
       remountRunner,
-      confirmRestore: requestConfirm,
       focusedTile: focusedTileInstanceId,
       select: selectTab,
       panes: paneTabNames,
@@ -1471,9 +1392,7 @@ function RestoredChatProviders(props: { readonly children: ReactNode }) {
         restoredChat: { tile: RESTORED_TILE, localHostId: HOST_ID },
       }}
     >
-      <SelectedRestoredChatDraftContext value={RESTORED_BINDING}>
-        {props.children}
-      </SelectedRestoredChatDraftContext>
+      {props.children}
     </WindowsBridgeContext>
   );
 }

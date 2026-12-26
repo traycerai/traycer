@@ -133,7 +133,7 @@ function Harness(props: {
   const { draft, tile, userId, handleRef, onChange } = props;
   const [pickerStore] = useState(() => createComposerPickerStore());
   const [startupText] = useState(() => ({
-    take: () => keys.takeStartupKeys(tile, userId),
+    take: () => keys.takeStartupKeys(tile, userId, undefined),
   }));
   return (
     <ComposerStartupTextContext value={startupText}>
@@ -208,6 +208,46 @@ function mountRestored(draft: string): Mounted {
 }
 
 describe("text typed while the window starts", () => {
+  it("keeps letters in order during the last layout before the first paint", () => {
+    bindRestoredChat();
+    typeText("one");
+    expect(keys.drainStartupKeys(CHAT, USER, "local")).toBe("one");
+    typeText("two");
+    expect(keys.drainStartupKeys(CHAT, USER, "local")).toBe("two");
+    typeText("three");
+    expect(keys.takeStartupKeys(CHAT, USER, "local")).toBe("three");
+    expect(keys.hasStartupText(CHAT)).toBe(false);
+    expect(press("z", {}).defaultPrevented).toBe(false);
+  });
+
+  it("binds a restored local draft before its first claim", () => {
+    keys.bindStartupKeysToChat({
+      ...CHAT,
+      hostId: "local",
+      localDraftOwnerUserId: USER,
+    });
+    keys.bindStartupKeysToAccount(USER);
+    typeText("prefix");
+    expect(keys.takeStartupKeys(CHAT, USER, "local")).toBeNull();
+    const remove = keys.protectStartupKeys(CHAT, {
+      hostId: "local",
+      userId: USER,
+      canSave: () => true,
+      save: () => null,
+    });
+    expect(keys.takeStartupKeys(CHAT, USER, "other")).toBeNull();
+    expect(keys.takeStartupKeys(CHAT, USER, "local")).toBe("prefix");
+    remove();
+  });
+
+  it("delivers remote typing only on the original host without a local claim", () => {
+    keys.bindStartupKeysToChat({ ...CHAT, hostId: "remote" });
+    keys.bindStartupKeysToAccount(USER);
+    typeText("prefix");
+    expect(keys.takeStartupKeys(CHAT, USER, "local")).toBeNull();
+    expect(keys.takeStartupKeys(CHAT, USER, "remote")).toBe("prefix");
+  });
+
   it("is delivered in order, and no other key listener sees a kept key", () => {
     bindRestoredChat();
     typeText("hello world");
@@ -490,7 +530,7 @@ describe("text typed while the window starts", () => {
       expect(textOf(mounted.handle().getJSON())).toBe("draft");
       expect(mounted.changes).toEqual([]);
       expect(afterDrop.defaultPrevented).toBe(false);
-      expect(keys.takeStartupKeys(CHAT, USER)).toBeNull();
+      expect(keys.takeStartupKeys(CHAT, USER, undefined)).toBeNull();
     });
 
     it("when the composer belongs to another account", () => {
@@ -504,7 +544,7 @@ describe("text typed while the window starts", () => {
       });
 
       expect(textOf(mounted.handle().getJSON())).toBe("draft");
-      expect(keys.takeStartupKeys(CHAT, USER)).toBeNull();
+      expect(keys.takeStartupKeys(CHAT, USER, undefined)).toBeNull();
     });
 
     it("leaves the text for the restored chat when another chat's composer mounts", () => {

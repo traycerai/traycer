@@ -109,11 +109,10 @@ describe("a message held for a chat its host cannot open now", () => {
 });
 
 describe("the text a restarted window holds for a chat its host cannot open now", () => {
-  it("stays in its box with Send off until the host opens the chat, and is sent once", async () => {
+  it("stays saved until the host opens the chat, and is sent once", async () => {
     const { ownerUserId } = TEAM_CREATOR_CHAT_SOURCE;
     putInComposer(FIRST_TEXT);
-    const editor = await mountRestoredOnThePool(TEAM_CREATOR_CHAT_SOURCE);
-    await waitFor(() => expect(editor.textContent).toContain(FIRST_TEXT));
+    await mountRestoredOnThePool(TEAM_CREATOR_CHAT_SOURCE);
     // The window was started on the dropped chat; its host has it again.
     await listSaysDropped(false);
     await waitFor(() => expect(streams).toHaveLength(2));
@@ -126,11 +125,7 @@ describe("the text a restarted window holds for a chat its host cannot open now"
     );
     await settleLegendList();
 
-    expect(screen.queryAllByTestId("composer-editor")).toEqual([editor]);
-    expect(editor.textContent).toContain(FIRST_TEXT);
-    expect(
-      screen.getByRole("button", { name: "Send" }).hasAttribute("disabled"),
-    ).toBe(true);
+    expect(screen.queryByTestId("composer-editor")).toBeNull();
     expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
     expect(streams.flatMap(sendFramesOf)).toEqual([]);
 

@@ -245,6 +245,7 @@ vi.mock("@/hooks/terminal/use-epic-terminal-authority", () => ({
 const VIEW_TAB_ID = "view-tab-1";
 let canvasCloneWire: {
   readonly spine: HostClient<HostRpcRegistry>;
+  readonly requester: HostClient<HostRpcRegistry>;
   readonly directory: IHostDirectoryService;
   readonly hostId: string;
 } | null = null;
@@ -544,6 +545,10 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   return {
     ...actual,
+    useHostClient: () =>
+      canvasCloneWire === null
+        ? actual.useHostClient()
+        : canvasCloneWire.requester,
     useHostBinding: () =>
       canvasCloneWire === null
         ? actual.useHostBinding()
