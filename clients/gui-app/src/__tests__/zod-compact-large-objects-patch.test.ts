@@ -8,10 +8,13 @@ import { contentBlockSchema } from "@traycer/protocol/persistence/epic/content-b
 // then builds each object key by key, and V8 keeps a large one as a hash table
 // of several times its size. `patches/zod@4.6.7.patch` hands back a compact
 // copy: a long chat holds tens of thousands of tool steps.
-setFlagsFromString("--allow-natives-syntax");
-
 function isCompact(value: object): unknown {
-  return runInNewContext("%HasFastProperties(value)", { value });
+  setFlagsFromString("--allow-natives-syntax");
+  try {
+    return runInNewContext("%HasFastProperties(value)", { value });
+  } finally {
+    setFlagsFromString("--no-allow-natives-syntax");
+  }
 }
 
 const withoutEval = { jitless: true };
@@ -35,22 +38,38 @@ describe("zod large object patch", () => {
     );
   });
 
+  const largeShape = Object.fromEntries(
+    Array.from({ length: 20 }, (_, index) => [`field${index}`, z.number()]),
+  );
+  const largeValue = Object.fromEntries(
+    Object.keys(largeShape).map((key) => [key, 1]),
+  );
+
   it("keeps a recursive schema's reference cycle closed on one object", () => {
-    const fields = Object.fromEntries(
-      Array.from({ length: 20 }, (_, index) => [`field${index}`, z.number()]),
-    );
     const node: z.ZodType<object> = z.object({
-      ...fields,
+      ...largeShape,
       get self() {
         return node.optional();
       },
     });
-    const raw: Record<string, unknown> = Object.fromEntries(
-      Object.keys(fields).map((key) => [key, 1]),
-    );
+    const raw: Record<string, unknown> = { ...largeValue };
     raw.self = raw;
     const parsed = node.parse(raw, withoutEval);
 
     expect(Reflect.get(parsed, "self")).toBe(parsed);
+  });
+
+  it("gives one object for a value met twice while a lazy field resolves", () => {
+    const item = z.object({
+      ...largeShape,
+      rows: z.array(z.lazy(() => z.number())),
+    });
+    // The first parse leaves the lazy field unresolved, so the next one still
+    // treats the schema as one that may be visited again.
+    item.safeParse(null, withoutEval);
+    const raw = { ...largeValue, rows: [1] };
+    const [first, second] = z.array(item).parse([raw, raw], withoutEval);
+
+    expect(second).toBe(first);
   });
 });

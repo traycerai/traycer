@@ -1,66 +1,32 @@
 diff --git a/v4/core/schemas.cjs b/v4/core/schemas.cjs
-index 0d9f720..99a6927 100644
+index 0d9f720..c48dd17 100644
 --- a/v4/core/schemas.cjs
 +++ b/v4/core/schemas.cjs
-@@ -44,6 +44,7 @@ exports.mergeValues = mergeValues;
- const checks = __importStar(require("./checks.cjs"));
- const core = __importStar(require("./core.cjs"));
- const doc_js_1 = require("./doc.cjs");
-+const memoizer_js_1 = require("./memoizer.cjs");
- const parse_js_1 = require("./parse.cjs");
- const regexes = __importStar(require("./regexes.cjs"));
- const util = __importStar(require("./util.cjs"));
-@@ -1240,6 +1241,7 @@ exports.$ZodObjectJIT = core.$constructor("$ZodObjectJIT", (inst, def) => {
-     const fastEnabled = jit && allowsEval.value; // && !def.catchall;
-     const catchall = def.catchall;
-     let value;
-+    let compact;
-     inst._zod.parse = (payload, ctx) => {
-         value ?? (value = _normalized.value);
-         const input = payload.value;
-@@ -1261,7 +1263,12 @@ exports.$ZodObjectJIT = core.$constructor("$ZodObjectJIT", (inst, def) => {
+@@ -1261,7 +1261,11 @@ exports.$ZodObjectJIT = core.$constructor("$ZodObjectJIT", (inst, def) => {
                  return payload;
              return handleCatchall([], input, payload, ctx, value, inst, ctx?.abortEarly === true);
          }
 -        return superParse(payload, ctx);
 +        const parsed = superParse(payload, ctx);
-+        // Traycer: without eval, keys are stored by computed name, and V8 keeps a large object built that way as a hash table, several times its size. A spread is compact again. A recursive schema hands its object out before it is finished, so that one stays.
-+        compact ?? (compact = value.allKeys.length > 16 && !(0, memoizer_js_1.isRecursiveSchema)(inst));
-+        if (compact && !(parsed instanceof Promise))
++        // Traycer: without eval, keys are stored by computed name, and V8 keeps a large object built that way as a hash table, several times its size. A spread is compact again. Where the memoizer holds this object for a second visit, it stays the one handed out.
++        if (value.allKeys.length > 16 && !(parsed instanceof Promise) && !ctx?.["~memo"]?.buckets.has(inst))
 +            parsed.value = { ...parsed.value };
 +        return parsed;
      };
  });
  function handleUnionResults(results, final, inst, ctx) {
 diff --git a/v4/core/schemas.js b/v4/core/schemas.js
-index c8c5de7..bd6a15b 100644
+index c8c5de7..8b66ec2 100644
 --- a/v4/core/schemas.js
 +++ b/v4/core/schemas.js
-@@ -1,6 +1,7 @@
- import * as checks from "./checks.js";
- import * as core from "./core.js";
- import { Doc } from "./doc.js";
-+import { isRecursiveSchema } from "./memoizer.js";
- import { parse, parseAsync } from "./parse.js";
- import * as regexes from "./regexes.js";
- import * as util from "./util.js";
-@@ -1196,6 +1197,7 @@ export const $ZodObjectJIT = /*@__PURE__*/ core.$constructor("$ZodObjectJIT", (i
-     const fastEnabled = jit && allowsEval.value; // && !def.catchall;
-     const catchall = def.catchall;
-     let value;
-+    let compact;
-     inst._zod.parse = (payload, ctx) => {
-         value ?? (value = _normalized.value);
-         const input = payload.value;
-@@ -1217,7 +1219,12 @@ export const $ZodObjectJIT = /*@__PURE__*/ core.$constructor("$ZodObjectJIT", (i
+@@ -1217,7 +1217,11 @@ export const $ZodObjectJIT = /*@__PURE__*/ core.$constructor("$ZodObjectJIT", (i
                  return payload;
              return handleCatchall([], input, payload, ctx, value, inst, ctx?.abortEarly === true);
          }
 -        return superParse(payload, ctx);
 +        const parsed = superParse(payload, ctx);
-+        // Traycer: without eval, keys are stored by computed name, and V8 keeps a large object built that way as a hash table, several times its size. A spread is compact again. A recursive schema hands its object out before it is finished, so that one stays.
-+        compact ?? (compact = value.allKeys.length > 16 && !isRecursiveSchema(inst));
-+        if (compact && !(parsed instanceof Promise))
++        // Traycer: without eval, keys are stored by computed name, and V8 keeps a large object built that way as a hash table, several times its size. A spread is compact again. Where the memoizer holds this object for a second visit, it stays the one handed out.
++        if (value.allKeys.length > 16 && !(parsed instanceof Promise) && !ctx?.["~memo"]?.buckets.has(inst))
 +            parsed.value = { ...parsed.value };
 +        return parsed;
      };
