@@ -377,4 +377,88 @@ describe("the screen held during a replacement", () => {
     expect(holding?.demand?.fromOrdinal).toBeLessThanOrEqual(13);
     expect(holding?.demand?.toOrdinal).toBe(36);
   });
+
+  it.each([0, 440])(
+    "does not substitute a pinned row at %i for the deleted reader anchor",
+    (pin) => {
+      const names = Array.from({ length: 550 }, (_, i) => "row-" + i);
+      const bodies = names.map(model);
+      const index = windowOf({
+        skeleton: names.map(skeletonEntry),
+        rowCount: names.length,
+        spans: [span(0, names)],
+        skeletonComplete: true,
+        invalidated: false,
+      });
+      const rows = transcriptListRows({
+        window: index,
+        rendered: bodies,
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      const owner = {};
+      rememberDrawnScreen({
+        owner,
+        identity,
+        rows,
+        first: 490,
+        last: 500,
+        epoch: index.epoch,
+        atEnd: false,
+        stream: {},
+        pinned: [names[pin]],
+        tail: bodies.at(-1),
+      });
+      retireDrawnRows(owner, (id) => id === names[490]);
+      const newIds = names.filter((id) => id !== names[490]);
+      const incoming = windowOf({
+        skeleton: newIds.map(skeletonEntry),
+        rowCount: newIds.length,
+        spans: [span(pin, newIds.slice(pin, pin + 32))],
+        skeletonComplete: true,
+        invalidated: false,
+      });
+      const available = bodies.slice(pin, pin + 32);
+      const partial = transcriptListRows({
+        window: incoming,
+        rendered: available,
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      const held = heldPresentation({
+        owner,
+        identity,
+        window: incoming,
+        rows: partial,
+        rendered: available,
+        height: 900,
+      });
+      expect(held?.atStart).toBe(false);
+      expect(held?.demand?.fromOrdinal).toBe(490);
+      const near = bodies.slice(491, 523);
+      const ready = windowOf({
+        skeleton: incoming.skeleton,
+        rowCount: newIds.length,
+        spans: [span(490, newIds.slice(490, 522))],
+        skeletonComplete: true,
+        invalidated: false,
+      });
+      const filled = transcriptListRows({
+        window: ready,
+        rendered: near,
+        oldHistory: null,
+        splitLongTurns: true,
+      });
+      expect(
+        heldPresentation({
+          owner,
+          identity,
+          window: ready,
+          rows: filled,
+          rendered: near,
+          height: 900,
+        }),
+      ).toBeNull();
+    },
+  );
 });

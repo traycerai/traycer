@@ -19,6 +19,9 @@ export interface DrawnScreen {
   readonly stream: object | undefined;
   readonly rows: readonly Extract<TranscriptListRow, { kind: "hydrated" }>[];
   readonly anchor: string;
+  readonly anchorOrdinal: number;
+  readonly visibleIds: ReadonlySet<string>;
+  readonly atStart: boolean;
   readonly visibleCount: number;
   readonly tailId: string | undefined;
   readonly tailTime: number;
@@ -145,6 +148,13 @@ export function rememberDrawnScreen(input: Capture): void {
     stream: input.stream,
     rows: picture,
     anchor: rows[first].key,
+    anchorOrdinal: rows[first].ordinal ?? 0,
+    visibleIds: new Set(
+      rows
+        .slice(first, last + 1)
+        .flatMap((row) => (row.kind === "hydrated" ? [row.model.id] : [])),
+    ),
+    atStart: rows[begin].ordinal === 0,
     visibleCount: last - first + 1,
     tailId: tailModel?.id,
     tailTime: tailModel?.createdAt ?? 0,
@@ -202,6 +212,7 @@ export function retireDrawnRows(
     const seats = screen.seats.filter((seat) => !lost.has(seat.id));
     active.set(key, {
       ...screen,
+      visibleIds: new Set([...screen.visibleIds].filter((id) => !lost.has(id))),
       rows,
       seats,
       ids: new Set(rows.map((row) => row.model.id)),

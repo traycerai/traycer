@@ -40,11 +40,11 @@ function replacementStart(
   if (anchor >= 0) return Math.min(lastStart, anchor);
   const neighbour = rows.findIndex((row) =>
     row.kind === "hydrated"
-      ? screen.ids.has(row.model.id)
-      : screen.ids.has(row.key),
+      ? screen.visibleIds.has(row.model.id)
+      : screen.visibleIds.has(row.key),
   );
   if (neighbour >= 0) return Math.min(lastStart, neighbour);
-  const previous = screen.seats[0]?.ordinal ?? 0;
+  const previous = screen.anchorOrdinal;
   const at = rows.findIndex(
     (row) => row.ordinal !== null && row.ordinal >= previous,
   );
@@ -191,6 +191,6 @@ export function heldPresentation({
     rows: picture,
     demand,
     atEnd: screen.atEnd,
-    atStart: screen.seats[0]?.ordinal === 0,
+    atStart: screen.atStart,
   };
 }

@@ -223,7 +223,7 @@ function holdsDrawnScreen(
     return false;
   if (
     savedPlace?.mode === "free-scrolling"
-      ? !screen.seats.some(({ id }) => savedAnchorIsInRow(savedPlace, id))
+      ? ![...screen.visibleIds].some((id) => savedAnchorIsInRow(savedPlace, id))
       : !screen.atEnd
   )
     return false;

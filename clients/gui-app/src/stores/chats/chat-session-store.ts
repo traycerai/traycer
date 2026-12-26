@@ -4989,6 +4989,19 @@ function chatStoreStanding(
   };
 }
 
+// Process a completed index in the store, before a second reset can
+// overtake the renderer. Both snapshot and ordinary publications come here.
+function retireMissingScreenRows(window: TranscriptWindow): void {
+  if (window.skeletonComplete && !window.invalidated) {
+    retireDrawnRows(
+      window.screenScope,
+      (id) =>
+        replacementOrdinal(skeletonOrdinalByRowId(window.skeleton), id) ===
+          undefined || window.unavailableRowIds.includes(id),
+    );
+  }
+}
+
 function buildChatSessionStore(
   options: ChatSessionStoreOptions,
   shared: ChatStoreShared,
@@ -12646,6 +12659,7 @@ function buildChatSessionStore(
         >
       > | null,
     ): void => {
+      retireMissingScreenRows(window);
       const previousWindow = get().transcriptWindow;
       pruneFencedInterviewProgress(window);
       const records = hydratedRecords(window);
@@ -13442,6 +13456,7 @@ function buildChatSessionStore(
       proof: SnapshotProof | null,
       aux: Partial<ChatSessionState>,
     ): void => {
+      retireMissingScreenRows(window);
       if (!isTailHydrated(window)) {
         const records = hydratedRecords(window);
         noteQueueEditContent(records.messages, null);
@@ -13682,14 +13697,6 @@ function buildChatSessionStore(
         >
       > | null,
     ): void => {
-      if (window.skeletonComplete && !window.invalidated) {
-        retireDrawnRows(
-          window.screenScope,
-          (id) =>
-            replacementOrdinal(skeletonOrdinalByRowId(window.skeleton), id) ===
-              undefined || window.unavailableRowIds.includes(id),
-        );
-      }
       const deferred = deferredWindowedSnapshot;
       if (deferred === null || window.invalidated || !isTailHydrated(window)) {
         publishWindowedTranscript(window, provenance);
