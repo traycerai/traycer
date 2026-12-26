@@ -194,6 +194,35 @@ describe("the ends of the held messages", () => {
   });
 });
 
+describe("an end mark that goes", () => {
+  const BOTH_ENDS = heldFeedOf({
+    events: messages(4, 6),
+    older: "more",
+    newer: "more",
+  });
+
+  it.each([
+    { name: "Earlier messages", landed: { older: "end" as const } },
+    { name: "Later messages", landed: { newer: "end" as const } },
+  ])("hands the focus on $name to the slider", ({ name, landed }) => {
+    const bar = mountBar(BOTH_ENDS);
+    screen.getByRole("button", { name }).focus();
+
+    bar.show({ ...BOTH_ENDS, ...landed });
+
+    expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(document.activeElement).toBe(track());
+  });
+
+  it("takes no focus where it had none", () => {
+    const bar = mountBar(BOTH_ENDS);
+
+    bar.show({ ...BOTH_ENDS, older: "end", newer: "end" });
+
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
 describe("the playhead and time while messages load", () => {
   it("follow the asked position, not the shown one", () => {
     mountBar(

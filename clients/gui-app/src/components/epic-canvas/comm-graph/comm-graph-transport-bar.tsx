@@ -30,12 +30,14 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
@@ -161,6 +163,8 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   const isEmpty = bar.events.length === 0;
   const startDrag = useCallback(() => setDragged(current), [current]);
   const endDrag = useCallback(() => setDragged(null), []);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const focusTrack = useCallback(() => trackRef.current?.focus(), []);
 
   const { moveTo } = transport;
   const seekToFraction = useCallback(
@@ -208,11 +212,13 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
           testId="comm-graph-transport-earlier"
           icon={<ChevronFirstIcon />}
           onPress={transport.goToFirst}
+          onFocusLost={focusTrack}
         />
       )}
       <CommGraphTransportTrackArea
         transport={transport}
         bar={bar}
+        trackRef={trackRef}
         onSeekToFraction={seekToFraction}
         onDragStart={startDrag}
         onDragEnd={endDrag}
@@ -223,6 +229,7 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
           testId="comm-graph-transport-later"
           icon={<ChevronLastIcon />}
           onPress={transport.followLive}
+          onFocusLost={focusTrack}
         />
       )}
 
@@ -239,13 +246,27 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
   );
 }
 
-/** The mark of an end with more messages beyond it, which leads to them. */
+/**
+ * The mark of an end with more messages beyond it, which leads to them. It goes
+ * once they are held, and a person who pressed it by keyboard must not be left
+ * without a place in the bar.
+ */
 function CommGraphEndMark(props: {
   readonly label: string;
   readonly testId: string;
   readonly icon: ReactNode;
   readonly onPress: () => void;
+  readonly onFocusLost: () => void;
 }) {
+  const { onFocusLost } = props;
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    return () => {
+      // The button is still in the document here, and so still has its focus.
+      if (button !== null && document.activeElement === button) onFocusLost();
+    };
+  }, [onFocusLost]);
   return (
     <TooltipWrapper
       label={props.label}
@@ -254,6 +275,7 @@ function CommGraphEndMark(props: {
       align="center"
     >
       <Button
+        ref={buttonRef}
         type="button"
         size="icon-xs"
         variant="ghost"
@@ -272,6 +294,7 @@ function CommGraphEndMark(props: {
 interface CommGraphTransportTrackProps {
   readonly transport: CommGraphTransport;
   readonly bar: CommGraphBar;
+  readonly trackRef: RefObject<HTMLDivElement | null>;
   readonly onSeekToFraction: (fraction: number) => void;
   readonly onDragStart: () => void;
   readonly onDragEnd: () => void;
@@ -304,11 +327,11 @@ function CommGraphTransportTrackArea(props: CommGraphTransportTrackProps) {
 }
 
 function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
-  const { bar, onDragEnd, onDragStart, onSeekToFraction, transport } = props;
+  const { bar, onDragEnd, onDragStart, onSeekToFraction, trackRef, transport } =
+    props;
   const { events, markers, track } = bar;
   const playhead = commGraphPlayheadFraction(events, transport.cursor, track);
   const cursorIndex = commGraphCursorIndex(events, transport.cursor);
-  const trackRef = useRef<HTMLDivElement | null>(null);
 
   // THE HOVER IS WHERE THE POINTER IS, not which tick it was on. Rows landing
   // while history arrives rescale every tick, so a tick chosen at the last
@@ -334,7 +357,7 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
       if (element === null) return null;
       return measurePointerOnTrack(element, clientX);
     },
-    [],
+    [trackRef],
   );
 
   // A RESIZE MOVES THE TICKS UNDER A STILL POINTER. The fraction a hover was
@@ -358,7 +381,7 @@ function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [trackRef]);
 
   const handlePointerDown = useCallback(
     (event: PointerEvent<HTMLDivElement>) => {
