@@ -1,13 +1,23 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { epicCanvasKey } from "@/lib/persist";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import {
+  isCommGraphTileRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import {
   readCommGraphTimelineEpicState,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
 import { SPEC_A } from "./canvas-test-fixtures";
+
+// Wrapped, to count the tiles a change of the canvas looks at for a graph.
+vi.mock("@/stores/epics/canvas/types", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/stores/epics/canvas/types")>();
+  return { ...actual, isCommGraphTileRef: vi.fn(actual.isCommGraphTileRef) };
+});
 
 const EPIC = "epic-graph-steps";
 const CURSOR = { timestamp: 1_000, hostId: "host-a", id: 1 };
@@ -100,6 +110,31 @@ describe("steps that wait in a communication graph, on a tile close", () => {
     useEpicCanvasStore.getState().setActiveTab(graph.tabId);
     useEpicCanvasStore.getState().setActiveTab(spec.tabId);
 
+    expect(pendingSteps()).toEqual([-2]);
+  });
+
+  /** As a camera save does: the canvases are replaced, and no tile changes. */
+  function saveCamera(): void {
+    vi.mocked(isCommGraphTileRef).mockClear();
+    const { canvasByTabId } = useEpicCanvasStore.getState();
+    useEpicCanvasStore.setState({ canvasByTabId: { ...canvasByTabId } });
+  }
+
+  it("cost a camera save no look at the tiles while there are none", () => {
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+    openInNewTab(makeCommGraphTileRef(EPIC));
+
+    saveCamera();
+
+    expect(isCommGraphTileRef).not.toHaveBeenCalled();
+  });
+
+  it("have their graph looked for on a camera save", () => {
+    openInNewTab(makeCommGraphTileRef(EPIC));
+
+    saveCamera();
+
+    expect(isCommGraphTileRef).toHaveBeenCalled();
     expect(pendingSteps()).toEqual([-2]);
   });
 });

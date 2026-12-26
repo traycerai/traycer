@@ -258,6 +258,13 @@ export function dropCommGraphPendingSteps(epicId: string): void {
     .takeSteps(epicId, cursor, NO_COMM_GRAPH_STEPS);
 }
 
+/** The tasks in whose graph steps of the person's wait for messages. */
+export function commGraphEpicIdsWithPendingSteps(): ReadonlyArray<string> {
+  return Object.entries(useCommGraphTimelineStore.getState().stateByEpicId)
+    .filter(([, state]) => (state?.pendingSteps ?? []).length > 0)
+    .map(([epicId]) => epicId);
+}
+
 /**
  * Rebinds a held host-local cursor when cloud history becomes authoritative.
  * Equivalent rows keep their timeline position but gain the cloud eventId

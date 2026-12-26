@@ -90,7 +90,10 @@ import {
   useAnchoredDraftStore,
 } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
-import { dropCommGraphPendingSteps } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  commGraphEpicIdsWithPendingSteps,
+  dropCommGraphPendingSteps,
+} from "@/stores/epics/comm-graph-timeline-store";
 import { evictTileFindUi, resetFind } from "@/stores/tile-find/tile-find-store";
 import { promoteChatTabPersistenceToDurable } from "@/stores/chats/chat-tab-persistence-eviction";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
@@ -5329,9 +5332,16 @@ useEpicCanvasStore.subscribe((state, previous) => {
   ) {
     return;
   }
+  // This runs on every change of a canvas, a camera's among them, and to look
+  // for the open graphs goes through every tile. Few of them have steps waiting.
+  const waiting = commGraphEpicIdsWithPendingSteps();
+  if (waiting.length === 0) return;
   const open = openCommGraphEpicIds(state);
-  for (const epicId of openCommGraphEpicIds(previous)) {
-    if (!open.has(epicId)) dropCommGraphPendingSteps(epicId);
+  const shut = waiting.filter((epicId) => !open.has(epicId));
+  if (shut.length === 0) return;
+  const wasOpen = openCommGraphEpicIds(previous);
+  for (const epicId of shut) {
+    if (wasOpen.has(epicId)) dropCommGraphPendingSteps(epicId);
   }
 });
 
