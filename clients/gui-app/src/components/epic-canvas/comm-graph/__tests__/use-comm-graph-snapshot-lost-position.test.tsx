@@ -9,6 +9,7 @@ import type {
   HostCommunicationGraphCloudFeedEvent,
 } from "@traycer/protocol/host/epic/communication-graph";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useCommGraphComposition } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
@@ -100,6 +101,7 @@ async function openEmptyFeed() {
   const requests = captureSubscriptions();
   const view = renderHook(() => {
     const held = useCommGraphHeldFeed(EPIC, ["origin-a"], null);
+    useCommGraphPlayback(EPIC, held);
     return { held, transport: useCommGraphTransport(EPIC, held) };
   });
   await waitFor(() => expect(requests).toHaveLength(1));

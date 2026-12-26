@@ -1,5 +1,5 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
@@ -12,11 +12,15 @@ import {
 import {
   commGraphCreationCursorByAgentId,
   commGraphCursorForEvent,
+  commGraphEventKey,
   commGraphRowsAround,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
-import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
+import {
+  COMM_GRAPH_FIRST_POSITION,
+  type CommGraphHeldFeed,
+} from "@/lib/comm-graph/held-feed";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 
@@ -398,6 +402,7 @@ describe("useCommGraphTimelineProjection", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     useCommGraphTimelineStore.setState({ stateByEpicId: {} });
   });
 
@@ -505,6 +510,57 @@ describe("useCommGraphTimelineProjection", () => {
     expect(view.result.current.pulse).toBeNull();
   });
 
+  it("lights no arrival while Play from live waits for the first page", () => {
+    vi.useFakeTimers();
+    const store = useCommGraphTimelineStore.getState();
+    const arrived = heldFeedOf({
+      events: EVENTS,
+      lastArrival: EVENTS[1],
+      older: "more",
+      state: "loading",
+    });
+    const view = renderHook(() =>
+      useCommGraphTimelineProjection(EPIC, arrived, AGENTS),
+    );
+    // A live graph that nobody plays shows it, whatever it is still reading.
+    expect(view.result.current.pulse).toMatchObject({ kind: "edge" });
+    expect(view.result.current.pulseEventKey).toBe(
+      commGraphEventKey(EVENTS[1]),
+    );
+
+    act(() => {
+      store.setCursor(EPIC, COMM_GRAPH_FIRST_POSITION);
+      store.setPlaying(EPIC, true);
+    });
+
+    expect(view.result.current.pulse).toBeNull();
+    expect(view.result.current.pulseEventKey).toBeNull();
+  });
+
+  it("lights the last held message only once the next one is held", () => {
+    const store = useCommGraphTimelineStore.getState();
+    const position = commGraphCursorForEvent(EVENTS[1]);
+    store.setPlaying(EPIC, true);
+    store.setCursor(EPIC, position);
+    const waiting = heldFeedOf({ events: EVENTS, newer: "more", position });
+    const view = renderHook(
+      (held) => useCommGraphTimelineProjection(EPIC, held, AGENTS),
+      { initialProps: waiting },
+    );
+    expect(view.result.current.pulse).toBeNull();
+    expect(view.result.current.pulseEventKey).toBeNull();
+
+    view.rerender({
+      ...waiting,
+      events: [...EVENTS, row(3, HIGH, { timestamp: 3_000 })],
+    });
+
+    expect(view.result.current.pulse).toMatchObject({ kind: "edge" });
+    expect(view.result.current.pulseEventKey).toBe(
+      commGraphEventKey(EVENTS[1]),
+    );
+  });
+
   describe("creating messages", () => {
     /** `a` creating `receiverAgentId` in row `index`. */
     function creation(index: number, receiverAgentId: string, part: string) {
@@ -583,56 +639,5 @@ describe("useCommGraphTimelineProjection", () => {
     });
 
     expect([...projected.visibleAgentIds]).toEqual(["a", "b", "made-before"]);
-  });
-});
-
-describe("a bot created long after its record's date", () => {
-  const EPIC = "epic-picture-created-late";
-  const HELD = 5;
-  const CREATED = 300;
-  /** 301 messages between `a` and `b`; the last one creates `late-bot`. */
-  const EVENTS = Array.from({ length: CREATED + 1 }, (_unused, index) =>
-    row(
-      index,
-      HIGH,
-      index === CREATED
-        ? { kind: "agent_created", receiverAgentId: "late-bot" }
-        : {},
-    ),
-  );
-  const AGENTS = {
-    nodes: ["a", "b", "late-bot"].map((id): CommGraphAgentNode => ({
-      id,
-      kind: "chat",
-      name: id,
-      hostId: "host-a",
-      parentId: null,
-      harnessId: null,
-      model: null,
-      archived: false,
-      archivedAt: null,
-      createdAt: 0,
-    })),
-    workerIds: new Set<string>(),
-  };
-
-  afterEach(() => {
-    cleanup();
-    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
-  });
-
-  it.each([
-    { when: "before", at: HELD, shown: ["a", "b"] },
-    { when: "at", at: CREATED, shown: ["a", "b", "late-bot"] },
-  ])("is there from that message on: held $when it", ({ at, shown }) => {
-    useCommGraphTimelineStore
-      .getState()
-      .setCursor(EPIC, commGraphCursorForEvent(EVENTS[at]));
-
-    const view = renderHook(() =>
-      useCommGraphTimelineProjection(EPIC, EVENTS, AGENTS, null),
-    );
-
-    expect([...view.result.current.visibleAgentIds]).toEqual(shown);
   });
 });

@@ -25,6 +25,7 @@ import {
   numberedMessage,
   numberedMessages,
 } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
@@ -82,8 +83,14 @@ function playAt(speed: number) {
   return rendered;
 }
 
+/** The hooks of a tile that draws its bar, over `held`. */
+function useTileBar(held: CommGraphHeldFeed) {
+  useCommGraphPlayback(EPIC, held);
+  return useCommGraphTransport(EPIC, held);
+}
+
 /**
- * The hook over `feed`, with what is drawn following the asked position as soon
+ * The hooks over `feed`, with what is drawn following the asked position as soon
  * as that names a message.
  */
 function useTransportAsDrawn(feed: CommGraphHeldFeed) {
@@ -95,10 +102,10 @@ function useTransportAsDrawn(feed: CommGraphHeldFeed) {
       position: place === COMM_GRAPH_FIRST_POSITION ? feed.position : place,
     };
   }, [cursor, feed]);
-  return useCommGraphTransport(EPIC, held);
+  return useTileBar(held);
 }
 
-/** The hook over `held`, which `rerender` replaces. */
+/** The hooks over `held`, which `rerender` replaces. */
 function mountTransport(held: CommGraphHeldFeed) {
   return renderHook(useTransportAsDrawn, { initialProps: held });
 }
@@ -426,10 +433,9 @@ describe("comm-graph playback over a held part of the messages", () => {
 
   it("waits under a ready feed until it draws the asked position", () => {
     const drawn = heldFeedOf({ events: EVENTS, position: at(3) });
-    const { result, rerender } = renderHook(
-      (feed) => useCommGraphTransport(EPIC, feed),
-      { initialProps: drawn },
-    );
+    const { result, rerender } = renderHook(useTileBar, {
+      initialProps: drawn,
+    });
     act(() => result.current.moveTo(at(5)));
     act(() => result.current.togglePlay());
 
@@ -503,6 +509,23 @@ describe("the comm-graph first position", () => {
     rerender(START);
 
     expect(asked()).toEqual(at(9));
+  });
+
+  it("waits for the feed to be opened, though it has later messages already", () => {
+    const { result, rerender } = mountTransport(MIDDLE);
+    act(() => result.current.goToFirst());
+
+    rerender(
+      heldFeedOf({
+        events: EVENTS.slice(3, 6),
+        opened: false,
+        state: "loading",
+      }),
+    );
+    expect(asked()).toBe(COMM_GRAPH_FIRST_POSITION);
+
+    rerender(START);
+    expect(asked()).toEqual(at(1));
   });
 
   it("keeps a person on that message when a late one sorts before it", () => {
@@ -609,6 +632,62 @@ describe("comm-graph steps that wait for messages", () => {
     expect(asked()).toEqual(to);
   });
 
+  it("takes the steps pressed before the graph was unmounted, once the next one has messages", () => {
+    const first = mountTransport(MIDDLE);
+    act(() => first.result.current.moveTo(null));
+    act(() => first.result.current.stepBackward());
+    first.unmount();
+
+    const { rerender } = mountTransport(
+      heldFeedOf({ state: "loading", opened: false }),
+    );
+    expect(asked()).toBeNull();
+    rerender(NEWEST);
+
+    expect(asked()).toEqual(at(12));
+  });
+
+  /** Home asked for and playing, with a step on waiting. */
+  function playFromHome() {
+    const view = mountTransport(MIDDLE);
+    act(() => view.result.current.goToFirst());
+    act(() => view.result.current.stepForward());
+    act(() => view.result.current.togglePlay());
+    return view;
+  }
+
+  const playing = () => readCommGraphTimelineEpicState(EPIC).playing;
+  const pending = () => readCommGraphTimelineEpicState(EPIC).pendingSteps;
+
+  it("goes live and stops when the task turns out to have no message", () => {
+    const { rerender } = playFromHome();
+    const jumpsBefore = jumps();
+
+    rerender(heldFeedOf({}));
+
+    expect(asked()).toBeNull();
+    expect(playing()).toBe(false);
+    expect(pending()).toEqual([]);
+    expect(jumps()).toBe(jumpsBefore);
+  });
+
+  it.each([
+    { feed: "still loading", empty: heldFeedOf({ state: "loading" }) },
+    { feed: "with older messages", empty: heldFeedOf({ older: "more" }) },
+    { feed: "with newer messages", empty: heldFeedOf({ newer: "more" }) },
+  ])(
+    "keeps asking for the first message of an empty feed $feed",
+    ({ empty }) => {
+      const { rerender } = playFromHome();
+
+      rerender(empty);
+
+      expect(asked()).toBe(COMM_GRAPH_FIRST_POSITION);
+      expect(playing()).toBe(true);
+      expect(pending()).toEqual([1]);
+    },
+  );
+
   const LOADING = { ...MIDDLE, state: "loading" as const };
 
   it.each(["failed", "unsupported", "unavailable"] as const)(
@@ -654,6 +733,29 @@ describe("comm-graph steps that wait for messages", () => {
 
     expect(asked()).toEqual(at(7));
   });
+
+  it.each([
+    { pressed: "before", first: "still there", rows: EVENTS },
+    { pressed: "after", first: "still there", rows: EVENTS },
+    { pressed: "before", first: "deleted meanwhile", rows: EVENTS.slice(1) },
+    { pressed: "after", first: "deleted meanwhile", rows: EVENTS.slice(1) },
+  ])(
+    "ends on the second message for Left then Right pressed $pressed the older page lands, the first one $first",
+    ({ pressed, rows }) => {
+      const { result, rerender } = mountTransport(
+        heldFeedOf({ events: EVENTS, older: "more" }),
+      );
+      act(() => result.current.moveTo(at(1)));
+      const land = () => rerender(heldFeedOf({ events: rows }));
+      if (pressed === "after") land();
+
+      act(() => result.current.stepBackward());
+      act(() => result.current.stepForward());
+      if (pressed === "before") land();
+
+      expect(asked()).toEqual(at(2));
+    },
+  );
 
   it("counts a step taken late as one jump", () => {
     const { result, rerender } = mountTransport(MIDDLE);

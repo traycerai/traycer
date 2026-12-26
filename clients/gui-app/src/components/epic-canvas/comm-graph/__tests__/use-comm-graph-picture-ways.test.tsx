@@ -71,6 +71,7 @@ import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/hos
 import { CommGraphCanvas } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import type { CommGraphAgentFlowNode } from "@/components/epic-canvas/comm-graph/comm-graph-agent-node";
 import type { CommGraphFlowEdge } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import {
   useCommGraphTransport,
   type CommGraphTransport,
@@ -626,6 +627,12 @@ interface Tile {
   readonly unmount: () => void;
 }
 
+/** The hooks of a tile that draws its bar. */
+function useTileBar(held: CommGraphHeldFeed): CommGraphTransport {
+  useCommGraphPlayback(EPIC, held);
+  return useCommGraphTransport(EPIC, held);
+}
+
 /** The transport over the feed, and both canvases drawn from its picture. */
 function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
   const syncs = vi.spyOn(OfficeScene.prototype, "sync");
@@ -641,7 +648,7 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
       () => feed.manager.getSnapshot(),
     );
     const held = useHeldWhole(snapshot.events, snapshot.lastArrival);
-    const transport = useCommGraphTransport(EPIC, held);
+    const transport = useTileBar(held);
     const projection = useCommGraphTimelineProjection(EPIC, held, FEED_AGENTS);
     const [view] = useState(() => ({
       ...DEFAULT_COMM_GRAPH_VIEW,

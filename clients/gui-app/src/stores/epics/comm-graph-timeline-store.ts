@@ -15,8 +15,8 @@
  * A fresh load starts live, which is also the product default.
  *
  * Playback TIMING is not here. This store holds where the cursor is, not who is
- * moving it: the on-canvas transport owns the tick (it owns the controls), so
- * `playing` is an intent any reader can observe while exactly one advances it.
+ * moving it: the tile owns the tick (`use-comm-graph-playback.ts`), so `playing`
+ * is an intent any reader can observe while exactly one advances it.
  */
 import { create } from "zustand";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
@@ -25,6 +25,11 @@ import {
   commGraphCursorMatchesEvent,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
+import {
+  NO_COMM_GRAPH_STEPS,
+  type CommGraphStepRuns,
+} from "@/lib/comm-graph/comm-graph-transport";
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
 
 /**
  * Playback speeds, in the order the control cycles them. Event-paced, not
@@ -56,6 +61,12 @@ const DEFAULT_SPEED = 1;
 export interface CommGraphTimelineEpicState {
   /** `null` = live: the cursor tracks the newest row as rows arrive. */
   readonly cursor: CommGraphTimeCursor | null;
+  /**
+   * The person's steps from `cursor` that wait for messages. They are here, and
+   * not with the graph's bar, because an open graph is unmounted while other
+   * tabs of its pane are in use. Any other move of the cursor drops them.
+   */
+  readonly pendingSteps: CommGraphStepRuns;
   readonly playing: boolean;
   readonly speed: number;
   /**
@@ -75,6 +86,7 @@ export interface CommGraphTimelineEpicState {
 
 const DEFAULT_EPIC_STATE: CommGraphTimelineEpicState = {
   cursor: null,
+  pendingSteps: NO_COMM_GRAPH_STEPS,
   playing: false,
   speed: DEFAULT_SPEED,
   returnCursor: null,
@@ -89,10 +101,27 @@ interface CommGraphTimelineStore {
     epicId: string,
     cursor: CommGraphTimeCursor | null,
   ) => void;
-  /** `setCursor` for a move the person made themselves - see `jumps`. */
+  /**
+   * `setCursor` for a move the person made themselves - see `jumps`. Asking for
+   * the same position again still drops the steps that wait there.
+   */
   readonly jumpToCursor: (
     epicId: string,
     cursor: CommGraphTimeCursor | null,
+  ) => void;
+  /** The person's steps: taken as far as `cursor`, and the rest waiting there. */
+  readonly takeSteps: (
+    epicId: string,
+    cursor: CommGraphTimeCursor | null,
+    pendingSteps: CommGraphStepRuns,
+  ) => void;
+  /**
+   * Puts the first message's own place where the first position is asked for,
+   * which is the same position: steps go on waiting there.
+   */
+  readonly resolveFirstPosition: (
+    epicId: string,
+    first: CommGraphTimeCursor,
   ) => void;
   readonly setPlaying: (epicId: string, playing: boolean) => void;
   readonly setReturnCursor: (
@@ -133,14 +162,31 @@ export const useCommGraphTimelineStore = create<CommGraphTimelineStore>(
 
       setCursor: (epicId, cursor) =>
         patch(epicId, (current) =>
-          current.cursor === cursor ? null : { ...current, cursor },
+          current.cursor === cursor
+            ? null
+            : { ...current, cursor, pendingSteps: NO_COMM_GRAPH_STEPS },
         ),
 
       jumpToCursor: (epicId, cursor) =>
+        get().takeSteps(epicId, cursor, NO_COMM_GRAPH_STEPS),
+
+      takeSteps: (epicId, cursor, pendingSteps) =>
+        patch(epicId, (current) => {
+          const hasMoved = current.cursor !== cursor;
+          if (!hasMoved && current.pendingSteps === pendingSteps) return null;
+          return {
+            ...current,
+            cursor,
+            pendingSteps,
+            jumps: hasMoved ? current.jumps + 1 : current.jumps,
+          };
+        }),
+
+      resolveFirstPosition: (epicId, first) =>
         patch(epicId, (current) =>
-          current.cursor === cursor
-            ? null
-            : { ...current, cursor, jumps: current.jumps + 1 },
+          current.cursor === COMM_GRAPH_FIRST_POSITION
+            ? { ...current, cursor: first }
+            : null,
         ),
 
       setPlaying: (epicId, playing) =>
@@ -206,6 +252,17 @@ export function returnCommGraphToLive(epicId: string): void {
   const store = useCommGraphTimelineStore.getState();
   store.setPlaying(epicId, false);
   store.setCursor(epicId, null);
+}
+
+/**
+ * For a graph that was closed: its cursor stays for the next one, but steps
+ * pressed in it must not move that one.
+ */
+export function dropCommGraphPendingSteps(epicId: string): void {
+  const { cursor } = readCommGraphTimelineEpicState(epicId);
+  useCommGraphTimelineStore
+    .getState()
+    .takeSteps(epicId, cursor, NO_COMM_GRAPH_STEPS);
 }
 
 /**

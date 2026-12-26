@@ -42,10 +42,14 @@ import { CommGraphViewModeToggle } from "@/components/epic-canvas/comm-graph/com
 import { useCommGraphAgents } from "@/components/epic-canvas/comm-graph/use-comm-graph-agents";
 import { useCommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
-import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
+import {
+  CommGraphNotice,
+  CommGraphNoticeFrame,
+} from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import {
   createCommGraphFindAdapter,
   type CommGraphFindRenderer,
@@ -272,13 +276,14 @@ function EmptyCommGraph(props: {
   useRegisterTileFindAdapter(findAdapter);
 
   return (
-    <div className="relative flex h-full w-full items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
-      <p data-testid="comm-graph-empty">
-        No agents in this task yet. The communication graph fills in as agents
-        are created and start talking to each other.
-      </p>
-      {props.notice}
-    </div>
+    <CommGraphNoticeFrame notice={props.notice}>
+      <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-ui-sm text-muted-foreground">
+        <p data-testid="comm-graph-empty">
+          No agents in this task yet. The communication graph fills in as agents
+          are created and start talking to each other.
+        </p>
+      </div>
+    </CommGraphNoticeFrame>
   );
 }
 
@@ -300,6 +305,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
   // `useTabHostId()`: this tile's own binding is the inert placeholder.
   const tabHostId = useEpicSessionHostId();
   const held = useCommGraphHeldFeed(node.epicId, hostIds, tabHostId);
+  useCommGraphPlayback(node.epicId, held);
   const projection = useCommGraphTimelineProjection(node.epicId, held, {
     nodes: epicAgents,
     namedOnlyIds: workerIds,

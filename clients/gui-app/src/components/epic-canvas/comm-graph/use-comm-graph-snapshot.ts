@@ -344,7 +344,10 @@ export function useCommGraphComposition(
     cursor !== null &&
     commGraphRowsAround(
       snapshot.events,
-      commGraphKnownPlace({ events: snapshot.events, older: "end" }, cursor),
+      commGraphKnownPlace(
+        { events: snapshot.events, older: "end", opened: true },
+        cursor,
+      ),
     ).after === 0;
   useEffect(() => {
     if (!lost) return;

@@ -64,6 +64,7 @@ import {
   CommGraphEdgeView,
   type CommGraphFlowEdge,
 } from "@/components/epic-canvas/comm-graph/comm-graph-edge";
+import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
 import { useCommGraphOpenAgentById } from "@/components/epic-canvas/comm-graph/use-comm-graph-open-agent-by-id";
@@ -194,8 +195,8 @@ export interface CommGraphCanvasProps {
    */
   readonly modeToggle: ReactNode;
   /**
-   * What keeps the asked position from being drawn, over the canvas area for the
-   * same reason the toggle is.
+   * What keeps the asked position from being drawn. Each renderer places it on
+   * its canvas area, for the same reason as the toggle.
    */
   readonly notice: ReactNode;
   readonly view: CommGraphTileViewState;
@@ -707,78 +708,79 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
       className="flex h-full min-h-0 w-full min-w-0"
       data-history-gesture-owner=""
     >
-      <div
-        ref={canvasRef}
-        // `relative` so the mode toggle floats over the graph rather than over
-        // a detail panel, which is this element's sibling.
-        className="relative min-h-0 min-w-0 flex-1"
-        data-testid="comm-graph-canvas"
-        onPointerDownCapture={stopAutoPan}
-        onWheelCapture={stopAutoPan}
-      >
-        <ReactFlow
-          nodes={[...nodes]}
-          edges={[...edges]}
-          nodeTypes={NODE_TYPES}
-          edgeTypes={EDGE_TYPES}
-          // The tile's view carries a `mode` React Flow has no use for, so the
-          // viewport is handed over as its own three fields.
-          defaultViewport={{ x: view.x, y: view.y, zoom: view.zoom }}
-          // A neutral schema viewport means this graph has never been framed by
-          // the user. Let React Flow derive its first viewport from every node;
-          // a persisted pan/zoom still restores exactly as the user left it.
-          fitView={isDefaultCommGraphView(view)}
-          minZoom={COMM_GRAPH_MIN_ZOOM}
-          onInit={setFlowInstance}
-          onMoveStart={handleMoveStart}
-          onMoveEnd={handleMoveEnd}
-          // REQUIRED, and not merely as a tidier click path. React Flow's
-          // `NodeWrapper` computes
-          //   hasPointerEvents = isSelectable || isDraggable || onClick || …
-          // and writes `pointerEvents: 'none'` on `.react-flow__node` when it is
-          // false. With `elementsSelectable={false}` and `draggable: false` and
-          // no `onNodeClick`, every node was pointer-inert in a real browser -
-          // the node's own <button> never saw a click at all. jsdom does not
-          // implement CSS pointer-events, so `fireEvent.click` on that button
-          // passed the whole time. Deleting this prop silently breaks the
-          // feature again; the node-wrapper test is what guards it.
-          onNodeClick={handleNodeClick}
-          // REQUIRED, like `onNodeClick`: without it every edge <g> is
-          // pointer-inert - see `commGraphEdgeInteraction`, which builds this
-          // and the per-edge half together for that reason.
-          onEdgeClick={onEdgeClick}
-          nodesDraggable={false}
-          nodesConnectable={false}
-          // The node wrapper would otherwise take `tabIndex=0` and be a DEAD tab
-          // stop: its keydown handler only drives React Flow's own selection,
-          // which `elementsSelectable={false}` already rules out, so every agent
-          // would cost two Tabs to reach - one for a wrapper that does nothing,
-          // one for the real button inside it. Turning this off drops the
-          // wrapper's `tabIndex`, `onKeyDown`, `onFocus` and `group` role and
-          // leaves our own <button> as the single focus target. It cannot
-          // re-inert the node: `hasPointerEvents` is a function of `onClick`,
-          // not of `isFocusable`.
-          //
-          // `edgesFocusable` stays ON deliberately: an edge has no inner
-          // control, so its wrapper is the only keyboard route to the pair
-          // panel, and it earns the stop by carrying a real key handler.
-          nodesFocusable={false}
-          // Kept OFF deliberately, and it does not gate the click: React Flow
-          // gates only its INTERNAL selection (`handleNodeClick`) on
-          // `isSelectable`, then calls the user's `onClick(event, node)`
-          // unconditionally. So we get clicks without selection outlines or
-          // box-select.
-          elementsSelectable={false}
-          proOptions={PRO_OPTIONS}
-          colorMode={resolvedTheme}
-          aria-label="Communication graph"
+      <CommGraphNoticeFrame notice={notice}>
+        <div
+          ref={canvasRef}
+          // `relative` so the mode toggle floats over the graph rather than over
+          // a detail panel, which is this element's sibling.
+          className="relative min-h-0 min-w-0 flex-1"
+          data-testid="comm-graph-canvas"
+          onPointerDownCapture={stopAutoPan}
+          onWheelCapture={stopAutoPan}
         >
-          <Background />
-          <Controls showInteractive={false} />
-        </ReactFlow>
-        {modeToggle}
-        {notice}
-      </div>
+          <ReactFlow
+            nodes={[...nodes]}
+            edges={[...edges]}
+            nodeTypes={NODE_TYPES}
+            edgeTypes={EDGE_TYPES}
+            // The tile's view carries a `mode` React Flow has no use for, so the
+            // viewport is handed over as its own three fields.
+            defaultViewport={{ x: view.x, y: view.y, zoom: view.zoom }}
+            // A neutral schema viewport means this graph has never been framed by
+            // the user. Let React Flow derive its first viewport from every node;
+            // a persisted pan/zoom still restores exactly as the user left it.
+            fitView={isDefaultCommGraphView(view)}
+            minZoom={COMM_GRAPH_MIN_ZOOM}
+            onInit={setFlowInstance}
+            onMoveStart={handleMoveStart}
+            onMoveEnd={handleMoveEnd}
+            // REQUIRED, and not merely as a tidier click path. React Flow's
+            // `NodeWrapper` computes
+            //   hasPointerEvents = isSelectable || isDraggable || onClick || …
+            // and writes `pointerEvents: 'none'` on `.react-flow__node` when it is
+            // false. With `elementsSelectable={false}` and `draggable: false` and
+            // no `onNodeClick`, every node was pointer-inert in a real browser -
+            // the node's own <button> never saw a click at all. jsdom does not
+            // implement CSS pointer-events, so `fireEvent.click` on that button
+            // passed the whole time. Deleting this prop silently breaks the
+            // feature again; the node-wrapper test is what guards it.
+            onNodeClick={handleNodeClick}
+            // REQUIRED, like `onNodeClick`: without it every edge <g> is
+            // pointer-inert - see `commGraphEdgeInteraction`, which builds this
+            // and the per-edge half together for that reason.
+            onEdgeClick={onEdgeClick}
+            nodesDraggable={false}
+            nodesConnectable={false}
+            // The node wrapper would otherwise take `tabIndex=0` and be a DEAD tab
+            // stop: its keydown handler only drives React Flow's own selection,
+            // which `elementsSelectable={false}` already rules out, so every agent
+            // would cost two Tabs to reach - one for a wrapper that does nothing,
+            // one for the real button inside it. Turning this off drops the
+            // wrapper's `tabIndex`, `onKeyDown`, `onFocus` and `group` role and
+            // leaves our own <button> as the single focus target. It cannot
+            // re-inert the node: `hasPointerEvents` is a function of `onClick`,
+            // not of `isFocusable`.
+            //
+            // `edgesFocusable` stays ON deliberately: an edge has no inner
+            // control, so its wrapper is the only keyboard route to the pair
+            // panel, and it earns the stop by carrying a real key handler.
+            nodesFocusable={false}
+            // Kept OFF deliberately, and it does not gate the click: React Flow
+            // gates only its INTERNAL selection (`handleNodeClick`) on
+            // `isSelectable`, then calls the user's `onClick(event, node)`
+            // unconditionally. So we get clicks without selection outlines or
+            // box-select.
+            elementsSelectable={false}
+            proOptions={PRO_OPTIONS}
+            colorMode={resolvedTheme}
+            aria-label="Communication graph"
+          >
+            <Background />
+            <Controls showInteractive={false} />
+          </ReactFlow>
+          {modeToggle}
+        </div>
+      </CommGraphNoticeFrame>
       {selectedPair === null ? null : (
         <CommGraphThreadPanel
           key={selectedPair.id}

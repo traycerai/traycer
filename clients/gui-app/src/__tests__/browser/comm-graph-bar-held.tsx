@@ -1,10 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { CommGraphNotice } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
-import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
+import {
+  COMM_GRAPH_FIRST_POSITION,
+  type CommGraphHeldFeed,
+} from "@/lib/comm-graph/held-feed";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { numberedMessages } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
@@ -15,42 +18,22 @@ import "@/index.css";
  * THE TRANSPORT BAR OVER PART OF A LOG, in real Chrome: the real
  * `CommGraphTransportBar` over a held feed of the messages `from` to `to` of a
  * numbered log, drawn at the store's cursor. The buttons change the feed as
- * pages and messages do. `?width=` sets the width of the bar in pixels.
- *
- * `?notice=` adds the real `CommGraphNotice` of a feed that failed, over a
- * canvas that many pixels wide.
+ * pages and messages do. `?width=` sets the width of the bar in pixels, and
+ * `?font=` the interface font size.
  */
 
 const EPIC = "comm-graph-bar-held-epic";
 /** A page, and the messages held at first: 11 to 20. */
 const PAGE = 10;
 
-/** The notice after a failure, over a canvas that clips as the graph's does. */
-function FailedNotice(props: { readonly width: number }): ReactNode {
-  const [retries, setRetries] = useState(0);
-  return (
-    <>
-      <div
-        data-testid="notice-canvas"
-        className="relative h-40 overflow-hidden"
-        style={{ width: props.width }}
-      >
-        <CommGraphNotice
-          epicId={EPIC}
-          held={heldFeedOf({
-            state: "failed",
-            retry: () => setRetries((count) => count + 1),
-          })}
-        />
-      </div>
-      <output aria-label="Retries">{retries}</output>
-    </>
-  );
+/** The bar with what a tile mounts beside it. */
+function TileBar(props: { readonly held: CommGraphHeldFeed }): ReactNode {
+  useCommGraphPlayback(EPIC, props.held);
+  return <CommGraphTransportBar epicId={EPIC} held={props.held} />;
 }
 
 export function CommGraphBarHeldFixture(props: {
   readonly width: number;
-  readonly noticeWidth: number | null;
 }): ReactNode {
   const [held, setHeld] = useState({ from: 11, to: 20, total: 30 });
   const cursor = useCommGraphCursor(EPIC);
@@ -109,23 +92,18 @@ export function CommGraphBarHeldFixture(props: {
         <output aria-label="Asked for">{asked()}</output>
       </div>
       <div style={{ width: props.width }}>
-        <CommGraphTransportBar epicId={EPIC} held={feed} />
+        <TileBar held={feed} />
       </div>
-      {props.noticeWidth === null ? null : (
-        <FailedNotice width={props.noticeWidth} />
-      )}
     </TooltipProvider>
   );
 }
 
 const query = new URLSearchParams(window.location.search);
 const width = query.get("width");
-const noticeWidth = query.get("notice");
+const font = query.get("font");
+if (font !== null) document.documentElement.style.fontSize = `${font}px`;
 const container = document.getElementById("root");
 if (container === null) throw new Error("no #root");
 createRoot(container).render(
-  <CommGraphBarHeldFixture
-    width={width === null ? 800 : Number(width)}
-    noticeWidth={noticeWidth === null ? null : Number(noticeWidth)}
-  />,
+  <CommGraphBarHeldFixture width={width === null ? 800 : Number(width)} />,
 );

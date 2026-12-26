@@ -101,6 +101,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -119,13 +120,16 @@ import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
   useCommGraphTimelineStore,
+  readCommGraphTimelineEpicState,
 } from "@/stores/epics/comm-graph-timeline-store";
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
 import type { CommGraphSubscriptionHandlers } from "@/lib/comm-graph/comm-graph-subscription";
 import type {
   CommGraphCloudSubscriptionHandlers,
   CommGraphCloudSubscriptionRequest,
 } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { uiQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   chatTranscriptJumpKey,
@@ -1603,9 +1607,17 @@ describe("comm-graph transport", () => {
     // a long replay unwatchable. Walking the whole cycle is what makes this a
     // test of the control rather than of its first step.
     await renderWithEvents(2);
-    const readSpeed = (): string =>
-      screen.getByTestId("comm-graph-transport-speed").textContent;
-    expect(readSpeed()).toBe("1×");
+    // What a screen reader hears, and the label a person sees: the button also
+    // holds its longest label, hidden, to keep one width.
+    const expectSpeed = (speed: number): void => {
+      const button = screen.getByRole("button", {
+        name: `Playback speed ${speed}x`,
+      });
+      expect(
+        within(button).getByText(`${speed}×`, { ignore: "[aria-hidden]" }),
+      ).toBeDefined();
+    };
+    expectSpeed(1);
 
     // From 1x forwards, wrapping, until it comes back: the label at every rung
     // has to be that rung, in the ladder's own order.
@@ -1617,12 +1629,10 @@ describe("comm-graph transport", () => {
           (from + step) % COMM_GRAPH_PLAYBACK_SPEEDS.length
         ];
       fireEvent.click(screen.getByTestId("comm-graph-transport-speed"));
-      await waitFor(() => {
-        expect(readSpeed()).toBe(`${expected}×`);
-      });
+      await waitFor(() => expectSpeed(expected));
     }
     // A full cycle is a round trip, not a dead end at the top.
-    expect(readSpeed()).toBe("1×");
+    expectSpeed(1);
   });
 
   it("offers a rung fast enough to replay a long session", () => {
@@ -1631,6 +1641,31 @@ describe("comm-graph transport", () => {
     // ladder rather than through the control, because getting there is what
     // the case above is for.
     expect(Math.max(...COMM_GRAPH_PLAYBACK_SPEEDS)).toBeGreaterThanOrEqual(32);
+  });
+
+  it("takes an asked start on an emptied log to live though it draws no bar", async () => {
+    harness.teardown();
+    // A task with neither agents nor messages has no bar. No agent's computer
+    // can relay its messages then, only one the directory lists.
+    harness.install({ ...SEED, chats: [] }, "owner");
+    queryClient.setQueryData(uiQueryKeys.hostPickerMissing(), [
+      hostDirectoryMock.findById(HOST_A),
+    ]);
+    const store = useCommGraphTimelineStore.getState();
+    store.takeSteps(EPIC_ID, COMM_GRAPH_FIRST_POSITION, [1]);
+    store.setPlaying(EPIC_ID, true);
+    await renderTile();
+
+    deliverSnapshot([]);
+
+    await waitFor(() => {
+      expect(readCommGraphTimelineEpicState(EPIC_ID)).toMatchObject({
+        cursor: null,
+        playing: false,
+        pendingSteps: [],
+      });
+    });
+    expect(screen.queryByTestId("comm-graph-transport")).toBeNull();
   });
 
   it("offers no play control for an epic with nothing captured", async () => {

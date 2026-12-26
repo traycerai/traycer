@@ -10,11 +10,13 @@ import {
   commGraphPlaybackPace,
   commGraphPlayheadFraction,
   commGraphStep,
+  commGraphStepsWith,
   commGraphTrackFraction,
   commGraphTransportMarkers,
   commGraphTransportTrack,
   commGraphWalk,
   MIN_TICK_MS,
+  NO_COMM_GRAPH_STEPS,
   type CommGraphHeldRows,
   type CommGraphTransportTrack,
 } from "@/lib/comm-graph/comm-graph-transport";
@@ -437,9 +439,9 @@ describe("commGraphPlaybackPace", () => {
 /** `events` held with nothing beyond either end, unless `ends` says so. */
 function held(
   events: ReadonlyArray<CommGraphEvent>,
-  ends: Partial<Pick<CommGraphHeldRows, "older" | "newer">>,
+  ends: Partial<Pick<CommGraphHeldRows, "older" | "newer" | "opened">>,
 ): CommGraphHeldRows {
-  return { events, older: "end", newer: "end", ...ends };
+  return { events, older: "end", newer: "end", opened: true, ...ends };
 }
 
 describe("commGraphMoveToFraction", () => {
@@ -576,28 +578,61 @@ describe("commGraphStep", () => {
   });
 });
 
+describe("commGraphStepsWith", () => {
+  it("adds up presses one way and keeps opposite ones apart", () => {
+    const presses = [-1, -1, 1, 1, -1] as const;
+
+    expect(presses.reduce(commGraphStepsWith, NO_COMM_GRAPH_STEPS)).toEqual([
+      -2, 2, -1,
+    ]);
+  });
+});
+
 describe("commGraphWalk", () => {
   function at(index: number) {
     return commGraphCursorForEvent(EVENTS[index]);
   }
 
   it.each([
-    { walk: "several steps on", from: at(0), steps: 2, to: at(2) },
-    { walk: "several steps back from live", from: null, steps: -2, to: at(1) },
-    { walk: "on past live", from: at(1), steps: 5, to: null },
-    { walk: "back past the first message", from: at(1), steps: -5, to: at(0) },
+    { walk: "several steps on", from: at(0), steps: [2], to: at(2) },
+    {
+      walk: "several steps back from live",
+      from: null,
+      steps: [-2],
+      to: at(1),
+    },
+    { walk: "on past live", from: at(1), steps: [5], to: null },
+    {
+      walk: "back past the first message",
+      from: at(1),
+      steps: [-5],
+      to: at(0),
+    },
+    {
+      walk: "past the first message and on",
+      from: at(0),
+      steps: [-1, 1],
+      to: at(1),
+    },
+    { walk: "past live and back", from: at(1), steps: [5, -1], to: at(2) },
   ])("takes $walk, leaving none waiting", ({ from, steps, to }) => {
     expect(commGraphWalk(held(EVENTS, {}), from, steps)).toEqual({
       to,
-      waiting: 0,
+      waiting: [],
     });
   });
 
   it.each([
-    { ends: { newer: "more" as const }, steps: 3, to: at(2), waiting: 2 },
-    { ends: { older: "more" as const }, steps: -3, to: at(0), waiting: -2 },
+    { ends: { newer: "more" as const }, steps: [3], to: at(2), waiting: [2] },
+    { ends: { older: "more" as const }, steps: [-3], to: at(0), waiting: [-2] },
+    {
+      ends: { older: "more" as const },
+      steps: [-2, 1],
+      to: at(0),
+      waiting: [-1, 1],
+    },
   ])(
-    "takes what it can of $steps steps and leaves $waiting waiting",
+    "takes what it can of $steps and leaves $waiting waiting",
     ({ ends, steps, to, waiting }) => {
       expect(commGraphWalk(held(EVENTS, ends), at(1), steps)).toEqual({
         to,
