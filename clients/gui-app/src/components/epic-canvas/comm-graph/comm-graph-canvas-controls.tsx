@@ -72,14 +72,16 @@ export function CommGraphCanvasControls(props: {
   const buttonsRef = useRef<HTMLDivElement | null>(null);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   // The button with the focus can go with the room it had. No blur is reported
-  // for that, so the focus still counts as here.
+  // for that, so the focus still counts as here. A disabled one takes none: at
+  // the limit of the zoom the next one has it.
   const hasFocusRef = useRef(false);
   useLayoutEffect(() => {
     if (!hasFocusRef.current || document.activeElement !== document.body) {
       return;
     }
     const button =
-      moreRef.current ?? buttonsRef.current?.querySelector("button");
+      moreRef.current ??
+      buttonsRef.current?.querySelector<HTMLButtonElement>("button:enabled");
     button?.focus({ preventScroll: true });
   }, [hasMenu]);
 

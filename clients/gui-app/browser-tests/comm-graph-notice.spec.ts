@@ -2113,6 +2113,34 @@ test.describe("the focus on a zoom button as its room goes and comes", () => {
       await expect(zoomIn).toBeFocused();
     });
   }
+
+  for (const { limit, spent, other } of [
+    { limit: "most", spent: /^zoom in$/i, other: /^zoom out$/i },
+    { limit: "least", spent: /^zoom out$/i, other: /^zoom in$/i },
+  ]) {
+    test(`goes to More in the graph at its ${limit} zoom, and back to the one that still works`, async ({
+      page,
+    }) => {
+      await openPage(page, "mode=graph&width=600&height=500&font=16");
+      const atLimit = page.getByRole("button", { name: spent });
+      const working = page.getByRole("button", { name: other });
+      await tabTo(page, atLimit);
+      // More presses than lie between the two limits.
+      for (let press = 0; press < 30; press += 1) {
+        if (await atLimit.isDisabled()) break;
+        await page.keyboard.press("Enter");
+      }
+      await expect(atLimit).toBeDisabled();
+      await working.focus();
+
+      await setTileSize(page, 600, 90);
+      await expect(page.getByTestId("comm-graph-more")).toBeFocused();
+      await setTileSize(page, 600, 500);
+
+      await expect(atLimit).toBeDisabled();
+      await expect(working).toBeFocused();
+    });
+  }
 });
 
 test("a time reached by a press on the track is whole in a 244px tile in a wide font", async ({
