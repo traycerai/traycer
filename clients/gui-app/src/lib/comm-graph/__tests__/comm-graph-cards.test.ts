@@ -308,7 +308,7 @@ describe("commGraphCardAgents", () => {
         archived: true,
         archivedAt: 50,
         createdAt: 1,
-        cardKind: "agent",
+        card: { kind: "agent", ownerUserId: "user-1" },
       },
       {
         id: "titled",
@@ -321,7 +321,7 @@ describe("commGraphCardAgents", () => {
         archived: false,
         archivedAt: null,
         createdAt: 2,
-        cardKind: null,
+        card: { kind: null, ownerUserId: "user-1" },
       },
     ]);
   });
@@ -384,14 +384,30 @@ describe("commGraphCardAgents", () => {
       ],
       parentId: "card-bot",
     },
-    {
-      what: "two threads that name each other give an answer",
-      entries: [thread("child", "other"), thread("other", "child")],
-      parentId: "other",
-    },
   ])("finds the parent: $what", ({ entries, parentId }) => {
     const agents = cardAgents(entries, [toListed(1, "child")], LISTED_THREAD);
 
     expect(agents.map((agent) => agent.parentId)).toEqual([parentId]);
+  });
+
+  it("goes once round two threads that name each other", () => {
+    const held = heldChatsOf([
+      thread("child", "other"),
+      thread("other", "child"),
+    ]);
+    const asked: string[] = [];
+    // Answering only so often lets a walk that does not stop by itself end.
+    const chatOf: CommGraphHeldFeed["chatOf"] = (taskId, chatId) => {
+      asked.push(chatId);
+      return asked.length > 10 ? null : held.chatOf(taskId, chatId);
+    };
+
+    const agents = commGraphCardAgents(
+      { ...held, chatOf, events: [toListed(1, "child")] },
+      LISTED_THREAD,
+    );
+
+    expect(asked).toEqual(["other", "child"]);
+    expect(agents.map((agent) => agent.parentId)).toEqual(["other"]);
   });
 });
