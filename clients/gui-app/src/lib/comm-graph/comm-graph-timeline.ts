@@ -25,7 +25,8 @@ import {
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
-  commGraphEventEnds,
+  commGraphAgentNodeId,
+  commGraphEventNodes,
   commGraphPairId,
 } from "@/lib/comm-graph/comm-graph-model";
 
@@ -231,11 +232,10 @@ export type CommGraphPulse =
   | {
       readonly kind: "agent";
       readonly agentId: string;
-      /**
-       * The node of whoever sent the message — may differ from `agentId` on
-       * half-edges, and is a stand-in for a sender in another task.
-       */
+      /** Who sent the message — may differ from `agentId` on half-edges. */
       readonly senderAgentId: string;
+      /** The sender's node on the graph: a stand-in when in another task. */
+      readonly senderNodeId: string;
     };
 
 function a2aPulseKind(event: CommGraphEvent): CommGraphPulseKind {
@@ -251,7 +251,7 @@ export function commGraphPulseForEvent(
   if (event === null) return null;
   const { fromAgentId: sender, toAgentId: receiver } = commGraphEventDirection(
     event.kind,
-    commGraphEventEnds(event, visibleAgentIds),
+    event,
   );
   if (
     sender !== null &&
@@ -271,14 +271,46 @@ export function commGraphPulseForEvent(
     };
   }
   if (receiver !== null && visibleAgentIds.has(receiver)) {
+    const { fromAgentId: senderNodeId } = commGraphEventDirection(
+      event.kind,
+      commGraphEventNodes(event, visibleAgentIds),
+    );
     return {
       kind: "agent",
       agentId: receiver,
       senderAgentId: sender ?? receiver,
+      senderNodeId: senderNodeId ?? commGraphAgentNodeId(receiver),
     };
   }
   if (sender !== null && visibleAgentIds.has(sender)) {
-    return { kind: "agent", agentId: sender, senderAgentId: sender };
+    return {
+      kind: "agent",
+      agentId: sender,
+      senderAgentId: sender,
+      senderNodeId: commGraphAgentNodeId(sender),
+    };
   }
   return null;
+}
+
+/** `pulse` on the graph's nodes, whose ids are not their agents'. */
+export function commGraphNodePulse(
+  pulse: CommGraphPulse | null,
+): CommGraphPulse | null {
+  if (pulse === null) return null;
+  if (pulse.kind === "agent") {
+    return {
+      ...pulse,
+      agentId: commGraphAgentNodeId(pulse.agentId),
+      senderAgentId: pulse.senderNodeId,
+    };
+  }
+  const fromAgentId = commGraphAgentNodeId(pulse.fromAgentId);
+  const toAgentId = commGraphAgentNodeId(pulse.toAgentId);
+  return {
+    ...pulse,
+    edgeId: commGraphPairId(fromAgentId, toAgentId),
+    fromAgentId,
+    toAgentId,
+  };
 }

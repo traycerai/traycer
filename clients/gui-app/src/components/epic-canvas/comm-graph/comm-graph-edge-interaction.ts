@@ -62,7 +62,7 @@ export interface CommGraphEdgeInteractionParts {
 
 export function commGraphEdgeInteraction(
   onOpen: (edgeId: string) => void,
-  agentNames: ReadonlyMap<string, string>,
+  nodeNames: ReadonlyMap<string, string>,
 ): CommGraphEdgeInteractionParts {
   return {
     onEdgeClick: (_event, edge) => onOpen(edge.id),
@@ -72,7 +72,7 @@ export function commGraphEdgeInteraction(
     edgeInteraction: ({ agentAId, agentBId, id }) => ({
       className: "cursor-pointer",
       ariaRole: "button",
-      ariaLabel: `Open messages between ${commGraphAgentLabel(agentAId, agentNames)} and ${commGraphAgentLabel(agentBId, agentNames)}`,
+      ariaLabel: `Open messages between ${commGraphAgentLabel(agentAId, nodeNames)} and ${commGraphAgentLabel(agentBId, nodeNames)}`,
       domAttributes: {
         onKeyDown: (event) => {
           if (event.key !== "Enter" && event.key !== " ") return;

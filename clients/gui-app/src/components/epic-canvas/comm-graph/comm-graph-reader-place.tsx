@@ -7,14 +7,43 @@ interface CommGraphReaderPlaceProps {
 }
 
 interface ReaderPlace {
-  /** The first row in view, and every drawn row after it. */
+  /** Every drawn row, from the top. */
   readonly rows: ReadonlyArray<Element>;
-  /** Where the first of them starts, from the top of the list. */
+  /** Which of them is the first in view. */
+  readonly first: number;
+  /** Where that one starts, from the top of the list. */
   readonly top: number;
 }
 
 function topInList(list: HTMLElement, row: Element): number {
   return row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+}
+
+/**
+ * The first of `rows` in view, or `rows.length` with none. The rows stand one
+ * below the other, so halving finds it by measuring a few of them.
+ */
+function firstInView(list: HTMLElement, rows: ReadonlyArray<Element>): number {
+  const listTop = list.getBoundingClientRect().top;
+  let from = 0;
+  let to = rows.length;
+  while (from < to) {
+    const middle = Math.floor((from + to) / 2);
+    if (rows[middle].getBoundingClientRect().bottom > listTop) to = middle;
+    else from = middle + 1;
+  }
+  return from;
+}
+
+/** Whether the rows above `row` are the first of `rows`, as they were. */
+function sameRowsBefore(
+  list: HTMLElement,
+  row: Element,
+  rows: ReadonlyArray<Element>,
+): boolean {
+  const above = Array.from(list.children);
+  above.length = above.indexOf(row);
+  return above.every((candidate, index) => candidate === rows[index]);
 }
 
 /**
@@ -36,29 +65,29 @@ export class CommGraphReaderPlace extends Component<
   override getSnapshotBeforeUpdate(): ReaderPlace | null {
     const list = this.props.list.current;
     if (list === null) return null;
-    const listTop = list.getBoundingClientRect().top;
     const rows = Array.from(list.children);
-    const first = rows.findIndex(
-      (row) => row.getBoundingClientRect().bottom > listTop,
-    );
-    if (first === -1) return null;
-    return { rows: rows.slice(first), top: topInList(list, rows[first]) };
+    const first = firstInView(list, rows);
+    if (first === rows.length) return null;
+    return { rows, first, top: topInList(list, rows[first]) };
   }
 
   override componentDidUpdate(
-    previous: CommGraphReaderPlaceProps,
+    _previous: CommGraphReaderPlaceProps,
     _state: unknown,
     place: ReaderPlace | null | undefined,
   ): void {
-    // A new row measures its text as it mounts and can change height in the
-    // next render. Taking part in that render keeps the place through it too;
-    // its props are these ones, so it asks for no other.
-    if (previous !== this.props) this.forceUpdate();
     const list = this.props.list.current;
     if (list === null || place === null || place === undefined) return;
-    const row = place.rows.find((candidate) => list.contains(candidate));
+    const { first, rows, top } = place;
+    const row = rows.find(
+      (candidate, index) => index >= first && list.contains(candidate),
+    );
     if (row === undefined) return;
-    list.scrollTop += topInList(list, row) - place.top;
+    list.scrollTop += topInList(list, row) - top;
+    // A new row measures its text as it mounts and can change height in the
+    // next render. Above the reader's row that moves it, so this takes part in
+    // that render too, which brings no row and so asks for no other.
+    if (!sameRowsBefore(list, row, rows)) this.forceUpdate();
   }
 
   override render(): ReactNode {

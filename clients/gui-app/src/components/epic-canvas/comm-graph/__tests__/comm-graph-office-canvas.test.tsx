@@ -74,6 +74,7 @@ import {
   render,
   type RenderResult,
   screen,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -815,6 +816,50 @@ describe("CommGraphOfficeCanvas", () => {
     expect(screen.getAllByText("Reviewer").length).toBeGreaterThan(0);
   });
 
+  it("names another task's agent by its task in an agent's rows, and a local agent with its stand-in's spelling by name", () => {
+    const lookalike = agent("peer:1:B:x", "Lookalike");
+    const events: ReadonlyArray<CommGraphEvent> = [
+      {
+        ...REQUEST_EVENT,
+        id: 5,
+        senderAgentId: lookalike.id,
+        receiverAgentId: ORCHESTRATOR.id,
+      },
+      {
+        ...REQUEST_EVENT,
+        id: 6,
+        timestamp: 20,
+        senderAgentId: "x",
+        receiverAgentId: ORCHESTRATOR.id,
+        peerEpicId: "B",
+      },
+    ];
+    render(
+      withQueryClient(
+        officeElement(
+          new Set([ORCHESTRATOR.id, lookalike.id]),
+          { ...STATIC_OFFICE, events },
+          { agents: [ORCHESTRATOR, lookalike] },
+        ),
+      ),
+    );
+
+    fireEvent.click(
+      screen.getByTestId(`comm-graph-office-agent-${ORCHESTRATOR.id}`),
+    );
+
+    const sender = within(
+      screen.getByTestId("comm-graph-detail-row-host-1-6"),
+    ).getByText("Task B");
+    expect(sender.closest("button")).toBeNull();
+    expect(
+      screen.queryByTestId("comm-graph-detail-host-1-6-sender"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("comm-graph-detail-host-1-5-sender").textContent,
+    ).toBe("Lookalike");
+  });
+
   it("closes the detail panel when its agent drops out of the as-of visible set", () => {
     const both = new Set([ORCHESTRATOR.id, REVIEWER.id]);
     const view = render(
@@ -924,7 +969,9 @@ describe("CommGraphOfficeCanvas", () => {
     fireEvent.pointerDown(surface, { pointerId: 1, ...point });
     fireEvent.pointerUp(surface, { pointerId: 1, ...point });
 
-    expect(screen.getByTestId("comm-graph-thread-panel")).toBeDefined();
+    expect(screen.getByTestId("comm-graph-thread-panel").textContent).toContain(
+      "Orchestrator ⇄ Reviewer",
+    );
     // The message in flight is the pair's, so the panel is the PAIR's history -
     // not either endpoint's own activity.
     expect(screen.queryByTestId("comm-graph-agent-panel")).toBeNull();
@@ -1404,6 +1451,7 @@ describe("CommGraphOfficeCanvas", () => {
         kind: "agent",
         agentId: "shift-a",
         senderAgentId: "shift-a",
+        senderNodeId: "agent:shift-a",
       };
 
       // Phase 1: calibrate the shift in WORLD units from a camera that is
@@ -1577,6 +1625,7 @@ describe("CommGraphOfficeCanvas", () => {
         kind: "agent",
         agentId: "shift-a",
         senderAgentId: "shift-a",
+        senderNodeId: "agent:shift-a",
       };
 
       // Phase 1: calibrate the shift in WORLD units,
@@ -2086,6 +2135,7 @@ describe("CommGraphOfficeCanvas", () => {
       kind: "agent",
       agentId: ORCHESTRATOR.id,
       senderAgentId: ORCHESTRATOR.id,
+      senderNodeId: `agent:${ORCHESTRATOR.id}`,
     };
     const view = render(
       withQueryClient(

@@ -12594,7 +12594,12 @@ describe("OfficeScene fixup 1 - F9 agent-pulse focus omits seatLift", () => {
       sceneInput({
         agents: [agent({ id: "a", createdAt: 1 })],
         visibleAgentIds: new Set(["a"]),
-        pulse: { kind: "agent", agentId: "a", senderAgentId: "a" },
+        pulse: {
+          kind: "agent",
+          agentId: "a",
+          senderAgentId: "a",
+          senderNodeId: "agent:a",
+        },
         pulseKey: "agent-a",
       }),
     );
@@ -13548,7 +13553,12 @@ describe("OfficeScene fixup 2 - F9 a walking sender focuses the walker", () => {
       sceneInput({
         agents: [agent({ id: "a", createdAt: 1 })],
         visibleAgentIds: new Set(["a"]),
-        pulse: { kind: "agent", agentId: "a", senderAgentId: "a" },
+        pulse: {
+          kind: "agent",
+          agentId: "a",
+          senderAgentId: "a",
+          senderNodeId: "agent:a",
+        },
         pulseKey: "agent-a",
       }),
     );

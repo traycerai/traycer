@@ -80,7 +80,10 @@ export interface CommGraphAgentNode {
 export interface CommGraphAggregatedEdge {
   /** Order-independent pair id - see `commGraphPairId`. */
   readonly id: string;
-  /** The endpoints in the pair id's canonical (sorted) order. */
+  /**
+   * The endpoints in the pair id's canonical (sorted) order: agents' ids, or
+   * the graph's node ids (`commGraphAgentNodeId`) on the graph's own edges.
+   */
   readonly agentAId: string;
   readonly agentBId: string;
   /**
@@ -142,6 +145,14 @@ export interface CommGraphPeerTaskStub {
 type CommGraphAgentIds = Pick<ReadonlySet<string>, "has">;
 
 /**
+ * The graph node of one of this task's agents. Its prefix and a stand-in's
+ * differ, so no agent's id, which can be any string, names a stand-in.
+ */
+export function commGraphAgentNodeId(agentId: string): string {
+  return `agent:${agentId}`;
+}
+
+/**
  * Which end of a cross-task row lives in the other task, and its stand-in.
  *
  * A cross-task row has exactly one foreign end BY CONSTRUCTION - it sits in
@@ -164,6 +175,7 @@ function foreignEnd(
   agentIds: CommGraphAgentIds,
 ): {
   readonly side: keyof CommGraphEventEnds;
+  readonly agentId: string;
   readonly stub: CommGraphPeerTaskStub;
 } | null {
   const { peerEpicId, receiverAgentId, senderAgentId } = event;
@@ -177,6 +189,7 @@ function foreignEnd(
   const foreignAgentId = senderIsLocal ? receiverAgentId : senderAgentId;
   return {
     side: senderIsLocal ? "receiverAgentId" : "senderAgentId",
+    agentId: foreignAgentId,
     stub: {
       nodeId: `peer:${tupleKey(peerEpicId, foreignAgentId)}`,
       peerEpicId,
@@ -185,21 +198,35 @@ function foreignEnd(
 }
 
 /**
- * The nodes a row runs between: its own agents, or for a cross-task row its
- * local agent and the other one's stand-in. `agentIds` holds this task's agents.
+ * The graph nodes a row runs between: its own agents', or for a cross-task row
+ * its local agent's and the other one's stand-in. `agentIds` holds this task's
+ * agents.
  */
-export function commGraphEventEnds(
+export function commGraphEventNodes(
   event: CommGraphEvent,
   agentIds: CommGraphAgentIds,
 ): CommGraphEventEnds {
-  const foreign = foreignEnd(event, agentIds);
-  if (foreign === null) return event;
   const { receiverAgentId, senderAgentId } = event;
-  return {
-    senderAgentId,
-    receiverAgentId,
-    [foreign.side]: foreign.stub.nodeId,
+  const nodes = {
+    senderAgentId:
+      senderAgentId === null ? null : commGraphAgentNodeId(senderAgentId),
+    receiverAgentId:
+      receiverAgentId === null ? null : commGraphAgentNodeId(receiverAgentId),
   };
+  const foreign = foreignEnd(event, agentIds);
+  return foreign === null
+    ? nodes
+    : { ...nodes, [foreign.side]: foreign.stub.nodeId };
+}
+
+/** The end of a row that lives in another task, or `null` without one. */
+export function commGraphEventForeignAgent(
+  event: CommGraphEvent,
+  agentIds: CommGraphAgentIds,
+): { readonly agentId: string; readonly peerEpicId: string } | null {
+  const foreign = foreignEnd(event, agentIds);
+  if (foreign === null) return null;
+  return { agentId: foreign.agentId, peerEpicId: foreign.stub.peerEpicId };
 }
 
 /**
@@ -299,25 +326,57 @@ interface MutablePairEntry {
   readonly events: CommGraphEvent[];
 }
 
+/** One edge per pair of this task's agents that has talked. */
+export function aggregateCommGraphEdges(
+  events: ReadonlyArray<CommGraphEvent>,
+  agentIds: ReadonlySet<string>,
+): ReadonlyArray<CommGraphAggregatedEdge> {
+  return aggregateEdges(events, agentIds, (event) => event);
+}
+
+/**
+ * One edge per pair of the graph's nodes that has talked, stand-ins included.
+ * `nodeIds` holds the nodes that are drawn.
+ */
+export function aggregateCommGraphNodeEdges(
+  events: ReadonlyArray<CommGraphEvent>,
+  epicAgentIds: ReadonlySet<string>,
+  nodeIds: ReadonlySet<string>,
+): ReadonlyArray<CommGraphAggregatedEdge> {
+  // Made once per agent, not per row: a play step folds every row again.
+  const nodeIdByAgentId = new Map<string | null, string>();
+  for (const agentId of epicAgentIds) {
+    nodeIdByAgentId.set(agentId, commGraphAgentNodeId(agentId));
+  }
+  return aggregateEdges(events, nodeIds, (event) =>
+    event.peerEpicId === null
+      ? {
+          senderAgentId: nodeIdByAgentId.get(event.senderAgentId) ?? null,
+          receiverAgentId: nodeIdByAgentId.get(event.receiverAgentId) ?? null,
+        }
+      : commGraphEventNodes(event, epicAgentIds),
+  );
+}
+
 /**
  * Fold A2A rows into one edge per UNORDERED pair.
  *
- * Rows whose endpoints are not both in `nodeIds` are skipped: the canvas draws
+ * Rows whose endpoints are not both in `ids` are skipped: the canvas draws
  * agents from the epic's projection, so an edge to an id with no node has
  * nothing to attach to. That is a rendering limit, not a filter on the record -
  * the event array itself keeps every row.
  */
-export function aggregateCommGraphEdges(
+function aggregateEdges(
   events: ReadonlyArray<CommGraphEvent>,
-  nodeIds: ReadonlySet<string>,
+  ids: ReadonlySet<string>,
+  endsOf: (event: CommGraphEvent) => CommGraphEventEnds,
 ): ReadonlyArray<CommGraphAggregatedEdge> {
   const latestReply = latestReplyByThread(events);
   const byPair = new Map<string, MutablePairEntry>();
   for (const event of events) {
-    const { receiverAgentId: receiver, senderAgentId: sender } =
-      commGraphEventEnds(event, nodeIds);
+    const { receiverAgentId: receiver, senderAgentId: sender } = endsOf(event);
     if (sender === null || receiver === null) continue;
-    if (!nodeIds.has(sender) || !nodeIds.has(receiver)) continue;
+    if (!ids.has(sender) || !ids.has(receiver)) continue;
     const id = commGraphPairId(sender, receiver);
     const existing = byPair.get(id);
     const entry: MutablePairEntry = existing ?? {

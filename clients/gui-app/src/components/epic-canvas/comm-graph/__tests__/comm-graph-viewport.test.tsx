@@ -254,11 +254,21 @@ function setCanvasSize(element: HTMLElement): void {
 }
 
 function playbackPulse(): CommGraphPulse {
-  return { kind: "agent", agentId: AGENT.id, senderAgentId: AGENT.id };
+  return {
+    kind: "agent",
+    agentId: AGENT.id,
+    senderAgentId: AGENT.id,
+    senderNodeId: "agent:agent-1",
+  };
 }
 
 function receiverOnlyPulse(senderAgentId: string): CommGraphPulse {
-  return { kind: "agent", agentId: AGENT.id, senderAgentId };
+  return {
+    kind: "agent",
+    agentId: AGENT.id,
+    senderAgentId,
+    senderNodeId: `agent:${senderAgentId}`,
+  };
 }
 
 afterEach(() => {
@@ -551,11 +561,14 @@ describe("CommGraphCanvas playback steps", () => {
     );
 
     const edgesAfter = drawnEdges();
-    for (const id of [commGraphPairId("a", "b"), commGraphPairId("b", "c")]) {
+    for (const id of [
+      commGraphPairId("agent:a", "agent:b"),
+      commGraphPairId("agent:b", "agent:c"),
+    ]) {
       expect(edgesAfter.get(id)).toBeDefined();
       expect(edgesAfter.get(id)).not.toBe(edgesBefore.get(id));
     }
-    const untouched = commGraphPairId("c", "d");
+    const untouched = commGraphPairId("agent:c", "agent:d");
     expect(edgesBefore.get(untouched)).toBeDefined();
     expect(edgesAfter.get(untouched)).toBe(edgesBefore.get(untouched));
     expect(drawnNodes().size).toBe(STEP_AGENTS.length);
@@ -578,6 +591,44 @@ describe("CommGraphCanvas playback steps", () => {
     const newPair = [...oneMore, message(3, "a", "c")];
     result.rerender(stepCanvas(stepGraph(newPair, newPair), null));
     expect(layout).toHaveBeenCalledTimes(1);
+  });
+
+  it("pans to a stand-in that sends, and lights up the receiver", async () => {
+    const events = [CROSS_TASK_MESSAGE];
+    const result = render(
+      graphCanvas(
+        GRAPH_DEFAULT_VIEW,
+        {
+          playing: true,
+          pulse: {
+            kind: "agent",
+            agentId: "a",
+            senderAgentId: FOREIGN_AGENT_ID,
+            senderNodeId: FOREIGN_NODE_ID,
+          },
+        },
+        stepGraph(events, events),
+      ),
+    );
+    setCanvasSize(result.getByTestId("comm-graph-canvas"));
+    const standIn = drawnNodes().get(FOREIGN_NODE_ID);
+    if (standIn === undefined) throw new Error("Expected the stand-in");
+    expect(drawnNodes().get("agent:a")?.data.pulsing).toBe(true);
+    expect(drawnNodes().get("agent:b")?.data.pulsing).toBe(false);
+
+    const { setCenter } = installFlowInstance({
+      x: -10_000,
+      y: -10_000,
+      zoom: 0.75,
+    });
+
+    await waitFor(() => {
+      expect(setCenter).toHaveBeenCalledWith(
+        standIn.position.x + COMM_GRAPH_NODE_WIDTH / 2,
+        standIn.position.y + COMM_GRAPH_NODE_HEIGHT / 2,
+        { zoom: 0.75, duration: 250 },
+      );
+    });
   });
 
   it("draws a stand-in only from its first message as of the cursor", () => {
@@ -627,9 +678,9 @@ describe("CommGraphCanvas playback steps", () => {
       ),
     );
 
-    expect(drawnNodes().get("c")?.data.name).toBe("Renamed");
+    expect(drawnNodes().get("agent:c")?.data.name).toBe("Renamed");
     for (const [id, node] of drawnNodes()) {
-      if (id === "c") expect(node).not.toBe(nodesBefore.get(id));
+      if (id === "agent:c") expect(node).not.toBe(nodesBefore.get(id));
       else expect(node).toBe(nodesBefore.get(id));
     }
   });
@@ -644,7 +695,7 @@ describe("CommGraphCanvas playback steps", () => {
       </WithTestQueryClient>
     );
     const result = render(drawCanvas(graph.agentIds));
-    const data = drawnNodes().get("d")?.data;
+    const data = drawnNodes().get("agent:d")?.data;
     if (data?.variant !== "agent") throw new Error("Expected the agent");
     act(() => data.onSelect("d"));
     expect(screen.getByTestId("comm-graph-agent-panel")).toBeDefined();

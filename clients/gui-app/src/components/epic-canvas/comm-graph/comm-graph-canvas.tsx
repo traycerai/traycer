@@ -39,7 +39,8 @@ import type {
   CommGraphHostStatus,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
-  aggregateCommGraphEdges,
+  aggregateCommGraphNodeEdges,
+  commGraphAgentNodeId,
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
   type CommGraphAgentNode,
@@ -51,7 +52,6 @@ import {
   commGraphTopology,
   layoutCommGraphNodes,
   sameCommGraphTopology,
-  type CommGraphLayoutNode,
 } from "@/lib/comm-graph/comm-graph-layout";
 import {
   COMM_GRAPH_AGENT_NODE_TYPE,
@@ -72,9 +72,10 @@ import {
   commGraphEdgeTravel,
   type CommGraphEdgeTravel,
 } from "@/lib/comm-graph/comm-graph-travel";
-import type {
-  CommGraphPulse,
-  CommGraphPulseKind,
+import {
+  commGraphNodePulse,
+  type CommGraphPulse,
+  type CommGraphPulseKind,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import type {
   CommGraphTileCamera,
@@ -260,7 +261,7 @@ function sameFlowEdge(
   return held.ariaLabel === next.ariaLabel && shallow(held.data, next.data);
 }
 
-function pulseSenderAgentId(pulse: CommGraphPulse | null): string | null {
+function pulseSenderNodeId(pulse: CommGraphPulse | null): string | null {
   if (pulse === null) return null;
   return pulse.kind === "edge" ? pulse.fromAgentId : pulse.senderAgentId;
 }
@@ -292,10 +293,11 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     onOpenAgent,
     onCameraChange,
     playing,
-    pulse,
+    pulse: agentPulse,
     tileInstanceId,
     view,
   } = props;
+  const pulse = useMemo(() => commGraphNodePulse(agentPulse), [agentPulse]);
   // ONE detail surface at a time: opening an agent replaces an open pair and
   // vice versa, so the canvas never has two competing explanations beside it.
   const [selectedDetail, setSelectedDetail] =
@@ -305,9 +307,9 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     CommGraphFlowEdge
   > | null>(null);
   const [searchHighlight, setSearchHighlight] = useState<{
-    readonly agentIds: ReadonlySet<string>;
+    readonly nodeIds: ReadonlySet<string>;
     readonly requestId: number;
-  }>({ agentIds: new Set(), requestId: 0 });
+  }>({ nodeIds: new Set(), requestId: 0 });
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [findRuntime] = useState(createCommGraphFindRuntime);
   const wasPlayingRef = useRef(playing);
@@ -331,19 +333,26 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
   );
   // A stand-in appears with its first message, so what is drawn follows the
   // cursor while what is named and placed does not.
-  const drawableIds = useMemo(() => {
-    const stubs = commGraphPeerTaskStubs(events, epicAgentIds);
-    if (stubs.length === 0) return agentIds;
-    const ids = new Set(agentIds);
-    for (const stub of stubs) ids.add(stub.nodeId);
+  const drawnNodeIds = useMemo(() => {
+    const ids = new Set(Array.from(agentIds, commGraphAgentNodeId));
+    for (const stub of commGraphPeerTaskStubs(events, epicAgentIds)) {
+      ids.add(stub.nodeId);
+    }
     return ids;
   }, [agentIds, epicAgentIds, events]);
-  // Shared by the edge labels and both detail panels, so an agent is named the
-  // same way wherever it appears.
+  // Shared by both detail panels, so an agent is named the same way wherever it
+  // appears.
   const nameById = useMemo(
+    () => new Map(agents.map((agent) => [agent.id, agent.name])),
+    [agents],
+  );
+  const nameByNodeId = useMemo(
     () =>
       new Map([
-        ...agents.map((agent): [string, string] => [agent.id, agent.name]),
+        ...agents.map((agent): [string, string] => [
+          commGraphAgentNodeId(agent.id),
+          agent.name,
+        ]),
         ...peerTaskStubs.map((stub): [string, string] => [
           stub.nodeId,
           commGraphPeerTaskFallbackLabel(stub.peerEpicId),
@@ -359,28 +368,15 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     [hosts],
   );
   const aggregated = useMemo(
-    () => aggregateCommGraphEdges(events, drawableIds),
-    [drawableIds, events],
+    () => aggregateCommGraphNodeEdges(events, epicAgentIds, drawnNodeIds),
+    [drawnNodeIds, epicAgentIds, events],
   );
   // Layout takes the PAIR edges too, so dagre pulls conversing agents together
   // instead of ranking them by lineage alone. It is the dearest step here, so
   // it runs when a node or a pair is new, never for one more message.
   const topology = useStableValue(
     useMemo(
-      () =>
-        commGraphTopology(
-          [
-            ...agents,
-            ...peerTaskStubs.map((stub): CommGraphLayoutNode => ({
-              id: stub.nodeId,
-              parentId: null,
-              // After every agent. Its first message is no date to order it by:
-              // which one that is changes as rows come and go.
-              createdAt: Number.POSITIVE_INFINITY,
-            })),
-          ],
-          allEvents,
-        ),
+      () => commGraphTopology(agents, peerTaskStubs, allEvents),
       [agents, allEvents, peerTaskStubs],
     ),
     sameCommGraphTopology,
@@ -391,7 +387,7 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     [topology],
   );
 
-  const pulsingAgentId =
+  const pulsingNodeId =
     pulse !== null && pulse.kind === "agent" ? pulse.agentId : null;
   // One resolution per edge, so `pulse` and `pulseReversed` cannot disagree
   // about which message is traveling.
@@ -424,7 +420,7 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     (_event, node) => {
       // A stand-in has no agent detail here; its own button opens its task.
       if (node.data.variant === "peer-task") return;
-      handleSelectAgent(node.id);
+      handleSelectAgent(node.data.agentId);
     },
     [handleSelectAgent],
   );
@@ -432,8 +428,8 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
   // Both halves of "an edge is a control", from one call - see the module for
   // the React Flow behavior each knob answers.
   const { edgeInteraction, onEdgeClick } = useMemo(
-    () => commGraphEdgeInteraction(handleSelectEdge, nameById),
-    [handleSelectEdge, nameById],
+    () => commGraphEdgeInteraction(handleSelectEdge, nameByNodeId),
+    [handleSelectEdge, nameByNodeId],
   );
 
   // React Flow re-renders a node or an edge when its object is replaced, so a
@@ -444,10 +440,11 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
       // still ran over the full set, so revealing one does not move the rest.
       ...agents
         .filter((agent) => agentIds.has(agent.id))
-        .map((agent): CommGraphAgentFlowNode => ({
-          id: agent.id,
+        .map((agent) => ({ agent, nodeId: commGraphAgentNodeId(agent.id) }))
+        .map(({ agent, nodeId }): CommGraphAgentFlowNode => ({
+          id: nodeId,
           type: COMM_GRAPH_AGENT_NODE_TYPE,
-          position: positions.get(agent.id) ?? { x: 0, y: 0 },
+          position: positions.get(nodeId) ?? { x: 0, y: 0 },
           // Flow-space dimensions, so the node box matches what the layout
           // reserved. Supplying them up front also lets edges route before the
           // first ResizeObserver measurement lands.
@@ -463,19 +460,19 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
             archived: agent.archived,
             hostStatus: nodeHostStatus(agent.hostId, hostStatusById),
             activityTier: activityTiers.get(agent.id) ?? null,
-            searchMatched: searchHighlight.agentIds.has(agent.id),
-            searchHighlightNonce: searchHighlight.agentIds.has(agent.id)
+            searchMatched: searchHighlight.nodeIds.has(nodeId),
+            searchHighlightNonce: searchHighlight.nodeIds.has(nodeId)
               ? searchHighlight.requestId
               : 0,
             // The ONLY node pulse left: a message whose counterpart is not on
             // this canvas has no edge to travel along, so the endpoint that IS
             // here lights up instead of the exchange vanishing.
-            pulsing: agent.id === pulsingAgentId,
+            pulsing: nodeId === pulsingNodeId,
             onSelect: handleSelectAgent,
           },
         })),
       ...peerTaskStubs
-        .filter((stub) => drawableIds.has(stub.nodeId))
+        .filter((stub) => drawnNodeIds.has(stub.nodeId))
         .map((stub): CommGraphAgentFlowNode => ({
           id: stub.nodeId,
           type: COMM_GRAPH_AGENT_NODE_TYPE,
@@ -488,11 +485,11 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
             nodeId: stub.nodeId,
             peerEpicId: stub.peerEpicId,
             name: commGraphPeerTaskFallbackLabel(stub.peerEpicId),
-            searchMatched: searchHighlight.agentIds.has(stub.nodeId),
-            searchHighlightNonce: searchHighlight.agentIds.has(stub.nodeId)
+            searchMatched: searchHighlight.nodeIds.has(stub.nodeId),
+            searchHighlightNonce: searchHighlight.nodeIds.has(stub.nodeId)
               ? searchHighlight.requestId
               : 0,
-            pulsing: stub.nodeId === pulsingAgentId,
+            pulsing: stub.nodeId === pulsingNodeId,
           },
         })),
     ],
@@ -500,13 +497,13 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
       activityTiers,
       agentIds,
       agents,
-      drawableIds,
+      drawnNodeIds,
       epicId,
       handleSelectAgent,
       hostStatusById,
       peerTaskStubs,
       positions,
-      pulsingAgentId,
+      pulsingNodeId,
       searchHighlight,
     ],
   );
@@ -534,15 +531,15 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
               id: node.id,
               name: node.data.name,
             })),
-          showMatches: (agentIds, requestId) => {
-            setSearchHighlight({ agentIds, requestId });
+          showMatches: (nodeIds, requestId) => {
+            setSearchHighlight({ nodeIds, requestId });
           },
-          frameMatches: (agentIds) => {
+          frameMatches: (nodeIds) => {
             const instance = findRuntime.getFlowInstance();
             if (instance === null) return;
             const matchingNodes = findRuntime
               .getNodes()
-              .filter((node) => agentIds.has(node.id));
+              .filter((node) => nodeIds.has(node.id));
             if (matchingNodes.length === 0) return;
             stopAutoPan();
             const currentZoom = instance.getViewport().zoom;
@@ -556,11 +553,11 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
               maxZoom: currentZoom,
             });
           },
-          focusMatch: (agentId) => {
+          focusMatch: (nodeId) => {
             const instance = findRuntime.getFlowInstance();
             const match = findRuntime
               .getNodes()
-              .find((node) => node.id === agentId);
+              .find((node) => node.id === nodeId);
             if (instance === null || match === undefined) return;
             stopAutoPan();
             void instance.fitView({
@@ -572,7 +569,7 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
             });
           },
           clear: () => {
-            setSearchHighlight({ agentIds: new Set(), requestId: 0 });
+            setSearchHighlight({ nodeIds: new Set(), requestId: 0 });
           },
         },
       }),
@@ -620,18 +617,18 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     if (event !== null) stopAutoPan();
   };
 
-  const senderAgentId = pulseSenderAgentId(pulse);
+  const senderNodeId = pulseSenderNodeId(pulse);
   useEffect(() => {
     if (
       !playing ||
       !findRuntime.isPlaybackAutoPanEnabled() ||
-      senderAgentId === null ||
+      senderNodeId === null ||
       flowInstance === null
     ) {
       return;
     }
     const canvas = canvasRef.current;
-    const sender = nodes.find((node) => node.id === senderAgentId);
+    const sender = nodes.find((node) => node.id === senderNodeId);
     if (canvas === null || sender === undefined) return;
 
     const rect = canvas.getBoundingClientRect();
@@ -652,7 +649,7 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
     );
     // `pulse` is intentionally a dependency even when two consecutive rows
     // share a sender: every cursor step gets its own visibility decision.
-  }, [findRuntime, flowInstance, nodes, playing, pulse, senderAgentId]);
+  }, [findRuntime, flowInstance, nodes, playing, pulse, senderNodeId]);
 
   const selectedEdge =
     selectedDetail?.kind === "pair"
@@ -766,6 +763,7 @@ function CommGraphCanvasBody(props: CommGraphNodeCanvasProps) {
         <CommGraphThreadPanel
           key={selectedEdge.id}
           edge={selectedEdge}
+          endNames={nameByNodeId}
           epicId={epicId}
           agentNames={nameById}
           initialHistoryCaughtUp={selectedEdgeHistoryCaughtUp}

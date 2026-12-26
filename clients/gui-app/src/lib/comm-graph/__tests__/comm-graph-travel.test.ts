@@ -46,7 +46,12 @@ describe("commGraphEdgeTravel", () => {
   it("is null for a node pulse - a half-edge has no path to travel", () => {
     expect(
       commGraphEdgeTravel(
-        { kind: "agent", agentId: "a", senderAgentId: "a" },
+        {
+          kind: "agent",
+          agentId: "a",
+          senderAgentId: "a",
+          senderNodeId: "agent:a",
+        },
         EDGE_ID,
         "a",
         "b",

@@ -72,7 +72,10 @@ import {
   commGraphAgentLabel,
   commGraphNoticeReasonLabel,
 } from "@/lib/comm-graph/comm-graph-labels";
-import { commGraphEventEnds } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphEventForeignAgent,
+  commGraphPeerTaskFallbackLabel,
+} from "@/lib/comm-graph/comm-graph-model";
 
 export interface CommGraphEventRowProps {
   readonly event: CommGraphEvent;
@@ -335,16 +338,6 @@ const SCROLL_CLAIMS: ReadonlyArray<CommGraphScrollClaim> = [
   },
 ];
 
-/** By its node's name, or by the recorded id of an agent without one. */
-function endpointLabel(
-  nodeId: string | null,
-  agentId: string | null,
-  agentNames: ReadonlyMap<string, string>,
-): string {
-  const nodeName = nodeId === null ? undefined : agentNames.get(nodeId);
-  return nodeName ?? commGraphAgentLabel(agentId, agentNames);
-}
-
 /**
  * The two endpoints, each reachable in the way its transcript can support - see
  * `SCROLL_CLAIMS` for which is which, and `CommGraphDirectionLabel` for the two
@@ -384,9 +377,12 @@ function CommGraphSubject(props: {
   } = props;
   const { fromAgentId: senderId, toAgentId: receiverId } =
     commGraphEventDirection(event.kind, event);
-  // Named as the canvas names them: an agent in another task by its stand-in.
-  const { fromAgentId: senderNodeId, toAgentId: receiverNodeId } =
-    commGraphEventDirection(event.kind, commGraphEventEnds(event, agentNames));
+  // An agent in another task has no name here, so its task stands for it.
+  const foreign = commGraphEventForeignAgent(event, agentNames);
+  const labelOf = (agentId: string | null): string =>
+    foreign !== null && agentId === foreign.agentId
+      ? commGraphPeerTaskFallbackLabel(foreign.peerEpicId)
+      : commGraphAgentLabel(agentId, agentNames);
   const jumpTarget = canJump ? commGraphJumpTarget(event) : null;
   // The table's two lookups. `anchor` is the chat the captured origin ref points
   // at - null when the row has none, or when its jump degrades to a plain tile
@@ -431,8 +427,8 @@ function CommGraphSubject(props: {
   };
   return (
     <CommGraphDirectionLabel
-      senderLabel={endpointLabel(senderNodeId, senderId, agentNames)}
-      receiverLabel={endpointLabel(receiverNodeId, receiverId, agentNames)}
+      senderLabel={labelOf(senderId)}
+      receiverLabel={labelOf(receiverId)}
       className={SUBJECT_CLASS}
       senderAction={endpointAction(senderId)}
       receiverAction={endpointAction(receiverId)}

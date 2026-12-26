@@ -6,7 +6,6 @@ import {
 } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphPairId,
-  commGraphPeerTaskStubs,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
 import {
@@ -14,6 +13,7 @@ import {
   commGraphCreationCursorByAgentId,
   commGraphCursorForEvent,
   commGraphEventsAsOfCursor,
+  commGraphNodePulse,
   commGraphPulseForEvent,
   nextCommGraphTimelineEvent,
 } from "@/lib/comm-graph/comm-graph-timeline";
@@ -282,7 +282,12 @@ describe("commGraphPulseForEvent", () => {
         a2a({ id: 1, timestamp: 10, receiverAgentId: "outside" }),
         VISIBLE,
       ),
-    ).toEqual({ kind: "agent", agentId: "a", senderAgentId: "a" });
+    ).toEqual({
+      kind: "agent",
+      agentId: "a",
+      senderAgentId: "a",
+      senderNodeId: "agent:a",
+    });
   });
 
   it("carries sender identity when only the receiver is on canvas", () => {
@@ -296,7 +301,12 @@ describe("commGraphPulseForEvent", () => {
         }),
         new Set(["a"]),
       ),
-    ).toEqual({ kind: "agent", agentId: "a", senderAgentId: "outside" });
+    ).toEqual({
+      kind: "agent",
+      agentId: "a",
+      senderAgentId: "outside",
+      senderNodeId: "agent:outside",
+    });
   });
 
   it("pulses nothing when neither endpoint is on the canvas", () => {
@@ -308,31 +318,82 @@ describe("commGraphPulseForEvent", () => {
     ).toBeNull();
   });
 
-  it("names the stand-in for its sender on a cross-task row", () => {
-    const row = a2a({
-      id: 1,
-      timestamp: 10,
-      senderAgentId: "outside",
-      receiverAgentId: "a",
-      peerEpicId: "epic-peer",
-    });
-    const [{ nodeId }] = commGraphPeerTaskStubs([row], VISIBLE);
-
-    expect(commGraphPulseForEvent(row, VISIBLE)).toEqual({
+  it("names the stand-in's node for a sender in another task", () => {
+    // `peer:1:B:x` is also a local agent's id here.
+    expect(
+      commGraphPulseForEvent(
+        a2a({
+          id: 1,
+          timestamp: 10,
+          senderAgentId: "x",
+          receiverAgentId: "a",
+          peerEpicId: "B",
+        }),
+        new Set(["a", "peer:1:B:x"]),
+      ),
+    ).toEqual({
       kind: "agent",
       agentId: "a",
-      senderAgentId: nodeId,
+      senderAgentId: "x",
+      senderNodeId: "peer:1:B:x",
     });
-    expect(commGraphPulseForEvent(row, new Set(["a", nodeId]))).toEqual({
-      kind: "edge",
-      edgeId: commGraphPairId("a", nodeId),
-      pulseKind: "request",
-      fromAgentId: nodeId,
-      toAgentId: "a",
+  });
+
+  it("names the receiver as the sender of a row that records none", () => {
+    expect(
+      commGraphPulseForEvent(
+        a2a({ id: 1, timestamp: 10, senderAgentId: null }),
+        VISIBLE,
+      ),
+    ).toEqual({
+      kind: "agent",
+      agentId: "b",
+      senderAgentId: "b",
+      senderNodeId: "agent:b",
     });
   });
 
   it("pulses nothing when there is no cursor row", () => {
     expect(commGraphPulseForEvent(null, VISIBLE)).toBeNull();
+  });
+});
+
+describe("commGraphNodePulse", () => {
+  it("puts an edge pulse on the graph's nodes", () => {
+    expect(
+      commGraphNodePulse({
+        kind: "edge",
+        edgeId: commGraphPairId("a", "b"),
+        pulseKind: "reply",
+        fromAgentId: "b",
+        toAgentId: "a",
+      }),
+    ).toEqual({
+      kind: "edge",
+      edgeId: commGraphPairId("agent:a", "agent:b"),
+      pulseKind: "reply",
+      fromAgentId: "agent:b",
+      toAgentId: "agent:a",
+    });
+  });
+
+  it("puts an agent pulse on the graph's nodes, its sender on the node it names", () => {
+    expect(
+      commGraphNodePulse({
+        kind: "agent",
+        agentId: "a",
+        senderAgentId: "x",
+        senderNodeId: "peer:1:B:x",
+      }),
+    ).toEqual({
+      kind: "agent",
+      agentId: "agent:a",
+      senderAgentId: "peer:1:B:x",
+      senderNodeId: "peer:1:B:x",
+    });
+  });
+
+  it("keeps no pulse as none", () => {
+    expect(commGraphNodePulse(null)).toBeNull();
   });
 });

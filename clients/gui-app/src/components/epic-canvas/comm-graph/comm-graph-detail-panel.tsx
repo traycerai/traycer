@@ -100,6 +100,11 @@ const NOTHING_DRAWN: DrawnRows = {
   openings: 0,
 };
 
+function newestKey(events: ReadonlyArray<CommGraphEvent>): string | null {
+  const newest = events.at(-1);
+  return newest === undefined ? null : commGraphEventKey(newest);
+}
+
 /** Where `event` stands in `events`, or -1 once it has left them. */
 function rowIndex(
   events: ReadonlyArray<CommGraphEvent>,
@@ -145,8 +150,8 @@ function drawnRowsLeft(
  * leaves around them, so the feed alone never takes the reader away.
  *
  * Only the person's own move of the play position opens it again, and only when
- * it went further than the drawn rows reach: back past the oldest of them, or
- * on by more than one step of new rows.
+ * the row it moved to is further from the drawn rows than one step: past the
+ * newest of them, or back before the oldest.
  */
 function nextDrawnRows(
   held: DrawnRows,
@@ -173,11 +178,10 @@ function nextDrawnRows(
   if (!held.settled) return opened;
 
   const left = drawnRowsLeft(held, events);
-  const newerUndrawn = held.events.length - held.end;
-  const newerAdded = events.length - left.end - newerUndrawn;
   if (
     jumps !== held.jumps &&
-    (left.start === left.end || newerAdded > DRAWN_ROWS_STEP)
+    newestKey(events) !== newestKey(held.events) &&
+    (left.start === left.end || events.length - left.end > DRAWN_ROWS_STEP)
   ) {
     return opened;
   }
@@ -185,7 +189,7 @@ function nextDrawnRows(
   // list too short to scroll could never ask for more, so it is filled too.
   const end = Math.min(
     events.length,
-    newerUndrawn === 0 ? left.end + DRAWN_ROWS_STEP : left.end,
+    held.end === held.events.length ? left.end + DRAWN_ROWS_STEP : left.end,
   );
   const start = Math.max(
     0,

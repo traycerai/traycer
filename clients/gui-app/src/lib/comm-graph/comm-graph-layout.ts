@@ -29,9 +29,11 @@
 import dagre from "@dagrejs/dagre";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import {
-  commGraphEventEnds,
+  commGraphAgentNodeId,
+  commGraphEventNodes,
   commGraphPairId,
   type CommGraphAgentNode,
+  type CommGraphPeerTaskStub,
 } from "@/lib/comm-graph/comm-graph-model";
 
 export const COMM_GRAPH_NODE_WIDTH = 208;
@@ -61,7 +63,7 @@ export type CommGraphLayoutNode = Pick<
   "id" | "parentId" | "createdAt"
 >;
 
-/** Everything the layout is a function of. */
+/** Everything the layout is a function of, by the graph's node ids. */
 export interface CommGraphTopology {
   readonly nodes: ReadonlyArray<CommGraphLayoutNode>;
   /** One entry per pair that has talked, by `commGraphPairId`. */
@@ -69,13 +71,32 @@ export interface CommGraphTopology {
 }
 
 export function commGraphTopology(
-  nodes: ReadonlyArray<CommGraphLayoutNode>,
+  agents: ReadonlyArray<CommGraphLayoutNode>,
+  standIns: ReadonlyArray<CommGraphPeerTaskStub>,
   events: ReadonlyArray<CommGraphEvent>,
 ): CommGraphTopology {
+  const nodes = [
+    ...agents.map(({ createdAt, id, parentId }): CommGraphLayoutNode => ({
+      id: commGraphAgentNodeId(id),
+      parentId: parentId === null ? null : commGraphAgentNodeId(parentId),
+      createdAt,
+    })),
+    ...standIns.map(({ nodeId }): CommGraphLayoutNode => ({
+      id: nodeId,
+      parentId: null,
+      // After every agent. Its first message is no date to order it by: which
+      // one that is changes as rows come and go.
+      createdAt: Number.POSITIVE_INFINITY,
+    })),
+  ];
+  const agentIds = new Set(agents.map((agent) => agent.id));
   const known = new Set(nodes.map((node) => node.id));
   const pairs = new Map<string, CommGraphLayoutEdge>();
   for (const event of events) {
-    const { receiverAgentId, senderAgentId } = commGraphEventEnds(event, known);
+    const { receiverAgentId, senderAgentId } = commGraphEventNodes(
+      event,
+      agentIds,
+    );
     if (senderAgentId === null || receiverAgentId === null) continue;
     if (!known.has(senderAgentId) || !known.has(receiverAgentId)) continue;
     const id = commGraphPairId(senderAgentId, receiverAgentId);

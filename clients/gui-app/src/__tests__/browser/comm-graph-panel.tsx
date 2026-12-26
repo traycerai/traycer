@@ -97,6 +97,7 @@ export function CommGraphPanelFixture(): ReactNode {
         </div>
         <CommGraphThreadPanel
           edge={edge}
+          endNames={AGENT_NAMES}
           epicId="comm-graph-panel-epic"
           agentNames={AGENT_NAMES}
           initialHistoryCaughtUp

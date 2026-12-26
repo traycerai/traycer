@@ -143,14 +143,21 @@ const STAND_IN_ID = commGraphPeerTaskStubs(
 
 /** The canvas over `AGENT` alone, with `events` as its whole feed. */
 function renderCanvas(events: ReadonlyArray<CommGraphEvent>) {
+  return renderCanvasOf([AGENT], events);
+}
+
+function renderCanvasOf(
+  agents: ReadonlyArray<CommGraphAgentNode>,
+  events: ReadonlyArray<CommGraphEvent>,
+) {
   return render(
     <WithTestQueryClient>
       <TooltipProvider>
         <CommGraphCanvas
           epicId="epic-1"
           tileInstanceId="comm-graph-instance-1"
-          agents={[AGENT]}
-          agentIds={new Set([AGENT.id])}
+          agents={agents}
+          agentIds={new Set(agents.map((agent) => agent.id))}
           events={events}
           allEvents={events}
           hosts={[]}
@@ -175,18 +182,18 @@ function renderCanvas(events: ReadonlyArray<CommGraphEvent>) {
   );
 }
 
-function latestReactFlowProps(): {
+interface DrawnFlowProps {
   readonly nodes: ReadonlyArray<CommGraphAgentFlowNode>;
   readonly edges: ReadonlyArray<CommGraphFlowEdge>;
-} {
+  readonly onNodeClick: (event: null, node: CommGraphAgentFlowNode) => void;
+}
+
+function latestReactFlowProps(): DrawnFlowProps {
   const props = reactFlowMock.mock.lastCall?.[0];
   if (typeof props !== "object" || props === null) {
     throw new Error("ReactFlow was not rendered");
   }
-  return props as {
-    readonly nodes: ReadonlyArray<CommGraphAgentFlowNode>;
-    readonly edges: ReadonlyArray<CommGraphFlowEdge>;
-  };
+  return props as DrawnFlowProps;
 }
 
 afterEach(() => {
@@ -221,7 +228,7 @@ describe("CommGraphCanvas peer-task stand-in", () => {
       (edge) =>
         new Set([edge.source, edge.target]).size === 2 &&
         [edge.source, edge.target].includes(STAND_IN_ID) &&
-        [edge.source, edge.target].includes(AGENT.id),
+        [edge.source, edge.target].includes("agent:agent-1"),
     );
     expect(stubEdge).toBeDefined();
   });
@@ -300,7 +307,7 @@ describe("CommGraphCanvas with one agent id in two other tasks", () => {
   it("names each row's task in the agent panel, as text and not a link", () => {
     renderCanvas([FROM_B, FROM_C]);
     const agent = latestReactFlowProps().nodes.find(
-      (node) => node.id === AGENT.id,
+      (node) => node.id === "agent:agent-1",
     );
     if (agent?.data.variant !== "agent") throw new Error("Expected the agent");
     const data = agent.data;
@@ -319,6 +326,108 @@ describe("CommGraphCanvas with one agent id in two other tasks", () => {
       // The local end is a link, so the row does offer them.
       expect(screen.getByTestId(`${endpoint}-receiver`)).toBeDefined();
     }
+  });
+});
+
+/** A local agent whose id reads as the node id of task B's `x`. */
+const LOOKALIKE_AGENTS: ReadonlyArray<CommGraphAgentNode> = [
+  { ...AGENT, id: "a", name: "Alpha" },
+  { ...AGENT, id: "peer:1:B:x", name: "Lookalike", createdAt: 2 },
+];
+const FROM_LOOKALIKE = event({
+  id: 5,
+  timestamp: 50,
+  senderAgentId: "peer:1:B:x",
+  receiverAgentId: "a",
+});
+const FROM_B_TO_ALPHA = event({
+  id: 6,
+  timestamp: 60,
+  senderAgentId: "x",
+  receiverAgentId: "a",
+  peerEpicId: "B",
+});
+
+describe("CommGraphCanvas with a local agent's id spelled like a stand-in's", () => {
+  function renderLookalikes(): void {
+    renderCanvasOf(LOOKALIKE_AGENTS, [FROM_LOOKALIKE, FROM_B_TO_ALPHA]);
+  }
+
+  function drawnNode(id: string): CommGraphAgentFlowNode {
+    const node = latestReactFlowProps().nodes.find(
+      (candidate) => candidate.id === id,
+    );
+    if (node === undefined) throw new Error(`Expected node ${id}`);
+    return node;
+  }
+
+  it("draws three nodes, the local one under its own name", () => {
+    renderLookalikes();
+
+    expect(
+      latestReactFlowProps().nodes.map((node) => [node.id, node.data.name]),
+    ).toEqual([
+      ["agent:a", "Alpha"],
+      ["agent:peer:1:B:x", "Lookalike"],
+      ["peer:1:B:x", "Task B"],
+    ]);
+  });
+
+  it("opens the local agent's own panel when its node is clicked", () => {
+    renderLookalikes();
+
+    act(() =>
+      latestReactFlowProps().onNodeClick(null, drawnNode("agent:peer:1:B:x")),
+    );
+
+    const panel = screen.getByTestId("comm-graph-agent-panel");
+    expect(within(panel).getAllByText("Lookalike")).not.toHaveLength(0);
+    expect(rowIds()).toEqual(["comm-graph-detail-row-host-1-5"]);
+  });
+
+  it.each([
+    ["agent:peer:1:B:x", "Alpha", "Lookalike", 5],
+    ["peer:1:B:x", "Alpha", "Task B", 6],
+  ])(
+    "names the edge to %s by its two ends and lists its own message",
+    (otherNodeId, first, second, rowId) => {
+      renderLookalikes();
+      const edge = latestReactFlowProps().edges.find((candidate) =>
+        [candidate.source, candidate.target].includes(otherNodeId),
+      );
+      const data = edge?.data;
+      if (data === undefined) throw new Error("Expected an edge");
+      expect(edge?.ariaLabel).toBe(
+        `Open messages between ${first} and ${second}`,
+      );
+
+      act(() => data.onSelect(data.edgeId));
+
+      expect(
+        screen.getByTestId("comm-graph-thread-panel").textContent,
+      ).toContain(`${first} ⇄ ${second}`);
+      expect(rowIds()).toEqual([`comm-graph-detail-row-host-1-${rowId}`]);
+      expect(
+        screen.getByTestId(`comm-graph-detail-host-1-${rowId}-receiver`)
+          .textContent,
+      ).toBe("Alpha");
+    },
+  );
+
+  it("names the other task by its task and the local agent by name, as a link", () => {
+    renderLookalikes();
+    act(() => latestReactFlowProps().onNodeClick(null, drawnNode("agent:a")));
+
+    const sender = within(
+      screen.getByTestId("comm-graph-detail-row-host-1-6"),
+    ).getByText("Task B");
+    expect(sender.closest("button")).toBeNull();
+    expect(
+      screen.queryByTestId("comm-graph-detail-host-1-6-sender"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("comm-graph-detail-host-1-5-sender").textContent,
+    ).toBe("Lookalike");
   });
 });
 
