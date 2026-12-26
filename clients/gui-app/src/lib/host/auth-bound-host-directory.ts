@@ -9,7 +9,10 @@ import {
   type AuthService,
 } from "@/lib/auth/auth-service";
 import { HostDirectoryService } from "@/lib/host/host-directory-service";
-import { readRememberedHosts, rememberHosts } from "@/lib/host/remembered-hosts";
+import {
+  readRememberedHosts,
+  rememberHosts,
+} from "@/lib/host/remembered-hosts";
 import { isMobileApp } from "@/lib/mobile-app";
 
 /**

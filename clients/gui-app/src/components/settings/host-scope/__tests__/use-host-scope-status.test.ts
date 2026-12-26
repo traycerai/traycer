@@ -198,6 +198,21 @@ describe("deriveHostScopeStatus", () => {
     expect(derive({ host: null, listsResolved: true })).toBe("unreachable");
   });
 
+  it("keeps an absent or unroutable host connecting until the first registry answer", () => {
+    expect(
+      derive({ host: null, listsResolved: true, awaitsFirstListing: true }),
+    ).toBe("connecting");
+    expect(derive({ host: UNROUTABLE, awaitsFirstListing: true })).toBe(
+      "connecting",
+    );
+    expect(
+      derive({ host: null, listsResolved: true, awaitsFirstListing: false }),
+    ).toBe("unreachable");
+    expect(derive({ host: UNROUTABLE, awaitsFirstListing: false })).toBe(
+      "unreachable",
+    );
+  });
+
   it("calls an unroutable host unreachable, never connecting", () => {
     // Terminal, not pending: no route exists and none is being built, so a
     // spinner here would never resolve.

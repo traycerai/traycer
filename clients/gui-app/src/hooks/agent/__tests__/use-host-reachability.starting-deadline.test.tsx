@@ -18,6 +18,10 @@ interface ListState {
 const list = vi.hoisted<{ value: ListState }>(() => ({
   value: { data: [], fetchStatus: "idle" },
 }));
+const firstListing = vi.hoisted<{ value: boolean; listed: string[] }>(() => ({
+  value: false,
+  listed: [],
+}));
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => {
   const useHostDirectoryList = () => list.value;
@@ -26,6 +30,11 @@ vi.mock("@/hooks/host/use-host-directory-list-query", () => {
     useHostDirectoryListQuery: useHostDirectoryList,
   };
 });
+
+vi.mock("@/hooks/host/use-host-discovery-concluded", () => ({
+  useHostListingUnsettled: (hostId: string) =>
+    firstListing.value || firstListing.listed.includes(hostId),
+}));
 
 function entry(overrides: Partial<HostDirectoryEntry>): HostDirectoryEntry {
   return {
@@ -77,6 +86,8 @@ const HOST_STARTING_BUDGET_MS = 15_000;
 beforeEach(() => {
   vi.useFakeTimers();
   list.value = { data: [], fetchStatus: "idle" };
+  firstListing.value = false;
+  firstListing.listed = [];
 });
 
 afterEach(() => {
@@ -94,6 +105,51 @@ afterEach(() => {
  * earns it.
  */
 describe("useHostReachability - starting-deadline basis", () => {
+  it("keeps an absent computer checking past the starting budget until the first listing answers", () => {
+    firstListing.value = true;
+    list.value = { data: [], fetchStatus: "idle" };
+    const { result, rerender } = renderHook(() =>
+      useHostReachability("host-a"),
+    );
+    expect(result.current.status).toBe("checking");
+
+    act(() => {
+      vi.advanceTimersByTime(HOST_STARTING_BUDGET_MS + 1);
+    });
+    rerender();
+    expect(result.current.status).toBe("checking");
+
+    firstListing.value = false;
+    list.value = {
+      data: [entry({ hostId: "other", kind: "remote" })],
+      fetchStatus: "idle",
+    };
+    rerender();
+    expect(result.current.status).toBe("unreachable");
+  });
+
+  it("holds a newly listed computer checking while the query rows still lag behind", () => {
+    firstListing.listed = ["host-b"];
+    list.value = { data: [entry({ hostId: "host-a" })], fetchStatus: "idle" };
+    const { result, rerender } = renderHook(() =>
+      useHostReachability("host-b"),
+    );
+    expect(result.current.status).toBe("checking");
+    rerender();
+    expect(result.current.status).not.toBe("unreachable");
+
+    list.value = {
+      data: [
+        entry({ hostId: "host-a" }),
+        entry({ hostId: "host-b", kind: "remote" }),
+      ],
+      fetchStatus: "idle",
+    };
+    firstListing.listed = [];
+    rerender();
+    expect(result.current.status).toBe("reachable");
+  });
+
   it("falls from host-starting to unreachable at the budget, with unavailability offline and basis starting-deadline", () => {
     list.value = { data: [], fetchStatus: "idle" };
     const { result, rerender } = renderHook(() =>

@@ -63,5 +63,8 @@ function rememberedRow(host: HostListItem): HostListItem {
     host.status.connectivity === "offline"
       ? "unknown"
       : host.status.connectivity;
-  return { ...host, status: { ...host.status, connectivity, lastSeenAt: null } };
+  return {
+    ...host,
+    status: { ...host.status, connectivity, lastSeenAt: null },
+  };
 }
