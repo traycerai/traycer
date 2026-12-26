@@ -2,9 +2,10 @@
  * The media-player transport docked under the graph: play/pause, speed, and a
  * scrubber whose track carries one marker per place in time with a message.
  *
- * IT OWNS THE CURSOR, and it is the only thing that does. The sidebar panel that
- * used to own playback is gone; the per-epic cursor store survived it, so the
- * graph still remembers where it was left when the tile is closed and reopened.
+ * IT HAS THE ONLY CONTROLS OF THE CURSOR. It reads the position and dispatches
+ * what is pressed; the tick and all else that moves it are the tile's
+ * (`use-comm-graph-playback.ts`). The cursor is in a store per epic, so the graph
+ * still remembers where it was left when the tile is closed and reopened.
  *
  * THE TRACK IS THE HELD PART OF THE LOG. Markers are the messages themselves,
  * not buckets, not a sample. Crowding IS the information: a burst of traffic

@@ -25,6 +25,7 @@ import {
   numberedMessage,
   numberedMessages,
 } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
@@ -82,8 +83,14 @@ function playAt(speed: number) {
   return rendered;
 }
 
+/** The hooks of a tile that draws its bar, over `held`. */
+function useTileBar(held: CommGraphHeldFeed) {
+  useCommGraphPlayback(EPIC, held);
+  return useCommGraphTransport(EPIC, held);
+}
+
 /**
- * The hook over `feed`, with what is drawn following the asked position as soon
+ * The hooks over `feed`, with what is drawn following the asked position as soon
  * as that names a message.
  */
 function useTransportAsDrawn(feed: CommGraphHeldFeed) {
@@ -95,10 +102,10 @@ function useTransportAsDrawn(feed: CommGraphHeldFeed) {
       position: place === COMM_GRAPH_FIRST_POSITION ? feed.position : place,
     };
   }, [cursor, feed]);
-  return useCommGraphTransport(EPIC, held);
+  return useTileBar(held);
 }
 
-/** The hook over `held`, which `rerender` replaces. */
+/** The hooks over `held`, which `rerender` replaces. */
 function mountTransport(held: CommGraphHeldFeed) {
   return renderHook(useTransportAsDrawn, { initialProps: held });
 }
@@ -428,10 +435,9 @@ describe("comm-graph playback over a held part of the messages", () => {
 
   it("waits under a ready feed until it draws the asked position", () => {
     const drawn = heldFeedOf({ events: EVENTS, position: at(3) });
-    const { result, rerender } = renderHook(
-      (feed) => useCommGraphTransport(EPIC, feed),
-      { initialProps: drawn },
-    );
+    const { result, rerender } = renderHook(useTileBar, {
+      initialProps: drawn,
+    });
     act(() => result.current.moveTo(at(5)));
     act(() => result.current.togglePlay());
 

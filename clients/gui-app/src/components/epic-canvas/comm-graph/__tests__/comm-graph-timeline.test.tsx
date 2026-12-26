@@ -120,7 +120,9 @@ import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
   useCommGraphTimelineStore,
+  readCommGraphTimelineEpicState,
 } from "@/stores/epics/comm-graph-timeline-store";
+import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
 import type { CommGraphSubscriptionHandlers } from "@/lib/comm-graph/comm-graph-subscription";
 import type {
@@ -1638,6 +1640,37 @@ describe("comm-graph transport", () => {
     // ladder rather than through the control, because getting there is what
     // the case above is for.
     expect(Math.max(...COMM_GRAPH_PLAYBACK_SPEEDS)).toBeGreaterThanOrEqual(32);
+  });
+
+  it("takes an asked start on an emptied log to live though it draws no bar", async () => {
+    harness.teardown();
+    // A worker is drawn only while a message names it, so with none left the
+    // tile has no agent to draw, and no bar.
+    harness.install(
+      {
+        ...SEED,
+        chats: SEED.chats.slice(0, 1).map((chat) => ({
+          ...chat,
+          chatKind: "agent" as const,
+        })),
+      },
+      "owner",
+    );
+    const store = useCommGraphTimelineStore.getState();
+    store.takeSteps(EPIC_ID, COMM_GRAPH_FIRST_POSITION, [1]);
+    store.setPlaying(EPIC_ID, true);
+    await renderTile();
+
+    deliverSnapshot([]);
+
+    await waitFor(() => {
+      expect(readCommGraphTimelineEpicState(EPIC_ID)).toMatchObject({
+        cursor: null,
+        playing: false,
+        pendingSteps: [],
+      });
+    });
+    expect(screen.queryByTestId("comm-graph-transport")).toBeNull();
   });
 
   it("offers no play control for an epic with nothing captured", async () => {

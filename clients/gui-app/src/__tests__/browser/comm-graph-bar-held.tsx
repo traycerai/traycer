@@ -1,9 +1,13 @@
 import { useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
+import { useCommGraphPlayback } from "@/components/epic-canvas/comm-graph/use-comm-graph-playback";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
-import { COMM_GRAPH_FIRST_POSITION } from "@/lib/comm-graph/held-feed";
+import {
+  COMM_GRAPH_FIRST_POSITION,
+  type CommGraphHeldFeed,
+} from "@/lib/comm-graph/held-feed";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
 import { numberedMessages } from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
@@ -21,6 +25,12 @@ import "@/index.css";
 const EPIC = "comm-graph-bar-held-epic";
 /** A page, and the messages held at first: 11 to 20. */
 const PAGE = 10;
+
+/** The bar with what a tile mounts beside it. */
+function TileBar(props: { readonly held: CommGraphHeldFeed }): ReactNode {
+  useCommGraphPlayback(EPIC, props.held);
+  return <CommGraphTransportBar epicId={EPIC} held={props.held} />;
+}
 
 export function CommGraphBarHeldFixture(props: {
   readonly width: number;
@@ -82,7 +92,7 @@ export function CommGraphBarHeldFixture(props: {
         <output aria-label="Asked for">{asked()}</output>
       </div>
       <div style={{ width: props.width }}>
-        <CommGraphTransportBar epicId={EPIC} held={feed} />
+        <TileBar held={feed} />
       </div>
     </TooltipProvider>
   );

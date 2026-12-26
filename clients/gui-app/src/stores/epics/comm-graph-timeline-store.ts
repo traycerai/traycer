@@ -15,8 +15,8 @@
  * A fresh load starts live, which is also the product default.
  *
  * Playback TIMING is not here. This store holds where the cursor is, not who is
- * moving it: the on-canvas transport owns the tick (it owns the controls), so
- * `playing` is an intent any reader can observe while exactly one advances it.
+ * moving it: the tile owns the tick (`use-comm-graph-playback.ts`), so `playing`
+ * is an intent any reader can observe while exactly one advances it.
  */
 import { create } from "zustand";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";

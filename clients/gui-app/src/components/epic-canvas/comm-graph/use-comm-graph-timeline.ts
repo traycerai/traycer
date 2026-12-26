@@ -8,7 +8,8 @@
  * drawn.
  *
  * READ-ONLY. Moving the cursor belongs to `use-comm-graph-transport`, which owns
- * the controls and the single playback tick; this hook never writes. Live mode is
+ * the controls, and `use-comm-graph-playback`, which owns the single playback
+ * tick; this hook never writes. Live mode is
  * the position being `null` - not a second mode with its own rendering path -
  * which is why a live graph and a replayed one cannot drift apart.
  *
