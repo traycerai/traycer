@@ -40,6 +40,7 @@ import type {
 import {
   aggregateCommGraphNodeEdges,
   commGraphAgentNodeId,
+  commGraphCardKind,
   commGraphNodePairRows,
   commGraphPeerTaskFallbackLabel,
   commGraphPeerTaskStubs,
@@ -493,7 +494,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             kind: agent.kind,
             name: agent.name,
             hostId: agent.hostId,
-            cardKind: agent.card?.kind ?? null,
+            cardKind: commGraphCardKind(agent),
             archived: commGraphArchivedAsOf(agent.archivedAt, positionMs),
             hostStatus: nodeHostStatus(agent.hostId, hostStatusById),
             activityTier: activityTiers.get(agent.id) ?? null,

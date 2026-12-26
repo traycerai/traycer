@@ -82,6 +82,15 @@ export interface CommGraphAgentCard {
   readonly ownerUserId: string;
 }
 
+/** What an agent's card says it is; `null` for one with a record, not a card. */
+export type CommGraphCardKind = ChatKind | "unstated" | null;
+
+export function commGraphCardKind(
+  agent: Pick<CommGraphAgentNode, "card">,
+): CommGraphCardKind {
+  return agent.card === undefined ? null : (agent.card.kind ?? "unstated");
+}
+
 /**
  * One edge per UNORDERED pair {A, B}.
  *

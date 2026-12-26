@@ -1,11 +1,11 @@
 /**
  * One agent on the communication-graph canvas.
  *
- * Icons come from the SAME renderers the nav surfaces use
- * (`TaskChatTabIcon`, with `EpicNodeTabIcon` for workers and fallbacks), so a
- * chat wears its bot mascot, thread mark or worker mark identically here and
- * in tabs. `variant="live"` also gives workers the existing progress/awareness
- * icon for free.
+ * Icons come from the SAME renderers the nav surfaces use (`CommGraphAgentMark`,
+ * with `EpicNodeTabIcon` for workers and fallbacks), so a chat wears its bot
+ * mascot, thread mark or worker mark identically here and in tabs.
+ * `variant="live"` also gives workers the existing progress/awareness icon for
+ * free.
  *
  * HOVER IS THE SIDEBAR'S HOVER, not a lookalike: `AgentHoverTooltip` is the
  * component the Agents tree rows use, reading the same epic selectors, so an
@@ -24,12 +24,10 @@
 import { memo } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { Handle, Position, type NodeProps, type Node } from "@xyflow/react";
-import type { ChatKind } from "@traycer/protocol/host/bot/schemas";
 import { cn } from "@/lib/utils";
-import { CommGraphCardMark } from "@/components/epic-canvas/comm-graph/comm-graph-card-mark";
+import { CommGraphAgentMark } from "@/components/epic-canvas/comm-graph/comm-graph-agent-mark";
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
 import { AgentHoverTooltip } from "@/components/epic-canvas/sidebar/agent-hover-tooltip";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
@@ -41,7 +39,10 @@ import {
   navigateToTabIntent,
   openOrFocusEpicIntent,
 } from "@/lib/tab-navigation";
-import type { CommGraphAgentKind } from "@/lib/comm-graph/comm-graph-model";
+import type {
+  CommGraphAgentKind,
+  CommGraphCardKind,
+} from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphHostStatus } from "@/lib/comm-graph/comm-graph-events";
 import type { AgentActivityTier } from "@/lib/epic-selectors";
 
@@ -64,8 +65,7 @@ export interface CommGraphLocalAgentNodeData extends Record<string, unknown> {
   readonly name: string;
   /** The agent's computer, as its record or its card names it. */
   readonly hostId: string | null;
-  /** What it is by its card alone: no record says so to the icon's renderer. */
-  readonly cardKind: ChatKind | null;
+  readonly cardKind: CommGraphCardKind;
   readonly archived: boolean;
   readonly hostStatus: CommGraphNodeHostStatus;
   readonly activityTier: AgentActivityTier | null;
@@ -261,29 +261,18 @@ function CommGraphLocalAgentNode(props: {
         className="pointer-events-none opacity-0"
       />
       <div className="flex min-w-0 items-center gap-2">
-        <TaskChatTabIcon
-          tab={{
-            chatId: data.agentId,
-            ownerUserId: null,
-            hostId: data.hostId,
-          }}
-          mascotSize={14}
-          thread={null}
+        <CommGraphAgentMark
+          agentId={data.agentId}
+          hostId={data.hostId}
+          cardKind={data.cardKind}
           worker={workerIcon}
           fallback={
-            <CommGraphCardMark
-              chatId={data.agentId}
-              cardKind={data.cardKind}
-              worker={workerIcon}
-              fallback={
-                <EpicNodeTabIcon
-                  node={iconNode}
-                  epicId={data.epicId}
-                  variant="live"
-                  className="size-3.5 shrink-0"
-                  defaultIcon={undefined}
-                />
-              }
+            <EpicNodeTabIcon
+              node={iconNode}
+              epicId={data.epicId}
+              variant="live"
+              className="size-3.5 shrink-0"
+              defaultIcon={undefined}
             />
           }
         />

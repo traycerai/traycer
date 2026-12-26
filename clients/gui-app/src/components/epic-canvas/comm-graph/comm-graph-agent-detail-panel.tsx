@@ -17,18 +17,18 @@ import { ExternalLinkIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import type {
-  CommGraphAgentNode,
-  CommGraphForeignEndOf,
+import {
+  commGraphCardKind,
+  type CommGraphAgentNode,
+  type CommGraphForeignEndOf,
 } from "@/lib/comm-graph/comm-graph-model";
 import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
-import { CommGraphCardMark } from "@/components/epic-canvas/comm-graph/comm-graph-card-mark";
+import { CommGraphAgentMark } from "@/components/epic-canvas/comm-graph/comm-graph-agent-mark";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
 import type { CommGraphJump } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
@@ -105,29 +105,18 @@ export function CommGraphAgentDetailPanel(
         <>
           {/* Same icon renderer as the node and the nav surfaces, so an agent
               looks like itself wherever it appears. */}
-          <TaskChatTabIcon
-            tab={{
-              chatId: agent.id,
-              ownerUserId: null,
-              hostId: agent.hostId,
-            }}
-            mascotSize={14}
-            thread={null}
+          <CommGraphAgentMark
+            agentId={agent.id}
+            hostId={agent.hostId}
+            cardKind={commGraphCardKind(agent)}
             worker={workerIcon}
             fallback={
-              <CommGraphCardMark
-                chatId={agent.id}
-                cardKind={agent.card?.kind ?? null}
-                worker={workerIcon}
-                fallback={
-                  <EpicNodeTabIcon
-                    node={iconNode}
-                    epicId={epicId}
-                    variant="live"
-                    className="size-3.5 shrink-0"
-                    defaultIcon={undefined}
-                  />
-                }
+              <EpicNodeTabIcon
+                node={iconNode}
+                epicId={epicId}
+                variant="live"
+                className="size-3.5 shrink-0"
+                defaultIcon={undefined}
               />
             }
           />
