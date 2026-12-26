@@ -17,6 +17,7 @@ it("waits for the New line to land against the wrapped dock and ignores the earl
   const { result, rerender } = renderHook(
     (height: number) =>
       useFirstChatPaint({
+        canResume: () => false,
         loaded: true,
         opening: false,
         transcript,
@@ -59,6 +60,7 @@ it("retries an unsettled list and checks the actual final height before ResizeOb
   const { result, rerender } = renderHook(
     (height: number) =>
       useFirstChatPaint({
+        canResume: () => false,
         loaded: true,
         opening: false,
         transcript,
@@ -84,4 +86,33 @@ it("retries an unsettled list and checks the actual final height before ResizeOb
     await after.promise;
   });
   expect(result.current.waiting).toBe(false);
+});
+
+it("draws a held screen immediately but never mistakes its own measurements for a previous reveal", () => {
+  const whenLaidOut = vi.fn().mockReturnValue(new Promise(() => {}));
+  const canResume = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  const usePaint = () =>
+    useFirstChatPaint({
+      canResume,
+      loaded: true,
+      opening: false,
+      transcript: { current: { whenLaidOut, placeForOtherView: () => null } },
+      dock: {
+        setHeight: () => {},
+        setElement: () => {},
+        element: null,
+        height: 80,
+      },
+    });
+  const first = renderHook(usePaint);
+  first.rerender();
+  expect(first.result.current.waiting).toBe(true);
+  first.unmount();
+  whenLaidOut.mockClear();
+  const next = renderHook(usePaint);
+  expect(next.result.current.waiting).toBe(false);
+  expect(next.result.current.hold).toBeNull();
+  expect(whenLaidOut).not.toHaveBeenCalled();
+  expect(canResume).toHaveBeenCalledTimes(2);
+  next.unmount();
 });
