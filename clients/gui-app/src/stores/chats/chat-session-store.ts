@@ -10583,10 +10583,15 @@ function buildChatSessionStore(
       if (fromOrdinal < range.toOrdinal)
         gaps.push({ fromOrdinal, toOrdinal: range.toOrdinal });
 
+      // A split can expose hidden rows at either edge in Focused.
+      const visibleGaps =
+        transcript.focused === null
+          ? gaps
+          : gaps.flatMap((gap) => transcriptHydrationGaps(transcript, gap));
       // Wake for a covering read or work still unsent. When this send
       // completes coverage, its normal deadline owns recovery. Repeatedly
       // waking for each other's expiry would alternate lost reads forever.
-      if (gaps.length !== 1) {
+      if (visibleGaps.length !== 1) {
         clearUpcomingRead();
         upcomingReadTimer = window.setTimeout(
           () => {
@@ -10596,7 +10601,7 @@ function buildChatSessionStore(
           Math.max(0, suppressUntil - now),
         );
       }
-      return gaps.at(-1) ?? null;
+      return visibleGaps.at(-1) ?? null;
     };
 
     const keepPendingTailWait = (

@@ -335,7 +335,7 @@ describe("scrolling while viewport requests are pending", () => {
       harness.handle.dispose();
       vi.useRealTimers();
     });
-    const chat = chatOf(240, () => false);
+    const chat = chatOf(240, (ordinal) => ordinal > 157 && ordinal < 165);
     harness.deliverSnapshot(inIndex(index, snapshotOf(chat, 220)));
     harness.deliverSkeleton(
       hostSkeleton(chat, 1, { fromOrdinal: 0, toOrdinal: 240 }),
@@ -392,6 +392,21 @@ describe("scrolling while viewport requests are pending", () => {
       expect(ranges().filter(([, end]) => end >= 169)).toEqual(expected);
     },
   );
+
+  it("skips the hidden exchange between two pending Focused rows", () => {
+    const { report, ranges } = openChat(
+      "focused",
+      CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR,
+    );
+    report({ fromOrdinal: 157, toOrdinal: 158 });
+    report({ fromOrdinal: 165, toOrdinal: 166 });
+    report({ fromOrdinal: 157, toOrdinal: 166 });
+    vi.advanceTimersByTime(settleMs);
+    expect(ranges()).toEqual([
+      [157, 157],
+      [165, 165],
+    ]);
+  });
 
   it("reads only the missing rows after a truncated reply", () => {
     const { harness, chat, deliverFirstRow, report, ranges, seated } = openChat(
