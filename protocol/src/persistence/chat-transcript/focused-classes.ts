@@ -263,6 +263,7 @@ function checkedTurn(
         : [],
   );
   const models = focusedTurnSlices({
+    outside,
     slices,
     blocksById,
     harnessId: records[0]?.sender.harnessId ?? null,

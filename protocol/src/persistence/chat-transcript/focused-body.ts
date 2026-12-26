@@ -384,6 +384,7 @@ function drawsAlike(
       .map((block) => [block.blockId, block] as const),
   );
   const reduced = focusedTurnSlices({
+    outside: input.outside,
     slices: input.slices.map((slice) => ({
       chunkIndex: slice.chunkIndex,
       split: slice.split,

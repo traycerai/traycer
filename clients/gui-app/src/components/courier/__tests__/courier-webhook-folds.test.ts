@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
+import {
+  buildRowSkeleton,
+  transcriptPreviewProjection,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
+import { rowRecordIds } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { focusedTurnBody } from "@traycer/protocol/persistence/chat-transcript/focused-body";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
@@ -49,6 +54,7 @@ import {
   transcriptRowsForView,
   type TranscriptListRow,
 } from "@/stores/chats/transcript-list-rows";
+import { focusedIndexLeavesOut } from "@/stores/chats/transcript-window";
 import {
   questionInput,
   stampOf,
@@ -63,13 +69,19 @@ const SENT_EVENT = z.custom<ChatEvent>();
 
 /** `scene` as Focused view is served it: each turn reduced, or whole. */
 function served({ messages, events }: Scene): Scene {
-  const rows = projectTranscriptRows({
+  const input = {
     messages,
     events,
     activeTurnId: null,
     chatId: "chat-1",
-  });
-  const { classes, checked } = focusedRowClasses(rows, messages, events, null);
+  };
+  const rows = projectTranscriptRows(input);
+  const { classes, checked, exchangeAgentIds } = focusedRowClasses(
+    rows,
+    messages,
+    events,
+    null,
+  );
   let sent: Scene = { messages, events };
   for (const [turnKey, turn] of checked) {
     if (turn === "unknown") continue;
@@ -88,7 +100,10 @@ function served({ messages, events }: Scene): Scene {
     const kept = new Map(
       body.events.map((e) => [e.eventId, SENT_EVENT.parse(e)]),
     );
-    const own = new Set(turn.records.map((r) => r.messageId));
+    const own = new Set([
+      ...turn.records.map((r) => r.messageId),
+      ...turn.steeredUsers.keys(),
+    ]);
     const decorating = new Set(turn.events.map((e) => e.eventId));
     sent = {
       messages: sent.messages.flatMap((message) =>
@@ -101,7 +116,25 @@ function served({ messages, events }: Scene): Scene {
       ),
     };
   }
-  return sent;
+  // Only rows this viewer loads supply records. Steers carry no lifecycle events.
+  const skeleton = buildRowSkeleton(input, transcriptPreviewProjection, null);
+  const peers = new Set<string>();
+  const ids = rows.flatMap(({ source }, i) => {
+    const entry = {
+      ...skeleton[i],
+      focusedClass: classes[i],
+      focusedExchangeAgentIds: [...(exchangeAgentIds[i] ?? [])],
+    };
+    return focusedIndexLeavesOut(entry, peers) ? [] : [rowRecordIds(source)];
+  });
+  return {
+    messages: sent.messages.filter((m) =>
+      ids.some((r) => r.messageIds.includes(m.messageId)),
+    ),
+    events: sent.events.filter((e) =>
+      ids.some((r) => r.eventIds.includes(e.eventId)),
+    ),
+  };
 }
 
 function drawFull(scene: Scene, open: ReadonlyArray<string>): Drawn {
@@ -116,14 +149,15 @@ function drawFull(scene: Scene, open: ReadonlyArray<string>): Drawn {
 /** Draws `scene`, and checks that what Focused view is served draws alike. */
 function draw(scene: Scene, open: ReadonlyArray<string>): Drawn {
   const full = drawFull(scene, open);
-  const reduced = drawFull(served(scene), open);
+  const wire = served(scene);
+  const reduced = drawFull(wire, open);
   expect(shape(reduced.rows)).toEqual(shape(full.rows));
   expect([...reduced.hiddenRowIds]).toEqual([...full.hiddenRowIds]);
   expect(marks(reduced)).toEqual(marks(full));
   expect(threadOpenerOf(reduced.rendered, null)).toEqual(
     threadOpenerOf(full.rendered, null),
   );
-  expect(unposted(served(scene))).toEqual(unposted(scene));
+  expect(unposted(wire)).toEqual(unposted(scene));
   return full;
 }
 
@@ -611,7 +645,6 @@ describe("a webhook's request that stays in full", () => {
   });
 });
 
-/** The ids of the words drawn although they were sent nowhere. */
 /** The words nobody outside got, the same from what Focused view is served. */
 function ownWords(scene: Scene): ReadonlyArray<string> {
   const full = unposted(scene);
@@ -915,5 +948,77 @@ it("serves none of what the bot ran or sent with the facts it keeps", () => {
   expect(JSON.stringify(scene)).toContain("private-command");
   expect(sent).not.toContain("private-command");
   expect(sent).not.toBe(JSON.stringify(scene));
+  draw(scene, []);
+});
+
+function sentRows(scene: Scene) {
+  const rows = projectTranscriptRows({
+    ...scene,
+    activeTurnId: null,
+    chatId: "chat-1",
+  });
+  const { classes } = focusedRowClasses(
+    rows,
+    scene.messages,
+    scene.events,
+    null,
+  );
+  const ids = rows.flatMap(({ source }, i) =>
+    classes[i] === "none" ? [] : [rowRecordIds(source)],
+  );
+  const copy = served(scene);
+  const wire = {
+    messages: copy.messages.filter((m) =>
+      ids.some((r) => r.messageIds.includes(m.messageId)),
+    ),
+    events: copy.events.filter((e) =>
+      ids.some((r) => r.eventIds.includes(e.eventId)),
+    ),
+  };
+  return { wire, classes };
+}
+it("wire proof after a second webhook joins", () => {
+  const scene = {
+    messages: [
+      requestRow(REQUEST),
+      requestRow(alert("r2", AT + 1, "Queue")),
+      turn("t1", AT, [steer("r2", AT + 1), words("w2", AT + 2, null)]),
+    ],
+    events: PLAIN.events,
+  };
+  const { wire, classes } = sentRows(scene);
+  expect(unposted(scene)).toEqual(["w2"]);
+  expect(unposted(wire), JSON.stringify(classes)).toEqual(unposted(scene));
+});
+it("wire proof after the bot completed with only a private read", () => {
+  const scene = oneTurn([call("read", AT)]);
+  const { wire, classes } = sentRows(scene);
+  expect(shape(drawFull(wire, []).rows), JSON.stringify(classes)).toEqual(
+    shape(drawFull(scene, []).rows),
+  );
+});
+it("wire proof with the existing PLAIN scene", () => {
+  const { wire, classes } = sentRows(PLAIN);
+  expect(unposted(wire), JSON.stringify(classes)).toEqual(unposted(PLAIN));
+});
+
+it("loads the last words of an outside turn without the private read before them", () => {
+  const scene = oneTurn([{ ...call("read", AT), ...PRIVATE }, WORDS]);
+  const wire = served(scene);
+  expect(
+    wire.messages.find((record) => record.role === "assistant")?.blocks,
+  ).toEqual([
+    expect.objectContaining({ type: "text", blockId: "w1", text: "w1" }),
+  ]);
+  expect(unposted(wire)).toEqual(["w1"]);
+});
+
+it("loads an outside turn even when the viewer does not see its exchange", () => {
+  const scene = oneTurn([sentTo("worker-9")]);
+  const wire = served(scene);
+  expect(wire.events.map((event) => event.eventId)).toEqual(
+    scene.events.map((event) => event.eventId),
+  );
+  expect(JSON.stringify(wire)).not.toContain("Look into it.");
   draw(scene, []);
 });

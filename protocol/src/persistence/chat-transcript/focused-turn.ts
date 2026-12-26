@@ -49,6 +49,8 @@ export interface FocusedTurnSlice {
 }
 
 export interface FocusedTurnInput {
+  /** The turn decorates an outside message that started it or steered it. */
+  readonly outside?: boolean;
   readonly slices: readonly FocusedTurnSlice[];
   /** The turn's blocks by id, from the turn's own records. */
   readonly blocksById: ReadonlyMap<string, OpenContentBlock>;
@@ -207,6 +209,7 @@ export function focusedTurnSlices(
         hiddenSlices.has(entry.chunkIndex),
         anchorHere ? anchor.id : null,
         routingSettledNoticeId,
+        input.outside === true,
       ),
     );
   }
@@ -273,6 +276,7 @@ function sliceModelOf(
   hidden: boolean,
   manualRungAnchorId: string | null,
   routingSettledNoticeId: string | null,
+  outside: boolean,
 ): FocusedSliceModel {
   const drawnIds: string[] = [];
   const pendingInterviewIds: string[] = [];
@@ -369,6 +373,7 @@ function sliceModelOf(
       pendingInterviewIds,
       decorationIds,
       exchangeIds,
+      outside,
     ),
     hidden,
     segments,
@@ -416,11 +421,14 @@ function sliceClassOf(
   pendingInterviewIds: readonly string[],
   decorationIds: readonly string[],
   exchangeIds: readonly string[],
+  outside: boolean,
 ): FocusedRowClass {
   if (wholeRow) return "full";
   if (drawnIds.length > 0) return "drawn";
   if (pendingInterviewIds.length > 0) return "pending";
-  if (decorationIds.length > 0) return "decoration";
+  // Only assistant slices carry the turn's events. Even a private read or
+  // an exchange hidden from this viewer can decide an outside message's fold.
+  if (outside || decorationIds.length > 0) return "decoration";
   if (exchangeIds.length > 0) return "exchange";
   return "none";
 }
