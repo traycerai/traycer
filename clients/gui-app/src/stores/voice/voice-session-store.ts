@@ -222,6 +222,15 @@ const CLEAR_ACTIVITY: SpeechActivity = {
 
 const NO_CAPTIONS: ReadonlyArray<CaptionLine> = [];
 
+/** Whether anything said before `position` is still open: past the last boundary, and not only space. */
+export function hasOpenWordsTo(
+  state: VoiceSessionState,
+  position: number,
+): boolean {
+  const length = Math.max(0, position - state.openSpanStart);
+  return state.openSpan.slice(0, length).trim().length > 0;
+}
+
 /** What every way out of a call leaves behind, whatever the line says about it. */
 function idleSession(state: VoiceSessionState): Partial<VoiceSessionState> {
   return {

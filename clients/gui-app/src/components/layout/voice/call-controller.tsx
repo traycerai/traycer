@@ -47,11 +47,11 @@ import {
   REMINT_CONTEXT_USAGE_RATIO,
   NO_OUTPUT_SENTENCE,
   SHORT_SESSION_MS,
-  acknowledgementForms,
   callFailureLine,
   callUnreachableLine,
   hearOutput,
   isCallEndPhrase,
+  usableAcknowledgements,
   type OutputSentence,
 } from "@/lib/voice/call";
 import {
@@ -74,10 +74,15 @@ import {
   type SpeechScheduler,
 } from "@/lib/voice/scheduler";
 import { spokenReply } from "@/lib/voice/spoken-reply";
+import {
+  createUtteranceBoundary,
+  type UtteranceBoundary,
+} from "@/lib/voice/utterance-boundary";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import {
+  hasOpenWordsTo,
   ownsLastCall,
   useVoiceSessionStore,
   type CallTarget,
@@ -106,8 +111,8 @@ interface Attempt {
   /** The account the call was started under: its mint and end go under it or not at all. */
   readonly authority: VoiceCallAuthority;
   /**
-   * The acknowledgement lines the mint named, as `acknowledgementForms`: the
-   * voice's own, which close an utterance.
+   * The acknowledgement lines the mint named that can be used: the voice's
+   * own, which close an utterance, or one it is given to say.
    */
   acknowledgements: ReadonlyArray<string>;
   /** The sentence of this engine's output transcript being heard. */
@@ -228,6 +233,7 @@ export function CallController(): ReactNode {
   // call's end.
   const attemptRef = useRef<Attempt | null>(null);
   const speechRef = useRef<SpeechScheduler | null>(null);
+  const boundaryRef = useRef<UtteranceBoundary | null>(null);
   const ensureSpeech = useCallback((): SpeechScheduler => {
     const existing = speechRef.current;
     if (existing !== null) return existing;
@@ -246,11 +252,14 @@ export function CallController(): ReactNode {
           return null;
         }
       },
-      now: Date.now,
-      setTimer: (fn, ms) => window.setTimeout(fn, ms),
-      clearTimer: (handle) => {
-        if (typeof handle === "number") window.clearTimeout(handle);
+      owedAcknowledgement: () => {
+        const store = useVoiceSessionStore.getState();
+        return boundaryRef.current?.isWaiting() !== true &&
+          hasOpenWordsTo(store, store.inputHeard)
+          ? (attemptRef.current?.acknowledgements.at(0) ?? null)
+          : null;
       },
+      ...WINDOW_TIMERS,
     });
     created.subscribe((activity) =>
       useVoiceSessionStore.getState().setActivity(activity),
@@ -486,6 +495,19 @@ export function CallController(): ReactNode {
   const requestRemintWhenClearRef = useRef<() => void>(() => undefined);
   /** What the person said, at the boundary: an end phrase, or a send. */
   const utteranceRef = useRef<(said: string) => void>(() => undefined);
+  /** Where the person's utterances end; one per window, reset at each call's end. */
+  const ensureBoundary = useCallback((): UtteranceBoundary => {
+    boundaryRef.current ??= createUtteranceBoundary({
+      hasOpenWordsTo: (position) =>
+        hasOpenWordsTo(useVoiceSessionStore.getState(), position),
+      close: (position) => {
+        const said = useVoiceSessionStore.getState().takeOpenSpanTo(position);
+        if (said !== null) utteranceRef.current(said);
+      },
+      ...WINDOW_TIMERS,
+    });
+    return boundaryRef.current;
+  }, []);
   /** From a dial until its first engine goes live: nothing can end yet. */
   const firstOpeningRef = useRef(false);
 
@@ -649,6 +671,7 @@ export function CallController(): ReactNode {
     conversationRef.current = null;
     setConversation(null);
     speechRef.current?.reset();
+    boundaryRef.current?.reset();
     outboxRef.current = [];
     closingRef.current = false;
     setShellVoiceLive(false);
@@ -892,7 +915,7 @@ export function CallController(): ReactNode {
                 // Without a line a sentence can match, no utterance would ever
                 // close: a session that names none cannot carry a call, and
                 // the id just owned is ended with the attempt.
-                attempt.acknowledgements = acknowledgementForms(
+                attempt.acknowledgements = usableAcknowledgements(
                   result.session.acknowledgementLines ?? [],
                 );
                 if (attempt.acknowledgements.length === 0) {
@@ -965,32 +988,32 @@ export function CallController(): ReactNode {
               current.appendInput(text);
               current.pushCaptionLine({ direction: "input", text });
               ensureSpeech().noteInputTranscript();
+              ensureBoundary().heard(
+                useVoiceSessionStore.getState().inputHeard,
+              );
             },
             onOutputTranscriptDelta: (text) => {
+              ensureBoundary().settle();
               if (!owns()) return;
               const current = useVoiceSessionStore.getState();
               // The utterance boundary is the voice's acknowledgement after
               // what the person said, one of the lines the mint named. The
               // vendor marks no turn, so it is told by text (`hearOutput`):
-              // once the line has ended, what the person said before it began
-              // is one message; anything else the voice says closes nothing. A
-              // tail of the person's words transcribed after the acknowledgement
-              // began joins the next utterance: one mis-split, never a loss.
+              // once the line has ended, what the person said before it, and
+              // the last word of it transcribed just after it began, is one
+              // message; anything else the voice says closes nothing.
               const heard = hearOutput(
                 attempt.sentence,
                 attempt.acknowledgements,
                 text,
-                current.inputHeard,
+                { position: current.inputHeard, at: Date.now() },
               );
               attempt.sentence = heard.sentence;
               current.pushCaptionLine({ direction: "output", text });
               ensureSpeech().noteOutputTranscript(text);
               if (!attempt.started) return;
               for (const began of heard.closes) {
-                const said = useVoiceSessionStore
-                  .getState()
-                  .takeOpenSpanTo(began);
-                if (said !== null) utteranceRef.current(said);
+                ensureBoundary().acknowledged(began);
               }
             },
             // The persona never needs a delegation answered, and the app
@@ -1079,6 +1102,7 @@ export function CallController(): ReactNode {
       auth,
       clearTimers,
       endRoute,
+      ensureBoundary,
       ensureSpeech,
       finishLocal,
       lostSessionReason,
@@ -1444,6 +1468,14 @@ export function CallController(): ReactNode {
     />
   );
 }
+
+const WINDOW_TIMERS = {
+  now: (): number => Date.now(),
+  setTimer: (fn: () => void, ms: number): unknown => window.setTimeout(fn, ms),
+  clearTimer: (handle: unknown): void => {
+    if (typeof handle === "number") window.clearTimeout(handle);
+  },
+};
 
 /** The called bot's name, as the call's own lines say it. */
 function calledName(): string {
