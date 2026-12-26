@@ -27,7 +27,6 @@ import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
-import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -39,10 +38,16 @@ import {
   assertTestFixture,
   FakePoolEndpoint,
   poolStatusLaneSnapshot,
-  type PoolEndpointSocket,
-  type PoolTaskSubscription,
-  type PoolWireObserver,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import {
+  openTaskHandle,
+  storeReaches,
+  watchWholeListWire,
+  wholeListFrame,
+  type ServedRequest,
+  type ServedSubscription,
+  type WholeListWire,
+} from "@/lib/registries/test-support/whole-list-pool-rig";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -50,11 +55,7 @@ import {
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { createProxiedInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
-import { laneArtifactRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
-import type {
-  OpenEpicState,
-  OpenEpicStoreHandle,
-} from "@/stores/epics/open-epic/store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -126,10 +127,10 @@ vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
 let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
 function openHandle(): OpenEpicStoreHandle {
-  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-  assertTestFixture(handle, "expected the task's open session");
-  return handle;
+  return openTaskHandle(EPIC_ID);
 }
+
+const WHOLE_LIST = { authorityEpoch: AUTHORITY_EPOCH, artifactId: ARTIFACT_ID };
 
 function Panel(): ReactNode {
   if (useMaybeOpenEpicHandle() === null) return null;
@@ -144,115 +145,8 @@ function Panel(): ReactNode {
   );
 }
 
-interface ServedSubscription extends PoolTaskSubscription {
-  readonly socket: PoolEndpointSocket;
-}
-
-interface ServedRequest {
-  readonly socket: PoolEndpointSocket;
-  readonly streamId: number;
-  readonly method: string;
-  readonly params: unknown;
-}
-
-interface Wire {
-  readonly subscribes: (method: string) => number;
-  /** Ask before the act that causes it. */
-  readonly nextSubscribe: (method: string) => Promise<ServedSubscription>;
-  /** Every unary that reached the computer, the liveness probe aside. */
-  readonly requests: ServedRequest[];
-  /** Ask before the act that causes it. */
-  readonly nextRequest: (method: string) => Promise<ServedRequest>;
-}
-
-/** Records what reaches the computer; it answers no unary. */
-function watchWire(endpoint: FakePoolEndpoint): Wire {
-  const methods: string[] = [];
-  const requests: ServedRequest[] = [];
-  const waiting = new Map<string, (subscription: ServedSubscription) => void>();
-  const awaited = new Map<string, (request: ServedRequest) => void>();
-  const observer: PoolWireObserver = {
-    onSubscribe: (socket, streamId, json) => {
-      const method = json.method;
-      if (typeof method !== "string") return;
-      methods.push(method);
-      waiting.get(method)?.({ socket, streamId, method });
-      waiting.delete(method);
-    },
-    onClientStreamFrame: () => undefined,
-  };
-  endpoint.observer = observer;
-  endpoint.requestHandler = (socket, streamId, json) => {
-    if (typeof json.method !== "string") return;
-    const request = {
-      socket,
-      streamId,
-      method: json.method,
-      params: json.params,
-    };
-    requests.push(request);
-    awaited.get(request.method)?.(request);
-    awaited.delete(request.method);
-  };
-  return {
-    subscribes: (method) => methods.filter((seen) => seen === method).length,
-    nextSubscribe: (method) =>
-      new Promise((resolve) => {
-        waiting.set(method, resolve);
-      }),
-    requests,
-    nextRequest: (method) =>
-      new Promise((resolve) => {
-        awaited.set(method, resolve);
-      }),
-  };
-}
-
-/** Settles on the store publication that makes `reached` true. */
-function storeReaches(
-  reached: (state: OpenEpicState) => boolean,
-): Promise<void> {
-  const { store } = openHandle();
-  if (reached(store.getState())) return Promise.resolve();
-  return new Promise((resolve) => {
-    const stop = store.subscribe((state) => {
-      if (!reached(state)) return;
-      stop();
-      resolve();
-    });
-  });
-}
-
-function wholeList() {
-  const frame = epicStateSubscribeServerFrameSchemaV11.parse({
-    kind: "snapshot",
-    hasBinaryPayload: false,
-    basis: "cold",
-    authorityEpoch: AUTHORITY_EPOCH,
-    position: 0,
-    reconciledWithCloud: false,
-    epicMeta: {
-      revision: 0,
-      meta: { title: "Whole list task", updatedAt: 1000 },
-    },
-    artifactRecords: [
-      laneArtifactRecord({
-        id: ARTIFACT_ID,
-        kind: "spec",
-        title: "Held spec",
-        parentId: null,
-        revision: 1,
-      }),
-    ],
-    deletedArtifacts: [],
-    commentThreads: [],
-  });
-  if (frame.kind !== "snapshot") throw new Error("expected state snapshot");
-  return frame;
-}
-
 interface ServedTask {
-  readonly wire: Wire;
+  readonly wire: WholeListWire;
   readonly status: ServedSubscription;
   readonly records: ServedSubscription;
 }
@@ -263,7 +157,7 @@ async function serveWholeListTask(): Promise<ServedTask> {
     omittedStreamMethods: [],
     acknowledgeOpen: true,
   });
-  const wire = watchWire(endpoint);
+  const wire = watchWholeListWire(endpoint);
   const statusOpened = wire.nextSubscribe("epic.status.subscribe");
   const recordsOpened = wire.nextSubscribe("epic.state.subscribe");
   const entry = poolHostDirectoryEntry(endpoint.url);
@@ -321,7 +215,11 @@ async function serveWholeListTask(): Promise<ServedTask> {
   );
   const records = await act(() => recordsOpened);
   act(() =>
-    records.socket.sendStreamFrame(records.streamId, wholeList(), null),
+    records.socket.sendStreamFrame(
+      records.streamId,
+      wholeListFrame(WHOLE_LIST),
+      null,
+    ),
   );
   await screen.findByTestId(`switcher-artifact-node-${ARTIFACT_ID}`);
   return { wire, status, records };
@@ -346,7 +244,10 @@ async function holdStatus(task: ServedTask): Promise<Hold> {
   const replacement = await act(() => reopened);
   expect(replacement.streamId).not.toBe(task.status.streamId);
   await act(() =>
-    storeReaches((state) => state.hostTransportStatus === "reconnecting"),
+    storeReaches(
+      openHandle(),
+      (state) => state.hostTransportStatus === "reconnecting",
+    ),
   );
   expect(openHandle().store.getState().permissionRole).toBeNull();
   expect(task.wire.subscribes("epic.state.subscribe")).toBe(1);
@@ -373,7 +274,7 @@ function queuedKinds(): string[] {
 
 async function expectQueued(kind: string): Promise<void> {
   await act(() =>
-    storeReaches((state) =>
+    storeReaches(openHandle(), (state) =>
       state.writeCommands.some((command) => command.intent.kind === kind),
     ),
   );

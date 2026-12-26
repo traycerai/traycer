@@ -347,6 +347,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   let statusSecurityEpoch: number | null = null;
   let recordsOpen = false;
   let recordsLead: LaneCursor | null = null;
+  let needsFreshRecordsLead = false;
   let cycle = 0;
   let publishedMode: MatchedArtifactRecords | null = null;
   let activeTaskSelection: EpicStateTaskSelection | null = null;
@@ -521,8 +522,13 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
   }
 
   /** For kept records that may miss a row: a new subscription owes it. */
-  function releaseKeptRecords(): void {
-    if (!statusAnswered && activeTaskSelection !== null) closeSelectedRecords();
+  function releaseKeptRecords(discardedRows: boolean): void {
+    if (statusAnswered || activeTaskSelection === null) return;
+    // Keep the displayed replica. Once we know it missed a frame, a resume
+    // at its old cursor cannot make that replica current for queued writes.
+    if (discardedRows && activeTaskSelection.pair === "state1")
+      needsFreshRecordsLead = true;
+    closeSelectedRecords();
   }
 
   function syncTaskStateSelection(): void {
@@ -658,7 +664,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       : legacyStatusEpoch === cursor.authorityEpoch;
     if (!matchesStatus) {
       if (sources.taskSelectedState !== undefined) {
-        releaseKeptRecords();
+        releaseKeptRecords(kind === "delta" || kind === "snapshot");
         return false;
       }
       if (kind === "snapshot" || kind === "resumed") missedLead = true;
@@ -690,6 +696,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     cursor: LaneCursor,
     held: LaneCursor | null,
   ): boolean {
+    if (needsFreshRecordsLead) return false;
     if (held !== null && cursor.position <= held.position) return true;
     if (stateReplica.appliedCursor() !== null) {
       forgetRecordsLead();
@@ -732,7 +739,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     epicId,
     streamClientFactory: stateStreamClientFactory,
     // Obligation 1: the REPLICA's watermark, never a counter.
-    readAppliedCursor: () => stateReplica.appliedCursor(),
+    readAppliedCursor: () =>
+      needsFreshRecordsLead ? null : stateReplica.appliedCursor(),
     readTaskSelection:
       sources.taskSelectedState === undefined
         ? undefined
@@ -830,6 +838,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         // it claims are loaded. A reseed lands here too and re-publishes, which
         // is harmless and honest: the answer really was replaced.
         if (event.kind === "record-snapshot" && outcome.kind === "applied") {
+          needsFreshRecordsLead = false;
           onStateLeadSnapshot(event.watermark.authorityEpoch, false);
           noteRecordsLead(event.watermark);
         }
@@ -853,7 +862,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         recordsOpen = status.connection === "open";
         if (status.continuity === null) {
           forgetRecordsLead();
-          releaseKeptRecords();
+          releaseKeptRecords(false);
         }
         publishArtifactMode();
         const fatalCode =
@@ -972,7 +981,8 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
         workspaceContext.noteControlEvent(event);
         if (event.kind === "permission-changed") {
           // Access may have been taken away and given back in the gap.
-          if (event.securityEpoch !== statusSecurityEpoch) releaseKeptRecords();
+          if (event.securityEpoch !== statusSecurityEpoch)
+            releaseKeptRecords(false);
           statusSecurityEpoch = event.securityEpoch;
         }
         if (
