@@ -321,6 +321,8 @@ test.describe("a webhook in the chat's own message list", () => {
     const column = page.getByTestId("webhook-scene");
     await expect(column.getByText(/disk 0: 2 warnings/)).toBeVisible();
     await findInTile(page, "disk 3: 2 warnings");
+    // The words are lit a while after the count shows.
+    await expect.poll(() => litWords(page)).toBe("disk 3: 2 warnings");
 
     await column.getByRole("button", { name: "Show all" }).click();
     await expect(column.locator("pre")).toBeVisible();
