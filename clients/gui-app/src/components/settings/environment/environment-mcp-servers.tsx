@@ -970,6 +970,7 @@ function DisconnectServiceDialog(props: {
     return (
       <DisconnectJiraDialog
         {...disconnect.jira}
+        usage={props.usage}
         name={disconnect.name}
         bots={disconnect.bots}
         opener={disconnect.opener}

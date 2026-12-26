@@ -223,9 +223,12 @@ function triggersStop(triggers: readonly JiraAppTrigger[]): string {
   });
   if (triggers.length <= 2 && named.length === triggers.length)
     return `, and ${named.join(" and ")} stop`;
-  return triggers.length === 1
-    ? ", and 1 trigger stops"
-    : `, and ${triggers.length} triggers stop`;
+  return triggerCountStops(triggers.length);
+}
+
+function triggerCountStops(count: number | undefined): string {
+  if (count === undefined || count === 0) return "";
+  return count === 1 ? ", and 1 trigger stops" : `, and ${count} triggers stop`;
 }
 
 function oneBotLeaves(bot: string, alsoStops: string): string {
@@ -280,10 +283,17 @@ export const JIRA_APP_COPY = {
     oneBotLeaves(name, triggersStop(triggers)),
   allProjects: "all projects",
   /** What Disconnect costs, with the same link after it. */
-  leaving: (names: readonly string[], count: number) =>
-    count === 1
-      ? oneBotLeaves(botNames(names, count), "")
-      : `${botNames(names, count)} stop answering in Jira now. Their names stay in Jira's @ list until a Jira admin uninstalls them.`,
+  leaving: (
+    names: readonly string[],
+    count: number,
+    triggers: number | undefined,
+  ) => {
+    const bots = botNames(names, count);
+    const alsoStops = triggerCountStops(triggers);
+    return count === 1
+      ? oneBotLeaves(bots, alsoStops)
+      : `${bots} stop answering in Jira now${alsoStops}. Their names stay in Jira's @ list until a Jira admin uninstalls them.`;
+  },
   refused: {
     app_limit: "Traycer can't add another bot to Jira right now",
     name_unusable: "This name can't be shown in Jira",
