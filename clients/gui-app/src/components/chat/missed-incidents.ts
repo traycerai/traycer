@@ -14,7 +14,10 @@ export interface MissedIncidents {
   /** "9 more incidents, 14:23 to 14:26", or "" when `open` holds them all. */
   readonly openMore: string;
   readonly resolved: ReadonlyArray<ListedIncident>;
-  /** "2 incidents · 02:31 to 04:12", or `null` when none is resolved. */
+  /**
+   * "2 incidents · 02:31 to 04:12", or `null` when none is resolved. Without
+   * the times when the message lists none of them.
+   */
   readonly resolvedLine: string | null;
   /** The same for `resolved`. */
   readonly resolvedMore: string;
@@ -33,10 +36,14 @@ export function missedIncidentsOf(
   const listed = incidents.toSorted((a, b) => a.at - b.at);
   const open = listed.filter(({ state }) => !state.resolved);
   const resolved = listed.filter(({ state }) => state.resolved);
-  // The open ones are listed first. So the ones left out are open where no
-  // resolved one is listed, and resolved where one is.
+  // `batch.open` and the list are from when the bot was told, the open ones
+  // listed first. So what a listed one does later says nothing about the ones
+  // left out. Where nobody said how those stood, none is called resolved.
   const unlisted = Math.max(0, batch.count - listed.length);
-  const openUnlisted = resolved.length === 0 ? unlisted : 0;
+  const openUnlisted = Math.min(
+    unlisted,
+    Math.max(0, (batch.open ?? batch.count) - listed.length),
+  );
   const resolvedUnlisted = unlisted - openUnlisted;
   return {
     open: open.slice(0, SHOWN_INCIDENTS),
@@ -45,10 +52,26 @@ export function missedIncidentsOf(
       openUnlisted,
     ),
     resolved,
-    resolvedLine:
-      resolved.length === 0
-        ? null
-        : `${incidentCount(resolved.length + resolvedUnlisted)} · ${incidentSpan(resolved.map(({ at }) => at))}`,
+    resolvedLine: resolvedWords(
+      resolved.map(({ at }) => at),
+      resolvedUnlisted,
+    ),
     resolvedMore: moreIncidents([], resolvedUnlisted),
   };
+}
+
+/** Whether `missed` draws a card of open incidents, over the resolved ones' line. */
+export function hasOpenCard({ open, openMore }: MissedIncidents): boolean {
+  return open.length > 0 || openMore !== "";
+}
+
+function resolvedWords(
+  times: ReadonlyArray<number>,
+  untimed: number,
+): string | null {
+  const count = times.length + untimed;
+  if (count === 0) return null;
+  return times.length === 0
+    ? incidentCount(count)
+    : `${incidentCount(count)} · ${incidentSpan(times)}`;
 }
