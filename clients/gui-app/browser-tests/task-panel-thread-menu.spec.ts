@@ -117,10 +117,7 @@ test.describe("desktop, 1280 wide", () => {
       name: "Share with task",
       exact: true,
     });
-    await expect(shareItem).toBeDisabled();
-    await expect(shareItem).toHaveAccessibleDescription(
-      "Publishes shortly; it will follow your task sharing setting",
-    );
+    await expect(shareItem).toBeEnabled();
     await picture(page, testInfo, "thread-menu-context-1280");
   });
 
