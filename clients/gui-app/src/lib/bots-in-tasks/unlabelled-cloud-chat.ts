@@ -3,6 +3,8 @@ import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { collaboratorReference } from "@/lib/chats/collaborator-reference";
+import { statedChatTitleKind, type ChatTitleKind } from "./chat-title-kind";
+import { useChatTitleKind } from "./use-chat-title-kind";
 
 /**
  * Whether a cloud row is a chat its own computer has not labelled yet: it
@@ -13,15 +15,15 @@ export function isUnlabelledCloudChat(chat: CloudChatSummaryV13): boolean {
 }
 
 /**
- * Whether the open task's cloud list holds the chat `chatId` of
- * `ownerUserId` with no label, from the list the task panel and side list
- * read (one cached read). `false` while that list has not answered.
+ * The row the open task's cloud list holds for the chat `chatId` of
+ * `ownerUserId`, from the list the task panel and side list read (one cached
+ * read). `null` while that list has not answered, and for a chat not in it.
  */
-export function useUnlabelledCloudChat(input: {
+export function useListedCloudChat(input: {
   readonly epicId: string;
   readonly ownerUserId: string | null;
   readonly chatId: string;
-}): boolean {
+}): CloudChatSummaryV13 | null {
   const { epicId, ownerUserId, chatId } = input;
   const client = useEpicSessionHostClient();
   const list = useCloudChatList({
@@ -31,14 +33,30 @@ export function useUnlabelledCloudChat(input: {
   });
   const rows = list.data?.chats;
   return useMemo(() => {
-    if (rows === undefined || ownerUserId === null) return false;
-    const row = rows.find(
-      (chat) =>
-        chat.identity.chatId === chatId &&
-        chat.identity.ownerUserId === ownerUserId,
+    if (rows === undefined || ownerUserId === null) return null;
+    return (
+      rows.find(
+        (chat) =>
+          chat.identity.chatId === chatId &&
+          chat.identity.ownerUserId === ownerUserId,
+      ) ?? null
     );
-    return row !== undefined && isUnlabelledCloudChat(row);
   }, [chatId, ownerUserId, rows]);
+}
+
+/**
+ * The kind a chat on screen is named by when it may be a teammate's: the task's
+ * own chats hold only the viewer's, so a teammate's takes the kind its cloud
+ * list row (`listed`) states.
+ */
+export function useListedChatTitleKind(
+  chatId: string,
+  listed: CloudChatSummaryV13 | null,
+): ChatTitleKind {
+  const held = useChatTitleKind(chatId);
+  return held === "chat" && listed !== null
+    ? statedChatTitleKind(listed)
+    : held;
 }
 
 /** A panel row's line for a chat its own computer has not labelled yet. */

@@ -60,6 +60,7 @@ import type {
   TileOpenPlan,
 } from "./intent";
 import type { MobileTileOpenTarget } from "./mobile-tile-open-target-context";
+import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { dedupeStaleMovedChatBeforeOpen } from "@/lib/chats/chat-tab-ownership";
 import { queryClient } from "@/lib/query-client";
 import { openTileHit, resolveTileOpen } from "./resolve-tile-open";
@@ -284,6 +285,7 @@ function maybeDedupeStaleMovedChat(
     tabId,
     node: intent.node,
   });
+  replacePublishedCopyTabs(tabId, intent.node);
 }
 
 function openTileThrough(
@@ -312,7 +314,7 @@ function openTileThrough(
   const epicId = store.tabsById[tabId]?.epicId ?? null;
   // When opening a moved chat on its current host, swap any remaining stale
   // tab for the same bot on an old host in place so one bot never has two open
-  // tabs on different hosts.
+  // tabs on different hosts, and a saved published copy of the chat likewise.
   maybeDedupeStaleMovedChat(epicId, tabId, intent);
   const latestStore = useEpicCanvasStore.getState();
   const byPerson = options.provenance === "user" || intent.followed === true;

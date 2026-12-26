@@ -1,9 +1,10 @@
 import { useCallback } from "react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import {
   TEAM_COMPUTER_LABEL,
   teamChatLockTooltip,
-  teammateChatLockTooltip,
+  teammateChatLine,
 } from "@/lib/chats/locked-row-copy";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
@@ -72,8 +73,8 @@ export interface TeammateChatWords {
 }
 
 /**
- * The side list's words for a teammate's chat: on whose computer it is, and
- * that it opens read-only. A chat on a team's computer opens live, as every
+ * The side list's words for a teammate's chat: whose it is, and that it opens
+ * read-only. A chat on a team's computer opens live, as every
  * member's does, while that computer can be reached.
  */
 export function useTeammateChatLine(
@@ -88,7 +89,10 @@ export function useTeammateChatLine(
   );
   const entry = useHostDirectoryEntry(onTeamComputer ? chat.ownerHostId : null);
   if (!onTeamComputer)
-    return { line: teammateChatLockTooltip(name), locked: true };
+    return {
+      line: teammateChatLine(name, statedChatTitleKind(chat)),
+      locked: true,
+    };
   return cloudChatOpensLive(entry)
     ? { line: TEAM_COMPUTER_LABEL, locked: false }
     : { line: teamChatLockTooltip(), locked: true };

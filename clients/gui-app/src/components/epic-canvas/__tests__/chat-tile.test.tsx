@@ -8026,6 +8026,17 @@ describe("<ChatTile />", () => {
     poolComposerActionsTestState.directoryEntry = servingEntry;
     taskSandboxTestState.personalEnvironmentId = PERSONAL_SANDBOX_ENVIRONMENT;
     cloudChatListTestState.knownChatIds.add(CHAT_ARTIFACT.id);
+    cloudChatListTestState.rowOverrides.set(CHAT_ARTIFACT.id, {
+      identity: {
+        taskId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        ownerUserId: "owner-2",
+      },
+      isOwnedByViewer: false,
+      chatKind: "bot",
+      headSha256: "a".repeat(64),
+      publishedAt: new Date(2026, 11, 25, 16, 30).getTime(),
+    });
     harness.teardown();
     chatHarness.teardown();
     harness.install(null, "editor");
@@ -8080,7 +8091,7 @@ describe("<ChatTile />", () => {
     expect(screen.getByText("Windowed pool message")).toBeTruthy();
     expectPoolActionsAbsent();
     expect(screen.getByTestId("chat-tile").textContent).toContain(
-      "This agent belongs to Ada Lovelace — showing the last published copy.",
+      "This bot belongs to Ada Lovelace — showing the last published copy. Published Dec 25, 4:30 PM.",
     );
     expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
   });

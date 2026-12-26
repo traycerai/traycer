@@ -97,7 +97,6 @@ import {
   EpicSessionHostClientContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -1408,11 +1407,11 @@ describe("PublishedChatTile - footer ownership", () => {
     return screen.getByTestId("chat-tile-session-view").textContent;
   }
 
-  function bannerText(): string | null {
-    return screen.getByTestId("published-chat-dead-tile-chat-1").textContent;
+  function expectNoBanner(): void {
+    expect(screen.queryByTestId("published-chat-dead-tile-chat-1")).toBeNull();
   }
 
-  it("names the collaborator in the published footer and the banner once the list names them", async () => {
+  it("names the collaborator in the published footer alone, with no banner, once the list names them", async () => {
     await renderCollaboratorTile(
       [collaboratorRow("user-1", { displayName: "Ada Lovelace", email: "" })],
       "published",
@@ -1425,9 +1424,7 @@ describe("PublishedChatTile - footer ownership", () => {
       /^This agent belongs to Ada Lovelace — showing the last published copy\. Published [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M\./u,
     );
     expect(footerText()).not.toContain("It isn't available live from here.");
-    expect(bannerText()).toContain(
-      "This agent belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on the connected computer.",
-    );
+    expectNoBanner();
   });
 
   it("names the collaborator in the synced-copy footer", async () => {
@@ -1443,13 +1440,17 @@ describe("PublishedChatTile - footer ownership", () => {
     });
   });
 
-  it("says the teammate notice with the owner's name, from the task's cloud list, for a chat its computer has not labelled", async () => {
+  /** The published copy of Ada's chat, beside the row the task's list holds. */
+  async function withListedChat(
+    stated: Pick<CloudChatSummaryV13, "chatKind">,
+    check: () => Promise<void>,
+  ): Promise<void> {
     signInAsAnotherUser();
     environments.list = PERSONAL_ONLY_ENVIRONMENTS;
     collaboratorList.entries = [
       collaboratorRow("user-1", { displayName: "Ada Lovelace", email: "" }),
     ];
-    const unlabelledRow: CloudChatSummaryV13 = {
+    const listedRow: CloudChatSummaryV13 = {
       identity: {
         taskId: "epic-1",
         chatId: NODE.chatId,
@@ -1468,8 +1469,9 @@ describe("PublishedChatTile - footer ownership", () => {
       publishedAt: null,
       throughRecordSeq: null,
       isOwnedByViewer: false,
+      ...stated,
     };
-    cloudChatList.rows = [unlabelledRow];
+    cloudChatList.rows = [listedRow];
     recordNegotiatedHostManifest(
       "host-1",
       manifestOf(["epic.listCollaborators", "epic.listCloudChats"], {
@@ -1502,15 +1504,31 @@ describe("PublishedChatTile - footer ownership", () => {
         </EpicSessionContext>,
       );
 
+      await check();
+    } finally {
+      coolAllEpics();
+    }
+  }
+
+  it("says the teammate notice with the owner's name, from the task's cloud list, for a chat its computer has not labelled", async () => {
+    await withListedChat({}, async () => {
       await waitFor(() => {
         expect(footerText()).toContain(
           "This chat is Ada Lovelace's and hasn't been updated to bots yet. Ask them to update Traycer on their computer and open this task there. Until then you can read it here.",
         );
       });
       expect(footerText()).not.toContain("belongs to");
-    } finally {
-      coolAllEpics();
-    }
+    });
+  });
+
+  it("calls a collaborator's bot a bot, as the task's cloud list states it", async () => {
+    await withListedChat({ chatKind: "bot" }, async () => {
+      await waitFor(() => {
+        expect(footerText()).toContain(
+          "This bot belongs to Ada Lovelace — showing the last published copy.",
+        );
+      });
+    });
   });
 
   it("falls back to the email when the profile has no display name", async () => {
@@ -1550,27 +1568,7 @@ describe("PublishedChatTile - footer ownership", () => {
       /^This agent belongs to another collaborator — showing the last published copy\./u,
     );
     expect(footerText()).not.toContain("user-1");
-    expect(bannerText()).toContain(
-      "This agent belongs to another collaborator and",
-    );
-    expect(bannerText()).not.toContain("user-1");
-  });
-
-  it("names the host a clone lands on when the connected computer has a name", async () => {
-    useSelectionAuthorityStore.setState({
-      effectiveHostId: "host-1",
-      servingPeer: { kind: "computer", hostId: "host-1" },
-    });
-    await renderCollaboratorTile(
-      [collaboratorRow("user-1", { displayName: "Ada Lovelace", email: "" })],
-      "published",
-    );
-
-    await waitFor(() => {
-      expect(bannerText()).toContain(
-        "belongs to Ada Lovelace and runs on their computer, which isn't connected here. Showing the last published copy. Cloning creates your own bot on Ada's Mac.",
-      );
-    });
+    expectNoBanner();
   });
 
   it("says the sandbox is out when the owner host's row is a team sandbox, before the list answers", () => {

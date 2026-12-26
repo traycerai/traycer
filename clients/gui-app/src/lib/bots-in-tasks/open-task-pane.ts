@@ -7,6 +7,7 @@ import {
   MANUAL_TILE_OPEN,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
+import { replacePublishedCopyTabs } from "@/lib/canvas/tile-open/replace-published-copy-tabs";
 import { mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
@@ -313,8 +314,10 @@ export function openInSidePane(taskId: string, node: EpicCanvasTileRef): void {
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
   if (tabId === null) return;
-  const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenSidePaneTileFocusTarget(tabId, node);
+  const prepare = (): NestedFocusTarget | null => {
+    replacePublishedCopyTabs(tabId, node);
+    return store.prepareOpenSidePaneTileFocusTarget(tabId, node);
+  };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();
@@ -339,8 +342,10 @@ export function openInBotsPaneOnLeft(
   const store = useEpicCanvasStore.getState();
   const tabId = store.resolveTabIdForEpic(taskId);
   if (tabId === null) return;
-  const prepare = (): NestedFocusTarget | null =>
-    store.prepareOpenBotsPaneTileFocusTarget(tabId, node);
+  const prepare = (): NestedFocusTarget | null => {
+    replacePublishedCopyTabs(tabId, node);
+    return store.prepareOpenBotsPaneTileFocusTarget(tabId, node);
+  };
   const navigate = readNestedFocusNavigation();
   if (navigate === null) {
     prepare();

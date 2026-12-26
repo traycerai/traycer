@@ -400,8 +400,7 @@ function renderThreadSurfaces(
   );
 }
 
-const LOCK_LINE =
-  "On Dana's computer, not reachable from here. Opens read-only from the last published copy.";
+const LOCK_LINE = "Dana's bot · Read-only";
 
 beforeEach(() => {
   surfaceOwner.value = null;
@@ -431,7 +430,7 @@ afterEach(() => {
 });
 
 describe("a teammate's bot in the Bots list", () => {
-  it("is listed after the person's own, with the side list's words for a chat on their computer", () => {
+  it("is listed after the person's own, saying whose it is and that it is read-only", () => {
     renderTab("bots", [THEIR_BOT]);
 
     const own = screen.getByTestId("task-panel-bot-row");
@@ -519,7 +518,9 @@ describe("a teammate's bot in the Bots list", () => {
     expect(
       within(theirThread).getByText("Title of their-thread"),
     ).not.toBeNull();
-    expect(within(theirThread).getByText(LOCK_LINE)).not.toBeNull();
+    expect(
+      within(theirThread).getByText("Dana's thread · Read-only"),
+    ).not.toBeNull();
     expect(theirThread.querySelector("svg.lucide-lock")).not.toBeNull();
 
     fireEvent.contextMenu(theirThread);

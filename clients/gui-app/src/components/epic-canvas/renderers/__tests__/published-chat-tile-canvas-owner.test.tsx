@@ -591,6 +591,47 @@ describe("TabGroupView with the live and published chat renderers", () => {
     });
   });
 
+  describe("a saved copy of a chat whose computer is away", () => {
+    function signInAsTeammate(): void {
+      useAuthStore.setState({
+        profile: { userId: "u-2", userName: "Other", email: "u2@example.test" },
+        contextMetadata: { userId: "u-2", username: "Other" },
+      });
+    }
+
+    async function restoreSavedCopy(): Promise<void> {
+      createCanvasAuthority("dead");
+      await clearChatPartCache(undefined);
+      openCanvasChat(publishedCanvasChat("host-1"));
+      renderCanvas();
+      await advanceLegendListTime(0);
+    }
+
+    it("becomes the chat itself, as its row opens it, for a teammate's chat", async () => {
+      signInAsTeammate();
+      await restoreSavedCopy();
+
+      await waitFor(() => {
+        expect(canvasChatNode(OWNER_NODE.id)).toMatchObject({
+          type: "chat",
+          hostId: OWNER_NODE.hostId,
+          ownerUserId: "u-1",
+        });
+      });
+      const saved = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+      expect(
+        Object.values(saved?.tilesByInstanceId ?? {}).map((tile) => tile?.type),
+      ).toEqual(["chat"]);
+    });
+
+    it("stays the copy for the viewer's own chat", async () => {
+      await restoreSavedCopy();
+
+      expect(await screen.findByText("here is the change")).not.toBeNull();
+      expect(canvasChatNode(OWNER_NODE.id)).toBeNull();
+    });
+  });
+
   it("says the session is read-only on a published copy's pending feedback draft, with no Send or Skip", async () => {
     createCanvasAuthority("dead");
     await clearChatPartCache(undefined);
@@ -702,9 +743,20 @@ describe("TabGroupView with the live and published chat renderers", () => {
         feedbackDraft: PENDING_FEEDBACK_DRAFT,
       }),
     ]);
-    openCanvasChat(publishedCanvasChat(POOL_ID));
+    // Their chat reads here as its copy once the cloud's own stream refuses it.
+    const node = { ...OWNER_NODE, instanceId: "teammate-pool-copy" };
+    openCanvasChat(node);
     renderCanvas();
     await advanceLegendListTime(0);
+    await waitForCanvasHandle(node, "pool");
+    act(() => {
+      canvas.canvasStreamCallbacks[0].onConnectionStatus(
+        "closed",
+        FATAL_INDEX_UNAVAILABLE,
+        null,
+        null,
+      );
+    });
 
     expect(
       await screen.findByText("This session is read-only."),

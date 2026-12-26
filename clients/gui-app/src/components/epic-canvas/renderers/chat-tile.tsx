@@ -833,7 +833,12 @@ import {
   publishedChatLockReason,
 } from "./published-chat-lock-reason";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
-import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
+import {
+  isUnlabelledCloudChat,
+  useListedChatTitleKind,
+  useListedCloudChat,
+} from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
@@ -2548,7 +2553,18 @@ function usePoolChatReadOnlyNotice(input: {
 }): string | null {
   const { epicId, ownerUserId, ownerHostId, ownerReachability, copyFacts } =
     input;
-  const chatKind = useChatTitleKind(input.chatId);
+  const listed = useListedCloudChat({
+    epicId,
+    ownerUserId: ownerUserId ?? null,
+    chatId: input.chatId,
+  });
+  const chatKind = useListedChatTitleKind(input.chatId, listed);
+  const recordHead = useEpicChatRecordHead(
+    epicId,
+    ownerUserId ?? null,
+    ownerHostId,
+    input.chatId,
+  );
   const appHostId = useServingPeerHostId();
   const ownerName = useCollaboratorDisplayName(
     ownerUserId === undefined ? "" : epicId,
@@ -2559,11 +2575,6 @@ function usePoolChatReadOnlyNotice(input: {
     ownerUserId === undefined ? null : ownerHostId,
     epicId,
   );
-  const unlabelled = useUnlabelledCloudChat({
-    epicId,
-    ownerUserId: ownerUserId ?? null,
-    chatId: input.chatId,
-  });
   const ownerReportsCurrent = useHostReportsCurrentTraycer(ownerHostId);
   if (ownerUserId === undefined) return null;
   if (input.ownerCannotOpen)
@@ -2576,7 +2587,7 @@ function usePoolChatReadOnlyNotice(input: {
   return publishedChatLockReason({
     ...copyFacts,
     ownerName,
-    unlabelled,
+    unlabelled: listed !== null && isUnlabelledCloudChat(listed),
     ownerReportsCurrent,
     ownerLabel: ownerLabel ?? "the host",
     ownerIsReachable: ownerReachability.status === "reachable",
@@ -2584,10 +2595,24 @@ function usePoolChatReadOnlyNotice(input: {
     ownerIsThisHost: appHostId === ownerHostId,
     unreadableCount: 0,
     fidelityNotice: null,
-    publishedAt: null,
+    // Each source can be ahead: the record is pushed, the list is re-read.
+    publishedAt: latestPublication(
+      recordHead?.publishedAt,
+      listed?.publishedAt,
+    ),
     refresh: { kind: "idle" },
     chatKind,
   });
+}
+
+/** The later of two publication times, or `null` when neither is known. */
+function latestPublication(
+  left: number | null | undefined,
+  right: number | null | undefined,
+): number | null {
+  if (left === null || left === undefined) return right ?? null;
+  if (right === null || right === undefined) return left;
+  return Math.max(left, right);
 }
 
 interface ChatDeadTileBannerContainerProps extends ChatOfferSource {

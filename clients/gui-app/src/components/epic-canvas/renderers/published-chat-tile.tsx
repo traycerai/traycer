@@ -116,9 +116,12 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { cloudChatBelongsToViewer } from "@/lib/chats/cloud-chat-view-ownership";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
-import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import {
+  isUnlabelledCloudChat,
+  useListedChatTitleKind,
+  useListedCloudChat,
+} from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 
 /**
  * A chat whose owning host is out of reach, rendered through the ORDINARY chat
@@ -297,6 +300,8 @@ interface PublishedChatOwner {
   readonly sandbox: ChatSandboxView;
   readonly startSandbox: ChatSandboxStart["start"];
   readonly lockFacts: PublishedCopyOwnerFacts;
+  /** The kind the copy's sentences name the chat by. */
+  readonly chatKind: ChatTitleKind;
 }
 
 function usePublishedChatOwner(
@@ -347,11 +352,12 @@ function usePublishedChatOwner(
     node.ownerHostId.length > 0 ? node.ownerHostId : null,
     node.taskId,
   );
-  const unlabelled = useUnlabelledCloudChat({
+  const listed = useListedCloudChat({
     epicId,
     ownerUserId: node.ownerUserId,
     chatId: node.chatId,
   });
+  const chatKind = useListedChatTitleKind(node.chatId, listed);
   const ownerReportsCurrent = useHostReportsCurrentTraycer(
     node.ownerHostId.length > 0 ? node.ownerHostId : null,
   );
@@ -368,9 +374,10 @@ function usePublishedChatOwner(
       ownerRefusesStore,
       ownerIsThisHost: ownerHostIsServingHost(node.ownerHostId, node.hostId),
       ownerLabel: copyOwnerLabel(sandboxState, node.ownerHostId, hostName),
-      unlabelled,
+      unlabelled: listed !== null && isUnlabelledCloudChat(listed),
       ownerReportsCurrent,
     },
+    chatKind,
   };
 }
 
@@ -793,7 +800,6 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
   const { node } = props;
   const { retryId: activeRetryId, refreshRead: refreshPublishedRead } =
     useCopyRefresh(props.retryId);
-  const chatKind = useChatTitleKind(node.chatId);
   const qualified = use(QualifiedPublishedCopyContext);
   const reportCloneListing = use(PublishedCloneListingContext);
   // The TAB's client, not the app's. The ref records which host was chosen to
@@ -818,6 +824,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     qualified,
   );
   const owner = usePublishedChatOwner(node, props.epicId, matchingCloudChat);
+  const { chatKind } = owner;
   const publishedSource = useMemo(
     () => ({ identity, client }),
     [identity, client],
@@ -849,6 +856,10 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     ownerStatus: owner.reachability.status,
     ownerRefusesStore: owner.lockFacts.ownerRefusesStore,
     ownerIsThisHost: owner.lockFacts.ownerIsThisHost,
+    isTeammateCloudCopy:
+      !owner.lockFacts.ownedByViewer &&
+      matchingCloudChat !== null &&
+      matchingCloudChat.headSha256 !== null,
   });
   const {
     replicaQuery,
@@ -1251,10 +1262,19 @@ function PublishedChatDeadTileBanner(props: {
   readonly sourceListing: CloudChatSummary | null;
   readonly showsPublishedCopy: boolean;
 }): ReactNode {
-  const { sandbox, reachability, hostName } = props.owner;
+  const { sandbox, reachability, hostName, lockFacts } = props.owner;
   // A sandbox chat's one line is its only line, whatever the state.
   if (sandbox.line !== null) return null;
   if (reachability.status !== "unreachable") return null;
+  // A teammate's chat is always read here as its copy, which is no fault. The
+  // line in place of the message box says whose it is and offers Clone.
+  if (
+    props.showsPublishedCopy &&
+    !lockFacts.ownedByViewer &&
+    !lockFacts.environmentOwned
+  ) {
+    return null;
+  }
   return (
     <ChatDeadTileBannerContainer
       epicId={props.epicId}
