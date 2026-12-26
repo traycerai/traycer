@@ -447,22 +447,6 @@ const DRAWER_HEAD_BUTTON_CLASS = "size-8.5";
 /** A dialog the More menu or a button beside the title opens, which outlives the menu closing. */
 type TaskPanelDialog = "dashboard" | "usage" | "sweep" | "write-commands";
 
-/**
- * The task's menu, in the phone's drawer, at the top of the desktop column
- * and at the head of its collapsed strip: the task's own upkeep, in the panel
- * menu board's order: how its changes are syncing, first and read rather than
- * pressed, with outstanding changes and the paused export under it while
- * either applies; then, in the phone's drawer, the Detailed view of the chat
- * behind it; then Dashboard, or Usage on a computer without one, the office
- * and worktree cleanup; then the music. A status that wants a person to look
- * marks the button ({@link useMenuMark}).
- *
- * In the column's title row (`titleRow`) the actions the person chose also
- * stand as buttons before the "…", each chosen by a pin on its row. On the
- * collapsed strip (`TaskPanelDialogScope`), those same buttons sit at the
- * bottom of the strip and the menu keeps its pins. The drawer has no place for
- * buttons, so no pins either.
- */
 const TaskPanelDialogContext = createContext<
   ((dialog: TaskPanelDialog) => void) | null
 >(null);
@@ -592,6 +576,22 @@ function TaskPanelDialogs(props: {
   );
 }
 
+/**
+ * The task's menu, in the phone's drawer, at the top of the desktop column
+ * and at the head of its collapsed strip: the task's own upkeep, in the panel
+ * menu board's order: how its changes are syncing, first and read rather than
+ * pressed, with outstanding changes and the paused export under it while
+ * either applies; then, in the phone's drawer, the Detailed view of the chat
+ * behind it; then Dashboard, or Usage on a computer without one, the office
+ * and worktree cleanup; then the music. A status that wants a person to look
+ * marks the button ({@link useMenuMark}).
+ *
+ * In the column's title row (`titleRow`) the actions the person chose also
+ * stand as buttons before the "…", each chosen by a pin on its row. On the
+ * collapsed strip (`TaskPanelDialogScope`), those same buttons sit at the
+ * bottom of the strip and the menu keeps its pins. The drawer has no place for
+ * buttons, so no pins either.
+ */
 export function TaskPanelMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
