@@ -1,12 +1,11 @@
 import type { ReactNode } from "react";
 import { BootDesktopMenus } from "@/components/host/boot-desktop-menus";
-import { HostBootSurface } from "@/components/host/host-boot-surface";
+import {
+  HostBootSurface,
+  launchGroundClass,
+} from "@/components/host/host-boot-surface";
 import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
 import { cn } from "@/lib/utils";
-import {
-  BRAND_DARK_GROUND_CLASS,
-  BRAND_DARK_TOKENS_CLASS,
-} from "@/components/auth/brand-surface";
 import { isMobileApp } from "@/lib/mobile-app";
 
 /**
@@ -37,9 +36,7 @@ export function HostRuntimeBootFallback(props: {
       data-boot-ground={mobile ? "" : undefined}
       className={cn(
         "flex min-h-safe-svh w-full flex-col text-foreground",
-        mobile
-          ? [BRAND_DARK_GROUND_CLASS, BRAND_DARK_TOKENS_CLASS]
-          : "bg-background",
+        launchGroundClass(),
       )}
       data-testid="host-runtime-boot-fallback"
     >

@@ -519,7 +519,7 @@ describe("<EpicShell />", () => {
         pool: "offline",
       });
       installControlledFactory();
-      const launch = new WindowLaunch(null);
+      const launch = new WindowLaunch();
       const view = render(
         <LaunchContext value={launch}>
           <HostBootSurface startup testId="host-runtime-boot-surface" />

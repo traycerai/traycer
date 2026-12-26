@@ -4,7 +4,15 @@ import {
   usePositionedMark,
   usePendingLaunch,
 } from "./launch-position";
-import type { CSSProperties, ReactNode } from "react";
+import { useLayoutEffect, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import {
+  BRAND_DARK_GROUND_CLASS,
+  BRAND_DARK_TOKENS_CLASS,
+} from "@/components/auth/brand-surface";
+import { DesktopMenuHeader } from "@/components/layout/header/desktop-menu-header";
+import { isMobileApp } from "@/lib/mobile-app";
+import { cn } from "@/lib/utils";
 import { BrandEntrance } from "@/components/auth/brand-entrance";
 import { useBootWaitElapsedMs } from "@/components/host/use-boot-wait";
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
@@ -65,19 +73,45 @@ export function BootVisual({
   );
 }
 
+/** What the launch surfaces are painted on, the same on every hand-off. */
+export function launchGroundClass(): string {
+  return isMobileApp()
+    ? `${BRAND_DARK_GROUND_CLASS} ${BRAND_DARK_TOKENS_CLASS}`
+    : "bg-background";
+}
+
+/**
+ * The launch mark once the app is mounted: it keeps the whole window until the
+ * first chat can be shown, while the task loads and lays out underneath. A
+ * dialog still opens above it. Nothing covered can take focus or a click.
+ */
 export function CarriedMark(props: {
   readonly point: LaunchPosition;
   readonly status: string;
 }) {
   const ref = usePositionedMark(props.point);
-  return (
+  useLayoutEffect(() => {
+    const root = document.getElementById("root");
+    if (!root) return;
+    root.inert = true;
+    return () => {
+      root.inert = false;
+    };
+  }, []);
+  return createPortal(
     <div
       role="status"
-      className="pointer-events-none relative h-full w-full overflow-hidden bg-canvas"
+      data-testid="launch-cover"
+      className={cn(
+        "fixed inset-0 z-50 flex flex-col overflow-hidden text-foreground",
+        launchGroundClass(),
+      )}
     >
+      <DesktopMenuHeader variant="boot" />
       <BootVisual ref={ref} />
       <span className="sr-only">{props.status}</span>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

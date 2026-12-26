@@ -171,6 +171,70 @@ for (const width of [960, 390])
     });
   }
 
+for (const width of [1200, 390])
+  test("launch shows only the logo until the chat is ready " + width, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width, height: 740 });
+    await page.goto(
+      fixture("chat-unlabelled-closed") +
+        "?restore&holdReads&shell&known&arm&overflow&typed&launch",
+    );
+    const mark = page.getByTestId("brand-entrance-mark-shimmer");
+    await expect(mark).toBeVisible();
+    const before = await mark.boundingBox();
+    await installFrameReader(page);
+    const film = await page.evaluateHandle(() => {
+      const frames: { logoOnly: boolean; ready: boolean }[] = [];
+      window.__inEveryFrame((frame) => {
+        const cover = document.querySelector(
+          "[data-testid=launch-cover],[data-testid=launch-boot]",
+        );
+        const booting = cover?.getAttribute("data-testid") === "launch-boot";
+        const points = [
+          [2, 2],
+          [innerWidth - 2, 60],
+          [2, innerHeight - 2],
+          [innerWidth / 2, innerHeight / 2],
+        ];
+        frames[frame - 1] = {
+          logoOnly:
+            booting ||
+            (!!cover &&
+              points.every(([x, y]) =>
+                cover.contains(document.elementFromPoint(x, y)),
+              )),
+          ready:
+            !!document.querySelector("[data-message-id]") &&
+            !!document.querySelector(
+              "[data-chat-composer] [contenteditable=true]",
+            ),
+        };
+      });
+      return frames;
+    });
+    await page.evaluate(() => window.__mountTask?.());
+    await expect(page.getByTestId("epic-shell")).toHaveCount(1);
+    await nextFrames(page, 3);
+    await page.screenshot({ path: info.outputPath("launch.png") });
+    const after = await mark.boundingBox();
+    expect(after).toEqual(before);
+    expect(Math.abs(after!.x + after!.width / 2 - width / 2)).toBeLessThan(1);
+    await releaseTask(page);
+    await page.keyboard.type("Hello");
+    await page.evaluate(() => window.__restoreChat?.arrive());
+    await expect(page.getByText("An earlier message")).toBeVisible();
+    await expect(page.getByTestId("launch-cover")).toHaveCount(0);
+    await expect(page.getByRole("textbox")).toHaveText("Hello");
+    await expect(page.getByRole("textbox")).toBeFocused();
+    await nextFrames(page, 3);
+    await page.screenshot({ path: info.outputPath("task.png") });
+    const frames = await film.jsonValue();
+    const open = frames.findIndex((frame) => !frame.logoOnly);
+    expect(open).toBeGreaterThan(0);
+    expect(frames.slice(open).every((f) => !f.logoOnly && f.ready)).toBe(true);
+  });
+
 test("a fatal stream answer uncovers the recovery card", async ({ page }) => {
   await waitForTask(page, 960, false, "");
   await releaseTask(page);

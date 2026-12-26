@@ -1,4 +1,3 @@
-import { resolveDesktopWindowsBridge } from "@/lib/windows/desktop-capabilities";
 import { LaunchContext, WindowLaunch } from "@/components/host/launch-position";
 import { WindowReloadProvider } from "@/components/layout/bridges/window-reload-provider";
 import { CallController } from "@/components/layout/voice/call-controller";
@@ -195,12 +194,7 @@ export interface TraycerAppProps {
  * entry - this component is a plain React element.
  */
 export function TraycerApp(props: TraycerAppProps): ReactNode {
-  const [launch] = useState(
-    () =>
-      new WindowLaunch(
-        resolveDesktopWindowsBridge(props.runnerHost)?.launchPanel,
-      ),
-  );
+  const [launch] = useState(() => new WindowLaunch());
   return (
     <LaunchContext value={launch}>
       <AppWindow {...props} />

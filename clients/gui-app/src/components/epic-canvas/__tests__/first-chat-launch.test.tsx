@@ -27,7 +27,7 @@ import {
 afterEach(cleanup);
 
 function Window({ children }: { readonly children: ReactNode }) {
-  const [launch] = useState(() => new WindowLaunch(null));
+  const [launch] = useState(() => new WindowLaunch());
   return <LaunchContext value={launch}>{children}</LaunchContext>;
 }
 
@@ -81,6 +81,34 @@ it("continues launch through both waiting panes and ends with the first answer",
   expect(screen.getByText("A real message")).toBeTruthy();
   expect(mark()).toBeNull();
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("covers the whole window with only the logo until the chat is ready", () => {
+  const root = document.createElement("div");
+  root.id = "root";
+  document.body.append(root);
+  try {
+    const screenOf = (stage: "saved" | "live" | "ready") => (
+      <>
+        <button type="button">Another task</button>
+        {task(stage, true)}
+      </>
+    );
+    const view = render(boot, { wrapper: Window, container: root });
+    for (const stage of ["saved", "live"] as const) {
+      view.rerender(screenOf(stage));
+      const cover = screen.getByTestId("launch-cover");
+      expect(cover.contains(mark())).toBe(true);
+      expect(root.contains(cover)).toBe(false);
+      expect(root.inert).toBe(true);
+    }
+    view.rerender(screenOf("ready"));
+    expect(screen.queryByTestId("launch-cover")).toBeNull();
+    expect(root.inert).toBe(false);
+  } finally {
+    cleanup();
+    root.remove();
+  }
 });
 
 it("does not restart the animation when a task opens from the list", () => {

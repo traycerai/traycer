@@ -1,6 +1,3 @@
-import { FOLDED_TASK_RAIL_WIDTH_REM } from "@/lib/layout/rail-content-width";
-import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import type { LaunchPanel } from "@/lib/windows/types";
 import {
   createContext,
   use,
@@ -34,47 +31,6 @@ interface Handoff {
 export class WindowLaunch {
   private first: object | null = null;
   private outgoing: Handoff | null = null;
-
-  private readonly panel: LaunchPanel | null;
-  constructor(panel: LaunchPanel | null | undefined) {
-    this.panel = panel && !isMobileViewport() ? panel : null;
-  }
-
-  // Use the same saved layout on each boot surface. The task panel and
-  // vertical tabs cap their widths independently at 50vw and 40vw.
-  placeBootMark(node: HTMLElement) {
-    const panel = this.panel;
-    if (!panel) return;
-    const place = () => {
-      const half = (edge: "left" | "right", width: number, fraction: number) =>
-        ((edge === "left" ? 1 : -1) *
-          Math.min(width, window.innerWidth * fraction)) /
-        2;
-      if (isMobileViewport()) {
-        node.style.translate = "";
-        return;
-      }
-      const tabs = panel.strip
-        ? half(panel.strip.side, panel.strip.width, 0.4)
-        : 0;
-      if (panel.folded) {
-        // Let CSS resolve the same rem width as the folded column before
-        // the column mounts. The saved expanded width no longer applies.
-        const offset = FOLDED_TASK_RAIL_WIDTH_REM / 2;
-        const left = panel.side === "left";
-        node.style.translate =
-          tabs === 0
-            ? (left ? offset : -offset) + "rem"
-            : `calc(${tabs}px ${left ? "+" : "-"} ${offset}rem)`;
-        return;
-      }
-      const x = half(panel.side, panel.width, 0.5) + tabs;
-      node.style.translate = x === 0 ? "" : x + "px";
-    };
-    place();
-    window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
-  }
 
   take(
     source: object,
@@ -130,10 +86,8 @@ function useHandoff(
     if (!claim) return;
     const node = box.current;
     if (claim.origin && !node) setPosition(claim.origin);
-    const release = node && launch.placeBootMark(node);
     if (node && claim.origin) continueArrival(node, claim.origin.epoch);
     return () => {
-      release?.();
       const rect = node?.getBoundingClientRect();
       const point = rect
         ? {
@@ -194,8 +148,8 @@ function continueArrival(node: HTMLElement, epoch: number | null) {
   }
 }
 
-// Keep the window position even as the task acquires a sidebar or a
-// tab strip. Only move the mark if the pane edge would cut it off.
+// Keep the mark where the previous surface left it, moving it only if a
+// smaller window would cut it off.
 export function usePositionedMark(point: LaunchPosition) {
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
