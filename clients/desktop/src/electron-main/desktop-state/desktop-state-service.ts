@@ -4417,6 +4417,21 @@ export class DesktopStateService {
     return slot === null ? null : { kind: "admit", slot };
   }
 
+  pendingComposerEdit(
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string,
+  ): boolean {
+    const slot = this.draftTakeSlot(address);
+    if (slot?.draftId !== draftId || slot.editId !== editId) return false;
+    const row = parseMirroredDraftRow(slot.row);
+    return (
+      typeof row?.generation === "number" &&
+      typeof row.syncedGeneration === "number" &&
+      row.generation > row.syncedGeneration
+    );
+  }
+
   /** The id the address's edits resolve onto now, if it holds one. */
   currentDraftSlotId(address: DraftTakeAddress): string | null {
     return this.draftTakeSlot(address)?.draftId ?? null;

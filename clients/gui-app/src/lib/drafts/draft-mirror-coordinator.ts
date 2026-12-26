@@ -46,6 +46,7 @@ import {
 } from "@/lib/composer/pending-ingest-image-roots";
 import {
   admitDesktopDraftPublication,
+  claimDesktopComposerSave,
   desktopLandingDraftAdmission,
   desktopAllowedDraftIds,
   desktopLandingDraftIsDelivered,
@@ -866,6 +867,14 @@ function composingDraft(draftId: string): boolean {
 }
 
 const sink: DraftMirrorSink = {
+  shareComposerEdits(draftId) {
+    if (!desktopLandingSends()) return false;
+    const address = findComposerDraftAddressByDraftId(draftId);
+    return (
+      address !== null &&
+      readComposerDraftSnapshot(address).draftEditId !== undefined
+    );
+  },
   async reconcileComposer(
     draftId,
     document,
@@ -1995,7 +2004,25 @@ async function installComposerHostDocument(
       sessionOwner,
       storeId ?? null,
     );
-    if (key === null) return false;
+    if (key === null) {
+      // A sibling's edit can arrive while this document reads its images.
+      // Join over that edit without acknowledging the unmodified host row.
+      if (
+        document.ownerHostId &&
+        sink.shareComposerEdits?.(document.draftId) &&
+        composerDraftIsDirty(document.draftId)
+      )
+        await sink.reconcileComposer?.(
+          document.draftId,
+          document,
+          document.ownerHostId,
+          {
+            stillCurrent,
+            settled: () => undefined,
+          },
+        );
+      return false;
+    }
     const saving = pendingComposerInstall(
       key,
       document,
@@ -2217,9 +2244,24 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
       generation: draft.generation,
       supersedesRevision: draft.supersedesRevision,
       notOpenHere: boundTo === undefined,
+      claimComposerSave: () => {
+        if (!desktopLandingSends() || !draft.draftEditId || !draft.draftId)
+          return true;
+        const owner = currentDraftBlobOwnerId();
+        return (
+          owner !== null &&
+          claimDesktopComposerSave(
+            owner,
+            chatDraftKey(address),
+            draft.draftId,
+            draft.draftEditId,
+          )
+        );
+      },
       composerGeneration: () => {
         const live = readComposerDraftSnapshot(address);
         return live.draftId === draft.draftId &&
+          live.draftEditId === draft.draftEditId &&
           live.generation > live.syncedGeneration
           ? live.generation
           : null;
@@ -2617,6 +2659,14 @@ export async function deleteDeliveredLandingDraft(
 }
 
 useLandingSendStamps.subscribe(({ view }, previous) => {
+  if (
+    previous.view &&
+    view &&
+    previous.view.composerWriterRevision !== view.composerWriterRevision
+  ) {
+    for (const { draft } of collectComposerDirtyWrites())
+      if (draft.draftEditId && draft.draftId) routeLocalEdit(draft.draftId);
+  }
   if (previous.view !== null || view === null) return;
   for (const { session } of sessions.values()) void session.refresh();
 });

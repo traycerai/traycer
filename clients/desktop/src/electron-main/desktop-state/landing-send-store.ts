@@ -268,6 +268,11 @@ export interface LandingSendsLedger {
     | null;
   installDraftRestore?(edit: AuthoredDraftEdit, slot: DraftTakeSlot): void;
   currentDraftSlotId?(address: DraftTakeAddress): string | null;
+  pendingComposerEdit?(
+    address: DraftTakeAddress,
+    draftId: string,
+    editId: string,
+  ): boolean;
   sealRetiredDraftSlot?(address: DraftTakeAddress, draftId: string): void;
   reinstallDraftRestore?(
     restored: {
@@ -442,6 +447,11 @@ export class LandingSendStore {
    */
   private readonly acks = new Map<string, number>();
   private readonly takeAcks = new Map<string, Map<string, number>>();
+  private readonly composerWriters = new Map<
+    string,
+    { editId: string; windowId: string }
+  >();
+  private composerWriterRevision = 0;
   private readonly publishingDrafts = new Map<
     string,
     LandingDraftDeleteTarget
@@ -843,6 +853,7 @@ export class LandingSendStore {
     for (const windowId of this.takeAcks.keys())
       if (!live.has(windowId)) this.takeAcks.delete(windowId);
     // The fanned-out view carries the custody change to the windows left.
+    this.releaseComposerWriters((owner) => !live.has(owner));
     this.abandonChatTakes((owner) => !live.has(owner));
     this.prune();
   }
@@ -851,13 +862,21 @@ export class LandingSendStore {
     this.acks.delete(windowId);
     this.takeAcks.delete(windowId);
     const abandoned = this.abandonChatTakes((owner) => owner === windowId);
+    const writerEnded = this.releaseComposerWriters(
+      (owner) => owner === windowId,
+    );
     let released = false;
     for (const [actionId, owner] of this.preparingImageRetries) {
       if (owner !== windowId) continue;
       this.preparingImageRetries.delete(actionId);
       released = true;
     }
-    if ((released && this.settleReturnedChatDrafts()) || abandoned) this.emit();
+    if (
+      (released && this.settleReturnedChatDrafts()) ||
+      abandoned ||
+      writerEnded
+    )
+      this.emit();
   }
 
   /**
@@ -1208,11 +1227,48 @@ export class LandingSendStore {
     return this.viewOf(this.status.state);
   }
 
+  private releaseComposerWriters(
+    ended: (windowId: string) => boolean,
+  ): boolean {
+    const size = this.composerWriters.size;
+    for (const [key, writer] of this.composerWriters)
+      if (ended(writer.windowId)) this.composerWriters.delete(key);
+    if (size === this.composerWriters.size) return false;
+    this.composerWriterRevision++;
+    return true;
+  }
+
+  // The edit id, unlike a renderer's local generation, identifies the same
+  // text across windows. A surviving window can claim an orphaned save.
+  private claimComposerSave(
+    request: Extract<LandingSendsRequest, { kind: "claim-composer-save" }>,
+    windowId: string | null,
+  ): boolean {
+    const { accountId, draftId, editId } = request;
+    const address = requestDraftAddress(accountId, request.address);
+    if (
+      !windowId ||
+      address?.kind !== "chat-composer" ||
+      !this.isCurrentDraftAccount(accountId) ||
+      !this.options.ledger.pendingComposerEdit?.(address, draftId, editId)
+    )
+      return false;
+    const owner = this.composerWriters.get(address.key);
+    if (owner?.editId === editId) return owner.windowId === windowId;
+    this.composerWriters.set(address.key, { editId, windowId });
+    return true;
+  }
+
   call(
     request: LandingSendsRequest,
     windowId: string | null,
     copies: LandingDraftCopies,
   ): LandingSendsAnswer {
+    if (request.kind === "claim-composer-save")
+      return unchanged({
+        kind: "composer-save",
+        allowed: this.claimComposerSave(request, windowId),
+      });
     if (request.kind === "author-draft") {
       const { edit, accountId } = request;
       const address = requestDraftAddress(accountId, edit.address);
@@ -1227,6 +1283,17 @@ export class LandingSendStore {
           : this.options.ledger.admitDraftAuthorEdit?.(normalizedEdit);
       let changed = false;
       if (authored != null) {
+        // When main moves the edit onto a successor, its author still
+        // holds the predecessor. The window holding the new id claims it.
+        if (
+          windowId &&
+          address?.kind === "chat-composer" &&
+          authored.draftId === edit.draftId
+        )
+          this.composerWriters.set(address.key, {
+            editId: authoredDraftEditId(edit),
+            windowId,
+          });
         this.admittedComposerIds.add(authored.draftId);
         // The owner lookup reads every mirrored draft, so only a remap pays
         // it, never a keystroke. Admission writes the slot's row in a later
@@ -1251,7 +1318,8 @@ export class LandingSendStore {
         delivered: null,
       };
     }
-    if (request.kind === "restore-draft") return this.restoreDraft(request);
+    if (request.kind === "restore-draft")
+      return this.restoreDraft(request, windowId);
     if (request.kind === "acknowledge-draft-restore")
       return this.acknowledgeDraftRestore(request.claim);
     if (request.kind === "read-chat-draft-return")
@@ -1421,6 +1489,7 @@ export class LandingSendStore {
    */
   private restoreDraft(
     request: Extract<LandingSendsRequest, { kind: "restore-draft" }>,
+    windowId: string | null,
   ): LandingSendsAnswer {
     const { accountId, expected, claim } = request;
     const refused = unchanged({
@@ -1488,6 +1557,8 @@ export class LandingSendStore {
     )
       return refused;
     this.options.ledger.installDraftRestore?.(edit, slot);
+    if (windowId && address.kind === "chat-composer")
+      this.composerWriters.set(address.key, { editId, windowId });
     this.admittedComposerIds.add(slot.draftId);
     return unchanged({
       kind: "draft-restored",
@@ -3604,6 +3675,9 @@ export class LandingSendStore {
         this.retirementReady() && this.accountEvidenceReady()
           ? "complete"
           : "fresh-only",
+      ...(this.composerWriterRevision > 0 && {
+        composerWriterRevision: this.composerWriterRevision,
+      }),
       displacedDraftRevision: this.displacedDraftRevision,
       retiredDraftIds: [...state.retirements.entries.keys()],
       deliveryRevision: Math.max(
@@ -3629,6 +3703,7 @@ export class LandingSendStore {
     this.supersededDraftIds.clear();
     this.supersededByDraftId.clear();
     this.admittedComposerIds.clear();
+    this.composerWriters.clear();
     this.servedComposerIds.clear();
     if (this.status.kind !== "ready") {
       this.emitRetirementChange();

@@ -90,6 +90,7 @@ export interface DraftDirtyWrite {
   /** The draft's chat or dialog is not open on this device. */
   readonly notOpenHere?: boolean;
   readonly composerGeneration?: () => number | null;
+  readonly claimComposerSave?: () => boolean;
 }
 
 /** A draft held here for one computer, as a change of its place sees it. */
@@ -195,6 +196,7 @@ export interface DraftMirrorSink {
    */
   copySpentDraft(draftId: string): string | null;
   isDirty(draftId: string): boolean;
+  shareComposerEdits?(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
   pendingDeletesForHost(hostId: string): readonly PendingHostDelete[];
   composerReceipt?(draftId: string): PendingSubmittedDraftDelete | null;
@@ -1904,8 +1906,7 @@ export class DraftMirrorSession {
     if (localDirty) {
       if (!applies) return;
       if (frame.kind === "upsert") {
-        this.seenWhileUnsaved.set(frame.draftId, frame.revision);
-        this.keepComposer(frame.draft);
+        await this.receiveWhileDirty(frame.draft, signal);
       } else
         this.keepComposer({ draftId: frame.draftId, revision: frame.revision });
       return;
@@ -1922,6 +1923,36 @@ export class DraftMirrorSession {
       return;
     }
     this.applyTombstone(frame, frame.storeSeq);
+  }
+
+  private async receiveWhileDirty(
+    draft: DraftDocument,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { draftId } = draft;
+    this.seenWhileUnsaved.set(draftId, draft.revision);
+    this.keepComposer(draft);
+    // A projected edit has no debounce timer in a sibling window. Show
+    // the received words before a send there. An in-flight save handles
+    // its own echo on acknowledgement.
+    if (
+      draft.kind !== "chat-composer" ||
+      this.sendChain.has(draftId) ||
+      !this.sink.shareComposerEdits?.(draftId)
+    )
+      return;
+    try {
+      await this.reconcileWaiting(draftId, signal);
+    } catch (error) {
+      appLogger.warn(
+        "[draft-mirror] could not install shared composer update",
+        {
+          error: describeLogError(error),
+        },
+      );
+      if (this.isCurrentWrite(signal) && this.sink.isDirty(draftId))
+        this.scheduleRetry(draftId);
+    }
   }
 
   private applyTombstone(
@@ -2338,6 +2369,7 @@ export class DraftMirrorSession {
       this.noteDirty(draftId);
       return null;
     }
+    if (entry.claimComposerSave && !entry.claimComposerSave()) return null;
     return this.savePrepared(entry, prepared, signal, checkedStoreId);
   }
 

@@ -240,6 +240,24 @@ export function desktopLandingDraftIsDelivered(draftId: string): boolean {
   return desktopLandingDraftAdmission(draftId) === "retired";
 }
 
+export function claimDesktopComposerSave(
+  accountId: string,
+  key: string,
+  draftId: string,
+  editId: string,
+): boolean {
+  const answer = callLandingRetirement({
+    kind: "claim-composer-save",
+    accountId,
+    address: { kind: "chat-composer", key },
+    draftId,
+    editId,
+  });
+  if (answer.kind !== "composer-save")
+    throw new Error("Desktop did not answer the composer save request");
+  return answer.allowed;
+}
+
 export function authorDesktopDraft(
   edit: AuthoredDraftEdit,
   accountId: string,

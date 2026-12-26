@@ -202,6 +202,13 @@ export type ConfirmedLandingDraftSource = z.infer<
 export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("list") }),
   z.strictObject({
+    kind: z.literal("claim-composer-save"),
+    accountId: idSchema,
+    address: draftTakeAddressSchema,
+    draftId: idSchema,
+    editId: idSchema,
+  }),
+  z.strictObject({
     kind: z.literal("author-draft"),
     edit: authoredDraftEditSchema,
     accountId: idSchema,
@@ -383,6 +390,8 @@ export interface LandingDraftDeleteTarget {
 
 /** What every window hears after each change. */
 export interface LandingSendsView {
+  /** A document that owned pending saves went away. */
+  readonly composerWriterRevision?: number;
   /** Changes when main’s chat draft takes or recoverable prompts change. */
   readonly displacedDraftRevision?: number;
   /** An unreadable import index holds older deliveries. */
@@ -414,6 +423,7 @@ export interface ChatDraftReturnDestination {
 }
 
 export type LandingSendsResponse =
+  | { readonly kind: "composer-save"; readonly allowed: boolean }
   | { readonly kind: "draft-authored"; readonly draftId: string }
   | {
       readonly kind: "draft-restored";
