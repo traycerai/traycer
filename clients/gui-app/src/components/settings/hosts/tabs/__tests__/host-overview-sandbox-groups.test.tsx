@@ -729,8 +729,15 @@ describe("Running on the Overview", () => {
     expect(
       within(group)
         .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(["TesterWorking", "PlannerWaiting", "BuilderWaiting"]);
+        .map((item) => [
+          within(item).getByRole("button").textContent,
+          within(item).getByRole("img").getAttribute("aria-label"),
+        ]),
+    ).toEqual([
+      ["Tester", "Working"],
+      ["Planner", "Waiting"],
+      ["Builder", "Waiting"],
+    ]);
   });
 
   it.each([

@@ -216,7 +216,7 @@ function SessionStateMark(props: {
       sideOffset={undefined}
       align={undefined}
     >
-      <span className="flex shrink-0">
+      <span role="img" aria-label={label} className="flex shrink-0">
         {props.session.working ? (
           <AgentSpinningDots
             className={undefined}
@@ -232,7 +232,6 @@ function SessionStateMark(props: {
             label={null}
           />
         )}
-        <span className="sr-only">{label}</span>
       </span>
     </TooltipWrapper>
   );
