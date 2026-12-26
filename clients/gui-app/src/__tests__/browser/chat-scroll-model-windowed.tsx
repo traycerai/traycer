@@ -1,3 +1,4 @@
+import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger } from "@/lib/logger";
 import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
@@ -2081,7 +2082,9 @@ export function WindowedFixture(): ReactElement {
       hostId={HOST_ID}
       reading={BOT_SEND_READING}
     >
-      {body}
+      <ChatUnreadScope chatId={TASK_ID} bot>
+        {body}
+      </ChatUnreadScope>
     </BotsViewProviders>
   ) : (
     body

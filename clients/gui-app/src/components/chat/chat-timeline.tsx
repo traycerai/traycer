@@ -66,6 +66,7 @@ import {
 import {
   CourierThreadContext,
   useCourierThreadMarks,
+  DetailedUnreadRowContext,
 } from "@/components/courier/courier-thread-context";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
@@ -1265,6 +1266,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
   const share = useChatTimelineRowShare(sharedStore, message);
   const readingWidth = useReadingWidthStyle();
   const marks = useCourierThreadMarks();
+  const detailedNew = use(DetailedUnreadRowContext);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const highlightStore = use(NavigationHighlightStoreContext);
   const highlightGeneration = useRowNavigationHighlightGeneration(
@@ -1324,6 +1326,7 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
+      {detailedNew === rowKey ? <CourierNewDivider /> : null}
       <ChatMessage
         message={message}
         actions={share.actions}

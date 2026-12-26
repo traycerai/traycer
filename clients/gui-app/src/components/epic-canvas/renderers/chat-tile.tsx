@@ -1,3 +1,4 @@
+import { ChatUnreadScope } from "@/components/courier/courier-thread-provider";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { threadBotId } from "@/stores/epics/open-epic/projection-helpers";
 import { cn } from "@/lib/utils";
@@ -4965,7 +4966,9 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       <ChatSurfaceAttentionContext value={view.surfaceAttention}>
         <ChatSendOffReasonContext value={view.sendOffReason}>
           <ChatHoldDetailedRowContext value={holdRowInDetailed}>
-            {tile}
+            <ChatUnreadScope chatId={view.node.id} bot={courierChat}>
+              {tile}
+            </ChatUnreadScope>
           </ChatHoldDetailedRowContext>
         </ChatSendOffReasonContext>
         <ChatReadReceipt
