@@ -275,7 +275,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
 
   it("keeps two team skills that only Personal has listed as two rows, and pressing one opens the change itself", async () => {
     const shell = new SkillStoreShell();
-    // Personal lists a team's skill that applies everywhere before the team's
+    // Personal lists a team's skill that everyone gets before the team's
     // own list holds it, but only the team's Needs approval list shows it.
     shell.skillsIn.set(PERSONAL_ENVIRONMENT_ID, [
       withWaiting(skillOn(TEAM_OWNER, "alpha", [EVERYWHERE]), "alpha-w", 30),

@@ -32,6 +32,7 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
+import { WHO_GETS_IT } from "@/lib/skill-store/skill-store-words";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import {
   PERSONAL_PICK,
@@ -426,7 +427,6 @@ type ActivityChangeEntry = {
         readonly places: boolean;
       };
   readonly by: Author;
-  readonly mine: boolean;
   readonly told: boolean;
 };
 
@@ -442,7 +442,6 @@ export function activityChange(fields: {
   readonly text?: boolean;
   readonly places?: boolean;
   readonly by?: Author;
-  readonly mine?: boolean;
   readonly told?: boolean;
 }): ActivityChangeEntry {
   const kind = fields.kind ?? "changed";
@@ -457,7 +456,6 @@ export function activityChange(fields: {
         ? { kind, text: fields.text ?? true, places: fields.places ?? false }
         : { kind },
     by: fields.by ?? byBot("Integration head"),
-    mine: fields.mine ?? false,
     told: fields.told ?? true,
   };
 }
@@ -476,7 +474,6 @@ export function skillDecision(fields: {
   readonly version?: string | null;
   readonly by?: Author;
   readonly askedBy?: Author;
-  readonly mine?: boolean;
 }) {
   const held = fields.kind === "new" ? null : "before";
   // A removal has no text of its own, accepted or declined.
@@ -494,7 +491,6 @@ export function skillDecision(fields: {
     version: fields.version === undefined ? made : fields.version,
     by: fields.by ?? byPerson("Ada"),
     askedBy: fields.askedBy ?? byBot("Scout"),
-    mine: fields.mine ?? false,
   };
 }
 
@@ -506,9 +502,7 @@ export function pullRequestEvent(fields: {
   readonly skillId: string | null;
   readonly name: string;
   readonly by: Author;
-  readonly mine?: boolean;
 }): {
-  readonly mine?: boolean;
   readonly at: number;
   readonly kind: "raised" | "merged" | "closed";
   readonly number: number;
@@ -1344,14 +1338,25 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
-/** The "Applies to" button of an opened skill, by the reach it says. */
+/** What a deletion's Restore is called: a case that only presses it finds it by this. */
+export const RESTORE_NAME = "Restore";
+
+/** What the picker is called, and Add skill's field that opens it. */
+export const PICKER_NAME = "Who gets it";
+
+/** The name of an opened skill's button that says who gets it, whatever it says. */
+export function whoGetsItButtonName(): RegExp {
+  return new RegExp(`^${WHO_GETS_IT}`);
+}
+
+/** The "Who gets it" button of an opened skill, by the reach it says. */
 export function appliesToButton(
   container: HTMLElement,
   reachText: string,
 ): HTMLElement {
   const escaped = reachText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return within(container).getByRole("button", {
-    name: new RegExp(`^Applies to\\s*${escaped}$`),
+    name: new RegExp(`^${WHO_GETS_IT}\\s*${escaped}$`),
   });
 }
 

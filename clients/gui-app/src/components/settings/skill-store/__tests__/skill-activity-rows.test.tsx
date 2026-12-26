@@ -1,15 +1,10 @@
 import "../../../../../__tests__/test-browser-apis";
-import { notifyManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
-import { skillStoreQueryKeys } from "@/lib/query-keys";
-import { SINCE_SEEN } from "@/lib/skill-store/skill-activity";
 import { TEAM_PICK } from "./skill-list-world";
 import {
-  ENVIRONMENT_ID,
-  SIGNED_IN_USER,
   SkillStoreShell,
   byAgent,
   activityChange,
@@ -24,14 +19,12 @@ import {
   pullRequestEvent,
   skillDecision,
   unmountSkillsPage,
-  whenQueryState,
 } from "./skill-store-test-support";
 import {
   clock,
   answerActivity,
   openHistory,
   rowsOf,
-  newIn,
   openerOf,
   happenedIn,
   partsOf,
@@ -194,35 +187,6 @@ describe("History's runs of saves", () => {
     ]);
   });
 
-  it("calls a run new when any of its saves is new to the reader", async () => {
-    const shell = new SkillStoreShell();
-    answerActivity(shell, {
-      readAt: Date.now(),
-      seenUpTo: today(10, 0),
-      skills: [
-        activitySkill({
-          skillId: "half",
-          changes: [
-            activityChange({ at: today(11, 30), by: scribe, mine: true }),
-            activityChange({ at: today(11, 10), by: scribe }),
-          ],
-        }),
-        activitySkill({
-          skillId: "seen",
-          changes: [activityChange({ at: today(9, 30), by: scribe })],
-        }),
-      ],
-      pullRequests: [],
-    });
-    mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-
-    const table = await openHistory(userEvent.setup());
-
-    expect(happenedIn(table)).toEqual(["Edited 2 times", "Edited"]);
-    // Only the older save of `half` is new, which is enough.
-    expect(newIn(table)).toEqual(["half"]);
-  });
-
   it("compares the skill before a run's first save with what its last one made, also when part of the run was seen", async () => {
     const shell = new SkillStoreShell();
     const texts = ["no steps", "one step", "two steps", "three steps"];
@@ -269,14 +233,14 @@ describe("History's runs of saves", () => {
       says: "Edited",
     },
     {
-      what: "a change of where it applies",
+      what: "a change of who gets it",
       between: { by: scribe, text: false, places: true },
-      says: "Applies to changed",
+      says: "Changed who gets it",
     },
     {
       what: "a save that edits and moves",
       between: { by: scribe, places: true },
-      says: "Edited · Applies to changed",
+      says: "Edited · Changed who gets it",
     },
     {
       what: "a deletion",
@@ -742,64 +706,6 @@ describe("History's rows for what admins decided", () => {
 
     expect(openerOf(kept)).toBeNull();
   });
-
-  it.each([
-    { whose: "their own", mine: true, marked: [] },
-    { whose: "somebody else's", mine: false, marked: ["notes"] },
-  ])(
-    "calls a decision new only when it is not the reader's: $whose, on the label and on its row",
-    async ({ mine, marked }) => {
-      const shell = new SkillStoreShell();
-      const { readAt, at } = clock();
-      answerActivity(shell, {
-        readAt,
-        seenUpTo: at(60),
-        // The reader made the change by hand, so it is not new to them.
-        skills: [
-          activitySkill({
-            skillId: "notes",
-            changes: [
-              activityChange({ at: at(30), by: byPerson("Me"), mine: true }),
-            ],
-          }),
-        ],
-        decisions: [
-          skillDecision({
-            at: at(30),
-            kind: "change",
-            outcome: "accepted",
-            skillId: "notes",
-            mine,
-          }),
-        ],
-        pullRequests: [],
-      });
-      const release = shell.hold("activity");
-      const { harness } = mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-      const labelRead = skillStoreQueryKeys.activity(
-        SIGNED_IN_USER,
-        ENVIRONMENT_ID,
-        SINCE_SEEN,
-      );
-      await screen.findByRole("tab", { name: /^History/ });
-      await act(async () => {
-        release();
-        await whenQueryState(harness, labelRead, () => {
-          const state = harness.queryClient.getQueryState(labelRead);
-          return state?.status === "success" && state.fetchStatus === "idle";
-        });
-        await new Promise<void>((resolve) => notifyManager.schedule(resolve));
-      });
-      expect(
-        screen.queryByText("New changes since you last looked") !== null,
-      ).toBe(!mine);
-
-      const table = await openHistory(userEvent.setup());
-
-      expect(happenedIn(table)).toEqual(["Change accepted from Scout"]);
-      expect(newIn(table)).toEqual(marked);
-    },
-  );
 
   it("gives every decision its own row, also several at one moment or on one request, beside the change none of them accepted", async () => {
     const moment = today(11, 0);

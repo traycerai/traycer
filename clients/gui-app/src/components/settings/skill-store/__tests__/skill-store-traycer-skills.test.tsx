@@ -26,6 +26,7 @@ import {
   tooltipOf,
   traycerSkill,
   unmountSkillsPage,
+  whoGetsItButtonName,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -121,7 +122,7 @@ describe("Traycer's skills on the Skills page", () => {
     expect(within(dialog).queryByText("Customized")).toBeNull();
     expect(within(dialog).queryByRole("combobox")).toBeNull();
     expect(
-      within(dialog).queryByRole("button", { name: /^Applies to/ }),
+      within(dialog).queryByRole("button", { name: whoGetsItButtonName() }),
     ).toBeNull();
     expect(within(dialog).queryByRole("tab", { name: "History" })).toBeNull();
     expect(await tooltipOf(switchIn(dialog))).toBe("On. Agents use it.");

@@ -8,6 +8,7 @@ import {
 } from "@/stores/tabs/settings-open-intent-store";
 import {
   ENVIRONMENT_ID,
+  RESTORE_NAME,
   SkillStoreShell,
   byPerson,
   deletedSkill,
@@ -17,8 +18,10 @@ import {
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  rowAround,
   unmountSkillsPage,
 } from "./skill-store-test-support";
+import { openRow } from "./skill-activity-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -213,20 +216,28 @@ describe("restoring a deleted skill whose name is here again", () => {
   }
 
   it.each(NAME_HERE_AGAIN)(
-    "says so from its row on History and keeps the row, when $cause",
+    "says so from its box on History and keeps the skill deleted, when $cause",
     async ({ details, line }) => {
       mountSkillsPage(shellRefusingRestore(details), "team", "admin");
       const user = userEvent.setup();
       await user.click(await screen.findByRole("tab", { name: "History" }));
+      const table = await screen.findByRole("table", { name: "History" });
+      const dialog = await openRow(
+        user,
+        rowAround(await within(table).findByText("notes")),
+      );
 
-      await user.click(await screen.findByRole("button", { name: "Restore" }));
+      await user.click(
+        within(dialog).getByRole("button", { name: RESTORE_NAME }),
+      );
 
       const notice = await findNotice("Couldn't restore notes.");
       expect(within(notice).getByText(line)).toBeTruthy();
-      const table = screen.getByRole("table", { name: "History" });
-      expect(within(table).getByText("notes")).toBeTruthy();
       expect(
-        within(table).getByRole("button", { name: "Restore" }),
+        within(dialog).getByRole("button", {
+          name: RESTORE_NAME,
+          hidden: true,
+        }),
       ).toBeTruthy();
     },
   );

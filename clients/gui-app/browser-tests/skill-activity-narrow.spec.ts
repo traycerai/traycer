@@ -3,8 +3,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { underItsHeading } from "./support/table-headings.ts";
 
-// History is a table with four columns under their heads and Restore after them,
-// and each row is one line. Under its 36rem breakpoint the heads hide and each
+// History is a table with four columns under their heads, and each row is one
+// line. Under its 36rem breakpoint the heads hide and each
 // row stacks, as the app's other tables in Settings do. It opens grouped by day,
 // and a day's heading stays over its rows. The real `HistoryTab` is mounted by
 // the `skill-activity-narrow` fixture over changes and two pull requests, one of
@@ -25,13 +25,13 @@ async function openHistory(page: Page, query: string): Promise<Locator> {
   return table;
 }
 
-/** The row saying `happened`: its name, what happened, who, when and Restore. */
+/** The row saying `happened`: its name, what happened, who and when. */
 function partsOf(table: Locator, happened: string): Locator {
   return table.getByRole("row").filter({ hasText: happened }).getByRole("cell");
 }
 
 const ROWS = [
-  "Edited · Applies to changed",
+  "Edited · Changed who gets it",
   "Pull request #1234 merged",
   "Created",
   "Pull request #7 raised",
@@ -99,27 +99,6 @@ for (const width of NARROW_WIDTHS) {
     }
   });
 }
-
-test("puts a deleted skill's Restore under when in a narrow table, beside what happened", async ({
-  page,
-}) => {
-  const table = await openHistory(page, "width=360");
-  const parts = partsOf(table, "Deleted");
-  const [what, who, when, restore] = await Promise.all([
-    boxOf(parts.nth(1)),
-    boxOf(parts.nth(2)),
-    boxOf(parts.nth(3)),
-    boxOf(parts.getByRole("button", { name: "Restore" })),
-  ]);
-
-  expect(restore.y).toBeGreaterThanOrEqual(when.y + when.height - 1);
-  for (const part of [what, who])
-    expect(restore.x).toBeGreaterThanOrEqual(part.x + part.width - 1);
-  const tableBox = await boxOf(table);
-  expect(restore.x + restore.width).toBeLessThanOrEqual(
-    tableBox.x + tableBox.width,
-  );
-});
 
 // With the heads hidden, the line over what comes first would double the box's
 // own edge, so it lies under that.
@@ -229,7 +208,6 @@ test('keeps every row on one line and one height in a 553px table, where "Propos
     const row = table.getByRole("row").filter({ hasText: happened });
     heights.push((await boxOf(row)).height);
   }
-  // Restore is a button, which stands a little higher than a line of words.
   expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(1);
 
   // Who did it has one line's room, which hides what wraps out of it. A short
@@ -369,7 +347,7 @@ test("says a skill's name whole on hover where it is cut, and nothing over one t
   await page.clock.runFor(2_000);
   await expect(tooltip).toHaveCount(0);
 
-  await partsOf(table, "Edited · Applies to changed").nth(0).hover();
+  await partsOf(table, "Edited · Changed who gets it").nth(0).hover();
   await page.clock.runFor(2_000);
   await expect(tooltip).toHaveText("release-notes-and-changelog-checklist");
 });

@@ -33,6 +33,9 @@ import {
   searchBox,
   showsRows,
   showsRowsInOrder,
+  sortBy,
+  sortedBy,
+  sortsOffered,
   skill,
   sortOf,
   ticked,
@@ -44,15 +47,17 @@ afterEach(() => {
 });
 
 describe("sorting", () => {
-  it("starts newest first, marked on no head, and takes a head through its own order, that turned round, and newest first again, saying the order on hover", async () => {
+  it("starts newest first, marked on no head, and takes a head through its own order, that turned round, and newest first again, which Sort by says, saying the order on hover", async () => {
     const user = mountWorld();
     await findListRow("gamma");
 
     await showsRowsInOrder("gamma", "alpha", "delta", "beta", "epsilon");
+    expect(sortedBy()).toBe("Last changed");
     for (const head of ["Skill", "Who gets it", "Source", "Mode"])
       expect(sortOf(head)).toBe("none");
 
     await user.click(columnHead("Skill"));
+    expect(sortedBy()).toBe("Name");
     await showsRowsInOrder("alpha", "beta", "delta", "epsilon", "gamma");
     expect([sortOf("Skill"), sortOf("Source")]).toEqual(["ascending", "none"]);
     expect(await tooltipOf(columnHead("Skill"))).toBe("A → Z");
@@ -60,13 +65,50 @@ describe("sorting", () => {
     await user.click(columnHead("Skill"));
     await showsRowsInOrder("gamma", "epsilon", "delta", "beta", "alpha");
     expect(await tooltipOf(columnHead("Skill"))).toBe("Z → A");
+    expect(sortedBy()).toBe("Name");
 
     await user.click(columnHead("Skill"));
     await showsRowsInOrder("gamma", "alpha", "delta", "beta", "epsilon");
+    expect(sortedBy()).toBe("Last changed");
 
     await user.click(columnHead("Who gets it"));
+    expect(sortedBy()).toBe("Who gets it");
     await showsRowsInOrder("beta", "gamma", "alpha", "epsilon", "delta");
     expect(await tooltipOf(columnHead("Who gets it"))).toBe("Widest first");
+  });
+
+  it("orders the rows by what is chosen in Sort by, in that column's own order, also after its head turned it round", async () => {
+    const user = mountWorld();
+    await findListRow("gamma");
+    expect(await sortsOffered(user)).toEqual([
+      "Last changed",
+      "Name",
+      "Who gets it",
+      "Source",
+      "Mode",
+    ]);
+
+    await sortBy(user, "Name");
+    await showsRowsInOrder("alpha", "beta", "delta", "epsilon", "gamma");
+    expect(sortOf("Skill")).toBe("ascending");
+    await user.click(columnHead("Skill"));
+    expect(sortOf("Skill")).toBe("descending");
+    await sortBy(user, "Name");
+    await showsRowsInOrder("alpha", "beta", "delta", "epsilon", "gamma");
+    expect(sortOf("Skill")).toBe("ascending");
+
+    await sortBy(user, "Who gets it");
+    await showsRowsInOrder("beta", "gamma", "alpha", "epsilon", "delta");
+    expect(sortOf("Who gets it")).toBe("ascending");
+    for (const column of ["Source", "Mode"]) {
+      await sortBy(user, column);
+      expect([sortedBy(), sortOf(column)]).toEqual([column, "ascending"]);
+    }
+
+    await sortBy(user, "Last changed");
+    await showsRowsInOrder("gamma", "alpha", "delta", "beta", "epsilon");
+    for (const head of ["Skill", "Who gets it", "Source", "Mode"])
+      expect(sortOf(head)).toBe("none");
   });
 
   it("keeps the keyboard on the head that was pressed", async () => {
@@ -156,11 +198,11 @@ describe("the filter", () => {
     const user = mountWorld();
     await findListRow("gamma");
     const filter = await openFilter(user);
-    await user.click(box(filter, "Everywhere"));
+    await user.click(box(filter, "Acme and Personal"));
     await user.keyboard("{Escape}");
     await showsRows("beta");
 
-    screen.getByRole("button", { name: "Remove Everywhere" }).focus();
+    screen.getByRole("button", { name: "Remove Acme and Personal" }).focus();
     await user.keyboard("{Enter}");
 
     await showsRows(...WORLD_NAMES);
@@ -174,13 +216,13 @@ describe("the filter", () => {
 
     act(() => {
       box(filter, "All of Acme").click();
-      box(filter, "Everywhere").click();
+      box(filter, "Acme and Personal").click();
     });
 
     await showsRows("beta", "gamma");
     expect([
       ticked(filter, "All of Acme"),
-      ticked(filter, "Everywhere"),
+      ticked(filter, "Acme and Personal"),
     ]).toEqual(["true", "true"]);
   });
 

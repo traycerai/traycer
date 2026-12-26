@@ -19,10 +19,10 @@ import {
   binOf,
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
+  RESTORE_NAME,
   SkillStoreShell,
   answered,
   byPerson,
-  cellsOf,
   deletedSkill,
   findListRow,
   findNotice,
@@ -38,7 +38,9 @@ import {
   waitingChange,
   type ListedSkill,
   openNeedsApproval,
+  whoGetsItButtonName,
 } from "./skill-store-test-support";
+import { openRow } from "./skill-activity-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -275,7 +277,7 @@ describe("what Delete tells a member, and what the store's answer says afterward
     expect(shell.writes()).toEqual([]);
   });
 
-  it("stops an Everywhere skill here and says both, and History does not list it", async () => {
+  it("stops a skill everyone gets here and says both, and History does not list it", async () => {
     const shell = shellOf(everywhere({}));
     shell.onWrite = () => {
       shell.skills = [
@@ -325,7 +327,7 @@ describe("what Delete tells a member, and what the store's answer says afterward
   });
 
   it.each(["supervised", "frozen"] as const)(
-    "offers a reviewer Applies to and an ordinary deletion on a %s Everywhere skill, and Cancel writes nothing",
+    "offers a reviewer Who gets it and an ordinary deletion on a %s skill everyone gets, and Cancel writes nothing",
     async (mode) => {
       const shell = shellOf(everywhere({ reviewer: true, mode }));
       mountSkillsPage(shell, "team", "admin");
@@ -333,7 +335,7 @@ describe("what Delete tells a member, and what the store's answer says afterward
       const dialog = await openNotes(user);
       expect(
         within(dialog)
-          .getByRole("button", { name: /^Applies to/ })
+          .getByRole("button", { name: whoGetsItButtonName() })
           .hasAttribute("disabled"),
       ).toBe(false);
       const question = await askToDelete(user, dialog);
@@ -356,28 +358,24 @@ describe("what Delete tells a member, and what the store's answer says afterward
 });
 
 describe("a restore's notice follows the store, and a waiting one leaves no Restore", () => {
-  it("puts the waiting dot in place of Restore once one waits", async () => {
+  it("says a restore is waiting in Restore's place once one does", async () => {
     const shell = new SkillStoreShell();
     const removed = {
       version: "g1",
       by: byPerson("Dana"),
       at: minutesAgo(60),
     };
-    const unavailable = deletedSkill({ skillId: "unavailable", restore: null });
     shell.deleted = [
       deletedSkill({ skillId: "notes", restore: "v1", deleted: removed }),
-      unavailable,
     ];
     shell.onWrite = () => {
       shell.deleted = [
         deletedSkill({ skillId: "notes", restore: null, deleted: removed }),
-        unavailable,
       ];
       shell.skills = [
         listedSkill({
           skillId: "notes",
           mode: "supervised",
-          reviewer: false,
           shared: removed.version,
           inUse: null,
           waiting: [waitingChange({ version: "v3", reason: "Restored" })],
@@ -385,10 +383,17 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
       ];
       return answered({ outcome: "waiting", skillId: "notes", version: "v3" });
     };
-    mountSkillsPage(shell, "team", "editor");
+    mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: /^History/ }));
-    await user.click(await screen.findByRole("button", { name: "Restore" }));
+    const history = await screen.findByRole("table", { name: "History" });
+    const dialog = await openRow(
+      user,
+      rowAround(await within(history).findByText("notes")),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: RESTORE_NAME }),
+    );
 
     await findNotice("Sent for approval");
     expect(noticeIsShown("Restored")).toBe(false);
@@ -401,17 +406,15 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
         reason: "Restored",
       },
     ]);
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
-    });
-    expect(await screen.findByText("A restore is waiting.")).toBeTruthy();
-    const history = within(screen.getByRole("table", { name: "History" }));
-    expect(cellsOf(rowAround(history.getByText("notes"))).at(-1)).toBe(
-      "A restore is waiting.",
-    );
-    expect(cellsOf(rowAround(history.getByText("unavailable"))).at(-1)).toBe(
-      "",
-    );
+    expect(
+      await within(dialog).findByText("A restore is waiting."),
+    ).toBeTruthy();
+    expect(
+      within(dialog).queryByRole("button", {
+        name: RESTORE_NAME,
+        hidden: true,
+      }),
+    ).toBeNull();
   });
 
   it("says a History restore took effect here and still waits, and the skill stays in use", async () => {

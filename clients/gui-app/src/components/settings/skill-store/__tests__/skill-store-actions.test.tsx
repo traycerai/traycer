@@ -4,24 +4,21 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
 import {
+  RESTORE_NAME,
   binOf,
   SkillStoreShell,
   answered,
-  byPerson,
-  cellsOf,
   chooseSkillMode,
   deletedSkill,
   findListRow,
   findNotice,
   historyVersion,
-  minutesAgo,
   modeLabelOf,
   mountSkillsPage,
   unmountSkillsPage,
   noticeIsShown,
   rowAround,
   type ShellAnswer,
-  openPageTab,
 } from "./skill-store-test-support";
 import {
   TEN_MINUTES_AGO,
@@ -31,6 +28,7 @@ import {
   openSkill,
   openReview,
 } from "./skill-store-actions-test-support";
+import { openRow } from "./skill-activity-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
   const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
@@ -247,104 +245,6 @@ describe("deleting and restoring", () => {
     await user.click(screen.getByRole("tab", { name: "History" }));
     expect(await deletedRow("notes")).toBeTruthy();
   });
-
-  it("lists what was deleted with who and when, and offers Restore exactly where the answer names a version", async () => {
-    const shell = new SkillStoreShell();
-    shell.deleted = [
-      deletedSkill({
-        skillId: "can-restore",
-        restore: "v1",
-        deleted: { version: "g1", by: byPerson("Dana"), at: minutesAgo(60) },
-      }),
-      deletedSkill({
-        skillId: "cannot-restore",
-        restore: null,
-        deleted: { version: "g2", by: byPerson("Eli"), at: minutesAgo(3 * 60) },
-      }),
-    ];
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^History/ }));
-
-    expect(cellsOf(await deletedRow("can-restore"))).toEqual([
-      "can-restore",
-      "Deleted",
-      "Dana",
-      "1h",
-      "Restore",
-    ]);
-    expect(cellsOf(await deletedRow("cannot-restore"))).toEqual([
-      "cannot-restore",
-      "Deleted",
-      "Eli",
-      "3h",
-      "",
-    ]);
-  });
-
-  it("restores a deleted skill though the Shared read fails", async () => {
-    const shell = new SkillStoreShell();
-    shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
-    shell.failing.set("list", { kind: "no_response" });
-    shell.onWrite = () => {
-      shell.deleted = [];
-      return answered({ outcome: "live", skillId: "notes", version: "v3" });
-    };
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: /^History/ }));
-    expect(
-      await screen.findByText("Couldn't read Acme's skills."),
-    ).toBeTruthy();
-
-    await user.click(await screen.findByRole("button", { name: "Restore" }));
-
-    await findNotice("Restored");
-    expect(shell.writes()).toMatchObject([
-      { kind: "restore", skillId: "notes", version: "v1" },
-    ]);
-  });
-
-  it("restores a deleted skill from the version it was deleted at, brings it back to the list, says Restored, and leaves the keyboard on the open tab", async () => {
-    const shell = new SkillStoreShell();
-    shell.deleted = [
-      deletedSkill({
-        skillId: "notes",
-        restore: "v1",
-        deleted: { version: "g1", by: byPerson("Dana"), at: minutesAgo(60) },
-      }),
-    ];
-    shell.onWrite = () => {
-      shell.skills = [notes({})];
-      shell.deleted = [];
-      return answered({ outcome: "live", skillId: "notes", version: "v3" });
-    };
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("tab", { name: /^History/ }));
-
-    await user.click(await screen.findByRole("button", { name: "Restore" }));
-
-    await findNotice("Restored");
-    expect(shell.writes()).toEqual([
-      {
-        kind: "restore",
-        skillId: "notes",
-        base: "g1",
-        version: "v1",
-        reason: "Restored",
-      },
-    ]);
-    expect(
-      await screen.findByText("No changes in the last 30 days."),
-    ).toBeTruthy();
-    expect(document.activeElement).toBe(
-      screen.getByRole("tab", { name: /^History/ }),
-    );
-    await openPageTab("Shared");
-    expect(await findListRow("notes")).toBeTruthy();
-  });
 });
 
 describe("every failure is said with what failed and why", () => {
@@ -465,12 +365,17 @@ describe("every failure is said with what failed and why", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: /^History/ }));
+    const dialog = await openRow(user, await deletedRow("notes"));
 
-    await user.click(await screen.findByRole("button", { name: "Restore" }));
+    await user.click(
+      within(dialog).getByRole("button", { name: RESTORE_NAME }),
+    );
 
     const notice = await findNotice("Couldn't restore notes.");
     expect(notice.textContent).toBe("Couldn't restore notes.");
-    expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
+    expect(
+      within(dialog).getByRole("button", { name: RESTORE_NAME, hidden: true }),
+    ).toBeTruthy();
   });
 
   it("Restore this version names its own failure", async () => {

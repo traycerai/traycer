@@ -29,8 +29,7 @@ export function clock(): {
 }
 
 /**
- * The 30 days keep everything. After seen is posted, the bell's read is empty
- * and the rows are no longer new.
+ * The 30 days keep everything. After seen is posted, the bell's read is empty.
  */
 export function answerActivity(
   shell: SkillStoreShell,
@@ -72,7 +71,7 @@ function underHeads(table: HTMLElement): HTMLElement[] {
   return within(table).getAllByRole("row").slice(1);
 }
 
-/** A row's name, what happened, who, when and what brings the skill back. A heading has one cell. */
+/** A row's name, what happened, who and when. A heading has one cell. */
 export function partsOf(row: HTMLElement): HTMLElement[] {
   return within(row).getAllByRole("cell");
 }
@@ -102,26 +101,9 @@ export function happenedIn(table: HTMLElement): string[] {
   return rowsOf(table).map((each) => readRow(each).happened);
 }
 
-/** What says that the person has not seen a row yet. */
-function newMark(row: HTMLElement): HTMLElement | null {
-  return within(partsOf(row)[0]).queryByText("New", { selector: ".sr-only" });
-}
-
 export function readRow(row: HTMLElement) {
   const [name, happened, who, when] = partsOf(row).map(spoken);
-  return {
-    name: newMark(row) === null ? name : name.replace(/^New\s*/, ""),
-    happened,
-    who,
-    when,
-  };
-}
-
-/** The names of the rows marked as new, top to bottom. */
-export function newIn(table: HTMLElement): string[] {
-  return rowsOf(table)
-    .filter((row) => newMark(row) !== null)
-    .map((row) => readRow(row).name);
+  return { name, happened, who, when };
 }
 
 export function rowSaying(table: HTMLElement, happened: string): HTMLElement {

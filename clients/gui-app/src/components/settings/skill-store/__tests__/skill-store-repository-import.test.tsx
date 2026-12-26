@@ -27,6 +27,7 @@ import {
   tooltipOf,
   unmountSkillsPage,
   type ShellAnswer,
+  PICKER_NAME,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -129,7 +130,7 @@ describe("Add skill from a repository", () => {
     expect(findButton.hasAttribute("disabled")).toBe(false);
   });
 
-  it("scans a public branch repo, ticks and locks Already here skills, disables reserved traycer- ones, presets Applies to, starts the setting on Auto-update, and highlights all imported rows", async () => {
+  it("scans a public branch repo, ticks and locks Already here skills, disables reserved traycer- ones, presets Who gets it, starts the setting on Auto-update, and highlights all imported rows", async () => {
     const shell = new SkillStoreShell();
     shell.newSkillsMode = "supervised";
     shell.onRepositoryScan = () =>
@@ -259,11 +260,13 @@ describe("Add skill from a repository", () => {
     expect(within(found).getByText("2 of 2")).toBeTruthy();
     expect(existingBox.getAttribute("aria-checked")).toBe("true");
 
-    // Applies to defaults to All of Acme, not Everywhere.
+    // It starts on All of Acme, not on Acme and Personal.
     expect(
-      within(dialog).getByRole("button", { name: "Applies to All of Acme" }),
+      within(dialog).getByRole("button", {
+        name: `${PICKER_NAME} All of Acme`,
+      }),
     ).toBeTruthy();
-    expect(within(dialog).queryByText("Everywhere")).toBeNull();
+    expect(within(dialog).queryByText("Acme and Personal")).toBeNull();
 
     // An import starts on Auto-update, though new skills here start Supervised.
     const setting = labeledModeSelectOf(dialog, "Skill setting");
