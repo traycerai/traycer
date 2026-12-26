@@ -319,7 +319,7 @@ const censusRows: ReadonlyArray<{
           "src/components/epic-canvas/sidebar/use-artifact-rename-delete.ts",
         evidence: "useEpicRenameArtifact(nodeId, true)",
         relatedEvidence: [
-          ".mutateAsync({ epicId, artifactId: nodeId, title: trimmed })",
+          ".mutateAsync({ epicId, artifactId: nodeId, title: trimmed, openedOn })",
         ],
       },
       {
@@ -331,7 +331,7 @@ const censusRows: ReadonlyArray<{
         name: "Phone switcher Rename",
         source: "src/components/epic-canvas/mobile/use-switcher-rename.ts",
         evidence:
-          ".mutateAsync({ epicId, artifactId: nodeId, title: trimmed })",
+          ".mutateAsync({\n            epicId,\n            artifactId: nodeId,\n            title: trimmed,\n            openedOn: sentArtifact?.openedOn,\n          })",
         relatedEvidence: ["useEpicRenameArtifact(null, true)"],
       },
       {

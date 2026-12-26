@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { displayTitle } from "@/lib/display-title";
 import {
   canonicalIndexLevelKey,
+  confirmedLevelArtifact,
   indexLevelOf,
   indexLevelRowAt,
   type IndexLevelRowAt,
@@ -49,9 +50,10 @@ function readHeldTitle(
     known = indexLevelRowAt(level, place.offset);
   }
   if (known?.current !== true || known.row.row !== "artifact") return null;
-  const { artifact } = known.row;
-  if ("artifactId" in target && artifact.id !== target.artifactId) return null;
-  return displayTitle(artifact.title, artifact.kind);
+  const { id } = known.row.artifact;
+  if ("artifactId" in target && id !== target.artifactId) return null;
+  const answered = confirmedLevelArtifact(state, id);
+  return answered === null ? null : displayTitle(answered.title, answered.kind);
 }
 
 /** The Artifacts header opens the dialog beside the section it acts on. */

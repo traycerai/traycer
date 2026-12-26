@@ -1,7 +1,8 @@
 /**
- * The phone's Delete and Rename on a result row that no browse level holds,
- * pressed before the row's pin has an answer or left open across a hold: each
- * dialog waits for that answer before it acts. The real list, row menu and
+ * The phone's Delete and Rename on a browsed or found artifact row, pressed
+ * before the row's pin has an answer or left open across a hold. Neither waits
+ * for the pin: Delete acts on its summary, Rename once the index stands. Delete
+ * names the row once the index answers its title. The real list, row menu and
  * dialogs on a task read through the index lane.
  */
 import {
@@ -231,7 +232,7 @@ afterEach(() => {
   disposeIndexLaneRig();
 });
 
-describe("the phone's Delete on a result row", () => {
+describe("the phone's Delete on an artifact row", () => {
   async function drawResult(find: () => void, id: string): Promise<void> {
     if (handle === null) throw new Error("no store");
     find();
@@ -376,6 +377,37 @@ describe("the phone's Delete on a result row", () => {
     );
   });
 
+  it("names no title for a browse row read before a hold until its pin is answered, though its level still counts it current", async () => {
+    await drawResult(() => undefined, "p-1");
+    const lane = rig.lane.session;
+    const deliver = lane.deliver.bind(lane);
+    const pins: Parameters<typeof deliver>[0][] = [];
+    vi.spyOn(lane, "deliver").mockImplementation((frame) => {
+      if (frame.kind === "pins") pins.push(frame);
+      else if (frame.kind !== "levelsChanged") deliver(frame);
+    });
+    act(() => {
+      rig.lane.setIndexConfirmed(false);
+      rig.lane.upsert([
+        entryOf("p-1", { kind: "spec", title: "Renamed parent" }),
+      ]);
+      rig.lane.setIndexConfirmed(true);
+    });
+
+    await openDelete("p-1");
+    within(screen.getByRole("dialog")).getByText("Delete selected item?");
+    within(screen.getByTestId("switcher-artifact-row-p-1")).getByText("Parent");
+    act(() => {
+      for (const frame of pins) deliver(frame);
+    });
+
+    await within(screen.getByRole("dialog")).findByText(
+      'Delete "Renamed parent"?',
+    );
+    within(screen.getByTestId("switcher-artifact-row-p-1")).getByText("Parent");
+    expect(isDisabled(confirmButton())).toBe(false);
+  });
+
   it("asks for a pending checked delete's receipt again after the row's pin says it is gone, and closes on its answer", async () => {
     const wait = Promise.withResolvers<void>();
     const sleep = vi
@@ -441,7 +473,7 @@ function TaskList(): ReactNode {
   );
 }
 
-describe("the phone's Rename on a result row", () => {
+describe("the phone's Rename on an artifact row", () => {
   beforeEach(() => {
     // A queued write goes out only under the account that queued it.
     useAuthStore.setState({

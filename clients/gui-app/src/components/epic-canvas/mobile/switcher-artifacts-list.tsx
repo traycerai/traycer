@@ -669,7 +669,8 @@ function IndexedSwitcherTreeItem(
               </div>
             }
             onSelect={() => props.openArtifact(row.row.artifact.id)}
-            nameUnconfirmed={!row.current}
+            // The row can be one read before a hold.
+            nameUnconfirmed
           />
         )}
       </SwitcherTreeRow>

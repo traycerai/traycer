@@ -15,6 +15,7 @@
  * events through these transitions.
  */
 import type {
+  EpicIndexArtifact,
   EpicIndexContent,
   EpicIndexDeletedArtifact,
   EpicIndexLevelKey,
@@ -45,6 +46,12 @@ export interface HeldIndexRange {
   readonly readWhole: boolean;
   /** When this range was last read, for evicting cached ranges. */
   readonly readAt: number;
+  /**
+   * The `indexConfirmations` the lane last answered these rows under, `null`
+   * when the index was not confirmed then. A hold and its return can leave the
+   * level's revision as it was, before the lane says what moved meanwhile.
+   */
+  readonly answeredUnder: number | null;
 }
 
 /**
@@ -281,6 +288,11 @@ export interface IndexRangeRead {
   readonly readAt: number;
 }
 
+/** The confirmation an answer arriving now belongs to. */
+function presentConfirmation(state: ArtifactIndexState): number | null {
+  return state.indexConfirmed ? state.indexConfirmations : null;
+}
+
 /** What of a held range lies outside `[start, end)`: none, one or two ranges at its revision. */
 function heldOutside(
   range: HeldIndexRange,
@@ -328,6 +340,7 @@ export function applyIndexRange(
       rows: read.rows,
       readAt: read.readAt,
       readWhole: true,
+      answeredUnder: presentConfirmation(state),
     },
   ].sort((a, b) => a.start - b.start);
   return withLevel(state, canonicalKey, {
@@ -367,7 +380,9 @@ export function applyIndexRangeUnchanged(
     total: range.total,
     folders: range.folders,
     ranges: level.ranges.map((held) =>
-      held === range ? { ...held, readAt } : held,
+      held === range
+        ? { ...held, readAt, answeredUnder: presentConfirmation(state) }
+        : held,
     ),
     usedAt: readAt,
   });
@@ -413,6 +428,31 @@ export function isHeldRangeCurrent(
   range: HeldIndexRange,
 ): boolean {
   return range.revision === level.revision;
+}
+
+/**
+ * The held row the index answered for `artifactId` in its present
+ * confirmation, at its level's latest revision, or `null` with none.
+ */
+export function confirmedLevelArtifact(
+  state: ArtifactIndexState,
+  artifactId: string,
+): EpicIndexArtifact | null {
+  if (!state.indexConfirmed) return null;
+  for (const level of Object.values(state.levels)) {
+    for (const range of level.ranges) {
+      if (
+        range.answeredUnder !== state.indexConfirmations ||
+        !isHeldRangeCurrent(level, range)
+      )
+        continue;
+      for (const row of range.rows) {
+        if (row.row === "artifact" && row.artifact.id === artifactId)
+          return row.artifact;
+      }
+    }
+  }
+  return null;
 }
 
 /** One row of a level by offset, from whichever held range has it. */

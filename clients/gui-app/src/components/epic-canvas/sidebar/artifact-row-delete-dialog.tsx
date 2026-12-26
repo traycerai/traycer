@@ -72,6 +72,7 @@ export function ArtifactRowDeleteDialog(props: ArtifactRowDeleteDialogProps) {
   return session === null ? (
     <TreeArtifactDeleteDialog {...props} />
   ) : (
-    <LaneArtifactDeleteDialog {...props} session={session} />
+    // The row can be one read before a hold, so its name proves nothing.
+    <LaneArtifactDeleteDialog {...props} name={null} session={session} />
   );
 }

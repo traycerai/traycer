@@ -9,7 +9,14 @@ import {
   UNTITLED_DELETE_TITLE,
 } from "@/components/epic-canvas/sidebar/sidebar-bulk-delete-copy";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { toast } from "sonner";
 import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { LazySidebarConfirmDialog } from "@/components/epic-canvas/sidebar/lazy-sidebar-confirm-dialog";
@@ -37,6 +44,7 @@ import {
   toastIndeterminateHostWrite,
 } from "@/lib/host/host-write-notice";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { confirmedLevelArtifact } from "@/stores/epics/artifact-index/artifact-index-store";
 import { useDrawnIndexArtifact } from "@/stores/epics/artifact-index/use-drawn-index-artifact";
 
 interface HeldSubtreeRead extends EpicIndexSubtreeRead {
@@ -133,7 +141,7 @@ interface Opening {
   readonly name: string | null;
 }
 
-/** Titles from the opener or a current pin, with the last title held. */
+/** Titles from the opener or the index's current answer, with the last title held. */
 function deleteRowName(args: {
   readonly held: boolean;
   readonly last: string | null;
@@ -145,6 +153,25 @@ function deleteRowName(args: {
   return current === null
     ? args.initial
     : displayTitle(current.title, current.kind);
+}
+
+function useConfirmedDeletePin(
+  session: ArtifactIndexSession | null,
+  nodeId: string,
+): EpicIndexArtifact | null {
+  const { pin, confirmed } = useConfirmedArtifactRow(session, nodeId);
+  return confirmed && pin?.state === "live" ? pin.row.artifact : null;
+}
+
+function useListedDeleteRow(
+  session: ArtifactIndexSession,
+  artifactId: string | undefined,
+): EpicIndexArtifact | null {
+  return useSyncExternalStore(session.store.subscribe, () =>
+    artifactId === undefined
+      ? null
+      : confirmedLevelArtifact(session.store.getState(), artifactId),
+  );
 }
 
 /**
@@ -177,13 +204,10 @@ function useOpenedRow(args: {
   });
   const [opening, setOpening] = useState(openNow);
   const { known } = opening;
-  const { pin, confirmed } = useConfirmedArtifactRow(
-    open ? session : null,
-    nodeId,
-  );
+  const answered = useConfirmedDeletePin(open ? session : null, nodeId);
   const refused = useRefusedDeletes(session, openedIds, known).length > 0;
-  const answered = confirmed && pin?.state === "live" ? pin.row.artifact : null;
-  const row = useDrawnIndexArtifact(answered);
+  const listed = useListedDeleteRow(session, openedIds[0]);
+  const row = useDrawnIndexArtifact(answered ?? listed);
   const openedHere = standing !== null && standing === opening.confirmation;
   const name = deleteRowName({
     held: !open || standing === null || refused,
@@ -213,8 +237,8 @@ export function LaneArtifactDeleteDialog(props: {
   readonly tabId: string;
   readonly nodeId: string;
   /**
-   * The opener's name for the row, or `null` while the index has not answered
-   * it in its present confirmation.
+   * A name the index answered the opener in its present confirmation, outside
+   * the rows and pins the session holds, or `null` with none.
    */
   readonly name: string | null;
   readonly titleOf: (name: string) => string;

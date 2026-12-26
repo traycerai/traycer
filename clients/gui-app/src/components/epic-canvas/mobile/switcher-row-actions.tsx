@@ -95,7 +95,7 @@ interface SwitcherRowActionsProps {
   /** Content id: the node id for chats/artifacts, the session id for a PTY. */
   readonly nodeId: string;
   readonly name: string;
-  /** Set while the index has not answered `name` in its present confirmation. */
+  /** Set unless the row knows the index answered `name` in its present confirmation. */
   readonly nameUnconfirmed?: boolean;
   /**
    * Set where the row's own long press opens the menu (`SwitcherRowMenuPress`):

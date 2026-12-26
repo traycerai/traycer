@@ -217,13 +217,15 @@ function pinAnswered(id: string): boolean {
   return indexSession().pinAnswerConfirmed(id);
 }
 
-/** Holds back only the pin answers, while levels go on. Returns their release. */
-function withholdPinAnswers(): () => void {
+/** Holds back frames of only these `kinds`. Returns their release. */
+function withholdFrames(
+  kinds: readonly ("pins" | "levelsChanged")[],
+): () => void {
   const lane = rig.lane.session;
   const deliver = lane.deliver.bind(lane);
   const withheld: Parameters<typeof deliver>[0][] = [];
   const spy = vi.spyOn(lane, "deliver").mockImplementation((frame) => {
-    if (frame.kind === "pins") withheld.push(frame);
+    if (kinds.some((kind) => kind === frame.kind)) withheld.push(frame);
     else deliver(frame);
   });
   return () => {
@@ -1464,6 +1466,73 @@ describe("the selection's Delete dialog across a loss of the index's standing", 
   );
 });
 
+describe("a Delete dialog opened before the row's pin has an answer", () => {
+  it.each([
+    {
+      from: "a row",
+      open: async () => {
+        await pickRowMenuItem("Spec one", "epic-sidebar-delete-a-1");
+        await screen.findByRole("dialog");
+      },
+      named: /^Delete spec "Renamed one"\?$/,
+    },
+    {
+      from: "a selection of one",
+      open: async () => {
+        await startSelecting();
+        await toggleAndPressDelete(["a-1"]);
+      },
+      named: /^Delete "Renamed one"\?$/,
+    },
+  ])(
+    "names no title for $from read before a hold until the index answers one, with Delete enabled before and after",
+    async ({ open, named }) => {
+      renderSection();
+      await screen.findByText("Spec one");
+      const release = withholdFrames(["pins", "levelsChanged"]);
+      loseStanding(rig);
+      act(() =>
+        rig.lane.upsert([
+          entryOf("a-1", { kind: "spec", title: "Renamed one" }),
+        ]),
+      );
+      regainStanding(rig);
+
+      await open();
+      await confirmEnabled();
+      expect(shows(/^Delete selected item\?$/)).toBe(true);
+      screen.getByText("Spec one");
+
+      act(release);
+      await waitFor(() => expect(shows(named)).toBe(true));
+      expect(isDisabled(confirmButton())).toBe(false);
+    },
+  );
+
+  it.each([
+    { how: "read once", answer: () => undefined },
+    {
+      how: "said to be unchanged after a reconnect",
+      answer: () => act(() => rig.lane.session.requestReconnect()),
+    },
+  ])(
+    "names a row whose level was $how, with no answer from its pin",
+    async ({ answer }) => {
+      renderSection();
+      await screen.findByText("Spec one");
+      withholdFrames(["pins"]);
+      answer();
+
+      await pickRowMenuItem("Spec one", "epic-sidebar-delete-a-1");
+      await screen.findByRole("dialog");
+      await confirmEnabled();
+
+      expect(shows(/^Delete spec "Spec one"\?$/)).toBe(true);
+      expect(pinAnswered("a-1")).toBe(false);
+    },
+  );
+});
+
 describe("an unchecked delete still waiting for a slot when its pick's pin answers", () => {
   const PICKS = ["a-1", "a-2", "a-3", "a-4"];
 
@@ -1504,7 +1573,7 @@ describe("an unchecked delete still waiting for a slot when its pick's pin answe
     });
     await waitFor(() => expect(pinAnswered("a-4")).toBe(true));
     loseStanding(rig);
-    const answerPins = withholdPinAnswers();
+    const answerPins = withholdFrames(["pins"]);
     act(() =>
       rig.lane.upsert([
         entryOf("a-4", {
@@ -1539,7 +1608,7 @@ describe("an unchecked delete still waiting for a slot when its pick's pin answe
       rig.lane.remove([markerOf("a-4")]);
       rig.lane.upsert([rowEntry("a-4", 2)]);
     });
-    const answerPins = withholdPinAnswers();
+    const answerPins = withholdFrames(["pins"]);
     regainStanding(rig);
     act(() => {
       indexSession().acquirePin("a-4", "row");
