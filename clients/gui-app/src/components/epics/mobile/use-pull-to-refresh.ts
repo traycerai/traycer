@@ -5,11 +5,11 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { isTouchSpentOnRowMenu } from "@/components/epic-canvas/sidebar/use-row-menu-press";
 import {
   classifyDirectionalIntent,
   isTextEntryFocused,
 } from "@/components/layout/shell/shell-gestures";
-import { isAnyMenuOpen } from "@/components/ui/open-menus";
 
 /**
  * FINGER travel at which the release refreshes.
@@ -161,9 +161,8 @@ export function usePullToRefresh(args: PullToRefreshArgs): PullToRefresh {
     const handleTouchMove = (event: TouchEvent): void => {
       const started = tracking;
       if (started === null) return;
-      // A row's menu opened under the held finger, which is the menu's until
-      // it lifts.
-      if (isAnyMenuOpen()) {
+      // The held finger opened its row's menu and is the menu's until it lifts.
+      if (isTouchSpentOnRowMenu(event.target)) {
         cancel();
         return;
       }

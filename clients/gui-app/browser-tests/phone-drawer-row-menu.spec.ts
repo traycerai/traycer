@@ -272,6 +272,79 @@ test.describe("phone drawer task row menu", () => {
         await expect(drawer).toBeInViewport();
         expect(await tabsState(page)).toEqual(before);
       });
+
+      test("installed app: dragging from Sort still moves the drawer", async ({
+        page,
+      }) => {
+        const { drawer } = await openDrawer(page, true);
+        const sortButton = drawer.getByRole("button", { name: /^Sort:/u });
+        const box = await sortButton.boundingBox();
+        if (box === null) throw new Error("Sort button has no box");
+        const start = {
+          x: Math.round(box.x + box.width / 2),
+          y: Math.round(box.y + box.height / 2),
+        };
+        const end = { x: start.x - 180, y: start.y };
+        const cdp = await touchStartAt(page, [{ ...start, id: 1 }]);
+        await expect(page.getByRole("menu")).toBeVisible();
+        await moveTouch(cdp, start, end);
+        const drawerDuring = await drawer.boundingBox();
+        if (drawerDuring === null)
+          throw new Error("drawer disappeared while held");
+        expect(drawerDuring.x).toBeLessThan(-150);
+        await endTouch(cdp);
+      });
+
+      test("installed app: an ordinary row has a divider above Open in Background", async ({
+        page,
+      }) => {
+        await page.clock.install();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto(`${fixture("phone-drawer")}?app=1&history=1`);
+        await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
+        const drawer = page.getByTestId("mobile-nav-drawer");
+        const ordinary = drawer.getByTestId("switcher-more-fixture-history-2");
+        await expect(ordinary).toBeVisible();
+        const ordinaryPoint = await rowPoint(
+          drawer
+            .getByTestId(ROW_ID)
+            .filter({ hasText: "Pinned · Onboarding copy" }),
+        );
+        const cdp = await touchStartAt(page, [{ ...ordinaryPoint, id: 1 }]);
+        await page.clock.fastForward(700);
+        const ordinaryMenu = page.getByRole("menu");
+        await expect(ordinaryMenu.getByRole("separator").last()).toBeVisible();
+        await endTouch(cdp);
+      });
+
+      test("installed app: an assistant row has no leading menu divider", async ({
+        page,
+      }) => {
+        await page.clock.install();
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto(
+          `${fixture("phone-drawer")}?app=1&history=1&assistant=1`,
+        );
+        await page.waitForFunction("window.__phoneDrawerProbe?.ready === true");
+        const drawer = page.getByTestId("mobile-nav-drawer");
+        const assistantRow = drawer
+          .getByTestId(ROW_ID)
+          .filter({ hasText: "Assistant task" });
+        await expect(assistantRow).toBeVisible();
+        const assistantPoint = await rowPoint(assistantRow);
+        const cdp = await touchStartAt(page, [{ ...assistantPoint, id: 1 }]);
+        await page.clock.fastForward(700);
+        const assistantMenu = page.getByRole("menu");
+        await expect(assistantMenu.getByRole("menuitem")).toHaveCount(1);
+        await expect(
+          assistantMenu.getByRole("menuitem", { name: "Open in Background" }),
+        ).toBeVisible();
+        await expect(assistantMenu.getByRole("menuitemradio")).toHaveCount(0);
+        await expect(
+          assistantMenu.locator('[role="separator"]:visible'),
+        ).toHaveCount(0);
+        await endTouch(cdp);
+      });
     }
   }
 });

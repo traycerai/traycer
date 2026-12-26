@@ -2783,21 +2783,27 @@ describe("MobileNavDrawer", () => {
               title: "Special",
               updatedAtMs: NOW_MS,
             }),
+            permissionRole: "owner",
             ...flags,
           },
         ];
+        testState.organizationContext = organizationContextOf(labelsView({}));
         renderDrawer();
         fireEvent.click(await screen.findByTestId("switcher-more-ordinary"));
         expect(
           await screen.findByRole("menuitem", { name: "Move to…" }),
         ).not.toBeNull();
         expect(screen.queryAllByRole("menuitemradio")).toHaveLength(2);
+        expect(
+          await screen.findByRole("menuitem", { name: "Labels" }),
+        ).not.toBeNull();
         fireEvent.keyDown(document.activeElement ?? document.body, {
           key: "Escape",
         });
         await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
         fireEvent.click(screen.getByTestId("switcher-more-special"));
+        await screen.findByTestId("epics-list-row-open-background");
 
         expect(screen.queryByRole("menuitem", { name: "Move to…" })).toBeNull();
         expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
@@ -2820,20 +2826,51 @@ describe("MobileNavDrawer", () => {
         },
         contextMetadata: { userId, username: "devansh" },
       });
+      testState.organizationContext = organizationContextOf(labelsView({}));
       testState.items = [
+        {
+          ...historyItem({
+            id: "ordinary-assistant-test",
+            title: "Ordinary",
+            updatedAtMs: NOW_MS,
+          }),
+          permissionRole: "owner",
+        },
         {
           ...historyItem({
             id: assistantTaskId,
             title: "Assistant",
             updatedAtMs: NOW_MS,
           }),
+          permissionRole: "owner",
         },
       ];
       renderDrawer();
       fireEvent.click(
+        await screen.findByTestId("switcher-more-ordinary-assistant-test"),
+      );
+      expect(
+        await screen.findByRole("menuitem", { name: "Move to…" }),
+      ).not.toBeNull();
+      expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+      expect(
+        await screen.findByRole("menuitem", { name: "Labels" }),
+      ).not.toBeNull();
+      fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      fireEvent.click(
         await screen.findByTestId(`switcher-more-${assistantTaskId}`),
       );
+      await screen.findByTestId("epics-list-row-open-background");
 
+      expect(
+        await screen.findByRole("menuitem", { name: "Move to…" }),
+      ).not.toBeNull();
+      expect(
+        await screen.findByRole("menuitem", { name: "Labels" }),
+      ).not.toBeNull();
       expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
     });
 

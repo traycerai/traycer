@@ -1,9 +1,9 @@
 import { useEffect, useRef } from "react";
+import { isTouchSpentOnRowMenu } from "@/components/epic-canvas/sidebar/use-row-menu-press";
 import {
   classifyDirectionalIntent,
   ownsHorizontalGesture,
 } from "@/components/layout/shell/shell-gestures";
-import { isAnyMenuOpen } from "@/components/ui/open-menus";
 import { isMobileApp } from "@/lib/mobile-app";
 
 export interface NavDrawerClosePullHandlers {
@@ -112,9 +112,8 @@ export function useNavDrawerClosePull(
       const started = tracking;
       if (started === null) return;
       if (event.pointerId !== started.pointerId) return;
-      // A row's menu opened under the held finger, which is the menu's until
-      // it lifts.
-      if (isAnyMenuOpen()) {
+      // The held finger opened its row's menu and is the menu's until it lifts.
+      if (isTouchSpentOnRowMenu(event.target)) {
         tracking = null;
         return;
       }

@@ -151,7 +151,8 @@ export function HistoryTaskOrganizationMenu({
         includeType
         rightsUnknown={false}
       />
-      {dropdown ? <DropdownMenuSeparator /> : null}
+      {/* Nothing may come before it, and a menu does not begin with a divider. */}
+      {dropdown ? <DropdownMenuSeparator className="first:hidden" /> : null}
     </>
   );
 }

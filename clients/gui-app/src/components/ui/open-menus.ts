@@ -16,8 +16,7 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Read at the moment of a gesture; `useAnyMenuOpen` is for rendering. */
-export function isAnyMenuOpen(): boolean {
+function readAnyMenuOpen(): boolean {
   return openMenuCount > 0;
 }
 
@@ -42,5 +41,5 @@ export function MenuOpenMarker(): ReactNode {
 }
 
 export function useAnyMenuOpen(): boolean {
-  return useSyncExternalStore(subscribe, isAnyMenuOpen, isAnyMenuOpen);
+  return useSyncExternalStore(subscribe, readAnyMenuOpen, readAnyMenuOpen);
 }

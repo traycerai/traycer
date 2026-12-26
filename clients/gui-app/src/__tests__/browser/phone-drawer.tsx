@@ -172,6 +172,10 @@ if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
     accountId: FIXTURE_ORGANIZATION_OWNER_ID,
     hostIds: [LOCAL_HOST.hostId],
     pageSize: HISTORY_PARAM === "all" ? PHONE_HISTORY_TASK_COUNT : 20,
+    assistantTaskOwnerId:
+      params.get("assistant") === "1"
+        ? FIXTURE_ORGANIZATION_OWNER_ID
+        : undefined,
   });
 }
 if (params.get("theme") === "dark")
@@ -259,8 +263,8 @@ export function Fixture(): ReactNode {
 }
 
 function DrawerScene(): ReactNode {
-  return (
-    <FixtureOrganizationContext>
+  const page = (
+    <>
       <TabNavigationRouteBridge />
       <NewTaskActionHost />
       <AppColumnFrame
@@ -275,7 +279,12 @@ function DrawerScene(): ReactNode {
         tail={null}
       />
       <MobileNavDrawer />
-    </FixtureOrganizationContext>
+    </>
+  );
+  return params.get("assistant") === "1" ? (
+    page
+  ) : (
+    <FixtureOrganizationContext>{page}</FixtureOrganizationContext>
   );
 }
 

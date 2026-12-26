@@ -32,6 +32,24 @@ export interface RowMenuPressHandlers {
   readonly onClickCapture: (event: MouseEvent<HTMLElement>) => void;
 }
 
+/** The row whose menu the touch still down has opened. */
+let spentRow: HTMLElement | null = null;
+
+function setSpentRow(row: HTMLElement | null): void {
+  spentRow = row;
+}
+
+/**
+ * Whether the touch that began on `target` has opened its row's menu
+ * (`oneFingerOnly`), and so is the menu's until it lifts. For a gesture that
+ * listens outside React's tree, where the row cannot stop the touch's moves.
+ */
+export function isTouchSpentOnRowMenu(target: EventTarget | null): boolean {
+  return (
+    spentRow !== null && target instanceof Node && spentRow.contains(target)
+  );
+}
+
 /**
  * The gestures that open a list row's menu, for the row's container: every
  * `contextmenu` it gets (a right-click, the menu key, Shift+F10, Android's own
@@ -59,8 +77,6 @@ export function useRowMenuPress(args: {
   const longPressRef = useRef<number | null>(null);
   // Listens for a second touch only while a hold is pending.
   const secondTouchRef = useRef<AbortController | null>(null);
-  // The touch still down has opened the menu.
-  const spentRef = useRef(false);
   useEffect(
     () => () => {
       if (longPressRef.current !== null) {
@@ -87,16 +103,15 @@ export function useRowMenuPress(args: {
     event.currentTarget.contains(event.target);
   const openFor = (press: RowMenuPress): void => {
     const opened = onPress(press);
-    spentRef.current =
+    const spent =
       opened &&
       oneFingerOnly &&
       (press.pointerType === "touch" || press.pointerType === "pen");
+    setSpentRow(spent ? press.row : null);
   };
   // The menu's own taps reach here through React's tree and are not the hold's.
   const fromSpentHold = (event: SyntheticEvent<HTMLElement>): boolean =>
-    spentRef.current &&
-    event.target instanceof Node &&
-    event.currentTarget.contains(event.target);
+    spentRow === event.currentTarget && isTouchSpentOnRowMenu(event.target);
   const handlePointerEnd = (event: PointerEvent<HTMLElement>): void => {
     if (event.pointerType !== "mouse") clearLongPress();
   };
@@ -121,7 +136,7 @@ export function useRowMenuPress(args: {
     },
     onPointerDown: (event) => {
       // A second finger leaves the one that opened the menu to it.
-      if (event.isPrimary) spentRef.current = false;
+      if (event.isPrimary) setSpentRow(null);
       if (disabled || event.pointerType === "mouse" || !fromRow(event)) return;
       clearLongPress();
       if (oneFingerOnly && !event.isPrimary) return;
@@ -148,7 +163,7 @@ export function useRowMenuPress(args: {
     },
     onPointerMove: (event) => {
       handlePointerEnd(event);
-      if (spentRef.current) event.stopPropagation();
+      if (spentRow === event.currentTarget) event.stopPropagation();
     },
     onPointerUp: handlePointerEnd,
     onPointerCancel: handlePointerEnd,
@@ -157,14 +172,14 @@ export function useRowMenuPress(args: {
     // the menu may still be down.
     onTouchEnd: (event) => {
       if (!fromSpentHold(event) || !event.cancelable) return;
-      if (event.touches.length === 0) spentRef.current = false;
+      if (event.touches.length === 0) setSpentRow(null);
       event.preventDefault();
     },
     // The click of a pen that sends no touch events. A key or assistive
     // technology clicks with no pointer (`detail` 0).
     onClickCapture: (event) => {
       if (!fromSpentHold(event) || event.detail === 0) return;
-      spentRef.current = false;
+      setSpentRow(null);
       event.preventDefault();
       event.stopPropagation();
     },
