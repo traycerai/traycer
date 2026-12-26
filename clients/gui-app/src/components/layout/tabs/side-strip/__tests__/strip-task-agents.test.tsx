@@ -244,6 +244,38 @@ describe("useStripTaskAgents", () => {
     ).toEqual([{ id: "bot", status: "waiting", failed: true }]);
   });
 
+  it("marks a running bot failed while its failed turn is unread", () => {
+    warmEpic("epic-failed-turn-running", [
+      chatProjection("bot", { title: "Builder" }),
+    ]);
+    __setAgentActivityStateForTests(
+      { "epic-failed-turn-running": { working: ["bot"], turn: ["bot"] } },
+      "local",
+      "connected",
+    );
+
+    const { result } = renderHook(
+      () => useStripTaskAgents("epic-failed-turn-running"),
+      {
+        wrapper: wrapperOf({
+          bot: {
+            ...NO_FLAGS,
+            // The host's failed turn, which reads as a terminal failure.
+            unreadFailure: true,
+          },
+        }),
+      },
+    );
+
+    expect(
+      result.current.agents.map(({ id, status, marks }) => ({
+        id,
+        status,
+        failed: marks.failed,
+      })),
+    ).toEqual([{ id: "bot", status: "turn", failed: true }]);
+  });
+
   it("leaves an archived worker's failure, and its own worker's, off every row", () => {
     warmEpic("epic-archived-worker", [
       chatProjection("bot", { title: "Builder" }),
@@ -555,6 +587,35 @@ describe("useStripTaskGroup", () => {
     ).toEqual([{ id: "bot", prompt: "host:approval-bot" }]);
   });
 
+  it("gives a row the prompt of the worker it opens when two were filed together", () => {
+    // The row waits on the worker its chats list first; the feed breaks the
+    // prompts' tie by id, which lists the other worker's first.
+    warmEpic("epic-tied-prompts", [
+      chatProjection("bot", { title: "Builder" }),
+      chatProjection("worker-b", { parentId: "bot" }),
+      chatProjection("worker-a", { parentId: "bot" }),
+    ]);
+
+    const { result } = renderGroup(
+      "epic-tied-prompts",
+      [
+        approvalEntry("epic-tied-prompts", "worker-a", 2_000),
+        approvalEntry("epic-tied-prompts", "worker-b", 2_000),
+      ],
+      {},
+    );
+
+    expect(
+      result.current.group?.rows.map(({ agent, prompt }) => ({
+        id: agent.id,
+        openId: agent.openId,
+        prompt: prompt?.feedId,
+      })),
+    ).toEqual([
+      { id: "bot", openId: "worker-b", prompt: "host:approval-worker-b" },
+    ]);
+  });
+
   it("marks a row that waits on a filed prompt failed for its unread failure too", () => {
     warmEpic("epic-waiting-failed", [
       chatProjection("bot", { title: "Builder" }),
@@ -666,7 +727,7 @@ describe("useStripTaskGroup", () => {
     expect(result.current.group?.says.needsYou).toBe(4);
   });
 
-  it("says every drawn row's chat, and that one of them shows a failure", () => {
+  it("says the chats of the drawn rows that show a failure, not of every drawn row", () => {
     warmEpic("epic-artifact-chat-failed", [
       chatProjection("bot", { title: "Builder", updatedAt: 20 }),
       chatProjection("artifact-chat", {
@@ -675,7 +736,18 @@ describe("useStripTaskGroup", () => {
         updatedAt: 10,
       }),
       chatProjection("worker", { parentId: "artifact-chat" }),
+      chatProjection("running", { title: "Watcher", updatedAt: 5 }),
     ]);
+    __setAgentActivityStateForTests(
+      {
+        "epic-artifact-chat-failed": {
+          working: ["running"],
+          turn: ["running"],
+        },
+      },
+      "local",
+      "connected",
+    );
 
     const { result } = renderGroup("epic-artifact-chat-failed", [], {
       bot: { ...NO_FLAGS, unreadFailure: true },
@@ -690,6 +762,7 @@ describe("useStripTaskGroup", () => {
     ).toEqual([
       { id: "bot", failed: true },
       { id: "artifact-chat", failed: true },
+      { id: "running", failed: false },
     ]);
     expect(result.current.group?.says.failed).toEqual({
       chats: new Set(["bot", "artifact-chat"]),

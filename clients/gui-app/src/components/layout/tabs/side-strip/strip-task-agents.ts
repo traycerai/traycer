@@ -20,7 +20,7 @@ import {
 } from "@/lib/epic-selectors";
 import { useArrangementValue } from "@/lib/layout-overrides";
 import { useEpicAgentActivityWithFleetCarry } from "@/stores/agent-activity-store";
-import { hasUnreadNonTerminalFailure } from "@/components/notifications/notification-indicator-tones";
+import { showsFailureTone } from "@/components/notifications/notification-indicator-context";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   needsYouItemChatId,
@@ -308,9 +308,7 @@ function stripRowStatuses(input: {
       tier: tiers.get(id),
       reason: chat.reason,
       // Read on its own: a chat that waits on the person can have failed too.
-      failed:
-        chat.status === "failed" ||
-        hasUnreadNonTerminalFailure(agentStates[index]),
+      failed: chat.status === "failed" || showsFailureTone(agentStates[index]),
       own,
     });
     if (held !== undefined && keepsRowStatus(held, chat.status, own)) {

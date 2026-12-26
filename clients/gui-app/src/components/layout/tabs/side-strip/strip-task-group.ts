@@ -63,12 +63,17 @@ const SAYS_NOTHING: StripGroupSays = {
   working: false,
 };
 
-/** The failures `rows` show, for the task's own failure reading to leave out. */
+/**
+ * The failures `rows` show, for the task's own failure reading to leave out:
+ * a drawn row that shows none leaves its chat's failure to the task.
+ */
 export function failuresDrawnIn(
   rows: ReadonlyArray<StripGroupRow>,
 ): DrawnFailures {
   return {
-    chats: new Set(rows.map((row) => row.agent.id)),
+    chats: new Set(
+      rows.flatMap((row) => (row.agent.marks.failed ? [row.agent.id] : [])),
+    ),
     said: rows.some((row) => row.agent.marks.failed),
   };
 }
@@ -210,12 +215,14 @@ export function useStripTaskGroup(
       else held.push(item);
     }
     // The prompt behind the state the row says: a waiting row's time is its
-    // prompt's, the row's own chat first when two were filed together.
+    // prompt's, that of the chat it waits on first when two were filed together.
     const promptOf = (agent: StripAgent): MergedNotificationRow | null => {
       const asked = (promptsOfRow.get(agent.id) ?? []).filter(
         (item) => item.createdAt === agent.since,
       );
-      const own = asked.find((item) => needsYouItemChatId(item) === agent.id);
+      const own = asked.find(
+        (item) => needsYouItemChatId(item) === agent.openId,
+      );
       return (own ?? asked.at(0))?.row ?? null;
     };
     const agentRow = (agent: StripAgent): StripGroupRow => ({

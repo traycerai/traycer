@@ -19,7 +19,7 @@ export const FAILED_WORDS = "Failed";
  * bot or thread drawn there shows its failure itself.
  */
 export interface DrawnFailures {
-  /** The chats the drawn rows are of. */
+  /** The chats of the drawn rows that show a failure. */
   readonly chats: ReadonlySet<string>;
   /** A drawn row shows a failure, which answers a task's uncounted flag. */
   readonly said: boolean;
