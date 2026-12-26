@@ -6003,6 +6003,7 @@ function useChatTileSessionViewModel(
       subscriberMayAct: s.subscriberMayAct,
       queue: s.queue,
       messageDelivery: s.messageDelivery,
+      messageDeliveryRestorePending: s.messageDeliveryRestorePending,
       runStatus: s.runStatus,
       activeTurn: s.activeTurn,
       steerProtocolSupported: s.steerProtocolSupported,
@@ -6470,6 +6471,18 @@ function useChatTileSessionViewModel(
       transcript.transcriptWindow.snapshotProvisionalEventIds,
     ],
   );
+  const restoringWithdrawnDelivery = useMemo(
+    () =>
+      state.messageDeliveryRestorePending &&
+      state.messageDelivery?.state.phase === "withdrawn" &&
+      state.messageDelivery.state.restore !== null
+        ? {
+            messageId: state.messageDelivery.messageId,
+            content: state.messageDelivery.state.restore.content,
+          }
+        : null,
+    [state.messageDelivery, state.messageDeliveryRestorePending],
+  );
   const renderedMessages = useRenderedMessages(
     {
       messages: transcript.messages,
@@ -6486,6 +6499,7 @@ function useChatTileSessionViewModel(
       waitingPersonSends: queueSplit.waiting,
       queueItems: projectedQueue.items,
       withdrawnMessageId: withdrawnMessageDeliveryId(state.messageDelivery),
+      restoringWithdrawnDelivery,
       startedMessageId: startedMessageDeliveryId(state.messageDelivery),
       opening: opening?.rows ?? null,
       liveAssistantMessage: transcript.liveAssistantMessage,

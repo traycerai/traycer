@@ -2043,6 +2043,13 @@ export interface ChatSessionState {
    */
   readonly messageDelivery: ChatMessageDeliveryV169 | null;
   /**
+   * Whether the withdrawn opening in {@link ChatSessionState.messageDelivery}
+   * is still being written back into this client's composer. While `true`,
+   * transcript projection holds the user row on screen across the async draft
+   * restore; cleared when the restore lands, fails, or hits its bounded hold.
+   */
+  readonly messageDeliveryRestorePending: boolean;
+  /**
    * A withdrawn opening this client put back in its composer and has not yet
    * told the host about (`messageDeliveryRestored`). Kept until that action is
    * acknowledged or the view stops waiting for it: sent as soon as the session
@@ -3254,6 +3261,12 @@ export interface ChatSessionState {
     restoration: MessageDeliveryRestoration,
     restoredHere: boolean,
   ) => void;
+  /**
+   * Ends the transcript hold for `messageId`'s withdrawn row without marking
+   * the delivery handled, so a failed or timed-out restore stops drawing the
+   * withdrawn row while leaving the prompt claimable for Retry.
+   */
+  releaseMessageDeliveryRestoreHold: (messageId: string) => void;
   /**
    * Registers what a mounted composer of this chat would restore into now
    * (`null` while it cannot take a restore), until the returned call; bound
@@ -6243,6 +6256,44 @@ function buildChatSessionStore(
   if (inheritedDeliveryRestoreAck !== null) {
     handledMessageDeliveryIds.add(inheritedDeliveryRestoreAck.messageId);
   }
+  const WITHDRAWN_DELIVERY_RESTORE_HOLD_MS = 500;
+  let releasedDeliveryRestoreHoldId: string | null = null;
+  let deliveryRestoreHoldTimer: number | null = null;
+  let deliveryRestoreHoldTimerMessageId: string | null = null;
+
+  const clearDeliveryRestoreHoldTimer = (): void => {
+    if (deliveryRestoreHoldTimer !== null) {
+      window.clearTimeout(deliveryRestoreHoldTimer);
+      deliveryRestoreHoldTimer = null;
+      deliveryRestoreHoldTimerMessageId = null;
+    }
+  };
+
+  const computeMessageDeliveryRestorePending = (
+    candidate: Pick<ChatSessionState, "access" | "messageDelivery">,
+  ): boolean => {
+    const delivery = candidate.messageDelivery;
+    if (delivery === null || delivery.state.phase !== "withdrawn") {
+      return false;
+    }
+    const { messageId } = delivery;
+    if (
+      delivery.state.restore === null ||
+      handledMessageDeliveryIds.has(messageId) ||
+      releasedDeliveryRestoreHoldId === messageId ||
+      !messageDeliveryIsFrom(candidate, options.userId)
+    ) {
+      return false;
+    }
+    if (
+      readPersistedDeliveryRestoreAck(chatDraftScope)?.messageId === messageId
+    ) {
+      return false;
+    }
+    return !(
+      delivery.state.restoreClaimed && !watchedMessageDeliveryIds.has(messageId)
+    );
+  };
 
   /**
    * Send the acknowledgement a restored opening still owes, if it can go now.
@@ -6351,13 +6402,42 @@ function buildChatSessionStore(
     };
     // Keep send custody and its presentation in the same publication. Host
     // frames can move a prompt between surfaces before the action ack arrives.
+    const syncDeliveryRestoreHoldTimer = (): void => {
+      if (disposed) {
+        clearDeliveryRestoreHoldTimer();
+        return;
+      }
+      const current = get();
+      const messageId = current.messageDelivery?.messageId ?? null;
+      if (!current.messageDeliveryRestorePending || messageId === null) {
+        clearDeliveryRestoreHoldTimer();
+        return;
+      }
+      if (deliveryRestoreHoldTimerMessageId === messageId) return;
+      clearDeliveryRestoreHoldTimer();
+      deliveryRestoreHoldTimerMessageId = messageId;
+      deliveryRestoreHoldTimer = window.setTimeout(() => {
+        deliveryRestoreHoldTimer = null;
+        deliveryRestoreHoldTimerMessageId = null;
+        get().releaseMessageDeliveryRestoreHold(messageId);
+      }, WITHDRAWN_DELIVERY_RESTORE_HOLD_MS);
+    };
+
     const set: SendActionInput["set"] = (update) => {
       rawSet((state) => {
         const patch = typeof update === "function" ? update(state) : update;
         if (patch === state) return state;
         const next = { ...state, ...patch };
-        return { ...patch, ...reconcileSendState(state, next) };
+        const restorePending = computeMessageDeliveryRestorePending(next);
+        return {
+          ...patch,
+          ...(restorePending === state.messageDeliveryRestorePending
+            ? {}
+            : { messageDeliveryRestorePending: restorePending }),
+          ...reconcileSendState(state, next),
+        };
       });
+      syncDeliveryRestoreHoldTimer();
       flushHeldStop();
     };
 
@@ -18374,6 +18454,7 @@ function buildChatSessionStore(
       events: [],
       queue: EMPTY_QUEUE,
       messageDelivery: null,
+      messageDeliveryRestorePending: false,
       unacknowledgedDeliveryRestore:
         inheritedDeliveryRestoreAck === null
           ? null
@@ -20411,19 +20492,27 @@ function buildChatSessionStore(
         const { messageId, content } = restoration;
         if (handledMessageDeliveryIds.has(messageId)) return;
         handledMessageDeliveryIds.add(messageId);
+        releasedDeliveryRestoreHoldId = messageId;
         // Arm 5 of the class in {@link forgetRefusedContentBlobAcks}: the host
         // can withdraw an opening for bytes it no longer holds
         // (`missingHashes`), and the resend of this prompt must not trust the
         // memo that said it did.
         forgetRefusedContentBlobAcks(options.hostId, content);
-        const delivery = get().messageDelivery;
+        const currentState = get();
+        const delivery = currentState.messageDelivery;
         const withdrawn =
           delivery?.messageId === messageId ? delivery.state : null;
-        if (!restoredHere || withdrawn?.phase !== "withdrawn") return;
+        if (!restoredHere || withdrawn?.phase !== "withdrawn") {
+          if (currentState.messageDeliveryRestorePending) {
+            set({ messageDeliveryRestorePending: false });
+          }
+          return;
+        }
         const { reason } = withdrawn;
         // The restoration slot's feedback, spoken the same way: the prompt is
         // back in the composer and this is why.
         set((current) => ({
+          messageDeliveryRestorePending: false,
           errorNotices: appendErrorNotice(
             current.errorNotices,
             {
@@ -20436,8 +20525,20 @@ function buildChatSessionStore(
           ),
         }));
       },
+      releaseMessageDeliveryRestoreHold: (messageId) => {
+        releasedDeliveryRestoreHoldId = messageId;
+        clearDeliveryRestoreHoldTimer();
+        if (
+          !disposed &&
+          get().messageDelivery?.messageId === messageId &&
+          get().messageDeliveryRestorePending
+        ) {
+          set({ messageDeliveryRestorePending: false });
+        }
+      },
       dispose: () => {
         if (disposed) return;
+        clearDeliveryRestoreHoldTimer();
         stopExchangePeers();
         stopDisplacedRecovery?.();
         stopResumedHandBackReview();

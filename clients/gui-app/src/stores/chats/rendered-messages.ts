@@ -260,10 +260,22 @@ export interface RenderedMessagesInput {
   /**
    * The opening the host's delivery view says is withdrawn, or `null`
    * (`withdrawnMessageDeliveryId`). Its user row, persisted or optimistic, is
-   * not drawn: the prompt is back in the composer, and the host's own removal
-   * can trail the view by a round trip.
+   * hidden once its prompt has been restored to the composer (or the restore
+   * failed or timed out); the host's own removal can trail the view by a round
+   * trip.
    */
   readonly withdrawnMessageId: string | null;
+  /**
+   * The withdrawn opening whose prompt is still being written back into the
+   * composer (`useChatMessageDeliveryRestoreDriver`), or `null` once the
+   * restore has landed, failed, or timed out. Keeps the user row on screen
+   * across the asynchronous draft write so no frame shows the prompt missing
+   * from both the transcript and the composer.
+   */
+  readonly restoringWithdrawnDelivery?: {
+    readonly messageId: string;
+    readonly content: OpenChatQueuedPromptItem["message"]["content"];
+  } | null;
   /**
    * The opening the host's delivery view reports as `"started"`
    * (`startedMessageDeliveryId`), or `null`. Once started, the host owns the
@@ -1348,7 +1360,11 @@ export function useRenderedMessages(
     input.queuedPromptMessageIds ?? NO_QUEUED_PROMPT_IDS;
   const waitingPersonSends = input.waitingPersonSends ?? NO_WAITING_SENDS;
   const unansweredSendIds = input.unansweredSendIds ?? NO_UNANSWERED_SEND_IDS;
-  const withdrawnMessageId = input.withdrawnMessageId;
+  const { restoringWithdrawn, hiddenWithdrawnMessageId } =
+    resolveWithdrawnTranscriptState(
+      input.withdrawnMessageId,
+      input.restoringWithdrawnDelivery,
+    );
   const startedMessageId = input.startedMessageId;
   const turnPauseAccounting = useMemo(
     () =>
@@ -1493,9 +1509,9 @@ export function useRenderedMessages(
       ...userMessagesById.keys(),
       ...input.pendingUserMessages.map((message) => message.messageId),
     ]);
-    if (withdrawnMessageId !== null) ids.delete(withdrawnMessageId);
+    if (hiddenWithdrawnMessageId !== null) ids.delete(hiddenWithdrawnMessageId);
     return ids;
-  }, [userMessagesById, input.pendingUserMessages, withdrawnMessageId]);
+  }, [userMessagesById, input.pendingUserMessages, hiddenWithdrawnMessageId]);
 
   const activeTurnSteeredIdsKey = activeTurnSteeredIdsContentKey(
     partition.activeTurn,
@@ -1646,7 +1662,7 @@ export function useRenderedMessages(
     pending: input.pendingUserMessages,
     hostRows: [persisted, activeTurn, waiting],
     queue: input.queueItems,
-    withdrawnMessageId,
+    withdrawnMessageId: hiddenWithdrawnMessageId,
   });
   const pending = useMemo(
     () =>
@@ -1658,6 +1674,15 @@ export function useRenderedMessages(
       ),
     [input.pendingUserMessages, opening, openingId, displayContext],
   );
+  const rememberedWithdrawnUserRow = useRememberedWithdrawnUserRow({
+    epicId,
+    ownerId,
+    persisted,
+    activeTurn,
+    pending,
+    waiting,
+    restoringWithdrawn,
+  });
 
   const live = useMemo(
     () =>
@@ -1695,13 +1720,16 @@ export function useRenderedMessages(
     // the one place that gap is closed, and every row below reads these.
     const shownPersisted = withoutWithdrawnUserRow(
       persisted,
-      withdrawnMessageId,
+      hiddenWithdrawnMessageId,
     );
     const shownActiveTurn = withoutWithdrawnUserRow(
       activeTurn,
-      withdrawnMessageId,
+      hiddenWithdrawnMessageId,
     );
-    const shownPending = withoutWithdrawnUserRow(pending, withdrawnMessageId);
+    const shownPending = withoutWithdrawnUserRow(
+      pending,
+      hiddenWithdrawnMessageId,
+    );
     // A transcript send owns its working row from Enter. The host turn later
     // replaces the placeholder id; its presentation keeps the same send origin.
     // Local message timestamps also floor the row's position below its prompt.
@@ -1758,7 +1786,7 @@ export function useRenderedMessages(
     // delivered it, which can be a frame before its queue item leaves.
     const shownWaiting = withoutWithdrawnUserRow(
       waiting,
-      withdrawnMessageId,
+      hiddenWithdrawnMessageId,
     ).filter((message) => !persistedIds.has(message.id));
     // A new task's first message yields to a queue item only where the queue
     // item is drawn as a row.
@@ -1777,6 +1805,13 @@ export function useRenderedMessages(
           (message.id === openingId && openingQueuedUndrawn)),
     );
 
+    const heldWithdrawnRows = selectHeldWithdrawnUserRows(
+      rememberedWithdrawnUserRow,
+      persistedIds,
+      shownWaiting,
+      dedupedPending,
+    );
+
     // `baseRows` = everything that sorts by `createdAt`. Assembled before the
     // cards so the common case can early-out without the anchor machinery. The
     // imported-chat markers are deliberately NOT here - they are pinned (see
@@ -1790,6 +1825,7 @@ export function useRenderedMessages(
         shownWaiting,
       ]),
       ...shownWaiting,
+      ...heldWithdrawnRows,
       ...live,
       ...stoppedWithoutAssistantRecords,
       ...forkedChatLinkMessages,
@@ -1894,7 +1930,8 @@ export function useRenderedMessages(
     queuedPromptMessageIds,
     opening,
     openingId,
-    withdrawnMessageId,
+    hiddenWithdrawnMessageId,
+    rememberedWithdrawnUserRow,
     startedMessageId,
     activeRunState,
     activeTurnId,
@@ -2044,6 +2081,179 @@ function withoutWithdrawnUserRow(
   return rows.filter(
     (row) => row.role !== "user" || row.id !== withdrawnMessageId,
   );
+}
+
+function resolveWithdrawnTranscriptState(
+  withdrawnMessageId: string | null,
+  restoringWithdrawnDelivery: RenderedMessagesInput["restoringWithdrawnDelivery"],
+): {
+  readonly restoringWithdrawn: NonNullable<
+    RenderedMessagesInput["restoringWithdrawnDelivery"]
+  > | null;
+  readonly hiddenWithdrawnMessageId: string | null;
+} {
+  const restoringWithdrawn =
+    restoringWithdrawnDelivery !== undefined &&
+    restoringWithdrawnDelivery !== null &&
+    restoringWithdrawnDelivery.messageId === withdrawnMessageId
+      ? restoringWithdrawnDelivery
+      : null;
+  return {
+    restoringWithdrawn,
+    hiddenWithdrawnMessageId:
+      restoringWithdrawn === null ? withdrawnMessageId : null,
+  };
+}
+
+function selectHeldWithdrawnUserRows(
+  remembered: ChatMessageModel | null,
+  persistedIds: ReadonlySet<string>,
+  shownWaiting: ReadonlyArray<ChatMessageModel>,
+  dedupedPending: ReadonlyArray<ChatMessageModel>,
+): ReadonlyArray<ChatMessageModel> {
+  if (remembered === null) return NO_RENDERED_MESSAGES;
+  if (
+    persistedIds.has(remembered.id) ||
+    shownWaiting.some((row) => row.id === remembered.id) ||
+    dedupedPending.some((row) => row.id === remembered.id)
+  ) {
+    return NO_RENDERED_MESSAGES;
+  }
+  return [remembered];
+}
+
+interface RememberedUserRows {
+  readonly epicId: string;
+  readonly ownerId: string;
+  readonly rows: ReadonlyMap<string, ChatMessageModel>;
+}
+
+const EMPTY_REMEMBERED_USER_ROWS: ReadonlyMap<string, ChatMessageModel> =
+  new Map();
+
+function sameRememberedUserRowMap(
+  left: ReadonlyMap<string, ChatMessageModel>,
+  right: ReadonlyMap<string, ChatMessageModel>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const [id, row] of left) {
+    if (right.get(id) !== row) return false;
+  }
+  return true;
+}
+
+function renderFallbackWithdrawnUserRow(
+  messageId: string,
+  content: OpenChatQueuedPromptItem["message"]["content"],
+): ChatMessageModel {
+  const text = extractPlainTextFromComposerJSONContent(content);
+  const attachments = buildAttachmentsFromJSONContent(content);
+  return {
+    id: messageId,
+    role: "user",
+    content: text,
+    segments:
+      text.length > 0
+        ? [
+            {
+              id: `${messageId}:text`,
+              kind: "text",
+              markdown: text,
+              isStreaming: false,
+            },
+          ]
+        : [],
+    structuredContent: content,
+    attachments,
+    browserAnnotations: attachments.filter(
+      (attachment) => attachment.kind === "browser-annotation",
+    ),
+    settings: null,
+    createdAt: 0,
+    completedAt: null,
+    stopped: null,
+    persistentMessageId: null,
+    senderLabel: null,
+    assistantMeta: null,
+    statusLabel: null,
+    agentSenderInfo: null,
+    agentMessage: null,
+    runState: null,
+    sessionAnchor: null,
+    steerBadge: null,
+  };
+}
+
+/**
+ * Retains the user row of a withdrawn opening across the asynchronous draft
+ * restore, even after `withoutWithdrawnOpeningCopies` drops its optimistic
+ * copy or the host removes its stored row. Scoped to `(epicId, ownerId)` so
+ * switching chats mid-restore never carries a row into another chat.
+ */
+function useRememberedWithdrawnUserRow(input: {
+  readonly epicId: string;
+  readonly ownerId: string;
+  readonly persisted: ReadonlyArray<ChatMessageModel>;
+  readonly activeTurn: ReadonlyArray<ChatMessageModel>;
+  readonly pending: ReadonlyArray<ChatMessageModel>;
+  readonly waiting: ReadonlyArray<ChatMessageModel>;
+  readonly restoringWithdrawn: {
+    readonly messageId: string;
+    readonly content: OpenChatQueuedPromptItem["message"]["content"];
+  } | null;
+}): ChatMessageModel | null {
+  const {
+    epicId,
+    ownerId,
+    persisted,
+    activeTurn,
+    pending,
+    waiting,
+    restoringWithdrawn,
+  } = input;
+  const restoringMessageId = restoringWithdrawn?.messageId ?? null;
+  const liveById = useMemo(() => {
+    const map = new Map<string, ChatMessageModel>();
+    for (const list of [persisted, activeTurn, pending, waiting]) {
+      for (const row of list) {
+        if (row.role === "user") map.set(row.id, row);
+      }
+    }
+    return map;
+  }, [persisted, activeTurn, pending, waiting]);
+  const [remembered, setRemembered] = useState<RememberedUserRows>({
+    epicId,
+    ownerId,
+    rows: EMPTY_REMEMBERED_USER_ROWS,
+  });
+  const sameChat =
+    remembered.epicId === epicId && remembered.ownerId === ownerId;
+  const previousRows = sameChat ? remembered.rows : EMPTY_REMEMBERED_USER_ROWS;
+  const nextRows = useMemo(() => {
+    if (restoringMessageId === null || liveById.has(restoringMessageId)) {
+      return liveById;
+    }
+    const held = previousRows.get(restoringMessageId);
+    if (held === undefined) return liveById;
+    const merged = new Map(liveById);
+    merged.set(restoringMessageId, held);
+    return merged;
+  }, [liveById, previousRows, restoringMessageId]);
+  if (!sameChat || !sameRememberedUserRowMap(remembered.rows, nextRows)) {
+    setRemembered({ epicId, ownerId, rows: nextRows });
+  }
+  return useMemo(() => {
+    if (restoringWithdrawn === null) return null;
+    const row = nextRows.get(restoringWithdrawn.messageId);
+    if (row === undefined) {
+      return renderFallbackWithdrawnUserRow(
+        restoringWithdrawn.messageId,
+        restoringWithdrawn.content,
+      );
+    }
+    return row.statusLabel === null ? row : { ...row, statusLabel: null };
+  }, [nextRows, restoringWithdrawn]);
 }
 
 /**

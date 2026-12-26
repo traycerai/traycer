@@ -30,8 +30,10 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
+import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
   messageDeliveryIsFrom,
+  type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
@@ -114,6 +116,53 @@ function identifiedHandoff(
 // the browser localStorage journal.
 function isDesktopRestore(): boolean {
   return desktopLandingSends() || desktopUndeliveredSends();
+}
+
+function releaseHoldIfTargetMismatched(input: {
+  readonly store: ChatSessionState;
+  readonly target: ChatDraftAddress | null;
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly messageId: string;
+}): void {
+  if (
+    input.target !== null &&
+    (input.target.epicId !== input.epicId ||
+      input.target.chatId !== input.chatId)
+  ) {
+    input.store.releaseMessageDeliveryRestoreHold(input.messageId);
+  }
+}
+
+function consumeSettledOpeningHandoff(input: {
+  readonly ordinary: boolean;
+  readonly scope: InitialChatHandoffScope;
+  readonly hostId: string;
+  readonly chatId: string;
+  readonly messageId: string;
+  readonly frozen: InitialChatHandoff | null | undefined;
+}): boolean {
+  if (input.ordinary) return true;
+  const row = refreshInitialHandoff(input.scope, true);
+  if (row === undefined) return false;
+  if (
+    !row?.opening ||
+    row.chatId !== input.chatId ||
+    row.messageId !== input.messageId
+  ) {
+    return true;
+  }
+  // A repeated claim skips merge. Only a queue frozen before the
+  // original claim belongs to it.
+  if (
+    row.hostId !== input.hostId ||
+    !row.opening.withdrawn ||
+    input.frozen === null ||
+    (input.frozen && !sameWithdrawnOpening(row, input.frozen))
+  ) {
+    return false;
+  }
+  return consumeWithdrawnOpening(row);
 }
 
 // A receipt replay skips the merge. Re-read the durable handoff at every
@@ -237,24 +286,21 @@ export function useChatMessageDeliveryRestoreDriver(
       return mergedIntoDraft(prompt, draft);
     };
     const settle = (result: ComposerDraftRestore): void => {
+      if (result !== "refused" || active) {
+        store.releaseMessageDeliveryRestoreHold(messageId);
+      }
       if (result === "refused" || !current()) return;
-      const row = ordinary ? null : refreshInitialHandoff(scope, true);
-      if (row === undefined) return;
       if (
-        row?.opening &&
-        row.chatId === chatId &&
-        row.messageId === messageId
+        !consumeSettledOpeningHandoff({
+          ordinary,
+          scope,
+          hostId,
+          chatId,
+          messageId,
+          frozen,
+        })
       ) {
-        // A repeated claim skips merge. Only a queue frozen before the
-        // original claim belongs to it.
-        if (
-          row.hostId !== hostId ||
-          !row.opening.withdrawn ||
-          frozen === null ||
-          (frozen && !sameWithdrawnOpening(row, frozen))
-        )
-          return;
-        if (!consumeWithdrawnOpening(row)) return;
+        return;
       }
       store.settleMessageDeliveryRestoration(
         restoration,
@@ -277,7 +323,16 @@ export function useChatMessageDeliveryRestoreDriver(
         active = false;
       };
     }
-    if (!current()) return;
+    if (!current()) {
+      releaseHoldIfTargetMismatched({
+        store,
+        target: draftTarget.resolve(),
+        epicId,
+        chatId,
+        messageId,
+      });
+      return;
+    }
     settle(
       restoreComposerDraft(
         address,
