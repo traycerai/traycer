@@ -873,7 +873,10 @@ const sink: DraftMirrorSink = {
     { stillCurrent, settled },
   ) {
     const address = findComposerDraftAddressByDraftId(draftId);
-    if (!address || composerBoundHostId(address) !== hostId) return;
+    if (!address) return "rejected";
+    // Closing the chat is temporary. Rebinding asks the session to retry
+    // this exact candidate, including a tombstone for a sent message.
+    if (composerBoundHostId(address) !== hostId) return;
     if (
       document &&
       (document.kind !== "chat-composer" ||
@@ -883,7 +886,7 @@ const sink: DraftMirrorSink = {
         document.target.epicId !== address.epicId ||
         predatesComposerDelete(document))
     )
-      return;
+      return "rejected";
     const install = () => {
       if (stillCurrent() && composerBoundHostId(address) === hostId)
         reconcileComposerDraft(address, draftId, document);

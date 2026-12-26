@@ -194,4 +194,39 @@ describe("joinComposerEdits", () => {
       );
     },
   );
+
+  it.each([
+    {
+      label: "the local side removes an unchanged code block",
+      local: "<p>keep</p>",
+      saved: "<pre><code>sent code</code></pre><p>keep remote</p>",
+      expected: "<p>keep remote</p>",
+    },
+    {
+      label: "the remote side removes an unchanged code block",
+      local: "<pre><code>sent code</code></pre><p>keep local</p>",
+      saved: "<p>keep</p>",
+      expected: "<p>keep local</p>",
+    },
+    {
+      label: "opposite deletions would leave neither writer's text",
+      local: "<p>keep</p>",
+      saved: "<pre><code>sent code</code></pre>",
+      expected: "<pre><code>sent code</code></pre><p>keep</p>",
+    },
+    {
+      label: "the remote side changes a code block the local side removes",
+      local: "<p>keep</p>",
+      saved: "<pre><code>revised code</code></pre><p>keep remote</p>",
+      expected: "<pre><code>revised code</code></pre><p>keep remote</p>",
+    },
+  ])(
+    "respects block deletion and preservation when $label",
+    ({ local, saved, expected }) => {
+      const base = doc("<pre><code>sent code</code></pre><p>keep</p>");
+      const joined = joinComposerEdits(base, doc(local), caret(1), doc(saved));
+
+      expect(joined.content).toEqual(doc(expected));
+    },
+  );
 });

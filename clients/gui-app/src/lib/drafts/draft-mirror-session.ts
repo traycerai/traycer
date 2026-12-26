@@ -2,6 +2,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import {
   composerDraftIsDirty,
+  findComposerDraftAddressByDraftId,
   type PendingSubmittedDraftDelete,
 } from "@/stores/composer/composer-draft-store";
 import type { DraftsListResponseV22 } from "@traycer/protocol/host/drafts/schemas";
@@ -182,7 +183,7 @@ export interface DraftMirrorSink {
       readonly stillCurrent: () => boolean;
       readonly settled: () => void;
     },
-  ): Promise<void>;
+  ): Promise<void | "rejected">;
   heldDraftIds(): ReadonlySet<string>;
   /** The drafts held for `hostId`. */
   heldDraftsForHost(hostId: string): readonly HeldMirroredDraft[];
@@ -1929,14 +1930,16 @@ export class DraftMirrorSession {
   ): void {
     this.flushEditBeforeDelete(draftId);
     this.forgetDraftRevisionState(draftId);
-    // A delete already applied to a clean row does not describe an edit
-    // begun later in another chat that happens to hold the same id.
-    if (this.sink.isDirty(draftId)) {
+    // Only a chat composer can still be choosing a word. A closed dialog
+    // still needs the tombstone to keep its older edit from being sent.
+    const dirty = this.sink.isDirty(draftId);
+    if (dirty && findComposerDraftAddressByDraftId(draftId) !== null) {
       this.checkedComposers.add(draftId);
       this.keepComposer({ draftId, revision });
       return;
     }
     this.held.set(draftId, { kind: "tombstone", revision, storeSeq });
+    if (dirty) return;
     this.sink.applyDelete(draftId, revision, this.hostId);
     this.sink.rememberSynced(draftId, revision, Number.POSITIVE_INFINITY, null);
   }
@@ -2150,12 +2153,12 @@ export class DraftMirrorSession {
       void this.refresh();
       return;
     }
-    this.unavailableComposers.delete(draftId);
     const row =
       this.listedOwnComposer(listed, draftId) ??
       listed.tombstones.find((draft) => draft.draftId === draftId);
     if (row) this.keepComposer(row);
     else if (listed.drafts.some((draft) => draft.draftId === draftId)) return;
+    this.unavailableComposers.delete(draftId);
     this.checkedComposers.add(draftId);
   }
 
@@ -2222,7 +2225,7 @@ export class DraftMirrorSession {
     const current = () =>
       this.isCurrentWrite(signal) && !this.writeIsRetired(draftId);
     if (this.acknowledgeUnansweredSave(draftId, waiting, current)) return;
-    await this.sink.reconcileComposer?.(
+    const result = await this.sink.reconcileComposer?.(
       draftId,
       "kind" in waiting ? waiting : null,
       this.hostId,
@@ -2244,6 +2247,22 @@ export class DraftMirrorSession {
         },
       },
     );
+    if (
+      result === "rejected" &&
+      current() &&
+      this.waitingComposers.get(draftId) === waiting
+    ) {
+      // Never count the rejected version as seen. A corrected listing may
+      // have exactly the same revision, so discard the candidate itself.
+      this.waitingComposers.delete(draftId);
+      this.retryComposerRead(draftId);
+    }
+  }
+
+  private retryComposerRead(draftId: string): void {
+    this.checkedComposers.delete(draftId);
+    this.unavailableComposers.add(draftId);
+    this.scheduleRetry(draftId);
   }
 
   private async prepareAndSend(entry: CollectedWrite, signal: AbortSignal) {
@@ -2259,9 +2278,9 @@ export class DraftMirrorSession {
     if (entry.changed.has(draftId)) return "refresh";
     if (
       entry.composerGeneration &&
-      !this.keptInCloud() &&
       (this.unavailableComposers.has(draftId) ||
-        (entry.write.revision > 0 &&
+        (!this.keptInCloud() &&
+          entry.write.revision > 0 &&
           checkedStoreId === null &&
           !this.checkedComposers.has(draftId)))
     ) {
@@ -2528,7 +2547,9 @@ export class DraftMirrorSession {
       live.composerGeneration &&
       this.savedHere.get(draftId) !== stored.revision
     ) {
-      await this.reconcileWaiting(draftId, signal);
+      if (this.waitingComposers.has(draftId))
+        await this.reconcileWaiting(draftId, signal);
+      else this.retryComposerRead(draftId);
       return;
     }
     this.countFrom(draftId, stored.revision);
@@ -2562,9 +2583,7 @@ export class DraftMirrorSession {
         return;
       }
       case "unavailable":
-        this.unavailableComposers.add(draftId);
-        this.checkedComposers.delete(draftId);
-        this.scheduleRetry(draftId);
+        this.retryComposerRead(draftId);
         return;
       case "invalid":
         this.clearTimer(draftId);

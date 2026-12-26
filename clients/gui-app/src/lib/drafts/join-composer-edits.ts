@@ -137,28 +137,36 @@ function withSharedEdits(before: Unit[], ours: Unit[], theirs: Unit[]): Unit[] {
   return result.concat(before.slice(start));
 }
 
-// Rich blocks have no stable IDs in a composer. Match only exact blocks,
-// preserving a modified block whole rather than guessing which spans moved.
+// Map exact matches by their position in the original. A trailing empty
+// paragraph may have become the note or disappeared when blocks were joined.
+function unchangedBlocks(
+  base: string[],
+  blocks: JsonContent[],
+): Map<number, number> {
+  const matches = new Map<number, number>();
+  const keys = blocks.map((block) => JSON.stringify(block));
+  let original = 0;
+  let next = 0;
+  for (const edit of textChanges(base, keys)) {
+    while (next < edit.from) matches.set(original++, next++);
+    original = edit.baseTo;
+    next = edit.to;
+  }
+  while (next < blocks.length) matches.set(original++, next++);
+  return matches;
+}
+
 function joinBlocks(
   base: JsonContent,
   local: JsonContent,
   selection: DraftSelection | null,
   saved: JsonContent,
 ) {
-  const before = base.content ?? [];
+  const before = (base.content ?? []).map((block) => JSON.stringify(block));
   const ours = local.content ?? [];
   const deleted = !contentHasInput(saved);
-  const omit = new Set<number>();
-  // The editor's last empty paragraph becomes the local note, and appending
-  // blocks removes that paragraph. Match unchanged blocks independently.
-  const keys = (blocks: JsonContent[]) =>
-    blocks.map((block) => JSON.stringify(block));
-  let from = 0;
-  for (const edit of textChanges(keys(before), keys(ours))) {
-    for (let i = from; i < edit.from; i++) omit.add(i);
-    from = edit.to;
-  }
-  for (let i = from; i < ours.length; i++) omit.add(i);
+  const kept = unchangedBlocks(before, ours);
+  const omit = new Set(kept.values());
   const map = (offset: number) => {
     let start = 0;
     let removed = 0;
@@ -175,9 +183,25 @@ function joinBlocks(
     from: map(selection.from),
     to: map(selection.to),
   };
-  if (deleted && contentHasInput(remaining))
-    return { content: remaining, selection: caret };
-  return draftWithBoxBelow(saved, remaining, caret);
+  if (deleted)
+    return contentHasInput(remaining)
+      ? { content: remaining, selection: caret }
+      : { content: saved, selection: null };
+
+  // Remove a locally deleted block only where the other writer left the
+  // original intact. Keep a changed block, even at the same position.
+  const theirs = saved.content ?? [];
+  const remove = new Set<number>();
+  for (const [original, index] of unchangedBlocks(before, theirs)) {
+    if (!kept.has(original)) remove.add(index);
+  }
+  const trimmed = {
+    ...saved,
+    content: theirs.filter((_, i) => !remove.has(i)),
+  };
+  if (!contentHasInput(trimmed) && !contentHasInput(remaining))
+    return draftWithBoxBelow(saved, local, selection);
+  return draftWithBoxBelow(trimmed, remaining, caret);
 }
 
 function joinLetters(

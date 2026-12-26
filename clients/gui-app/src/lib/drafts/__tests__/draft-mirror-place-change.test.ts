@@ -564,6 +564,76 @@ describe("an open composer while its draft is being listed", () => {
     });
   }
 
+  it.each(["legacy", "checked", "cloud"])(
+    "reads the matching row again after refusing a different chat in a %s save",
+    async (place) => {
+      const id = "draft-edit-race";
+      const base = COMPOSER.document(id, 1, "one two three");
+      const correct = COMPOSER.document(id, 2, "one new two three");
+      if (correct.kind !== "chat-composer")
+        throw new Error("expected composer");
+      const wrong = {
+        ...correct,
+        target: { ...correct.target, chatId: "different-chat" },
+      };
+      if (place === "checked") negotiateComputerDraftMethods(1);
+      if (place === "cloud") cloud.put(base);
+      else computer.rows = [base];
+      const session =
+        place === "cloud" ? await openInCloud() : await openOnComputer();
+      const editor = await mountComposer();
+      if (place === "cloud") cloud.put(wrong);
+      else computer.rows = [wrong];
+      typeAtEnd(editor, "!");
+      await act(async () => {
+        await session.flush([id]);
+      });
+      expect(editor.state.doc.textContent).toBe("one two three!");
+      expect(COMPOSER.held()).toMatchObject({ hostRevision: 1, unsaved: true });
+      // A second read of that same bad row must never turn it into a write.
+      await act(async () => {
+        await session.flush([id]);
+      });
+      expect(computer.upserts).toEqual([]);
+      expect(computer.upsertAttempts).toHaveLength(place === "checked" ? 1 : 0);
+      expect(cloud.saves).toHaveLength(place === "cloud" ? 1 : 0);
+      if (place === "cloud") cloud.put(correct);
+      else computer.rows = [correct];
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(editor.state.doc.textContent).toBe("one new two three!");
+      expect(COMPOSER.held()).toMatchObject({
+        hostRevision: 3,
+        unsaved: false,
+      });
+    },
+  );
+
+  it("reconsiders a pending row when the chat rebinds during a read", async () => {
+    const id = "draft-edit-race";
+    computer.rows = [COMPOSER.document(id, 1, "one two three")];
+    const session = await openOnComputer();
+    const editor = await mountComposer();
+    computer.rows = [COMPOSER.document(id, 2, "one new two three")];
+    computer.onList = () => unbindComposerDraftHost(RIG_ADDRESS, COMPUTER);
+    typeAtEnd(editor, "!");
+    await act(async () => {
+      await session.flush([id]);
+    });
+    expect(computer.upsertAttempts).toEqual([]);
+    expect(COMPOSER.held()).toMatchObject({ hostRevision: 1, unsaved: true });
+    computer.onList = null;
+    await act(async () => {
+      bindComposerDraftHost(RIG_ADDRESS, COMPUTER);
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(editor.state.doc.textContent).toBe("one new two three!");
+    expect(computer.upserts.map(COMPOSER.textOf)).toEqual([
+      "one new two three!",
+    ]);
+  });
+
   it("reconciles a live personal-host conflict and conditionally saves both edits", async () => {
     negotiateComputerDraftMethods(1);
     const draftId = "draft-edit-race";
@@ -1587,6 +1657,40 @@ describe("an unsaved edit of a draft that is not open here", () => {
       });
     },
   );
+
+  it("waits to copy a dirty spent new-chat draft until its dialog opens", async () => {
+    const draftId = "draft-old";
+    cloud.put(NEW_CHAT.document(draftId, 1, "first"));
+    const session = await openInCloud();
+    NEW_CHAT.type(COMPUTER, "typed while open");
+    close();
+    cloud.remove(draftId);
+    await session.refresh();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(cloud.saves).toEqual([]);
+    expect(NEW_CHAT.held()).toMatchObject({
+      draftId,
+      text: "typed while open",
+      unsaved: true,
+    });
+
+    NEW_CHAT.type(COMPUTER, "typed while open");
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const copied = NEW_CHAT.held();
+    if (copied === null) throw new Error("the dialog draft was lost");
+    expect(copied.draftId).not.toBe(draftId);
+    expect(copied).toMatchObject({ text: "typed while open", unsaved: false });
+    expect(cloud.saves.map(({ draft }) => draft.draftId)).toEqual([
+      draftId,
+      copied.draftId,
+    ]);
+    const stored = cloud.document(copied.draftId);
+    if (stored === null) throw new Error("the copied draft was not saved");
+    expect(stored.revision).toBe(1);
+    expect(NEW_CHAT.textOf(stored)).toBe("typed while open");
+  });
 
   /** Another device's save reaches the computer, and its stream says so. */
   function saveElsewhere(
