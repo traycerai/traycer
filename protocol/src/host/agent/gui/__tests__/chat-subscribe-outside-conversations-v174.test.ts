@@ -8,6 +8,7 @@ import {
   chatSubscribeV171,
   chatSubscribeV172,
   chatSubscribeV173,
+  chatSubscribeV174,
   type ChatRequest,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
@@ -29,7 +30,7 @@ import {
 } from "./outside-conversations-fixtures";
 
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
-const V173 = { major: 1, minor: 73 } as const;
+const V174 = { major: 1, minor: 74 } as const;
 const ENVELOPE = { hasBinaryPayload: false, epicId: "e", chatId: "c" } as const;
 
 function completion(
@@ -69,14 +70,14 @@ function externalMessageOf(frame: unknown): Record<string, unknown> {
 
 const stampedBlock = () => toolCallBlock("post-1", STAMPS);
 
-describe("chat.subscribe@1.73: conversations outside Traycer", () => {
+describe("chat.subscribe@1.74: conversations outside Traycer", () => {
   it("is the registered line, over 1.72's open request and 1.71's client frames", () => {
-    expect(line.latestMinor).toBe(73);
-    expect(line.versions[73].contract).toBe(chatSubscribeV173);
-    expect(chatSubscribeV173.openRequestSchema).toBe(
+    expect(line.latestMinor).toBe(74);
+    expect(line.versions[74].contract).toBe(chatSubscribeV174);
+    expect(chatSubscribeV174.openRequestSchema).toBe(
       chatSubscribeV172.openRequestSchema,
     );
-    expect(chatSubscribeV173.clientFrameSchema).toBe(
+    expect(chatSubscribeV174.clientFrameSchema).toBe(
       chatSubscribeV171.clientFrameSchema,
     );
   });
@@ -88,22 +89,24 @@ describe("chat.subscribe@1.73: conversations outside Traycer", () => {
     ];
     for (const frame of frames) {
       const [blocks] = transcripts(
-        chatSubscribeV173.serverFrameSchema.parse(
-          projectChatServerFrameForVersion(frame, V173),
+        chatSubscribeV174.serverFrameSchema.parse(
+          projectChatServerFrameForVersion(frame, V174),
         ),
       );
       expect(blocks[0]).toMatchObject(STAMPS);
     }
     expect(
       eventOf(
-        chatSubscribeV173.serverFrameSchema.parse(
-          projectChatServerFrameForVersion(completion(STAMPS), V173),
+        chatSubscribeV174.serverFrameSchema.parse(
+          projectChatServerFrameForVersion(completion(STAMPS), V174),
         ),
       ),
     ).toMatchObject(STAMPS);
   });
 
   it.each([
+    { contract: chatSubscribeV173, minor: 73 },
+    { contract: chatSubscribeV172, minor: 72 },
     { contract: chatSubscribeV171, minor: 71 },
     { contract: chatSubscribeV170, minor: 70 },
     { contract: chatSubscribeV168, minor: 68 },
@@ -134,11 +137,11 @@ describe("chat.subscribe@1.73: conversations outside Traycer", () => {
     },
   );
 
-  it("carries an external message's new keys whole on 1.73, in a frame 1.71 reads", () => {
+  it("carries an external message's new keys whole on 1.74, in a frame 1.71 reads", () => {
     const frame = rangeFrame(externalRow(EXTERNAL_MESSAGE));
 
     expect(
-      externalMessageOf(chatSubscribeV173.serverFrameSchema.parse(frame)),
+      externalMessageOf(chatSubscribeV174.serverFrameSchema.parse(frame)),
     ).toEqual(EXTERNAL_MESSAGE);
     expect(
       chatSubscribeV171.serverFrameSchema.safeParse(
@@ -186,7 +189,7 @@ describe("chat.subscribe@1.73: conversations outside Traycer", () => {
       read: { event: { ...event, url: null } },
     },
   ])("drops only $name from a message", ({ change, read }) => {
-    const parsed = chatSubscribeV173.serverFrameSchema.parse(
+    const parsed = chatSubscribeV174.serverFrameSchema.parse(
       rangeFrame(externalRow({ ...EXTERNAL_MESSAGE, ...change })),
     );
     const absent = Object.fromEntries(
@@ -212,7 +215,7 @@ describe("chat.subscribe@1.73: conversations outside Traycer", () => {
       const expected = { ...STAMPS, [key]: undefined };
 
       const [blocks] = transcripts(
-        chatSubscribeV173.serverFrameSchema.parse(
+        chatSubscribeV174.serverFrameSchema.parse(
           rangeFrame(assistantRow([toolCallBlock("post-1", stamps)])),
         ),
       );
@@ -222,7 +225,7 @@ describe("chat.subscribe@1.73: conversations outside Traycer", () => {
         request: null,
       });
       expect(
-        eventOf(chatSubscribeV173.serverFrameSchema.parse(completion(stamps))),
+        eventOf(chatSubscribeV174.serverFrameSchema.parse(completion(stamps))),
       ).toMatchObject(expected);
     },
   );
@@ -284,13 +287,13 @@ describe("a permission request about a service", () => {
   it("carries the change (with and without acceptsAlways) and what it asks to hear", () => {
     for (const nextChange of [change, { ...change, acceptsAlways: true }]) {
       const frame = opened({ change: nextChange, listening });
-      expect(chatSubscribeV173.serverFrameSchema.parse(frame)).toEqual(frame);
+      expect(chatSubscribeV174.serverFrameSchema.parse(frame)).toEqual(frame);
     }
   });
 
   it("drops an invalid acceptsAlways without dropping the change", () => {
     expect(
-      chatSubscribeV173.serverFrameSchema.parse(
+      chatSubscribeV174.serverFrameSchema.parse(
         opened({ change: { ...change, acceptsAlways: "yes" }, listening }),
       ),
     ).toEqual(opened({ change, listening }));
@@ -301,14 +304,14 @@ describe("a permission request about a service", () => {
     { key: "listening", value: { ...listening, level: "all" } },
   ])("reads an unreadable $key as absent", ({ key, value }) => {
     expect(
-      chatSubscribeV173.serverFrameSchema.parse(
+      chatSubscribeV174.serverFrameSchema.parse(
         opened({ change, listening, [key]: value }),
       ),
     ).toEqual(opened({ change, listening, [key]: undefined }));
   });
 });
 
-describe("the cards and answers 1.73 adds keys to", () => {
+describe("the cards and answers 1.74 adds keys to", () => {
   const connectorProposal = {
     catalogueId: "slack",
     reason: "To post the release note.",
@@ -350,10 +353,10 @@ describe("the cards and answers 1.73 adds keys to", () => {
 
   function blockOn172(stamps: Record<string, unknown>) {
     const [blocks] = transcripts(
-      chatSubscribeV173.serverFrameSchema.parse(
+      chatSubscribeV174.serverFrameSchema.parse(
         projectChatServerFrameForVersion(
           rangeFrame(assistantRow([toolCallBlock("card-1", stamps)])),
-          V173,
+          V174,
         ),
       ),
     );
@@ -455,10 +458,10 @@ describe("a text and a question that answer an outside message", () => {
       ]),
     );
 
-  it("keeps the message answered on 1.73", () => {
+  it("keeps the message answered on 1.74", () => {
     const [blocks] = transcripts(
-      chatSubscribeV173.serverFrameSchema.parse(
-        projectChatServerFrameForVersion(rows(), V173),
+      chatSubscribeV174.serverFrameSchema.parse(
+        projectChatServerFrameForVersion(rows(), V174),
       ),
     );
     expect(blocks).toMatchObject([{ answersEvent }, { answersEvent }]);
@@ -466,10 +469,10 @@ describe("a text and a question that answer an outside message", () => {
     for (const event of [textDelta, interviewRequested]) {
       expect(
         eventOf(
-          chatSubscribeV173.serverFrameSchema.parse(
+          chatSubscribeV174.serverFrameSchema.parse(
             projectChatServerFrameForVersion(
               delta({ ...event, answersEvent }),
-              V173,
+              V174,
             ),
           ),
         ),
@@ -478,6 +481,8 @@ describe("a text and a question that answer an outside message", () => {
   });
 
   it.each([
+    { contract: chatSubscribeV173, minor: 73 },
+    { contract: chatSubscribeV172, minor: 72 },
     { contract: chatSubscribeV171, minor: 71 },
     { contract: chatSubscribeV170, minor: 70 },
     { contract: chatSubscribeV168, minor: 68 },

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chatSubscribeV171,
-  chatSubscribeV173,
+  chatSubscribeV174,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   projectChatServerFrameForVersion,
@@ -19,7 +19,7 @@ import {
 } from "./outside-conversations-fixtures";
 
 const V171 = { major: 1, minor: 71 } as const;
-const V173 = { major: 1, minor: 73 } as const;
+const V174 = { major: 1, minor: 74 } as const;
 const STAMPED = { ...APPROVAL_BLOCK, connectorLine: STAMPS.connectorLine };
 
 const STAMPED_EVENT: ProjectedChatSubscribeServerFrame = {
@@ -36,11 +36,11 @@ const STAMPED_EVENT: ProjectedChatSubscribeServerFrame = {
   },
 };
 
-describe("chat.subscribe@1.73: the connector line on an approval", () => {
+describe("chat.subscribe@1.74: the connector line on an approval", () => {
   it.each([
     { where: "a snapshot's tail", frameOf: liveSnapshot },
     { where: "a range answer", frameOf: rangeFrame },
-  ])("is stripped from $where for 1.71 and kept on 1.73", ({ frameOf }) => {
+  ])("is stripped from $where for 1.71 and kept on 1.74", ({ frameOf }) => {
     const frame = frameOf(assistantRow([STAMPED]));
 
     const older = projectChatServerFrameForVersion(frame, V171);
@@ -51,27 +51,30 @@ describe("chat.subscribe@1.73: the connector line on an approval", () => {
 
     expect(
       transcripts(
-        chatSubscribeV173.serverFrameSchema.parse(
-          projectChatServerFrameForVersion(frame, V173),
+        chatSubscribeV174.serverFrameSchema.parse(
+          projectChatServerFrameForVersion(frame, V174),
         ),
       ),
     ).toMatchObject([[STAMPED]]);
   });
 
-  it("is stamped later by an event that 1.73 carries and 1.71 can't be sent", () => {
+  it("is stamped later by an event that 1.74 carries and 1.71 can't be sent", () => {
     expect(
-      chatSubscribeV173.serverFrameSchema.parse(
-        projectChatServerFrameForVersion(STAMPED_EVENT, V173),
+      chatSubscribeV174.serverFrameSchema.parse(
+        projectChatServerFrameForVersion(STAMPED_EVENT, V174),
       ),
     ).toEqual(STAMPED_EVENT);
+    expect(() =>
+      projectChatServerFrameForVersion(STAMPED_EVENT, { major: 1, minor: 73 }),
+    ).toThrow("connector_line.stamped requires chat.subscribe@1.74");
     expect(() => projectChatServerFrameForVersion(STAMPED_EVENT, V171)).toThrow(
-      "connector_line.stamped requires chat.subscribe@1.73",
+      "connector_line.stamped requires chat.subscribe@1.74",
     );
   });
 
   it("costs only itself when it can't be read", () => {
     const [blocks] = transcripts(
-      chatSubscribeV173.serverFrameSchema.parse(
+      chatSubscribeV174.serverFrameSchema.parse(
         rangeFrame(
           assistantRow([
             {

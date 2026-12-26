@@ -91,7 +91,7 @@ export function createResetHost(options: Options) {
   let blocked = false;
   let turnNumber = 0;
   const trace: string[][] = [];
-  function coordinate() {
+  function transcript() {
     const handle = __getChatSessionRegistryForTests().peek(
       epicId,
       chatId,
@@ -100,7 +100,10 @@ export function createResetHost(options: Options) {
     const store =
       handle?.transcripts?.storeOf(options.focused ? "focused" : "detailed") ??
       handle?.store;
-    const window = store?.getState().transcriptWindow;
+    return store?.getState().transcriptWindow;
+  }
+  function coordinate() {
+    const window = transcript();
     return window
       ? [
           window.epoch,
@@ -120,6 +123,7 @@ export function createResetHost(options: Options) {
   let rangesHeld = 0;
   let activeTurn: ChatActiveTurn | null = null;
   let waiting = false;
+  const suffixMode = new URLSearchParams(location.search).has("suffix");
   let pendingRecovery = false;
   const log: string[] = [];
   function answer(
@@ -168,12 +172,26 @@ export function createResetHost(options: Options) {
       });
     through = to;
   }
-  function snapshot(receiver: ChatStreamCallbacks | undefined) {
+  function snapshot(
+    receiver: ChatStreamCallbacks | undefined,
+    bridge: boolean,
+  ) {
     if (!receiver) {
       snapshotCount++;
       through = 0;
     }
     const start = rows.length - 4;
+    const fromOrdinal = bridge ? options.count : Math.max(0, start - 4);
+    const suffix = suffixMode
+      ? {
+          indexSuffix: {
+            base: bridge ? { epoch: epoch - 1, indexRevision: 0 } : null,
+            fromOrdinal,
+            entries: rows.slice(fromOrdinal),
+            indexRevision: 0,
+          },
+        }
+      : {};
     trace.push(rows.slice(-5).map((r) => r.rowId));
     const tail = sliceTranscriptRange(
       descriptors,
@@ -201,7 +219,8 @@ export function createResetHost(options: Options) {
               turnInProgress: !!activeTurn,
               transcriptEpoch: epoch,
               rowCount: rows.length,
-              indexRevision: null,
+              indexRevision: bridge ? 0 : null,
+              ...suffix,
               ...(focused
                 ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
                 : {}),
@@ -227,6 +246,10 @@ export function createResetHost(options: Options) {
           });
         },
       });
+    }
+    if (bridge) {
+      through = rows.length;
+      return;
     }
     if (!receiver) {
       chunk(0, Math.min(rows.length, 1000));
@@ -254,6 +277,12 @@ export function createResetHost(options: Options) {
     epoch++;
     gap = false;
     stream++;
+    if (suffixMode) {
+      waiting = false;
+      log.push("suffix " + String(epoch));
+      snapshot(undefined, true);
+      return;
+    }
     log.push("reset " + String(epoch));
     for (const callbacks of [...subscribers.keys()])
       callbacks.onIndexChanged({
@@ -265,20 +294,20 @@ export function createResetHost(options: Options) {
         changes: [{ type: "reindexed" }],
       });
   }
-  async function finish(duration: number) {
+  async function finish(delivery: "burst" | "frame") {
     const tag = stream;
-    const begin = performance.now();
     const from = through;
     const pieces = Math.ceil((rows.length - from) / 2000);
+    const omitted = lostChunk ? Math.floor(pieces / 2) : 0;
     for (let i = 1; i <= pieces; i++) {
-      await new Promise((resolve) =>
-        window.setTimeout(
-          resolve,
-          Math.max(0, begin + (duration * i) / pieces - performance.now()),
-        ),
-      );
+      // Paint every chunk of the interrupted rebuild. Setup and gap recovery
+      // send the same chunks in a burst, still painting before the final one.
+      if (delivery === "frame" || i === omitted || i === pieces)
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => window.setTimeout(resolve, 0));
+        });
       if (tag !== stream) return;
-      if (lostChunk && i === Math.floor(pieces / 2)) {
+      if (i === omitted) {
         gap = true;
         through += 2000;
         log.push("omitted middle chunk");
@@ -301,7 +330,7 @@ export function createResetHost(options: Options) {
     window.setTimeout(() => {
       for (const callbacks of [...subscribers.keys()])
         callbacks.onConnectionStatus("open", null, null, null);
-      snapshot(undefined);
+      snapshot(undefined, false);
     }, 100);
   }
   function accept() {
@@ -528,7 +557,11 @@ export function createResetHost(options: Options) {
     start() {
       for (const callbacks of [...subscribers.keys()])
         callbacks.onConnectionStatus("open", null, null, null);
-      snapshot(undefined);
+      snapshot(undefined, false);
+    },
+    retains(rowId: string) {
+      const ordinal = rows.findIndex((row) => row.rowId === rowId);
+      return transcript()?.carriedSkeleton[ordinal]?.rowId === rowId;
     },
     reset,
     finish,
@@ -557,7 +590,7 @@ export function createResetHost(options: Options) {
         window.setTimeout(() => {
           if (!subscribers.has(cb)) return;
           cb.onConnectionStatus("open", null, null, null);
-          snapshot(cb);
+          snapshot(cb, false);
         }, 0);
     },
     detach(cb: ChatStreamCallbacks) {
@@ -575,6 +608,7 @@ export function createResetHost(options: Options) {
       } else window.setTimeout(() => answer(cb, request), 0);
     },
     resnapshot() {
+      if (suffixMode) log.push("resnapshot for suffix");
       if (gap) {
         if (pendingRecovery) return;
         pendingRecovery = true;
@@ -583,13 +617,13 @@ export function createResetHost(options: Options) {
           pendingRecovery = false;
           gap = false;
           stream++;
-          snapshot(undefined);
+          snapshot(undefined, false);
         }, 30);
         return;
       }
       if (!waiting) return;
       waiting = false;
-      window.setTimeout(() => snapshot(undefined), 150);
+      window.setTimeout(() => snapshot(undefined, false), 150);
     },
   };
 }

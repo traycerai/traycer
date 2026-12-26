@@ -77,6 +77,9 @@ export const CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR = 71;
  */
 export const CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR = 72;
 
+/** A snapshot can seat the new tail of an otherwise unchanged index. */
+export const CHAT_SUBSCRIBE_INDEX_SUFFIX_MINOR = 73;
+
 /**
  * Conversations outside Traycer in a bot's own chat. A message from one names
  * its place, and its thread where the service has a short name for it, says
@@ -99,4 +102,4 @@ export const CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR = 72;
  * (`webhook`). The host writes it on a block of its own, so a line below is
  * sent no such block.
  */
-export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 73;
+export const CHAT_SUBSCRIBE_OUTSIDE_CONVERSATIONS_MINOR = 74;

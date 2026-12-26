@@ -3800,6 +3800,46 @@ describe("turn-end finalization of streaming blocks", () => {
     ]);
   });
 
+  it("keeps a running command and the approval that shares its id apart on a clean turn.completed", () => {
+    let blocks = makeBlocks();
+    blocks = accumulateEvent(blocks, {
+      type: "subagent.started",
+      blockId: "sa",
+      timestamp: 1,
+      name: "explorer",
+    });
+    blocks = accumulateEvent(blocks, {
+      type: "command.started",
+      blockId: "call",
+      parentBlockId: "sa",
+      timestamp: 2,
+      command: "git push",
+      cwd: "/repo",
+    });
+    blocks = accumulateEvent(blocks, {
+      type: "approval.requested",
+      blockId: "call",
+      timestamp: 3,
+      toolName: "command",
+      description: "command",
+    });
+    const approval = blocks[2];
+
+    blocks = accumulateEvent(blocks, {
+      type: "turn.completed",
+      blockId: "turn",
+      timestamp: 4,
+      turnId: "turn",
+    });
+
+    expect(blocks.map((block) => [block.type, block.status])).toEqual([
+      ["subagent", "streaming"],
+      ["command", "streaming"],
+      ["approval", "streaming"],
+    ]);
+    expect(blocks[2]).toEqual(approval);
+  });
+
   it("treats a non-steer turn.interrupted as 'interrupted'", () => {
     let blocks = startedActionBlocks();
     blocks = accumulateEvent(blocks, {

@@ -436,11 +436,10 @@ export function reopenStreamingSubagentBlocks(
   if (finalized === before) return finalized;
   const streamingDetachedIds = streamingDetachedBlockIds(before);
   if (streamingDetachedIds.size === 0) return finalized;
-  const beforeById = new Map(before.map((block) => [block.blockId, block]));
-  return finalized.map((block) =>
-    streamingDetachedIds.has(block.blockId)
-      ? (beforeById.get(block.blockId) ?? block)
-      : block,
+  // By position: one id can name two blocks (see `replaceBlock`), and
+  // finalizing keeps every block in its place.
+  return finalized.map((block, index) =>
+    streamingDetachedIds.has(block.blockId) ? (before[index] ?? block) : block,
   );
 }
 

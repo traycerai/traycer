@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   chatSubscribeV171,
-  chatSubscribeV173,
+  chatSubscribeV174,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   projectChatServerFrameForVersion,
@@ -20,13 +20,15 @@ import {
 import { STAMPS } from "./outside-conversations-fixtures";
 
 const ENVELOPE = { hasBinaryPayload: false, epicId: "e", chatId: "c" } as const;
-const AT_172 = { major: 1, minor: 73 } as const;
-const BELOW_172 = [
+const AT_174 = { major: 1, minor: 74 } as const;
+const BELOW_174 = [
+  { major: 1, minor: 73 },
+  { major: 1, minor: 72 },
   { major: 1, minor: 71 },
   { major: 1, minor: 70 },
   { major: 1, minor: 68 },
   { major: 1, minor: 61 },
-  { major: 2, minor: 73 },
+  { major: 2, minor: 74 },
   null,
 ] as const;
 const BINDING = "0f8fad5b-d9cb-469f-a165-70867728950e";
@@ -90,17 +92,17 @@ function eventOf(frame: unknown): Record<string, unknown> {
     .event;
 }
 
-describe("a webhook card on chat.subscribe@1.73", () => {
+describe("a webhook card on chat.subscribe@1.74", () => {
   it("is kept on a completion, a snapshot's tail and a range", () => {
-    const event = chatSubscribeV173.serverFrameSchema.parse(
-      projectChatServerFrameForVersion(completion(STAMP), AT_172),
+    const event = chatSubscribeV174.serverFrameSchema.parse(
+      projectChatServerFrameForVersion(completion(STAMP), AT_174),
     );
     expect(eventOf(event)).toHaveProperty("webhook", STAMP);
 
     for (const frame of [liveSnapshot(cardRow()), rangeFrame(cardRow())]) {
       const [blocks] = transcripts(
-        chatSubscribeV173.serverFrameSchema.parse(
-          projectChatServerFrameForVersion(frame, AT_172),
+        chatSubscribeV174.serverFrameSchema.parse(
+          projectChatServerFrameForVersion(frame, AT_174),
         ),
       );
       expect(blocks[0]).toHaveProperty("webhook", STAMP);
@@ -110,7 +112,7 @@ describe("a webhook card on chat.subscribe@1.73", () => {
   it.each(["ask", "added", "shown", "no-key", "resume"] as const)(
     "reads a %s card, without any address or key put in it",
     (kind) => {
-      const parsed = chatSubscribeV173.serverFrameSchema.parse(
+      const parsed = chatSubscribeV174.serverFrameSchema.parse(
         completion({
           ...STAMP,
           kind,
@@ -123,8 +125,8 @@ describe("a webhook card on chat.subscribe@1.73", () => {
   );
 });
 
-describe("a webhook card below chat.subscribe@1.73", () => {
-  it.each(BELOW_172)(
+describe("a webhook card below chat.subscribe@1.74", () => {
+  it.each(BELOW_174)(
     "is no block of any transcript and no stamp on a completion for %j",
     (negotiated) => {
       const frames = [bothTranscriptsFrame(cardRow), rangeFrame(cardRow())].map(
@@ -157,11 +159,11 @@ describe("a chat with a webhook card and a post to a chat service", () => {
     event: { ...eventOf(completion(STAMP)), ...STAMPS },
   };
 
-  it("arrives whole on 1.73", () => {
+  it("arrives whole on 1.74", () => {
     for (const frame of [liveSnapshot(bothRow()), rangeFrame(bothRow())]) {
       const [blocks] = transcripts(
-        chatSubscribeV173.serverFrameSchema.parse(
-          projectChatServerFrameForVersion(frame, AT_172),
+        chatSubscribeV174.serverFrameSchema.parse(
+          projectChatServerFrameForVersion(frame, AT_174),
         ),
       );
       expect(blocks).toMatchObject([
@@ -171,8 +173,8 @@ describe("a chat with a webhook card and a post to a chat service", () => {
     }
     expect(
       eventOf(
-        chatSubscribeV173.serverFrameSchema.parse(
-          projectChatServerFrameForVersion(bothOnCompletion, AT_172),
+        chatSubscribeV174.serverFrameSchema.parse(
+          projectChatServerFrameForVersion(bothOnCompletion, AT_174),
         ),
       ),
     ).toMatchObject({ webhook: STAMP, ...STAMPS });
@@ -214,14 +216,14 @@ describe("chat.subscribe@1.71's own schema", () => {
     }
   });
 
-  it("still sends frames that 1.73 reads the same", () => {
+  it("still sends frames that 1.74 reads the same", () => {
     const rows = assistantRow([toolCallBlock("ordinary", {})]);
     for (const frame of [
       completion(undefined),
       liveSnapshot(rows),
       rangeFrame(rows),
     ]) {
-      expect(chatSubscribeV173.serverFrameSchema.parse(frame)).toEqual(
+      expect(chatSubscribeV174.serverFrameSchema.parse(frame)).toEqual(
         chatSubscribeV171.serverFrameSchema.parse(frame),
       );
     }

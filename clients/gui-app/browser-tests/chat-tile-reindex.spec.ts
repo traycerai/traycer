@@ -9,12 +9,14 @@ import { fixture, nextFrames } from "./support/fixtures";
 import { installFrameReader } from "./support/painted-frames";
 
 type View = "focused" | "detailed";
+type Delivery = "burst" | "frame";
 type Place = "above" | "end";
 declare global {
   interface Window {
     readonly __resetTile: {
       start(): void;
-      finish(duration: number): Promise<void>;
+      finish(delivery: Delivery): Promise<void>;
+      retains(rowId: string): boolean;
       reset(): void;
       reconnect(): void;
       remount(): void;
@@ -130,16 +132,32 @@ async function record(page: Page) {
         ordinals,
       });
     });
-    return () => {
-      stop();
-      return frames;
+    return {
+      first: () => frames[0],
+      finish() {
+        stop();
+        return frames;
+      },
     };
   });
 }
 
-type Recording = JSHandle<() => Frame[]>;
+type Recording = JSHandle<{ first(): Frame; finish(): Frame[] }>;
+
+// A second interruption must not replace the reader's row with a short
+// prefix, even if a cached body still happens to paint in the same place.
+async function checkRetainedAnchor(track: Recording) {
+  const first = await track.evaluate((recording) => recording.first());
+  const { anchor } = summarize([first]);
+  expect
+    .soft(
+      await track.evaluate((_, id) => window.__resetTile.retains(id), anchor),
+      anchor,
+    )
+    .toBe(true);
+}
 async function stop(track: Recording, info: TestInfo, name: string) {
-  const frames = await track.evaluate((done) => done());
+  const frames = await track.evaluate((recording) => recording.finish());
   await track.dispose();
   await info.attach(name, {
     body: JSON.stringify(frames),
@@ -233,7 +251,7 @@ async function ready(page: Page, view: View) {
         (await viewport.locator("[data-courier-row-box]").count()) > 0,
     )
     .toBe(view === "focused");
-  await nextFrames(page, 16);
+  await nextFrames(page, 4);
 }
 async function park(page: Page, place: Place) {
   const viewport = page.locator(scroll);
@@ -261,7 +279,7 @@ async function park(page: Page, place: Place) {
       return r.bottom > box.top && r.top < box.bottom;
     });
   }, scroll);
-  await nextFrames(page, 20);
+  await nextFrames(page, 12);
 }
 type Reset =
   | "settle"
@@ -283,11 +301,11 @@ async function interrupt(page: Page, action: Reset) {
     before,
     { timeout: 9000 },
   );
-  await nextFrames(page, 6);
+  await nextFrames(page, 2);
 }
-async function finish(page: Page, duration: number) {
-  await page.evaluate((ms) => window.__resetTile.finish(ms), duration);
-  await nextFrames(page, 20);
+async function finish(page: Page, delivery: Delivery) {
+  await page.evaluate((stream) => window.__resetTile.finish(stream), delivery);
+  await nextFrames(page, 4);
 }
 const views = ["focused", "detailed"] as const;
 const places = ["above", "end"] as const;
@@ -298,7 +316,7 @@ for (const view of views)
       await open(page, view, "");
       const cold = await record(page);
       await page.evaluate(() => window.__resetTile.start());
-      await finish(page, 1000);
+      await finish(page, "burst");
       await ready(page, view);
       const initial = await stop(cold, info, "cold");
       const first = initial.findIndex((f) => f.visible.length > 0);
@@ -307,9 +325,10 @@ for (const view of views)
       checkStationary(coldFrames, "cold", false);
       await park(page, place);
       const track = await record(page);
-      await nextFrames(page, 6);
+      await nextFrames(page, 2);
       for (let i = 0; i < 3; i++) await interrupt(page, "reset");
-      await finish(page, 10000);
+      await checkRetainedAnchor(track);
+      await finish(page, "frame");
       const frames = await stop(track, info, "resets");
       const resetState = await page.evaluate(() => window.__resetTile.state());
       expect(resetState.index[3]).toBe(true);
@@ -319,12 +338,12 @@ for (const view of views)
       if (place === "above") expect(frames[0].end).toBeGreaterThan(1000);
       checkStationary(frames, "interrupted reindex", false);
       const reconnect = await record(page);
-      await nextFrames(page, 6);
+      await nextFrames(page, 2);
       await interrupt(page, "reconnect");
       const beforeGap = await page.evaluate(
         () => window.__resetTile.state().snapshotCount,
       );
-      await finish(page, 1000);
+      await finish(page, "burst");
       const state = await page.evaluate(() => window.__resetTile.state());
       expect(state.epoch).toBe(4);
       expect(state.log).toContain("omitted middle chunk");
@@ -336,7 +355,11 @@ for (const view of views)
       expect(
         (await page.evaluate(() => window.__resetTile.state())).log,
       ).toContain("requested gap recovery");
-      await finish(page, 1000);
+      await finish(page, "burst");
+      const recovered = await page.evaluate(() => window.__resetTile.state());
+      expect(recovered.index[3]).toBe(true);
+      expect(recovered.through).toBe(rows);
+      expect(recovered.held).toBe(0);
       checkStationary(
         await stop(reconnect, info, "reconnect"),
         "same epoch with gap",
@@ -344,35 +367,40 @@ for (const view of views)
       );
 
       const remount = await record(page);
-      await nextFrames(page, 6);
+      await nextFrames(page, 2);
       await page.evaluate(() => window.__resetTile.remount());
-      await nextFrames(page, 6);
-      await finish(page, 500);
+      await nextFrames(page, 2);
+      await finish(page, "burst");
       await ready(page, view);
-      const remounted = await stop(remount, info, "remount");
-      if (place === "end") checkStationary(remounted, "remount", false);
+      checkStationary(await stop(remount, info, "remount"), "remount", false);
     });
   }
 
 for (const view of views) {
-  test(`tile send and running reply during reindex ${view}`, async ({
+  registerLiveTest(view, "reindex");
+  registerLiveTest(view, "suffix");
+}
+
+function registerLiveTest(view: View, mode: "reindex" | "suffix") {
+  test(`tile send and running reply during ${mode} ${view}`, async ({
     page,
     isMobile,
   }, info) => {
     test.setTimeout(95000);
-    await open(page, view, "");
+    const bridge = mode === "suffix";
+    await open(page, view, bridge ? "&suffix=1" : "");
     await page.evaluate(() => window.__resetTile.start());
-    await finish(page, 0);
+    await finish(page, "burst");
     await ready(page, view);
     await page.evaluate(() => window.__resetTile.remount());
-    await nextFrames(page, 8);
-    await finish(page, 300);
+    await nextFrames(page, 3);
+    await finish(page, "burst");
     await ready(page, view);
     await park(page, "end");
     const editor = page.locator('[contenteditable="true"]').first();
     await editor.fill("Reset check");
     const track = await record(page);
-    await nextFrames(page, 5);
+    await nextFrames(page, 2);
     if (isMobile)
       await page.getByRole("button", { name: "Send", exact: true }).tap();
     else await editor.press("Enter");
@@ -386,20 +414,28 @@ for (const view of views) {
       page.locator(scroll).getByText("Reset check", { exact: true }),
     ).toBeInViewport();
     await interrupt(page, "accept");
+    const firstReply = page
+      .locator(scroll)
+      .getByText("Running start 1", { exact: true });
     await interrupt(page, "beginReply");
+    await expect(firstReply).toBeVisible();
+    await expect(firstReply).toBeInViewport();
     await interrupt(page, "providerKey");
+    await expect(firstReply).toBeVisible();
+    await expect(firstReply).toBeInViewport();
     await interrupt(page, "split");
     for (const part of [1, 2, 3]) {
       await page.evaluate((i) => window.__resetTile.delta(i), part);
-      await nextFrames(page, 8);
+      await nextFrames(page, 3);
     }
     await interrupt(page, "settle");
     await interrupt(page, "beginReply");
     await interrupt(page, "providerKey");
     const state = await page.evaluate(() => window.__resetTile.state());
     expect(state.index[0]).toBe(8);
-    expect(state.index[3]).toBe(false);
-    expect(state.through).toBe(1000);
+    expect(state.index[3]).toBe(bridge);
+    if (!bridge) expect(state.through).toBe(1000);
+    if (bridge) expect(state.log).not.toContain("resnapshot for suffix");
     expect(
       state.trace.some(
         (ids) =>
@@ -412,7 +448,7 @@ for (const view of views) {
         (ids) => ids.slice(-2).join(",") === "assistant:turn-1,incoming",
       ),
     ).toBe(true);
-    await finish(page, 10000);
+    await finish(page, "frame");
     const frames = await stop(track, info, "send");
     expect
       .soft(
@@ -498,19 +534,20 @@ for (const view of views) {
     test.setTimeout(120000);
     await open(page, view, "");
     await page.evaluate(() => window.__resetTile.start());
-    await finish(page, 0);
+    await finish(page, "burst");
     await ready(page, view);
     await park(page, "above");
     const track = await record(page);
-    await nextFrames(page, 6);
+    await nextFrames(page, 2);
     await interrupt(page, "beginReply");
     await interrupt(page, "providerKey");
     await interrupt(page, "split");
     for (const part of [1, 2, 3]) {
       await page.evaluate((i) => window.__resetTile.delta(i), part);
-      await nextFrames(page, 8);
+      await nextFrames(page, 3);
     }
-    await finish(page, 10000);
+    await checkRetainedAnchor(track);
+    await finish(page, "frame");
     const frames = await stop(track, info, "running while reading");
     expect(frames[0].end).toBeGreaterThan(1000);
     checkStationary(frames, "running while reading", false);

@@ -137,6 +137,8 @@ export interface BrowserViewNativeCaptureOptions {
 interface NavigationState {
   /** Cross-document navigations started and neither committed nor stopped. */
   outstanding: number;
+  /** Null while Chromium can already route a start to the incoming page. */
+  touchDocument: symbol | null;
   /** When (monotonic) the latest document committed. */
   committedAtMs: number | null;
   readonly listeners: Set<(event: NativeCaptureNavigationEvent) => void>;
@@ -483,12 +485,21 @@ export class BrowserViewNativeCapture {
       entry.debugSession?.notifyTouchNavigationStarted();
     }
     if (event === "start") state.outstanding += 1;
-    if (event === "ready") state.outstanding = Math.min(state.outstanding, 1);
+    if (event === "ready") {
+      state.outstanding = Math.min(state.outstanding, 1);
+      state.touchDocument = null;
+    }
+    // An abandoned commit leaves the same page, but must never revive a
+    // press that was still waiting when the page began to retire.
+    if (
+      event === "commit" ||
+      (event === "stop" && state.touchDocument === null)
+    )
+      state.touchDocument = Symbol();
     if (event === "commit") {
       field?.documentCommitted();
       state.outstanding = Math.max(0, state.outstanding - 1);
       state.committedAtMs = performance.now();
-      // The old page took touches until now.
       entry.debugSession?.notifyTouchNavigationStarted();
       entry.debugSession?.notifyDocumentCommitted();
     }
@@ -501,6 +512,11 @@ export class BrowserViewNativeCapture {
       entry.debugSession?.notifyTouchNavigationSettled();
     }
     for (const listener of Array.from(state.listeners)) listener(event);
+  }
+
+  /** A first or additional finger belongs to the page it arrived for. */
+  touchDocument(entry: BrowserViewEntry): symbol | null {
+    return this.navigationFor(entry).touchDocument;
   }
 
   /** A navigation of the guest's top frame has yet to commit, fail or stop. */
@@ -528,6 +544,7 @@ export class BrowserViewNativeCapture {
     if (existing !== undefined) return existing;
     const state: NavigationState = {
       outstanding: 0,
+      touchDocument: Symbol(),
       committedAtMs: null,
       listeners: new Set(),
     };

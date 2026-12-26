@@ -118,6 +118,7 @@ const guestViewportResultSchema: z.ZodType<BrowserViewGuestViewportResult> = z
     revision: z.number().int().nonnegative(),
     applied: z.boolean(),
     squeeze: z.number().positive(),
+    clipped: z.boolean().optional(),
     corner: z.object({ x: z.number(), y: z.number() }).strict().nullable(),
   })
   .strict();
