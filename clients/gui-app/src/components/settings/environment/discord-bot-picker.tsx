@@ -9,6 +9,7 @@ import { UsageBotMascot } from "./usage-bot-mascot";
 /** "Add a bot to Discord": the environment's bots, and a new one. */
 export function DiscordBotPicker(props: {
   readonly picker: DiscordListing["picker"];
+  readonly locked: boolean;
 }): ReactNode {
   const { picker } = props;
   const { bots, retry } = picker;
@@ -19,13 +20,19 @@ export function DiscordBotPicker(props: {
       returnFocusTo={picker.opener}
       title="Add a bot to Discord"
       unread={bots === null ? <BotsUnread retry={retry} /> : null}
+      locked={props.locked}
       choices={(bots ?? []).map((bot) => ({
         key: usageBotKey(bot),
         mark: <UsageBotMascot bot={bot} />,
         name: bot.title,
         onPick: () => picker.onPick(bot),
       }))}
-      other={{ name: "New bot", external: false, onPick: picker.onNewBot }}
+      other={{
+        name: "New bot",
+        external: false,
+        locked: false,
+        onPick: picker.onNewBot,
+      }}
     />
   );
 }

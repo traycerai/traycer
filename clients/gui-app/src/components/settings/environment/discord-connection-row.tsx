@@ -262,9 +262,16 @@ export function DiscordWaitRow(props: {
   const { environmentId } = page;
   return (
     <DiscordRowHead
+      // The bot first, which is all that tells two waiting rows apart.
       {...(discord.cancelFailed === wait.id
-        ? { tone: "failed", line: "Couldn't cancel. Try again." }
-        : { tone: "busy", line: "Waiting for a server admin" })}
+        ? {
+            tone: "failed",
+            line: `${wait.title} · Couldn't cancel. Try again.`,
+          }
+        : {
+            tone: "busy",
+            line: `${wait.title} · Waiting for a server admin`,
+          })}
       menu={null}
       next={
         wait.canEdit && environmentId !== null ? (
@@ -459,7 +466,7 @@ function DiscordServerMenu(props: DiscordServerProps): ReactNode {
           title={question.title}
           description={question.costs}
           cascadeSummary={null}
-          blockedReason={null}
+          blockedReason={page.held ? "" : null}
           actionLabel={question.answer}
           isPending={discord.busy}
           onConfirm={() =>

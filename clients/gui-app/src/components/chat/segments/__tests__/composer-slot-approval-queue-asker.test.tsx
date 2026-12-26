@@ -116,21 +116,29 @@ function fromDiscord(
   };
 }
 
-/** The line that says somebody there deleted a message. */
-function deletion(messageId: string): Message {
-  return noteLine(messageId, { kind: "deleted" });
-}
-
-/** A line that tells the bot of something, and that nobody wrote. */
-function noteLine(messageId: string, note: ExternalMessageNote): Message {
+/** A line of the turn that is not a message somebody wrote. */
+function line(
+  messageId: string,
+  note: ExternalMessageNote,
+  displayName: string | null,
+): Message {
   const message = fromDiscord(messageId, "Event", 1);
   if (message.role !== "user" || message.message.kind !== "external") {
     throw new Error("an outside message is a user row");
   }
   return {
     ...message,
-    message: { ...message.message, note },
+    message: {
+      ...message.message,
+      sender: { ...message.message.sender, displayName },
+      note,
+    },
   };
+}
+
+/** The line that says somebody there deleted a message. */
+function deletion(messageId: string): Message {
+  return line(messageId, { kind: "deleted" }, "Dan Kim");
 }
 
 type Block = NonNullable<
@@ -334,12 +342,37 @@ describe("the asker on a card that holds the turn", () => {
     expect(asker()).toBe("Priya K asked for it in #web");
   });
 
+  it("names who asked where their message joined the turn a line of Traycer's own started", () => {
+    runTurn(
+      [line("m-0", { kind: "told" }, null), fromDiscord("m-1", "Priya K", 1)],
+      "m-0",
+      "turn-1",
+    );
+    showCommandCard();
+
+    expect(asker()).toBe("Priya K asked for it in #web");
+  });
+
+  it("names nobody where a message joined a vote's turn", () => {
+    runTurn(
+      [
+        line("m-0", { kind: "told" }, "Dan Kim"),
+        fromDiscord("m-1", "Priya K", 1),
+      ],
+      "m-0",
+      "turn-1",
+    );
+    showCommandCard();
+
+    expect(asker()).toBeNull();
+  });
+
   it.each<ExternalMessageNote>([
     { kind: "events_ended", reason: "access_ended", at: 1 },
     { kind: "account_changed", from: "Acme", to: "Globex" },
   ])("still names who asked when an $kind note joined the turn", (note) => {
     runTurn(
-      [fromDiscord("m-1", "Priya K", 1), noteLine("m-2", note)],
+      [fromDiscord("m-1", "Priya K", 1), line("m-2", note, "Event")],
       "m-1",
       "turn-1",
     );

@@ -253,6 +253,7 @@ function KeptServiceLines(props: {
           provider={provider}
           standing={standing}
           leave={leave}
+          locked={locked}
           needed={needed.has(provider)}
           onDismissNeed={onDismissNeed}
           onSettled={onSettled}
@@ -266,20 +267,24 @@ function KeptServiceLineBody(props: {
   readonly provider: string;
   readonly standing: ReactNode;
   readonly leave: ServiceRowView["leave"];
+  /** Holds Cancel. A Dismiss stays live: it only clears what is left over. */
+  readonly locked: boolean;
   readonly needed: boolean;
   readonly onDismissNeed: (provider: string) => void;
   readonly onSettled: (provider: string) => void;
 }): ReactNode {
-  const { leave, needed, onDismissNeed, onSettled, provider, standing } = props;
+  const { leave, locked, needed, onDismissNeed, onSettled } = props;
+  const { provider, standing } = props;
   const settled = standing === null && !needed;
   useEffect(() => {
     if (settled) onSettled(provider);
   }, [settled, onSettled, provider]);
   if (standing === null) return null;
+  const held = locked && leave?.label === "Cancel";
   return (
     <ServiceLine
       label={leave === null ? "Dismiss" : leave.label}
-      disabled={leave?.disabled ?? false}
+      disabled={held || (leave?.disabled ?? false)}
       onDismiss={() => {
         if (leave === null) onDismissNeed(provider);
         else void leave.run();

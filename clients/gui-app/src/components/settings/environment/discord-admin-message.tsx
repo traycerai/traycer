@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { DiscordAdminLinkCreate } from "@traycer/protocol/environment/connector-discord-pages";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useDiscordAdminMessageQuery } from "@/hooks/bot-connectors/use-discord-admin-link";
 import { CopyMessageButton } from "./connector-attempt";
@@ -9,9 +10,8 @@ import { CopyMessageButton } from "./connector-attempt";
 export function CopyDiscordAdminMessage(props: {
   readonly waiting: DiscordAdminLinkCreate;
 }): ReactNode {
-  const { data, isError, isFetching, refetch } = useDiscordAdminMessageQuery(
-    props.waiting,
-  );
+  const { data, isError, isFetching, errorUpdateCount, refetch } =
+    useDiscordAdminMessageQuery(props.waiting);
   if (data !== undefined)
     return (
       <CopyMessageButton
@@ -29,7 +29,15 @@ export function CopyDiscordAdminMessage(props: {
       disabled={!isError || isFetching}
       onClick={() => void refetch()}
     >
-      {isError ? COPY.tryAgain : COPY.copyMessage}
+      {/* A retry clears the error while it runs; the label must not move. */}
+      {errorUpdateCount > 0 ? COPY.tryAgain : COPY.copyMessage}
+      {isFetching ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId="discord-admin-message-reading"
+          variant={undefined}
+        />
+      ) : null}
     </Button>
   );
 }

@@ -507,6 +507,56 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
 
   const REMOVED = "Removed in Slack · comes back with no channels";
 
+  /** The bot's computer as a sandbox that is gone. */
+  const ENDED_SANDBOX: SharedTaskHosts = {
+    epicId: EPIC_ID,
+    view: {
+      kind: "hosts",
+      hosts: [
+        {
+          hostId: HOST,
+          label: "Build sandbox",
+          principal: { kind: "user", id: "user-1" },
+          reach: "same_principal",
+          sandboxEnd: {
+            state: "destroyed",
+            destroyedAt: 1,
+            cause: "user",
+            actor: "Vera",
+            idleMinutes: null,
+          },
+        },
+      ],
+    },
+  };
+
+  it.each([
+    { control: "Cancel", ended: false },
+    { control: "Cancel", ended: true },
+    { control: "Name in Discord", ended: false },
+    { control: "Name in Discord", ended: true },
+  ])(
+    "holds $control on a Discord line once the sandbox has ended: $ended",
+    async ({ control, ended }) => {
+      const server = new SlackChatServer(NONE);
+      const discord = new BotDiscordWorld(
+        "name-taken",
+        { taskId: EPIC_ID, botOwnerKey: "user-1", botChatId: BOT },
+        "Reviewer",
+      );
+      server.base.state.onDiscord = (request) =>
+        Promise.resolve(discord.answer(request) ?? { kind: "not_found" });
+      keptOutOf("discord", BOT, "removed");
+      mountBotLines(server, { taskHosts: ended ? ENDED_SANDBOX : null });
+
+      const button = await screen.findByRole<HTMLButtonElement>("button", {
+        name: control,
+      });
+
+      await waitFor(() => expect(button.disabled).toBe(ended));
+    },
+  );
+
   it("keeps a removed bot's line through Add again until it is in Slack", async () => {
     const gate = Promise.withResolvers<void>();
     const server = new SlackChatServer(NONE);
@@ -733,27 +783,7 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     keptOut(BOT, "removed");
     mountBotLines(server, {
       proposalCanEdit: false,
-      taskHosts: {
-        epicId: EPIC_ID,
-        view: {
-          kind: "hosts",
-          hosts: [
-            {
-              hostId: HOST,
-              label: "Build sandbox",
-              principal: { kind: "user", id: "user-1" },
-              reach: "same_principal",
-              sandboxEnd: {
-                state: "destroyed",
-                destroyedAt: 1,
-                cause: "user",
-                actor: "Vera",
-                idleMinutes: null,
-              },
-            },
-          ],
-        },
-      },
+      taskHosts: ENDED_SANDBOX,
     });
     await screen.findByText(REMOVED);
 
