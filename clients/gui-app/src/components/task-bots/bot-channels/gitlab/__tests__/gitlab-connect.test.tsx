@@ -34,6 +34,8 @@ import { GITLAB_EVENTS } from "./gitlab-test-support";
 
 /** Whether the bot's computer has said which environment it is in. */
 const computer = vi.hoisted(() => ({ placed: true }));
+/** Whether the environments can be read. */
+const environmentList = { fails: false };
 
 // No computer runs here, so what it says is each test's to choose.
 vi.mock("@/hooks/environment/use-host-own-environment", () => ({
@@ -50,6 +52,7 @@ setupBotChannelsHooks();
 
 beforeEach(() => {
   computer.placed = true;
+  environmentList.fails = false;
 });
 
 const OTHER_BOT: ConnectorBotKey = {
@@ -72,21 +75,24 @@ interface Setup {
 /** A bot's settings over a GitLab nobody has connected, under the real returns. */
 async function setup({ startsForBot, role }: Setup) {
   const harness = mountSignedInTeamPage(poolSource(role), {
-    "environment.list": () => ({
-      environments: [
-        {
-          environmentId: "env-a",
-          ownerKind: "organization",
-          ownerId: "team-a",
-          roomId: "room-a",
-          label: "Acme",
-          effectiveRole: role,
-          kind: "team",
-          hostCount: 1,
-          providerHandle: "handle-a",
-        },
-      ],
-    }),
+    "environment.list": () => {
+      if (environmentList.fails) throw new Error("down");
+      return {
+        environments: [
+          {
+            environmentId: "env-a",
+            ownerKind: "organization",
+            ownerId: "team-a",
+            roomId: "room-a",
+            label: "Acme",
+            effectiveRole: role,
+            kind: "team",
+            hostCount: 1,
+            providerHandle: "handle-a",
+          },
+        ],
+      };
+    },
   });
   const bots = createServer({
     channels: [],
@@ -279,6 +285,34 @@ describe("connecting GitLab from a bot's settings", () => {
     expect(connectRequests).toEqual(["gitlab"]);
     expect(wire.prepares()).toEqual([]);
     expect(runtime.opened).toEqual([]);
+  });
+
+  it("opens GitLab's page when shown again soon after the environments couldn't be read", async () => {
+    const { harness, runtime, open } = await setup({
+      startsForBot: true,
+      role: "editor",
+    });
+    const user = userEvent.setup();
+    const { queryClient } = harness;
+    await queryClient.cancelQueries();
+    queryClient.clear();
+    environmentList.fails = true;
+    const close = open(BOT);
+    await waitFor(() =>
+      expect(
+        queryClient
+          .getQueryCache()
+          .findAll({ predicate: ({ state }) => state.status === "error" }),
+      ).not.toHaveLength(0),
+    );
+    close();
+
+    environmentList.fails = false;
+    open(BOT);
+    await pressAdd(user);
+
+    await waitFor(() => expect(runtime.opened).toHaveLength(1));
+    expect(connectRequests).toEqual([]);
   });
 
   // The harness's directory does not list the computer of `EDITABLE`.
