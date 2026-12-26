@@ -1,4 +1,9 @@
 import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
+import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
+import {
+  SelectedRestoredChatDraftContext,
+  type BoundRestoredChatDraft,
+} from "@/lib/composer/restored-chat-draft";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
 import { DndContext } from "@dnd-kit/core";
@@ -525,7 +530,14 @@ export function OwnershipAnswer(props: {
   return prepared ? <>{props.children}</> : null;
 }
 
+// Remount the tab host with the selected task as the window's startup draft.
+// The live sessions and the tab store survive, as they do on a warm return.
+const useRestore = create<{ readonly draft: BoundRestoredChatDraft | null }>(
+  () => ({ draft: null }),
+);
+
 interface NewDraftShortcutApi {
+  readonly restoreFocusedTask: () => void;
   readonly activeSurface: () => string | null;
   /** What the active draft is marked as: `task`, `factory`, or `null` unmarked. */
   readonly activeDraftIntro: () => string | null;
@@ -553,6 +565,20 @@ declare global {
 }
 
 window.__newDraftShortcut = {
+  restoreFocusedTask: () => {
+    const tile = focusedChatTile();
+    if (tile === null) throw new Error("A focused chat is required");
+    useRestore.setState({
+      draft: {
+        tile,
+        hostId: localHost.hostId,
+        canRetain: () => true,
+        mayConfirm: () => true,
+        mayEdit: () =>
+          focusedChatTile()?.tileInstanceId === tile.tileInstanceId,
+      },
+    });
+  },
   activeSurface: () => {
     const surface = document.querySelector(
       '[data-surface-kind="draft"][data-focused="true"]',
@@ -700,15 +726,29 @@ export function RoutedKeybindings(props: {
   );
 }
 
+/** Let the test read layout after the tab change, before the slot presents. */
+function ReadLayoutOnSwitch() {
+  const active = useTabsStore((state) => state.activeItemId);
+  useLayoutEffect(() => {
+    void document.body.offsetWidth;
+    document.dispatchEvent(new Event("task-tab-layout"));
+  }, [active]);
+  return null;
+}
+
 /** The app column's content viewport, inside the shell's focus coordinator. */
 export function AppSurface(): ReactElement {
+  const restored = useRestore((state) => state.draft);
   return (
     <PrimaryFocusCoordinatorProvider>
       <div className="flex h-safe-dvh flex-col">
         <div className="relative flex min-h-0 flex-1 overflow-clip">
           <DndContext>
             <TopLevelSurfaceActivationProvider>
-              <TopLevelTabHost />
+              <SelectedRestoredChatDraftContext value={restored}>
+                <TopLevelTabHost key={restored?.tile.tileInstanceId} />
+                {restored !== null && <ReadLayoutOnSwitch />}
+              </SelectedRestoredChatDraftContext>
             </TopLevelSurfaceActivationProvider>
           </DndContext>
           <LandingTerminalHost />

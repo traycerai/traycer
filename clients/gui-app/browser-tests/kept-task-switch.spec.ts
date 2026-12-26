@@ -414,7 +414,12 @@ async function leaveWithSelection(
   await show(first);
 }
 
-test("a task shown again has its selection and its caret where they were", async () => {
+test(
+  "a task shown again has its selection and its caret where they were",
+  checkSelectionAndCaret,
+);
+
+async function checkSelectionAndCaret(): Promise<void> {
   // The app puts the caret at the end the first time it gives a box the focus
   // itself. This is about every return after that one.
   await leaveWithSelection("the", " first return");
@@ -428,7 +433,7 @@ test("a task shown again has its selection and its caret where they were", async
   await show(first);
   await page.keyboard.type("Y");
   await expect(first.box).toHaveText("X twoY three");
-});
+}
 
 test("undo in a task shown again takes back that task's last typing and no other's", async () => {
   await page.keyboard.type("one two three");
@@ -537,7 +542,12 @@ test("a click and a wheel reach the shown task and nothing of the hidden one", a
   }
 });
 
-test("Tab, Shift+Tab and code never move focus into the hidden task", async () => {
+test(
+  "Tab, Shift+Tab and code never move focus into the hidden task",
+  checkHiddenFocus,
+);
+
+async function checkHiddenFocus(): Promise<void> {
   // The second task comes after the first in the page.
   for (const { shown, hidden, key } of [
     { shown: second, hidden: first, key: "Shift+Tab" },
@@ -581,7 +591,7 @@ test("Tab, Shift+Tab and code never move focus into the hidden task", async () =
     await expect(shown.record).toHaveAttribute("aria-hidden", "false");
     await expect(hidden.record).toHaveAttribute("aria-hidden", "true");
   }
-});
+}
 
 test("a task left in the middle of its transcript comes back there in its first painted frame", async () => {
   const { x, y } = await centreOf(first.scroller);
@@ -772,3 +782,112 @@ async function restyledInChats(): Promise<readonly [number, number]> {
   await empty.evaluate((style) => style.parentNode?.removeChild(style));
   return [whole[0] - around[0], whole[1] - around[1]];
 }
+
+test.describe("return to the task restored at startup", () => {
+  const dock = "[data-restored-chat-dock-pane]";
+  test.beforeAll(async () => {
+    await show(first);
+    const original = await first.box.elementHandle();
+    await page.evaluate(() => window.__newDraftShortcut?.restoreFocusedTask());
+    await page.waitForFunction((box) => !box.isConnected, original);
+    await original.dispose();
+    await expect(first.record.locator(dock).locator(BOX)).toBeVisible();
+    await expect(first.record).toContainText("First paragraph 60");
+  });
+
+  test(
+    "keeps the selection and caret in the live editor",
+    checkSelectionAndCaret,
+  );
+  test("keeps keyboard focus out of the hidden task", checkHiddenFocus);
+
+  test("accepts letters queued with the switch and immediately after it", async () => {
+    await show(second);
+    await switchAndTypeAtOnce(first, "a");
+    await page.keyboard.type("b");
+    await expect(first.box).toHaveText("ab");
+    await expectFocusIn(first);
+    await expect(second.box).toHaveText("");
+  });
+
+  test("a second switch supersedes the first without losing the next letter", async () => {
+    await show(second);
+    await Promise.all([
+      switchAndTypeAtOnce(first, ""),
+      switchAndTypeAtOnce(second, "x"),
+    ]);
+    await expectFocusIn(second);
+    await expect(second.box).toHaveText("x");
+    await expect(first.box).toHaveText("");
+    await show(first);
+    await expectFocusIn(first);
+  });
+
+  test("limits restyles in both directions even when layout is read between commits", async () => {
+    await movePointer(...OFF_THE_CHAT);
+    const [away, back] = await restyledInChats();
+    expect(away).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+    expect(back).toBeLessThan(RESTYLED_IN_CHATS + RESTYLED_BY_THE_CARET);
+  });
+
+  test("does not hide the transcript or dock between commits", async () => {
+    await movePointer(...OFF_THE_CHAT);
+    await show(second);
+    // Read during the first commit. Without the read Chromium can combine
+    // the two changes and a whole-pane visibility flip goes undetected.
+    const changed = await first.record.evaluateHandle(
+      (record, selectors) => {
+        const track = (selector: string) => {
+          const root = record.querySelector(selector);
+          if (!root) throw new Error("missing restored surface");
+          const visible = [...root.querySelectorAll("*")].filter(
+            (el) => getComputedStyle(el).visibility === "visible",
+          );
+          if (visible.length === 0) throw new Error("empty restored surface");
+          return () =>
+            visible.filter((el) => getComputedStyle(el).visibility === "hidden")
+              .length;
+        };
+        const transcript = track(selectors.scroller);
+        const editor = track(selectors.dock);
+        const counts = { transcript: -1, editor: -1 };
+        document.addEventListener(
+          "task-tab-layout",
+          () => {
+            counts.transcript = transcript();
+            counts.editor = editor();
+          },
+          { once: true },
+        );
+        return counts;
+      },
+      { scroller: SCROLLER, dock },
+    );
+    await show(first);
+    const counts = await changed.jsonValue();
+    await changed.dispose();
+    expect.soft(counts.transcript, JSON.stringify(counts)).toBe(0);
+    expect(counts.editor, JSON.stringify(counts)).toBe(0);
+  });
+
+  test("an unfinished message edit cannot reclaim focus after the return", async () => {
+    const question = first.record
+      .getByText("First question", { exact: true })
+      .first();
+    await question.hover();
+    await first.record
+      .getByRole("button", { name: "Edit", exact: true })
+      .first()
+      .click();
+    const edit = first.record.locator("[data-courier-user-message-editor]");
+    await expect(edit.locator('[contenteditable="true"]')).toBeFocused();
+    await show(second);
+    await expectFocusIn(second);
+    await show(first);
+    await expect(edit).toBeVisible();
+    await expectFocusIn(first);
+    await page.keyboard.type("z");
+    await expect(first.box).toHaveText("z");
+    await edit.getByRole("button", { name: "Cancel" }).click();
+  });
+});
