@@ -57,6 +57,7 @@ import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import {
   commGraphCursorIndex,
   commGraphMarkerIndexNearFraction,
+  commGraphIsLogEmpty,
   commGraphMoveToFraction,
   commGraphPlayheadFraction,
   commGraphTransportMarkers,
@@ -223,6 +224,7 @@ export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
         <CommGraphTransportTrackArea
           transport={transport}
           bar={bar}
+          isLogEmpty={commGraphIsLogEmpty(held)}
           trackRef={trackRef}
           onSeekToFraction={seekToFraction}
           onDragStart={startDrag}
@@ -355,17 +357,19 @@ interface CommGraphTransportTrackProps {
  * survive the empty interval and open a label the moment a row came back,
  * wherever the pointer had gone meanwhile.
  */
-function CommGraphTransportTrackArea(props: CommGraphTransportTrackProps) {
-  const { bar, transport } = props;
-  if (bar.events.length === 0) {
+function CommGraphTransportTrackArea(
+  props: CommGraphTransportTrackProps & { readonly isLogEmpty: boolean },
+) {
+  const { isLogEmpty, ...track } = props;
+  if (track.bar.events.length === 0) {
     return (
       <CommGraphEmptyTrack
-        following={transport.following}
-        isLogEmpty={bar.older === "end" && bar.newer === "end"}
+        following={track.transport.following}
+        isLogEmpty={isLogEmpty}
       />
     );
   }
-  return <CommGraphScrubTrack {...props} />;
+  return <CommGraphScrubTrack {...track} />;
 }
 
 function CommGraphScrubTrack(props: CommGraphTransportTrackProps) {
@@ -703,8 +707,8 @@ const CommGraphTransportMarkerLayer = memo(
  * The empty track SAYS it is empty instead. A blank bar beside a disabled play
  * button reads as a control that is broken; a word in its place reads as a log
  * that has nothing in it yet - which is the only thing that is true. Short and
- * literal: created rows are events too, so this is not "no messages". A log
- * nothing has been read of yet says nothing here.
+ * literal: created rows are events too, so this is not "no messages". A log not
+ * known to be empty says nothing here.
  */
 function CommGraphEmptyTrack(props: {
   readonly following: boolean;

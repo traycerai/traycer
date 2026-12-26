@@ -182,6 +182,19 @@ describe("the ends of the held messages", () => {
     expect(earlier()).toBeNull();
     expect(later()).toBeNull();
   });
+
+  it("call a log empty only once the feed was opened", () => {
+    // Both ends read as reached before the feed was opened.
+    const bar = mountBar(heldFeedOf({ state: "loading", opened: false }));
+    const label = () => screen.queryByText("No events yet");
+    expect(label()).toBeNull();
+
+    bar.show(heldFeedOf({ state: "unavailable", opened: false }));
+    expect(label()).toBeNull();
+
+    bar.show(heldFeedOf({}));
+    expect(label()).not.toBeNull();
+  });
 });
 
 describe("an end mark that goes", () => {
