@@ -54,6 +54,7 @@ import {
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { ClientUpdateAction } from "@/components/host/client-update-required-action";
+import { HostBootSurface } from "@/components/host/host-boot-surface";
 import {
   createEditorFocusScope,
   type EditorFocusScope,
@@ -161,6 +162,10 @@ export function EpicShell(props: EpicShellProps) {
         <EpicShellFallback
           epicId={epicId}
           tabId={tabId}
+          awaitingServer={
+            presentation?.kind === "establishing" &&
+            presentation.targetHostId === null
+          }
           failure={failure}
           successor={successor}
         />
@@ -331,6 +336,7 @@ function EpicShellServices(props: EpicShellProps) {
 
 function EpicShellFallback(
   props: Pick<EpicShellProps, "epicId" | "tabId"> & {
+    readonly awaitingServer: boolean;
     readonly failure: Extract<
       EpicSessionPresentation,
       { kind: "failed" }
@@ -343,6 +349,7 @@ function EpicShellFallback(
 ) {
   const { epicId, tabId, failure, successor } = props;
   const restored = use(SelectedRestoredChatDraftContext);
+  const active = useEpicSurfaceActive();
   const retainsGeometry =
     restored?.tile.epicId === epicId && restored.tile.viewTabId === tabId;
   if (failure !== null && !retainsGeometry)
@@ -356,7 +363,13 @@ function EpicShellFallback(
             className="canvas-token-scope relative h-full min-h-0 w-full overflow-hidden bg-canvas text-canvas-foreground"
             data-testid="tile-canvas-loading"
           >
-            <RestoredCanvasGeometry epicId={epicId} tabId={tabId} />
+            {active && props.awaitingServer && !retainsGeometry ? (
+              <div className="flex h-full items-center justify-center">
+                <HostBootSurface testId="task-launch-mark" />
+              </div>
+            ) : (
+              <RestoredCanvasGeometry epicId={epicId} tabId={tabId} />
+            )}
             {failure === null ? null : (
               <div className="pointer-events-none absolute inset-0 flex">
                 <EpicRepointFailure presentation={failure} />

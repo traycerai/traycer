@@ -413,7 +413,7 @@ function StatusBarHostNotice(props: { readonly scope: HostScope }): ReactNode {
         className="truncate text-muted-foreground"
         data-testid="status-bar-host-connecting"
       >
-        Finding {scope.hostLabel}…
+        {scope.hostId === null ? "Connecting…" : `Finding ${scope.hostLabel}…`}
       </span>
     );
   }
