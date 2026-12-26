@@ -1126,6 +1126,14 @@ export class BrowserDebugSession {
     return this.touchFrames.isBusy();
   }
 
+  /** The old finger's next step would use a different compositor transform. */
+  cancelTouchForFitChange(): Promise<void> {
+    return this.raceWithDebugSessionEnd(
+      this.touchFrames.cancelBeforeFitShrink(),
+      "Browser debugger detached during Fit change",
+    ).catch(() => undefined);
+  }
+
   /**
    * Keeps a first finger off the page until `done`: while the page changes
    * scale, a point meant for one scale would land at the other.

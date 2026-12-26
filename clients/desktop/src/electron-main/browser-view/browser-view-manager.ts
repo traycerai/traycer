@@ -491,6 +491,7 @@ export class BrowserViewManager {
     this.pagePrompts = new BrowserViewPagePrompts(options.send);
     this.passkeyPickers = new BrowserViewPasskeyPickers(options.send);
     this.nativeCapture = new BrowserViewNativeCapture({
+      attachPhoneFit: (entry) => this.viewport.attachPhoneFit(entry),
       debugSessions: this.debugSessions,
       drawing: this.guestDrawing,
       drawSignal: options.nativeCaptureDrawSignal,
@@ -726,6 +727,8 @@ export class BrowserViewManager {
       observeDesktopInput: (entry, trigger) => {
         this.observePersonInput(entry, trigger);
       },
+      observeGuestTouch: (entry, type) =>
+        this.viewport.observeGuestTouch(entry, type),
       observeGuestScroll: (entry, phase) => {
         this.nativeCapture.observeGuestScroll(entry, phase);
       },
