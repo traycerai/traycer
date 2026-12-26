@@ -52,6 +52,9 @@ import { unavailableAria } from "./unavailable-aria";
 /** Each search goes to the server, so typing sends one once the person pauses. */
 const SEARCH_DEBOUNCE_MS = 200;
 
+/** Beside a ticked task: its bots have the skill through it. */
+const WHOLE_TASK = "Whole task";
+
 /** About a row: the next page is asked for before the list runs out. */
 const NEXT_PAGE_MARGIN_PX = 36;
 
@@ -442,8 +445,12 @@ function TaskAndBotBoxes(props: {
             className="flex flex-col gap-px"
           >
             {under === null ? null : (
-              <li className="flex h-8 items-center px-2 text-ui-xs text-muted-foreground">
-                <span className="truncate">{under}</span>
+              <li className="flex h-8 items-center gap-2.5 px-2 text-ui-xs text-muted-foreground">
+                <span className="min-w-0 flex-1 truncate">{under}</span>
+                {/* Why its bots are locked, where a search leaves the task out. */}
+                {props.picked.some((task) => isTaskOf(task, places[0])) ? (
+                  <span className="shrink-0">{WHOLE_TASK}</span>
+                ) : null}
               </li>
             )}
             {places.map((place) => (
@@ -518,7 +525,7 @@ function PlaceBox(props: {
         <span className="min-w-0 flex-1 truncate">{label}</span>
         {hidden || (ticked && place.kind === "factory") ? (
           <span className="shrink-0 text-ui-xs text-muted-foreground">
-            {hidden ? "You can't open it" : "Whole task"}
+            {hidden ? "You can't open it" : WHOLE_TASK}
           </span>
         ) : null}
       </label>
