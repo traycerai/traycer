@@ -32,7 +32,6 @@ import {
 import { GitlabUsingBotLine, GitlabUsingBotMenu } from "./gitlab-using-bot";
 import {
   AddedBotActions,
-  BotActions,
   BotStanding,
   PagerDutyStanding,
   PagerDutyWeek,
@@ -290,12 +289,14 @@ function UsingBot(props: UsingBotProps): ReactNode {
           ))}
         </>
       }
+      activity={
+        <BotTriggerActivity
+          bot={props.bot}
+          catalogueId={props.catalogueId}
+          installKey={props.usedBy.installKey}
+        />
+      }
     >
-      <BotTriggerActivity
-        bot={props.bot}
-        catalogueId={props.catalogueId}
-        installKey={props.usedBy.installKey}
-      />
       <EditBotButton
         bot={props.bot}
         onChannels={
@@ -350,9 +351,8 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
           )}
         </Fragment>
       ))}
-    >
-      {added === null ? (
-        <>
+      activity={
+        added === null ? (
           <BotStanding>
             <PagerDutyStanding
               pausing={pausing}
@@ -363,25 +363,32 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
               canEdit={props.canEdit}
             />
           </BotStanding>
-          <BotActions>
-            {mayResume ? (
-              <ResumeBotButton
-                title={bot.title}
-                resuming={resuming}
-                onPress={(button) => void onResume(button)}
-              />
-            ) : null}
-            <EditBotButton
-              buttonRef={editButton}
-              bot={bot}
-              onChannels={false}
-              label="Edit bot"
+        ) : (
+          <AddedBotActions
+            bot={bot}
+            added={added.trigger}
+            onDone={added.done}
+          />
+        )
+      }
+    >
+      {added === null ? (
+        <div className="flex shrink-0 items-center gap-2 empty:hidden">
+          {mayResume ? (
+            <ResumeBotButton
+              title={bot.title}
+              resuming={resuming}
+              onPress={(button) => void onResume(button)}
             />
-          </BotActions>
-        </>
-      ) : (
-        <AddedBotActions bot={bot} added={added.trigger} onDone={added.done} />
-      )}
+          ) : null}
+          <EditBotButton
+            buttonRef={editButton}
+            bot={bot}
+            onChannels={false}
+            label="Edit bot"
+          />
+        </div>
+      ) : null}
     </BotRow>
   );
 }
@@ -390,16 +397,22 @@ function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
 function BotRow(props: {
   readonly bot: ConnectorUsageBot;
   readonly lines: ReactNode;
+  readonly activity: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
   const { bot } = props;
   return (
     <li className="flex min-w-0 items-center gap-2 py-2 max-sm:flex-wrap">
       <UsageBotMascot bot={bot} />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate">{bot.title}</span>
-        {props.lines}
+      <span className="flex min-w-0 flex-1 flex-col max-sm:contents">
+        <span className="truncate max-sm:flex-1">{bot.title}</span>
+        <span className="flex min-w-0 flex-col empty:hidden max-sm:order-1 max-sm:basis-full sm:contents">
+          {props.lines}
+        </span>
       </span>
+      <div className="flex min-w-0 flex-wrap items-center gap-2 empty:hidden max-sm:order-2 max-sm:basis-full sm:contents">
+        {props.activity}
+      </div>
       {props.children}
     </li>
   );

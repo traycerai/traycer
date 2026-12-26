@@ -5,14 +5,15 @@ type GitlabBot = NonNullable<GitlabBotResponse["bot"]>;
 
 /** A bot on GitLab under one name, hearing every project. */
 function onGitlab(name: string, differs: Partial<GitlabBot>): GitlabBot {
+  const ending = differs.ending ?? "-acme";
   return {
     state: "on",
     base: name,
-    ending: "-acme",
+    ending,
     version: "00000000-0000-4000-8000-000000000072",
     names: [
       {
-        username: `${name}-acme`,
+        username: `${name}${ending}`,
         scope: "group",
         scopeId: "7",
         scopeLabel: "acme",
@@ -52,6 +53,21 @@ export function gitlabScenes(
         }),
         onGitlab("support", { state: "adding", names: [], version: null }),
       ];
+    }),
+    gitlabTriggers: connected(1, () => {
+      world.firstBotName = "Release notes";
+      world.gitlabBots = [onGitlab("release-notes", { ending: "-acme-2" })];
+      world.botDetails = {
+        lastEvent: {
+          at: new Date(new Date().setHours(14, 22, 0, 0)).toISOString(),
+          chatId: "chat-0",
+          deliveryId: "delivery-1",
+        },
+        triggers: Array.from({ length: 8 }, (_, index) => ({
+          bindingId: `binding-${String(index)}`,
+          line: `Project ${String(index + 1)} · Merge request opened`,
+        })),
+      };
     }),
     gitlabFirst: connected(0, () => undefined),
     gitlabTwo: connected(3, () => picked("web", "api")),

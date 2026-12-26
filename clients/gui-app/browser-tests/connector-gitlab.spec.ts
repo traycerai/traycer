@@ -138,6 +138,51 @@ for (const { name, size } of [
   { name: "wide", size: { width: 1440, height: 900 } },
   { name: "phone", size: PHONE },
 ]) {
+  test(`${name}: a bot with eight triggers has room for its mention and last event`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize(size);
+    await open(page, "gitlabTriggers");
+    await button(row(page), "1 bot").click();
+
+    const bot = row(page)
+      .getByRole("listitem")
+      .filter({ hasText: "@release-notes-acme-2" });
+    const triggers = bot.getByText(/^Project \d+ · Merge request opened$/u);
+    await expect(triggers).toHaveCount(8);
+    await bot.screenshot({ path: testInfo.outputPath("triggers.png") });
+    const outer = await boxOf(bot);
+    const title = await boxOf(bot.getByText("Release notes", { exact: true }));
+    const mention = await boxOf(
+      bot.getByText("@release-notes-acme-2", { exact: true }),
+    );
+    const event = await boxOf(bot.getByText(/^Last event /u));
+    const edit = await boxOf(button(bot, "Edit Release notes"));
+    const more = await boxOf(button(bot, "More for Release notes"));
+    const middle = (box: Box) => box.y + box.height / 2;
+    const actionsAt = middle(size === PHONE ? title : outer);
+    for (const action of [edit, more]) {
+      expect(Math.abs(middle(action) - actionsAt)).toBeLessThan(1);
+      expect(across(action, outer)).toBe(true);
+    }
+    if (size === PHONE) {
+      expect(mention.y).toBeGreaterThanOrEqual(edit.y + edit.height);
+      expect(mention.x).toBe(outer.x);
+      const last = await boxOf(triggers.last());
+      expect(event.y).toBeGreaterThanOrEqual(last.y + last.height);
+    } else {
+      expect(mention.x).toBe(title.x);
+      expect(event.x).toBeGreaterThanOrEqual(title.x + title.width);
+      expect(edit.x).toBeGreaterThanOrEqual(event.x + event.width);
+      expect(Math.abs(middle(event) - middle(outer))).toBeLessThan(1);
+    }
+    for (const trigger of await triggers.all()) {
+      const line = await boxOf(trigger);
+      expect(line.x).toBe(mention.x);
+      expect(line.width).toBe(size === PHONE ? outer.width : title.width);
+    }
+  });
+
   test(`${name}: the bots button opens each bot's standing, Edit and more, inside the row`, async ({
     page,
   }, testInfo) => {

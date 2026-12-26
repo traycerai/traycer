@@ -38,7 +38,7 @@ export function BotStanding(props: {
 }
 
 /** What a person can press for a bot, last in its row. */
-export function BotActions(props: { readonly children: ReactNode }): ReactNode {
+function BotActions(props: { readonly children: ReactNode }): ReactNode {
   return (
     <div className="flex shrink-0 items-center gap-2 empty:hidden max-sm:basis-full max-sm:justify-end">
       {props.children}
