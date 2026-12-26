@@ -56,6 +56,7 @@ import {
   type EpicWriteCommandIntent,
   type EpicWriteCommandSendReceipt,
 } from "../runtime/epic-write-command";
+import { stoppedUnsent } from "../runtime/epic-write-command-dispatch";
 
 export interface OpenStoreForTestOptions {
   readonly epicId: string;
@@ -282,12 +283,18 @@ function openStoreOver(
           },
         };
       }
-      // Production's last check, so a lane write's attempt is marked or
-      // refused here exactly as `epic-session-handle-factory.ts` does.
-      const refusal = handle.store
+      // Production's last check and mark, as
+      // `epic-session-handle-factory.ts` makes them: the suite's handler is
+      // the transport, so it takes every attempt that passes.
+      const standing = handle.store
         .getState()
-        .dispatchLaneWrite(commandId, attempt, narrowed, fieldValues);
-      if (refusal !== null) return { ok: false, failure: refusal };
+        .laneWriteStanding(commandId, narrowed, fieldValues);
+      if (standing !== "send") {
+        return handle.store
+          .getState()
+          .writeCommandFailure(commandId, narrowed, stoppedUnsent(standing));
+      }
+      handle.store.getState().laneWriteHandedOff(commandId, attempt, narrowed);
       const sent = await options.writeCommand(commandId, narrowed);
       if (!("hostId" in sent)) {
         return handle.store

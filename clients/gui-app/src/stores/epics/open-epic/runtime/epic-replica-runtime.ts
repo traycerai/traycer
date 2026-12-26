@@ -131,6 +131,7 @@ import {
   setsSameLaneField,
   withConfirmed,
   writeMayHaveRun,
+  isRefusedRetryInDoubt,
   REFUSED_RETRY_IN_DOUBT,
   UNCONFIRMED_WRITE_EXPIRY,
   EpicWriteCommandTransportUnavailableError,
@@ -959,7 +960,13 @@ export function createEpicReplicaRuntime(
   function refusedUnsent(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): CommandResolution {
-    if (!laneOutcomes.mayHaveRun(command)) return { kind: "abandoned" };
+    if (
+      laneAdmissionOf(command.intent) === null ||
+      command.mayHaveRun !== true
+    ) {
+      return { kind: "abandoned" };
+    }
+    laneOutcomes.refusedRetry(command);
     throw new RelayedWriteCommandFailureError(REFUSED_RETRY_IN_DOUBT, true);
   }
 
@@ -1003,7 +1010,9 @@ export function createEpicReplicaRuntime(
     } catch (error) {
       finishDeleteSend(command, false);
       const failure = classifyEpicWriteCommandFailure(error);
-      if (writeMayHaveRun(error)) laneOutcomes.noteMayHaveRun(command);
+      if (writeMayHaveRun(error))
+        commandQueue.noteMayHaveRun(command.commandId);
+      if (isRefusedRetryInDoubt(failure)) laneOutcomes.refusedRetry(command);
       // Keep the send's observation until the queue has entered unknown
       // delivery. The overlay reconciles once that transition is visible.
       if (failure.kind === "unknown-outcome") throw error;

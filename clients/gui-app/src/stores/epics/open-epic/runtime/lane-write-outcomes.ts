@@ -5,16 +5,17 @@
  * by. Its evidence is what main sends (`observe-lane-pins`) under the current
  * record mode's authority and cycle: the artifact's row pin as main heard it,
  * raw and numbered in the order main first heard each answer, and a mark for
- * each attempt main handed to the transport.
+ * each attempt the transport took.
  *
  * - **Not sent.** A write waits for its turn whatever the evidence says: this
  *   side can be behind the pin. Its request carries every value its field may
  *   show with no peer's edit (`fieldValues`), and main, which holds the pin's
  *   current answer, sends it or ends it.
- * - **Sent.** An attempt that may have run is never ended as replaced or
- *   refused, whatever a pin shows since and however a retry of it ends: a
- *   commit stays one, and an unknown attempt ends by its echo, its bound or a
- *   retry's answer.
+ * - **May have run.** A write an attempt of which may have run is never ended
+ *   as replaced or refused, whatever a pin shows since and however a retry of
+ *   it ends: a commit stays one, and an unknown attempt ends by its echo, its
+ *   bound or a retry's answer. One that did not run, as the host said or
+ *   because it never left, leaves the write as it was before that attempt.
  * - **Ended.** A write that may have landed counts among those values for the
  *   writes of its field behind it, and for one begun in the 30 s after it
  *   ended, until an answer shows it: that one may have started from the field
@@ -27,16 +28,18 @@
  *   queued behind it or heard since. A missing, older or mismatched mark
  *   shows nothing, and a retried attempt is shown afresh.
  * - **Expiry:** an unknown attempt never shown settles 30 s after it became
- *   unknown as {@link UNCONFIRMED_WRITE_EXPIRY}, which is never success; a
- *   retry ends that bound.
- * - **Handoff:** evidence main sent under the mode this side held just before
- *   its current one, arriving before any sent under the current one, was in
- *   transit at the handoff: it may still show an attempt, which settles that
- *   attempt alone. Main stamps evidence with the mode it holds as it sends,
- *   follows this side's modes in order, and the bridge keeps order, so nothing
- *   stamped with that mode can follow evidence stamped with the current one,
- *   and anything stamped with an older mode was sent before main took the
- *   previous one. Both are ignored.
+ *   unknown as {@link UNCONFIRMED_WRITE_EXPIRY}, which is never success. That
+ *   never settles a write whose retry is queued or under way. A retry refused
+ *   before it left leaves the earlier attempt's bound as it stands, which may
+ *   have passed; one that went out and is unknown too has its own.
+ * - **Mode change:** evidence main sent under the mode this side held just
+ *   before its current one, arriving before any sent under the current one,
+ *   was in transit at the change: it may still show an attempt, which settles
+ *   that attempt alone. Main stamps evidence with the mode it holds as it
+ *   sends, follows this side's modes in order, and the bridge keeps order, so
+ *   nothing stamped with that mode can follow evidence stamped with the
+ *   current one, and anything stamped with an older mode was sent before main
+ *   took the previous one. Both are ignored.
  * A move is refused admission where an earlier move from this device of a
  * link's artifact puts it elsewhere: any still pending, since its request
  * names only the id, or a committed one's veto (`lane-move-vetoes.ts`), which
@@ -138,13 +141,12 @@ export interface LaneWriteOutcomes {
    * session bound it to when it was carried here. `null` for any other write.
    */
   authorityOf(command: CommandRecord<EpicWriteCommandIntent>): string | null;
-  /** An attempt of the lane write that failed may have run at the host. */
-  noteMayHaveRun(command: CommandRecord<EpicWriteCommandIntent>): void;
   /**
-   * Whether an attempt of a lane write may have run, so this side cannot end
-   * it as never sent.
+   * The command's current attempt, a retry of a write that may have run, was
+   * refused before it left: taken before the queue lists the write as unknown
+   * again, which it then is on the earlier attempt's bound.
    */
-  mayHaveRun(command: CommandRecord<EpicWriteCommandIntent>): boolean;
+  refusedRetry(command: CommandRecord<EpicWriteCommandIntent>): void;
   /**
    * The host applied the command's current attempt, and main's pin showed
    * `sighting` then: taken before the queue commits it.
@@ -259,12 +261,17 @@ export function createLaneWriteOutcomes(
 ): LaneWriteOutcomes {
   const { environment, queue } = sources;
   let heardScope: LaneRecordScope | null = null;
-  /** Each command's latest attempt main marked as handed to the transport. */
+  /** Each command's latest attempt main marked as taken by the transport. */
   const marks = new Map<string, LaneDispatchMark>();
-  /** Each unknown attempt's bound. */
+  /** Each unknown attempt's bound, armed. */
   const expiries = new Map<
     string,
     { readonly attempt: number; readonly timer: RuntimeTimer }
+  >();
+  /** When the bound of each pending write's last unknown attempt ends. */
+  const bounds = new Map<
+    string,
+    { readonly attempt: number; readonly endsAtMs: number }
   >();
   /** Each command's attempt an answer has shown. */
   const shown = new Map<string, number>();
@@ -283,8 +290,6 @@ export function createLaneWriteOutcomes(
   /** Each carried write's authority in this session, by its command. */
   const boundAuthority = new Map<string, string>();
   const facts = new Map<string, FieldFacts>();
-  /** The pending writes an attempt of which may have run. */
-  const inDoubt = new Set<string>();
   // The queue judges a path when it is asked, so an ending veto owes nothing.
   const moveVetoes = createMoveVetoes(environment.scheduler, null);
   let followScheduled: RuntimeTimer | null = null;
@@ -292,6 +297,7 @@ export function createLaneWriteOutcomes(
   const unsubscribe = queue.subscribe(() => {
     // Taken as the queue publishes the end, before a dismissal can take the
     // write out of the list or the next one's turn comes; it settles nothing.
+    noteUnknown();
     noteEnds();
     noteCommittedMoves();
     // The queue publishes inside its own transitions; settling there would
@@ -396,7 +402,7 @@ export function createLaneWriteOutcomes(
         !isAdmitted(command) ||
         ended.has(command.commandId) ||
         command.state === "pending" ||
-        (command.state !== "committed" && !inDoubt.has(command.commandId))
+        (command.state !== "committed" && command.mayHaveRun !== true)
       ) {
         continue;
       }
@@ -608,12 +614,31 @@ export function createLaneWriteOutcomes(
     }
   }
 
+  /** Notes when the bound of each attempt that has just become unknown ends. */
+  function noteUnknown(): void {
+    for (const command of queue.pending()) {
+      const { commandId, attempts } = command;
+      if (
+        isAdmitted(command) &&
+        isUnknownAttempt(command, attempts) &&
+        bounds.get(commandId)?.attempt !== attempts
+      ) {
+        bounds.set(commandId, {
+          attempt: attempts,
+          endsAtMs: environment.clock.now() + LANE_WRITE_SETTLE_MS,
+        });
+      }
+    }
+  }
+
   function armExpiry(command: AdmittedCommand): void {
-    const armed = expiries.get(command.commandId);
-    if (armed?.attempt === command.attempts) return;
-    armed?.timer.cancel();
     const { commandId, attempts } = command;
-    const timer = environment.scheduler.schedule(LANE_WRITE_SETTLE_MS, () => {
+    const armed = expiries.get(commandId);
+    const bound = bounds.get(commandId);
+    if (bound === undefined || armed?.attempt === attempts) return;
+    armed?.timer.cancel();
+    const leftMs = Math.max(0, bound.endsAtMs - environment.clock.now());
+    const timer = environment.scheduler.schedule(leftMs, () => {
       if (disposed || expiries.get(commandId)?.timer !== timer) return;
       expiries.delete(commandId);
       const current = queue
@@ -645,11 +670,11 @@ export function createLaneWriteOutcomes(
     for (const commandId of [
       ...marks.keys(),
       ...shown.keys(),
-      ...inDoubt,
+      ...bounds.keys(),
       ...facts.keys(),
     ]) {
       if (listed.get(commandId)?.state === "pending") continue;
-      inDoubt.delete(commandId);
+      bounds.delete(commandId);
       // An answer may still show a write that ended a moment ago, and one
       // begun meanwhile takes its values.
       if ((ended.get(commandId)?.timer ?? null) !== null) continue;
@@ -729,10 +754,13 @@ export function createLaneWriteOutcomes(
     },
     authorityOf: (command) =>
       isAdmitted(command) ? authorityOf(command) : null,
-    noteMayHaveRun(command) {
-      if (isAdmitted(command)) inDoubt.add(command.commandId);
+    refusedRetry({ commandId, attempts }) {
+      const bound = bounds.get(commandId);
+      const taken = marks.get(commandId)?.attempt ?? 0;
+      // One taken since that bound began is in doubt from a later time.
+      if (bound === undefined || taken > bound.attempt) return;
+      bounds.set(commandId, { ...bound, attempt: attempts });
     },
-    mayHaveRun: (command) => inDoubt.has(command.commandId),
     applied(command, sighting) {
       if (!isAdmitted(command)) return;
       if (
@@ -759,6 +787,7 @@ export function createLaneWriteOutcomes(
       for (const { timer } of ended.values()) timer?.cancel();
       moveVetoes.dispose();
       expiries.clear();
+      bounds.clear();
       ended.clear();
       marks.clear();
     },

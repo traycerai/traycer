@@ -1,9 +1,9 @@
 /**
  * What main gives the write queue to settle this device's lane writes on: the
  * row pins of the artifacts a pending lane write names, heard and forwarded
- * raw, and a mark for each attempt main hands to the transport. The queue
- * judges what became of a sent attempt on them. Main alone judges a write not
- * yet sent, as it asks to go out.
+ * raw, and a mark for each attempt the transport takes. The queue judges what
+ * became of an attempt that may have run on them. Main alone judges a write
+ * not yet sent, as it asks to go out.
  *
  * - **Holds.** A write holds its artifact's pin, and a move each pin on its
  *   destination path, from the moment it goes to the queue while the queue
@@ -15,16 +15,18 @@
  *   artifact, marked, and not shown) holds its artifact's pin, and keeps
  *   what main heard of it and that answer's number, past its hold and its
  *   command, so a later write naming the artifact cannot number an answer
- *   heard before the move went out as newer than its mark. Drawing holds pins
- *   of its own.
+ *   heard before the transport took the move as newer than its mark. Drawing
+ *   holds pins of its own.
  * - **Order.** Main numbers each answer when it first hears it, and notes
  *   the record mode current then. A resend keeps both, across record-mode
- *   cycles too, so an answer heard before an attempt went out never reads as
+ *   cycles too, so an answer heard before an attempt was taken never reads as
  *   newer than that attempt's mark, and one heard while no mode was current,
  *   or under an earlier one, never reads as heard under the current one.
- * - **Marks.** An attempt is marked once it passes main's last check, just
- *   before its request goes out, with the newest number main had heard then.
- *   An attempt refused before that has no mark.
+ * - **Marks.** An attempt is marked as the transport takes its request, with
+ *   the newest number main had heard then: from there on it may run. Until
+ *   then, wherever the request waits, and for good once it is stopped there,
+ *   the attempt has no mark. A transport retry keeps its attempt's first
+ *   mark, since the earlier try may have run.
  * - **Coverage.** Answers go only under the current state@2 record mode;
  *   while the pins answer for another authority, every named artifact is sent
  *   as unanswered.
@@ -50,12 +52,13 @@
  *   id when it lands.
  * - **A peer's edit.** The queue says what the written field may show with no
  *   peer's edit: what the person started from, and what this device's earlier
- *   writes may have set. Once main has handed an attempt over, that may have
- *   set the write's own value too. A current answer showing the write's
- *   artifact with any other value supersedes the write, whatever else of the
- *   artifact has changed and whether or not the queue has heard that answer.
- *   With no current answer, or where nobody knows what the person started
- *   from, the write goes out.
+ *   writes may have set. The write's own target counts among those only while
+ *   an attempt of it may have run: one the transport took, unless it ended as
+ *   one that did not run. A current answer showing the write's artifact with
+ *   any other value supersedes the write, whatever else of the artifact has
+ *   changed and whether or not the queue has heard that answer. With no
+ *   current answer, or where nobody knows what the person started from, the
+ *   write goes out.
  * - **Standing.** A request can wait after that check: behind another in the
  *   host coordinator, on a dial, or before a transport retry. `standing` is
  *   read again as it leaves each of them. While the record mode is not current
@@ -73,8 +76,8 @@
  *   depends on that ended uncommitted.
  *
  * The server does not say who wrote a value. An answer equal to a write's
- * target, heard after the write went out, may be a peer's write of the same
- * value, and the queue takes it as the write's echo.
+ * target, heard after the transport took the write, may be a peer's write of
+ * the same value, and the queue takes it as the write's echo.
  */
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
 import type {
@@ -211,7 +214,7 @@ interface CarriedWrite {
   readonly confirmed: readonly (string | number | null)[];
 }
 
-/** The attempt of a write main last handed to the transport. */
+/** The attempt of a write the transport took last. */
 interface MarkedWrite {
   readonly mark: LaneDispatchMark;
   readonly intent: LaneWriteIntent;
@@ -284,16 +287,18 @@ interface LaneWriteEvidence {
     lane: LaneWriteAdmission,
     fieldValues: readonly (string | number | null)[] | null,
   ): LaneWriteStanding;
-  /**
-   * The last check before `attempt` of a lane write goes out: `true` marks
-   * the attempt and lets it go, `false` sends nothing.
-   */
-  dispatch(
+  /** The transport took `attempt` of a lane write: marks it. */
+  handedOff(
     commandId: string,
     attempt: number,
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
-  ): boolean;
+  ): void;
+  /**
+   * An attempt of a lane write failed, and `mayRun` says whether it may have
+   * run. Answers whether any attempt of the write may have.
+   */
+  failed(commandId: string, mayRun: boolean): boolean;
   /**
    * The host applied `attempt` of a lane write: what main's pin shows of its
    * artifact now, for the reply to carry to the queue. `null` for an attempt
@@ -324,8 +329,13 @@ export function createLaneWriteEvidence(
   const holds = new Map<string, EvidenceHold>();
   const heard = new Map<string, Heard>();
   let heardThrough = 0;
-  /** Each write's last marked attempt. */
+  /**
+   * Each write's last marked attempt, until it, or one begun since, ends as
+   * one that did not run.
+   */
   const marks = new Map<string, MarkedWrite>();
+  /** The pending writes a failed attempt of which may have run. */
+  const possiblyRun = new Set<string>();
   let commandsById: ReadonlyMap<
     string,
     CommandRecord<EpicWriteCommandIntent>
@@ -740,8 +750,8 @@ export function createLaneWriteEvidence(
 
   /**
    * Whether the artifact's pin shows a peer's edit of the written field now:
-   * a value not of `fieldValues`, nor the write's own once main has handed an
-   * attempt of it over, which may have set it.
+   * a value not of `fieldValues`, nor the write's own where an attempt of it
+   * may have run and set it.
    */
   function showsPeerEdit(
     commandId: string,
@@ -753,9 +763,10 @@ export function createLaneWriteEvidence(
     const answer = liveAnswerOf(intent.artifactId, lane.identity);
     if (answer === "pending" || answer === "refuted") return false;
     const value = answerField(intent, answer);
+    const mayHaveRun = marks.has(commandId) || possiblyRun.has(commandId);
     return (
       !fieldValues.includes(value) &&
-      !(marks.has(commandId) && value === laneWriteTarget(intent))
+      !(mayHaveRun && value === laneWriteTarget(intent))
     );
   }
 
@@ -911,6 +922,7 @@ export function createLaneWriteEvidence(
   function release(commandId: string, hold: EvidenceHold): void {
     holds.delete(commandId);
     marks.delete(commandId);
+    possiblyRun.delete(commandId);
     sent?.marks.delete(commandId);
     hold.timer?.cancel();
     for (const releaseOne of hold.releases) releaseOne();
@@ -1014,7 +1026,7 @@ export function createLaneWriteEvidence(
         carried: false,
       };
       starting.add(hold);
-      // Numbered now, so an attempt sent before the queue's answer arrives
+      // Numbered now, so an attempt taken before the queue's answer arrives
       // is marked after what was already showing.
       hear();
       // Settled once: a late call, after the other or after disposal, is
@@ -1098,20 +1110,12 @@ export function createLaneWriteEvidence(
       flush();
     },
     standing: standingOf,
-    dispatch(commandId, attempt, intent, lane) {
+    handedOff(commandId, attempt, intent, lane) {
+      if (disposed || marks.get(commandId)?.mark.attempt === attempt) return;
       const hold = holds.get(commandId);
       // A carried write executes under the authority this session bound it
       // to; its intent keeps the one it was made on.
       const bound = hold?.carried === true ? hold.authorityEpoch : null;
-      if (
-        disposed ||
-        (hold?.carried === true
-          ? bound === null ||
-            carriedVerdicts(commandId).get(commandId) !== "proven"
-          : isRefuted(intent, lane))
-      ) {
-        return false;
-      }
       hear();
       marks.set(commandId, {
         mark: { commandId, attempt, observedThrough: heardThrough },
@@ -1121,7 +1125,11 @@ export function createLaneWriteEvidence(
         ownAtReply: false,
       });
       send();
-      return true;
+    },
+    failed(commandId, mayRun) {
+      if (mayRun) possiblyRun.add(commandId);
+      else marks.delete(commandId);
+      return possiblyRun.has(commandId);
     },
     applied(commandId, attempt) {
       const marked = marks.get(commandId);
@@ -1154,6 +1162,7 @@ export function createLaneWriteEvidence(
       moveVetoes.dispose();
       heard.clear();
       marks.clear();
+      possiblyRun.clear();
     },
   };
 }

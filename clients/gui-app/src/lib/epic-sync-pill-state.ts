@@ -6,7 +6,10 @@ import type {
   EpicLocalProtection,
 } from "@traycer/protocol/host/epic/subscribe";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
-import type { CommandRecord } from "@traycer-clients/shared/replica-runtime";
+import {
+  commandOutcomeUnknown,
+  type CommandRecord,
+} from "@traycer-clients/shared/replica-runtime";
 import { isUnconfirmedWriteExpiry } from "@/stores/epics/open-epic/runtime/epic-write-command";
 
 /**
@@ -104,12 +107,15 @@ export type EpicHostDirtyState = "unknown" | "clean" | "dirty";
  * pinned the old pill to "Saving changes" for the rest of the session.
  */
 export interface EpicWriteCommandSummary {
-  /** Issued, unanswered, and still being delivered normally. */
+  /**
+   * Issued, unanswered, and still being delivered. A retry whose earlier
+   * attempt may have run counts here and in {@link unknownOutcomeCount}.
+   */
   readonly pendingCount: number;
   /**
-   * Delivered into ambiguity: the request may have reached an unnegotiated
-   * host. Never auto-retried, so this is NOT "saving" - the write may simply
-   * never have been applied.
+   * Delivered into ambiguity: an attempt may have run at the host, and none
+   * has been answered. This is NOT "saving" - the write may simply never have
+   * been applied.
    */
   readonly unknownOutcomeCount: number;
   /** Terminal without a confirming or contrary authoritative observation. */
@@ -143,10 +149,8 @@ export function summarizeEpicWriteCommands<TIntent>(
   let rejectedCount = 0;
   let supersededCount = 0;
   for (const command of commands) {
-    if (command.delivery === "unknown-outcome") {
-      unknownOutcomeCount += 1;
-      continue;
-    }
+    if (commandOutcomeUnknown(command)) unknownOutcomeCount += 1;
+    if (command.delivery === "unknown-outcome") continue;
     switch (command.state) {
       case "pending":
         pendingCount += 1;

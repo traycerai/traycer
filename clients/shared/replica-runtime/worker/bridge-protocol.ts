@@ -771,11 +771,11 @@ export interface LanePinEvidence {
 }
 
 /**
- * Main handed attempt `attempt` of a lane write to the transport, past every
- * check that could stop it, having heard every answer up to
+ * The transport took attempt `attempt` of a lane write to send it, past every
+ * check that could stop it, when main had heard every answer up to
  * `observedThrough`. Only an answer with a greater
- * {@link LanePinObservation.seq} was heard after that request went out. An
- * attempt main never handed over has no mark.
+ * {@link LanePinObservation.seq} was heard after that request could run. An
+ * attempt stopped wherever it waited before that has no mark.
  */
 export interface LaneDispatchMark {
   readonly commandId: string;
@@ -1816,9 +1816,9 @@ export type WriteCommandOutcome =
       readonly ok: false;
       readonly failure: CommandSendFailure;
       /**
-       * Whether an attempt of a lane write, this one or an earlier one, may
-       * have run at the host. A `queued` failure says only that the write
-       * waits to go again. Absent for any other write.
+       * Whether this attempt may have run at the host, or for a lane write
+       * any attempt of it. A `queued` failure says only that the write waits
+       * to go again.
        */
       readonly mayHaveRun?: boolean;
     };

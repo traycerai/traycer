@@ -20,6 +20,7 @@ import {
   statusSnapshot,
   type RecordsWorker,
 } from "./records-worker-rig";
+import { REFUSED_RETRY_IN_DOUBT } from "../../epic-write-command";
 
 const IDENTITY = { kind: "spec", createdAt: 1 } as const;
 const TASK_ID = "worker-records-task";
@@ -29,6 +30,11 @@ interface HeldWrite {
   readonly intent: unknown;
   readonly fieldValues: readonly (string | number | null)[] | null;
   readonly answer: (outcome: WriteCommandOutcome) => void;
+}
+
+interface LaneSession {
+  readonly rig: RecordsWorker;
+  readonly held: readonly HeldWrite[];
 }
 
 /** A state@2 session whose host requests wait for the test to answer them. */
@@ -83,6 +89,15 @@ function commandOf(rig: RecordsWorker, commandId: string) {
   );
   if (found === undefined) throw new Error(`no command ${commandId}`);
   return found;
+}
+
+async function waitingQueued(
+  rig: RecordsWorker,
+  commandId: string,
+): Promise<void> {
+  await vi.waitFor(() => {
+    expect(commandOf(rig, commandId).delivery).toBe("queued");
+  });
 }
 
 /** Main numbers each answer it hears, in order. */
@@ -180,6 +195,20 @@ function waitingToGoAgain(mayHaveRun: boolean): WriteCommandOutcome {
       retryAfterMs: null,
     },
     mayHaveRun,
+  };
+}
+
+/** Main holding back an attempt of a write that may have run. */
+function heldByMain(retryAfterMs: number): WriteCommandOutcome {
+  return {
+    ok: false,
+    failure: {
+      kind: "queued",
+      reason: "held",
+      boundedRetry: false,
+      retryAfterMs,
+    },
+    mayHaveRun: true,
   };
 }
 
@@ -510,6 +539,240 @@ describe("a lane write in the real runtime", () => {
       },
     );
 
+    it.each([
+      {
+        holder: "the worker's own gate is closed",
+        holdRetry: async (rig: RecordsWorker, held: readonly HeldWrite[]) => {
+          rig.latest(RECORDS).emitContinuity("reconnecting", "held");
+          rig.status.emitContinuity("reconnecting", "held");
+          await rig.settle();
+          expect(rig.view().artifactRecordMode).toBeNull();
+          rig.handle.command({
+            kind: "retry-write-command",
+            payload: { commandId: held[0].commandId },
+          });
+          await waitingQueued(rig, held[0].commandId);
+          await vi.advanceTimersByTimeAsync(15_000);
+        },
+        endHold: async (rig: RecordsWorker) => {
+          rig.latest(RECORDS).emitContinuity("open", "continued");
+          rig.status.emitContinuity("open", "continued");
+          await rig.settle();
+        },
+      },
+      {
+        holder: "main answers that it holds it",
+        holdRetry: async (rig: RecordsWorker, held: readonly HeldWrite[]) => {
+          rig.handle.command({
+            kind: "retry-write-command",
+            payload: { commandId: held[0].commandId },
+          });
+          // The queue asks again on its own timer, doubled per attempt.
+          for (const [index, delayMs] of [
+            1_000, 2_000, 4_000, 8_000,
+          ].entries()) {
+            await vi.waitFor(() => {
+              expect(held).toHaveLength(index + 2);
+            });
+            held[index + 1].answer(heldByMain(500));
+            // The queue's timer is armed once it lists the write as queued.
+            await waitingQueued(rig, held[0].commandId);
+            await vi.advanceTimersByTimeAsync(delayMs);
+          }
+          await vi.waitFor(() => {
+            expect(held).toHaveLength(6);
+          });
+          held[5].answer(heldByMain(500));
+        },
+        endHold: async () => {
+          await vi.advanceTimersByTimeAsync(16_000);
+        },
+      },
+    ])(
+      "keeps a retry of an unknown write queued past the first 30 s while $holder, and sends it once when that ends",
+      async ({ holdRetry, endHold }) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        const { rig, held } = await openLane({ hostId: "worker-records-host" });
+        try {
+          const sent = await enqueue(
+            rig,
+            renameIntent("artifact", "New", EPOCH),
+          );
+          held[0]?.answer(LOST);
+          await vi.waitFor(() => {
+            expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
+          });
+          await vi.advanceTimersByTimeAsync(20_000);
+
+          // Leaves the clock about 35 s after the outcome became unknown.
+          await holdRetry(rig, held);
+
+          await vi.waitFor(() => {
+            expect(commandOf(rig, sent)).toMatchObject({
+              state: "pending",
+              delivery: "queued",
+              mayHaveRun: true,
+            });
+          });
+          const asked = held.length;
+
+          await endHold(rig);
+
+          await vi.waitFor(() => {
+            expect(held).toHaveLength(asked + 1);
+          });
+          expect(held[asked]?.commandId).toBe(sent);
+          held[asked]?.answer(COMMITTED);
+          await vi.waitFor(() => {
+            expect(commandOf(rig, sent).state).toBe("committed");
+          });
+          expect(held).toHaveLength(asked + 1);
+        } finally {
+          vi.useRealTimers();
+          rig.handle.dispose();
+        }
+      },
+    );
+
+    it.each([
+      {
+        refusal: "the session moves to another authority",
+        asked: 2,
+        // The worker refuses it itself.
+        refuse: async ({ rig }: LaneSession) => {
+          await moveToAnotherAuthority(rig);
+          // Past the queue's next ask, well short of another 30 s.
+          await vi.advanceTimersByTimeAsync(20_000);
+        },
+      },
+      {
+        refusal: "main refuses the queue's next ask",
+        asked: 3,
+        refuse: async ({ held }: LaneSession) => {
+          await vi.advanceTimersByTimeAsync(20_000);
+          await vi.waitFor(() => {
+            expect(held).toHaveLength(3);
+          });
+          held[2].answer({
+            ok: false,
+            failure: REFUSED_RETRY_IN_DOUBT,
+            mayHaveRun: true,
+          });
+        },
+      },
+    ])(
+      "settles a retry held past the first 30 s as unconfirmed at once when $refusal",
+      async ({ asked, refuse }) => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+        const { rig, held } = await openLane({ hostId: "worker-records-host" });
+        try {
+          const sent = await enqueue(
+            rig,
+            renameIntent("artifact", "New", EPOCH),
+          );
+          held[0]?.answer(LOST);
+          await vi.waitFor(() => {
+            expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
+          });
+          await vi.advanceTimersByTimeAsync(20_000);
+          rig.handle.command({
+            kind: "retry-write-command",
+            payload: { commandId: sent },
+          });
+          await vi.waitFor(() => {
+            expect(held).toHaveLength(2);
+          });
+          held[1]?.answer(heldByMain(30_000));
+          await waitingQueued(rig, sent);
+          await vi.advanceTimersByTimeAsync(12_000);
+          expect(commandOf(rig, sent)).toMatchObject({
+            state: "pending",
+            delivery: "queued",
+          });
+
+          await refuse({ rig, held });
+
+          // A fresh bound would outlast this wait by far.
+          await vi.waitFor(() => {
+            expect(commandOf(rig, sent)).toMatchObject({
+              state: "superseded",
+              resolution: { via: "unconfirmed-write-expiry" },
+            });
+          });
+          expect(held).toHaveLength(asked);
+        } finally {
+          vi.useRealTimers();
+          rig.handle.dispose();
+        }
+      },
+    );
+
+    it("keeps a retry that the queue is to replay itself queued and still unknown", async () => {
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
+      try {
+        const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
+        held[0]?.answer(LOST);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
+        });
+        rig.handle.command({
+          kind: "retry-write-command",
+          payload: { commandId: sent },
+        });
+        await vi.waitFor(() => {
+          expect(held).toHaveLength(2);
+        });
+
+        held[1]?.answer(waitingToGoAgain(true));
+
+        await vi.waitFor(() => {
+          expect(commandOf(rig, sent)).toMatchObject({
+            state: "pending",
+            delivery: "queued",
+            attempts: 2,
+            mayHaveRun: true,
+          });
+        });
+      } finally {
+        rig.handle.dispose();
+      }
+    });
+
+    it("keeps a task title write of unknown outcome queued and still unknown when it is retried while the worker's own gate is closed", async () => {
+      const { rig, held } = await openLane({ hostId: "worker-records-host" });
+      try {
+        const sent = await enqueue(rig, {
+          kind: "update-epic-title",
+          title: "Retitled",
+          updatedAt: 2,
+        });
+        held[0]?.answer(LOST);
+        await vi.waitFor(() => {
+          expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
+        });
+        rig.latest(RECORDS).emitContinuity("reconnecting", "held");
+        rig.status.emitContinuity("reconnecting", "held");
+        await rig.settle();
+
+        rig.handle.command({
+          kind: "retry-write-command",
+          payload: { commandId: sent },
+        });
+
+        await vi.waitFor(() => {
+          expect(commandOf(rig, sent)).toMatchObject({
+            state: "pending",
+            delivery: "queued",
+            attempts: 2,
+            mayHaveRun: true,
+          });
+        });
+        expect(held).toHaveLength(1);
+      } finally {
+        rig.handle.dispose();
+      }
+    });
+
     it("abandons a write whose attempt never reached the host, unsent, when it is retried after the session moves to another authority", async () => {
       const { rig, held } = await openLane({ hostId: "worker-records-host" });
       try {
@@ -518,6 +781,7 @@ describe("a lane write in the real runtime", () => {
         await vi.waitFor(() => {
           expect(commandOf(rig, sent).delivery).toBe("queued");
         });
+        expect(commandOf(rig, sent)).not.toHaveProperty("mayHaveRun");
         await moveToAnotherAuthority(rig);
 
         rig.handle.command({
@@ -793,7 +1057,7 @@ describe("a lane write in the real runtime", () => {
           expect(commandOf(rig, sent).delivery).toBe("unknown-outcome");
         });
 
-        // Main handed the attempt over before it heard the echo.
+        // The transport took the attempt before main heard the echo.
         observe(
           rig,
           currentCycle(rig),

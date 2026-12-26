@@ -149,7 +149,7 @@ export function sightingShowsOwnArtifact(
 /**
  * Whether a write may go out as things stand now. `hold`: the task's record
  * mode, its index lane or this person's role is not current, so nothing goes
- * out and the write stays queued. `refuse`: access was lost, or the lane
+ * out and the write waits. `refuse`: access was lost, or the lane
  * answers for another authority or shows an artifact gone, replaced or moved
  * off the write's path, so the write never goes out. `superseded`: the lane
  * shows a peer's edit of the written field, so it never goes out either. A
@@ -161,10 +161,18 @@ export type LaneWriteStanding = "send" | "hold" | "refuse" | "superseded";
  * What a refused retry of a write fails as once an earlier attempt of it may
  * have run: no refusal to send it again shows that it never ran.
  */
-export const REFUSED_RETRY_IN_DOUBT: CommandSendFailure = {
+export const REFUSED_RETRY_IN_DOUBT = {
   kind: "unknown-outcome",
   reason: "The write is not sent again, and may have run",
-};
+} satisfies CommandSendFailure;
+
+/** Known by its reason: the bridge carries a copy of the failure. */
+export function isRefusedRetryInDoubt(failure: CommandSendFailure): boolean {
+  return (
+    failure.kind === "unknown-outcome" &&
+    failure.reason === REFUSED_RETRY_IN_DOUBT.reason
+  );
+}
 
 /** What a write main stops before any of it left ends as. */
 export function stoppedUnsentAs(
@@ -633,8 +641,8 @@ export class EpicWriteCommandTransportUnavailableError extends Error {
 
 /**
  * A lane write held back before any of it left, while its standing reads
- * `hold` (`LaneWriteStanding`). It stays queued with no replay deadline: no
- * attempt of it is in doubt, however long the wait.
+ * `hold` (`LaneWriteStanding`). It stays queued with no replay deadline,
+ * however long the wait: the hold itself puts no attempt in doubt.
  */
 export class LaneWriteHeldError extends Error {
   constructor() {

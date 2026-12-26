@@ -247,13 +247,15 @@ export interface LaneWriteOverlay {
     lane: LaneWriteAdmission,
     fieldValues: readonly (string | number | null)[] | null,
   ): LaneWriteStanding;
-  /** See `LaneWriteEvidence.dispatch`. */
-  dispatch(
+  /** See `LaneWriteEvidence.handedOff`. */
+  handedOff(
     commandId: string,
     attempt: number,
     intent: LaneWriteIntent,
     lane: LaneWriteAdmission,
-  ): boolean;
+  ): void;
+  /** See `LaneWriteEvidence.failed`. */
+  failed(commandId: string, mayRun: boolean): boolean;
   /** See `LaneWriteEvidence.applied`. */
   applied(commandId: string, attempt: number): LaneReplySighting | null;
   /** What readers draw; the same reference while nothing drawn changes. */
@@ -1022,8 +1024,10 @@ export function createLaneWriteOverlay(
     },
     standing: (commandId, intent, lane, fieldValues) =>
       evidence.standing(commandId, intent, lane, fieldValues),
-    dispatch: (commandId, attempt, intent, lane) =>
-      evidence.dispatch(commandId, attempt, intent, lane),
+    handedOff: (commandId, attempt, intent, lane) => {
+      evidence.handedOff(commandId, attempt, intent, lane);
+    },
+    failed: (commandId, mayRun) => evidence.failed(commandId, mayRun),
     applied: (commandId, attempt) => evidence.applied(commandId, attempt),
     writes: () => published,
     recordModeChanged: () => evidence.flush(),

@@ -1,7 +1,8 @@
 /**
- * The store, its lane overlay and its dispatch hook, over a real runtime
- * worker: a lane write goes from `enqueueWriteCommand` through the worker's
- * queue and back through `dispatchLaneWrite` to a host the test answers.
+ * The store and its lane overlay over a real runtime worker: a lane write goes
+ * from `enqueueWriteCommand` through the worker's queue and back through
+ * `laneWriteStanding` to a host the test answers, which takes each request
+ * through `laneWriteHandedOff`.
  *
  * Main's evidence is the real overlay's, and reaches the worker as the store
  * sends it. A test can hold it back to leave the worker not having heard a
@@ -26,6 +27,7 @@ import {
   RelayedWriteCommandFailureError,
   type EpicWriteCommandIntent,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import { stoppedUnsent } from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
 import {
   RECORDS,
   openOn,
@@ -51,13 +53,13 @@ export interface LaneSeam {
   readonly records: LaneRecords;
   readonly worker: RecordsWorker;
   readonly handle: OpenEpicStoreHandle;
-  /** Every request main's last check let through to the host, in order. */
+  /** Every request the host's transport took, in order. */
   readonly requests: HostRequest[];
   /** Every `command/enqueue` main let through to the worker, in order. */
   readonly enqueued: unknown[];
   /** Every `command/adopt-replacement` main posted to the worker, in order. */
   readonly adoptions: unknown[];
-  /** Every attempt main's last check refused, in order. */
+  /** Every attempt main's last check stopped, held ones included, in order. */
   readonly refused: { readonly commandId: string; readonly attempt: number }[];
   /**
    * Holds each `command/enqueue` request from now on before it reaches the
@@ -142,12 +144,20 @@ async function openSeamAt(
         const store = handleHolder.current;
         if (narrowed === null || store === null)
           throw new Error("a write reached the host before the store opened");
-        const refusal = store.store
+        const standing = store.store
           .getState()
-          .dispatchLaneWrite(commandId, attempt, narrowed, fieldValues);
-        if (refusal !== null) {
+          .laneWriteStanding(commandId, narrowed, fieldValues);
+        if (standing !== "send") {
           refused.push({ commandId, attempt });
-          return Promise.resolve({ ok: false, failure: refusal });
+          return Promise.resolve(
+            store.store
+              .getState()
+              .writeCommandFailure(
+                commandId,
+                narrowed,
+                stoppedUnsent(standing),
+              ),
+          );
         }
         return new Promise<WriteCommandOutcome>((resolve) => {
           requests.push({
@@ -178,6 +188,9 @@ async function openSeamAt(
               );
             },
           });
+          store.store
+            .getState()
+            .laneWriteHandedOff(commandId, attempt, narrowed);
         });
       },
     },

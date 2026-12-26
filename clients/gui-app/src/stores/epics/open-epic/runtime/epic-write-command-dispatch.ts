@@ -29,7 +29,10 @@ import {
   type RequestOfMethod,
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  guardHostDispatch,
+  onHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -55,18 +58,27 @@ export interface EpicWriteCommandDispatchOptions {
   readonly requester: () => HostRequester<HostRpcRegistry> | null;
   /** The account the session was opened for, which queued its writes. */
   readonly owner: string | null;
+  /** Absent for every other write, which no index lane answers for. */
+  readonly lane?: LaneWriteSend;
+}
+
+/** What one attempt of a lane write asks of, and tells, its session. */
+export interface LaneWriteSend {
   /**
-   * A lane write's standing, read as its request leaves the host coordinator's
-   * queue and again as each attempt is handed to the transport, so one that
-   * waited on another request, a dial or a retry goes out only while it still
-   * may. Absent for every other write, which no index lane answers for.
-   *
-   * Handed over is sent. A remote session seals the request asynchronously
-   * before the first socket write, and once a dropped connection resumes it
-   * redelivers that same frame from its ledger. Neither is a new dispatch, so
-   * neither reads the standing again: the host may already have the write.
+   * The write's standing, read as its request leaves the host coordinator's
+   * queue and again as each transport attempt is about to be taken, so one
+   * that waited on another request, a dial or a retry goes out only while it
+   * still may.
    */
-  readonly standing?: () => LaneWriteStanding;
+  readonly standing: () => LaneWriteStanding;
+  /**
+   * The transport has taken the request, so the host may run it. A remote
+   * session seals it asynchronously before the first socket write, and once a
+   * dropped connection resumes it redelivers that same frame from its ledger.
+   * Neither is a new dispatch, so neither reads the standing or says this
+   * again.
+   */
+  readonly handedOff: () => void;
 }
 
 type SendRequest = <Method extends keyof HostRpcRegistry & string>(
@@ -81,13 +93,14 @@ interface StandingFence {
   readonly hasStopped: () => boolean;
 }
 
-function fenceOn(standing: () => LaneWriteStanding): StandingFence {
+function fenceOn(lane: LaneWriteSend): StandingFence {
   let stopped = false;
   const signal = guardHostDispatch(new AbortController().signal, () => {
-    const stands = standing() === "send";
+    const stands = lane.standing() === "send";
     if (!stands) stopped = true;
     return stands;
   });
+  onHostHandoff(signal, lane.handedOff);
   return { signal, hasStopped: () => stopped };
 }
 
@@ -110,13 +123,11 @@ function keyedRequest(
     });
 }
 
-/**
- * What a lane write's attempt ends as when its fence stopped it unsent. An
- * earlier attempt of the same send that may have reached the host leaves it
- * in doubt instead.
- */
-function stoppedUnsent(standing: LaneWriteStanding): Error {
-  return standing === "refuse" || standing === "superseded"
+/** What a lane write's attempt fails with, stopped before it was taken. */
+export function stoppedUnsent(
+  standing: Exclude<LaneWriteStanding, "send">,
+): Error {
+  return standing !== "hold"
     ? new RelayedWriteCommandFailureError(
         {
           kind: "rejected",
@@ -147,8 +158,8 @@ export function dispatchEpicWriteCommand(
   ) {
     return Promise.reject(new EpicWriteCommandTransportUnavailableError());
   }
-  const { standing } = options;
-  const fence = standing === undefined ? null : fenceOn(standing);
+  const { lane } = options;
+  const fence = lane === undefined ? null : fenceOn(lane);
   return send(
     options.epicId,
     keyedRequest(requester, commandId, fence),
@@ -157,12 +168,14 @@ export function dispatchEpicWriteCommand(
     (deleted) => (deleted === undefined ? { hostId } : { hostId, deleted }),
     (error: unknown) => {
       if (
-        standing !== undefined &&
+        lane !== undefined &&
         fence?.hasStopped() === true &&
         error instanceof HostRequestAbortedError &&
         !mayHaveReachedHost(error)
       ) {
-        throw stoppedUnsent(standing());
+        const standing = lane.standing();
+        // One that stands again since it was stopped waits for its next turn.
+        throw stoppedUnsent(standing === "send" ? "hold" : standing);
       }
       if (hostId === POOL_HOST_ID && error instanceof HostRpcError) {
         const outcome = hostWriteFailureOutcome(error, hostId);

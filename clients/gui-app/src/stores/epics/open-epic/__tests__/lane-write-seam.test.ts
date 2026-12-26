@@ -1,7 +1,7 @@
 /**
  * A lane write through the whole seam: the store's overlay, the real runtime
- * worker's queue and outcomes, and the store's dispatch hook in front of the
- * host. The host is the test: it is handed each request and answers it.
+ * worker's queue and outcomes, and the store's checks in front of the host.
+ * The host is the test: it receives each request and answers it.
  *
  * Out of reach here: the worker's 30 s bound (its timers are real and the
  * worker publishes behind them), which `lane-write-outcomes.test.ts` runs on a
@@ -151,7 +151,7 @@ describe("a retried attempt main refuses", () => {
   });
 });
 
-describe("an answer the pin showed before dispatch, and one that came after", () => {
+describe("an answer the pin showed before an attempt was taken, and one that came after", () => {
   it("is not an echo when a cycle change resends the cached answer before a lost reply", async () => {
     const seam = await open();
     const first = await enqueue(seam, renameOf("a", "new"));
@@ -163,7 +163,7 @@ describe("an answer the pin showed before dispatch, and one that came after", ()
     await reached(seam, first, { state: "committed" });
     await enqueue(seam, renameOf("a", "mid"));
     await sentCount(seam, 2);
-    // The pin still shows the target as this write goes out.
+    // The pin still shows the target as the transport takes this write.
     const queued = await enqueue(seam, renameOf("a", "new"));
     seam.requests[1]?.answer(COMMITTED_AT_SEAM);
     await sentCount(seam, 3);
@@ -178,7 +178,7 @@ describe("an answer the pin showed before dispatch, and one that came after", ()
     });
   });
 
-  it("commits to the attempted host when the pin shows the target after dispatch, before the reply is lost", async () => {
+  it("commits to the attempted host when the pin shows the target once the transport took the attempt, before the reply is lost", async () => {
     const seam = await open();
     const sent = await enqueue(seam, renameOf("a", "new"));
     await sentCount(seam, 1);

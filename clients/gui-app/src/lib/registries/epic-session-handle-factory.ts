@@ -5,13 +5,15 @@ import {
 } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 import { createProcessBackedAccountingPort } from "@/stores/epics/open-epic/runtime/process-backed-accounting-port";
 import { createRendererRuntimeEnvironment } from "@/stores/epics/open-epic/runtime/runtime-environment";
-import { dispatchEpicWriteCommand } from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
+import {
+  dispatchEpicWriteCommand,
+  stoppedUnsent,
+} from "@/stores/epics/open-epic/runtime/epic-write-command-dispatch";
 import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import {
   EpicWriteCommandTransportUnavailableError,
   isLaneWriteIntent,
-  LaneWriteHeldError,
   readWriteCommandIntent,
   type LaneWriteStanding,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
@@ -407,11 +409,8 @@ export function createEpicSessionHandle(
           created.store
             .getState()
             .laneWriteStanding(commandId, narrowed, fieldValues);
-        if (standing() === "hold") throw new LaneWriteHeldError();
-        const refusal = created.store
-          .getState()
-          .dispatchLaneWrite(commandId, attempt, narrowed, fieldValues);
-        if (refusal !== null) return { ok: false, failure: refusal };
+        const standsNow = standing();
+        if (standsNow !== "send") throw stoppedUnsent(standsNow);
         // The dispatch sends only as `userId`, the account that queued it.
         const sent = await dispatchEpicWriteCommand(
           {
@@ -419,7 +418,16 @@ export function createEpicSessionHandle(
             requester: requesterForHandleHost,
             owner: userId,
             ...(isLaneWriteIntent(narrowed) && narrowed.lane !== undefined
-              ? { standing }
+              ? {
+                  lane: {
+                    standing,
+                    handedOff: () => {
+                      created.store
+                        .getState()
+                        .laneWriteHandedOff(commandId, attempt, narrowed);
+                    },
+                  },
+                }
               : {}),
           },
           commandId,

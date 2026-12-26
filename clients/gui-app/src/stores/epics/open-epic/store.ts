@@ -110,7 +110,6 @@ import type { HostRequester } from "@traycer-clients/shared/host-client/host-cli
 import type {
   AdoptedCommand,
   CommandRecord,
-  CommandSendFailure,
 } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
 import {
@@ -255,7 +254,6 @@ import {
   isLaneWriteIntent,
   isUnconfirmedWriteExpiry,
   REFUSED_RETRY_IN_DOUBT,
-  stoppedUnsentAs,
   writeMayHaveRun,
   type EpicWriteCommandIntent,
   type LaneWriteStanding,
@@ -935,8 +933,8 @@ export interface OpenEpicState {
     send: Promise<WriteCommandOutcome>,
   ) => void;
   /**
-   * Whether a write may go out as things stand now. Main asks before
-   * `dispatchLaneWrite`, and again wherever the request still waits to leave.
+   * Whether a write may go out as things stand now. Main asks before it makes
+   * the request, and again wherever the request still waits to leave.
    * `fieldValues` is every value a lane write's field may show with no peer's
    * edit, as its request says, `null` where that is not known.
    */
@@ -946,21 +944,18 @@ export interface OpenEpicState {
     fieldValues: readonly (string | number | null)[] | null,
   ) => LaneWriteStanding;
   /**
-   * The last check on an attempt of a write, as main hands it to the
-   * transport: `null` sends it, and for a lane write tells the write queue
-   * this attempt went out; otherwise nothing is sent and the attempt fails so.
-   * `fieldValues` as for `laneWriteStanding`.
+   * The transport took an attempt of a write to send it, so from now on it may
+   * run: for a lane write, tells the write queue so.
    */
-  dispatchLaneWrite: (
+  laneWriteHandedOff: (
     commandId: string,
     attempt: number,
     intent: EpicWriteCommandIntent,
-    fieldValues: readonly (string | number | null)[] | null,
-  ) => CommandSendFailure | null;
+  ) => void;
   /**
-   * What an attempt of a write that ended in `cause` fails as. A lane write an
-   * attempt of which may have run is never ended as unsent
-   * (`REFUSED_RETRY_IN_DOUBT`), and its answer says it may have run.
+   * What an attempt of a write that ended in `cause` fails as, and whether it
+   * may have run: for a lane write, whether any attempt of it may have. Such a
+   * lane write is never ended as unsent (`REFUSED_RETRY_IN_DOUBT`).
    */
   writeCommandFailure: (
     commandId: string,
@@ -968,7 +963,7 @@ export interface OpenEpicState {
     cause: unknown,
   ) => WriteCommandOutcome;
   /**
-   * The host applied an attempt `dispatchLaneWrite` let go: main's sighting
+   * The host applied an attempt the transport took: main's sighting
    * of a lane write's artifact for its reply to carry, `null` for any other.
    */
   laneWriteApplied: (
@@ -2428,20 +2423,6 @@ export function createOpenEpicStore(
       replacement?: Promise<CommandRecord<EpicWriteCommandIntent>>;
     }
   >();
-  /** The pending lane writes an attempt of which may have run at the host. */
-  const possiblyRun = new Set<string>();
-
-  /** `failure`, or doubt where it would end a write that may have run as unsent. */
-  function inDoubtOr(
-    commandId: string,
-    failure: CommandSendFailure,
-  ): CommandSendFailure {
-    return possiblyRun.has(commandId) &&
-      failure.kind === "rejected" &&
-      failure.resolution.kind !== "rejected"
-      ? REFUSED_RETRY_IN_DOUBT
-      : failure;
-  }
 
   let projectedWriteFields = EMPTY_OCCUPIED_WRITE_FIELDS;
   const writeReservations = new Map<
@@ -2470,7 +2451,6 @@ export function createOpenEpicStore(
   ): void {
     if (
       !commandWaiters.size &&
-      !possiblyRun.size &&
       !writeReservations.size &&
       !pendingReplacementAdoptions.size
     )
@@ -2478,7 +2458,6 @@ export function createOpenEpicStore(
     for (const command of commands) {
       if (command.state !== "pending") {
         commandWaiters.delete(command.commandId);
-        possiblyRun.delete(command.commandId);
         pendingReplacementAdoptions.delete(command.commandId);
       }
       const key = writeFieldKeyForIntent(command.intent);
@@ -7800,38 +7779,25 @@ export function createOpenEpicStore(
               ? "hold"
               : standing;
           },
-          dispatchLaneWrite: (commandId, attempt, intent, fieldValues) => {
-            if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
-              return null;
-            }
-            const { lane } = intent;
-            const superseded =
-              laneWrites?.standing(commandId, intent, lane, fieldValues) ===
-              "superseded";
-            if (
-              !superseded &&
-              laneWrites?.dispatch(commandId, attempt, intent, lane) === true
-            ) {
-              return null;
-            }
-            return inDoubtOr(commandId, {
-              kind: "rejected",
-              resolution: stoppedUnsentAs(
-                superseded ? "superseded" : "refuse",
-                bodyClock.now(),
-              ),
-            });
+          laneWriteHandedOff: (commandId, attempt, intent) => {
+            if (!isLaneWriteIntent(intent) || intent.lane === undefined) return;
+            laneWrites?.handedOff(commandId, attempt, intent, intent.lane);
           },
           writeCommandFailure: (commandId, intent, cause) => {
             const failure = classifyEpicWriteCommandFailure(cause);
+            const mayRun = writeMayHaveRun(cause);
             if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
-              return { ok: false, failure };
+              return { ok: false, failure, mayHaveRun: mayRun };
             }
-            if (writeMayHaveRun(cause)) possiblyRun.add(commandId);
+            const mayHaveRun = laneWrites?.failed(commandId, mayRun) ?? mayRun;
+            const endsUnsent =
+              failure.kind === "rejected" &&
+              failure.resolution.kind !== "rejected";
             return {
               ok: false,
-              failure: inDoubtOr(commandId, failure),
-              mayHaveRun: possiblyRun.has(commandId),
+              failure:
+                mayHaveRun && endsUnsent ? REFUSED_RETRY_IN_DOUBT : failure,
+              mayHaveRun,
             };
           },
           laneWriteApplied: (commandId, attempt) =>
