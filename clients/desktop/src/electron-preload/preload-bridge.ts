@@ -51,7 +51,7 @@ import {
 import { buildSoundtrackRecordingBridge } from "./soundtrack-recording-bridge";
 import {
   readSyncBoolean,
-  readWindowLaunch,
+  readSyncNullableString,
   readSyncString,
 } from "./sync-bootstrap";
 import { buildWebhookLinkBridge } from "./webhook-link-bridge";
@@ -73,9 +73,7 @@ import { buildWebhookLinkBridge } from "./webhook-link-bridge";
 
 const windowId = readSyncString(RunnerHostSync.windowId, "primary");
 const sentryRendererDsn = readSyncString(RunnerHostSync.sentryRendererDsn, "");
-const { route: initialRoute, panel } = readWindowLaunch(
-  RunnerHostSync.initialRoute,
-);
+const initialRoute = readSyncNullableString(RunnerHostSync.initialRoute);
 const nativeClipboardReadGate = createNativeClipboardReadGate(() => Date.now());
 const menuBridge = buildMenuBridge();
 
@@ -101,7 +99,7 @@ contextBridge.exposeInMainWorld("runnerHostTransport", {
   deviceFlow: buildDeviceFlowBridge(),
   ...buildHostBridge(),
   ...buildTrayBridge(),
-  ...buildWindowsBridge(windowId, panel),
+  ...buildWindowsBridge(windowId),
   ...menuBridge,
   ...buildSupportBridge(menuBridge.menu.platform),
   ...buildAppUpdateBridge(),

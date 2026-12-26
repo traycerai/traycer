@@ -1,3 +1,4 @@
+import { fixturePid } from "./windows-fixture-pid";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import { asWindowsHostStopWorker } from "../../../host/windows-host-stop-handoff";
 import { WINDOWS_RESTORE_UNCONFIRMED } from "../../windows-task-restoration";
@@ -10885,8 +10886,16 @@ describe("computeWindowsTreeKillSet: a supervisor killing its own host child", (
 
 describe("killSupervisedHostTree", () => {
   const supervisor = process.pid;
-  const ROOT = 900_001;
-  const CHILD = 900_002;
+  const unrelatedParent = fixturePid(1);
+  const ROOT = fixturePid(900_001);
+  const CHILD = fixturePid(900_002);
+  const BYSTANDER = fixturePid(700_001);
+  const supervisorRow = {
+    processId: supervisor,
+    parentProcessId: unrelatedParent,
+    slot: false,
+    created: 10,
+  };
 
   function scriptedRunner(tables: readonly (readonly TableRowInput[])[]): {
     readonly runner: ProcessRunner;
@@ -10911,7 +10920,7 @@ describe("killSupervisedHostTree", () => {
 
   const firstScan: TableRowInput[] = [
     { processId: 0, parentProcessId: 0, slot: false },
-    { processId: supervisor, parentProcessId: 1, slot: false, created: 10 },
+    supervisorRow,
     {
       processId: ROOT,
       parentProcessId: supervisor,
@@ -10922,7 +10931,7 @@ describe("killSupervisedHostTree", () => {
   ];
   const drained: TableRowInput[] = [
     { processId: 0, parentProcessId: 0, slot: false },
-    { processId: supervisor, parentProcessId: 1, slot: false, created: 10 },
+    supervisorRow,
   ];
 
   it("seeds the root as a validated child of the supervisor and kills its whole tree", async () => {
@@ -10942,7 +10951,7 @@ describe("killSupervisedHostTree", () => {
   it("integration: kills only the root's subtree, sparing an unrelated slot-matched process (red on head, which kills it too)", async () => {
     const scanWithBystander: TableRowInput[] = [
       { processId: 0, parentProcessId: 0, slot: false },
-      { processId: supervisor, parentProcessId: 1, slot: false, created: 10 },
+      supervisorRow,
       {
         processId: ROOT,
         parentProcessId: supervisor,
@@ -10953,7 +10962,12 @@ describe("killSupervisedHostTree", () => {
       // A bystander process that happens to match the slot's paths (e.g. a
       // text editor with host.log open), hanging off an unrelated pid -
       // never a descendant of the supervisor or the root.
-      { processId: 700_001, parentProcessId: 1, slot: true, created: 4_000 },
+      {
+        processId: BYSTANDER,
+        parentProcessId: unrelatedParent,
+        slot: true,
+        created: 4_000,
+      },
     ];
     // The confirming scan: the bystander is gone too (its "kill" - which
     // never should have been attempted - is modeled as having landed), so
@@ -10961,7 +10975,7 @@ describe("killSupervisedHostTree", () => {
     // pids were targeted rather than on a thrown "still running" refusal.
     const drainedWithBystander: TableRowInput[] = [
       { processId: 0, parentProcessId: 0, slot: false },
-      { processId: supervisor, parentProcessId: 1, slot: false, created: 10 },
+      supervisorRow,
     ];
     const { runner, calls } = scriptedRunner([
       scanWithBystander,
@@ -10975,14 +10989,19 @@ describe("killSupervisedHostTree", () => {
       noTimingDeps,
     );
     const killed = killedPids(calls);
-    expect(killed).not.toContain(700_001);
+    expect(killed).not.toContain(BYSTANDER);
   });
 
   it("does not seed a root that is not the supervisor's child at first sight", async () => {
     const stranger: TableRowInput[] = [
       { processId: 0, parentProcessId: 0, slot: false },
-      { processId: supervisor, parentProcessId: 1, slot: false, created: 10 },
-      { processId: ROOT, parentProcessId: 1, slot: false, created: 5_000 },
+      supervisorRow,
+      {
+        processId: ROOT,
+        parentProcessId: unrelatedParent,
+        slot: false,
+        created: 5_000,
+      },
     ];
     const { runner, calls } = scriptedRunner([stranger]);
     await killSupervisedHostTree(
@@ -10998,7 +11017,7 @@ describe("killSupervisedHostTree", () => {
   it("does not seed a later row wearing the root pid with a different birth", async () => {
     const recycled: TableRowInput[] = [
       { processId: 0, parentProcessId: 0, slot: false },
-      { processId: supervisor, parentProcessId: 1, slot: false, created: 10 },
+      supervisorRow,
       {
         processId: ROOT,
         parentProcessId: supervisor,
@@ -11066,6 +11085,15 @@ describe("killSupervisedHostTree", () => {
 // claim without committing so the CLI survives the sweep; uninstall keeps its
 // historical scan-and-skip behavior because its `/Delete` must still run.
 describe("the cooperative-shutdown guard", () => {
+  const unrelatedParent = fixturePid(1);
+  const hostPid = fixturePid(100);
+  const shellPid = fixturePid(700);
+  const hostRow = {
+    processId: hostPid,
+    parentProcessId: unrelatedParent,
+    slot: true,
+  };
+
   beforeEach(() => {
     mocks.readHostPidMetadata.mockReset();
     mocks.readHostPidMetadata.mockResolvedValue(null);
@@ -11153,9 +11181,7 @@ describe("the cooperative-shutdown guard", () => {
   it.each(STAND_DOWN_SITES)(
     "$name asks the host to stand down exactly once with the operation's intent before /End",
     async ({ operation, intent, invoke }) => {
-      const { runner, log } = loggedRunner([
-        { processId: 100, parentProcessId: 1, slot: true },
-      ]);
+      const { runner, log } = loggedRunner([hostRow]);
       mocks.requestCooperativeShutdownReporting.mockImplementation(async () => {
         log.push("ask");
         return { kind: "no-metadata" as const };
@@ -11184,9 +11210,7 @@ describe("the cooperative-shutdown guard", () => {
   );
 
   it("stop's onHostAddressed reaches the ask as its 4th arg", async () => {
-    const { runner } = convergingTableRunner([
-      { processId: 100, parentProcessId: 1, slot: true },
-    ]);
+    const { runner } = convergingTableRunner([hostRow]);
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "no-metadata" as const,
     });
@@ -11234,9 +11258,7 @@ describe("the cooperative-shutdown guard", () => {
   it.each(FORCED_SITES)(
     "$name with force never asks and never scans for the guard - the first call of all is /End",
     async ({ name, invoke }) => {
-      const { runner, calls } = convergingTableRunner([
-        { processId: 100, parentProcessId: 1, slot: true },
-      ]);
+      const { runner, calls } = convergingTableRunner([hostRow]);
       const controller = createWindowsController(runner, noTimingDeps);
 
       await invoke(controller, serviceLabelFor("staging"));
@@ -11271,14 +11293,8 @@ describe("the cooperative-shutdown guard", () => {
     expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
   });
 
-  // A table whose ancestry trips the guard for every site: `process.pid`
-  // (this test process's own pid) claims non-slot shell S (700) as its
-  // parent, and S claims slot-matched host H (100) as ITS parent - so H is a
-  // slot process sitting above `process.pid` over validated parent edges,
-  // exactly `slotProcessIsAncestorOf`'s guard condition. After H is killed,
-  // S's own edge to the now-dead H zeroes (a real scan can no longer vouch
-  // for it), but the CLI's edge to S stays live, so S is still found as the
-  // CLI's ancestor and stays spared.
+  // The caller runs under a shell started by the host. After the host exits,
+  // the shell loses its verified parent but remains the caller's parent.
   function guardTrippedRunner(): {
     readonly runner: ProcessRunner;
     readonly calls: RecordedCall[];
@@ -11287,39 +11303,36 @@ describe("the cooperative-shutdown guard", () => {
     let scanCount = 0;
     const before: TableRowInput[] = [
       {
-        processId: 100,
-        parentProcessId: 1,
-        claimedParentProcessId: 1,
+        ...hostRow,
         created: 1000,
-        slot: true,
       },
       {
-        processId: 700,
-        parentProcessId: 100,
-        claimedParentProcessId: 100,
+        processId: shellPid,
+        parentProcessId: hostPid,
+        claimedParentProcessId: hostPid,
         created: 2000,
         slot: false,
       },
       {
         processId: process.pid,
-        parentProcessId: 700,
-        claimedParentProcessId: 700,
+        parentProcessId: shellPid,
+        claimedParentProcessId: shellPid,
         created: 2500,
         slot: false,
       },
     ];
     const after: TableRowInput[] = [
       {
-        processId: 700,
+        processId: shellPid,
         parentProcessId: 0,
-        claimedParentProcessId: 100,
+        claimedParentProcessId: hostPid,
         created: 2000,
         slot: false,
       },
       {
         processId: process.pid,
-        parentProcessId: 700,
-        claimedParentProcessId: 700,
+        parentProcessId: shellPid,
+        claimedParentProcessId: shellPid,
         created: 2500,
         slot: false,
       },
@@ -11385,17 +11398,14 @@ describe("the cooperative-shutdown guard", () => {
           (call) => call.command === "schtasks" && call.args[0] === "/End",
         ),
       ).toBe(true);
-      // H (100) killed; neither S (700) nor process.pid touched.
-      expect(killedPids(calls)).toEqual([100]);
+      expect(killedPids(calls)).toEqual([hostPid]);
     },
   );
 
   it.each(CLAIM_ONLY_SITES)(
     "$name sends a held claim when the caller table is unreadable, then sweeps using the next readable table",
     async ({ operation, intent, invoke }) => {
-      const base = convergingTableRunner([
-        { processId: 100, parentProcessId: 1, slot: true },
-      ]);
+      const base = convergingTableRunner([hostRow]);
       let firstScan = true;
       const runner: ProcessRunner = async (command, args, options) => {
         if (firstScan && isScanCall(command, args)) {
@@ -11423,14 +11433,12 @@ describe("the cooperative-shutdown guard", () => {
           (call) => call.command === "schtasks" && call.args[0] === "/End",
         ),
       ).toBe(true);
-      expect(killedPids(base.calls)).toEqual([100]);
+      expect(killedPids(base.calls)).toEqual([hostPid]);
     },
   );
 
   it("uninstall keeps its skip when the caller table is unreadable and still sweeps", async () => {
-    const base = convergingTableRunner([
-      { processId: 100, parentProcessId: 1, slot: true },
-    ]);
+    const base = convergingTableRunner([hostRow]);
     let firstScan = true;
     const runner: ProcessRunner = async (command, args, options) => {
       if (firstScan && isScanCall(command, args)) {
@@ -11448,7 +11456,7 @@ describe("the cooperative-shutdown guard", () => {
 
     expect(mocks.requestShutdownClaimReporting).not.toHaveBeenCalled();
     expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
-    expect(killedPids(base.calls)).toEqual([100]);
+    expect(killedPids(base.calls)).toEqual([hostPid]);
   });
 
   it("uninstall keeps its skip when the caller is in the host tree and still sweeps", async () => {
@@ -11467,7 +11475,7 @@ describe("the cooperative-shutdown guard", () => {
         (call) => call.command === "schtasks" && call.args[0] === "/End",
       ),
     ).toBe(true);
-    expect(killedPids(calls)).toEqual([100]);
+    expect(killedPids(calls)).toEqual([hostPid]);
   });
 
   it.each(CLAIM_ONLY_SITES)(
@@ -11534,7 +11542,7 @@ describe("the cooperative-shutdown guard", () => {
     expect(events.indexOf("claim")).toBeLessThan(events.indexOf("/End"));
     expect(release).not.toHaveBeenCalled();
     expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
-    expect(killedPids(base.calls)).toEqual([100]);
+    expect(killedPids(base.calls)).toEqual([hostPid]);
   });
 
   it("releases a granted claim when /End fails before the sweep can finish", async () => {
@@ -11724,7 +11732,7 @@ describe("the cooperative-shutdown guard", () => {
         (call) => call.command === "schtasks" && call.args[0] === "/End",
       ),
     ).toBe(true);
-    expect(killedPids(calls)).toEqual([100]);
+    expect(killedPids(calls)).toEqual([hostPid]);
     expect(mocks.removeHostPidMetadata).toHaveBeenCalledWith("staging");
   });
 
@@ -11746,9 +11754,7 @@ describe("the cooperative-shutdown guard", () => {
     "outcome $kind: the stop still issues /End, sweeps, resolves, and purges pid metadata",
     async (outcome) => {
       mocks.requestCooperativeShutdownReporting.mockResolvedValue(outcome);
-      const { runner, calls } = convergingTableRunner([
-        { processId: 100, parentProcessId: 1, slot: true },
-      ]);
+      const { runner, calls } = convergingTableRunner([hostRow]);
       const controller = createWindowsController(runner, noTimingDeps);
 
       await expect(
@@ -11768,7 +11774,7 @@ describe("the cooperative-shutdown guard", () => {
           (call) => call.command === "schtasks" && call.args[0] === "/End",
         ),
       ).toBe(true);
-      expect(killedPids(calls)).toEqual([100]);
+      expect(killedPids(calls)).toEqual([hostPid]);
       expect(mocks.removeHostPidMetadata).toHaveBeenCalledWith("staging");
     },
   );
@@ -11788,9 +11794,7 @@ describe("the cooperative-shutdown guard", () => {
       mocks.requestCooperativeShutdownReporting.mockResolvedValue({
         kind: "busy",
       });
-      const { runner, calls } = convergingTableRunner([
-        { processId: 100, parentProcessId: 1, slot: true },
-      ]);
+      const { runner, calls } = convergingTableRunner([hostRow]);
       const controller = createWindowsController(runner, noTimingDeps);
 
       await expect(
@@ -11798,7 +11802,7 @@ describe("the cooperative-shutdown guard", () => {
       ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
 
       // stopForRestart may read the task start state before the guard scan;
-      // no /End or kill runs, and the slot-matched host (pid 100) stays live.
+      // no /End or kill runs, and the slot-matched host stays live.
       // The busy refusal never reaches the pid-metadata purge either.
       expect(calls.some((call) => call.command === "schtasks")).toBe(false);
       expect(
@@ -11820,9 +11824,7 @@ describe("the cooperative-shutdown guard", () => {
     mocks.requestCooperativeShutdownReporting.mockResolvedValue({
       kind: "busy",
     });
-    const { runner, calls } = convergingTableRunner([
-      { processId: 100, parentProcessId: 1, slot: true },
-    ]);
+    const { runner, calls } = convergingTableRunner([hostRow]);
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
@@ -11837,7 +11839,7 @@ describe("the cooperative-shutdown guard", () => {
         (call) => call.command === "schtasks" && call.args[0] === "/End",
       ),
     ).toBe(true);
-    expect(killedPids(calls)).toEqual([100]);
+    expect(killedPids(calls)).toEqual([hostPid]);
   });
 
   // A mutation-authority loss during the ask must abort the stop itself,
@@ -11847,9 +11849,7 @@ describe("the cooperative-shutdown guard", () => {
   it("stop: a lost service-mutation authority during the ask aborts with no /End and no kill", async () => {
     const lost = new ServiceMutationAuthorityError(new Error("revoked"));
     mocks.requestCooperativeShutdownReporting.mockRejectedValue(lost);
-    const { runner, calls } = convergingTableRunner([
-      { processId: 100, parentProcessId: 1, slot: true },
-    ]);
+    const { runner, calls } = convergingTableRunner([hostRow]);
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
@@ -11860,7 +11860,7 @@ describe("the cooperative-shutdown guard", () => {
     ).rejects.toBe(lost);
 
     // Only the guard's read-only scan ran: no /End, no kill, and the
-    // slot-matched host (pid 100) must never have been killed.
+    // slot-matched host must never have been killed.
     expect(calls.some((call) => call.command === "schtasks")).toBe(false);
     expect(calls.every((call) => isScanCall(call.command, call.args))).toBe(
       true,
@@ -11873,7 +11873,7 @@ describe("the cooperative-shutdown guard", () => {
   // "kills exactly the scan-verified pids..." above) - the mock is untyped,
   // so only the fields these tests read need to be present.
   const LIVE_HOST_PID_METADATA = {
-    pid: 100,
+    pid: hostPid,
     hostId: "host-test",
     version: "1.0.0",
     websocketUrl: "ws://127.0.0.1:54321/rpc",
@@ -11898,9 +11898,7 @@ describe("the cooperative-shutdown guard", () => {
       metadata: LIVE_HOST_PID_METADATA,
     });
     mocks.publishedHostProcessGone.mockReturnValue(false);
-    const { runner } = convergingTableRunner([
-      { processId: 100, parentProcessId: 1, slot: true },
-    ]);
+    const { runner } = convergingTableRunner([hostRow]);
     const controller = createWindowsController(runner, noTimingDeps);
 
     await controller.stop(serviceLabelFor("staging"), {
@@ -11926,9 +11924,7 @@ describe("the cooperative-shutdown guard", () => {
       metadata: LIVE_HOST_PID_METADATA,
     });
     mocks.publishedHostProcessGone.mockReturnValue(false);
-    const { runner } = convergingTableRunner([
-      { processId: 100, parentProcessId: 1, slot: true },
-    ]);
+    const { runner } = convergingTableRunner([hostRow]);
     const controller = createWindowsController(runner, noTimingDeps);
 
     await controller.stop(serviceLabelFor("staging"), {
@@ -11945,9 +11941,7 @@ describe("the cooperative-shutdown guard", () => {
 
   it("the default stays absent: a plain stop with no staged evidence never reports onHostAddressed", async () => {
     const onHostAddressed = vi.fn();
-    const { runner } = convergingTableRunner([
-      { processId: 100, parentProcessId: 1, slot: true },
-    ]);
+    const { runner } = convergingTableRunner([hostRow]);
     const controller = createWindowsController(runner, noTimingDeps);
 
     await controller.stop(serviceLabelFor("staging"), {
@@ -11960,9 +11954,7 @@ describe("the cooperative-shutdown guard", () => {
   });
 
   it("the guard's scan and the sweep's round-0 scan carry the identical -Command script text, both before the first kill in the same stop", async () => {
-    const { runner, calls } = convergingTableRunner([
-      { processId: 100, parentProcessId: 1, slot: true },
-    ]);
+    const { runner, calls } = convergingTableRunner([hostRow]);
     const controller = createWindowsController(runner, noTimingDeps);
 
     await controller.stop(serviceLabelFor("staging"), {

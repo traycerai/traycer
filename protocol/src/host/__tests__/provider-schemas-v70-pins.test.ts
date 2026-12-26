@@ -19,6 +19,7 @@ import {
   providersListRequestSchema,
   providersListRequestSchemaV1016,
   providersListRequestSchemaV1023,
+  providersListRequestSchemaV1024,
   providersListRequestSchemaV70,
   providersListResponseSchema,
   providersListResponseSchemaV60,
@@ -27,6 +28,7 @@ import {
   providersListResponseSchemaV90,
   providersListResponseSchemaV91,
   providersListResponseSchemaV92,
+  providersListResponseSchemaV1023Preimage,
   providersListResponseSchemaV70Preimage,
 } from "@traycer/protocol/host/provider-schemas";
 import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
@@ -204,6 +206,7 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     const v1017 = majorTen.versions[17].contract;
     const v1018 = majorTen.versions[18].contract;
     const v1019 = majorTen.versions[19].contract;
+    const v1023 = majorTen.versions[23].contract;
     const head = majorTen.versions[majorTen.latestMinor].contract;
 
     // The head names live, whichever minor the head happens to be.
@@ -239,7 +242,7 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     ]);
     // Lines 10.16 through 10.19 retain the 10.16 request; 10.20 adds
     // `expectedEnvironmentId`, which remains the 10.22 request shape. 10.23
-    // opens the optional provider filter on its own request schema.
+    // opens the optional provider filter; 10.24 adds a waiting profile ID.
     expect(v70.requestSchema).toBe(providersListRequestSchema);
     expect(v80.requestSchema).toBe(providersListRequestSchema);
     expect(v90.requestSchema).toBe(providersListRequestSchema);
@@ -248,6 +251,11 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     expect(v1017.requestSchema).toBe(providersListRequestSchemaV1016);
     expect(v1018.requestSchema).toBe(providersListRequestSchemaV1016);
     expect(v1019.requestSchema).toBe(providersListRequestSchemaV1016);
+    expect(v1023.requestSchema).toBe(providersListRequestSchemaV1023);
+    expect(v1023.responseSchema).toBe(providersListResponseSchemaV1023Preimage);
+    expect(majorTen.versions[24].contract.requestSchema).toBe(
+      providersListRequestSchemaV1024,
+    );
     expect(
       majorTen.versions[23].contract.requestSchema.parse({
         native: null,
@@ -262,6 +270,17 @@ describe("the v7-era schemas are distinct objects from the canonical live ones",
     ).toEqual({ native: null });
     expect(providersListRequestSchemaV1023.parse({ native: null })).toEqual({
       native: null,
+    });
+    expect(
+      providersListRequestSchemaV1024.parse({
+        native: null,
+        onlyProvider: "codex",
+        waitingProfileId: "profile-1",
+      }),
+    ).toEqual({
+      native: null,
+      onlyProvider: "codex",
+      waitingProfileId: "profile-1",
     });
     expect(v70.requestSchema).not.toBe(providersListRequestSchemaV70);
   });

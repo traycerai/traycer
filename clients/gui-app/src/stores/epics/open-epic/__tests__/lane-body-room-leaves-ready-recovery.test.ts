@@ -1675,9 +1675,10 @@ describe("a body whose room leaves ready while a lease is still held", () => {
       expect(state.displayedWriterByArtifactId[ARTIFACT]).not.toBe("writable");
       // Where the host does not say that the last words arrived, they stand
       // there once more: nobody can write here, and none of them may be missing.
-      const line = "<paragraph>hello unsent</paragraph>";
       expect(residentFragment(rig).toJSON()).toBe(
-        acknowledged || answered ? line : line + line,
+        acknowledged || answered
+          ? "<paragraph>hello unsent</paragraph>"
+          : "<paragraph>hello unsent unsent</paragraph>",
       );
       expect(rig.writes()).toHaveLength(1);
       tile.release();

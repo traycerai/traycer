@@ -130,6 +130,13 @@ import { drawnPlaceLine } from "@/components/courier/courier-places";
 import type { CourierNames } from "@/components/courier/use-courier-names";
 import type { ThreadOpening } from "@/components/courier/use-thread-opening";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
+import {
+  courierFailure,
+  courierFailuresOf,
+  failedRow,
+  rowsFoldedIntoFailure,
+  type CourierFailure,
+} from "@/components/courier/courier-failures";
 import { rowsNamedOn } from "@/components/courier/courier-transcript-projection";
 import {
   questionBodyFindUnitId,
@@ -281,7 +288,11 @@ export function buildChatFindRows(
       : chatFindUnitsForMessage(message, promotedToolBlockIds, reading);
     return {
       messageId: message.id,
-      recordIds: [message, ...rowsNamedOn(message)].flatMap(
+      recordIds: [
+        message,
+        ...rowsNamedOn(message),
+        ...rowsFoldedIntoFailure(message),
+      ].flatMap(
         (row) => row.turnMessageIds ?? [row.persistentMessageId ?? row.id],
       ),
       units,
@@ -531,12 +542,18 @@ function chatFindUnitsForMessage(
           const card = proposalCard(item.segment.id, proposal);
           return foldingCardUnits(card, rendering, []);
         }
-        if (item.segment.kind === "error" && settled === null) {
-          const unitId = chatFindSegmentUnitId(item.segment.id);
-          const text = conversationErrorText(item.segment);
-          const card = { cardId: unitId, texts: [{ unitId, text }] };
+        if (item.segment.kind === "error") {
+          const failures = courierFailuresOf(item.segment) ?? [
+            courierFailure(failedRow(message), item.segment),
+          ];
+          const card = {
+            cardId: chatFindSegmentUnitId(item.segment.id),
+            texts: failures.map(failureFindText),
+          };
           return foldingCardUnits(card, rendering, []);
         }
+        // Its failure holds its words.
+        if (item.segment.id === settled?.noticeId) return NO_UNITS;
       }
       const units =
         settled !== null && item.kind === "segment"
@@ -608,6 +625,27 @@ function chatFindUnitsForMessage(
         ...threadChipUnits(message.id, rendering),
       ]
     : personMessageSearchUnits(message, rendering);
+}
+
+/**
+ * One failed turn of a bot's conversation: what the provider said, under its
+ * reason, or what routing says of the turn it could not save.
+ */
+function failureFindText({ error, settled }: CourierFailure): {
+  readonly unitId: string;
+  readonly text: string;
+} {
+  if (settled !== null) {
+    const { title, message } = settled.notice;
+    return {
+      unitId: chatFindSegmentUnitId(settled.id),
+      text: [title, message ?? ""].join("\n"),
+    };
+  }
+  return {
+    unitId: chatFindSegmentUnitId(error.id),
+    text: conversationErrorText(error),
+  };
 }
 
 /** The names on a quiet line of a bot's conversation. */

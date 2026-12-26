@@ -12,13 +12,19 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import { useMarksFit, useNameFloor } from "./marks-fit";
 import type { TaskBotState } from "./task-bots-model";
-import { needsYouAsk, type BotActivityParts } from "./task-thread-state";
+import {
+  idleIsSaid,
+  needsYouAsk,
+  type BotActivityParts,
+} from "./task-thread-state";
 
 /**
  * A bot's marks, left to right: what it is doing ("Working" with the typing
  * dots, "Waiting" without, else its resting word and when), then a "Needs you"
  * label while it waits on the person, then "Slack paused" while that service
  * holds its messages back, then the red ping while a failure is unread.
+ * "Needs you" and the ping stand for "Idle", which says nothing more beside
+ * either.
  *
  * One rule for every surface when space runs short. The activity's word is
  * never cut. The resting time goes first, then the labels fold to dots,
@@ -43,6 +49,9 @@ export function BotStateMarks(props: {
   const paused =
     props.pausedService === null ? null : `${props.pausedService} paused`;
   const ask = state.needsYou === null ? null : needsYouAsk(state.needsYou);
+  const shown = idleIsSaid(activity, ask !== null || state.failed)
+    ? null
+    : activity;
   const boxRef = useRef<HTMLSpanElement | null>(null);
   const measureRef = useRef<HTMLSpanElement | null>(null);
   const contentKey = [
@@ -70,28 +79,12 @@ export function BotStateMarks(props: {
       )}
       style={minWidth === null ? undefined : { minWidth }}
     >
-      <span
-        className={cn(
-          "flex shrink-0 items-center gap-1.5 whitespace-nowrap",
-          activity.word === "Replied"
-            ? "text-foreground"
-            : "text-muted-foreground",
-        )}
-      >
-        {state.activity === "working" ? <WorkingDots /> : null}
-        <span data-testid="bot-activity-word">{activity.word}</span>
-      </span>
-      {activity.detail === null ? null : (
-        <span
-          data-testid="bot-activity-time"
-          className={
-            fit === "full"
-              ? "shrink-0 whitespace-nowrap text-muted-foreground"
-              : "sr-only"
-          }
-        >
-          {`· ${activity.detail}`}
-        </span>
+      {shown === null ? null : (
+        <ActivityMark
+          activity={shown}
+          working={state.activity === "working"}
+          timeShown={fit === "full"}
+        />
       )}
       {ask === null ? null : (
         <TooltipWrapper
@@ -120,12 +113,49 @@ export function BotStateMarks(props: {
       <MarksMeasure
         measureRef={measureRef}
         working={state.activity === "working"}
-        activity={activity}
+        activity={shown}
         needsYou={ask !== null}
         paused={paused}
         failed={state.failed}
       />
     </span>
+  );
+}
+
+/** What the bot is doing, in a word, and when where the word rests. */
+function ActivityMark(props: {
+  readonly activity: BotActivityParts;
+  readonly working: boolean;
+  /** Whether the time has room; it stays for a screen reader either way. */
+  readonly timeShown: boolean;
+}): ReactNode {
+  const { activity } = props;
+  return (
+    <>
+      <span
+        className={cn(
+          "flex shrink-0 items-center gap-1.5 whitespace-nowrap",
+          activity.word === "Replied"
+            ? "text-foreground"
+            : "text-muted-foreground",
+        )}
+      >
+        {props.working ? <WorkingDots /> : null}
+        <span data-testid="bot-activity-word">{activity.word}</span>
+      </span>
+      {activity.detail === null ? null : (
+        <span
+          data-testid="bot-activity-time"
+          className={
+            props.timeShown
+              ? "shrink-0 whitespace-nowrap text-muted-foreground"
+              : "sr-only"
+          }
+        >
+          {`· ${activity.detail}`}
+        </span>
+      )}
+    </>
   );
 }
 
@@ -140,20 +170,22 @@ function MarksMeasure({
 }: {
   readonly measureRef: RefObject<HTMLSpanElement | null>;
   readonly working: boolean;
-  readonly activity: BotActivityParts;
+  readonly activity: BotActivityParts | null;
   readonly needsYou: boolean;
   readonly paused: string | null;
   readonly failed: boolean;
 }): ReactNode {
-  const word = (
-    <span className="flex shrink-0 items-center gap-1.5">
-      {props.working ? <WorkingDots /> : null}
-      <span>{props.activity.word}</span>
-    </span>
-  );
+  const { activity } = props;
+  const word =
+    activity === null ? null : (
+      <span className="flex shrink-0 items-center gap-1.5">
+        {props.working ? <WorkingDots /> : null}
+        <span>{activity.word}</span>
+      </span>
+    );
   const time =
-    props.activity.detail === null ? null : (
-      <span>{`· ${props.activity.detail}`}</span>
+    activity === null || activity.detail === null ? null : (
+      <span>{`· ${activity.detail}`}</span>
     );
   const amber = (words: string | null, glyph: boolean): ReactNode =>
     words === null ? null : (

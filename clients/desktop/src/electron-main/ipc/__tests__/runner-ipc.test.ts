@@ -1077,7 +1077,6 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.appUpdateSetAllowPrerelease,
           RunnerHostInvoke.globalShortcutsGetSnapshot,
           RunnerHostInvoke.globalShortcutsSet,
-          RunnerHostInvoke.windowsReportLaunchPanel,
           RunnerHostInvoke.windowsList,
           RunnerHostInvoke.windowsRequestNew,
           RunnerHostInvoke.windowsRequestFocus,
@@ -3785,63 +3784,6 @@ exit 1
     bridge.dispose();
   });
 
-  it("only restores the sender's panel and accepts writes from its current document", async () => {
-    const mod = await import("../register-runner-ipc");
-    const registry = new FakeWindowRegistry();
-    const windowA = buildWindow();
-    const windowB = buildWindow();
-    registry.add("window-a", 101, windowA);
-    registry.add("window-b", 202, windowB);
-    const ownership = new EpicWindowOwnership(null);
-    const perWindowState = new PerWindowState(null);
-    const panel = {
-      side: "left",
-      width: 326,
-      folded: false,
-      strip: null,
-    } as const;
-    const panels = { get: vi.fn(() => panel), set: vi.fn(), clear: vi.fn() };
-    perWindowState.attachWindowPanels(panels);
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      windowRegistry: registry,
-      ownership,
-      perWindowState,
-      authSession: new DesktopAuthSession(),
-      quitState: undefined,
-    });
-    bridge.install();
-
-    const restored = registry.getRecordById("window-a");
-    if (!restored) throw new Error("missing restored window");
-    Object.assign(restored, { initialRoute: "/" });
-    expect(invokeSyncWithSender(RunnerHostSync.initialRoute, 101)).toBe("/");
-    expect(
-      invokeSyncWithSenderAndArgs(RunnerHostSync.initialRoute, 101, true),
-    ).toEqual({ route: "/", panel });
-    expect(
-      invokeSyncWithSenderAndArgs(RunnerHostSync.initialRoute, 202, true),
-    ).toEqual({ route: null, panel: null });
-    expect(panels.get.mock.calls).toEqual([["window-a"]]);
-    const report = ipcMainState.handlers.get(
-      RunnerHostInvoke.windowsReportLaunchPanel,
-    );
-    if (!report) throw new Error("missing panel handler");
-    const current = sender(101);
-    Object.assign(current.sender, { mainFrame: current.senderFrame });
-    await report(current, 1, panel);
-    await report({ ...current, senderFrame: { parent: null } }, 1, null);
-    await report(current, 1, { ...panel, windowId: "window-b" });
-    expect(panels.set.mock.calls).toEqual([["window-a", panel]]);
-    bridge.dispose();
-  });
-
   it("prunes a closed window's per-window restore state + ownership on a deliberate mid-session close (other windows remain)", async () => {
     // Closing one of several open windows is a deliberate mid-session close, not
     // a quit gesture: the closed window's restore snapshot must be pruned so a
@@ -3858,14 +3800,6 @@ exit 1
     ownership.claim("tab-a", "epic-a", "window-a");
     ownership.claim("tab-b", "epic-b", "window-b");
     const perWindowState = new PerWindowState(null);
-    const panel = {
-      side: "left",
-      width: 326,
-      folded: false,
-      strip: null,
-    } as const;
-    const panels = { get: vi.fn(() => panel), set: vi.fn(), clear: vi.fn() };
-    perWindowState.attachWindowPanels(panels);
     perWindowState.update("window-a", {
       epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
       activeTabId: "tab-a",
@@ -3900,7 +3834,6 @@ exit 1
     }
 
     await closeHandler(sender(202), "window-b");
-    expect(panels.set).toHaveBeenCalledWith("window-b", null);
 
     expect(registry.closeRequests).toEqual(["window-b"]);
     expect(perWindowState.get("window-a")).toMatchObject({
@@ -3947,14 +3880,6 @@ exit 1
     const ownership = new EpicWindowOwnership(null);
     ownership.claim("tab-a", "epic-a", "window-a");
     const perWindowState = new PerWindowState(null);
-    const panel = {
-      side: "left",
-      width: 326,
-      folded: false,
-      strip: null,
-    } as const;
-    const panels = { get: vi.fn(() => panel), set: vi.fn(), clear: vi.fn() };
-    perWindowState.attachWindowPanels(panels);
     perWindowState.update("window-a", {
       epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
       activeTabId: "tab-a",
@@ -3986,8 +3911,6 @@ exit 1
 
     expect(registry.closeRequests).toEqual(["window-a"]);
     expect(registry.records()).toEqual([]);
-    expect(panels.set).not.toHaveBeenCalled();
-    expect(perWindowState.launchPanel("window-a")).toEqual(panel);
     // The snapshot is preserved (NOT cleared) for restore.
     expect(perWindowState.get("window-a")).toMatchObject({
       epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
