@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { toast } from "sonner";
 import { ArrowUpRight, Copy, Trash2, X } from "lucide-react";
 import type {
   Key,
@@ -114,12 +115,14 @@ function nextPress({ app, row, onConnect, sandboxRemoved }: RowProps) {
   if (row.state === "waiting" && allowed("cancel"))
     return { label: COPY.cancel, run: () => press("cancel") };
   if (sandboxRemoved) return null;
-  if (allowed("copy"))
+  if (allowed("copy")) {
+    const label =
+      row.state === "waiting_admin" ? "Copy link again" : COPY.copyAdminLink;
     return {
-      label:
-        row.state === "waiting_admin" ? "Copy link again" : COPY.copyAdminLink,
+      label: app.copied ? COPY.copied : label,
       run: () => press("copy"),
     };
+  }
   if (allowed("approve"))
     return { label: "Approve", run: () => press("approve") };
   if (allowed("reconnect"))
@@ -141,8 +144,8 @@ function LinearControls(
   const openLink = useOpenLink();
   const clipboard = useClipboardCopy({
     resetMs: 2_000,
-    onSuccess: null,
-    onError: null,
+    onSuccess: () => toast.success(COPY.copied),
+    onError: () => toast.error("Couldn’t copy. Try again."),
   });
   const actions: ServiceRowAction[] = [];
   if (handle !== null)

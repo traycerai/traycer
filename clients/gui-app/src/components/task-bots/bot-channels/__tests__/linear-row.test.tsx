@@ -11,6 +11,7 @@ import {
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import type { Row } from "@traycer/protocol/environment/connector-linear-app";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
 import {
@@ -62,6 +63,7 @@ const writeText = vi.fn<(text: string) => Promise<void>>();
 afterEach(() => {
   closeBotSettings();
   coolAllEpics();
+  vi.restoreAllMocks();
   writeText.mockReset();
   Reflect.deleteProperty(navigator, "clipboard");
   vi.unstubAllGlobals();
@@ -895,6 +897,123 @@ describe("Linear’s app states", () => {
     ]);
   });
 
+  it.each(["forbidden", "unavailable"] as const)(
+    "refusal stops polling and an outage uses backoff (%s)",
+    async (kind) => {
+      vi.useFakeTimers();
+      const advance = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      const server = linearServer({
+        ...ADDED,
+        app: { linearApp: rowWith("waiting_admin", null, ["copy", "cancel"]) },
+      });
+      const { runnerHost } = mountReviewer(server, EDITABLE);
+      const reads = () => opsOf(server, "linear-app.get").length;
+      await advance(10);
+      expect(
+        screen.getByRole("button", { name: "Copy link again" }),
+      ).toBeTruthy();
+      server.state.linearAppFailure = { kind };
+      await advance(5_000);
+      expect(
+        screen.queryByRole("button", { name: "Copy link again" }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "More for Linear" }),
+      ).toBeNull();
+      const afterFailure = reads();
+      if (kind === "forbidden") {
+        act(() =>
+          runnerHost.emitSystemResumed({
+            backgroundedForMs: 1000,
+            screenLocked: false,
+          }),
+        );
+        await advance(120_000);
+        expect(reads()).toBe(afterFailure);
+        expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+        return;
+      }
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      await advance(29_000);
+      expect(reads()).toBe(afterFailure);
+      await advance(1_000);
+      const afterRetry = reads();
+      expect(afterRetry).toBeGreaterThan(afterFailure);
+      await advance(59_000);
+      expect(reads()).toBe(afterRetry);
+      server.state.linearAppFailure = null;
+      await advance(1_000);
+      expect(
+        screen.getByRole("button", { name: "Copy link again" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("reports a denied handle copy", async () => {
+    const error = vi.spyOn(toast, "error");
+    writeText.mockRejectedValue(new Error("clipboard denied"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    await show(ADDED, EDITABLE);
+    await screen.findByRole("button", { name: "More for Linear" });
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Copy @Reviewer" }));
+    await waitFor(() =>
+      expect(error).toHaveBeenCalledWith("Couldn’t copy. Try again."),
+    );
+  });
+
+  it("reports when cancelling an admin wait is refused", async () => {
+    const error = vi.spyOn(toast, "error");
+    const linearApp = rowWith("waiting_admin", null, ["copy", "cancel"]);
+    const { server } = await show(
+      {
+        ...ADDED,
+        app: { linearApp },
+        onAppAction: () => ({ kind: "unavailable" }),
+      },
+      EDITABLE,
+    );
+    await screen.findByRole("button", { name: "Copy link again" });
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Cancel" }));
+    await waitFor(() => expect(error).toHaveBeenCalledWith("Couldn't cancel"));
+    expect(opsOf(server, "linear-app.change")).toMatchObject([
+      { action: "cancel" },
+    ]);
+  });
+
+  it("keeps an inactive handle out of a reinstall wait", async () => {
+    const { server, runnerHost } = await show(
+      {
+        ...ADDED,
+        app: { linearApp: rowWith("reinstall", "Reviewer", ["reconnect"]) },
+      },
+      EDITABLE,
+    );
+    await screen.findByRole("button", { name: "Reconnect" });
+    server.state.linearApp = { linearApp: rowWith("waiting_admin", null, []) };
+    act(() =>
+      runnerHost.emitSystemResumed({
+        backgroundedForMs: 1000,
+        screenLocked: false,
+      }),
+    );
+    await screen.findByText("Waiting for a Linear admin · Acme");
+    expect(
+      screen.queryByRole("button", { name: "More for Linear" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open in Linear" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Linear settings" }),
+    ).toBeNull();
+  });
+
   it("hides Copy and Cancel from another editor who sees the wait", async () => {
     const linearApp = rowWith("waiting_admin", null, []);
     await show({ ...ADDED, app: { linearApp } }, EDITABLE);
@@ -990,34 +1109,53 @@ describe("Linear’s app states", () => {
     expect(runnerHost.openedExternalLinks).toEqual([]);
   });
 
-  it("copies the admin link and reads back the waiting state", async () => {
-    const linearApp = rowWith("needs_admin", null, ["copy"]);
-    const url = `https://auth.example/linear/approve#${"C".repeat(42)}A`;
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText },
-    });
-    const { server } = await show(
-      {
-        ...ADDED,
-        app: { linearApp },
-        onAppAction: () => ({
-          linearApp: rowWith("waiting_admin", null, ["copy", "cancel"]),
-          adminLink: { url, expiresAt: "2099-12-26T12:00:00.000Z" },
-        }),
-      },
-      EDITABLE,
-    );
-    await screen.findByText("Needs a Linear admin · Acme");
-    fireEvent.click(
-      screen.getByRole("button", { name: "Copy link for an admin" }),
-    );
-    await screen.findByRole("button", { name: "Copy link again" });
-    expect(opsOf(server, "linear-app.change")).toMatchObject([
-      { action: "copy" },
-    ]);
-    expect(writeText).toHaveBeenCalledWith(url);
-  });
+  it.each(["confirmed", "denied"] as const)(
+    "reports an admin-link copy only after the clipboard answers (%s)",
+    async (result) => {
+      const error = vi.spyOn(toast, "error");
+      const clipboard = Promise.withResolvers<void>();
+      writeText.mockImplementation(() => clipboard.promise);
+      const linearApp = rowWith("needs_admin", null, ["copy"]);
+      const url = `https://auth.example/linear/approve#${"C".repeat(42)}A`;
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { writeText },
+      });
+      const { server } = await show(
+        {
+          ...ADDED,
+          app: { linearApp },
+          onAppAction: () => ({
+            linearApp: rowWith("waiting_admin", null, ["copy", "cancel"]),
+            adminLink: { url, expiresAt: "2099-12-26T12:00:00.000Z" },
+          }),
+        },
+        EDITABLE,
+      );
+      await screen.findByText("Needs a Linear admin · Acme");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Copy link for an admin" }),
+      );
+      await screen.findByRole("button", { name: "Copy link again" });
+      expect(opsOf(server, "linear-app.change")).toMatchObject([
+        { action: "copy" },
+      ]);
+      expect(writeText).toHaveBeenCalledWith(url);
+      expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+      if (result === "confirmed") {
+        clipboard.resolve();
+        await screen.findByRole("button", { name: "Copied" });
+      } else {
+        clipboard.reject(new Error("clipboard denied"));
+        await waitFor(() =>
+          expect(error).toHaveBeenCalledWith(
+            "Couldn't copy the link. Try again.",
+          ),
+        );
+        expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+      }
+    },
+  );
 
   it.each([
     {
@@ -1065,17 +1203,22 @@ describe("Linear’s app states", () => {
         EDITABLE,
       );
       const panel = await openPanel(userEvent.setup());
-      const checkHearing = () => {
+      const checkHearing = (posts: number) => {
         expect(
           within(panel).getByRole("button", { name: "Teams Engineering" }),
         ).toBeTruthy();
         expect(rowsOf(panel)).toEqual([
-          "EngineeringIssue triage · 12 todayAll comments",
+          `EngineeringIssue triage · ${posts} todayAll comments`,
           `${ISSUE.name}Its own thread${label}`,
           "Everywhere elseReviewer · Mentions and replies",
         ]);
       };
-      checkHearing();
+      checkHearing(12);
+      if (!server.state.places) throw new Error("Expected Linear places");
+      server.state.places = {
+        ...server.state.places,
+        places: [{ ...ENGINEERING, posts: { count: 13, more: false } }],
+      };
       server.state.linearApp = linearApp("Code reviewer");
       act(() =>
         runnerHost.emitSystemResumed({
@@ -1084,7 +1227,8 @@ describe("Linear’s app states", () => {
         }),
       );
       await screen.findByText("@Code reviewer · all comments in Engineering");
-      checkHearing();
+      await waitFor(() => checkHearing(13));
+      expect(opsOf(server, "places.update")).toEqual([]);
       expect(opsOf(server, "mentions.update")).toEqual([]);
     },
   );

@@ -19,7 +19,7 @@ import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-c
 import {
   EVERYWHERE,
   INSTALLED,
-  linearApp,
+  linearAppNone,
   linearServer,
 } from "@/components/task-bots/bot-channels/__tests__/linear-test-fixtures";
 import {
@@ -40,7 +40,6 @@ vi.mock(
   }),
 );
 
-/** One approval brings the bots and the tools. */
 const NOT_CONNECTED: LinearState = {
   status: "disconnected",
   reason: null,
@@ -51,7 +50,7 @@ const NOT_CONNECTED: LinearState = {
 function connectLinear({ state }: Server): void {
   state.descriptors = [INSTALLED];
   state.mentions = [EVERYWHERE];
-  state.linearApp = linearApp("Reviewer");
+  state.linearApp = linearAppNone();
 }
 
 /** What the server says once the person has approved in the browser. */
@@ -87,23 +86,31 @@ async function connectAndGoBack(end: LinearState) {
       return wireEnvelope(call, approved(end), WIRE_PHASE_ID);
     },
   });
+  const visit = vi.fn((provider: string) => {
+    expect(provider).toBe("linear");
+    return render(mounted.visiting, { wrapper: harness.Wrapper });
+  });
   render(
     <HarnessTree
       queryClient={harness.queryClient}
       server={server}
-      options={{ ...EDITABLE, onConnect: () => undefined }}
+      options={{ ...EDITABLE, onConnect: visit }}
       runnerHost={harness.runnerHost}
     />,
   );
-  await screen.findByRole("button", { name: "Add to Linear" });
-  const visit = render(mounted.visiting, { wrapper: harness.Wrapper });
+  await user.click(
+    await screen.findByRole("button", { name: "Add to Linear" }),
+  );
+  expect(visit).toHaveBeenCalledTimes(1);
   const press = await screen.findByRole("button", {
     name: "Continue in browser",
   });
   await waitFor(() => expect(press).toHaveProperty("disabled", false));
   await user.click(press);
   await waitFor(() => expect(runtime.opened).toHaveLength(1));
-  visit.unmount();
+  const [opened] = visit.mock.results;
+  if (opened.type !== "return") throw new Error("Missing Linear visit");
+  opened.value.unmount();
 
   const attemptId = wire.prepares()[0]?.attemptId;
   if (typeof attemptId !== "string") throw new Error("no attempt prepared");
@@ -113,32 +120,35 @@ async function connectAndGoBack(end: LinearState) {
       "redeem",
     ),
   );
-  return { server, harness };
+  async function addBot() {
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(opsOf(server, "linear-app.connect")).toEqual([]);
+    expect(opsOf(server, "linear-app.change")).toEqual([]);
+    await user.click(
+      await screen.findByRole("button", { name: "Add to Linear" }),
+    );
+    await screen.findByRole("button", { name: "More for Linear" });
+    expect(opsOf(server, "linear-app.connect")).toHaveLength(1);
+    expect(visit).toHaveBeenCalledTimes(1);
+  }
+  return { server, harness, addBot };
 }
 
-const row = () =>
-  screen.findByRole("button", { name: "More for Linear" }, { timeout: 5_000 });
-
 describe("a Linear Connect started from a bot's Channels", () => {
-  it("turns the tile into the bot's row when it ends after Back", async () => {
-    const { server } = await connectAndGoBack(LINEAR_CONNECTED);
-
-    await row();
-    expect(screen.queryByRole("button", { name: "Add to Linear" })).toBeNull();
-    expect(opsOf(server, "linear-app.connect")).toEqual([]);
-    expect(opsOf(server, "linear-app.get")).not.toEqual([]);
+  it("requires Add after Back and service approval", async () => {
+    const { addBot } = await connectAndGoBack(LINEAR_CONNECTED);
+    await addBot();
   });
 
-  it("keeps the tile while an admin is needed, and turns on a return after the approval", async () => {
-    const { server, harness } = await connectAndGoBack(LINEAR_ADMIN_NEEDED);
+  it("requires Add on returning after a Linear admin approves", async () => {
+    const { server, harness, addBot } =
+      await connectAndGoBack(LINEAR_ADMIN_NEEDED);
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
     await screen.findByRole("button", { name: "Add to Linear" });
     connectLinear(server);
-
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
-
-    await row();
+    await addBot();
   });
 });

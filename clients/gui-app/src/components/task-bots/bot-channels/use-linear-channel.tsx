@@ -12,7 +12,7 @@ export function linearChannel(args: LinearChannelArgs): LinearChannel | null {
   const { app, sandboxRemoved, disabled } = args;
   const { query, busy, allowed, press } = app;
   const { data } = query;
-  if (data === undefined) {
+  if (data === undefined || query.isError) {
     if (!query.isError || !isBotConnectorOutage(query.error)) return null;
     return {
       provider: "linear",
