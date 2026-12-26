@@ -5,6 +5,7 @@
  */
 import { Button } from "@/components/ui/button";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
+import { commGraphIsShown } from "@/lib/comm-graph/comm-graph-transport";
 import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldFeed,
@@ -20,7 +21,9 @@ export interface CommGraphNoticeProps {
 export function CommGraphNotice(props: CommGraphNoticeProps) {
   const { epicId, held } = props;
   const asked = useCommGraphCursor(epicId);
-  const text = noticeText(held.state, asked);
+  // A feed that is `ready` for another position has yet to load this one.
+  const isBehind = held.state === "ready" && !commGraphIsShown(held, asked);
+  const text = noticeText(isBehind ? "loading" : held.state, asked);
   return (
     // Between the corners both canvases keep their controls in. The region stays
     // mounted, so a screen reader hears the line change.

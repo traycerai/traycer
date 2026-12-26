@@ -54,7 +54,10 @@ import {
   commGraphUpperBoundIndex,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
+import {
+  compareCommGraphSortKeys,
+  type CommGraphEvent,
+} from "@/lib/comm-graph/comm-graph-events";
 import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldFeed,
@@ -369,13 +372,27 @@ export function commGraphMoveToFraction(
  * message's own once that is held. Until then it stays the constant.
  */
 export function commGraphKnownPlace(
-  rows: CommGraphHeldRows,
+  rows: Pick<CommGraphHeldFeed, "events" | "older">,
   asked: CommGraphTimeCursor | null,
 ): CommGraphTimeCursor | null {
   if (asked !== COMM_GRAPH_FIRST_POSITION || rows.older === "more")
     return asked;
   const first = rows.events.at(0);
   return first === undefined ? asked : commGraphCursorForEvent(first);
+}
+
+/**
+ * Whether what is drawn is the position asked for. The feed's own `ready` is
+ * about the position it last heard of, and `asked` can already be another one.
+ */
+export function commGraphIsShown(
+  held: Pick<CommGraphHeldFeed, "events" | "older" | "position" | "state">,
+  asked: CommGraphTimeCursor | null,
+): boolean {
+  if (held.state !== "ready") return false;
+  const place = commGraphKnownPlace(held, asked);
+  if (place === null || held.position === null) return place === held.position;
+  return compareCommGraphSortKeys(place, held.position) === 0;
 }
 
 /**

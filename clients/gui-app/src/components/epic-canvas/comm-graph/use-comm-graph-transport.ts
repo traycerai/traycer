@@ -24,6 +24,7 @@ import {
 } from "@/lib/comm-graph/held-feed";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import {
+  commGraphIsShown,
   commGraphKnownPlace,
   commGraphPlaybackPace,
   commGraphStep,
@@ -97,7 +98,8 @@ export function useCommGraphTransport(
   // Play waits while the cursor's messages load or the next one is not held,
   // and goes on by itself once it can.
   const canPlayOn =
-    held.state === "ready" && commGraphStep(held, cursor, 1) !== "unheld";
+    commGraphIsShown(held, cursor) &&
+    commGraphStep(held, cursor, 1) !== "unheld";
 
   // The playback timer must not restart every time a live frame lands, so the
   // rows it reads are reached through a ref and kept out of the effect's

@@ -49,7 +49,11 @@ import {
   commGraphRowsAround,
   type CommGraphPulse,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import { useCommGraphPlaying } from "@/stores/epics/comm-graph-timeline-store";
+import { commGraphIsShown } from "@/lib/comm-graph/comm-graph-transport";
+import {
+  useCommGraphCursor,
+  useCommGraphPlaying,
+} from "@/stores/epics/comm-graph-timeline-store";
 
 /**
  * How long an arrival pulse stays lit in live mode. Playback pulses are anchored
@@ -119,15 +123,13 @@ interface CommGraphProjectedAgents {
 /** Tile-side derivations: the graph at the held position, plus its pulse. */
 export function useCommGraphTimelineProjection(
   epicId: string,
-  held: Pick<
-    CommGraphHeldFeed,
-    "events" | "lastArrival" | "position" | "state"
-  >,
+  held: CommGraphHeldFeed,
   agents: CommGraphProjectedAgents,
 ): CommGraphTimelineProjection {
-  const { events, lastArrival, position, state } = held;
+  const { events, lastArrival, position } = held;
   const { namedOnlyIds, nodes } = agents;
   const playing = useCommGraphPlaying(epicId);
+  const isShown = commGraphIsShown(held, useCommGraphCursor(epicId));
 
   const { after, end, start } = useMemo(() => {
     const around = commGraphRowsAround(events, position);
@@ -205,7 +207,7 @@ export function useCommGraphTimelineProjection(
   // messages; retaining the held row only keeps the graph's as-of projection in
   // place.
   const heldPulseEvent = (() => {
-    if (position === null || !playing || state !== "ready") return null;
+    if (position === null || !playing || !isShown) return null;
     if (asOfEvents.length === 0) return null;
     const last = asOfEvents[asOfEvents.length - 1];
     return commGraphCursorMatchesEvent(position, last) ? last : null;

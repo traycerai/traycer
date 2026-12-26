@@ -1,4 +1,4 @@
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { useCommGraphTimelineProjection } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
@@ -426,7 +426,9 @@ describe("useCommGraphTimelineProjection", () => {
   });
 
   it("lights the held row while playing, and nothing while play waits", () => {
-    useCommGraphTimelineStore.getState().setPlaying(EPIC, true);
+    const store = useCommGraphTimelineStore.getState();
+    store.setPlaying(EPIC, true);
+    store.setCursor(EPIC, commGraphCursorForEvent(EVENTS[1]));
     const ready = heldFeedOf({
       events: EVENTS,
       position: commGraphCursorForEvent(EVENTS[1]),
@@ -443,6 +445,14 @@ describe("useCommGraphTimelineProjection", () => {
 
     view.rerender(ready);
     expect(view.result.current.pulse).toEqual(lit);
+
+    // Asked for another position, which this ready feed has yet to draw.
+    act(() =>
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, commGraphCursorForEvent(EVENTS[0])),
+    );
+    expect(view.result.current.pulse).toBeNull();
   });
 
   describe("creating messages", () => {

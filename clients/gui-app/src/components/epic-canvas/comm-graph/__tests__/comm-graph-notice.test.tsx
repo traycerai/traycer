@@ -62,6 +62,24 @@ describe("CommGraphNotice", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("says it is loading a place a ready feed has yet to draw", () => {
+    const drawn = {
+      timestamp: new Date(2024, 0, 1, 9, 5).getTime(),
+      hostId: "host-a",
+      id: 1,
+    };
+    const next = {
+      timestamp: new Date(2024, 0, 1, 14, 32).getTime(),
+      hostId: "host-a",
+      id: 2,
+    };
+    const held = heldFeedOf({ position: drawn });
+    expect(noticeFor(held, next)).toBe("Loading messages around 14:32");
+
+    cleanup();
+    expect(noticeFor({ ...held, position: next }, next)).toBe("");
+  });
+
   it("offers to try again after a failure", () => {
     const retry = vi.fn();
     noticeFor(heldFeedOf({ state: "failed", retry }), null);

@@ -9,10 +9,14 @@
  * many lives in a loop whose only observable output is where the cursor landed.
  */
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
-import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
+import {
+  commGraphKnownPlace,
+  commGraphPlaybackPace,
+} from "@/lib/comm-graph/comm-graph-transport";
 import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldFeed,
@@ -23,6 +27,7 @@ import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
   readCommGraphTimelineEpicState,
   reconcilePrunedCommGraphTimelineRows,
+  useCommGraphCursor,
   useCommGraphTimelineStore,
 } from "@/stores/epics/comm-graph-timeline-store";
 
@@ -99,11 +104,25 @@ function playAt(speed: number) {
   return rendered;
 }
 
+/**
+ * The hook over `feed`, with what is drawn following the asked position as soon
+ * as that names a message.
+ */
+function useTransportAsDrawn(feed: CommGraphHeldFeed) {
+  const cursor = useCommGraphCursor(EPIC);
+  const held = useMemo(() => {
+    const place = commGraphKnownPlace(feed, cursor);
+    return {
+      ...feed,
+      position: place === COMM_GRAPH_FIRST_POSITION ? feed.position : place,
+    };
+  }, [cursor, feed]);
+  return useCommGraphTransport(EPIC, held);
+}
+
 /** The hook over `held`, which `rerender` replaces. */
 function mountTransport(held: CommGraphHeldFeed) {
-  return renderHook((feed) => useCommGraphTransport(EPIC, feed), {
-    initialProps: held,
-  });
+  return renderHook(useTransportAsDrawn, { initialProps: held });
 }
 
 /** One tick at this speed, whatever length the pace says that is. */
@@ -378,6 +397,24 @@ describe("comm-graph playback over a held part of the messages", () => {
     act(() => result.current.stepForward());
 
     expect(cursorId()).toBe(5);
+  });
+
+  it("waits under a ready feed until it draws the asked position", () => {
+    const drawn = heldFeedOf({ events: EVENTS, position: at(3) });
+    const { result, rerender } = renderHook(
+      (feed) => useCommGraphTransport(EPIC, feed),
+      { initialProps: drawn },
+    );
+    act(() => result.current.moveTo(at(5)));
+    act(() => result.current.togglePlay());
+
+    tick(1, 4);
+    expect(cursorId()).toBe(5);
+    expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(true);
+
+    rerender({ ...drawn, position: at(5) });
+    tick(1, 1);
+    expect(cursorId()).toBe(6);
   });
 
   it("returns onto the newest message and stays held there", () => {
