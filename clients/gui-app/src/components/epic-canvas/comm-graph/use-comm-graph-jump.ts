@@ -4,8 +4,10 @@
  * Two steps, always in this order: open (or focus) the owning agent's tile,
  * then - only for a GUI anchor - park a transcript jump for that one tile. The
  * jump is parked rather than called because the tile may not be mounted yet at
- * the moment of the click. An open that gives no tile parks nothing: the jump
- * would wait for a visit the person never asked for.
+ * the moment of the click. A copy shown inside the chat's own tab has no id the
+ * opener knows, so that jump goes to the chat on the copy's computer. An open
+ * that gives no tile parks nothing: the jump would wait for a visit the person
+ * never asked for.
  *
  * Each end of a row is decided by where its own agent opens. The computer a
  * message came from has no say: the chat can have moved off it since.
@@ -52,8 +54,8 @@ import {
   type CommGraphJumpTarget,
 } from "@/lib/comm-graph/comm-graph-jump";
 import {
+  chatPlaceOf,
   openableRefForAgent,
-  readingHostIdOf,
   useReadingHosts,
   type CommGraphRouteTask,
 } from "./comm-graph-chat-route";
@@ -120,6 +122,7 @@ export function useCommGraphJump(
   const session = useMaybeOpenEpicHandle();
   const sessionHostId = useEpicSessionHostId() ?? UNKNOWN_HOST_PLACEHOLDER;
   const requestTileJump = useChatTranscriptJumpStore((s) => s.requestTileJump);
+  const requestJump = useChatTranscriptJumpStore((s) => s.requestJump);
   const task = useMemo<CommGraphRouteTask>(
     () => ({ epicId, sessionHostId, directory, session }),
     [directory, epicId, session, sessionHostId],
@@ -212,11 +215,11 @@ export function useCommGraphJump(
         tileIntent(node, { epicId }, "explicit", "direct_ui"),
         "user",
       );
-      const readingHostId = readingHostIdOf(agent, task);
+      const at = chatPlaceOf(agent, task);
       if (
         place === null ||
-        readingHostId === null ||
-        !availableHostIds.has(readingHostId)
+        at === null ||
+        !availableHostIds.has(at.readingHostId)
       ) {
         return;
       }
@@ -226,12 +229,18 @@ export function useCommGraphJump(
       ) {
         return;
       }
+      // A chat's own tab shows a copy as a tile inside it, with an id of its own.
+      if (node.type === "chat" && at.copyOf !== null) {
+        requestJump(at.hostId, agent.id, place);
+        return;
+      }
       requestTileJump(node.hostId, agent.id, placement.instanceId, place);
     },
     [
       availableHostIds,
       epicId,
       openTileReportingPlacement,
+      requestJump,
       requestTileJump,
       task,
     ],

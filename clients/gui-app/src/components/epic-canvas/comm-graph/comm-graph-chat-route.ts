@@ -13,6 +13,7 @@ import {
   chatOpenPlace,
   cloudChatOpensLive,
   makeChatOpenTileRef,
+  type ChatOpenPlace,
   type ChatOpenTileInput,
 } from "@/lib/chats/chat-open-tile-ref";
 import {
@@ -89,16 +90,24 @@ function chatOpenInput(
 }
 
 /**
- * The computer an agent's chat is read from once its tab is open, as things
- * stand now. `null` for a chat whose record names no computer.
+ * Where an agent's chat opens, as things stand now. `null` for a chat whose
+ * record names no computer.
  */
-export function readingHostIdOf(
+export function chatPlaceOf(
+  agent: CommGraphAgentNode,
+  task: CommGraphRouteTask,
+): ChatOpenPlace | null {
+  return agent.hostId === null
+    ? null
+    : chatOpenPlace(chatOpenInput(agent, agent.hostId, task));
+}
+
+/** The computer an agent's chat is read from once its tab is open. */
+function readingHostIdOf(
   agent: CommGraphAgentNode,
   task: CommGraphRouteTask,
 ): string | null {
-  return agent.hostId === null
-    ? null
-    : chatOpenPlace(chatOpenInput(agent, agent.hostId, task)).readingHostId;
+  return chatPlaceOf(agent, task)?.readingHostId ?? null;
 }
 
 /**

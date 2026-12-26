@@ -110,6 +110,10 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
@@ -185,6 +189,13 @@ function listedRow(
 }
 
 beforeEach(() => {
+  installHostConnectionRegistrySource({
+    directory: {
+      findById: hostDirectory.findById,
+      onDirectoryChanged: hostDirectory.onChange,
+    },
+    leases: null,
+  });
   harness.install(
     { title: "Epic", artifactRecords: [], chats: LISTED_ROWS },
     "owner",
@@ -194,6 +205,7 @@ beforeEach(() => {
 afterEach(() => {
   harness.teardown();
   cleanup();
+  resetHostConnectionRegistryForTest();
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
   hovered.clear();
   tileNavigation.openTileReportingPlacement.mockReset();

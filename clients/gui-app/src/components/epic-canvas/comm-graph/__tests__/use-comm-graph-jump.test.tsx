@@ -628,7 +628,7 @@ describe("the links of a row", () => {
     expect(otherEnd()).not.toBe(null);
   });
 
-  it("scrolls a listed agent's chat whose record names an owner while its computer is off, in a build without a pool", () => {
+  it("scrolls the copy inside a listed agent's own tab, found by the copy's computer, while the chat's is off in a build without a pool", () => {
     reach(SESSION_HOST_ID, "dialable");
     const store = renderRow(MOVED_LISTED, WAYS[1].event);
     act(() => {
@@ -640,7 +640,12 @@ describe("the links of a row", () => {
     click("Open Moved and scroll to this message");
 
     expect(onlyTile()).toMatchObject({ type: "chat", hostId: AGENT_HOST_ID });
-    expectOpenedTabSentTo("message");
+    expect(jumpSenders.requestJump).toHaveBeenCalledExactlyOnceWith(
+      SESSION_HOST_ID,
+      MOVED_ID,
+      { kind: "message", messageId: "message-1" },
+    );
+    expect(jumpSenders.requestTileJump).not.toHaveBeenCalled();
   });
 
   it("scrolls a listed agent's chat with a published head while its computer is away, in a build with a pool", () => {
