@@ -89,7 +89,7 @@ describe("the measured fallback", () => {
 
   it("flips under a region with nothing above it", () => {
     const node = region(column(), { x: 100, y: 0, width: 60, height: 20 });
-    chip?.show({ label: "Home tab", node, placement: "above" });
+    chip?.show({ label: "Minimap", node, placement: "above" });
 
     expect(chipElement().style.top).toBe("26px");
   });

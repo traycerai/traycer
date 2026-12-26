@@ -284,8 +284,6 @@ function SessionTabSpecimen(): ReactNode {
  * rather than counting them as covered.
  */
 const NO_CANVAS_NODE: Readonly<Partial<Record<RegionId, string>>> = {
-  homeTab:
-    "at the top placement this fixture's header is a specimen with no tab strip; the real Home is measured in the side-strip variants, where the real SideTabStrip draws it",
   tracyTab:
     "Tracy's row needs a signed-in person, whom only the account variants have",
   usageLimits:
@@ -613,16 +611,8 @@ const VARIANT_SNAPSHOT: LayoutSnapshot = {
   },
 };
 
-/**
- * Back to the variant's layout. Beside a side strip Home is shown, so the
- * strip's top block carries every control it can; the shipped default hides
- * it, and at the top the fixture's header specimen has no Home to show.
- */
 function resetLayout(): void {
   useLayoutStore.getState().replaceAll(VARIANT_SNAPSHOT);
-  if (VARIANT.tabs !== "top") {
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "shown" });
-  }
   // The three readings the strip's resource tile has to fit.
   if (VARIANT.readings !== "none") {
     useLayoutStore.getState().setRegionValues("resourceMonitor", {

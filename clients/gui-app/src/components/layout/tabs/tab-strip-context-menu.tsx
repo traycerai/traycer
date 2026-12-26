@@ -695,12 +695,12 @@ function CloseTabsAfterMenuItem(props: { readonly tab: HeaderTab }): ReactNode {
 
 /**
  * Where the task tabs sit - Top, Left or Right - as one radio group headed
- * "Tabs", shared by a task tab's menu and Home's.
+ * "Tabs", shared by a task tab's menu and Tracy's.
  *
  * It reads the STORED placement, not the effective one, because it describes
  * the layout rather than this window. The write is a recorded gesture: a plain
  * layout write at rest, and one Undo step that Discard takes back while the
- * layout editor is open. In a session only Home's menu can open, because the
+ * layout editor is open. In a session only Tracy's menu can open, because the
  * edit firewall swallows a right-click on a task tab, which is not a region.
  * The caller draws the separators around it.
  */
@@ -729,12 +729,12 @@ function TabStripPlacementMenuItems(): ReactNode {
 }
 
 /**
- * The right-click menu of Home and of Tracy: the row's own layout verbs, the
+ * The right-click menu of Tracy: the row's own layout verbs, the
  * tabs' placement, then the way into the layout editor on that row - the
  * region menu every other piece of chrome has, with the placement group added.
  */
 export function FixedTabContextMenu(props: {
-  readonly regionId: "homeTab" | "tracyTab";
+  readonly regionId: "tracyTab";
   readonly children: ReactNode;
 }): ReactNode {
   return (

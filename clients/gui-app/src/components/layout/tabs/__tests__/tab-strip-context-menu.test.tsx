@@ -69,7 +69,7 @@ vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
   },
 }));
 
-// Home's layout verbs and its "Customize layout..." item navigate; nothing
+// Tracy's layout verbs and its "Customize layout..." item navigate; nothing
 // here follows them, but the hook needs a router to be called.
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -870,7 +870,7 @@ describe("the Tabs placement radio group", () => {
     expect(useLayoutEditorStore.getState().history.past).toHaveLength(0);
   });
 
-  it("in a session, the firewall swallows the task tab's menu and Home's menu writes one undo step", async () => {
+  it("in a session, the firewall swallows the task tab's menu and Tracy's menu writes one undo step", async () => {
     useLayoutStore.setState({
       ...DEFAULT_LAYOUT_SNAPSHOT,
       arrangement: {
@@ -907,9 +907,9 @@ describe("the Tabs placement radio group", () => {
             onSetTaskPinned={() => undefined}
           />
         </ContextMenu>
-        <FixedTabContextMenu regionId="homeTab">
-          <button type="button" data-layout-region="homeTab">
-            Home
+        <FixedTabContextMenu regionId="tracyTab">
+          <button type="button" data-layout-region="tracyTab">
+            Tracy
           </button>
         </FixedTabContextMenu>
       </div>,
@@ -925,9 +925,9 @@ describe("the Tabs placement radio group", () => {
       fireEvent.contextMenu(screen.getByText("Task tab"));
       expect(screen.queryByTestId("tab-strip-placement-left")).toBeNull();
 
-      // Home is a region with a trigger, so its menu opens and its write is a
+      // Tracy is a region with a trigger, so its menu opens and its write is a
       // recorded gesture that Discard takes back.
-      fireEvent.contextMenu(screen.getByText("Home"));
+      fireEvent.contextMenu(screen.getByText("Tracy"));
       fireEvent.click(await screen.findByTestId("tab-strip-placement-left"));
 
       expect(placement()).toBe("left");
@@ -941,21 +941,21 @@ describe("the Tabs placement radio group", () => {
     }
   });
 
-  it("is on Home's menu between its layout verbs and Customize layout", async () => {
+  it("is on Tracy's menu between its layout verbs and Customize layout", async () => {
     useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     renderWithQueryClient(
-      <FixedTabContextMenu regionId="homeTab">
-        <button type="button">Home</button>
+      <FixedTabContextMenu regionId="tracyTab">
+        <button type="button">Tracy</button>
       </FixedTabContextMenu>,
     );
 
-    fireEvent.contextMenu(screen.getByRole("button", { name: "Home" }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Tracy" }));
 
     const left = await screen.findByTestId("tab-strip-placement-left");
     const verb = document.querySelector(
-      '[data-testid^="layout-quick-verb-homeTab-"]',
+      '[data-testid^="layout-quick-verb-tracyTab-"]',
     );
-    if (verb === null) throw new Error("Home's menu has no layout verb");
+    if (verb === null) throw new Error("Tracy's menu has no layout verb");
     const customize = screen.getByTestId("customize-layout-menu-item");
     expect(
       verb.compareDocumentPosition(left) & Node.DOCUMENT_POSITION_FOLLOWING,

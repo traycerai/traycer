@@ -118,7 +118,6 @@ const ROUTE_TEMPLATE_LABELS: Readonly<
   "/draft/new": "New task draft",
   "/draft/$draftId": "Task draft",
   "/sample-workspace": "Sample workspace",
-  "/home": "Home",
   "/onboarding": "Onboarding",
   "/settings": "Settings",
   "/settings/": "Settings",

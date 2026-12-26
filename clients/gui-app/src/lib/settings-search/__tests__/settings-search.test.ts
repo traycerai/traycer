@@ -465,7 +465,6 @@ describe("settings search", () => {
       // the landing finds that region's row.
       expect(regionsFor("minimap", DESKTOP)).toContain("minimap");
       expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
-      expect(regionsFor("home tab", DESKTOP)).toContain("homeTab");
       expect(regionsFor("microphone", DESKTOP)).toContain("mic");
       for (const query of ["call", "phone", "voice", "talk"]) {
         expect(regionsFor(query, DESKTOP), query).toContain("call");

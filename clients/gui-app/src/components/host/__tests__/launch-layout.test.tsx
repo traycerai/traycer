@@ -143,7 +143,7 @@ it("only reports settled geometry changes and reports again after a rebind", () 
     folded: true,
     width: 400,
   });
-  state.pathname = "/home";
+  state.pathname = "/epics";
   view.rerender(<LaunchPanelReporter />);
   expect(state.report).toHaveBeenLastCalledWith(2, null);
 });

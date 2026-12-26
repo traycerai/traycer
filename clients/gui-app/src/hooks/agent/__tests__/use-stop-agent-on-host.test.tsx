@@ -21,13 +21,13 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import type { RequestOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys } from "@/lib/query-keys";
-import { useFocusStopAgent } from "@/hooks/home-focus/use-focus-stop-agent-mutation";
+import { useStopAgentOnHost } from "@/hooks/agent/use-stop-agent-on-host";
 
 type StopAgentRequest = RequestOfMethod<HostRpcRegistry, "agent.stop">;
 
 /**
- * `useFocusStopAgent` resolves a per-call client from the host directory
- * rather than binding one client for the whole hook (Home lists every task on
+ * `useStopAgentOnHost` resolves a per-call client from the host directory
+ * rather than binding one client for the whole hook (a move can involve multiple hosts on
  * the account, so two rows can name different machines). It is exercised
  * against a REAL `HostClient` wired to a `MockHostMessenger`, the same shape
  * `use-managed-command-stop-all.test.tsx` uses for the identical
@@ -118,10 +118,10 @@ afterEach(() => {
   hostClient.dispose();
 });
 
-describe("useFocusStopAgent", () => {
+describe("useStopAgentOnHost", () => {
   it("a named hostId consults the directory and dials that entry's client - the invalidation targets the NAMED host", async () => {
     findByIdMock.mockReturnValue(hostB);
-    const { result } = renderHook(() => useFocusStopAgent(), { wrapper });
+    const { result } = renderHook(() => useStopAgentOnHost(), { wrapper });
 
     act(() => {
       result.current.mutate({
@@ -144,7 +144,7 @@ describe("useFocusStopAgent", () => {
   });
 
   it("hostId: null uses the following client without ever consulting the directory", async () => {
-    const { result } = renderHook(() => useFocusStopAgent(), { wrapper });
+    const { result } = renderHook(() => useStopAgentOnHost(), { wrapper });
 
     act(() => {
       result.current.mutate({
@@ -170,7 +170,7 @@ describe("useFocusStopAgent", () => {
 
   it("a named hostId the directory cannot resolve rejects rather than silently falling back to the following client", async () => {
     findByIdMock.mockReturnValue(null);
-    const { result } = renderHook(() => useFocusStopAgent(), { wrapper });
+    const { result } = renderHook(() => useStopAgentOnHost(), { wrapper });
 
     act(() => {
       result.current.mutate({
@@ -196,7 +196,7 @@ describe("useFocusStopAgent", () => {
       resolvePromise = resolve;
     });
 
-    const { result, rerender } = renderHook(() => useFocusStopAgent(), {
+    const { result, rerender } = renderHook(() => useStopAgentOnHost(), {
       wrapper,
     });
 

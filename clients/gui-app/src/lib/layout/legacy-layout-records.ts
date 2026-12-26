@@ -19,7 +19,6 @@ export { MISSING_LAYOUT_VERSION } from "@/lib/persist/layout-record-versions";
 
 const LEGACY_FIELDS = {
   settings: [
-    "homeTabEnabled",
     "chatTurnMinimapSide",
     "contextIndicatorStyle",
     "pinContextUsageBreakdown",

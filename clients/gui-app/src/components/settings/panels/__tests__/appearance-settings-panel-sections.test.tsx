@@ -213,7 +213,7 @@ const TABS = [
     line: "Presets and each part of the window",
     sections: [
       ["Layout presets", "How much shows at once"],
-      ["Task tabs", "Where tabs\u00a0sit, Home tab"],
+      ["Task tabs", "Where tabs\u00a0sit"],
       ["Sidebar", "Side, panels, their order"],
       ["Conversation", "Width, minimap, message details"],
       ["Agent", "When a bot’s message stands out"],

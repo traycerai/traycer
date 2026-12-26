@@ -59,7 +59,7 @@ const censusRows: ReadonlyArray<{
         evidence: "onSetPinned(item.epicId, !item.isPinned);",
       },
       {
-        name: "Home Current tasks Pin",
+        name: "Start Page Current tasks Pin",
         source: "src/components/home/current-tasks-section.tsx",
         evidence: "fromPinnedList(item) ? pinnedPeerId : listPeerId,",
       },

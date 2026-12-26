@@ -786,7 +786,7 @@ test.describe("the canvas at the top placement", () => {
 
 /**
  * The regions the sample scene draws, in the order the assertions walk them.
- * The four it does not draw (`homeTab`, `tracyTab`, `usageLimits`,
+ * The three it does not draw (`tracyTab`, `usageLimits`,
  * `resourceMonitor`)
  * are shell chrome the app column draws outside the sample tab, which this
  * fixture has no host for. `railArtifacts`, `railBrowsers` and
