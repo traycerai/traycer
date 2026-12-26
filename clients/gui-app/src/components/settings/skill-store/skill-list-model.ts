@@ -225,7 +225,17 @@ export function sourceKey(
   if (row.skill === null) return TRAYCER_SOURCE;
   if (!ownedHere(environment, row.owner))
     return `team:${row.owner.environmentId ?? ""}`;
-  return row.source === null ? "here" : `repository:${row.source.label}`;
+  return row.source === null
+    ? "here"
+    : `repository:${sourceRepositoryName(row.source)}`;
+}
+
+/** The repository a skill comes from, with its folder where only that is followed or imported from: two of one repository are two sources. */
+export function sourceRepositoryName({
+  label,
+  subpath,
+}: ListedSkillSource): string {
+  return subpath === "" ? label : `${label}/${subpath}`;
 }
 
 /**

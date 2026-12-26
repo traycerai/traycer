@@ -19,6 +19,7 @@ import {
   placeKey,
   rowMatches,
   sourceKey,
+  sourceRepositoryName,
   whoKeys,
   type ListPlace,
   type ListRow,
@@ -163,7 +164,11 @@ export function sourceValue(
     return { key, label: row.owner.name ?? "A team", mark: { kind: "team" } };
   return row.source === null
     ? MADE_HERE
-    : { key, label: row.source.label, mark: { kind: "repository" } };
+    : {
+        key,
+        label: sourceRepositoryName(row.source),
+        mark: { kind: "repository" },
+      };
 }
 
 export const MADE_HERE: ColumnValue = {
