@@ -1,5 +1,6 @@
 import { surfaceGroupLabel } from "@/components/layout-editor/regions/region-grammar";
 import {
+  type SettingsAvailabilityContext,
   alwaysAvailable,
   isDesktopLayoutRowAvailable,
   isLayoutEditorAvailable,
@@ -81,8 +82,9 @@ export const LAYOUT_MEMBERS = {
     label: surfaceGroupLabel("topBar"),
     description: null,
     breadcrumb: null,
-    availableWhen: alwaysAvailable,
-    keywords: ["tabs", "home", "top bar", "title bar"],
+    availableWhen: (context: SettingsAvailabilityContext) =>
+      isDesktopLayoutRowAvailable(context) || context.tracyOn,
+    keywords: ["tabs", "top bar", "title bar"],
   },
   /**
    * Where the task tabs sit: a surface-level row, because the tab strip is not

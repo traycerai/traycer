@@ -16,18 +16,11 @@ export const TAB_KIND_SPLIT_ELIGIBILITY = {
   draft: "eligible",
   history: "eligible",
   settings: "eligible",
-  home: "ineligible",
   "sample-workspace": "ineligible",
 } as const satisfies Record<HeaderTabKind, "eligible" | "ineligible">;
 
 /**
  * Runtime guard for persisted layout sanitization.
- *
- * `home` is registered like every other kind, but it has no strip presence:
- * `validRef` in `layout.ts` refuses a `home` ref outright. Registration here
- * is what makes `isRegisteredTabKind("home")` true, so that refusal is the
- * thing keeping a hand-edited payload from injecting a second Home into the
- * strip.
  */
 export function isRegisteredTabKind(kind: string): kind is HeaderTabKind {
   return Object.hasOwn(TAB_KIND_SPLIT_ELIGIBILITY, kind);

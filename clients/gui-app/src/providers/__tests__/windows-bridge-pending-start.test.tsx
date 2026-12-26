@@ -86,7 +86,6 @@ import {
   flushDesktopTabsPersistence,
   hasPendingDesktopTabsWrite,
 } from "@/stores/tabs/desktop-tabs-persistence";
-import { isHomeTabEnabled, useLayoutStore } from "@/stores/layout/layout-store";
 import {
   EMPTY_LANDING_DRAFT_CONTENT,
   sameJsonContent,
@@ -671,7 +670,6 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
   const queryClient = new QueryClient();
   const authBefore = useAuthStore.getState();
   const accountBindingBefore = preferenceStorage.boundAccountPreferences();
-  const homeTabWasEnabled = isHomeTabEnabled();
   let windowFile: DesktopStateStore | null = null;
   let stopAccounts: (() => void) | null = null;
   let stopClearFence: (() => void) | null = null;
@@ -712,9 +710,6 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
       for (const deliver of delayedAdmissions.splice(0)) deliver();
       main.bridge.holdCleared = false;
       main.bridge.releaseCleared();
-      useLayoutStore.getState().setRegionValues("homeTab", {
-        shown: homeTabWasEnabled ? "shown" : "hidden",
-      });
       try {
         await main.service.recoverLegacy().catch(() => undefined);
         await main.service.flush();
@@ -953,7 +948,6 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
     if (options.seedNeutralSettingsBeforeBootstrap === true)
       tabCommandCoordinator.restoreHydratedLayout(neutralSettingsLayout(false));
     stopTarget = registerNewTaskTarget({ navigate: router.navigate });
-    useLayoutStore.getState().setRegionValues("homeTab", { shown: "hidden" });
     const historyEntries: Array<{
       readonly action: string;
       readonly pathname: string;
@@ -1005,7 +999,6 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
     if (holdInstall)
       expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
     else expectInstalledAdmission(main, readable, facts);
-    expect(isHomeTabEnabled()).toBe(false);
     expect(router.state.location.pathname).toBe("/draft/new");
     expectSettledStartLayout(options, legacyDraftId);
 

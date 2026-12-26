@@ -418,7 +418,7 @@ describe("settings search", () => {
     );
   });
 
-  it("lands wallpaper-effect vocabulary on the Start page group, not the Customization page", () => {
+  it("lands wallpaper-effect vocabulary on the Start page group, not the Appearance page", () => {
     // These rows contribute to the Start page group. They used to contribute
     // to the page, so a search opened Appearance on Themes, where none of
     // them is.
@@ -465,7 +465,6 @@ describe("settings search", () => {
       // the landing finds that region's row.
       expect(regionsFor("minimap", DESKTOP)).toContain("minimap");
       expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
-      expect(regionsFor("home tab", DESKTOP)).toContain("homeTab");
       expect(regionsFor("microphone", DESKTOP)).toContain("mic");
       for (const query of ["call", "phone", "voice", "talk"]) {
         expect(regionsFor(query, DESKTOP), query).toContain("call");
@@ -510,8 +509,8 @@ describe("settings search", () => {
       expect(regionsFor("access", MOBILE)).not.toContain("access");
     });
 
-    it("finds the page by appearance, a word its name does not carry", () => {
-      expect(labelsFor("appearance", DESKTOP)).toContain("Customization");
+    it("finds the Appearance page by its previous name", () => {
+      expect(labelsFor("customization", DESKTOP)).toContain("Appearance");
     });
 
     it("answers layout with Layout presets, before the rows that share the word", () => {

@@ -205,7 +205,7 @@ describe("mobile back navigation over a plain history", () => {
   // The step every phone journey ends with and no case above takes: back to
   // HOME. The suites here hop between two tabs, so they never land on the
   // landing path - which is resolved by a different branch entirely, and is the
-  // one a user reaches by opening one thing from Home and swiping back.
+  // one a user reaches by opening one thing from the start page and swiping back.
   it("returns to the landing surface on a back step out of the first tab", async () => {
     const { history, router } = buildRouter();
     render(<RouterProvider router={router} />);
@@ -238,15 +238,10 @@ describe("mobile back navigation over a plain history", () => {
     await waitFor(() => {
       expect(focusedKind()).toBe("draft");
     });
-    // Home is not the absence of a tab: a populated strip always has exactly
-    // one active item, and on this shell Home IS the landing draft surface.
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });
 
-  // The hazard of activating on every step: each press could stack another
-  // Home. The landing draft is named rather than minted, so the second press
-  // re-activates the one that exists.
-  it("re-activates the one Home rather than stacking a draft per step", async () => {
+  it("reuses the same draft on repeated back steps", async () => {
     const { history, router } = buildRouter();
     render(<RouterProvider router={router} />);
     await waitFor(() => {
@@ -269,10 +264,11 @@ describe("mobile back navigation over a plain history", () => {
     await waitFor(() => {
       expect(focusedKind()).toBe("draft");
     });
-    const firstHome = selectHostFocusedRef(useTabsStore.getState())?.id ?? null;
-    expect(firstHome).not.toBeNull();
+    const firstDraft =
+      selectHostFocusedRef(useTabsStore.getState())?.id ?? null;
+    expect(firstDraft).not.toBeNull();
 
-    // Forward into Settings, then back to Home a second time.
+    // Forward into Settings, then back to the start page a second time.
     await act(async () => {
       goForward({ history });
       await Promise.resolve();
@@ -288,7 +284,7 @@ describe("mobile back navigation over a plain history", () => {
       expect(focusedKind()).toBe("draft");
     });
 
-    expect(selectHostFocusedRef(useTabsStore.getState())?.id).toBe(firstHome);
+    expect(selectHostFocusedRef(useTabsStore.getState())?.id).toBe(firstDraft);
     expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
   });
 

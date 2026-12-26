@@ -35,7 +35,6 @@ import { SurfaceAreaRows } from "@/components/layout-editor/inspector/rows/surfa
 import { SortableList } from "@/components/layout-editor/inspector/sortable-list";
 import { useSortableRowPadding } from "@/components/layout-editor/inspector/sortable-row-padding";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
-import { HOME_TAB_PHONE_HINT } from "@/components/layout-editor/regions/top-bar-regions";
 import {
   LAYOUT_REGION_LIST,
   regionFacts,
@@ -120,7 +119,6 @@ export function SurfaceSection(props: {
     props;
   const context = useLayoutFormContext();
   const values = context.values;
-  const narrow = context.shell.phoneLayout;
   const footerGateId = useId();
   const footerGated = surface === "statusBar" && footerOff(context);
 
@@ -135,10 +133,7 @@ export function SurfaceSection(props: {
     const regionId = asRegionId(id);
     if (regionId === null) return BARE_ROW;
     const changed = regionRowChanged(snapshot, regionId);
-    const hint =
-      narrow && regionId === "homeTab"
-        ? HOME_TAB_PHONE_HINT
-        : regionFacts(regionId).hint;
+    const hint = regionFacts(regionId).hint;
     // A disclosure only where opening it shows something: the region's own
     // detail rows, or its presence rule (G6).
     const discloses =

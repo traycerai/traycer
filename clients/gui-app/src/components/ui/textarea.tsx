@@ -24,7 +24,7 @@ const textareaVariants = cva(
         // one long line.
         line: "min-h-8 resize-none overflow-hidden px-2.5 py-1.25 text-ui wrap-anywhere md:text-ui-sm",
         /**
-         * The CODE type scale, which tracks the user's Customization ▸ Code
+         * The CODE type scale, which tracks the user's Appearance ▸ Code
          * font size (`--text-code-sm` is `var(--code-font-size, 12px)`).
          *
          * For a long-form mono DOCUMENT - a policy the user writes and reads

@@ -29,7 +29,7 @@ export type LandingPanelCoverages = LandingPaneAnchorState["panelCoverage"];
  *   rendered (`draftJoinPane`).
  * - Settings paints `--background`, with its rail (the sidebar's fill) down
  *   its left edge.
- * - Home and History paint nothing of their own and show their sheet's canvas.
+ * - History paints nothing of its own and shows its sheet's canvas.
  * - The session tab never joins; its arm keeps the switch total, so a new
  *   kind has to say what its surface paints.
  *
@@ -60,7 +60,6 @@ export function surfaceJoinPane(
       return draftJoinPane(landing.get(tab.id) ?? null, edge);
     case "settings":
       return edge === "left" ? "panel" : "surface";
-    case "home":
     case "history":
     case "sample-workspace":
       return "canvas";

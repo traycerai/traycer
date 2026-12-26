@@ -274,7 +274,7 @@ const buttonVariants = cva(
         // the always-visible actions button a page row wears on a coarse
         // pointer, a 30px circle.
         "icon-round": "size-7.5 rounded-full",
-        // The vertical strip's nav controls (Notifications, All tasks, Home), as a
+        // The vertical strip's nav controls (Notifications, All tasks), as a
         // Button: `nav-tile` is the collapsed rail's 32px tile, `nav-row` the
         // expanded strip's 32px row. The row's padding is 1px short of the
         // nav row's 8px because the base's transparent border sits inside the

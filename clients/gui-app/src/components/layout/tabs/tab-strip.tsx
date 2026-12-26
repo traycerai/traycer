@@ -32,9 +32,7 @@ import { navigateToTabIntent } from "@/lib/tab-navigation";
 import { TabItem } from "@/components/layout/tabs/tab-strip-item";
 import { SplitTabItem } from "@/components/layout/tabs/split-tab-item";
 import { TabStripNewButton } from "@/components/layout/tabs/tab-strip-new-button";
-import { HomeStripSlot } from "@/components/layout/tabs/tab-strip-home-item";
 import { TracyStripSlot } from "@/components/layout/tabs/tab-strip-tracy-item";
-import { useHomeTabDrawn } from "@/components/layout/tabs/use-home-tab-drawn";
 import {
   useTabStripController,
   type TaskPinDispatch,
@@ -56,14 +54,8 @@ import { useJoinGlowStore } from "./join-glow";
 export function TabStrip() {
   const hasHydrated = useWindowsBridgeHydrated();
   const persistedStripCount = useTabsStore((s) => s.stripOrder.length);
-  const homeTabEnabled = useHomeTabDrawn();
   if (!hasHydrated) {
-    return (
-      <TabStripSkeleton
-        count={persistedStripCount}
-        reserveHome={homeTabEnabled}
-      />
-    );
+    return <TabStripSkeleton count={persistedStripCount} />;
   }
   return <TabStripBody />;
 }
@@ -188,15 +180,6 @@ function TabStripBody() {
         data-join-glow={joinGlowing ? "" : undefined}
         className="group/strip relative flex min-w-0 flex-1 items-end"
       >
-        {/* Outside the scrollable list and before it: Home and Tracy are fixed,
-            so they must not scroll away with the task tabs, and no drop lands
-            on them. */}
-        {controller.homeTabDrawn ? (
-          <HomeStripSlot
-            isActive={controller.homeIsActive}
-            onActivate={controller.onHomeTab}
-          />
-        ) : null}
         {controller.tracy === null ? null : (
           <TracyStripSlot entry={controller.tracy} />
         )}
@@ -210,9 +193,7 @@ function TabStripBody() {
             />
           ) : null}
           {/* The task tabs are non-editable chrome and dim while a layout
-              session is live (4.2). The marker is on the scroller rather
-              than on the strip root, which is an ancestor of the Home
-              item's region.
+              session is live (4.2).
 
               The `-members` spelling dims each tab rather than the
               scroller's own box, because one of those tabs is the

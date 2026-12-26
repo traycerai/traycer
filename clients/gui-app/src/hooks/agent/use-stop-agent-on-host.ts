@@ -23,11 +23,11 @@ import { agentMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 /** What `onMutate` captured at SEND time. The host a response is filed against
  * must be the one the request went out on, never the one the client happens to
  * address when it lands. */
-interface FocusStopAgentContext {
+interface StopAgentOnHostContext {
   readonly hostId: string | null;
 }
 
-export interface FocusStopAgentInput {
+interface StopAgentOnHostInput {
   /** The agent's own host, or `null` to send on whichever host this window is
    * addressing. */
   readonly hostId: string | null;
@@ -40,7 +40,7 @@ export interface FocusStopAgentInput {
  * `agent.stop`, aimed at the AGENT's host rather than at whichever host the
  * window happens to be addressing.
  *
- * `useAgentStop` takes one caller-supplied client for a fixed host. Home lists
+ * `useAgentStop` takes one caller-supplied client for a fixed host. Task moves can involve
  * tasks across hosts, so each stop request must name its own destination.
  *
  * So the client is resolved per call from the host directory, the same shape
@@ -51,14 +51,14 @@ export interface FocusStopAgentInput {
  * agents are running - scoped to the host captured in `onMutate`, so a host
  * switch mid-flight cannot invalidate the wrong machine's cache.
  */
-export function useFocusStopAgent(): UseMutationResult<
+export function useStopAgentOnHost(): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "agent.stop">,
   HostRpcError,
-  FocusStopAgentInput,
+  StopAgentOnHostInput,
   // `| undefined` because TanStack types the context as absent until `onMutate`
   // has run - a callback firing before it (an `onError` from the boundary
   // itself) legitimately has none.
-  FocusStopAgentContext | undefined
+  StopAgentOnHostContext | undefined
 > {
   const followingClient = useHostClient();
   const directory = useHostDirectory();
@@ -67,7 +67,7 @@ export function useFocusStopAgent(): UseMutationResult<
   return useMutation(
     withHostMutationLifecycleBoundary("agent.stop", {
       mutationKey: agentMutationKeys.stop(),
-      mutationFn: (variables: FocusStopAgentInput) =>
+      mutationFn: (variables: StopAgentOnHostInput) =>
         withHostRpcErrorBoundary("agent.stop", () => {
           // `null` follows this window's own client - that is what an agent
           // with no recorded host gets, and what the row's `stoppable` already
@@ -90,13 +90,13 @@ export function useFocusStopAgent(): UseMutationResult<
         }),
       // Invalidate the host that received the stop even if the serving
       // computer changes before the reply.
-      onMutate: (variables: FocusStopAgentInput): FocusStopAgentContext => ({
+      onMutate: (variables: StopAgentOnHostInput): StopAgentOnHostContext => ({
         hostId: variables.hostId ?? followingClient.getActiveHostId() ?? null,
       }),
       onSuccess: (
         _data,
-        _variables: FocusStopAgentInput,
-        context: FocusStopAgentContext | undefined,
+        _variables: StopAgentOnHostInput,
+        context: StopAgentOnHostContext | undefined,
       ) => {
         const hostId = context?.hostId ?? null;
         if (hostId === null) return;
