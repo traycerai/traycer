@@ -167,10 +167,10 @@ export interface SpeechScheduler {
    * the detector it was heard through), while the items themselves stay queued,
    * now under no delegation (the old session's ids mean nothing to the new
    * one). A text not read through yet goes again before what follows it, from
-   * the start of the sentence its sound had reached, unless the person had cut
-   * it short; the first time, that costs it no attempt. What the person said
-   * and the old voice did not acknowledge is owed a line. Appends wait for
-   * `setReady(true)`.
+   * the start of the sentence its sound had reached, or whole where no detector
+   * told the sound, unless the person had cut it short; the first time, that
+   * costs it no attempt. What the person said and nothing has acknowledged is
+   * owed a line. Appends wait for `setReady(true)`.
    */
   handoff(): void;
   activity(): SpeechActivity;
@@ -223,12 +223,15 @@ export const ACK_TIMEOUT_MS = 4_000;
 /** The least time an append's words are awaited in the output transcript. */
 export const CONFIRM_WINDOW_MS = 8_000;
 export const MAX_DELIVERY_ATTEMPTS = 3;
-/**
- * The least a letter of a text sounds. With one hangover of the detector's for
- * its quiet edges, 381 of the probe's 383 whole readings took that long; the
- * other two had lost their endings.
- */
+/** The least a letter of a text sounds, but for its quiet edges. */
 const LEAST_SOUND_MS_PER_LETTER = 45;
+/**
+ * The most of a text's least sound that its quiet edges can take, so that no
+ * text counts as said on a moment's sound. With it 372 of the probe's 383 whole
+ * readings took their least; two had lost their endings, and nine were lines of
+ * a few words.
+ */
+const QUIET_EDGES_MOST = 1 / 3;
 /**
  * How far the transcript is taken to run ahead of the sound where a reading was
  * cut off. With this and {@link LEAST_SOUND_MS_PER_LETTER} none of 21,000 cuts
@@ -361,7 +364,7 @@ export function createSpeechScheduler(
   let levelDetection = false;
   /** Runs when the text in flight is next to be judged, should nothing else happen. */
   let inFlightTimer: unknown = null;
-  /** When the person was last heard, if since the last line handed over for them. */
+  /** When the person was last heard. */
   let heardAt: number | null = null;
   /**
    * The voice may have to be given a line for what the person said: they spoke
@@ -495,17 +498,10 @@ export function createSpeechScheduler(
       ? Math.max(0, deps.now() - soundBeganAt - SPEAKING_HANGOVER_MS)
       : 0;
 
-  const isMeasured = (current: InFlight): boolean =>
-    levelDetection && !current.unwatched;
-
-  /** The voice's sound since the append; with no detector, its words stand in for it. */
-  const soundOf = (current: InFlight): Sound => {
-    const { arrivals, wordsAt, soundAt, soundMs } = current;
-    if (!isMeasured(current)) {
-      const began = arrivals.at(0)?.at;
-      if (began === undefined || wordsAt === null) return NO_SOUND;
-      return { ms: wordsAt - began, endedAt: wordsAt };
-    }
+  /** The voice's sound since the append; `null` where no detector tells it. */
+  const soundOf = (current: InFlight): Sound | null => {
+    const { soundAt, soundMs, unwatched } = current;
+    if (!levelDetection || unwatched) return null;
     const levelUntil = outputLevelPlaying ? deps.now() : soundAt;
     if (levelUntil === null) return NO_SOUND;
     return {
@@ -516,7 +512,7 @@ export function createSpeechScheduler(
 
   /** The sound a text spoken over is judged by; `null` where its transcript will do. */
   const soundInDoubt = (current: InFlight): Sound | null =>
-    current.interrupted && isMeasured(current) ? soundOf(current) : null;
+    current.interrupted ? soundOf(current) : null;
 
   /** Whether the text was said to its last word, and not only transcribed to it. */
   const isSaidThrough = (current: InFlight): boolean => {
@@ -592,9 +588,10 @@ export function createSpeechScheduler(
     const { queued, text, interrupted } = current;
     const sound = soundOf(current);
     const sounded = hasSounded(current, sound);
-    // The voice's own line may hold words of the text, and reads none.
-    const read = sounded ? wordsSounded(current, sound) : 0;
-    const isOver = read === countSpokenWords(text.text);
+    // Without its sound no word of it is known to be said, nor where only the
+    // voice's own line sounded, which may hold words of the text.
+    const read = sounded && sound !== null ? wordsSounded(current, sound) : 0;
+    const isOver = read > 0 && read === countSpokenWords(text.text);
     if (sounded && (interrupted || isOver)) {
       finishText(current);
       return;
@@ -623,7 +620,6 @@ export function createSpeechScheduler(
       return;
     }
     lineOwed = false;
-    if (line !== null) heardAt = null;
     const next = line === null ? takeNext() : acknowledgementOf(line);
     if (next === null) return;
     const text = next.texts[0];
@@ -769,9 +765,9 @@ export function createSpeechScheduler(
     handoff() {
       ready = false;
       const current = takeInFlight();
-      // Without its line their words stay open, and so do they where the line
-      // was cut off before its last word.
-      if (heardAt !== null || current?.acknowledges === true) lineOwed = true;
+      // The next voice heard none of what is still open, whatever became of a
+      // line the last one was given for it.
+      lineOwed = true;
       if (current !== null && !current.withdrawn) cutOff(current);
       retireFacts();
       for (const entry of queue) {
@@ -903,6 +899,9 @@ function fromSentenceReached(text: SpokenText, read: number): SpokenText {
   return { ...text, text: left, confirmWords: wordsProving(left) };
 }
 
+/** Where a sentence ends, with the quotes and brackets that close with it. */
+const SENTENCE_BREAKS_RE =
+  /(?<=[.!?]["'”’)\]]*)\s+|(?<=[。！？][」』）]*)(?![」』）])\s*/gu;
 /** A title written short, whose full stop ends no sentence ("Dr. Patel"). */
 const SHORT_TITLE_RE = /\b(?:Dr|Mr|Mrs|Ms|Prof|St)\.$/u;
 
@@ -928,9 +927,10 @@ function wordsSounded(
   return reading.wordsRead();
 }
 
-/** The least the detector reports of a text said whole. */
+/** The least the detector reports of a text said whole; it misses the quiet edges. */
 function leastSoundMs(text: string): number {
-  return lettersOf(text) * LEAST_SOUND_MS_PER_LETTER - SPEAKING_HANGOVER_MS;
+  const least = lettersOf(text) * LEAST_SOUND_MS_PER_LETTER;
+  return least - Math.min(SPEAKING_HANGOVER_MS, least * QUIET_EDGES_MOST);
 }
 
 /** A refused text as it goes again: halved, in case the vendor found it too long. */
@@ -1538,12 +1538,10 @@ function weightOf(text: string): number {
 }
 
 /**
- * Where a sentence ends, after the quotes and brackets that close with it: a
- * full-width mark needs no space after it, as the scripts that use it put none.
+ * Where a sentence ends: a full-width mark needs no space after it, as the
+ * scripts that use it put none.
  */
-const SENTENCE_BREAK_RE =
-  /(?<=[.!?]["'”’)\]]*)\s+|(?<=[。！？][」』）]*)(?![」』）])\s*/u;
-const SENTENCE_BREAKS_RE = new RegExp(SENTENCE_BREAK_RE, "gu");
+const SENTENCE_BREAK_RE = /(?<=[.!?])\s+|(?<=[。！？])\s*/u;
 
 /**
  * Splits a long item at sentence ends into chunks that weigh at most

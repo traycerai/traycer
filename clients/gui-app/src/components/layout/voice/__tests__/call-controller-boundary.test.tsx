@@ -1022,4 +1022,27 @@ describe("a reading the person cuts short", () => {
     expect(appendedTexts()).toEqual(["Okay."]);
     expect(sent()).toEqual([FIRST, SECOND]);
   });
+
+  it("keeps a later request apart from words a new voice acknowledged, the old one never having", async () => {
+    const held = "Wait, hold that.";
+    await readingStarts();
+    speak(held);
+    await advance(ASKED_LINE_UNSAID_MS);
+    expect(appendedTexts()).toEqual([QUEUE, "Okay."]);
+    // The line's time runs out unsaid.
+    await advance(ASKED_LINE_UNSAID_MS);
+    const old = events();
+
+    act(() => old.onClosed("connection"));
+    await settle();
+    expect(events()).not.toBe(old);
+    await advance(ASKED_LINE_UNSAID_MS);
+    expect(appendedTexts()).toEqual(["Okay."]);
+    voiceSays("Okay.");
+    await advance(LATE_WORD_WAIT_MS);
+    expect(sent()).toEqual([held]);
+    await run([{ person: "Check the logs." }, { voice: "Okay." }]);
+
+    expect(sent()).toEqual([held, "Check the logs."]);
+  });
 });

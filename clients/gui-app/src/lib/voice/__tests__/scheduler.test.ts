@@ -19,6 +19,7 @@ import {
   type SpeechPriority,
   type SpeechScheduler,
 } from "../scheduler";
+import { SPEAKING_HANGOVER_MS } from "../audio-level";
 
 interface Timer {
   readonly handle: number;
@@ -1226,6 +1227,7 @@ describe("a handoff during a reading", () => {
   it.each([
     {
       sound: "its words came before any of its sound",
+      watched: true,
       play: (): void => {
         scheduler.noteOutputTranscript(`${BUILT} Every`);
         scheduler.noteOutputLevel(true);
@@ -1234,6 +1236,7 @@ describe("a handoff during a reading", () => {
     },
     {
       sound: "only the voice's own line sounded before its words",
+      watched: true,
       play: (): void => {
         scheduler.noteOutputTranscript("One moment.");
         scheduler.noteOutputLevel(true);
@@ -1242,13 +1245,60 @@ describe("a handoff during a reading", () => {
         scheduler.noteOutputTranscript(` ${BUILT} Every`);
       },
     },
-  ])("goes again from its start when $sound", ({ play }) => {
+    {
+      sound: "no detector heard any of it",
+      watched: false,
+      play: (): void => {
+        scheduler.noteOutputTranscript(`${BUILT} Every`);
+        clock.advance(2_000);
+        scheduler.noteOutputTranscript(" test");
+      },
+    },
+    {
+      sound: "the detector was lost during it",
+      watched: true,
+      play: (): void => {
+        scheduler.noteOutputTranscript(`${BUILT} Every`);
+        scheduler.noteOutputLevel(true);
+        clock.advance(1_000);
+        scheduler.setLevelDetection(false);
+        clock.advance(1_000);
+        scheduler.noteOutputTranscript(" test");
+      },
+    },
+    {
+      sound: "no detector can tell that its last word was said",
+      watched: false,
+      play: (): void => {
+        scheduler.noteOutputTranscript(`${BUILT} ${PASSED}`);
+        clock.advance(2_000);
+        scheduler.noteOutputTranscript(` ${ASKED}`);
+        clock.advance(500);
+      },
+    },
+  ])("goes again from its start when $sound", ({ watched, play }) => {
+    scheduler.setLevelDetection(watched);
     scheduler.enqueue(item("a", { text: REPORT }));
+    replyWaiting();
     play();
 
     replaceEngine();
-
     expect(appended.map((entry) => entry.text)).toEqual([REPORT, REPORT]);
+    readLast();
+
+    expectOnlyTheReplyAfter(REPORT, REPORT);
+  });
+
+  it("goes again when it has no word that could tell how far it was said", () => {
+    const text = "& + %";
+    scheduler.enqueue(item("a", { text }));
+    scheduler.noteOutputTranscript("Amp");
+    scheduler.noteOutputLevel(true);
+    clock.advance(800);
+
+    replaceEngine();
+
+    expect(appended.map((entry) => entry.text)).toEqual([text, text]);
   });
 
   it("follows what was left of a text with the item's next chunk, then the next item", () => {
@@ -1374,6 +1424,32 @@ describe("words that come slowly or late", () => {
         JAPANESE,
         "reply b",
       ]);
+    },
+  );
+
+  it.each([
+    { detector: "with", watched: true },
+    { detector: "without", watched: false },
+  ])(
+    "hands a Thai text over once while it is read for longer than its estimate, $detector a level detector",
+    ({ watched }) => {
+      const thai = "ภาษาไทยเขียนติดกันโดยไม่เว้นวรรค".repeat(20).slice(0, 500);
+      const starts = Array.from({ length: 50 }, (_, index) => index * 10);
+      expect(starts.length * 1_000).toBeGreaterThan(estimateSpeechMs(thai));
+      scheduler.setLevelDetection(watched);
+      scheduler.enqueue(item("a", { text: thai }));
+      replyWaiting();
+      if (watched) scheduler.noteOutputLevel(true);
+
+      for (const start of starts) {
+        clock.advance(1_000);
+        scheduler.noteOutputTranscript(thai.slice(start, start + 10));
+        expect(appended.map((entry) => entry.text)).toEqual([thai]);
+      }
+      if (watched) scheduler.noteOutputLevel(false);
+      clock.advance(OUTPUT_HANGOVER_WITHOUT_LEVEL_MS);
+
+      expect(appended.map((entry) => entry.text)).toEqual([thai, "reply b"]);
     },
   );
 
@@ -1810,6 +1886,39 @@ describe("the line owed for words said over a reading", () => {
     expectOnlyTheReplyAfter(first, LINE, second);
   });
 
+  it.each([
+    {
+      fate: "was never said",
+      retire: (): void => clock.advance(CONFIRM_WINDOW_MS),
+    },
+    {
+      fate: "was refused",
+      retire: (): void =>
+        scheduler.noteAppendRefused(`append-${appended.length}`),
+    },
+  ])(
+    "is asked of a new connection once, before a waiting reply, when the old one's $fate",
+    ({ retire }) => {
+      const text = "The invoice migration is ready.";
+      scheduler.enqueue(item("a", { text }));
+      voiceReads("The invoice");
+      scheduler.noteInputTranscript();
+      scheduler.noteOutputLevel(false);
+      clock.advance(READING_PAUSE_MS);
+      expect(appended.map((entry) => entry.text)).toEqual([text, LINE]);
+      retire();
+
+      scheduler.handoff();
+      scheduler.setLevelDetection(true);
+      replyWaiting();
+      scheduler.setReady(true);
+      expect(appended.map((entry) => entry.text)).toEqual([text, LINE, LINE]);
+      readLast();
+
+      expectOnlyTheReplyAfter(text, LINE, LINE);
+    },
+  );
+
   it("is not asked for again by speech over it, only by speech over a later reading", () => {
     /** The voice is some words into its text when the person speaks. */
     function speakOver(opening: string): void {
@@ -1837,6 +1946,37 @@ describe("the line owed for words said over a reading", () => {
       "reply b",
       LINE,
     ]);
+  });
+});
+
+describe("a short opening chunk the person speaks over", () => {
+  const OPENING = "Do not.";
+  const REST = `${"Bravo ".repeat(333).trim()}.`;
+
+  it.each([
+    {
+      outcome: "ends the item when too little of it sounded to have been said",
+      soundMs: 150,
+      next: "reply b",
+    },
+    {
+      outcome: "goes on with the item when it sounded long enough",
+      soundMs: 400,
+      next: REST,
+    },
+  ])("$outcome", ({ soundMs, next }) => {
+    scheduler.enqueue(item("a", { text: `${OPENING} ${REST}` }));
+    replyWaiting();
+    scheduler.noteOutputTranscript(OPENING);
+    scheduler.noteOutputLevel(true);
+    clock.advance(150);
+    scheduler.noteInputTranscript();
+    // The detector reports the end of a sound that much late.
+    clock.advance(soundMs - 150 + SPEAKING_HANGOVER_MS);
+    scheduler.noteOutputLevel(false);
+    clock.advance(READING_PAUSE_MS);
+
+    expect(appended.map((entry) => entry.text)).toEqual([OPENING, next]);
   });
 });
 
