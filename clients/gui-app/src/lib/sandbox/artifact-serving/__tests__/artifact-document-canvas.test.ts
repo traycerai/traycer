@@ -299,8 +299,9 @@ function runCanvasPage(markup: string): Page {
   const frames: FrameRequestCallback[] = [];
   window.requestAnimationFrame = (callback) => frames.push(callback);
   // jsdom has no layout, so a range has no rectangles.
-  Object.defineProperty(window.Range.prototype, "getClientRects", {
-    value: () => [],
+  Object.defineProperties(window.Range.prototype, {
+    getClientRects: { value: () => [] },
+    getBoundingClientRect: { value: () => new DOMRect() },
   });
   // jsdom has neither; the page's own bootstrap relies on both.
   Object.defineProperty(window, "CSS", {

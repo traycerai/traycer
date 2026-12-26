@@ -1076,6 +1076,8 @@ test.describe("a comment on what can no longer be found", () => {
       style: { display: "contents", visibility: "hidden" },
     },
     { as: "display: none", style: { display: "none" } },
+    // Collapsed where it is, with a box still.
+    { as: "transform: scale(0)", style: { transform: "scale(0)" } },
     {
       as: "display: contents with nothing in it",
       style: { display: "contents" },
