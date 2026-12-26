@@ -21,6 +21,11 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
+  createNotificationIndicatorsStore,
+  NotificationIndicatorsContext,
+} from "@/components/notifications/notification-indicator-context";
+import type { SurfaceNotificationIndicators } from "@/stores/notifications/notification-indicator-state";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
 import {
@@ -78,6 +83,26 @@ let client: HostClient<HostRpcRegistry>;
 let tabId = "";
 let current: TaskBotState = restState();
 let tooltipsSuppressed = true;
+let indicators: SurfaceNotificationIndicators = { epics: {}, chats: {} };
+
+/** The bot's host reports a reply from it that the person has not read. */
+function unreadReply(chatId: string): SurfaceNotificationIndicators {
+  const answer = {
+    epics: {},
+    chats: {
+      [chatId]: {
+        pendingApproval: false,
+        pendingInterview: false,
+        pendingFork: false,
+        unreadFailure: false,
+        unreadDone: true,
+        unreadCount: 0,
+        unreadWorthReading: true,
+      },
+    },
+  };
+  return { ...answer, byOriginHostId: { [HOST_ID]: answer } };
+}
 
 function restState(): TaskBotState {
   return {
@@ -157,9 +182,15 @@ let redraw: () => void = () => undefined;
 
 function renderRow(state: Partial<TaskBotState>): HTMLElement {
   current = stateFrom(state);
-  const view = render(<Panel />, { wrapper: Providers });
+  const store = createNotificationIndicatorsStore(indicators);
+  const panel = (): ReactNode => (
+    <NotificationIndicatorsContext value={store}>
+      <Panel />
+    </NotificationIndicatorsContext>
+  );
+  const view = render(panel(), { wrapper: Providers });
   redraw = () => {
-    view.rerender(<Panel />);
+    view.rerender(panel());
   };
   return screen.getByTestId("task-panel-bot-row");
 }
@@ -225,6 +256,7 @@ beforeEach(() => {
   client = spine.createRequester(mockLocalHostEntry);
   current = restState();
   tooltipsSuppressed = true;
+  indicators = { epics: {}, chats: {} };
 });
 
 afterEach(() => {
@@ -260,7 +292,7 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
   );
 
   it.each(COMBINATIONS)(
-    "%s, needs you %s, failed %s: says its word and the labels that hold, with no count",
+    "%s, needs you %s, failed %s: says its word, or no Idle beside a label, with no count",
     (activity, word, needsYou, failed) => {
       const row = renderRow({
         activity,
@@ -269,12 +301,15 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
         activeWorkers: activity === "idle" ? 0 : 3,
       });
 
-      const words = activityWord(row);
-      if (activity === "idle") {
+      if (activity === "idle" && (needsYou || failed)) {
+        expect(drawnByTestId(row, "bot-activity-word")).toHaveLength(0);
+        expect(drawnByTestId(row, "bot-activity-time")).toHaveLength(0);
+      } else if (activity === "idle") {
+        const words = activityWord(row);
         expect(words).toMatch(new RegExp(`^${word} · \\S`));
         expect(onlyDrawn(row, "bot-activity-word").textContent).toBe(word);
       } else {
-        expect(words).toBe(word);
+        expect(activityWord(row)).toBe(word);
         expect(drawnByTestId(row, "bot-activity-time")).toHaveLength(0);
       }
       const marks = within(row).getByTestId("bot-state-marks");
@@ -350,17 +385,11 @@ describe("a bot's resting words", () => {
     expect(activityWord(waiting)).toBe("Waiting");
   });
 
-  it("keeps the resting word and its time beside both labels", () => {
-    act(() => {
-      useThreadReadStore.setState({
-        byChatId: {
-          [BOT_ID]: { lastSeenAt: SEEN_AT },
-        },
-      });
-    });
+  it("keeps Replied and its time beside both labels", () => {
+    indicators = unreadReply(BOT_ID);
     const row = renderRow({ needsYou: "approval", failed: true });
 
-    expect(activityWord(row)).toMatch(/^Idle · \S+/);
+    expect(activityWord(row)).toMatch(/^Replied · \S+/);
     expect(within(row).getByTestId("bot-needs-you-label")).toBeTruthy();
     expect(onlyDrawn(row, "bot-failed-ping")).toBeTruthy();
   });

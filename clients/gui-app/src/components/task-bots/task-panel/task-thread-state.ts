@@ -72,6 +72,14 @@ export interface BotActivityParts {
   readonly detail: string | null;
 }
 
+/** Whether another mark already says all a resting "Idle" would. */
+export function idleIsSaid(
+  activity: BotActivityParts,
+  otherMark: boolean,
+): boolean {
+  return otherMark && activity.word === "Idle";
+}
+
 /**
  * A bot's activity on its row, in two parts: "Working" or "Waiting" while it
  * or anything under it works, else its resting word, "Replied" or "Idle",
