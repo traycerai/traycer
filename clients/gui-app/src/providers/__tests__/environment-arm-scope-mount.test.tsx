@@ -41,6 +41,8 @@ interface PoolEdge {
         }>;
       }
     | undefined;
+  /** The last read of the environments brought none. */
+  readonly listFailed: boolean;
 }
 
 const edge = vi.hoisted(() => {
@@ -49,6 +51,7 @@ const edge = vi.hoisted(() => {
     client: null,
     support: "unknown",
     environments: undefined,
+    listFailed: false,
   };
   return {
     read: () => value,
@@ -101,8 +104,14 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
   const { useSyncExternalStore } = await import("react");
   return {
     useEnvironmentListQuery: () => {
-      const { environments } = useSyncExternalStore(edge.subscribe, edge.read);
-      return { data: environments, isFetching: environments === undefined };
+      const { environments, listFailed } = useSyncExternalStore(
+        edge.subscribe,
+        edge.read,
+      );
+      return {
+        data: environments,
+        isFetching: environments === undefined && !listFailed,
+      };
     },
   };
 });
@@ -253,6 +262,7 @@ describe("a position held on a team environment's message", () => {
       client: null,
       support: "unknown",
       environments: undefined,
+      listFailed: false,
     });
     useAuthStore.getState().setSignedOut();
     __setCommGraphCloudSubscriptionOpenerForTests(null);
@@ -296,6 +306,21 @@ describe("a position held on a team environment's message", () => {
       act(() => useAuthStore.setState({ status: "signed-in" }));
       expect(cursor()).toEqual(ON_TEAM_ROW);
 
+      bringTeamRow(client);
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+      expect(app.positionId).toBe(TEAM_ROW.eventId);
+    },
+  );
+
+  it.each(ORDERS)(
+    "stays while the environment list cannot be read, with $order",
+    async ({ mountFirst }) => {
+      const { app, client } = await holdOnTeamRow(mountFirst);
+
+      change({ environments: undefined, listFailed: true });
+      expect(cursor()).toEqual(ON_TEAM_ROW);
+
+      change({ environments: TEAM_ENVIRONMENTS, listFailed: false });
       bringTeamRow(client);
       expect(cursor()).toEqual(ON_TEAM_ROW);
       expect(app.positionId).toBe(TEAM_ROW.eventId);

@@ -600,6 +600,21 @@ describe("the scrubber's own time readout", () => {
     expect(screen.queryByTestId("comm-graph-transport-cursor-time")).toBeNull();
   });
 
+  it("says the first event while it is held before every row it has", () => {
+    render(
+      <CommGraphTransportBar epicId={EPIC} events={[event(2), event(3)]} />,
+    );
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, commGraphCursorForEvent(event(1)));
+    });
+
+    const track = screen.getByTestId("comm-graph-transport-track");
+    expect(track.getAttribute("aria-valuenow")).toBe("0");
+    expect(track.getAttribute("aria-valuetext")).toBe("Event 1");
+  });
+
   it("gives a row that arrives late its place by time, and leaves the cursor on its message", () => {
     const held = [event(1), event(2), event(3), event(5), event(6)];
     const late = { ...event(9), timestamp: 2_500 };

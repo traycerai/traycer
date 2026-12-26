@@ -107,11 +107,13 @@ function PoolEnvironmentArmScope(): null {
     viewerId !== null &&
     ((hasTeams && environmentData === undefined && environments.isFetching) ||
       (scope !== null && chats === "unknown"));
+  // A list that could not be read leaves it as unknown which arms the graph has
+  // as one still on its way.
   const graphPending =
     viewerId !== null &&
     (!authorized ||
       client === null ||
-      (hasTeams && environmentData === undefined && environments.isFetching) ||
+      (hasTeams && environmentData === undefined) ||
       (scope !== null && graph === "unknown"));
   useEffect(() => {
     publishEnvironmentArmScope(scope, chatsPending, graphPending);

@@ -301,7 +301,7 @@ describe("stepping from before the first held row", () => {
         .getState()
         .setCursor(EPIC, { timestamp: 500, hostId: "host-a", id: 99 });
     });
-    expect(result.current.cursorIndex).toBe(-1);
+    expect(result.current.cursorIndex).toBe(0);
 
     act(() => result.current.stepForward());
 

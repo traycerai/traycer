@@ -102,8 +102,9 @@ export function useCommGraphTransport(
     eventsRef.current = events;
   }, [events]);
 
+  // Held before every row while history loads: the track has no place there.
   const cursorIndex = useMemo(
-    () => commGraphCursorIndex(events, cursor),
+    () => Math.max(commGraphCursorIndex(events, cursor), 0),
     [cursor, events],
   );
 
