@@ -1274,6 +1274,7 @@ function archivedBotSection(
         });
       for (const bot of archived) {
         const pinKey = `archived:${bot.chat.id}`;
+        section.focusChats.set(pinKey, bot.chat);
         section.restoreHosts.set(
           pinKey,
           bot.chat.hostId ?? input.sessionHostId,
@@ -1388,11 +1389,11 @@ function canFocusBotRow(
       candidate.focusChats.has(key) || candidate.restoreHosts.has(key),
   );
   const chat = section?.focusChats.get(key);
-  if (chat !== undefined)
-    return input.reportAvailable || !input.isSetAside(chat);
-  if (input.pendingRestores.has(key)) return false;
+  if (chat !== undefined && !input.isSetAside(chat)) return true;
   const host = section?.restoreHosts.get(key);
-  if (host === undefined) return true;
+  // A set-aside row offers Report, but an archived bot's only its Restore.
+  if (host === undefined) return chat === undefined || input.reportAvailable;
+  if (input.pendingRestores.has(key)) return false;
   return input.canEdit && input.restoreSupport.get(host) === true;
 }
 
@@ -1442,6 +1443,10 @@ function restoreTarget(hostId: string, chatId: string) {
  * then its archived agents, the reverse of Archive bot's order, so nothing
  * comes back without its bot. Its name wraps rather than truncates: the name
  * is how the person tells which bot to bring back.
+ *
+ * A press anywhere else on the row opens the bot as a live row does, still
+ * archived: it can be read as it is, and a message sent to it unarchives it.
+ * One set aside does not open.
  */
 function ArchivedBotRow(props: {
   readonly epicId: string;
@@ -1452,6 +1457,12 @@ function ArchivedBotRow(props: {
   const { epicId, sessionHostId, bot } = props;
   const hostId = bot.chat.hostId ?? sessionHostId;
   const canRestore = useCanRestoreChats(hostId);
+  const mobileTarget = use(MobileTileOpenTargetContext);
+  const opens = useChatRowPowers(bot.chat.id, bot.chat.hostId) !== "set-aside";
+  const inFront = useChatInFrontOnCanvas([
+    taskChatIdentity(bot.chat, sessionHostId),
+  ]);
+  const title = displayTitle(bot.chat.title, "bot");
   const archiveChats = useEpicArchiveChats();
   const restore = useMutation<void>({
     mutationKey: epicMutationKeys.restoreBot(),
@@ -1493,7 +1504,11 @@ function ArchivedBotRow(props: {
     <div
       data-testid="task-panel-archived-bot-row"
       data-chat-id={bot.chat.id}
-      className="flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5"
+      className={cn(
+        "relative flex min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5",
+        opens && "hover:bg-foreground/6",
+        inFront && "bg-foreground/6",
+      )}
     >
       <BotMascot
         chatId={bot.chat.id}
@@ -1502,32 +1517,48 @@ function ArchivedBotRow(props: {
         size="sm"
       />
       <div className="flex min-w-0 flex-1 flex-col gap-px">
-        <span className="text-ui-sm wrap-anywhere text-muted-foreground">
-          {displayTitle(bot.chat.title, "bot")}
-        </span>
+        {opens ? (
+          <button
+            type="button"
+            data-slot="task-panel-bot-open"
+            className="text-start text-ui-sm wrap-anywhere text-muted-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50"
+            onClick={() => {
+              openBotTab(epicId, bot.chat, sessionHostId, mobileTarget);
+            }}
+          >
+            {title}
+          </button>
+        ) : (
+          <span className="text-ui-sm wrap-anywhere text-muted-foreground">
+            {title}
+          </span>
+        )}
         <span className="truncate text-ui-xs text-muted-foreground">
           {threads === 1 ? "1 thread" : `${String(threads)} threads`}
         </span>
       </div>
       {canRestore ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={pending}
-          onClick={() => {
-            restore.mutate();
-          }}
-        >
-          Restore
-          {pending ? (
-            <AgentSpinningDots
-              className={undefined}
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
-        </Button>
+        // Over the name's row-wide press area, so it keeps its own press.
+        <span className="relative flex shrink-0">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={pending}
+            onClick={() => {
+              restore.mutate();
+            }}
+          >
+            Restore
+            {pending ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+              />
+            ) : null}
+          </Button>
+        </span>
       ) : null}
     </div>
   );
@@ -2334,8 +2365,9 @@ function TeammateBotThreadRow(props: {
 
 /**
  * An archived thread, listed under its bot while the panel shows what was
- * archived, drawn as an archived bot is: muted, and opening nothing. Its menu
- * is a thread's own (Unarchive and Delete among it).
+ * archived, drawn as an archived bot is: muted. It opens as a live thread's
+ * row does, still archived until a message is sent to it. Its menu is a
+ * thread's own (Unarchive and Delete among it).
  */
 function ArchivedThreadRow(props: {
   readonly epicId: string;
@@ -2347,6 +2379,10 @@ function ArchivedThreadRow(props: {
 }): ReactNode {
   const { thread } = props;
   const title = useThreadDisplayTitle(thread);
+  const mobileTarget = use(MobileTileOpenTargetContext);
+  const inFront = useChatInFrontOnCanvas([
+    taskChatIdentity(thread, props.sessionHostId),
+  ]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const menuRoom = useThreadRowMenuRoom(inDrawer);
   const powers = useChatRowPowers(thread.id, thread.hostId);
@@ -2384,10 +2420,19 @@ function ArchivedThreadRow(props: {
       displayTitle={title}
       className={threadElbowClass(props.first)}
     >
-      <div
+      <button
+        type="button"
         data-testid="task-panel-archived-thread-row"
         data-chat-id={thread.id}
-        className={cn(THREAD_ROW_BODY_CLASS, menuRoom, "text-muted-foreground")}
+        className={cn(
+          THREAD_ROW_BODY_CLASS,
+          menuRoom,
+          "text-muted-foreground hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
+          inFront && "bg-foreground/6",
+        )}
+        onClick={() => {
+          openThread(props.epicId, thread.id, mobileTarget);
+        }}
       >
         <ThreadMark className="size-3.5" />
         <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
@@ -2397,7 +2442,7 @@ function ArchivedThreadRow(props: {
           chatId={thread.id}
           hostId={thread.hostId}
         />
-      </div>
+      </button>
     </ManagedThreadRow>
   );
 }
