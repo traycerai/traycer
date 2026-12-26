@@ -706,7 +706,10 @@ export async function openProofScenario(
 ): Promise<ProofScenario> {
   const { name, hosts } = options;
   const statusSnapshot = (epoch: string) => {
-    const frame = poolStatusLaneSnapshot(epoch);
+    const frame = {
+      ...poolStatusLaneSnapshot(epoch),
+      artifactPair: "state1" as const,
+    };
     return options.cloudDurability === true
       ? { ...frame, durability: "cloud" as const }
       : frame;

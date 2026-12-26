@@ -132,7 +132,7 @@ async function openSeamAt(
     () => undefined,
   );
   const worker = await openRecordsWorkerWith(
-    { major: 2, statusMinor: 4, waitForRecordsLead: false },
+    { major: 2, statusMinor: 4, waitForRecordsLead: true },
     {
       hostId: place.hostId,
       projection: target.handlers,
@@ -224,7 +224,10 @@ async function openSeamAt(
   });
   handleHolder.current = handle;
   target.attach(handle.projection);
+  // The records stream opens only behind this epoch's status lead.
   worker.status.emitFrame(statusSnapshot(epoch, "state2Index1"), null);
+  await worker.settle();
+  openOn(worker.latest(RECORDS), 2, 0);
   worker.latest(RECORDS).emitFrame(stateSnapshot(epoch, "Title"), null);
   await worker.settle();
   await vi.waitFor(() => {

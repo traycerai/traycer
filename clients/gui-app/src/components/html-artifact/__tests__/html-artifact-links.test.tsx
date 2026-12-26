@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { cleanup, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -104,6 +105,7 @@ let openEpic: OpenedStoreForTest;
 
 function projectArtifacts(artifacts: readonly ArtifactProjection[]): void {
   openEpic.store.setState({
+    artifactRecordMode: WHOLE_LIST_MODE,
     artifacts: {
       byId: Object.fromEntries(
         artifacts.map((artifact) => [artifact.id, artifact]),
@@ -352,6 +354,54 @@ describe("HtmlArtifactLinks", () => {
     projectArtifacts([]);
     const open = mountFrame(IN_EPIC_TAB);
 
+    open(linkOn("../sibling/"));
+
+    expectToastOnly("Couldn't open link");
+  });
+
+  it.each([
+    { source: "a whole list", pair: "state1" as const, opens: true },
+    { source: "an index", pair: "state2Index1" as const, opens: false },
+  ])(
+    "opens from the list already drawn while the status of a task read as $source is held: $opens",
+    ({ pair, opens }) => {
+      openEpic.projection.apply(
+        { artifactRecordMode: { ...WHOLE_LIST_MODE, pair } },
+        1,
+      );
+      openEpic.projection.apply({ artifactRecordMode: null }, 1);
+      const open = mountFrame(IN_EPIC_TAB);
+
+      open(linkOn("../sibling/"));
+
+      if (opens) expectOpened("sibling");
+      else expectToastOnly("Loading artifacts…");
+    },
+  );
+
+  it.each([
+    { end: "its session ends", apply: () => openEpic.dispose() },
+    {
+      end: "access to it is lost",
+      apply: () => openEpic.projection.apply({ accessLost: true }, 1),
+    },
+    {
+      end: "it is deleted",
+      apply: () =>
+        openEpic.projection.apply(
+          {
+            epicDeleted: {
+              deletedByTraycerUserId: null,
+              deletedByDisplayName: null,
+            },
+          },
+          1,
+        ),
+    },
+  ])("opens nothing from a task's last list once $end", ({ apply }) => {
+    const open = mountFrame(IN_EPIC_TAB);
+
+    apply();
     open(linkOn("../sibling/"));
 
     expectToastOnly("Couldn't open link");

@@ -1,5 +1,5 @@
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
@@ -18,6 +18,7 @@ import {
   buildChatLinkPolicy,
   captureWorkspaceFileAuthority,
   firstEagerlyTrueIndex,
+  linkSessionEnded,
   openIndexedLinkArtifact,
   openResolvedArtifact,
   openResolvedWorkspaceTarget,
@@ -135,7 +136,7 @@ function resolveAndOpenArtifactRelativeHref(
   const { refs: fileCandidates, probes: fileProbes } =
     probeRelativeWorkspaceLinks(deps, link.path);
   const folderCandidatePath =
-    selfFolderChain === null
+    selfFolderChain === null || linkSessionEnded(deps.epicHandle)
       ? null
       : resolveArtifactRelativeLinkPath(epicId, selfFolderChain, link.path);
   const resolveHostId = deps.activeHostId;
@@ -332,7 +333,7 @@ export function useArtifactLinkOpener(args: {
 function useLinkSourceFolder(artifactId: string): LinkSourceFolder {
   const indexed = useArtifactIndexSession() !== null;
   const pin = useArtifactPin(indexed ? artifactId : null, "row");
-  const hasProjectedRows = useEpicStore(projectionHasArtifactRecords);
+  const hasProjectedRows = useEpicStore(projectionDisplaysArtifactRecords);
   const projected = useArtifactFolderChain(
     hasProjectedRows && !indexed ? artifactId : null,
   );
@@ -750,8 +751,12 @@ export function useArtifactTreeOnlyOpener(args: {
   const { openTile } = useEpicTileNavigation();
   return useCallback(
     (link: ArtifactPageLink): void => {
+      if (linkSessionEnded(epicHandle)) {
+        toast("Couldn't open link");
+        return;
+      }
       const state = epicHandle.store.getState();
-      if (!projectionHasArtifactRecords(state)) {
+      if (!projectionDisplaysArtifactRecords(state)) {
         toast("Loading artifacts…");
         return;
       }

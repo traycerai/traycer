@@ -14,13 +14,15 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { useLayoutEffect, type ReactNode } from "react";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import userEvent from "@testing-library/user-event";
 import { unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { ARTIFACT_SUBSCRIBE_IDENTITY_GUARD_MINOR } from "@traycer/protocol/host/epic/artifact-subscribe";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
-import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import {
   EpicLeftPanelHost,
   EpicLeftPanelLoneSection,
@@ -37,15 +39,11 @@ import {
   type PlanFrame,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
 import {
-  createIndexLaneRig,
+  createAttestedIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
-import {
-  EpicSessionContext,
-  handleHostIds,
-  handleStreamClients,
-} from "@/lib/registries/epic-session-registry";
+import { handleStreamClients } from "@/lib/registries/epic-session-registry";
 import { epicMutationKeys } from "@/lib/query-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -54,7 +52,6 @@ import { unstackRailPanel } from "@/lib/layout/layout-arrangement";
 import { DEFAULT_LAYOUT_SNAPSHOT } from "@/stores/layout/layout-store";
 import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
-import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 const toasts = vi.hoisted(() => ({ messages: [] as string[] }));
 const saves = vi.hoisted(() => ({
@@ -110,8 +107,8 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   };
 });
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => "host-test",
-  useDerivedEffectiveHostId: () => "host-test",
+  useEffectiveHostId: () => mockLocalHostEntry.hostId,
+  useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
 }));
 
 const EPIC_ID = "epic-bulk-export";
@@ -128,7 +125,6 @@ const NONE = {
 const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
 
 let rig: IndexLaneRig;
-let handle: OpenedStoreForTest | null = null;
 let stream: FakeIndexExportStreamClient;
 
 function entry(id: string, parentId: string | null): PlanFrame {
@@ -148,10 +144,17 @@ function isDisabled(element: HTMLElement): boolean {
   );
 }
 
+function ExportTask(props: { readonly children: ReactNode }): ReactNode {
+  const handle = useMaybeOpenEpicHandle();
+  useLayoutEffect(() => {
+    if (handle !== null) handleStreamClients.set(handle, stream.stream);
+  }, [handle]);
+  return handle === null ? null : props.children;
+}
+
 function renderPanel(): void {
-  if (handle === null) throw new Error("no store");
   render(
-    <EpicSessionContext.Provider value={handle}>
+    <ExportTask>
       <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
         <SidebarProvider>
           <TaskRailScope epicId={EPIC_ID} tabId={TAB_ID}>
@@ -159,15 +162,14 @@ function renderPanel(): void {
           </TaskRailScope>
         </SidebarProvider>
       </SnapshotLoadingProvider>
-    </EpicSessionContext.Provider>,
+    </ExportTask>,
     { wrapper: rig.Wrapper },
   );
 }
 
 function renderDrawer(): void {
-  if (handle === null) throw new Error("no store");
   render(
-    <EpicSessionContext.Provider value={handle}>
+    <ExportTask>
       <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
         <EpicLeftPanelLoneSection
           epicId={EPIC_ID}
@@ -175,7 +177,7 @@ function renderDrawer(): void {
           panelId="artifacts"
         />
       </SnapshotLoadingProvider>
-    </EpicSessionContext.Provider>,
+    </ExportTask>,
     { wrapper: rig.Wrapper },
   );
 }
@@ -193,7 +195,7 @@ async function openSelection(): Promise<void> {
 
 async function openMoreActions(): Promise<void> {
   fireEvent.pointerDown(
-    screen.getByRole("button", { name: "More artifact actions" }),
+    await screen.findByRole("button", { name: "More artifact actions" }),
     { button: 0, ctrlKey: false },
   );
   await screen.findByRole("menu");
@@ -266,7 +268,6 @@ beforeEach(() => {
   toasts.messages.length = 0;
   saves.blobs.length = 0;
   saves.names.length = 0;
-  handle = openSeededArtifactStore(EPIC_ID, [], null);
   useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
   usePanelHeaderMenuStore.setState(
@@ -277,24 +278,18 @@ beforeEach(() => {
     usePanelHeaderSearchStore.getInitialState(),
     true,
   );
-  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+  rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
   rig.lane.upsert([
     entryOf("a-1", { kind: "spec", title: "Spec one" }),
     entryOf("a-2", { kind: "spec", title: "Spec two" }),
     entryOf("a-3", { kind: "spec", title: "Spec three" }),
   ]);
   stream = createFakeIndexExportStreamClient();
-  const hostId = rig.questions.hostClient.getActiveHostId();
-  if (hostId === null) throw new Error("the fake computer has no id");
-  handleHostIds.set(handle, hostId);
-  handleStreamClients.set(handle, stream.stream);
   stream.serveBodies((body) => body.emitDoc(`Body of ${body.artifactId}`));
 });
 
 afterEach(() => {
   cleanup();
-  handle?.dispose();
-  handle = null;
   disposeIndexLaneRig();
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "bots");
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -327,7 +322,9 @@ describe("the Artifacts header's Export on the index lane", () => {
     });
     renderPanel();
     expect(
-      screen.getAllByRole("button", { name: /^Expand (Bots|Artifacts)$/u }),
+      await screen.findAllByRole("button", {
+        name: /^Expand (Bots|Artifacts)$/u,
+      }),
     ).toHaveLength(2);
 
     await openMoreActions();
@@ -509,6 +506,29 @@ describe("the Artifacts header's Export on the index lane", () => {
         ...useLeftPanelStore.getState().panelSectionCollapsedByPanelId,
       },
     }).toEqual(before);
+  });
+
+  it("keeps the bulk Export menu visible and fenced while the index is held", async () => {
+    await openSelection();
+    await select("a-1", "a-3");
+    await waitFor(() => expect(isDisabled(exportButton())).toBe(false));
+    fireEvent.keyDown(exportButton(), { key: "Enter" });
+    const item = await screen.findByTestId(
+      "epic-sidebar-export-selected-markdown",
+    );
+
+    act(() => rig.lane.setIndexConfirmed(false));
+
+    expect(isDisabled(exportButton())).toBe(true);
+    expect(screen.getByTestId("epic-sidebar-export-selected-markdown")).toBe(
+      item,
+    );
+    expect(isDisabled(item)).toBe(true);
+    fireEvent.click(item);
+    expect(stream.plans).toEqual([]);
+
+    act(() => rig.lane.setIndexConfirmed(true));
+    expect(isDisabled(item)).toBe(false);
   });
 
   it("exports two selected Markdown artifacts as one ZIP read from one plan, asking the computer nothing", async () => {

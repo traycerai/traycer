@@ -33,7 +33,7 @@ import {
 } from "@/components/epic-canvas/sidebar/indexed-bulk-delete-dialog";
 import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import {
-  createIndexLaneRig,
+  createAttestedIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
@@ -144,6 +144,7 @@ const LEGACY_COMPUTER = ["epic.deleteArtifact"];
 const selection = { current: true };
 const onClose = vi.fn<() => void>();
 const onDeletedSelection = vi.fn<() => void>();
+const onRootsEnded = vi.fn<(ended: ReadonlySet<string>) => void>();
 
 function selectionOf(
   ids: readonly string[],
@@ -173,6 +174,7 @@ function Harness(props: {
       selectionIsCurrent={() => selection.current}
       onClose={onClose}
       onDeletedSelection={onDeletedSelection}
+      onRootsEnded={onRootsEnded}
     />
   );
 }
@@ -238,10 +240,10 @@ beforeEach(() => {
   toasts.messages.length = 0;
   onClose.mockReset();
   onDeletedSelection.mockReset();
-  rig = createIndexLaneRig({
+  onRootsEnded.mockReset();
+  rig = createAttestedIndexLaneRig({
     epicId: EPIC_ID,
     tabId: TAB_ID,
-    lane: true,
   });
   vi.spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep").mockResolvedValue();
   selection.current = true;
@@ -674,15 +676,40 @@ describe("IndexedBulkDeleteDialog naming a single selected artifact", () => {
   });
 
   it("keeps Delete disabled while the pin has no answer", async () => {
-    rig.lane.setIndexConfirmed(false);
-    open(SINGLE, NO_HELD_TITLE);
+    function OnPublishedIndex(props: { readonly drawn: boolean }) {
+      const published = useArtifactIndexSession() !== null;
+      return props.drawn ? (
+        <Harness snapshot={SINGLE} readHeldTitle={NO_HELD_TITLE} />
+      ) : (
+        <output data-testid="index-published" data-published={published} />
+      );
+    }
+    const view = render(<OnPublishedIndex drawn={false} />, {
+      wrapper: rig.Wrapper,
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("index-published").getAttribute("data-published"),
+      ).toBe("true"),
+    );
+    // From here the lane holds what the client sends, the pin included.
+    rig.lane.mode = "queued";
+    view.rerender(<OnPublishedIndex drawn />);
 
     expect(
       within(await dialog()).getByText("Delete 1 selected artifact?"),
     ).toBeTruthy();
+    await waitFor(() =>
+      expect(rig.lane.session.sentOfKind("pin")).toHaveLength(1),
+    );
+    await waitFor(() => expect(summaryCursors()).toEqual([null]));
+    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
     expect(isDisabled(await confirmButton())).toBe(true);
     fireEvent.click(await confirmButton());
     expect(deleteRequests()).toHaveLength(0);
+
+    act(() => rig.lane.flush());
+    await confirmEnabled();
   });
 
   it("falls back to a general title once the artifact is no longer in the index", async () => {

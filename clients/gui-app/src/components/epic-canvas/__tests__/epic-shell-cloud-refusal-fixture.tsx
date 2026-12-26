@@ -75,7 +75,10 @@ export interface PoolOnShell extends TaskOnShell {
    */
   readonly openTask: (ids: TaskIds) => TaskOnController;
   /** Sends the task's status and state snapshots on its own streams of `socket`. */
-  readonly serveTask: (socket: PoolEndpointSocket, ids: TaskIds) => void;
+  readonly serveTask: (
+    socket: PoolEndpointSocket,
+    ids: TaskIds,
+  ) => Promise<void>;
 }
 
 /** Opens the task on a pool that answers as `endpoint` scripts, under the real shell. */
@@ -135,30 +138,34 @@ export function openPoolTaskOnShell(
     authority,
     attempts: environment.attempts,
     openTask,
-    serveTask: (socket, { epicId }) => {
-      const streams = epicByStream.get(socket) ?? new Map<number, string>();
-      const streamOf = (method: string): number => {
-        const found = socket.subscriptions
-          .filter(
-            ({ method: candidate, streamId }) =>
-              candidate === method && streams.get(streamId) === epicId,
-          )
-          .at(-1);
-        assertTestFixture(found, `expected ${method} for ${epicId}`);
+    serveTask: async (socket, { epicId }) => {
+      const streamOf = async (method: string): Promise<number> => {
+        const found = await act(() =>
+          endpoint.subscription(
+            socket,
+            (subscription) =>
+              subscription.method === method &&
+              epicByStream.get(socket)?.get(subscription.streamId) === epicId,
+          ),
+        );
         return found.streamId;
       };
-      act(() => {
+      const status = await streamOf("epic.status.subscribe");
+      act(() =>
         socket.sendStreamFrame(
-          streamOf("epic.status.subscribe"),
+          status,
           poolStatusLaneSnapshot(`${epicId}-served`),
           null,
-        );
+        ),
+      );
+      const state = await streamOf("epic.state.subscribe");
+      act(() =>
         socket.sendStreamFrame(
-          streamOf("epic.state.subscribe"),
+          state,
           poolStateLaneSnapshot(`${epicId}-served`, "Task"),
           null,
-        );
-      });
+        ),
+      );
     },
     socketAt: (index) => {
       const socket = endpoint.sockets.at(index);
@@ -217,11 +224,11 @@ export async function servedTasksLoseTheirPoolFloor(
         shell
           .socketAt(0)
           .subscriptions.filter(
-            ({ method }) => method === "epic.state.subscribe",
+            ({ method }) => method === "epic.status.subscribe",
           ),
       ).toHaveLength(tasks.length),
     );
-    shell.serveTask(shell.socketAt(0), ids);
+    await shell.serveTask(shell.socketAt(0), ids);
     await waitFor(() =>
       expect(controllers[index].presentationKind()).toBe("ready"),
     );

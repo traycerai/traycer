@@ -2,6 +2,10 @@ import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
+import {
+  commentTargetStands,
+  type CommentWriteTarget,
+} from "./use-comment-target-stands";
 import type {
   CommentAnchor,
   CreateCommentThreadRequest,
@@ -13,7 +17,11 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { extractUserMentionIds } from "@traycer/protocol/notifications/comment-notification-utils";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostRequestAbortedError,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
@@ -101,6 +109,8 @@ interface MutationContext {
   readonly hostId: string | null;
   readonly viewerUserId: string;
   readonly finishPoolWrite: (() => void) | null;
+  /** Lets go of the target, kept answered while the write is out. */
+  readonly releaseTarget: (() => void) | null;
 }
 
 interface DeleteThreadMutationContext extends MutationContext {
@@ -119,7 +129,7 @@ interface CommentThreadsReader {
 export function invalidateCommentThreads(
   queryClient: QueryClient,
   { hostId, viewerUserId }: CommentThreadsReader,
-  { epicId, artifactType, artifactId }: CommentWriteVariables,
+  { epicId, artifactType, artifactId }: CommentWriteTarget,
   exact: boolean,
 ): Promise<void> {
   if (hostId === null) return Promise.resolve();
@@ -166,16 +176,10 @@ function useThreadInvalidator() {
   const queryClient = useQueryClient();
   return (
     reader: CommentThreadsReader,
-    variables: CommentWriteVariables,
+    variables: CommentWriteTarget,
     exact: boolean,
   ): void =>
     void invalidateCommentThreads(queryClient, reader, variables, exact);
-}
-
-interface CommentWriteVariables {
-  readonly epicId: string;
-  readonly artifactType: CommentArtifactKind;
-  readonly artifactId: string;
 }
 
 /**
@@ -198,11 +202,24 @@ function useCommentWriteLifecycle(
 ) {
   const invalidate = useThreadInvalidator();
   const sessionHandle = useMaybeOpenEpicHandle();
+  const handleOf = ({ epicId }: CommentWriteTarget) =>
+    sessionHandle ?? getOpenEpicRegistry().peek(epicId);
   return {
     invalidate,
-    onMutate: (variables: CommentWriteVariables): MutationContext => {
-      const handle =
-        sessionHandle ?? getOpenEpicRegistry().peek(variables.epicId);
+    // Read as the request leaves each queue and retry, so a write pressed on
+    // an artifact the index has withdrawn since is not sent.
+    dispatchSignalFor: (
+      variables: CommentWriteTarget,
+    ): AbortSignal | undefined => {
+      const handle = handleOf(variables);
+      return handle === null
+        ? undefined
+        : guardHostDispatch(new AbortController().signal, () =>
+            commentTargetStands(handle, variables),
+          );
+    },
+    onMutate: (variables: CommentWriteTarget): MutationContext => {
+      const handle = handleOf(variables);
       if (!mayWriteComments(handle))
         throw new Error(COMMENT_WRITE_UNAUTHORIZED_MESSAGE);
       const hostId = client?.getActiveHostId() ?? null;
@@ -214,11 +231,18 @@ function useCommentWriteLifecycle(
           hostId,
           variables.epicId,
         ),
+        releaseTarget: handle?.holdArtifactRecord(variables.artifactId) ?? null,
       };
     },
+    onSettled: (
+      _data: unknown,
+      _error: unknown,
+      _variables: CommentWriteTarget,
+      ctx: MutationContext | undefined,
+    ): void => ctx?.releaseTarget?.(),
     onError: (
       error: HostRpcError,
-      variables: CommentWriteVariables,
+      variables: CommentWriteTarget,
       ctx: MutationContext | undefined,
     ): boolean => {
       ctx?.finishPoolWrite?.();
@@ -232,6 +256,13 @@ function useCommentWriteLifecycle(
       }
       if (error.message === COMMENT_WRITE_UNAUTHORIZED_MESSAGE) {
         toast.error(UNVERIFIED_COMMENT_TOAST);
+      } else if (
+        error instanceof HostRequestAbortedError &&
+        !commentTargetStands(handleOf(variables), variables)
+      ) {
+        // An abort is otherwise silent, as it follows something the person did.
+        if (error.mayHaveDispatched) toastIndeterminateHostWrite();
+        else toast.error(fallback);
       } else {
         toastFromHostError(error, fallback);
       }
@@ -254,19 +285,18 @@ function currentCommentReaderAfterHandover(
     getEpicSessionHandleHostClient(handle)?.getActiveHostId() ?? null;
   return hostId === null || hostId === writer.hostId
     ? null
-    : { hostId, viewerUserId, finishPoolWrite: null };
+    : { hostId, viewerUserId, finishPoolWrite: null, releaseTarget: null };
 }
 
 export function useCreateCommentThreadForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
-    client,
-    "Couldn't post comment.",
-  );
+  const { invalidate, dispatchSignalFor, ...lifecycle } =
+    useCommentWriteLifecycle(client, "Couldn't post comment.");
   return useHostMutation({
     client,
     method: "epic.createCommentThread",
+    dispatchSignalFor,
     idempotencyKey: (variables) =>
       variables.writeKey ?? writeKeyForVariables(variables),
     requiredHostMethodVersion: (variables) =>
@@ -316,13 +346,12 @@ export type ReplyCommentVariables = ReplyToCommentThreadRequest & {
 export function useReplyToCommentThreadForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
-    client,
-    "Couldn't post reply.",
-  );
+  const { invalidate, dispatchSignalFor, ...lifecycle } =
+    useCommentWriteLifecycle(client, "Couldn't post reply.");
   return useHostMutation({
     client,
     method: "epic.replyToCommentThread",
+    dispatchSignalFor,
     idempotencyKey: writeKeyForVariables,
     mapVariables: (variables: ReplyCommentVariables) => variables,
     options: {
@@ -345,13 +374,12 @@ export type EditCommentVariables = EditCommentRequest & {
 export function useEditCommentForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
-    client,
-    "Couldn't update comment.",
-  );
+  const { invalidate, dispatchSignalFor, ...lifecycle } =
+    useCommentWriteLifecycle(client, "Couldn't update comment.");
   return useHostMutation({
     client,
     method: "epic.editComment",
+    dispatchSignalFor,
     idempotencyKey: writeKeyForVariables,
     mapVariables: (variables: EditCommentVariables) => variables,
     options: {
@@ -368,13 +396,12 @@ export function useEditCommentForClient(
 export function useDeleteCommentForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
-    client,
-    "Couldn't delete comment.",
-  );
+  const { invalidate, dispatchSignalFor, ...lifecycle } =
+    useCommentWriteLifecycle(client, "Couldn't delete comment.");
   return useHostMutation({
     client,
     method: "epic.deleteComment",
+    dispatchSignalFor,
     idempotencyKey: writeKeyForVariables,
     mapVariables: (
       variables: DeleteCommentRequest & { artifactType: CommentArtifactKind },
@@ -397,13 +424,12 @@ export type ResolveCommentThreadVariables = SetCommentThreadResolvedRequest & {
 export function useSetCommentThreadResolvedForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
-  const { invalidate, ...lifecycle } = useCommentWriteLifecycle(
-    client,
-    "Couldn't update thread.",
-  );
+  const { invalidate, dispatchSignalFor, ...lifecycle } =
+    useCommentWriteLifecycle(client, "Couldn't update thread.");
   return useHostMutation({
     client,
     method: "epic.setCommentThreadResolved",
+    dispatchSignalFor,
     idempotencyKey: writeKeyForVariables,
     mapVariables: (variables: ResolveCommentThreadVariables) => variables,
     options: {
@@ -426,14 +452,13 @@ export function useDeleteCommentThreadForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
   const queryClient = useQueryClient();
-  const { onMutate, ...lifecycle } = useCommentWriteLifecycle(
-    client,
-    "Couldn't delete thread.",
-  );
+  const { onMutate, dispatchSignalFor, ...lifecycle } =
+    useCommentWriteLifecycle(client, "Couldn't delete thread.");
   const sessionHandle = useMaybeOpenEpicHandle();
   return useHostMutation({
     client,
     method: "epic.deleteCommentThread",
+    dispatchSignalFor,
     idempotencyKey: writeKeyForVariables,
     mapVariables: (
       variables: DeleteCommentThreadRequest & {

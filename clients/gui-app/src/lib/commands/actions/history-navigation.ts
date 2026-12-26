@@ -16,9 +16,11 @@ import {
 } from "@/stores/epics/canvas/store";
 import { isTileRefRecordLive } from "@/stores/epics/canvas/canvas-selectors";
 import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { findPaneTabForRef } from "@/stores/epics/canvas/actions";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   getEpicSessionHandleHostId,
@@ -286,6 +288,41 @@ function stepPlainHistory(history: RouterHistory, direction: -1 | 1): void {
 }
 
 /**
+ * Whether the task's projected tree can prove a record gone. It lists no
+ * artifacts while the task reads them through the index lane, whether or not
+ * that lane can answer, so an artifact missing from it proves nothing then.
+ */
+function projectionAnswersFor(
+  state: OpenEpicState,
+  isArtifact: boolean,
+): boolean {
+  return (
+    state.snapshotLoaded &&
+    (!isArtifact || projectionDisplaysArtifactRecords(state))
+  );
+}
+
+/**
+ * Whether an open task's artifact index is withdrawn, so nothing can confirm
+ * the preserved artifact now. Going back then neither opens the tile nor drops
+ * it: the same step reopens it once the index can answer.
+ */
+function artifactAnswerWithheld(
+  preserved: ClosedTilePayload,
+  epicId: string,
+): boolean {
+  if (preserved.pendingCreate || !isEpicArtifactKind(preserved.node.type))
+    return false;
+  const state = getOpenEpicRegistry().peek(epicId)?.store.getState();
+  return (
+    state !== undefined &&
+    state.snapshotLoaded &&
+    !projectionDisplaysArtifactRecords(state) &&
+    getEpicSessionController().readArtifactIndexSession(epicId) === null
+  );
+}
+
+/**
  * Whether a preserved closed-tile payload still names a record worth
  * restoring. Lifted out of {@link reopenClosedTilePreview}, whose guard
  * sequence was over this repo's complexity ceiling; the checks and their order
@@ -338,8 +375,9 @@ function preservedTileIsLive(
   const epicHandle = getOpenEpicRegistry().peek(epicId);
   const indexSession =
     getEpicSessionController().readArtifactIndexSession(epicId);
+  const isArtifact = isEpicArtifactKind(preserved.node.type);
   let hasLiveRecord: (id: string) => boolean = () => true;
-  if (indexSession !== null && isEpicArtifactKind(preserved.node.type)) {
+  if (indexSession !== null && isArtifact) {
     // Where the task is read through the index lane, an artifact's pin says
     // whether it is gone. Only a deletion refuses the restore: refusing drops
     // the preserved tile for good, while restoring one whose artifact no
@@ -348,7 +386,7 @@ function preservedTileIsLive(
       readArtifactPin(indexSession, id, "row").state !== "deleted";
   } else if (
     epicHandle !== null &&
-    epicHandle.store.getState().snapshotLoaded
+    projectionAnswersFor(epicHandle.store.getState(), isArtifact)
   ) {
     hasLiveRecord = (id) =>
       Object.hasOwn(epicHandle.store.getState().tree.nodeById, id);
@@ -460,6 +498,9 @@ function cloudKnownPredicate(cloudList: {
  *    deletion with no live session and no local tombstone is unknowable here
  *    - accepted: the stale restore that can follow is loop-safe (route sync
  *    closes it and canonicalizes once its session loads).
+ *
+ * An artifact of an open task whose index is withdrawn is a third case, not a
+ * drop: see {@link artifactAnswerWithheld}.
  */
 function resolveRestoredTileNode(
   epicId: string,
@@ -573,6 +614,7 @@ function reopenClosedTilePreview(href: string): void {
   ) {
     return;
   }
+  if (artifactAnswerWithheld(preserved, epicTab.epicId)) return;
   if (
     !preservedTileRecordIsLive(
       preserved,

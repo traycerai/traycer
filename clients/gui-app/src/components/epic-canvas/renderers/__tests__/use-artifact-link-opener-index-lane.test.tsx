@@ -1096,11 +1096,11 @@ describe("a relative link, on the lane, read from the source's own pin", () => {
       // The subscription ends, and the next one confirms the index at once
       // while its pin answers wait for a flush.
       rig.lane.mode = "queued";
+      // Withheld from the task until the lane confirms again.
+      const held = taskSession();
       act(() => rig.lane.session.drop());
       await waitFor(() => {
-        expect(readArtifactPin(taskSession(), SOURCE_ID, "row").state).toBe(
-          "pending",
-        );
+        expect(readArtifactPin(held, SOURCE_ID, "row").state).toBe("pending");
       });
       act(() => rig.lane.session.connect());
       await confirmedIndex();

@@ -265,6 +265,22 @@ function togglePick(
   return next === state || next.active ? next : { ...next, active: true };
 }
 
+/**
+ * Without the rows picked one by one that have ended. The other picks, the
+ * levels selected whole and the selection mode stay.
+ */
+export function withoutEndedArtifactPicks(
+  state: ArtifactIndexSelectionState,
+  ended: ReadonlySet<string>,
+): ArtifactIndexSelectionState {
+  const picks = new Map(
+    [...state.picks].filter(([id, pick]) => !pick.selected || !ended.has(id)),
+  );
+  return picks.size === state.picks.size
+    ? state
+    : withSelection(state, state.positions, picks, false);
+}
+
 export function artifactIndexSelectionReducer(
   state: ArtifactIndexSelectionState,
   action: ArtifactIndexSelectionAction,

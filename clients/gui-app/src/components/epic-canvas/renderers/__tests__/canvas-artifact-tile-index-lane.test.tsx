@@ -112,6 +112,8 @@ vi.mock("@/hooks/host/use-surface-host-stream-binding", () => ({
   useSurfaceHostStreamBinding: () => null,
 }));
 vi.mock("@/lib/epic-selectors", () => ({
+  // Drawn while the index is withheld, before the task reselects.
+  useArtifactById: () => null,
   useEpicArtifactBodyLease: (artifactId: string | null) => {
     mocks.leases.push(artifactId);
   },
@@ -563,6 +565,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
 
       act(() => {
         rig.lane.changeAuthorityEpoch("epoch-2");
+        rig.serveCurrentEpoch();
       });
       held.open();
 
@@ -588,6 +591,7 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
 
       act(() => {
         rig.lane.changeAuthorityEpoch("epoch-2");
+        rig.serveCurrentEpoch();
       });
 
       expect(
@@ -608,7 +612,10 @@ describe("<ObjectArtifactTile /> with a canvas on a task read through the index 
       ],
       [
         "the authority epoch changes with the same head",
-        () => rig.lane.changeAuthorityEpoch("epoch-2"),
+        () => {
+          rig.lane.changeAuthorityEpoch("epoch-2");
+          rig.serveCurrentEpoch();
+        },
       ],
     ] as const)(
       "is handed out no more once %s, with no read to refuse it",

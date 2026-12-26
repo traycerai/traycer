@@ -12,12 +12,20 @@ import type {
   OnlySelectedArtifact,
 } from "@/stores/epics/artifact-index/artifact-index-selection";
 
-interface LaneSelection {
+export interface LaneSelection {
   readonly selection: EpicIndexSelection;
   readonly selectedCount: number;
   readonly onlySelected: OnlySelectedArtifact | null;
   readonly cancelSelection: () => void;
   readonly readSelectionRevision: () => number;
+  /**
+   * Drops the picks of artifacts that have ended. Nothing when the person has
+   * changed the selection since `revision`, or its session was replaced.
+   */
+  readonly dropEndedPicks: (
+    ended: ReadonlySet<string>,
+    revision: number,
+  ) => void;
 }
 
 export interface SidebarIndexTree {

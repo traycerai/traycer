@@ -31,7 +31,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import { epicIndexConfirmationOf } from "@/hooks/epic/use-epic-index-question";
 import {
-  createIndexLaneRig,
+  createAttestedIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
@@ -249,10 +249,9 @@ async function settled(
 
 describe("useEpicIndexCheckedDelete", () => {
   beforeEach(() => {
-    rig = createIndexLaneRig({
+    rig = createAttestedIndexLaneRig({
       epicId: EPIC_ID,
       tabId: "tab-checked-delete",
-      lane: true,
     });
     vi.spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep").mockResolvedValue();
     selection.current = true;

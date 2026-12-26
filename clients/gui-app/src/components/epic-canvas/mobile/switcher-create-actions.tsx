@@ -17,6 +17,7 @@ import {
   type CreatableArtifactKind,
 } from "@/lib/artifacts/node-display";
 import { StaticEpicNodeIcon } from "@/components/epic-canvas/epic-node-tab-icon";
+import { ARIA_DISABLED_TRIGGER_CLASS } from "@/lib/disabled-presentation";
 
 const ARTIFACT_KINDS: ReadonlyArray<CreatableArtifactKind> = [
   "spec",
@@ -70,9 +71,12 @@ export function SwitcherNewTerminalRow(props: SwitcherCreateProps) {
  * embed kind, so the sheet's watcher won't close on it; instead the create hook
  * closes the sheet (via `onClose`) the moment the tile opens, landing it as the
  * visible tile. `AddNodeDropdown` can't be filtered to artifact kinds, so the
- * menu is bespoke but the create function is shared.
+ * menu is bespoke but the create function is shared. While the task's records
+ * are `held` the button keeps its focus and a menu that is already open, and
+ * neither opens nor creates anything.
  */
 export function SwitcherNewArtifactMenu(props: {
+  readonly held: boolean;
   readonly epicId: string;
   readonly tabId: string;
   readonly onClose: () => void;
@@ -82,15 +86,21 @@ export function SwitcherNewArtifactMenu(props: {
     props.tabId,
     props.onClose,
   );
+  const [open, setOpen] = useState(false);
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => setOpen(next && !props.held)}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
           variant="muted"
           size="icon-sm"
           aria-label="New artifact"
+          aria-disabled={props.held ? true : undefined}
           data-testid="switcher-new-artifact"
+          className={ARIA_DISABLED_TRIGGER_CLASS}
           disabled={isPending}
         >
           {isPending ? (
@@ -110,6 +120,7 @@ export function SwitcherNewArtifactMenu(props: {
             <DropdownMenuItem
               key={kind}
               data-testid={`switcher-new-artifact-${kind}`}
+              disabled={props.held}
               onSelect={() => create(kind)}
             >
               <StaticEpicNodeIcon type={kind} className="size-3.5" />

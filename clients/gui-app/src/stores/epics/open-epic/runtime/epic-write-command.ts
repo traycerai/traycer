@@ -1,7 +1,9 @@
 import type {
+  CommandRecord,
   CommandResolution,
   CommandSendFailure,
 } from "@traycer-clients/shared/replica-runtime";
+import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import type {
   LaneArtifactIdentity,
   LaneReplySighting,
@@ -34,6 +36,14 @@ const COMMAND_SATURATION_RETRY_BASE_MS = 2_000;
  * opened. Moving one to fit its signal must not silently move the other.
  */
 const COMMAND_DIAL_RETRY_BASE_MS = 2_000;
+
+/**
+ * First re-drive delay for a lane write main held back unsent
+ * ({@link LaneWriteHeldError}), doubled per attempt by the queue on the same
+ * clamp. Only main hears the index lane come back, so no event on the queue's
+ * side is owed. Short, because asking again reaches main and not the host.
+ */
+const LANE_WRITE_HELD_RETRY_BASE_MS = 500;
 import {
   HostRpcError,
   HostTransportFailureError,
@@ -101,14 +111,15 @@ export interface LaneWriteAdmission {
    * The artifact the write is made on, decided once at enqueue for main and
    * the queue alike: the baseline's, else the one the latest earlier write
    * of the same field from this device, still held, was made on. `null`
-   * where neither: the write is then judged on a deletion alone.
+   * where neither: the write is then refused only once its id is answered as
+   * deleted or no artifact's.
    */
   readonly identity: LaneArtifactIdentity | null;
   /**
    * A move's destination and each of its ancestors up to the root, as raw
    * rows showed them at enqueue, never the moved artifact; `[]` for a move to
-   * the root and `null` for any other write. Each send of the move is refused
-   * unless current rows still show every link.
+   * the root and `null` for any other write. A send of the move is refused
+   * once a current answer contradicts a link.
    */
   readonly destinationChain: readonly LaneChainLink[] | null;
 }
@@ -134,6 +145,16 @@ export function sightingShowsOwnArtifact(
     sameLaneIdentity(answer.identity, identity)
   );
 }
+
+/**
+ * Whether a write may go out as things stand now. `hold`: the task's record
+ * mode, its index lane or this person's role is not current, so nothing goes
+ * out and the write stays queued. `refuse`: access was lost, or the lane
+ * answers for another authority or shows an artifact gone, replaced or moved
+ * off the write's path, so the write never goes out. A write made on no index
+ * lane always reads `send`.
+ */
+export type LaneWriteStanding = "send" | "hold" | "refuse";
 
 export type EpicWriteCommandIntent =
   | {
@@ -165,6 +186,24 @@ export type EpicWriteCommandIntent =
       readonly title: string;
       readonly updatedAt: number;
     };
+
+export function isRefusedPagedMove({
+  state,
+  intent,
+}: CommandRecord<EpicWriteCommandIntent>): boolean {
+  return (
+    state === "abandoned" &&
+    intent.kind === "reparent-artifact" &&
+    intent.lane !== undefined
+  );
+}
+
+/** A move refused before dispatch stays owed until the person dismisses it. */
+export function epicWriteCommandOwesWork(
+  command: CommandRecord<EpicWriteCommandIntent>,
+): boolean {
+  return commandOwesWork(command) || isRefusedPagedMove(command);
+}
 
 /** The writes that can be admitted on the index lane. */
 export type LaneWriteIntent = Extract<
@@ -563,6 +602,18 @@ export class EpicWriteCommandTransportUnavailableError extends Error {
 }
 
 /**
+ * A lane write held back before any of it left, while its standing reads
+ * `hold` (`LaneWriteStanding`). It stays queued with no replay deadline: no
+ * attempt of it is in doubt, however long the wait.
+ */
+export class LaneWriteHeldError extends Error {
+  constructor() {
+    super("The artifact's records are not current");
+    this.name = "LaneWriteHeldError";
+  }
+}
+
+/**
  * A failure that was already classified, on the other side of the bridge.
  *
  * `Error` does not survive structured clone, so a write command sent from the
@@ -593,6 +644,14 @@ export function classifyEpicWriteCommandFailure(
   // function on the other thread. Re-classifying it would reduce a precise
   // `rejected` with its host code to the catch-all `RPC_ERROR` below.
   if (error instanceof RelayedWriteCommandFailureError) return error.failure;
+  if (error instanceof LaneWriteHeldError) {
+    return {
+      kind: "queued",
+      reason: error.message,
+      boundedRetry: false,
+      retryAfterMs: LANE_WRITE_HELD_RETRY_BASE_MS,
+    };
+  }
   // Read off the helper, not the class: a session closed before the request
   // left ends it in the class an unattested post-send drop has. The retry
   // messenger wraps a later attempt's failure when an earlier attempt of the

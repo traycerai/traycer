@@ -159,6 +159,7 @@ import type {
 } from "@/stores/epics/open-epic/session-registry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
+import { sidebarDragBinding } from "@/components/epic-canvas/dnd/sidebar-index-drag";
 import { commitSidebarReparentDrop } from "@/components/epic-canvas/dnd/root-dnd-commits";
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
 import { adoptPoolReplacementWrites } from "@/lib/registries/pool-replacement-write-disposition";
@@ -5209,12 +5210,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     endpoint.setAcknowledgeOpen(true);
     socket.sendOpenAck();
     await waitFor(() => {
-      expect(socket.subscriptions.map((stream) => stream.method)).toEqual(
-        expect.arrayContaining([
-          "epic.status.subscribe",
-          "epic.state.subscribe",
-        ]),
-      );
+      expect(socket.subscriptions.map((stream) => stream.method)).toEqual([
+        "epic.status.subscribe",
+      ]);
     });
     expect(
       transport.remoteTransport.streamClient.getMethodSupport(
@@ -5231,7 +5229,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         "artifact.subscribe",
       ),
     ).toBe("supported");
-    sendPoolTaskSnapshots(socket, "manifest-epoch", "Manifest task");
+    await sendPoolTaskSnapshots(socket, "manifest-epoch", "Manifest task");
     await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBeNull());
     const handle = registry.peek(EPIC_ID);
     assertTestFixture(handle, "expected the real proxied task handle");
@@ -5613,12 +5611,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => expect(firstSocket.opens).toHaveLength(1));
     firstSocket.sendOpenAck();
     await waitFor(() => {
-      expect(firstSocket.subscriptions.map(({ method }) => method)).toEqual(
-        expect.arrayContaining([
-          "epic.status.subscribe",
-          "epic.state.subscribe",
-        ]),
-      );
+      expect(firstSocket.subscriptions.map(({ method }) => method)).toEqual([
+        "epic.status.subscribe",
+      ]);
     });
     const poolTransport = rig.transports.at(0);
     assertTestFixture(poolTransport, "expected the pool transport");
@@ -5638,6 +5633,25 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         "artifact.subscribe",
       ),
     ).toBe("supported");
+    // The status lead opens the records subscription, still unanswered here.
+    const firstStatus = taskSubscription(
+      firstSocket,
+      "epic.status.subscribe",
+      0,
+    );
+    act(() => {
+      firstSocket.sendStreamFrame(
+        firstStatus.streamId,
+        statusLaneSnapshot("pool-first-socket"),
+        null,
+      );
+    });
+    await waitFor(() => {
+      expect(firstSocket.subscriptions.map(({ method }) => method)).toEqual([
+        "epic.status.subscribe",
+        "epic.state.subscribe",
+      ]);
+    });
     expect(registry.peek(EPIC_ID)).toBe(outgoingHandle);
     expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind).toBe(
       "establishing",
@@ -6042,18 +6056,22 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         );
       }
 
-      function seedTask(
+      async function seedTask(
         socket: PoolEndpointSocket,
         authorityEpoch: string,
-      ): void {
+      ): Promise<void> {
         const status = taskSubscription(socket, "epic.status.subscribe", 0);
-        const state = taskSubscription(socket, "epic.state.subscribe", 0);
         act(() => {
           socket.sendStreamFrame(
             status.streamId,
             statusLaneSnapshot(authorityEpoch),
             null,
           );
+        });
+        const state = await waitFor(() =>
+          taskSubscription(socket, "epic.state.subscribe", 0),
+        );
+        act(() => {
           socket.sendStreamFrame(
             state.streamId,
             poolStateSnapshotWithArtifact({
@@ -6115,11 +6133,13 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       openTestEpicTab(tabId, epicId, title);
       controller.attachSurface(epicId, tabId);
       await waitFor(() =>
-        expect(oldEndpoint.sockets.at(0)?.subscriptions).toHaveLength(2),
+        expect(
+          oldEndpoint.sockets.at(0)?.subscriptions.map(({ method }) => method),
+        ).toEqual(["epic.status.subscribe"]),
       );
       const oldSocket = oldEndpoint.sockets.at(0);
       assertTestFixture(oldSocket, "expected the outgoing pool socket");
-      seedTask(oldSocket, oldEpoch);
+      await seedTask(oldSocket, oldEpoch);
       await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
       const outgoing = registry.peek(epicId);
       assertTestFixture(outgoing, "expected the outgoing task handle");
@@ -6176,7 +6196,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         );
       });
       await waitFor(() =>
-        expect(nextEndpoint.sockets.at(0)?.subscriptions).toHaveLength(2),
+        expect(
+          nextEndpoint.sockets.at(0)?.subscriptions.map(({ method }) => method),
+        ).toEqual(["epic.status.subscribe"]),
       );
       const replacement = rig.transports.at(1);
       assertTestFixture(replacement, "expected the replacement pool transport");
@@ -6231,7 +6253,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
 
       expect(registry.peek(epicId)).toBe(outgoing);
       if (refusalAt === "before") releaseStalledSave();
-      seedTask(nextSocket, nextEpoch);
+      await seedTask(nextSocket, nextEpoch);
       await waitFor(() => {
         const current = registry.peek(epicId);
         expect(current).not.toBeNull();
@@ -6332,12 +6354,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => {
       const socket = endpoint.sockets.at(0);
       assertTestFixture(socket, "expected the initial pool socket");
-      expect(socket.subscriptions.map(({ method }) => method)).toEqual(
-        expect.arrayContaining([
-          "epic.status.subscribe",
-          "epic.state.subscribe",
-        ]),
-      );
+      expect(socket.subscriptions.map(({ method }) => method)).toEqual([
+        "epic.status.subscribe",
+      ]);
     });
     const firstSocket = endpoint.sockets.at(0);
     assertTestFixture(firstSocket, "expected the initial pool socket");
@@ -6363,10 +6382,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         ),
       ).toHaveLength(2);
       expect(
-        firstSocket.subscriptions.filter(
+        firstSocket.subscriptions.some(
           ({ method }) => method === "epic.state.subscribe",
         ),
-      ).toHaveLength(2);
+      ).toBe(false);
     });
     refusePoolTaskOpen(
       firstSocket,
@@ -6377,12 +6396,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     assertTestFixture(retrySocket, "expected the forced-redial socket");
     await waitFor(() => {
       expect(retrySocket.opens).toHaveLength(1);
-      expect(retrySocket.subscriptions.map(({ method }) => method)).toEqual(
-        expect.arrayContaining([
-          "epic.status.subscribe",
-          "epic.state.subscribe",
-        ]),
-      );
+      expect(retrySocket.subscriptions.map(({ method }) => method)).toEqual([
+        "epic.status.subscribe",
+      ]);
     });
     expect(retrySocket.backendId).toBe("replica-b");
     expect(retrySocket.opens).toMatchObject([
@@ -6393,7 +6409,7 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       },
     ]);
     const retrySocketFirstAttempt = endpoint.sendAttempts.indexOf(retrySocket);
-    sendPoolTaskSnapshots(
+    await sendPoolTaskSnapshots(
       retrySocket,
       "capacity-recovered",
       "Capacity recovered",
@@ -6433,12 +6449,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => {
       const socket = endpoint.sockets.at(0);
       assertTestFixture(socket, "expected the initial pool socket");
-      expect(socket.subscriptions.map(({ method }) => method)).toEqual(
-        expect.arrayContaining([
-          "epic.status.subscribe",
-          "epic.state.subscribe",
-        ]),
-      );
+      expect(socket.subscriptions.map(({ method }) => method)).toEqual([
+        "epic.status.subscribe",
+      ]);
     });
     const recoveredSocket = endpoint.sockets.at(0);
     assertTestFixture(recoveredSocket, "expected the pool socket");
@@ -6462,14 +6475,14 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         ),
       ).toHaveLength(2);
       expect(
-        recoveredSocket.subscriptions.filter(
+        recoveredSocket.subscriptions.some(
           ({ method }) => method === "epic.state.subscribe",
         ),
-      ).toHaveLength(2);
+      ).toBe(false);
     });
     expect(recoveredSocket.opens).toHaveLength(1);
     expect(recoveredSocket.backendId).toBe("pool-endpoint");
-    sendPoolTaskSnapshots(
+    await sendPoolTaskSnapshots(
       recoveredSocket,
       "capacity-returned",
       "Capacity returned",
@@ -6499,12 +6512,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => {
       const socket = endpoint.sockets.at(0);
       assertTestFixture(socket, "expected the first endpoint socket");
-      expect(socket.subscriptions.map(({ method }) => method)).toEqual(
-        expect.arrayContaining([
-          "epic.status.subscribe",
-          "epic.state.subscribe",
-        ]),
-      );
+      expect(socket.subscriptions.map(({ method }) => method)).toEqual([
+        "epic.status.subscribe",
+      ]);
     });
     const firstSocket = endpoint.sockets.at(0);
     assertTestFixture(firstSocket, "expected the first endpoint socket");
@@ -6528,10 +6538,10 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
         ),
       ).toHaveLength(2);
       expect(
-        firstSocket.subscriptions.filter(
+        firstSocket.subscriptions.some(
           ({ method }) => method === "epic.state.subscribe",
         ),
-      ).toHaveLength(2);
+      ).toBe(false);
     });
     refusePoolTaskOpen(
       firstSocket,
@@ -6548,12 +6558,9 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
           authz: null,
         },
       ]);
-      expect(boundedRedial.subscriptions.map(({ method }) => method)).toContain(
+      expect(boundedRedial.subscriptions.map(({ method }) => method)).toEqual([
         "epic.status.subscribe",
-      );
-      expect(boundedRedial.subscriptions.map(({ method }) => method)).toContain(
-        "epic.state.subscribe",
-      );
+      ]);
     });
     expect(firstSocket.clientSocketClosed).toBe(true);
     refusePoolTaskOpen(
@@ -6589,19 +6596,23 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     await waitFor(() => {
       const socket = endpoint.sockets.at(0);
       assertTestFixture(socket, "expected the required-lane socket");
-      expect(socket.subscriptions.map(({ method }) => method)).toEqual(
-        expect.arrayContaining([
-          "epic.status.subscribe",
-          "epic.state.subscribe",
-        ]),
-      );
+      expect(socket.subscriptions.map(({ method }) => method)).toEqual([
+        "epic.status.subscribe",
+      ]);
     });
     const socket = endpoint.sockets.at(0);
     assertTestFixture(socket, "expected the required-lane socket");
-    refusePoolTaskOpen(
-      socket,
+    act(() =>
+      socket.sendStreamFrame(
+        taskSubscription(socket, "epic.status.subscribe", 0).streamId,
+        statusLaneSnapshot("required-lane"),
+        null,
+      ),
+    );
+    const records = await waitFor(() =>
       taskSubscription(socket, "epic.state.subscribe", 0),
     );
+    refusePoolTaskOpen(socket, records);
     await waitFor(() => {
       expect(
         controller.readTabSnapshot(EPIC_ID, TAB_ID).presentation.kind,
@@ -8204,7 +8215,15 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     act(() => {
       outgoing.state.onConnectionStatus("open", null, null, null);
       outgoing.status.onConnectionStatus("open", null, null, null);
-      outgoing.status.onSnapshot(statusLaneSnapshot("reparent-epoch-1"), true);
+      outgoing.status.onPairSupport?.(true);
+      outgoing.state.onNegotiatedMajor?.(1);
+      outgoing.status.onSnapshot(
+        {
+          ...statusLaneSnapshot("reparent-epoch-1"),
+          artifactPair: "state1",
+        },
+        true,
+      );
       outgoing.state.onSnapshot(
         poolStateSnapshotWithArtifact({
           authorityEpoch: "reparent-epoch-1",
@@ -8219,17 +8238,33 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     const originalHandle = registry.peek(EPIC_ID);
     assertTestFixture(originalHandle, "expected the original pool handle");
 
-    act(() => {
-      outgoing.status.onConnectionStatus("reconnecting", null, null, "held");
+    const binding = sidebarDragBinding({
+      epicId: EPIC_ID,
+      nodeId: "synthetic-artifact",
+      viewTabId: TAB_ID,
     });
+    expect(binding).toMatchObject({
+      kind: "projection",
+      task: { handle: originalHandle, mode: { pair: "state1" } },
+    });
+    const outgoingWorker = spy.workers.at(0);
+    assertTestFixture(outgoingWorker, "expected the outgoing worker");
+    outgoingWorker.setDelivery("queued");
     commitSidebarReparentDrop({
       epicId: EPIC_ID,
       sourceNodeId: "synthetic-artifact",
       newParentId: "synthetic-parent",
       panelId: "artifacts",
       viewTabId: TAB_ID,
-      binding: { kind: "projection" },
+      binding,
     });
+    // The drag ends under a confirmed pair. The transport drops before the
+    // Worker receives its write, leaving the command pending on that task.
+    await act(async () => {
+      outgoing.status.onConnectionStatus("reconnecting", null, null, "held");
+      await outgoingWorker.flush();
+    });
+    outgoingWorker.setDelivery("sync");
     await waitFor(() =>
       expect(originalHandle.store.getState().writeCommands).toHaveLength(1),
     );
@@ -8243,9 +8278,6 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     });
     expect(unaryCalls).toEqual([]);
 
-    const outgoingWorker = spy.workers.at(0);
-    assertTestFixture(outgoingWorker, "expected the outgoing worker");
-    await outgoingWorker.flush();
     act(() => {
       outgoing.status.onSnapshot(statusLaneSnapshot("reparent-epoch-2"), true);
     });
@@ -21990,7 +22022,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       assertTestFixture(initial, "expected the returning computer");
       const receiveInitial = sockets[0].onmessage;
       await refuse(sockets[0], typed);
-      expect(sockets).toHaveLength(typed ? 2 : 1);
+      expect(sockets).toHaveLength(1);
       expect(initial.store.getState().snapshotFetchError?.code).toBe(
         "INCOMPATIBLE",
       );
@@ -22196,20 +22228,16 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       expectServingPool();
 
       act(() => probe.fireText(lead));
-      await atSocketCount(socketCount + 2);
-      const freshSockets = sockets.slice(socketCount);
-      act(() => {
-        for (const socket of freshSockets) completeHandshake(socket);
-      });
-      const status = freshSockets.find(
-        (socket) => subscribeFrame(socket).method === "epic.status.subscribe",
-      );
-      const records = freshSockets.find(
-        (socket) => subscribeFrame(socket).method === "epic.state.subscribe",
-      );
-      assertTestFixture(status, "expected the fresh status lane");
-      assertTestFixture(records, "expected the fresh records lane");
+      await atSocketCount(socketCount + 1);
+      const status = sockets[socketCount];
+      act(() => completeHandshake(status));
+      expect(subscribeFrame(status).method).toBe("epic.status.subscribe");
+      expect(sockets).toHaveLength(socketCount + 1);
       act(() => status.fireText(lead));
+      await atSocketCount(socketCount + 2);
+      const records = sockets[socketCount + 1];
+      act(() => completeHandshake(records));
+      expect(subscribeFrame(records).method).toBe("epic.state.subscribe");
       await vi.waitFor(() =>
         expect(candidate.store.getState().hostTransportStatus).toBe("open"),
       );

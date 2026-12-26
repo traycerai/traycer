@@ -16,6 +16,7 @@ import {
   artifactIndexSelectedCount,
   artifactIndexSelectionReducer,
   createArtifactIndexSelection,
+  withoutEndedArtifactPicks,
   type ArtifactIndexSelectionAction,
 } from "@/stores/epics/artifact-index/artifact-index-selection";
 import {
@@ -206,6 +207,20 @@ export function ArtifactIndexSelectionProvider(props: {
       return next === previous.state ? previous : { ...previous, state: next };
     });
   }, []);
+  // Not a gesture, so the revision stays: the roots left keep their authority.
+  const dropEndedPicks = useCallback(
+    (ended: ReadonlySet<string>, revision: number) => {
+      if (selectionRevision.current !== revision) return;
+      setCurrent((previous) => {
+        if (previous.session !== session) return previous;
+        const next = withoutEndedArtifactPicks(previous.state, ended);
+        return next === previous.state
+          ? previous
+          : { ...previous, state: next };
+      });
+    },
+    [session],
+  );
   const expand = useCallback(
     (position: EpicIndexPosition) => {
       const key = expansionKey(position);
@@ -249,8 +264,15 @@ export function ArtifactIndexSelectionProvider(props: {
       onlySelected: artifactIndexOnlySelected(state, selectedCount),
       cancelSelection,
       readSelectionRevision,
+      dropEndedPicks,
     }),
-    [state, selectedCount, cancelSelection, readSelectionRevision],
+    [
+      state,
+      selectedCount,
+      cancelSelection,
+      readSelectionRevision,
+      dropEndedPicks,
+    ],
   );
   const indexTree = useMemo<SidebarIndexTree>(
     () => ({

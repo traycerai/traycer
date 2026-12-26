@@ -1195,6 +1195,7 @@ describe("the child counts a move in flight shifts", () => {
         listedArtifact: (id) => (id === "q" ? destination : row),
         listedUnder: () => listed,
         authorityEpoch: () => "authority",
+        indexConfirmed: () => true,
         answerConfirmed: () => true,
         refreshNegative: () => undefined,
         hold: () => () => undefined,
@@ -2925,51 +2926,24 @@ describe("the last check before a request goes out", () => {
     );
   });
 
-  it("refuses an ancestor that lost its coverage with no listed row to show it, and lets one go that a listed row still shows", () => {
-    const p = entryOf("p", { parentId: "r" }).artifact;
-    const moved = entryOf(ARTIFACT, {}).artifact;
-    const attempt = (listed: boolean) => {
-      const overlay = createLaneWriteOverlay({
-        records: {
-          read: () => ({ state: "live", kind: "spec" }),
-          pinnedRow: () => null,
-          listedArtifact: (id) => {
-            if (id === "p") return listed ? p : null;
-            return id === ARTIFACT ? moved : null;
-          },
-          listedUnder: () => false,
-          authorityEpoch: () => "authority",
-          answerConfirmed: () => true,
-          refreshNegative: () => undefined,
-          hold: () => () => undefined,
-          subscribe: () => () => undefined,
-        },
-        scheduler: {
-          schedule: () => ({ cancel: () => undefined }),
-          scheduleMicrotask: (run) => run(),
-        },
-        publish: () => undefined,
-        scope: () => null,
-        observe: () => undefined,
-      });
-      overlays.push(overlay);
-      return overlay.dispatch("c1", 1, moveTo("p"), {
-        pair: "state2Index1",
-        authorityEpoch: "authority",
-        baseline: null,
-        identity: null,
-        destinationChain: [
-          {
-            artifactId: "p",
-            identity: { kind: "spec", createdAt: 1 },
-            parentId: "r",
-          },
-        ],
-      });
-    };
+  it("lets a move go whose ancestor has no current answer, and refuses one whose ancestor is answered under another parent", () => {
+    const { rig, lane } = queuedMove();
+    rig.lane.upsert([entryOf("p", { parentId: "elsewhere" })]);
+    rig.settle();
+    rig.lane.setIndexConfirmed(false);
+    rig.settle();
+    rig.lane.mode = "queued";
+    rig.lane.setIndexConfirmed(true);
+    rig.settle();
+    expect(rig.port.answerConfirmed("p")).toBe(false);
+    expect(rig.port.pinnedRow("p")?.artifact.parentId).toBe("elsewhere");
 
-    expect(attempt(false)).toBe(false);
-    expect(attempt(true)).toBe(true);
+    expect(rig.overlay.dispatch("c1", 1, moveTo("p"), lane)).toBe(true);
+
+    rig.lane.flush();
+    rig.settle();
+    expect(rig.port.answerConfirmed("p")).toBe(true);
+    expect(rig.overlay.dispatch("c1", 2, moveTo("p"), lane)).toBe(false);
   });
 });
 

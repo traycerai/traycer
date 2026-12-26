@@ -28,6 +28,7 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { serveWholeList } from "@/lib/host/test-support/serve-whole-list";
 import {
   __getOpenEpicRegistryForTests,
   getEpicSessionHandleHostId,
@@ -616,6 +617,7 @@ describe("the Files opener's Artifacts step on a task that reads its own artifac
     spies.results = [file("tickets/one")];
 
     const view = mountArtifactsStep();
+    serveWholeList(EPIC_ID);
     search(view, "needle");
 
     expect(rig.questions.allRequests()).toEqual([]);

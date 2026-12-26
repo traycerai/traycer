@@ -48,9 +48,11 @@ export function ArtifactSearchStatus({
 
 export function ArtifactResultRevealButton({
   title,
+  disabled,
   onClick,
 }: {
   readonly title: string;
+  readonly disabled: boolean;
   readonly onClick: () => void;
 }) {
   return (
@@ -66,6 +68,7 @@ export function ArtifactResultRevealButton({
         variant="muted"
         size="icon-sm"
         className="shrink-0"
+        disabled={disabled}
         onClick={onClick}
       >
         <LocateFixed aria-hidden />
@@ -84,6 +87,8 @@ interface ArtifactTypeResultsRegionProps {
   readonly onReveal: (artifactId: string) => void;
   readonly onHoverIndex: (index: number) => void;
   readonly staleArtifactId: string | null;
+  /** The results are only drawn: the index does not stand, so none is revealed. */
+  readonly held: boolean;
 }
 
 export function ArtifactTypePage({
@@ -103,7 +108,7 @@ export function ArtifactTypePage({
             variant="outline"
             size="sm"
             onClick={page.previousPage}
-            disabled={!page.hasPreviousPage}
+            disabled={!page.hasPreviousPage || !page.canTurnPage}
           >
             {page.previousPageLabel}
           </Button>
@@ -112,7 +117,7 @@ export function ArtifactTypePage({
             variant="outline"
             size="sm"
             onClick={page.nextPage}
-            disabled={!page.hasNextPage || page.isFetching}
+            disabled={!page.hasNextPage || !page.canTurnPage || page.isFetching}
           >
             Next
           </Button>
@@ -209,6 +214,7 @@ export function ArtifactTypeResultsRegion(
             hit={hit}
             active={index === props.activeIndex}
             stale={props.staleArtifactId === hit.artifactId}
+            held={props.held}
             onActivate={props.onActivate}
             onReveal={props.onReveal}
             onActivateIndex={() => props.onHoverIndex(index)}
@@ -226,6 +232,7 @@ function TypeResultRow(props: {
   readonly hit: ArtifactTypeHit;
   readonly active: boolean;
   readonly stale: boolean;
+  readonly held: boolean;
   readonly onActivate: ArtifactTypeResultsRegionProps["onActivate"];
   readonly onReveal: ArtifactTypeResultsRegionProps["onReveal"];
   readonly onActivateIndex: () => void;
@@ -293,6 +300,7 @@ function TypeResultRow(props: {
       </button>
       <ArtifactResultRevealButton
         title={title}
+        disabled={props.held}
         onClick={() => props.onReveal(hit.artifactId)}
       />
     </li>

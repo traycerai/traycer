@@ -1,3 +1,4 @@
+import { waitForPinFrame } from "@/stores/epics/artifact-index/test-support/pin-frame";
 import { useEffect, useRef, type ReactNode } from "react";
 import {
   act,
@@ -47,7 +48,6 @@ import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip
 import {
   laneOf,
   openLaneListing,
-  untilPinAnswered,
   untilRecordIs,
   type LaneListing,
 } from "@/components/chat/__tests__/agent-record-lane-listing";
@@ -1240,13 +1240,17 @@ describe("a route that names an agent by its public id, on a task read through t
     await waitFor(() => {
       expect(holds).toHaveLength(1);
     });
-    await untilPinAnswered(index, CHAT_ID);
+    await waitForPinFrame(lane, CHAT_ID, 1);
     expect(openTiles()).toEqual([]);
     const before = pinFramesFor(lane);
 
+    lane.mode = "queued";
     act(() => {
       lane.setIndexConfirmed(true);
     });
+    await waitForPinFrame(lane, CHAT_ID, before + 1);
+    expect(openTiles()).toEqual([]);
+    act(() => lane.flush());
 
     await waitFor(() => {
       expect(openTiles().map((tile) => tile.id)).toEqual([CHAT_ID]);

@@ -39,13 +39,17 @@ async function openLane(options: {
     major: 2,
     statusMinor: 4,
     ...options,
+    waitForRecordsLead: true,
     writeCommand: (commandId, intent) =>
       new Promise<WriteCommandOutcome>((resolve) => {
         held.push({ commandId, intent, answer: resolve });
       }),
   });
   rig.status.emitFrame(statusSnapshot(EPOCH, "state2Index1"), null);
-  rig.latest(RECORDS).emitFrame(stateSnapshot(EPOCH, "Title"), null);
+  await rig.settle();
+  const records = rig.latest(RECORDS);
+  openOn(records, 2, 0);
+  records.emitFrame(stateSnapshot(EPOCH, "Title"), null);
   await rig.settle();
   return { rig, held };
 }
@@ -325,14 +329,18 @@ describe("a lane write in the real runtime", () => {
           title: "After downgrade",
           updatedAt: 2,
         });
-        const records = rig.latest(RECORDS);
-        records.emitStatus("reconnecting", null);
+        const paged = rig.latest(RECORDS);
+        paged.emitStatus("reconnecting", null);
         rig.status.emitStatus("reconnecting", null);
         rig.recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
         await rig.settle();
-        openOn(records, 1, 7);
         openOn(rig.status, 1, 3);
         rig.status.emitFrame(statusSnapshot(EPOCH, null), null);
+        await rig.settle();
+        const records = rig.latest(RECORDS);
+        expect(records).not.toBe(paged);
+        expect(paged.closeCount()).toBeGreaterThan(0);
+        openOn(records, 1, 7);
         held[0]?.answer(COMMITTED);
         await rig.settle();
         // The gate stays closed until the whole state@1 records arrive: the
@@ -348,7 +356,10 @@ describe("a lane write in the real runtime", () => {
           null,
         );
         await rig.settle();
-        expect(rig.view().artifactRecordMode).toBeNull();
+        expect(rig.view().artifactRecordMode).toMatchObject({
+          pair: "state1",
+          authorityEpoch: EPOCH,
+        });
 
         await vi.waitFor(() => {
           expect(commandOf(rig, lane).state).toBe("abandoned");
@@ -448,6 +459,12 @@ describe("a lane write in the real runtime", () => {
             });
           });
           if (role === "editor") {
+            // The role loss closed the records stream; the grant opens another.
+            await rig.settle();
+            expect(rig.sessions(RECORDS)).toHaveLength(2);
+            const records = rig.latest(RECORDS);
+            openOn(records, 2, 0);
+            records.emitFrame(stateSnapshot(EPOCH, "Title"), null);
             await vi.waitFor(() => {
               expect(held.map((write) => write.commandId)).toEqual([
                 head,
@@ -476,6 +493,7 @@ describe("a lane write in the real runtime", () => {
         bootProbe: true,
       });
       try {
+        const first = rig.latest(RECORDS);
         rig.status.emitFrame(
           { ...statusSnapshot(EPOCH, "state2Index1"), permissionRole: null },
           null,
@@ -491,8 +509,14 @@ describe("a lane write in the real runtime", () => {
         ).resolves.toEqual({ outcome: "refused" });
         await rig.settle();
         expect(held).toHaveLength(0);
+        expect(first.closeCount()).toBe(1);
 
         grantOwner(rig.status, 1);
+        await rig.settle();
+        expect(rig.sessions(RECORDS)).toHaveLength(2);
+        const records = rig.latest(RECORDS);
+        openOn(records, 2, 0);
+        records.emitFrame(stateSnapshot(EPOCH, "Title"), null);
         await rig.settle();
         const sent = await enqueue(rig, renameIntent("artifact", "New", EPOCH));
         await vi.waitFor(() => {

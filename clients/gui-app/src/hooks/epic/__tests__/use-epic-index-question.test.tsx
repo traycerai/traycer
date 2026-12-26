@@ -268,7 +268,10 @@ describe("an epic.index question's gate", () => {
     const view = mount(true);
     await settle(0);
     rig.questions.answer("searchTitles", hitsFor(["Beta"]));
-    act(() => rig.lane.changeAuthorityEpoch("epoch-2"));
+    act(() => {
+      rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
+    });
     await settle(0);
 
     expect(requestCount()).toBe(2);
@@ -361,7 +364,10 @@ describe("an epic.index question's gate", () => {
     {
       // The one afresh ask under the new epoch's key, and no ask for the old key.
       change: "the authority epoch changes",
-      fire: () => rig.lane.changeAuthorityEpoch("epoch-2"),
+      fire: () => {
+        rig.lane.changeAuthorityEpoch("epoch-2");
+        rig.serveCurrentEpoch();
+      },
       requests: 2,
     },
   ])(

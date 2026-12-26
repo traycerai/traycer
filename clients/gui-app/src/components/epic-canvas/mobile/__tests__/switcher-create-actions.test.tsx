@@ -112,6 +112,7 @@ describe("<SwitcherNewArtifactMenu />", () => {
   it("creates the chosen artifact kind through the shared create hook", () => {
     render(
       <SwitcherNewArtifactMenu
+        held={false}
         epicId="epic-1"
         tabId="tab-1"
         onClose={() => {}}

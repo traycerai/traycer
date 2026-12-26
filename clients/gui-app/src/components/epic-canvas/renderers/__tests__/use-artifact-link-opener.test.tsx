@@ -8,6 +8,7 @@ import type { ProjectedSidebarNodeOpenArgs } from "@/components/epic-canvas/side
 import type { MarkdownFileLink } from "@/markdown/links/markdown-link-context";
 import type { ResolveArtifactByPathResult } from "@traycer/protocol/host/epic/unary-schemas";
 import type { LinkClickEvent } from "@/lib/links/open-link";
+import type { ArtifactRecordMode } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import { useArtifactLinkOpener } from "../use-artifact-link-opener";
 
 const mocks = vi.hoisted(() => {
@@ -26,7 +27,27 @@ const mocks = vi.hoisted(() => {
     data: { rows: [{ runningDir: "/tab/repo", disabledReason: null }] },
     isError: false,
   };
+  const artifactRecordMode: ArtifactRecordMode = {
+    pair: "state1",
+    authorityEpoch: "whole-list",
+    replicaGeneration: 1,
+    cycle: 1,
+  };
+  const epicState: {
+    artifactRecordMode: ArtifactRecordMode | null;
+    artifactRecordDisplayMode: ArtifactRecordMode;
+    writeSessionEnded: boolean;
+    accessLost: boolean;
+    epicDeleted: null;
+  } = {
+    artifactRecordMode,
+    artifactRecordDisplayMode: artifactRecordMode,
+    writeSessionEnded: false,
+    accessLost: false,
+    epicDeleted: null,
+  };
   return {
+    epicState,
     tabClient: { request: vi.fn() },
     worktreeQuery,
     listBindingsForClient: vi.fn(() => worktreeQuery),
@@ -43,8 +64,8 @@ const mocks = vi.hoisted(() => {
     openTile,
     epicHandle: {
       store: {
-        getState: () => ({ artifactRecordMode: null }),
-        getInitialState: () => ({ artifactRecordMode: null }),
+        getState: () => epicState,
+        getInitialState: () => epicState,
         subscribe: () => () => undefined,
       },
     },
@@ -199,6 +220,9 @@ function QueryWrapper(props: { readonly children: ReactNode }) {
 
 beforeEach(() => {
   bridge.isPending = false;
+  mocks.epicState.artifactRecordMode =
+    mocks.epicState.artifactRecordDisplayMode;
+  mocks.epicState.writeSessionEnded = false;
   mocks.worktreeQuery.data = {
     rows: [{ runningDir: "/tab/repo", disabledReason: null }],
   };
@@ -640,6 +664,56 @@ describe("useArtifactLinkOpener", () => {
       }),
       "user",
     );
+  });
+
+  it("resolves a relative link from its folder in a whole list whose task status is held", async () => {
+    mocks.epicState.artifactRecordMode = null;
+    const resolved = Promise.withResolvers<FetchResolveArtifactByPathArgs>();
+    mocks.resolveArtifactByPath.mockImplementationOnce((args) => {
+      resolved.resolve(args);
+      return Promise.resolve(null);
+    });
+    const { result } = renderHook(
+      () =>
+        useArtifactLinkOpener({
+          epicId: "epic-1",
+          artifactId: "artifact-1",
+          viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
+        }),
+      { wrapper: QueryWrapper },
+    );
+
+    result.current.openLink(
+      { kind: "file", path: "01-child/", line: null, col: null },
+      CLICK,
+    );
+
+    expect(mocks.toast).not.toHaveBeenCalled();
+    expect((await resolved.promise).filePath).toBe(
+      "epics/epic-1/artifacts/root-artifact/01-child/index.md",
+    );
+  });
+
+  it("asks for no artifact behind a relative link once the task's session has ended", () => {
+    mocks.epicState.writeSessionEnded = true;
+    const { result } = renderHook(
+      () =>
+        useArtifactLinkOpener({
+          epicId: "epic-1",
+          artifactId: "artifact-1",
+          viewTabId: "tab-1",
+          canNavigate: alwaysNavigable,
+        }),
+      { wrapper: QueryWrapper },
+    );
+
+    result.current.openLink(
+      { kind: "file", path: "01-child/", line: null, col: null },
+      CLICK,
+    );
+
+    expect(mocks.resolveArtifactByPath).not.toHaveBeenCalled();
   });
 
   it("opens the own-directory artifact candidate over a same-named workspace file when both exist (#1)", async () => {

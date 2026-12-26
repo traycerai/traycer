@@ -16,7 +16,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import {
-  useIndexArtifactContent,
+  useDisplayedIndexArtifactContent,
   useIndexPagePlacement,
   type IndexContentReader,
 } from "@/hooks/epic/use-index-artifact-content";
@@ -123,7 +123,7 @@ async function mountPlacement() {
   // The tile's own content hook holds the pin the placement reads.
   const view = renderHook(
     () => {
-      useIndexArtifactContent("page");
+      useDisplayedIndexArtifactContent("page");
       return useIndexPagePlacement("page", { treePath: "page" });
     },
     {
@@ -141,7 +141,7 @@ async function mountPlacement() {
 }
 
 function mountHook() {
-  return renderHook(() => useIndexArtifactContent("page"), {
+  return renderHook(() => useDisplayedIndexArtifactContent("page"), {
     wrapper: (props) => (
       <rig.Wrapper>
         <WhenSessionOpen>{props.children}</WhenSessionOpen>
@@ -150,7 +150,7 @@ function mountHook() {
   });
 }
 
-describe("useIndexArtifactContent on the index lane", () => {
+describe("useDisplayedIndexArtifactContent on the index lane", () => {
   beforeEach(() => {
     rig = createIndexLaneRig({
       epicId: EPIC_ID,
@@ -238,7 +238,10 @@ describe("useIndexArtifactContent on the index lane", () => {
   it("names two artifacts' readers apart even when they hold the same content", async () => {
     rig.lane.upsert([headEntryOf("x", HEAD), headEntryOf("y", HEAD)]);
     const view = renderHook(
-      () => [useIndexArtifactContent("x"), useIndexArtifactContent("y")],
+      () => [
+        useDisplayedIndexArtifactContent("x"),
+        useDisplayedIndexArtifactContent("y"),
+      ],
       {
         wrapper: (props) => (
           <rig.Wrapper>
@@ -272,8 +275,11 @@ describe("useIndexArtifactContent on the index lane", () => {
     });
     expect(view.result.current?.state).toBe("shown");
 
-    act(() => {
+    // The reopened records lane is served a microtask later.
+    await act(async () => {
       rig.lane.changeAuthorityEpoch("epoch-2");
+      rig.serveCurrentEpoch();
+      await Promise.resolve();
     });
 
     expect(view.result.current?.state).toBe("unavailable");
@@ -290,7 +296,7 @@ describe("useIndexArtifactContent on the index lane", () => {
     const handed = new Map<string, IndexContentReader>();
 
     function Viewer(props: { readonly name: string }): ReactNode {
-      const held = useIndexArtifactContent("page");
+      const held = useDisplayedIndexArtifactContent("page");
       if (held?.state === "shown") handed.set(props.name, held.shown.reader);
       return null;
     }

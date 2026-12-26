@@ -1,3 +1,5 @@
+import { publishMountedSidebarTask } from "./mount-projected-sidebar-task";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SIDEBAR_NODE_DND_TYPE,
@@ -202,6 +204,8 @@ describe("sourceToTileRef for task chat rows", () => {
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task session was not opened");
     handle.store.setState((state) => ({
+      snapshotLoaded: true,
+      artifactRecordMode: WHOLE_LIST_MODE,
       artifacts: {
         ...state.artifacts,
         byId: {
@@ -221,6 +225,7 @@ describe("sourceToTileRef for task chat rows", () => {
         },
       },
     }));
+    publishMountedSidebarTask(EPIC_ID, rowSource().viewTabId);
     expect(
       sourceToTileRef(
         rowSourceWith({

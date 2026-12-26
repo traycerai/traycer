@@ -1,0 +1,990 @@
+/**
+ * A Delete confirmation that outlives the index's standing: while the index is
+ * held it stays drawn and disabled, and once it stands again it is a fresh
+ * opening, confirmed from a new read. Both the row's dialog and the
+ * selection's are opened from the real Artifacts section on a task read
+ * through the index lane.
+ */
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+  render,
+} from "@testing-library/react";
+import { useLayoutEffect, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
+import { ArtifactIndexSelectionProvider } from "@/components/epic-canvas/sidebar/artifact-index-selection-provider";
+import {
+  useArtifactIndexSelection,
+  useSidebarArtifactIndexTree,
+  type LaneSelection,
+  type SidebarIndexTree,
+} from "@/components/epic-canvas/sidebar/artifact-index-selection-context";
+import { ArtifactIndexTreePanelBody } from "@/components/epic-canvas/sidebar/artifact-index-tree-panel";
+import {
+  isDisabled,
+  loseStanding,
+  NO_DESCENDANTS,
+  pickRowMenuItem,
+  regainStanding,
+  renderArtifactsSection,
+  resetArtifactsSectionStores,
+  rowEntry,
+  summaryOfRows,
+} from "@/components/epic-canvas/sidebar/test-support/index-lane-artifacts-section";
+import {
+  TILES_AFTER_CHECKED_DELETE,
+  TILES_UNTOUCHED,
+  twoTabArtifactTiles,
+} from "@/components/epic-canvas/sidebar/test-support/open-artifact-tiles-in-two-tabs";
+import {
+  createAttestedIndexLaneRig,
+  disposeIndexLaneRig,
+  type IndexLaneRig,
+} from "@/lib/host/test-support/index-lane-session-rig";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { usePanelHeaderMenuStore } from "@/stores/epics/panel-header-menu-store";
+import { EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS } from "@traycer/protocol/host/epic/index-delete";
+import type { EpicIndexSummarizeSubtreesRequest } from "@traycer/protocol/host/epic/index-questions";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+
+const toasts = vi.hoisted(() => ({ messages: [] as string[] }));
+vi.mock("sonner", () => {
+  const record = (message: unknown): string => {
+    if (typeof message === "string") toasts.messages.push(message);
+    return "toast";
+  };
+  return {
+    toast: Object.assign(record, {
+      error: record,
+      message: record,
+      warning: record,
+      info: record,
+      success: record,
+      dismiss: () => undefined,
+    }),
+  };
+});
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
+  useAuthService: () => ({
+    revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+  }),
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/lib/host/use-durable-stream-transport", async () => {
+  const { fakeDurableStreamTransports } =
+    await import("@/lib/host/test-support/fake-durable-stream-transport");
+  return {
+    useDurableStreamTransportFactory: () =>
+      fakeDurableStreamTransports().opener,
+  };
+});
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => "host-test",
+  useDerivedEffectiveHostId: () => "host-test",
+}));
+
+const EPIC_ID = "epic-fresh-delete";
+const TAB_ID = "tab-fresh-delete";
+const tiles = twoTabArtifactTiles(EPIC_ID, TAB_ID, "tab-fresh-delete-other");
+
+/** What a computer that serves the checked delete negotiated. */
+const CHECKED_COMPUTER = ["epic.index.deleteSubtree", "epic.deleteArtifact"];
+/** What a computer that serves only the unchecked delete negotiated. */
+const LEGACY_COMPUTER = ["epic.deleteArtifact"];
+
+const DELETE_OK = {
+  outcome: "deleted",
+  descendantsByKind: NO_DESCENDANTS,
+} as const;
+let rig: IndexLaneRig;
+let task: OpenEpicStoreHandle | null = null;
+/** What the next summary says: each read can give other counts and tokens. */
+const computer = { read: "r1", tickets: 2 };
+
+function summaryOf(request: EpicIndexSummarizeSubtreesRequest) {
+  return summaryOfRows(rig, request, computer.read, computer.tickets);
+}
+
+/** The task's own store, for the access the person holds on it. */
+function keepTask(handle: OpenEpicStoreHandle | null): void {
+  task = handle;
+}
+
+function setRole(role: "editor" | null): void {
+  const handle = task;
+  if (handle === null) throw new Error("the task has not opened");
+  act(() =>
+    handle.store.setState({
+      permissionRole: role,
+      confirmedPermissionRole: role,
+    }),
+  );
+}
+
+function renderSection(): void {
+  renderArtifactsSection({
+    rig,
+    epicId: EPIC_ID,
+    tabId: TAB_ID,
+    onTask: keepTask,
+  });
+}
+
+function dialog(): HTMLElement {
+  return screen.getByRole("dialog");
+}
+
+function confirmButton(): HTMLElement {
+  return within(dialog()).getByTestId("confirm-action");
+}
+
+async function confirmEnabled(): Promise<HTMLElement> {
+  await waitFor(() => expect(isDisabled(confirmButton())).toBe(false));
+  return confirmButton();
+}
+
+function shows(text: RegExp): boolean {
+  return within(dialog()).queryByText(text) !== null;
+}
+
+function deleteRequests() {
+  return rig.questions.requests("deleteSubtree");
+}
+
+function legacyRequests() {
+  return rig.questions.requests("deleteArtifact");
+}
+
+function sentTokens(): string[] {
+  return deleteRequests().map((request) => request.subtreeToken);
+}
+
+function expectNothingSent(): void {
+  expect(deleteRequests()).toEqual([]);
+  expect(legacyRequests()).toEqual([]);
+}
+
+function selectedCount(): string | null {
+  return screen.getByTestId("epic-sidebar-artifact-selection-count")
+    .textContent;
+}
+
+function isPicked(id: string): boolean {
+  const box = screen.getByTestId(`epic-sidebar-select-${id}`);
+  if (!(box instanceof HTMLInputElement)) throw new Error("not a checkbox");
+  return box.checked;
+}
+
+/** The sidebar's selection keeps a-3 alone, still in selection mode. */
+function expectOnlySpecThreePicked(): void {
+  expect(selectedCount()).toBe("1 selected");
+  expect(isPicked("a-1")).toBe(false);
+  expect(isPicked("a-3")).toBe(true);
+}
+
+async function openRowDialog(): Promise<void> {
+  renderSection();
+  await pickRowMenuItem("Spec one", "epic-sidebar-delete-a-1");
+  await screen.findByRole("dialog");
+}
+
+async function openBulkDialog(ids: readonly string[]): Promise<void> {
+  renderSection();
+  await screen.findByTestId("epic-sidebar-more-artifacts");
+  act(() => {
+    usePanelHeaderMenuStore
+      .getState()
+      .setMenuOpen(TAB_ID, "artifacts", "more", true);
+  });
+  fireEvent.click(await screen.findByText("Select artifacts"));
+  for (const id of ids) {
+    fireEvent.click(await screen.findByTestId(`epic-sidebar-select-${id}`));
+  }
+  fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-artifacts"));
+  await screen.findByRole("dialog");
+}
+
+beforeEach(() => {
+  resetArtifactsSectionStores(TAB_ID);
+  toasts.messages.length = 0;
+  task = null;
+  computer.read = "r1";
+  computer.tickets = 2;
+  rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
+  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
+  rig.lane.upsert(["a-1", "a-2", "a-3"].map((id) => rowEntry(id, 1)));
+  rig.questions.answer("summarizeSubtrees", summaryOf);
+  rig.questions.answer("deleteSubtree", DELETE_OK);
+  rig.questions.answer("deleteArtifact", { deleted: true });
+});
+
+afterEach(() => {
+  resetNegotiatedManifests();
+  cleanup();
+  disposeIndexLaneRig();
+  vi.restoreAllMocks();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+});
+
+describe("an artifact row's Delete dialog across a loss of the index's standing", () => {
+  it("draws the old counts disabled while held, drops them on return, and sends only the token read afterwards", async () => {
+    await openRowDialog();
+    await confirmEnabled();
+    expect(shows(/2 tickets/)).toBe(true);
+
+    loseStanding(rig);
+    act(() =>
+      rig.lane.upsert([
+        entryOf("a-1", { kind: "spec", title: "Renamed one" }),
+        entryOf("c-1", { kind: "ticket", parentId: "a-1" }),
+      ]),
+    );
+
+    expect(shows(/^Delete spec "Spec one"\?$/)).toBe(true);
+    expect(shows(/2 tickets/)).toBe(true);
+    expect(isDisabled(confirmButton())).toBe(true);
+    fireEvent.click(confirmButton());
+    expectNothingSent();
+
+    const next = rig.questions.holdNext("summarizeSubtrees");
+    regainStanding(rig);
+    const request = await next.requested;
+
+    expect(shows(/2 tickets/)).toBe(false);
+    expect(isDisabled(confirmButton())).toBe(true);
+    fireEvent.click(confirmButton());
+    expectNothingSent();
+
+    computer.read = "r2";
+    computer.tickets = 3;
+    act(() => next.release(summaryOf(request)));
+    await confirmEnabled();
+    expect(shows(/^Delete spec "Renamed one"\?$/)).toBe(true);
+    expect(shows(/3 tickets/)).toBe(true);
+
+    fireEvent.click(confirmButton());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sentTokens()).toEqual(["token-r2-a-1"]);
+  });
+
+  it("ignores a summary asked before the loss and answered after the return", async () => {
+    const before = rig.questions.holdNext("summarizeSubtrees");
+    await openRowDialog();
+    const oldRequest = await before.requested;
+
+    loseStanding(rig);
+    const after = rig.questions.holdNext("summarizeSubtrees");
+    regainStanding(rig);
+    const newRequest = await after.requested;
+
+    await act(async () => {
+      before.release(summaryOf(oldRequest));
+      await Promise.resolve();
+    });
+    // Only the later read is still out.
+    await waitFor(() => expect(rig.queryClient.isFetching()).toBe(1));
+    expect(shows(/2 tickets/)).toBe(false);
+    expect(isDisabled(confirmButton())).toBe(true);
+    fireEvent.click(confirmButton());
+    expectNothingSent();
+
+    computer.read = "r2";
+    computer.tickets = 3;
+    act(() => after.release(summaryOf(newRequest)));
+    await confirmEnabled();
+    expect(shows(/3 tickets/)).toBe(true);
+    fireEvent.click(confirmButton());
+
+    await waitFor(() => expect(sentTokens()).toEqual(["token-r2-a-1"]));
+  });
+
+  it("keeps Delete disabled with a fresh summary until the row's pin is answered", async () => {
+    await openRowDialog();
+    await confirmEnabled();
+    loseStanding(rig);
+    const pinsBefore = rig.lane.session.sentOfKind("pin").length;
+    const next = rig.questions.holdNext("summarizeSubtrees");
+
+    // The lane stands again and then holds, so the row is asked for and the
+    // answer waits.
+    act(() => {
+      rig.lane.setIndexConfirmed(true);
+      rig.lane.session.hold();
+    });
+    const request = await next.requested;
+    await waitFor(() =>
+      expect(rig.lane.session.sentOfKind("pin").length).toBeGreaterThan(
+        pinsBefore,
+      ),
+    );
+    computer.tickets = 3;
+    act(() => next.release(summaryOf(request)));
+    await waitFor(() => expect(shows(/3 tickets/)).toBe(true));
+    expect(isDisabled(confirmButton())).toBe(true);
+    fireEvent.click(confirmButton());
+    expectNothingSent();
+
+    act(() => rig.lane.session.resume());
+
+    await confirmEnabled();
+  });
+
+  it("keeps Delete disabled with the row's pin answered until the fresh summary is in", async () => {
+    await openRowDialog();
+    await confirmEnabled();
+    loseStanding(rig);
+    const next = rig.questions.holdNext("summarizeSubtrees");
+
+    regainStanding(rig);
+    const request = await next.requested;
+    const { artifactIndexDisplaySession: session } =
+      getEpicSessionController().readTabSnapshot(EPIC_ID, TAB_ID);
+    if (session === null) throw new Error("expected the index session");
+    await waitFor(() => expect(session.pinAnswerConfirmed("a-1")).toBe(true));
+
+    expect(isDisabled(confirmButton())).toBe(true);
+    fireEvent.click(confirmButton());
+    expectNothingSent();
+
+    act(() => next.release(summaryOf(request)));
+    await confirmEnabled();
+  });
+
+  it("closes, sending nothing, when the row comes back with another kind", async () => {
+    await openRowDialog();
+    await confirmEnabled();
+    loseStanding(rig);
+
+    act(() => {
+      rig.lane.remove([markerOf("a-1")]);
+      rig.lane.upsert([
+        entryOf("a-1", { kind: "ticket", title: "Spec one", createdAt: 1 }),
+      ]);
+    });
+    regainStanding(rig);
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expectNothingSent();
+  });
+
+  it("stays open when the row was deleted and restored as the same artifact, and sends only the fresh token", async () => {
+    await openRowDialog();
+    await confirmEnabled();
+    const opened = dialog();
+    loseStanding(rig);
+    act(() => {
+      rig.lane.remove([markerOf("a-1")]);
+      rig.lane.upsert([rowEntry("a-1", 1)]);
+    });
+    computer.read = "r2";
+
+    regainStanding(rig);
+    fireEvent.click(await confirmEnabled());
+
+    expect(dialog()).toBe(opened);
+    await waitFor(() => expect(sentTokens()).toEqual(["token-r2-a-1"]));
+  });
+
+  it("says it couldn't delete when the delete is withheld, applies nothing, and sends a new action on a second press", async () => {
+    tiles.open(["a-1"]);
+    let writes = 0;
+    rig.questions.answer("deleteSubtree", () => {
+      writes += 1;
+      return writes === 1 ? { outcome: "withheld" } : DELETE_OK;
+    });
+    await openRowDialog();
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() =>
+      expect(toasts.messages).toEqual(["Couldn't delete artifact."]),
+    );
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(tiles.stateOf("a-1")).toEqual(TILES_UNTOUCHED);
+
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(deleteRequests()).toHaveLength(2));
+    const [first, second] = deleteRequests();
+    expect(second.actionId).not.toBe(first.actionId);
+  });
+
+  it("is disabled while the edit grant is unanswered, and enabled again when they can edit", async () => {
+    await openRowDialog();
+    await confirmEnabled();
+
+    setRole(null);
+
+    expect(isDisabled(confirmButton())).toBe(true);
+    fireEvent.click(confirmButton());
+    expectNothingSent();
+
+    setRole("editor");
+
+    await confirmEnabled();
+  });
+
+  it("asks no further once the role drops while a delete is pending, and settles", async () => {
+    const wait = Promise.withResolvers<void>();
+    const sleep = vi
+      .spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep")
+      .mockReturnValue(wait.promise);
+    rig.questions.answer("deleteSubtree", { outcome: "pending" });
+    await openRowDialog();
+    fireEvent.click(await confirmEnabled());
+    await waitFor(() => expect(sleep).toHaveBeenCalledTimes(1));
+    expect(deleteRequests()).toHaveLength(1);
+    expect(rig.queryClient.isMutating()).toBe(1);
+
+    setRole(null);
+    await act(async () => {
+      wait.resolve();
+      await wait.promise;
+    });
+
+    await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+    expect(deleteRequests()).toHaveLength(1);
+  });
+});
+
+describe("the selection's Delete dialog across a loss of the index's standing", () => {
+  it("draws the old counts disabled while held, drops them on return, and sends only the tokens read afterwards", async () => {
+    await openBulkDialog(["a-1", "a-3"]);
+    await confirmEnabled();
+    expect(shows(/2 tickets/)).toBe(true);
+
+    loseStanding(rig);
+    act(() =>
+      rig.lane.upsert([entryOf("c-1", { kind: "ticket", parentId: "a-1" })]),
+    );
+
+    expect(shows(/2 tickets/)).toBe(true);
+    expect(isDisabled(confirmButton())).toBe(true);
+    fireEvent.click(confirmButton());
+    expectNothingSent();
+
+    const next = rig.questions.holdNext("summarizeSubtrees");
+    regainStanding(rig);
+    const request = await next.requested;
+
+    expect(shows(/2 tickets/)).toBe(false);
+    expect(isDisabled(confirmButton())).toBe(true);
+    fireEvent.click(confirmButton());
+    expectNothingSent();
+
+    computer.read = "r2";
+    computer.tickets = 3;
+    act(() => next.release(summaryOf(request)));
+    await confirmEnabled();
+    expect(shows(/3 tickets/)).toBe(true);
+
+    fireEvent.click(confirmButton());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(sentTokens()).toEqual(["token-r2-a-1", "token-r2-a-3"]);
+  });
+
+  it.each([
+    {
+      ended: "came back as another creation",
+      change: () => {
+        rig.lane.remove([markerOf("a-1")]);
+        rig.lane.upsert([rowEntry("a-1", 2)]);
+      },
+    },
+    {
+      ended: "is gone",
+      change: () => rig.lane.remove([markerOf("a-1")]),
+    },
+  ])(
+    "shows the reduced set and sends only the other root when a picked root $ended",
+    async ({ change }) => {
+      // One ticket under each live root, so the count says which set is drawn.
+      rig.questions.answer("summarizeSubtrees", (request) => {
+        computer.tickets = request.selection.include.filter(
+          (id) => rig.lane.entry(id) !== undefined,
+        ).length;
+        return summaryOf(request);
+      });
+      await openBulkDialog(["a-1", "a-3"]);
+      await confirmEnabled();
+      expect(shows(/^Delete 2 selected artifacts\?$/)).toBe(true);
+      expect(shows(/2 tickets/)).toBe(true);
+      loseStanding(rig);
+      act(() => {
+        change();
+        rig.lane.upsert([
+          entryOf("a-3", { kind: "spec", title: "Renamed three" }),
+        ]);
+      });
+      computer.read = "r2";
+      expect(shows(/^Delete 2 selected artifacts\?$/)).toBe(true);
+      expect(shows(/2 tickets/)).toBe(true);
+      expect(isDisabled(confirmButton())).toBe(true);
+
+      regainStanding(rig);
+
+      await confirmEnabled();
+      expect(shows(/^Delete "Renamed three"\?$/)).toBe(true);
+      expect(shows(/1 ticket/)).toBe(true);
+      fireEvent.click(await confirmEnabled());
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(deleteRequests().map((request) => request.artifactId)).toEqual([
+        "a-3",
+      ]);
+      expect(sentTokens()).toEqual(["token-r2-a-3"]);
+      expect(legacyRequests()).toEqual([]);
+    },
+  );
+
+  it("leaves a root that is another creation out of the next summary it asks for", async () => {
+    await openBulkDialog(["a-1", "a-3"]);
+    await confirmEnabled();
+    loseStanding(rig);
+    act(() => {
+      rig.lane.remove([markerOf("a-1")]);
+      rig.lane.upsert([rowEntry("a-1", 2)]);
+    });
+    computer.read = "r2";
+
+    regainStanding(rig);
+    await confirmEnabled();
+
+    expect(
+      rig.questions
+        .requests("summarizeSubtrees")
+        .at(-1)
+        ?.selection.include.slice(),
+    ).toEqual(["a-3"]);
+  });
+
+  it.each([
+    {
+      ended: "gone",
+      change: () => rig.lane.remove([markerOf("a-1"), markerOf("a-3")]),
+    },
+    {
+      ended: "replaced",
+      change: () => {
+        rig.lane.remove([markerOf("a-1"), markerOf("a-3")]);
+        rig.lane.upsert([rowEntry("a-1", 2), rowEntry("a-3", 2)]);
+      },
+    },
+    {
+      ended: "one gone and one replaced",
+      change: () => {
+        rig.lane.remove([markerOf("a-1"), markerOf("a-3")]);
+        rig.lane.upsert([rowEntry("a-3", 2)]);
+      },
+    },
+  ])(
+    "closes, sending nothing, when every picked root is $ended",
+    async ({ change }) => {
+      await openBulkDialog(["a-1", "a-3"]);
+      await confirmEnabled();
+      loseStanding(rig);
+      act(change);
+
+      regainStanding(rig);
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expectNothingSent();
+    },
+  );
+
+  it("reads again after a root is not live and another changed, and sends a new action for the one left", async () => {
+    let writes = 0;
+    rig.questions.answer("deleteSubtree", (request) => {
+      writes += 1;
+      if (writes > 2) return DELETE_OK;
+      if (request.artifactId === "a-3") return { outcome: "changed" };
+      rig.lane.remove([markerOf("a-1")]);
+      return { outcome: "notLive" };
+    });
+    await openBulkDialog(["a-1", "a-3"]);
+    const confirm = await confirmEnabled();
+    computer.read = "r2";
+
+    fireEvent.click(confirm);
+    // The first press was answered, and the dialog read the selection again.
+    await waitFor(() =>
+      expect(rig.questions.requests("summarizeSubtrees")).toHaveLength(2),
+    );
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(deleteRequests()).toHaveLength(3));
+    const [, changed, again] = deleteRequests();
+    expect(again.artifactId).toBe("a-3");
+    expect(again.subtreeToken).toBe("token-r2-a-3");
+    expect(again.actionId).not.toBe(changed.actionId);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleteRequests()).toHaveLength(3);
+  });
+
+  it("drops roots the delete finds not live from the sidebar selection, with no notice and no tile touched", async () => {
+    tiles.open(["a-1", "a-3"]);
+    rig.questions.answer("deleteSubtree", { outcome: "notLive" });
+    await openBulkDialog(["a-1", "a-3"]);
+
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(deleteRequests()).toHaveLength(2);
+    expect(toasts.messages).toEqual([]);
+    expect(selectedCount()).toBe("0 selected");
+    expect(tiles.stateOf("a-1")).toEqual(TILES_UNTOUCHED);
+    expect(tiles.stateOf("a-3")).toEqual(TILES_UNTOUCHED);
+  });
+
+  it("removes a replaced root from the sidebar selection and draws its replacement unselected", async () => {
+    await openBulkDialog(["a-1", "a-3"]);
+    await confirmEnabled();
+    loseStanding(rig);
+    act(() => {
+      rig.lane.remove([markerOf("a-1")]);
+      rig.lane.upsert([
+        entryOf("a-1", { kind: "spec", title: "Replacement", createdAt: 2 }),
+      ]);
+    });
+
+    regainStanding(rig);
+
+    await confirmEnabled();
+    await screen.findByText("Replacement");
+    expectOnlySpecThreePicked();
+  });
+
+  it("keeps a root selected when an unchecked delete only says it deleted nothing", async () => {
+    act(() =>
+      recordNegotiatedHostMethods(mockLocalHostEntry.hostId, LEGACY_COMPUTER),
+    );
+    tiles.open(["a-1", "a-3"]);
+    rig.questions.answer("deleteArtifact", (request) => ({
+      deleted: request.artifactId === "a-3",
+    }));
+    await openBulkDialog(["a-1", "a-3"]);
+
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(toasts.messages).toHaveLength(1);
+    expect(toasts.messages[0]).toMatch(/confirm/i);
+    expect(isPicked("a-1")).toBe(true);
+    expect(tiles.stateOf("a-1")).toEqual(TILES_UNTOUCHED);
+  });
+
+  function summarizedIds(): string[][] {
+    return rig.questions
+      .requests("summarizeSubtrees")
+      .map((request) => [...request.selection.include].sort());
+  }
+
+  it("leaves a root answered not live out of the next read before the lane says so, and confirms the other afresh", async () => {
+    // a-1 stays live in the lane, and the computer would still summarize it.
+    rig.questions.answer("summarizeSubtrees", (request) => {
+      computer.tickets = request.selection.include.length;
+      return summaryOf(request);
+    });
+    let writes = 0;
+    rig.questions.answer("deleteSubtree", (request) => {
+      writes += 1;
+      if (writes > 2) return DELETE_OK;
+      computer.read = "r2";
+      return request.artifactId === "a-1"
+        ? { outcome: "notLive" }
+        : { outcome: "changed" };
+    });
+    await openBulkDialog(["a-1", "a-3"]);
+
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(shows(/^Delete "Spec three"\?$/)).toBe(true));
+    await confirmEnabled();
+    expect(shows(/1 ticket/)).toBe(true);
+    expect(summarizedIds()).toEqual([["a-1", "a-3"], ["a-3"]]);
+    expectOnlySpecThreePicked();
+    fireEvent.click(confirmButton());
+
+    await waitFor(() => expect(deleteRequests()).toHaveLength(3));
+    const [, changed, again] = deleteRequests();
+    expect(again.artifactId).toBe("a-3");
+    expect(again.subtreeToken).toBe("token-r2-a-3");
+    expect(again.actionId).not.toBe(changed.actionId);
+    expect(
+      toasts.messages.filter((message) => message.includes("confirm")),
+    ).toEqual([]);
+  });
+
+  it("counts only the pending root in the unconfirmed notice, and reads that root alone", async () => {
+    // Each wait for a receipt outlasts the time the computer keeps it.
+    let skew = 0;
+    const wall = Date.now.bind(Date);
+    const monotonic = performance.now.bind(performance);
+    vi.spyOn(Date, "now").mockImplementation(() => wall() + skew);
+    vi.spyOn(performance, "now").mockImplementation(() => monotonic() + skew);
+    vi.spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep").mockImplementation(() => {
+      skew += EPIC_INDEX_DELETE_RECEIPT_RETENTION_MS;
+      return Promise.resolve();
+    });
+    rig.questions.answer("deleteSubtree", (request) =>
+      request.artifactId === "a-1"
+        ? { outcome: "notLive" }
+        : { outcome: "pending" },
+    );
+    await openBulkDialog(["a-1", "a-3"]);
+
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(summarizedIds()).toHaveLength(2));
+    expect(summarizedIds()[1]).toEqual(["a-3"]);
+    expect(toasts.messages).toEqual([
+      "Couldn't confirm all 1 selected artifacts were deleted. Check them and delete any that weren't.",
+    ]);
+  });
+
+  it("does not bring back a removed root the summary had already left out", async () => {
+    rig.questions.answer("deleteSubtree", { outcome: "changed" });
+    await openBulkDialog(["a-1", "a-3"]);
+    await confirmEnabled();
+    loseStanding(rig);
+    act(() => rig.lane.remove([markerOf("a-1")]));
+    regainStanding(rig);
+    await confirmEnabled();
+    expect(summarizedIds().at(-1)).toEqual(["a-3"]);
+
+    act(() => rig.lane.upsert([rowEntry("a-1", 1)]));
+    await screen.findByText("Spec one");
+    expectOnlySpecThreePicked();
+    const reads = summarizedIds().length;
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(summarizedIds().length).toBeGreaterThan(reads));
+    expect(summarizedIds().at(-1)).toEqual(["a-3"]);
+    expect(deleteRequests().map((request) => request.artifactId)).toEqual([
+      "a-3",
+    ]);
+  });
+
+  it("keeps a picked child that the summary covers under its picked parent", async () => {
+    act(() =>
+      rig.lane.upsert([
+        entryOf("c-1", { kind: "spec", title: "Child", parentId: "a-1" }),
+      ]),
+    );
+    rig.questions.answer("summarizeSubtrees", () => ({
+      kind: "answer",
+      subtrees: [{ artifactId: "a-1", subtreeToken: "token-a-1", selected: 2 }],
+      notLive: [],
+      selectedByKind: { ...NO_DESCENDANTS, spec: 2 },
+      descendantsByKind: NO_DESCENDANTS,
+      nextCursor: null,
+    }));
+    renderSection();
+    await screen.findByTestId("epic-sidebar-more-artifacts");
+    act(() => {
+      usePanelHeaderMenuStore
+        .getState()
+        .setMenuOpen(TAB_ID, "artifacts", "more", true);
+    });
+    fireEvent.click(await screen.findByText("Select artifacts"));
+    const parent = await screen.findByTestId("epic-sidebar-item-a-1");
+    const chevron = parent.querySelector<HTMLElement>("span.cursor-pointer");
+    if (chevron === null) throw new Error("parent has no expansion control");
+    fireEvent.click(chevron);
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-c-1"));
+    // The parent's box is pressed after the child's, so both are named.
+    fireEvent.click(screen.getByTestId("epic-sidebar-select-a-1"));
+    fireEvent.click(
+      screen.getByTestId("epic-sidebar-delete-selected-artifacts"),
+    );
+    await confirmEnabled();
+    expect(summarizedIds().at(-1)).toEqual(["a-1", "c-1"]);
+
+    loseStanding(rig);
+    regainStanding(rig);
+
+    await confirmEnabled();
+    expect(summarizedIds().length).toBeGreaterThan(1);
+    expect(summarizedIds().at(-1)).toEqual(["a-1", "c-1"]);
+  });
+
+  it("asks the same request again while it is pending, and never the unchecked delete", async () => {
+    vi.spyOn(DEFAULT_TRANSPORT_RETRY_POLICY, "sleep").mockResolvedValue();
+    const asked = new Map<string, number>();
+    rig.questions.answer("deleteSubtree", (request) => {
+      const count = (asked.get(request.artifactId) ?? 0) + 1;
+      asked.set(request.artifactId, count);
+      return count < 3 ? { outcome: "pending" } : DELETE_OK;
+    });
+    await openBulkDialog(["a-1", "a-3"]);
+
+    fireEvent.click(await confirmEnabled());
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    for (const id of ["a-1", "a-3"]) {
+      const requests = deleteRequests().filter(
+        (request) => request.artifactId === id,
+      );
+      expect(requests).toHaveLength(3);
+      expect(new Set(requests.map((request) => request.actionId)).size).toBe(1);
+      expect(
+        new Set(requests.map((request) => request.subtreeToken)).size,
+      ).toBe(1);
+    }
+    expect(legacyRequests()).toEqual([]);
+  });
+
+  it.each([
+    {
+      route: "checked",
+      methods: CHECKED_COMPUTER,
+      hold: () => {
+        const held = rig.questions.holdNext("deleteSubtree");
+        return () => held.release(DELETE_OK);
+      },
+      sent: () => deleteRequests().map((request) => request.artifactId),
+    },
+    {
+      route: "unchecked",
+      methods: LEGACY_COMPUTER,
+      hold: () => {
+        const held = rig.questions.holdNext("deleteArtifact");
+        return () => held.release({ deleted: true });
+      },
+      sent: () => legacyRequests().map((request) => request.artifactId),
+    },
+  ])(
+    "never sends the root still waiting for a slot once the role drops ($route delete)",
+    async ({ methods, hold, sent }) => {
+      const roots = ["a-1", "a-2", "a-3", "a-4"];
+      act(() => {
+        recordNegotiatedHostMethods(mockLocalHostEntry.hostId, methods);
+        rig.lane.upsert([rowEntry("a-4", 1)]);
+      });
+      tiles.open(roots);
+      const releases = [hold(), hold(), hold()];
+      await openBulkDialog(roots);
+      fireEvent.click(await confirmEnabled());
+      await waitFor(() => expect(sent()).toHaveLength(3));
+
+      setRole(null);
+      act(() => {
+        for (const release of releases) release();
+      });
+      await waitFor(() => expect(rig.queryClient.isMutating()).toBe(0));
+
+      expect(sent()).toEqual(["a-1", "a-2", "a-3"]);
+      for (const id of ["a-1", "a-2", "a-3"]) {
+        expect(tiles.stateOf(id)).toEqual(TILES_AFTER_CHECKED_DELETE);
+      }
+      expect(tiles.stateOf("a-4")).toEqual(TILES_UNTOUCHED);
+      expect(screen.queryByRole("dialog")).not.toBeNull();
+      expect(isDisabled(confirmButton())).toBe(true);
+    },
+  );
+});
+
+describe("an open Delete dialog when its creation of the task is withdrawn for another", () => {
+  const WINNER = ["a-1", "a-2", "a-3"].map((id) =>
+    entryOf(id, {
+      kind: "spec",
+      title: `Winner ${id}`,
+      createdAt: 1,
+    }),
+  );
+
+  it.each([
+    { kind: "row", open: openRowDialog },
+    { kind: "selection", open: () => openBulkDialog(["a-1", "a-3"]) },
+  ])(
+    "drops the $kind dialog and keeps it closed over the winner's rows at the same IDs",
+    async ({ open }) => {
+      // An epoch names one creation of the task, and is opaque.
+      act(() => rig.lane.changeAuthorityEpoch("creation-7f3a"));
+      await open();
+      await confirmEnabled();
+
+      act(() => rig.lane.changeAuthorityEpoch("creation-c91e"));
+
+      expect(screen.queryByRole("dialog")).toBeNull();
+      act(() => {
+        rig.lane.upsert(WINNER);
+        rig.serveCurrentEpoch();
+      });
+      await screen.findByText("Winner a-1");
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expectNothingSent();
+    },
+  );
+});
+
+describe("the sidebar selection's drop of picks a dialog reports ended", () => {
+  let selection: LaneSelection | null = null;
+  let tree: SidebarIndexTree | null = null;
+
+  function SelectionProbe(): null {
+    const lane = useArtifactIndexSelection();
+    const index = useSidebarArtifactIndexTree();
+    useLayoutEffect(() => {
+      selection = lane;
+      tree = index;
+    }, [lane, index]);
+    return null;
+  }
+
+  function Panel(): ReactNode {
+    const session = useArtifactIndexDisplaySession();
+    if (session === null) return null;
+    return (
+      <ArtifactIndexSelectionProvider session={session} tabId={TAB_ID}>
+        <SelectionProbe />
+        <ArtifactIndexTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
+      </ArtifactIndexSelectionProvider>
+    );
+  }
+
+  // The dialog cannot be left while its delete is out, so the report an older
+  // dialog would make is made here, to the mounted provider.
+  it("ignores a report made for a selection the person has changed since", async () => {
+    render(<Panel />, { wrapper: rig.Wrapper });
+    await screen.findByText("Spec one");
+    act(() => tree?.dispatch({ type: "enter" }));
+    fireEvent.click(screen.getByTestId("epic-sidebar-select-a-1"));
+    const opened = selection?.readSelectionRevision();
+    if (opened === undefined) throw new Error("expected a selection");
+    fireEvent.click(screen.getByTestId("epic-sidebar-select-a-1"));
+    fireEvent.click(screen.getByTestId("epic-sidebar-select-a-1"));
+
+    act(() => selection?.dropEndedPicks(new Set(["a-1"]), opened));
+
+    expect(isPicked("a-1")).toBe(true);
+
+    act(() =>
+      selection?.dropEndedPicks(
+        new Set(["a-1"]),
+        selection.readSelectionRevision(),
+      ),
+    );
+
+    expect(isPicked("a-1")).toBe(false);
+  });
+});

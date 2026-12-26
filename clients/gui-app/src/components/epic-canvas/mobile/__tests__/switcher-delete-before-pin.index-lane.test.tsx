@@ -1,0 +1,457 @@
+/**
+ * The phone's Delete and Rename on a result row that no browse level holds,
+ * pressed before the row's pin has an answer or left open across a hold: each
+ * dialog waits for that answer before it acts. The real list, row menu and
+ * dialogs on a task read through the index lane.
+ */
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
+import {
+  holdRenames,
+  isDisabled,
+  NO_DESCENDANTS,
+  type RenameComputer,
+} from "@/components/epic-canvas/sidebar/test-support/index-lane-artifacts-section";
+import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
+import type { ArtifactSearchResults } from "@/components/epic-canvas/sidebar/use-artifact-search-results";
+import {
+  createAttestedIndexLaneRig,
+  disposeIndexLaneRig,
+  type IndexLaneRig,
+} from "@/lib/host/test-support/index-lane-session-rig";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+
+const toasts = vi.hoisted(() => ({ messages: [] as string[] }));
+vi.mock("sonner", () => {
+  const record = (message: unknown): string => {
+    if (typeof message === "string") toasts.messages.push(message);
+    return "toast";
+  };
+  return {
+    toast: Object.assign(record, {
+      error: record,
+      message: record,
+      warning: record,
+      info: record,
+      success: record,
+      dismiss: () => undefined,
+    }),
+  };
+});
+const holder = vi.hoisted(() => ({
+  search: null as ArtifactSearchResults | null,
+}));
+vi.mock(
+  "@/components/epic-canvas/sidebar/use-artifact-search-results",
+  async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    useArtifactSearchResults: (): ArtifactSearchResults => {
+      if (holder.search === null) throw new Error("no search fixture");
+      return holder.search;
+    },
+  }),
+);
+vi.mock("@/hooks/epic/use-deleted-artifacts-available", () => ({
+  useDeletedArtifactsAvailable: () => false,
+}));
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => null,
+  useAuthService: () => ({
+    revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+  }),
+}));
+const hostClientFor = vi.hoisted(() => ({
+  current: null as
+    | import("@traycer-clients/shared/host-client/host-client").HostClient<
+        import("@/lib/host").HostRpcRegistry
+      >
+    | null,
+}));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => hostClientFor.current,
+}));
+vi.mock("@/lib/host/use-durable-stream-transport", async () => {
+  const { fakeDurableStreamTransports } =
+    await import("@/lib/host/test-support/fake-durable-stream-transport");
+  return {
+    useDurableStreamTransportFactory: () =>
+      fakeDurableStreamTransports().opener,
+  };
+});
+vi.mock("@/hooks/host/use-effective-host-id", () => ({
+  useEffectiveHostId: () => mockLocalHostEntry.hostId,
+  useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
+}));
+
+const EPIC_ID = "epic-switcher-delete-pin";
+const TAB_ID = "tab-switcher-delete-pin";
+const TARGET = "far-1";
+
+const INACTIVE_SEARCH: ArtifactSearchResults = {
+  searchActive: false,
+  scopeNotice: null,
+  results: [],
+  response: null,
+  computerNeeded: false,
+  isUnsupported: false,
+  isError: false,
+  isFetching: false,
+  refetch: () => {},
+};
+
+function searchFinds(): void {
+  const results = [
+    {
+      artifactId: TARGET,
+      kind: "ticket" as const,
+      title: "Far ticket",
+      status: 0,
+      relativePath: "far-1.md",
+      breadcrumb: [],
+      sources: ["title" as const],
+      score: 1,
+      snippets: [],
+    },
+  ];
+  holder.search = {
+    ...INACTIVE_SEARCH,
+    searchActive: true,
+    results,
+    response: { results, outcome: "ready", truncated: false },
+  };
+}
+
+function typeFilterFinds(): void {
+  rig.questions.answer("searchTitles", {
+    kind: "answer",
+    hits: [
+      {
+        artifact: entryOf(TARGET, { kind: "ticket", title: "Far ticket" })
+          .artifact,
+        ancestors: [],
+      },
+    ],
+    nextCursor: null,
+  });
+  act(() => {
+    useLeftPanelStore.getState().toggleArtifactKind(EPIC_ID, "ticket");
+  });
+}
+
+let rig: IndexLaneRig;
+let handle: OpenedStoreForTest | null = null;
+
+function confirmButton(): HTMLElement {
+  return within(screen.getByRole("dialog")).getByTestId("confirm-action");
+}
+
+beforeEach(() => {
+  holder.search = INACTIVE_SEARCH;
+  toasts.messages.length = 0;
+  handle = openSeededArtifactStore(EPIC_ID, [], null);
+  rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
+  handleHostIds.set(handle, mockLocalHostEntry.hostId);
+  hostClientFor.current = rig.questions.hostClient;
+  recordNegotiatedHostMethods(mockLocalHostEntry.hostId, [
+    "epic.index.deleteSubtree",
+    "epic.deleteArtifact",
+  ]);
+  // Nested, so that no level the task holds lists it.
+  rig.lane.upsert([
+    entryOf("p-1", { kind: "spec", title: "Parent" }),
+    entryOf(TARGET, { kind: "ticket", title: "Far ticket", parentId: "p-1" }),
+  ]);
+  rig.questions.answer("summarizeSubtrees", {
+    kind: "answer",
+    subtrees: [{ artifactId: TARGET, subtreeToken: "token-far", selected: 1 }],
+    notLive: [],
+    selectedByKind: { ...NO_DESCENDANTS, ticket: 1 },
+    descendantsByKind: NO_DESCENDANTS,
+    nextCursor: null,
+  });
+  rig.questions.answer("deleteSubtree", {
+    outcome: "deleted",
+    descendantsByKind: NO_DESCENDANTS,
+  });
+});
+
+afterEach(() => {
+  resetNegotiatedManifests();
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  useLeftPanelStore.getState().clearArtifactTypeFilter(EPIC_ID);
+  hostClientFor.current = null;
+  handle?.dispose();
+  handle = null;
+  disposeIndexLaneRig();
+});
+
+describe("the phone's Delete on a result row whose pin has no answer yet", () => {
+  it.each([
+    { from: "a search hit", find: searchFinds },
+    { from: "a type-filter result", find: typeFilterFinds },
+  ])(
+    "opens $from disabled, and sends one checked delete once the pin and the summary arrive",
+    async ({ find }) => {
+      if (handle === null) throw new Error("no store");
+      find();
+      render(
+        <EpicSessionContext.Provider value={handle}>
+          <SwitcherArtifactsList
+            epicId={EPIC_ID}
+            tabId={TAB_ID}
+            onClose={() => undefined}
+          />
+        </EpicSessionContext.Provider>,
+        { wrapper: rig.Wrapper },
+      );
+      const row = await screen.findByTestId(`switcher-artifact-row-${TARGET}`);
+      await waitFor(() => expect(isDisabled(row)).toBe(false));
+
+      act(() => rig.lane.session.hold());
+      fireEvent.pointerDown(screen.getByTestId(`switcher-more-${TARGET}`), {
+        button: 0,
+      });
+      fireEvent.click(await screen.findByTestId(`switcher-delete-${TARGET}`));
+      await screen.findByRole("dialog");
+      await waitFor(() =>
+        expect(
+          rig.questions.requests("summarizeSubtrees").length,
+        ).toBeGreaterThan(0),
+      );
+      await waitFor(() => expect(rig.queryClient.isFetching()).toBe(0));
+
+      expect(rig.lane.session.deliveredOfKind("pins")).toEqual([]);
+      expect(isDisabled(confirmButton())).toBe(true);
+      fireEvent.click(confirmButton());
+      expect(rig.questions.requests("deleteSubtree")).toEqual([]);
+
+      act(() => rig.lane.session.resume());
+      await waitFor(() => expect(isDisabled(confirmButton())).toBe(false));
+      fireEvent.click(confirmButton());
+
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(
+        rig.questions
+          .requests("deleteSubtree")
+          .map((request) => [request.artifactId, request.subtreeToken]),
+      ).toEqual([[TARGET, "token-far"]]);
+      expect(rig.questions.requests("deleteArtifact")).toEqual([]);
+    },
+  );
+});
+
+/** The list on the task's own session, whose writes reach the computer. */
+function TaskList(): ReactNode {
+  const task = useMaybeOpenEpicHandle();
+  const index = useArtifactIndexDisplaySession();
+  if (task === null || index === null) return null;
+  return (
+    <SwitcherArtifactsList
+      epicId={EPIC_ID}
+      tabId={TAB_ID}
+      onClose={() => undefined}
+    />
+  );
+}
+
+describe("the phone's Rename on a result row", () => {
+  beforeEach(() => {
+    // A queued write goes out only under the account that queued it.
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: AUTHENTICATED_USER_FIXTURE_ID,
+        userName: AUTHENTICATED_USER_FIXTURE_ID,
+        email: AUTHENTICATED_USER_FIXTURE_ID,
+      },
+      contextMetadata: {
+        userId: AUTHENTICATED_USER_FIXTURE_ID,
+        username: AUTHENTICATED_USER_FIXTURE_ID,
+      },
+    });
+    searchFinds();
+  });
+
+  async function openRename(): Promise<HTMLElement> {
+    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${TARGET}`), {
+      button: 0,
+    });
+    fireEvent.click(await screen.findByTestId(`switcher-rename-${TARGET}`));
+    return screen.findByTestId(`switcher-rename-input-${TARGET}`);
+  }
+
+  function save(): HTMLElement {
+    return screen.getByTestId(`switcher-rename-save-${TARGET}`);
+  }
+
+  async function enabledRow(): Promise<void> {
+    render(<TaskList />, { wrapper: rig.Wrapper });
+    const row = await screen.findByTestId(`switcher-artifact-row-${TARGET}`);
+    await waitFor(() => expect(isDisabled(row)).toBe(false));
+  }
+
+  /** What left the app: the fake computer serves no rename, so it only hears it. */
+  function renamesSent(calls: readonly (readonly unknown[])[]): unknown[] {
+    return calls
+      .filter(([method]) => method === "epic.renameArtifact")
+      .map(([, params]) => params);
+  }
+
+  const RENAMED = [
+    { epicId: EPIC_ID, artifactId: TARGET, title: "Local draft" },
+  ];
+
+  it("keeps the draft through a hold, and saves once after the row is confirmed again", async () => {
+    const wire = vi.spyOn(MockHostMessenger.prototype, "request");
+    await enabledRow();
+    const input = await openRename();
+    fireEvent.change(input, { target: { value: "Local draft" } });
+    await waitFor(() => expect(isDisabled(save())).toBe(false));
+
+    act(() => rig.lane.setIndexConfirmed(false));
+    expect(input).toHaveProperty("value", "Local draft");
+    expect(isDisabled(save())).toBe(true);
+    fireEvent.click(save());
+
+    act(() => {
+      rig.lane.setIndexConfirmed(true);
+      rig.lane.session.hold();
+    });
+    expect(isDisabled(save())).toBe(true);
+    fireEvent.click(save());
+    expect(input).toHaveProperty("value", "Local draft");
+    expect(renamesSent(wire.mock.calls)).toEqual([]);
+
+    act(() => rig.lane.session.resume());
+    await waitFor(() => expect(isDisabled(save())).toBe(false));
+    fireEvent.click(save());
+
+    await waitFor(() => expect(renamesSent(wire.mock.calls)).toEqual(RENAMED));
+  });
+
+  it("takes a draft before the row's pin is answered, and saves only once it is", async () => {
+    const wire = vi.spyOn(MockHostMessenger.prototype, "request");
+    await enabledRow();
+    act(() => rig.lane.session.hold());
+    const input = await openRename();
+
+    expect(input.hasAttribute("readonly")).toBe(false);
+    expect(isDisabled(input)).toBe(false);
+    fireEvent.change(input, { target: { value: "Local draft" } });
+    expect(rig.lane.session.deliveredOfKind("pins")).toEqual([]);
+    expect(isDisabled(save())).toBe(true);
+    fireEvent.click(save());
+    expect(renamesSent(wire.mock.calls)).toEqual([]);
+
+    act(() => rig.lane.session.resume());
+    await waitFor(() => expect(isDisabled(save())).toBe(false));
+    expect(input).toHaveProperty("value", "Local draft");
+    fireEvent.click(save());
+
+    await waitFor(() => expect(renamesSent(wire.mock.calls)).toEqual(RENAMED));
+  });
+  const SENT = RENAMED[0];
+
+  async function sendDraft(computer: RenameComputer): Promise<void> {
+    await enabledRow();
+    const input = await openRename();
+    fireEvent.change(input, { target: { value: "Local draft" } });
+    await waitFor(() => expect(isDisabled(save())).toBe(false));
+    fireEvent.click(save());
+    await waitFor(() => expect(computer.sent).toEqual([SENT]));
+    await waitFor(() =>
+      expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull(),
+    );
+  }
+
+  it("opens again on the draft when the rename is refused, and Save sends it again", async () => {
+    const computer = holdRenames();
+    await sendDraft(computer);
+
+    act(() => computer.reply("refused"));
+
+    const input = await screen.findByTestId(`switcher-rename-input-${TARGET}`);
+    expect(input).toHaveProperty("value", "Local draft");
+    expect(toasts.messages).toEqual(["Couldn't rename artifact."]);
+    await waitFor(() => expect(isDisabled(save())).toBe(false));
+
+    fireEvent.click(save());
+
+    await waitFor(() => expect(computer.sent).toEqual([SENT, SENT]));
+  });
+
+  it.each([
+    { ended: "gone", replacement: null },
+    { ended: "another creation", replacement: 2 },
+  ])(
+    "stays closed when the row is $ended by the time it is refused",
+    async ({ replacement }) => {
+      const computer = holdRenames();
+      await sendDraft(computer);
+      act(() => {
+        rig.lane.remove([markerOf(TARGET)]);
+        if (replacement === null) return;
+        rig.lane.upsert([
+          entryOf(TARGET, {
+            kind: "ticket",
+            title: "Far ticket",
+            parentId: "p-1",
+            createdAt: replacement,
+          }),
+        ]);
+      });
+
+      act(() => computer.reply("refused"));
+
+      await waitFor(() =>
+        expect(toasts.messages).toEqual(["Couldn't rename artifact."]),
+      );
+      await act(() => Promise.resolve());
+      expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull();
+    },
+  );
+
+  it("stays closed when the write expires without an answer", async () => {
+    const computer = holdRenames();
+    await sendDraft(computer);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    act(() => computer.reply("outcomeUnknown"));
+    // Past the time a write with no answer is kept.
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+
+    expect(screen.queryByTestId("switcher-rename-dialog")).toBeNull();
+    expect(toasts.messages).not.toContain("Couldn't rename artifact.");
+  });
+});

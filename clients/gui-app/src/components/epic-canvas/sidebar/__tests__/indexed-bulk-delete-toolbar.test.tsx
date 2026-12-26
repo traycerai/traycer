@@ -28,13 +28,10 @@ import type {
   EpicIndexSummarizeSubtreesResponse,
 } from "@traycer/protocol/host/epic/index-questions";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
-import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import {
-  createIndexLaneRig,
+  createAttestedIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
@@ -81,7 +78,6 @@ const NONE: ArtifactDescendantCounts = {
 };
 
 let rig: IndexLaneRig;
-let handle: OpenedStoreForTest | null = null;
 
 const TOP_LEVEL_IDS = ["a-1", "a-2", "a-3"];
 
@@ -125,44 +121,38 @@ async function openSelection(): Promise<void> {
 }
 
 function renderArtifactSection(): void {
-  if (handle === null) throw new Error("no store");
   render(
-    <EpicSessionContext.Provider value={handle}>
-      <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
-        <section data-testid="artifact-view-a">
-          <EpicLeftPanelLoneSection
-            epicId={EPIC_ID}
-            tabId={TAB_ID}
-            panelId="artifacts"
-          />
-        </section>
-      </SnapshotLoadingProvider>
-    </EpicSessionContext.Provider>,
+    <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
+      <section data-testid="artifact-view-a">
+        <EpicLeftPanelLoneSection
+          epicId={EPIC_ID}
+          tabId={TAB_ID}
+          panelId="artifacts"
+        />
+      </section>
+    </SnapshotLoadingProvider>,
     { wrapper: rig.Wrapper },
   );
 }
 
 function renderArtifactSections(): void {
-  if (handle === null) throw new Error("no store");
   render(
-    <EpicSessionContext.Provider value={handle}>
-      <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
-        <section data-testid="artifact-view-a">
-          <EpicLeftPanelLoneSection
-            epicId={EPIC_ID}
-            tabId={TAB_ID}
-            panelId="artifacts"
-          />
-        </section>
-        <section data-testid="artifact-view-b">
-          <EpicLeftPanelLoneSection
-            epicId={EPIC_ID}
-            tabId={OTHER_TAB_ID}
-            panelId="artifacts"
-          />
-        </section>
-      </SnapshotLoadingProvider>
-    </EpicSessionContext.Provider>,
+    <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
+      <section data-testid="artifact-view-a">
+        <EpicLeftPanelLoneSection
+          epicId={EPIC_ID}
+          tabId={TAB_ID}
+          panelId="artifacts"
+        />
+      </section>
+      <section data-testid="artifact-view-b">
+        <EpicLeftPanelLoneSection
+          epicId={EPIC_ID}
+          tabId={OTHER_TAB_ID}
+          panelId="artifacts"
+        />
+      </section>
+    </SnapshotLoadingProvider>,
     { wrapper: rig.Wrapper },
   );
 }
@@ -184,6 +174,7 @@ async function chooseSelectArtifactsInView(view: HTMLElement): Promise<void> {
 async function openSearchAndSelectArtifactsInView(
   view: HTMLElement,
 ): Promise<HTMLElement> {
+  await within(view).findByText("Spec one");
   openMoreMenuIn(view);
   fireEvent.click(
     await screen.findByRole("menuitem", { name: "Search artifacts" }),
@@ -248,10 +239,9 @@ beforeEach(() => {
     usePanelHeaderSearchStore.getInitialState(),
     true,
   );
-  handle = openSeededArtifactStore(EPIC_ID, [], null);
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "artifacts");
   useLeftPanelStore.getState().setActivePanelId(OTHER_TAB_ID, "artifacts");
-  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+  rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
   recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
   rig.lane.upsert([
     entryOf("a-1", { kind: "spec", title: "Spec one" }),
@@ -263,8 +253,6 @@ beforeEach(() => {
 afterEach(() => {
   resetNegotiatedManifests();
   cleanup();
-  handle?.dispose();
-  handle = null;
   disposeIndexLaneRig();
   useLeftPanelStore.getState().setActivePanelId(TAB_ID, "bots");
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -364,6 +352,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
   it("disables selection of hidden rows while artifact search has text", async () => {
     const user = userEvent.setup();
     renderArtifactSection();
+    await screen.findByText("Spec one");
     openMoreMenuIn(screen.getByTestId("artifact-view-a"));
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Search artifacts" }),
@@ -419,6 +408,34 @@ describe("the Artifacts header's Delete on the index lane", () => {
     expect(
       screen.getByTestId("epic-sidebar-artifact-selection-count").textContent,
     ).toBe(`${rowCount} selected`);
+  });
+
+  it("keeps bulk Delete fenced in the toolbar and in its open dialog", async () => {
+    const { lane, questions } = rig;
+    questions.answer("summarizeSubtrees", pageFor);
+    await openSelection();
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-1"));
+    fireEvent.click(await screen.findByTestId("epic-sidebar-select-a-3"));
+    const button = screen.getByTestId("epic-sidebar-delete-selected-artifacts");
+    const dialog = await pressDelete();
+    const confirm = within(dialog).getByTestId("confirm-action");
+    await waitFor(() => expect(isDisabled(confirm)).toBe(false));
+
+    act(() => lane.setIndexConfirmed(false));
+
+    expect(isDisabled(button)).toBe(true);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(isDisabled(confirm)).toBe(true);
+    fireEvent.click(confirm);
+    expect(questions.requests("deleteSubtree")).toEqual([]);
+
+    const next = questions.holdNext("summarizeSubtrees");
+    act(() => lane.setIndexConfirmed(true));
+    const request = await next.requested;
+    expect([...request.selection.include].sort()).toEqual(["a-1", "a-3"]);
+    expect(isDisabled(confirm)).toBe(true);
+    act(() => next.release(pageFor(request)));
+    await waitFor(() => expect(isDisabled(confirm)).toBe(false));
   });
 
   it("confirms the selection the reducer held when Delete was pressed, and sends one checked delete per root", async () => {

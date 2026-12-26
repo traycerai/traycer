@@ -30,6 +30,7 @@
  * fires exactly ONCE per batch (a per-item loop fires N times) with a target
  * that is a genuine survivor / the unchanged current focus.
  */
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { EMPTY_RECORD_STAND_INS } from "@/stores/epics/open-epic/types";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { idleWriteAdmission } from "@/stores/epics/open-epic/test-support/write-admission-fixture";
@@ -691,6 +692,7 @@ function fakeEpicStoreState() {
         ]),
       ),
     },
+    artifactRecordMode: WHOLE_LIST_MODE,
     recordStandIns: EMPTY_RECORD_STAND_INS,
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     deletedArtifacts: { allIds: [], byId: {} },

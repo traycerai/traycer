@@ -1,4 +1,7 @@
-import { projectionHasArtifactRecords } from "@/lib/registries/artifact-index-seam";
+import { useConfirmedArtifactRow } from "@/hooks/epic/use-confirmed-artifact-row";
+import { useOpenedArtifact } from "@/hooks/epic/use-opened-artifact";
+import { useRenameEditor } from "@/hooks/epic/use-rename-editor";
+import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
 import {
   readWriteFieldBusy,
   useWriteFieldBusy,
@@ -49,10 +52,7 @@ import {
   ArtifactRowExport,
   type ArtifactRowExportAction,
 } from "@/components/epic-canvas/artifact-row-export";
-import {
-  useIndexArtifactExportAvailability,
-  useIndexArtifactExportRow,
-} from "@/hooks/epic/use-index-artifact-export";
+import { useIndexArtifactExportAvailability } from "@/hooks/epic/use-index-artifact-export";
 import {
   countsNestedMarkdown,
   hasNestedMarkdownArtifacts,
@@ -60,7 +60,10 @@ import {
 import { LaneArtifactDeleteDialog } from "@/components/epic-canvas/sidebar/lane-artifact-delete-dialog";
 import { useRemovedWhileOpen } from "@/components/epic-canvas/sidebar/use-removed-while-open";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
-import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import {
+  useArtifactIndexDisplaySession,
+  useArtifactIndexSession,
+} from "@/stores/epics/artifact-index/artifact-index-session-context";
 import type { ArtifactPinView } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { useEpicDeleteArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import type { ArtifactExportFormat } from "@/lib/artifacts/artifact-export";
@@ -283,14 +286,15 @@ function LaneArtifactMenuItems(
   },
 ) {
   const { input, open } = props;
+  const active = useArtifactIndexSession() === props.session;
   const availability = useIndexArtifactExportAvailability(props.session);
-  const { pin, confirmed } = useIndexArtifactExportRow(
+  const { pin, confirmed } = useConfirmedArtifactRow(
     props.session,
     open ? input.nodeId : null,
   );
   const exportable = useRemovedWhileOpen(pinnedMarkdown(pin), open);
   const descendants = useEpicIndexSubtreeDescendants({
-    session: props.session,
+    session: active ? props.session : null,
     client: useEpicSessionHostClient(),
     epicId: props.epicId,
     artifactId: open && exportable !== false ? input.nodeId : null,
@@ -302,10 +306,16 @@ function LaneArtifactMenuItems(
   return (
     <SidebarDropdownMenuItems
       entries={rowMenuEntries(
-        { ...input, exportable, exportNested },
         {
-          single: availability.body && confirmed,
-          nested: availability.plan,
+          ...input,
+          canMutate: active && input.canMutate,
+          exportable,
+          exportNested,
+        },
+        {
+          single: active && availability.body && confirmed,
+          // A closing menu lets the row go and keeps its look.
+          nested: active && availability.plan && (!open || confirmed),
         },
       )}
     />
@@ -319,7 +329,7 @@ function LaneArtifactMenuItems(
  * lane asks the serving computer anything, and only while the menu is open.
  */
 function SwitcherRowMenuItems(props: SwitcherRowMenuItemsProps) {
-  const session = useArtifactIndexSession();
+  const session = useArtifactIndexDisplaySession();
   return session === null || !props.isArtifact ? (
     <ProjectedRowMenuItems {...props} />
   ) : (
@@ -341,10 +351,10 @@ function SwitcherRowMenuItems(props: SwitcherRowMenuItemsProps) {
  */
 export function SwitcherRowActions(props: SwitcherRowActionsProps) {
   const canMutate = isEditableRole(useEpicPermissionRole());
-  const session = useArtifactIndexSession();
+  const session = useArtifactIndexDisplaySession();
   const projected = useMaybeEpicStore(
-    projectionHasArtifactRecords,
-    projectionHasArtifactRecords(null),
+    projectionDisplaysArtifactRecords,
+    projectionDisplaysArtifactRecords(null),
   );
   if (props.kind === "artifact" && session === null && !projected) return null;
   if (!canMutate && props.kind !== "artifact") return null;
@@ -391,11 +401,17 @@ function SwitcherRowActionsBody(
     },
 ) {
   const { epicId, tabId, kind, nodeId, name, canMutate, trigger, open } = props;
-  const [renameOpen, setRenameOpen] = useState(false);
+  const {
+    isOpen: renameOpen,
+    isSent: renameSent,
+    refusedDraft,
+    setOpen: setRenameOpen,
+    send: sendRename,
+  } = useRenameEditor();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [returnFocusTo, setReturnFocusTo] = useState<HTMLElement | null>(null);
   const onMenuCloseAutoFocus = useMenuAnchorHold(open);
-  useOverlayAnchorHold(renameOpen || confirmOpen);
+  useOverlayAnchorHold(renameOpen || renameSent || confirmOpen);
 
   // Rename and Delete both reach `ChatRegistryWriter` for a chat row, each
   // gated on the host it is sent to. `"artifact"` and `"terminal"` rows are
@@ -421,8 +437,16 @@ function SwitcherRowActionsBody(
   const deleteArtifact = useEpicDeleteArtifact(nodeId);
   const { exportArtifacts } = props;
   const isArtifact = kind === "artifact";
-  const indexSession = useArtifactIndexSession();
+  const indexSession = useArtifactIndexDisplaySession();
   const laneDeleteSession = isArtifact ? indexSession : null;
+  const closeRename = useCallback(() => setRenameOpen(false), [setRenameOpen]);
+  // The dialog keeps its draft through a hold. Save waits for the row.
+  const { writable: renameAvailable } = useOpenedArtifact({
+    session: laneDeleteSession,
+    nodeId,
+    open: renameOpen || renameSent,
+    onEnded: closeRename,
+  });
   const restoreAvailable = useDeletedArtifactsAvailable(sessionHostId);
   // The sentence the sidebar row gives for the same tree, and subscribed to
   // its ANSWER as the sidebar rows are. `useShallow` is required, not
@@ -503,18 +527,35 @@ function SwitcherRowActionsBody(
 
   const submitRename = useCallback(
     (title: string) => {
-      if (readWriteFieldBusy(epicHandle, "rename", artifactRenameId)) return;
-      rename(kind, nodeId, title);
+      if (
+        !renameAvailable ||
+        readWriteFieldBusy(epicHandle, "rename", artifactRenameId)
+      )
+        return;
+      if (kind === "artifact") {
+        rename(kind, nodeId, title, sendRename(title));
+        return;
+      }
+      rename(kind, nodeId, title, null);
       setRenameOpen(false);
     },
-    [artifactRenameId, epicHandle, kind, nodeId, rename],
+    [
+      artifactRenameId,
+      epicHandle,
+      kind,
+      nodeId,
+      rename,
+      renameAvailable,
+      sendRename,
+      setRenameOpen,
+    ],
   );
 
   const confirmDelete = useCallback(() => {
     if (
       laneDeleteSession !== null ||
       (kind === "artifact" &&
-        !projectionHasArtifactRecords(epicHandle.store.getState()))
+        !projectionDisplaysArtifactRecords(epicHandle.store.getState()))
     )
       return;
     if (kind === "chat")
@@ -626,16 +667,18 @@ function SwitcherRowActionsBody(
         onOpenChange={setRenameOpen}
         title={RENAME_TITLE[kind]}
         initialValue={name}
+        draft={refusedDraft}
         nodeId={nodeId}
         onSubmit={submitRename}
-        submitDisabled={renameBusy}
+        submitDisabled={!renameAvailable || renameBusy}
       />
       {laneDeleteSession !== null ? (
         <LaneArtifactDeleteDialog
           session={laneDeleteSession}
           tabId={tabId}
           nodeId={nodeId}
-          title={`Delete "${name}"?`}
+          name={name}
+          titleOf={(current) => `Delete "${current}"?`}
           open={confirmOpen}
           returnFocusTo={returnFocusTo}
           onOpenChange={setConfirmOpen}

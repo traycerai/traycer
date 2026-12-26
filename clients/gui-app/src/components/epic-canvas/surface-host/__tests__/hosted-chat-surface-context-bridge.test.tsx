@@ -34,7 +34,7 @@ import { __syncEpicParkingOpenTabsForTests } from "@/lib/epics/epic-parking-open
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import {
   defaultTestEpicSessionEnvironment,
-  fakeArtifactIndexLaneSource,
+  permissiveArtifactIndexLaneSource,
   installTestEpicSessionEnvironment,
   setTestArtifactIndexLane,
 } from "@/lib/registries/test-support/epic-session-controller-test-support";
@@ -652,7 +652,7 @@ describe("HostedChatSurfaceContextBridge", () => {
 
     async function openedTab() {
       const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
-      setTestArtifactIndexLane(fakeArtifactIndexLaneSource(lane));
+      setTestArtifactIndexLane(permissiveArtifactIndexLaneSource(lane));
       const controller = getEpicSessionController();
       __syncEpicParkingOpenTabsForTests();
       controller.attachSurface(EPIC_ID, VIEW_TAB_ID);

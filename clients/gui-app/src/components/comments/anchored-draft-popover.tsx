@@ -11,6 +11,7 @@ import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-v
 import { allowsHostUpdateGuidance } from "@/lib/host/version-skew-copy";
 import {
   HostMethodVersionUnsatisfiedError,
+  HostRequestAbortedError,
   HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostOfFailedCall } from "@traycer-clients/shared/host-transport/host-failure-peer";
@@ -49,6 +50,12 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
+import {
+  commentTargetStands,
+  useCommentTargetStands,
+  type CommentWriteTarget,
+} from "@/hooks/comments/use-comment-target-stands";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useArtboardEdit } from "@/components/canvas-artifact/use-artboard-edit";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
@@ -122,6 +129,33 @@ function preparedCommentIsCurrent(
   const current = useAnchoredDraftStore.getState().byEpicId[epicId];
   return (
     current?.draftId === draft.draftId && current.selection === draft.selection
+  );
+}
+
+function writeTargetOf(
+  epicId: string,
+  { artifactId, artifactType }: AnchoredCommentDraft,
+): CommentWriteTarget {
+  return { epicId, artifactId, artifactType };
+}
+
+function useDraftTargetStands(
+  epicId: string,
+  draft: AnchoredCommentDraft | null,
+): boolean {
+  return useCommentTargetStands(
+    draft === null ? null : writeTargetOf(epicId, draft),
+  );
+}
+
+/** Read as the draft is sent, which can be before the box draws a withdrawal. */
+function draftTargetStands(
+  epicId: string,
+  draft: AnchoredCommentDraft,
+): boolean {
+  return commentTargetStands(
+    getOpenEpicRegistry().peek(epicId),
+    writeTargetOf(epicId, draft),
   );
 }
 
@@ -216,6 +250,7 @@ export function AnchoredDraftPopover(
       currentHostClient.current = null;
     };
   }, [hostClient]);
+  const targetStands = useDraftTargetStands(epicId, draft);
   const createThread = useCreateCommentThreadForClient(hostClient);
   const edit = useArtboardEdit(artifactId, null);
   const [failure, setFailure] = useState<DraftFailure | null>(null);
@@ -540,6 +575,11 @@ export function AnchoredDraftPopover(
       return;
     setFailure(null);
     if (await saveInBackground(current, content)) return;
+    // Before the page is given an id that only this comment needs.
+    if (!draftTargetStands(epicId, draft)) {
+      setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
+      return;
+    }
     const hostId = hostClient?.getActiveHostId() ?? null;
     const version =
       hostId === null
@@ -612,6 +652,7 @@ export function AnchoredDraftPopover(
       })
       .catch((error: unknown) => {
         if (outcomeUnknown) return;
+        const wasWithdrawn = error instanceof HostRequestAbortedError;
         const poolCapabilityRefusal =
           error instanceof HostRpcError &&
           (error.code === "E_HOST_UNSUPPORTED" ||
@@ -620,7 +661,7 @@ export function AnchoredDraftPopover(
         setFailure({
           draftId: draft.draftId,
           text:
-            error instanceof Error && !poolCapabilityRefusal
+            error instanceof Error && !poolCapabilityRefusal && !wasWithdrawn
               ? error.message
               : SAVE_COMMENT_FAILED,
         });
@@ -685,6 +726,7 @@ export function AnchoredDraftPopover(
         focusOnMount
         submitLabel="Comment"
         isPending={savingComment}
+        submitBlocked={!targetStands}
         onSubmit={submit}
         onCancel={() => {
           dismiss();

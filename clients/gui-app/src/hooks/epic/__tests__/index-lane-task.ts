@@ -14,9 +14,9 @@ import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing_
 import type { FakeIndexEntry } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import {
-  fakeArtifactIndexLaneSource,
-  setTestArtifactIndexLane,
-} from "@/lib/registries/test-support/epic-session-controller-test-support";
+  installPagedIndexLane,
+  type PagedIndexLane,
+} from "@/lib/host/test-support/index-lane-session-rig";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -34,6 +34,7 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
 export const TASK_EPIC_ID = "epic-index-lane";
 
 const openedProjections: OpenedStoreForTest[] = [];
+let pagedLane: PagedIndexLane | null = null;
 
 export function resetIndexLaneTask(): void {
   window.localStorage.clear();
@@ -43,6 +44,8 @@ export function resetIndexLaneTask(): void {
 }
 
 export function disposeIndexLaneTask(): void {
+  pagedLane?.restore();
+  pagedLane = null;
   for (const handle of openedProjections.splice(0)) handle.dispose();
   __getOpenEpicRegistryForTests().disposeAll();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -56,7 +59,8 @@ export function indexLaneWith(
 ): FakeEpicIndexLane {
   const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
   lane.upsert(entries);
-  setTestArtifactIndexLane(fakeArtifactIndexLaneSource(lane));
+  pagedLane?.restore();
+  pagedLane = installPagedIndexLane(lane, "onOpen");
   return lane;
 }
 

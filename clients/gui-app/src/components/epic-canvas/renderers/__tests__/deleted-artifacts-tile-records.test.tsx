@@ -35,6 +35,8 @@ import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-ind
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { connectedIndexSession } from "@/stores/epics/artifact-index/test-support/index-session-on-lane";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
+import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 
 /*
  * The Deleted tile against a host that answers from records (2.0). The real
@@ -135,6 +137,14 @@ const hostClient = vi.hoisted(() => {
     getRequestContextUserId: () => "user-a",
     request: send,
     requestWithSignal: send,
+    requestWithOptions: (
+      method: string,
+      params: { readonly cursor?: string | null },
+      options: { readonly dispatchSignal?: AbortSignal },
+    ): Promise<unknown> =>
+      hostDispatchIsCurrent(options.dispatchSignal ?? null)
+        ? send(method, params)
+        : Promise.reject(new Error("the dispatch lost standing")),
   };
 });
 
@@ -256,6 +266,21 @@ async function openTask(deleted: readonly Entry[]): Promise<OpenTask> {
   };
   rig.openLaneSockets();
   if (!deferSnapshot) await deliver(() => snapshot("cold"));
+  // The wire-facing hold suite exercises the provider's real mode selection.
+  // This pagination fixture supplies the mode and drives its rows directly.
+  const mode =
+    indexSession === null
+      ? WHOLE_LIST_MODE
+      : {
+          ...WHOLE_LIST_MODE,
+          pair: "state2Index1" as const,
+          authorityEpoch:
+            indexSession.store.getState().authorityEpoch ?? "epoch-1",
+        };
+  rig.handle.store.setState({
+    artifactRecordMode: mode,
+    artifactRecordDisplayMode: mode,
+  });
   return {
     handle: rig.handle,
     loadSnapshot: () => deliver(() => snapshot("cold")),

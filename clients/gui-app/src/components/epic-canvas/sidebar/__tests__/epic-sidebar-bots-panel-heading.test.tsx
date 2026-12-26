@@ -1,3 +1,4 @@
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -268,7 +269,10 @@ beforeEach(() => {
   if (warm === null) throw new Error(`${EPIC_ID} is not warm`);
   handle = warm;
   handleHostIds.set(handle, HOST_ID);
-  handle.store.setState({ snapshotLoaded: true });
+  handle.store.setState({
+    snapshotLoaded: true,
+    artifactRecordMode: WHOLE_LIST_MODE,
+  });
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   startNewBot.mockReset();
@@ -395,13 +399,16 @@ describe("the task column's Bots panel", () => {
   it("draws no count until the task's records have loaded, even for a teammate's bot already listed", () => {
     teammateRows.value = [TEAMMATE_BOT];
     putBots([]);
-    handle.store.setState({ snapshotLoaded: false });
+    handle.store.setState({ snapshotLoaded: false, artifactRecordMode: null });
     const section = renderColumnPanel("bots");
     expect(headerTitleRow(section, "Bots")).toBe("Bots");
 
     putBots([bot("bot-1", "Release helper")]);
     act(() => {
-      handle.store.setState({ snapshotLoaded: true });
+      handle.store.setState({
+        snapshotLoaded: true,
+        artifactRecordMode: WHOLE_LIST_MODE,
+      });
     });
 
     expect(headerTitleRow(section, "Bots")).toBe("Bots2");

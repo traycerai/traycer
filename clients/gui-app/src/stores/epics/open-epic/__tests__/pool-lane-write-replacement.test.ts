@@ -648,13 +648,14 @@ describe("a second replacement while the successor is still waiting", () => {
     expect(
       second.handle.store.getState().poolReplacementWriteEvidence,
     ).toMatchObject([{ command: { commandId: carried }, baseline: null }]);
+    const abandoned = expect(settled).rejects.toBeInstanceOf(
+      PoolReplacementAbandonedWriteError,
+    );
     swap(second, third, "already mounted");
     second.records.answerPins();
     await third.worker.settle();
 
-    await expect(settled).rejects.toBeInstanceOf(
-      PoolReplacementAbandonedWriteError,
-    );
+    await abandoned;
     expect(second.requests).toEqual([]);
     expect(third.requests).toEqual([]);
     expect(phasesPosted(second)).toEqual(["prepare"]);
@@ -839,14 +840,18 @@ describe("the session the write is bound to, between prepare and the send", () =
     const { successor, carried } = await waitingOnPins(renameOf("a", "New"));
 
     const { worker } = successor;
-    const records = worker.latest(RECORDS);
-    records.emitStatus("reconnecting", null);
+    const paged = worker.latest(RECORDS);
+    paged.emitStatus("reconnecting", null);
     worker.status.emitStatus("reconnecting", null);
     worker.recording.setMethodVersion(RECORDS, { major: 1, minor: 7 });
     await worker.settle();
-    openSession(records, 1, 7);
     openSession(worker.status, 1, 3);
     worker.status.emitFrame(statusSnapshot(SECOND_EPOCH, null), null);
+    await worker.settle();
+    const records = worker.latest(RECORDS);
+    expect(records).not.toBe(paged);
+    expect(paged.closeCount()).toBeGreaterThan(0);
+    openSession(records, 1, 7);
     records.emitFrame(
       { ...stateSnapshot(SECOND_EPOCH, "Title"), ...LEGACY_ROWS },
       null,

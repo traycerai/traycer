@@ -62,12 +62,15 @@ export function announceAuthorityEpoch(
   permissionRole: LaneTask["permissionRole"],
 ): void {
   session.lanes.statusCallbacks().onSnapshot(
-    laneStatusSnapshot({
-      authorityEpoch,
-      permissionRole,
-      deletion: LIVE_TASK,
-      chatMigrationGeneration: null,
-    }),
+    {
+      ...laneStatusSnapshot({
+        authorityEpoch,
+        permissionRole,
+        deletion: LIVE_TASK,
+        chatMigrationGeneration: null,
+      }),
+      artifactPair: "state1",
+    },
     true,
   );
 }
@@ -81,7 +84,9 @@ export function replaceRows(
     readonly rows: readonly EpicArtifactRecord[];
   },
 ): void {
-  session.lanes.stateCallbacks().onSnapshot(
+  const records = session.lanes.stateCallbacks();
+  records.onConnectionStatus("open", null, null, null);
+  records.onSnapshot(
     laneStateSnapshot({
       authorityEpoch: input.authorityEpoch,
       basis: input.basis,

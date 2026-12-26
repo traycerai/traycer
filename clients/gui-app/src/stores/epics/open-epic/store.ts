@@ -113,7 +113,6 @@ import type {
   CommandRecord,
   CommandResolution,
 } from "@traycer-clients/shared/replica-runtime";
-import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import { basePersistOptions, openEpicKey } from "@/lib/persist";
 import {
   hasUnprovenArtifactBody,
@@ -252,9 +251,11 @@ import type {
 } from "./runtime/epic-runtime-projection";
 import type { ChatMigrationSlice } from "./runtime/chat-migration-slice";
 import {
+  epicWriteCommandOwesWork,
   isLaneWriteIntent,
   isUnconfirmedWriteExpiry,
   type EpicWriteCommandIntent,
+  type LaneWriteStanding,
 } from "./runtime/epic-write-command";
 import {
   epicSessionEndedWriteMessage,
@@ -930,6 +931,14 @@ export interface OpenEpicState {
     commandId: string,
     send: Promise<WriteCommandOutcome>,
   ) => void;
+  /**
+   * Whether a write may go out as things stand now. Main asks before
+   * `dispatchLaneWrite`, and again wherever the request still waits to leave.
+   */
+  laneWriteStanding: (
+    commandId: string,
+    intent: EpicWriteCommandIntent,
+  ) => LaneWriteStanding;
   /**
    * The last check on an attempt of a write, as main hands it to the
    * transport: `null` sends it, and for a lane write tells the write queue
@@ -7745,6 +7754,21 @@ export function createOpenEpicStore(
           retainWriteCommandSend: (commandId, send) => {
             commandWaiters.set(commandId, { send });
           },
+          laneWriteStanding: (commandId, intent) => {
+            if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
+              return "send";
+            }
+            const { accessLost, epicDeleted, permissionRole } = get();
+            if (accessLost || epicDeleted !== null) return "refuse";
+            const standing =
+              laneWrites?.standing(commandId, intent, intent.lane) ?? "refuse";
+            // As the queue's own gate, a role not answered yet holds a write
+            // that is otherwise free to go.
+            return standing === "send" &&
+              !isWritablePermissionRole(permissionRole)
+              ? "hold"
+              : standing;
+          },
           dispatchLaneWrite: (commandId, attempt, intent) => {
             if (!isLaneWriteIntent(intent) || intent.lane === undefined) {
               return null;
@@ -8896,7 +8920,7 @@ export function createOpenEpicStore(
       return (
         state.snapshotLoaded &&
         !state.isDirty &&
-        !state.writeCommands.some(commandOwesWork) &&
+        !state.writeCommands.some(epicWriteCommandOwesWork) &&
         state.hostTransportStatus === "open" &&
         !hasUnprovenArtifactBody(
           state.artifactRooms,

@@ -14,7 +14,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -29,12 +29,17 @@ import {
 } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import type { ArtifactDescendantCounts } from "@/lib/epic-tree-cascade";
 import {
-  createIndexLaneRig,
+  createAttestedIndexLaneRig,
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  handleStreamClients,
+} from "@/lib/registries/epic-session-registry";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   recordNegotiatedHostMethods,
@@ -44,7 +49,7 @@ import {
   endFrame,
   entryFrame,
   PLAN_EPOCH,
-  stampIndexExportStream,
+  createFakeIndexExportStreamClient,
   type FakeIndexExportStreamClient,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -102,8 +107,8 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   };
 });
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => "host-test",
-  useDerivedEffectiveHostId: () => "host-test",
+  useEffectiveHostId: () => mockLocalHostEntry.hostId,
+  useDerivedEffectiveHostId: () => mockLocalHostEntry.hostId,
 }));
 
 const EPIC_ID = "epic-switcher-lane";
@@ -142,25 +147,42 @@ let rig: IndexLaneRig | null = null;
 let exportStream: FakeIndexExportStreamClient | null = null;
 let handle: OpenedStoreForTest | null = null;
 
-function Row(): ReactNode {
-  if (handle === null) throw new Error("no store");
+function Actions(): ReactNode {
   return (
-    <EpicSessionContext.Provider value={handle}>
-      <SwitcherRowActions
-        epicId={EPIC_ID}
-        tabId={TAB_ID}
-        kind="artifact"
-        nodeId={ROW}
-        name="Spec row"
-        pressHandle={null}
-      />
-    </EpicSessionContext.Provider>
+    <SwitcherRowActions
+      epicId={EPIC_ID}
+      tabId={TAB_ID}
+      kind="artifact"
+      nodeId={ROW}
+      name="Spec row"
+      pressHandle={null}
+    />
   );
 }
 
-function renderOnLane(): void {
+function Row(): ReactNode {
+  if (handle === null) throw new Error("no store");
+  return (
+    <EpicSessionContext value={handle}>
+      <Actions />
+    </EpicSessionContext>
+  );
+}
+
+function PagedRow(): ReactNode {
+  const task = useMaybeOpenEpicHandle();
+  const index = useArtifactIndexDisplaySession();
+  useLayoutEffect(() => {
+    if (task !== null && exportStream !== null)
+      handleStreamClients.set(task, exportStream.stream);
+  }, [task]);
+  return index === null ? null : <Actions />;
+}
+
+async function renderOnLane(): Promise<void> {
   if (rig === null) throw new Error("no rig");
-  render(<Row />, { wrapper: rig.Wrapper });
+  render(<PagedRow />, { wrapper: rig.Wrapper });
+  await screen.findByTestId(`switcher-more-${ROW}`);
 }
 
 function isDisabled(element: HTMLElement): boolean {
@@ -256,7 +278,10 @@ beforeEach(() => {
   mutations.deletes.length = 0;
   mutations.exports.length = 0;
   handle = openSeededArtifactStore(EPIC_ID, TREE, null);
-  exportStream = stampIndexExportStream(handle, mockLocalHostEntry.hostId);
+  exportStream = createFakeIndexExportStreamClient();
+  exportStream.serveBodies((body) =>
+    body.emitDoc(`Body of ${body.artifactId}`),
+  );
   recordNegotiatedHostMethods(mockLocalHostEntry.hostId, CHECKED_COMPUTER);
 });
 
@@ -271,14 +296,43 @@ afterEach(() => {
 
 describe("a switcher artifact row on the index lane", () => {
   beforeEach(() => {
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
     rig.lane.upsert([entryOf(ROW, { kind: "spec", title: "Spec row" })]);
+  });
+
+  it("keeps the phone's paged row actions visible and disabled until the index answers again", async () => {
+    if (rig === null) throw new Error("expected a paged task");
+    const { lane, questions } = rig;
+    const answer = answerOf({ ...NONE, spec: 1 });
+    questions.answer("summarizeSubtrees", answer);
+    await renderOnLane();
+    openMenu();
+    const nested = await screen.findByTestId(EXPORT_IDS[2]);
+    const rename = screen.getByTestId(`switcher-rename-${ROW}`);
+    const deleteItem = screen.getByTestId(`switcher-delete-${ROW}`);
+    await waitFor(() => expect(isDisabled(nested)).toBe(false));
+
+    act(() => lane.setIndexConfirmed(false));
+
+    expect(screen.getByTestId(EXPORT_IDS[2])).toBe(nested);
+    for (const item of [nested, rename, deleteItem])
+      expect(isDisabled(item)).toBe(true);
+    fireEvent.click(nested);
+    expect(exportStream?.plans).toEqual([]);
+
+    const next = questions.holdNext("summarizeSubtrees");
+    act(() => lane.setIndexConfirmed(true));
+    expect((await next.requested).selection.include).toEqual([ROW]);
+    expect(isDisabled(nested)).toBe(true);
+    act(() => next.release(answer));
+    await waitFor(() => expect(isDisabled(nested)).toBe(false));
+    expect(isDisabled(rename)).toBe(false);
+    expect(isDisabled(deleteItem)).toBe(false);
   });
 
   it("is pinned only once its menu opens", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     expect(pinFrames()).toBe(0);
 
     openMenu();
@@ -288,8 +342,7 @@ describe("a switcher artifact row on the index lane", () => {
 
   it("lets the row go when its menu closes", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     openMenu();
     await waitFor(() => expect(pinFrames()).toBe(1));
 
@@ -304,8 +357,7 @@ describe("a switcher artifact row on the index lane", () => {
     rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
     if (rig === null) throw new Error("no rig");
     // The lane answers nothing until it is flushed.
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     rig.lane.mode = "queued";
 
     openMenu();
@@ -327,8 +379,7 @@ describe("a switcher artifact row on the index lane", () => {
     if (rig === null || exportStream === null) throw new Error("no index rig");
     const { lane } = rig;
     exportStream.setSupport("epic.index.exportSelection", "unsupported");
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     openMenu();
     const item = await screen.findByTestId(EXPORT_IDS[0]);
     await waitFor(() => expect(isDisabled(item)).toBe(false));
@@ -362,8 +413,7 @@ describe("a switcher artifact row on the index lane", () => {
       }),
       endFrame({ entries: 2, skipped: 0, authorityEpoch: PLAN_EPOCH }),
     ]);
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     openMenu();
     const nested = await screen.findByTestId(
       `switcher-export-nested-markdown-${ROW}`,
@@ -402,8 +452,7 @@ describe("a switcher artifact row on the index lane", () => {
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
     rig?.lane.upsert([entryOf(ROW, { kind: "html", title: "Spec row" })]);
     if (rig === null) throw new Error("no rig");
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     rig.lane.mode = "queued";
     openMenu();
     await screen.findByTestId(EXPORT_IDS[0]);
@@ -426,8 +475,7 @@ describe("a switcher artifact row on the index lane", () => {
       outcome: "deleted",
       descendantsByKind: NONE,
     });
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     openMenu();
     fireEvent.click(await screen.findByTestId(`switcher-delete-${ROW}`));
     const dialog = await screen.findByRole("dialog");
@@ -466,8 +514,7 @@ describe("a switcher artifact row on the index lane", () => {
     "shows no count for $case, keeps Delete disabled and asks no further page",
     async ({ reply }) => {
       rig?.questions.answer("summarizeSubtrees", reply);
-      renderOnLane();
-      await screen.findByTestId(`switcher-more-${ROW}`);
+      await renderOnLane();
       openMenu();
       fireEvent.click(await screen.findByTestId(`switcher-delete-${ROW}`));
       const dialog = await screen.findByRole("dialog");
@@ -496,7 +543,7 @@ describe("a switcher artifact row on the index lane", () => {
 
 describe("a switcher artifact row's menu on the index lane as the answers move", () => {
   beforeEach(() => {
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
     rig.lane.upsert([entryOf(ROW, { kind: "spec", title: "Spec row" })]);
   });
 
@@ -504,8 +551,7 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
 
   it("keeps the nested entries out of the open menu after an answer without a markdown descendant, whatever the lane does next", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     openMenu();
     await waitFor(() => {
       for (const id of NESTED) expect(screen.queryByTestId(id)).toBeNull();
@@ -521,8 +567,7 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
   it("keeps the export entries out of the open menu for a page, whatever the lane does next", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
     rig?.lane.upsert([entryOf(ROW, { kind: "html", title: "Spec row" })]);
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     openMenu();
     await waitFor(() => expect(screen.queryByTestId(EXPORT_IDS[0])).toBeNull());
 
@@ -544,8 +589,7 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
 
   it("lets a present nested entry follow the live answer: enabled for a markdown descendant, disabled but present once the lane loses confirmation", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     openMenu();
     await waitFor(() => {
       for (const id of NESTED) {
@@ -564,8 +608,7 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
 
   it("asks again on a reopened menu, and shows the nested entries disabled until the new answer", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     // Another reader holds the row's pin, so its kind is known the moment a
     // menu opens.
     await waitFor(() =>
@@ -608,8 +651,7 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
 
   it("decides a reopened menu from a fresh cached answer at once, with no new request", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     openMenu();
     await waitFor(() => expect(screen.queryByTestId(NESTED[0])).toBeNull());
     closeMenu();
@@ -624,8 +666,7 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
 
   it("does not let a stale cached answer decide a reopened menu: the nested entries wait for the read that asks again", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf(NONE));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     await holdRowPinOutside();
     openMenu();
     await waitFor(() => expect(screen.queryByTestId(NESTED[0])).toBeNull());
@@ -657,8 +698,7 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
     if (rig === null) throw new Error("no rig");
     const laneRig = rig;
     laneRig.questions.answer("summarizeSubtrees", answerOf(NONE));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     // The row's pin waits, so its kind is not known while the first answer lands.
     laneRig.lane.mode = "queued";
     openMenu();
@@ -691,8 +731,7 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
     if (rig === null) throw new Error("no rig");
     const laneRig = rig;
     laneRig.questions.answer("summarizeSubtrees", answerOf(NONE));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     // The row's pin waits, so its kind is not known while the first answer lands.
     laneRig.lane.mode = "queued";
     openMenu();
@@ -701,13 +740,15 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
     expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
     const held = laneRig.questions.holdNext("summarizeSubtrees");
 
-    // A new confirmation and the pin's markdown answer arrive in one update.
+    // A hold withdraws the old confirmation while the row stays on screen.
+    act(() => laneRig.lane.setIndexConfirmed(false));
     act(() => {
-      laneRig.lane.changeAuthorityEpoch("epoch-2");
+      laneRig.lane.setIndexConfirmed(true);
       laneRig.lane.flush();
     });
 
-    await waitFor(() => expect(summaryRequests()).toBe(2));
+    expect((await held.requested).selection.include).toEqual([ROW]);
+    expect(summaryRequests()).toBe(2);
     expect(screen.getByTestId(NESTED[0])).toBeTruthy();
     expect(isDisabled(screen.getByTestId(NESTED[0]))).toBe(true);
 
@@ -720,8 +761,7 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
 
   it("holds no summary observer once the menu is dismissed, and sends no request after", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     openMenu();
     await waitFor(() => expect(summaryRequests()).toBe(1));
     expect(summaryObservers(rig?.queryClient ?? new QueryClient())).toBe(1);
@@ -741,7 +781,7 @@ describe("a switcher artifact row's menu on the index lane as the answers move",
 
 describe("a switcher artifact row's menu whose content outlives it while it animates out", () => {
   beforeEach(() => {
-    rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+    rig = createAttestedIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID });
     rig.lane.upsert([entryOf(ROW, { kind: "spec", title: "Spec row" })]);
     // Radix keeps closed content mounted while a CSS exit animation runs.
     // jsdom runs none. Presence reads the computed style it captured when
@@ -773,8 +813,7 @@ describe("a switcher artifact row's menu whose content outlives it while it anim
 
   it("lets the row go and asks nothing more while its closed content is still in the document, and keeps the entries' look", async () => {
     rig?.questions.answer("summarizeSubtrees", answerOf({ ...NONE, spec: 1 }));
-    renderOnLane();
-    await screen.findByTestId(`switcher-more-${ROW}`);
+    await renderOnLane();
     openMenu();
     await waitFor(() =>
       expect(isDisabled(screen.getByTestId(EXPORT_IDS[2]))).toBe(false),

@@ -3,6 +3,7 @@ import {
   toHostRpcError,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -16,6 +17,10 @@ import {
   invalidateCommentThreads,
   mayWriteComments,
 } from "@/hooks/comments/use-comment-thread-mutations";
+import {
+  commentTargetStands,
+  type CommentWriteTarget,
+} from "@/hooks/comments/use-comment-target-stands";
 import { commentThreadsQueryKey } from "@/hooks/comments/use-epic-comment-threads";
 import { selectLaneCommentThreads } from "@/hooks/comments/use-lane-comment-threads";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -29,6 +34,7 @@ import {
   getEpicSessionHandleHostClient,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import { holdRegisteredArtifactPin } from "@/lib/registries/registered-artifact-pin";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { AnchoredCommentDraft } from "@/stores/comments/anchored-draft-store";
@@ -93,10 +99,8 @@ interface PlacedAnchor {
   readonly stamp: ElementStamp | null;
 }
 
-interface Delivery {
-  readonly epicId: string;
+interface Delivery extends CommentWriteTarget {
   readonly threadId: string;
-  readonly artifactId: string;
   readonly elementId: string | null;
   readonly board: BoardFile | null;
   /** Dropped once the file has the id, or may never get it. */
@@ -162,6 +166,7 @@ function isConnected(delivery: Delivery): boolean {
   const peer = readPeer(delivery.epicId, delivery.lastClient);
   return (
     peer !== null &&
+    commentTargetStands(peer.handle, delivery) &&
     (peer.handle === null ||
       peer.handle.store.getState().hostTransportStatus === "open")
   );
@@ -343,6 +348,7 @@ export async function savePendingComment(
   const delivery: Delivery = {
     epicId,
     threadId: ids.threadId,
+    artifactType,
     artifactId,
     elementId,
     board,
@@ -512,11 +518,11 @@ function isUnsettled(delivery: Delivery): boolean {
 /**
  * Follows the comment while it is pending, so it is finished with no surface
  * mounted: a pushed list that has it once it is saved settles it, a regained
- * connection or a newer server sends it, and removing it from the store ends
- * everything.
+ * connection, a newer server or a fresh answer for its artifact sends it, and
+ * removing it from the store ends everything.
  */
 function watch(delivery: Delivery): () => void {
-  const { epicId, threadId } = delivery;
+  const { epicId, artifactId, threadId } = delivery;
   const onConnectionChange = (): void => {
     if (!delivery.waiting) return;
     const wasConnected = delivery.connected;
@@ -528,6 +534,7 @@ function watch(delivery: Delivery): () => void {
       if (readPendingComment(epicId, threadId) === null) stop(delivery);
     }),
     subscribeNegotiatedManifests(onConnectionChange),
+    holdRegisteredArtifactPin(epicId, artifactId, onConnectionChange),
     subscribeToRegisteredEpics(getOpenEpicRegistry(), [epicId], () => {
       if (readStatus(delivery)?.state === "saved" && isInPushedList(delivery))
         settle(epicId, threadId);
@@ -647,6 +654,9 @@ async function createThread(
         responseTimeoutMs: null,
         requiredHostMethodVersion: CREATE_WITH_IDS,
         signal: undefined,
+        dispatchSignal: guardHostDispatch(new AbortController().signal, () =>
+          commentTargetStands(peer.handle, request),
+        ),
       },
     );
   } finally {

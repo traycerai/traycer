@@ -2,6 +2,11 @@ import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-sele
 import { useLayoutEffect, type ReactNode } from "react";
 import * as Y from "yjs";
 import "../../../../../__tests__/test-browser-apis";
+import "@vitest/web-worker";
+import {
+  entryOf,
+  markerOf,
+} from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -32,6 +37,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { fleetHost } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/epic/state-subscribe";
@@ -62,6 +68,12 @@ import {
   EpicConnectionStatusLine,
   EpicConnectionStatusReader,
 } from "@/components/epic-canvas/panels/epic-connection-pill";
+import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  COMMITTED_AT_SEAM,
+  openLaneSeam,
+} from "@/stores/epics/open-epic/__tests__/lane-seam-rig";
 import { CLOUD_LINK_GRACE_MS } from "@/components/epic-canvas/panels/use-cloud-link-grace";
 import { LINK_DOWN_ESCALATION_MS } from "@/lib/link-down-escalation";
 import { useEpicDurabilityPlane } from "@/components/epic-canvas/panels/epic-durability-plane";
@@ -671,7 +683,7 @@ function renderStatus(handle: OpenedStoreForTest, children: ReactNode) {
 
 interface StatusTreeSession {
   readonly epicId: string;
-  readonly handle: OpenedStoreForTest;
+  readonly handle: OpenEpicStoreHandle;
 }
 
 function statusTree(
@@ -706,7 +718,7 @@ function statusTree(
 
 function renderStatusForEpic(
   epicId: string,
-  handle: OpenedStoreForTest,
+  handle: OpenEpicStoreHandle,
   children: ReactNode,
 ) {
   const queryClient = new QueryClient({
@@ -816,6 +828,86 @@ afterEach(() => {
 });
 
 describe("open-session durability status in the connection pill", () => {
+  it("keeps a move its queue abandoned in the task until it is dismissed", async () => {
+    const seam = await openLaneSeam([
+      entryOf("a", { title: "base" }),
+      entryOf("b", { title: "other" }),
+      entryOf("p", {}),
+    ]);
+    for (const id of ["a", "b", "p"]) seam.records.pin(id);
+    const { epicId, store } = seam.handle;
+    const registry = __getOpenEpicRegistryForTests();
+    registry.acquireMounted(epicId, () => seam.handle);
+    try {
+      renderStatusForEpic(
+        epicId,
+        seam.handle,
+        <EpicWriteCommandsDialog open onOpenChange={() => undefined} />,
+      );
+
+      // The move waits behind a rename that the host has not answered yet.
+      const blocker = await act(() =>
+        store.getState().enqueueWriteCommand({
+          kind: "rename-artifact",
+          artifactId: "b",
+          title: "blocker",
+        }),
+      );
+      await waitFor(() => expect(seam.requests).toHaveLength(1));
+      const move = await act(() =>
+        store.getState().enqueueWriteCommand({
+          kind: "reparent-artifact",
+          artifactId: "a",
+          parentId: "p",
+        }),
+      );
+      if (blocker === null || move === null)
+        throw new Error("a write was refused at enqueue");
+
+      // Its destination is deleted before its turn comes.
+      await act(async () => {
+        seam.records.lane.remove([markerOf("p")]);
+        seam.records.settle();
+        await seam.worker.settle();
+        seam.requests[0]?.answer(COMMITTED_AT_SEAM);
+        seam.records.lane.upsert([entryOf("b", { title: "blocker" })]);
+        seam.records.settle();
+        await store.getState().waitForWriteCommand(blocker);
+        await seam.worker.settle();
+      });
+      await waitFor(() => expect(seam.commandOf(move).state).toBe("abandoned"));
+      expect(seam.requests).toHaveLength(1);
+      expect(seam.refused).toEqual([]);
+
+      await waitFor(() => expect(pillText()).toBe("Change not saved"));
+      expect(pill().getAttribute("data-severity")).toBe("danger");
+      const row = screen.getByTestId(`epic-write-command-${move}`);
+      expect(within(row).getByText("Move")).toBeTruthy();
+      expect(within(row).getByText("Refused")).toBeTruthy();
+      // Parking also needs the task's computer to say no agent is working.
+      act(() => {
+        __setHostAgentActivityHealthForTests(seam.handle.hostId, {
+          connectionStatus: "open",
+          stateFrameSeenThisEpoch: true,
+          servedBy: "local",
+        });
+      });
+      expect.soft(registry.canPark(epicId)).toBe(false);
+
+      fireEvent.click(within(row).getByRole("button", { name: "Dismiss" }));
+
+      await waitFor(() =>
+        expect(screen.queryByTestId(`epic-write-command-${move}`)).toBeNull(),
+      );
+      await waitFor(() => expect(pillText()).not.toBe("Change not saved"));
+      expect(registry.park(epicId)).toBe(true);
+    } finally {
+      cleanup();
+      registry.disposeAll();
+      seam.dispose();
+    }
+  });
+
   it("uses the pool's explicit unknown dirty snapshot and keeps renderer edits pending", async () => {
     const rig = await openStatusRig(
       POOL_HOST_ID,

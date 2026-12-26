@@ -21,19 +21,26 @@
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  HostRequestAbortedError,
   HostRpcError,
   HostTransportFailureError,
+  mayHaveReachedHost,
   RetryableTransportError,
+  type RequestOfMethod,
+  type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   EpicWriteCommandIntent,
   EpicWriteCommandSendReceipt,
+  LaneWriteStanding,
 } from "./epic-write-command";
 import {
   EpicWriteCommandTransportUnavailableError,
+  LaneWriteHeldError,
   RelayedWriteCommandFailureError,
 } from "./epic-write-command";
 
@@ -47,6 +54,72 @@ export interface EpicWriteCommandDispatchOptions {
   readonly requester: () => HostRequester<HostRpcRegistry> | null;
   /** The account the session was opened for, which queued its writes. */
   readonly owner: string | null;
+  /**
+   * A lane write's standing, read as its request leaves the host coordinator's
+   * queue and again as each attempt is handed to the transport, so one that
+   * waited on another request, a dial or a retry goes out only while it still
+   * may. Absent for every other write, which no index lane answers for.
+   *
+   * Handed over is sent. A remote session seals the request asynchronously
+   * before the first socket write, and once a dropped connection resumes it
+   * redelivers that same frame from its ledger. Neither is a new dispatch, so
+   * neither reads the standing again: the host may already have the write.
+   */
+  readonly standing?: () => LaneWriteStanding;
+}
+
+type SendRequest = <Method extends keyof HostRpcRegistry & string>(
+  method: Method,
+  params: RequestOfMethod<HostRpcRegistry, Method>,
+) => Promise<ResponseOfMethod<HostRpcRegistry, Method>>;
+
+/** Stops a lane write's request wherever it waits once its standing ends. */
+interface StandingFence {
+  readonly signal: AbortSignal;
+  /** Whether it has stopped the request, rather than something else ending it. */
+  readonly hasStopped: () => boolean;
+}
+
+function fenceOn(standing: () => LaneWriteStanding): StandingFence {
+  let stopped = false;
+  const signal = guardHostDispatch(new AbortController().signal, () => {
+    const stands = standing() === "send";
+    if (!stands) stopped = true;
+    return stands;
+  });
+  return { signal, hasStopped: () => stopped };
+}
+
+function keyedRequest(
+  requester: HostRequester<HostRpcRegistry>,
+  commandId: string,
+  fence: StandingFence | null,
+): SendRequest {
+  if (fence === null) {
+    return (method, params) =>
+      requester.requestWithIdempotencyKey(method, params, commandId);
+  }
+  return (method, params) =>
+    requester.requestWithOptions(method, params, {
+      idempotencyKey: commandId,
+      responseTimeoutMs: null,
+      requiredHostMethodVersion: null,
+      signal: undefined,
+      dispatchSignal: fence.signal,
+    });
+}
+
+/**
+ * What a lane write ends as when its fence stopped it unsent. An earlier
+ * attempt that may have reached the host leaves the write in doubt instead.
+ */
+function stoppedUnsent(standing: LaneWriteStanding): Error {
+  return standing === "refuse"
+    ? new RelayedWriteCommandFailureError({
+        kind: "rejected",
+        resolution: { kind: "abandoned" },
+      })
+    : new LaneWriteHeldError();
 }
 
 /**
@@ -69,9 +142,23 @@ export function dispatchEpicWriteCommand(
   ) {
     return Promise.reject(new EpicWriteCommandTransportUnavailableError());
   }
-  return send(options.epicId, requester, commandId, intent).then(
+  const { standing } = options;
+  const fence = standing === undefined ? null : fenceOn(standing);
+  return send(
+    options.epicId,
+    keyedRequest(requester, commandId, fence),
+    intent,
+  ).then(
     (deleted) => (deleted === undefined ? { hostId } : { hostId, deleted }),
     (error: unknown) => {
+      if (
+        standing !== undefined &&
+        fence?.hasStopped() === true &&
+        error instanceof HostRequestAbortedError &&
+        !mayHaveReachedHost(error)
+      ) {
+        throw stoppedUnsent(standing());
+      }
       if (hostId === POOL_HOST_ID && error instanceof HostRpcError) {
         const outcome = hostWriteFailureOutcome(error, hostId);
         if (outcome === "not-sent") {
@@ -103,61 +190,47 @@ export function dispatchEpicWriteCommand(
 
 async function send(
   epicId: string,
-  requester: HostRequester<HostRpcRegistry>,
-  commandId: string,
+  request: SendRequest,
   intent: EpicWriteCommandIntent,
 ): Promise<boolean | undefined> {
   switch (intent.kind) {
     case "rename-artifact":
-      await requester.requestWithIdempotencyKey(
-        "epic.renameArtifact",
-        { epicId, artifactId: intent.artifactId, title: intent.title },
-        commandId,
-      );
+      await request("epic.renameArtifact", {
+        epicId,
+        artifactId: intent.artifactId,
+        title: intent.title,
+      });
       return;
     case "delete-artifact": {
-      const receipt = await requester.requestWithIdempotencyKey(
-        "epic.deleteArtifact",
-        { epicId, artifactId: intent.artifactId },
-        commandId,
-      );
+      const receipt = await request("epic.deleteArtifact", {
+        epicId,
+        artifactId: intent.artifactId,
+      });
       return receipt.deleted;
     }
     case "reparent-artifact":
-      await requester.requestWithIdempotencyKey(
-        "epic.reparentArtifact",
-        {
-          epicId,
-          artifactId: intent.artifactId,
-          newParentId: intent.parentId,
-        },
-        commandId,
-      );
+      await request("epic.reparentArtifact", {
+        epicId,
+        artifactId: intent.artifactId,
+        newParentId: intent.parentId,
+      });
       return;
     case "update-artifact-status":
-      await requester.requestWithIdempotencyKey(
-        "epic.updateArtifactStatus",
-        {
-          epicId,
-          artifactId: intent.artifactId,
-          artifactType: intent.artifactType,
-          status: intent.status,
-        },
-        commandId,
-      );
+      await request("epic.updateArtifactStatus", {
+        epicId,
+        artifactId: intent.artifactId,
+        artifactType: intent.artifactType,
+        status: intent.status,
+      });
       return;
     case "update-epic-title":
-      await requester.requestWithIdempotencyKey(
-        "epic.updateTitle",
-        {
-          epicDelta: {
-            id: epicId,
-            title: intent.title,
-            updatedAt: intent.updatedAt,
-          },
+      await request("epic.updateTitle", {
+        epicDelta: {
+          id: epicId,
+          title: intent.title,
+          updatedAt: intent.updatedAt,
         },
-        commandId,
-      );
+      });
       return;
   }
 }

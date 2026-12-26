@@ -249,6 +249,7 @@ interface TestState {
     chats: TaskChatCensusState["chats"];
     artifacts: ArtifactsSlice;
     deletedArtifacts: DeletedArtifactsSlice;
+    readonly artifactRecordMode: OpenEpicState["artifactRecordMode"];
     readonly chatRecordRefs: Pick<ChatRecordRefs, "byKey">;
     readonly chatRecordHeads: OpenEpicState["chatRecordHeads"];
     readonly evictedChatIds: OpenEpicState["evictedChatIds"];
@@ -318,6 +319,7 @@ const testState = vi.hoisted<TestState>(() => ({
     tabsById: {},
   },
   openEpicState: {
+    artifactRecordMode: null,
     setLastFocusedArtifactId: vi.fn(),
     setLastFocusedThreadId: vi.fn(),
     chats: { byId: {}, allIds: [] },
@@ -831,6 +833,12 @@ function resetStores(): void {
     chatRecordHeads: {},
     artifacts: { byId: {}, allIds: [] },
     deletedArtifacts: { byId: {}, allIds: [] },
+    artifactRecordMode: {
+      pair: "state1",
+      authorityEpoch: "epoch-1",
+      replicaGeneration: 1,
+      cycle: 1,
+    },
     chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
     ordinaryTeamCensusHostId: null,
     chatRecords: { byId: {}, allIds: [] },
@@ -5130,6 +5138,18 @@ describe("useEpicRouteSynchronization", () => {
     // The file's setup cleans up per file, not per test: a sweep left mounted
     // would render on into the cases after it.
     const mounted: Array<() => void> = [];
+
+    beforeEach(() => {
+      testState.openEpicState = {
+        ...testState.openEpicState,
+        artifactRecordMode: {
+          pair: "state2Index1",
+          authorityEpoch: "epoch-1",
+          replicaGeneration: 1,
+          cycle: 1,
+        },
+      };
+    });
 
     afterEach(() => {
       for (const unmount of mounted.splice(0)) unmount();

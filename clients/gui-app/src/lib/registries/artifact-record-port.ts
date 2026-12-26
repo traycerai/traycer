@@ -142,6 +142,8 @@ export function createArtifactRecordPort(
     },
     authorityEpoch: () =>
       laneSession()?.store.getState().authorityEpoch ?? null,
+    indexConfirmed: () =>
+      laneSession()?.store.getState().indexConfirmed ?? false,
     answerConfirmed: (artifactId) =>
       laneSession()?.pinAnswerConfirmed(artifactId) ?? false,
     refreshNegative(artifactId) {

@@ -11,6 +11,7 @@
  * layer's `canReparentProjected` pre-flight (which reads the live store) is
  * exercised unstubbed.
  */
+import { publishMountedSidebarTask } from "./mount-projected-sidebar-task";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -203,6 +204,7 @@ describe("RootDndProvider ends the drag even when commitSidebarReparentDrop thro
     const child = CHILD_ID;
     const parent = PARENT_ID;
     __getOpenEpicRegistryForTests().acquireMounted("epic-1", () => handle);
+    publishMountedSidebarTask("epic-1", "tab-1");
 
     const source: EpicCanvasSidebarNodeDragData = {
       kind: SIDEBAR_NODE_DND_TYPE,

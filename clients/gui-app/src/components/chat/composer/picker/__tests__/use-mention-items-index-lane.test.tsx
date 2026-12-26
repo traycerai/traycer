@@ -23,6 +23,7 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
+import { serveWholeList } from "@/lib/host/test-support/serve-whole-list";
 import {
   createComposerPickerStore,
   type ComposerPickerStore,
@@ -585,6 +586,7 @@ describe("useMentionItems on the index lane", () => {
       setTestEpicSessionHostClientResolver(() => null);
       openArtifactsStep("");
       mount();
+      serveWholeList(EPIC_ID);
       await settle(1_000);
       let settled = false;
       act(() => {

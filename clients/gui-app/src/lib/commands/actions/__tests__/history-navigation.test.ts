@@ -34,6 +34,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { commitPlainTerminalDeletion } from "@/lib/terminals/plain-terminal-presentation-invalidation";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import {
   cacheChatSession,
   holdsCachedChatSession,
@@ -178,6 +179,7 @@ function seedLiveEpicSession(
   handle.store.setState((state) => ({
     snapshotLoaded: authority.snapshotLoaded,
     chatRecordListAuthoritative: authority.chatRecordListAuthoritative,
+    artifactRecordMode: WHOLE_LIST_MODE,
     tree: {
       ...state.tree,
       nodeById: Object.fromEntries(
