@@ -14,6 +14,7 @@ import {
   openStoreForTestAtHost,
 } from "../test-support/open-store-for-test";
 import {
+  completeHandshake,
   completeHandshakeServing,
   makeStubSocketFactory,
   makeStubSocketStreamClientAtEndpoint,
@@ -447,10 +448,7 @@ describe("required Epic lane refusal", () => {
         );
       }
       const records = sockets[statusIndex + 1];
-      completeHandshakeServing(records, "epic.state.subscribe", {
-        major: 1,
-        minor: 7,
-      });
+      completeHandshake(records);
       sockets[statusIndex].fireText(
         laneStatusSnapshot({
           authorityEpoch: task.authorityEpoch,

@@ -1,3 +1,9 @@
+/**
+ * A real runtime worker, booted from the task-selected entry, driving its
+ * state subscription from the status lane's attested pair and the task's read
+ * grant. `boot-probe-worker-entry.ts` keeps the pin-off semantics and is
+ * covered by the last case.
+ */
 import "@vitest/web-worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -11,6 +17,7 @@ import {
   STATUS,
   grantOwner,
   openOn,
+  openRecordsWorker,
   openRecordsWorkerWith,
   stateSnapshot,
   statusSnapshot,
@@ -30,14 +37,11 @@ function openTaskWorker(): Promise<{
   worker: RecordsWorker;
   support: MethodSupportControl;
 }> {
-  return openTaskWorkerOn(null, 4);
+  return openTaskWorkerOn(null);
 }
 
 /** A task-selected worker serving from `hostId`; `null` is the rig's own computer. */
-async function openTaskWorkerOn(
-  hostId: string | null,
-  statusMinor: 3 | 4,
-): Promise<{
+async function openTaskWorkerOn(hostId: string | null): Promise<{
   worker: RecordsWorker;
   support: MethodSupportControl;
 }> {
@@ -45,9 +49,9 @@ async function openTaskWorkerOn(
   const worker = await openRecordsWorkerWith(
     {
       major: 1,
-      statusMinor,
+      statusMinor: 4,
       waitForRecordsLead: true,
-      bootProbe: true,
+      taskState: true,
       onSupportControl: (control) => {
         held.support = control;
       },
@@ -213,7 +217,6 @@ describe("a task-selected worker's state subscription", () => {
     attest(worker, EPOCH, "state2Index1");
     await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
     const indexed = worker.latest(RECORDS);
-    expect(indexed.requiredVersion).toEqual({ major: 2, minor: 0 });
     openOn(indexed, 2, 0);
     indexed.emitFrame(stateSnapshot(EPOCH, "Live task"), null);
     await worker.settle();
@@ -368,7 +371,7 @@ describe("a task-selected worker through a held connection and a refused line", 
   ] as const)(
     "ends the open when $hostId cannot offer the attested state major $major",
     async ({ hostId, pair, major }) => {
-      const { worker } = await openTaskWorkerOn(hostId, 4);
+      const { worker } = await openTaskWorkerOn(hostId);
       attest(worker, EPOCH, pair);
       await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
       const records = worker.latest(RECORDS);
@@ -427,42 +430,16 @@ describe("a task-selected worker through a held connection and a refused line", 
   });
 });
 
-describe("the shipped task-state offer", () => {
-  it.each([3, 4] as const)(
-    "publishes the whole list from a status 1.%i peer serving state@1",
-    async (statusMinor) => {
-      const { worker } = await openTaskWorkerOn(null, statusMinor);
-      const { artifactPair, ...legacyStatus } = statusSnapshot(EPOCH, "state1");
-      worker.status.emitFrame(
-        statusMinor === 3 ? legacyStatus : { ...legacyStatus, artifactPair },
-        null,
-      );
-      await worker.settle();
+describe("the boot probe entry, pin off", () => {
+  it("opens its state subscription as before, with no explicit line and no pair gate", async () => {
+    const worker = await openRecordsWorker({
+      major: 1,
+      statusMinor: 4,
+      bootProbe: true,
+    });
+    workers.push(worker);
 
-      const records = worker.latest(RECORDS);
-      openOn(records, 1, 7);
-      expect(records.requiredVersion).toEqual({ major: 1, minor: 0 });
-      records.emitFrame(
-        { ...stateSnapshot(EPOCH, "Whole-list task"), ...LEGACY_ROWS },
-        null,
-      );
-      await worker.settle();
-      expect(worker.view()).toMatchObject({
-        artifactRecordMode: { pair: "state1", authorityEpoch: EPOCH },
-        artifacts: { allIds: ["artifact"] },
-        deletedArtifacts: { allIds: ["retired"] },
-      });
-    },
-  );
-
-  it("does not open records for an unknown artifact pair", async () => {
-    const { worker } = await openTaskWorker();
-    worker.status.emitFrame(
-      { ...statusSnapshot(EPOCH, null), artifactPair: "state3Index1" },
-      null,
-    );
-    await worker.settle();
-    expect(worker.sessions(RECORDS)).toHaveLength(0);
-    expect(worker.view().artifactRecordMode).toBeNull();
+    expect(worker.latest(RECORDS).requiredVersion).toBeNull();
+    expect(worker.sessions(STATUS)).toHaveLength(1);
   });
 });

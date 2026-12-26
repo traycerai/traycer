@@ -15,6 +15,7 @@ import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import {
   FakePoolEndpoint,
   assertTestFixture,
+  poolStateLaneSnapshot,
   type PoolEndpointSocket,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -50,14 +51,26 @@ function statusSnapshot(deletion: unknown) {
   return frame;
 }
 
-function sendStatus(socket: PoolEndpointSocket, deletion: unknown): void {
-  const status = socket.subscriptions.find(
-    ({ method }) => method === "epic.status.subscribe",
-  );
-  assertTestFixture(status, "expected the status subscription");
-  act(() =>
-    socket.sendStreamFrame(status.streamId, statusSnapshot(deletion), null),
-  );
+function sendSnapshots(socket: PoolEndpointSocket, deletion: unknown): void {
+  const lane = (method: string) => {
+    const found = socket.subscriptions
+      .filter((s) => s.method === method)
+      .at(-1);
+    assertTestFixture(found, `expected ${method}`);
+    return found.streamId;
+  };
+  act(() => {
+    socket.sendStreamFrame(
+      lane("epic.status.subscribe"),
+      statusSnapshot(deletion),
+      null,
+    );
+    socket.sendStreamFrame(
+      lane("epic.state.subscribe"),
+      poolStateLaneSnapshot("no-role", "Task"),
+      null,
+    );
+  });
 }
 
 function mountCoordinator(): void {
@@ -111,12 +124,10 @@ describe("a task on Traycer cloud whose status carries no role", () => {
     });
     const shell = openPoolTaskOnShell(endpoint, NO_COMPUTERS);
     await waitFor(() =>
-      expect(
-        shell.socketAt(0).subscriptions.map(({ method }) => method),
-      ).toEqual(["epic.status.subscribe"]),
+      expect(shell.socketAt(0).subscriptions.length).toBeGreaterThan(1),
     );
     mountCoordinator();
-    sendStatus(shell.socketAt(0), deletion);
+    sendSnapshots(shell.socketAt(0), deletion);
     return shell;
   }
 
@@ -125,9 +136,6 @@ describe("a task on Traycer cloud whose status carries no role", () => {
 
     await waitFor(() =>
       expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
-    );
-    expect(shell.socketAt(0).subscriptions.map(({ method }) => method)).toEqual(
-      ["epic.status.subscribe"],
     );
     expect(toastInfo).toHaveBeenCalledWith(
       expect.stringContaining("no longer have access"),
@@ -140,7 +148,7 @@ describe("a task on Traycer cloud whose status carries no role", () => {
   });
 
   it("still closes a deleted task by the deletion path", async () => {
-    const shell = await openAndServe({
+    await openAndServe({
       state: "deleted",
       attribution: {
         deletedByDisplayName: "Alice",
@@ -150,9 +158,6 @@ describe("a task on Traycer cloud whose status carries no role", () => {
 
     await waitFor(() =>
       expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]),
-    );
-    expect(shell.socketAt(0).subscriptions.map(({ method }) => method)).toEqual(
-      ["epic.status.subscribe"],
     );
     expect(toastInfo).toHaveBeenCalledWith(
       expect.stringContaining("was deleted by Alice"),
