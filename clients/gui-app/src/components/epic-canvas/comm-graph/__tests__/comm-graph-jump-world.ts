@@ -14,6 +14,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const listeners = new Set<() => void>();
@@ -83,4 +84,5 @@ export function resetJumpWorld(): void {
   tileNavigation.openTile.mockReset();
   resetHostConnectionRegistryForTest();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
 }

@@ -16,6 +16,11 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import {
+  chatTranscriptJumpKey,
+  useChatTranscriptJumpStore,
+} from "@/stores/chats/chat-transcript-jump-store";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { newEmptyEpicSessionForUser } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import {
@@ -233,43 +238,45 @@ const FROM_CARD_AGENT: CommGraphEvent = {
   receiverAgentId: "a",
 };
 
+/** The graph's jumps in a task whose session is on a computer of its own. */
+function renderJumpOver(
+  agents: ReadonlyArray<CommGraphAgentNode>,
+  events: ReadonlyArray<CommGraphEvent>,
+) {
+  newEmptyEpicSessionForUser("epic-1", SESSION_HOST_ID, "user-1");
+  const session = __getOpenEpicRegistryForTests().peek("epic-1");
+  return renderHook(() => useCommGraphJump("epic-1", agents, events), {
+    wrapper: (props: { readonly children: ReactNode }) => (
+      <EpicSessionContext.Provider value={session}>
+        {props.children}
+      </EpicSessionContext.Provider>
+    ),
+  });
+}
+
+function openedNode() {
+  expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
+  return tileNavigation.openTile.mock.calls[0][0].node;
+}
+
+function reach(
+  hostId: string,
+  dialability: HostDirectoryEntry["transportDialability"],
+): void {
+  hostDirectory.entries.set(hostId, { ...localHost(dialability), hostId });
+}
+
 describe("what opening an agent opens", () => {
   beforeEach(() => {
     followDirectoryInRegistry();
     hostDirectory.entries.set("host-a", localHost("dialable"));
   });
 
-  /** The graph's jumps in a task whose session is on a computer of its own. */
   function renderJump() {
-    newEmptyEpicSessionForUser("epic-1", SESSION_HOST_ID, "user-1");
-    const session = __getOpenEpicRegistryForTests().peek("epic-1");
-    return renderHook(
-      () =>
-        useCommGraphJump(
-          "epic-1",
-          [...AGENTS, CARD_AGENT, LISTED_AGENT],
-          [FROM_CARD_AGENT],
-        ),
-      {
-        wrapper: (props: { readonly children: ReactNode }) => (
-          <EpicSessionContext.Provider value={session}>
-            {props.children}
-          </EpicSessionContext.Provider>
-        ),
-      },
+    return renderJumpOver(
+      [...AGENTS, CARD_AGENT, LISTED_AGENT],
+      [FROM_CARD_AGENT],
     );
-  }
-
-  function openedNode() {
-    expect(tileNavigation.openTile).toHaveBeenCalledTimes(1);
-    return tileNavigation.openTile.mock.calls[0][0].node;
-  }
-
-  function cardHostIsReachable(): void {
-    hostDirectory.entries.set(CARD_HOST_ID, {
-      ...localHost("dialable"),
-      hostId: CARD_HOST_ID,
-    });
   }
 
   it("opens a card agent's chat, with its owner, while its computer is off in a build with a pool", () => {
@@ -307,7 +314,7 @@ describe("what opening an agent opens", () => {
     "opens a card agent's chat on its reachable computer in a build $build a pool",
     ({ pool }) => {
       build.pool = pool;
-      cardHostIsReachable();
+      reach(CARD_HOST_ID, "dialable");
       const { result } = renderJump();
 
       act(() => result.current.openAgent(CARD_AGENT));
@@ -381,5 +388,153 @@ describe("what opening an agent opens", () => {
       hostId: CARD_HOST_ID,
       ownerUserId: "user-2",
     });
+  });
+});
+
+const MOVED_ID = "moved-chat";
+const MESSAGE_HOST_ID = "host-a";
+const AGENT_HOST_ID = "host-b";
+
+/** A chat that has moved off the computer its messages came from. */
+const MOVED_LISTED: CommGraphAgentNode = {
+  ...agent(MOVED_ID, "Moved"),
+  hostId: AGENT_HOST_ID,
+};
+const MOVED_CARD: CommGraphAgentNode = {
+  ...MOVED_LISTED,
+  card: { kind: "agent", ownerUserId: "user-2" },
+};
+
+/** A message of `MESSAGE_HOST_ID`, with `parts` in place of its own. */
+function fromMessageHost(parts: Partial<CommGraphEvent>): CommGraphEvent {
+  return { ...EVENTS[0], hostId: MESSAGE_HOST_ID, ...parts };
+}
+
+/** The four ways a row sends a tab to a place in its chat. */
+const WAYS = [
+  {
+    way: "jump to a block",
+    event: fromMessageHost({
+      originKind: "gui_block",
+      originChatId: MOVED_ID,
+      originRefId: "block-1",
+    }),
+    place: "block",
+    can: "canJump",
+    go: "jump",
+  },
+  {
+    way: "jump to a message",
+    event: fromMessageHost({
+      originKind: "gui_message",
+      originChatId: MOVED_ID,
+      originRefId: "message-1",
+    }),
+    place: "message",
+    can: "canJump",
+    go: "jump",
+  },
+  {
+    way: "jumpToSender",
+    event: fromMessageHost({ senderAgentId: MOVED_ID }),
+    place: "sent-message",
+    can: "canJumpToSender",
+    go: "jumpToSender",
+  },
+  {
+    way: "jumpToCreated",
+    event: fromMessageHost({
+      kind: "agent_created",
+      receiverAgentId: MOVED_ID,
+    }),
+    place: "first-message",
+    can: "canJumpToCreated",
+    go: "jumpToCreated",
+  },
+] as const;
+
+function parked() {
+  return useChatTranscriptJumpStore.getState().requestsByChatId;
+}
+
+/** The one request parked is for the tab that opened, to `place`. */
+function expectParkedForOpenedTab(place: string): void {
+  const node = openedNode();
+  const chatId = node.type === "published-chat" ? node.chatId : node.id;
+  const key = chatTranscriptJumpKey(node.hostId, chatId);
+  expect(Object.keys(parked())).toEqual([key]);
+  expect(parked()[key]?.target.kind).toBe(place);
+}
+
+describe.each(WAYS)("where $way parks", ({ event, place, can, go }) => {
+  beforeEach(() => {
+    followDirectoryInRegistry();
+  });
+
+  it.each([
+    { known: "by its card", moved: MOVED_CARD, messageHost: "dialable" },
+    { known: "by the chat list", moved: MOVED_LISTED, messageHost: "dialable" },
+    {
+      known: "by the chat list, the message's computer off",
+      moved: MOVED_LISTED,
+      messageHost: "not-dialable",
+    },
+  ] as const)(
+    "goes to the computer of the tab, its agent known $known",
+    ({ moved, messageHost }) => {
+      reach(MESSAGE_HOST_ID, messageHost);
+      reach(AGENT_HOST_ID, "dialable");
+      const { result } = renderJumpOver([...AGENTS, moved], [event]);
+      expect(result.current[can](event)).toBe(true);
+
+      act(() => result.current[go](event));
+
+      expect(openedNode().hostId).toBe(AGENT_HOST_ID);
+      expectParkedForOpenedTab(place);
+    },
+  );
+
+  it("is not offered while the tab's computer is off, though the message's is on", () => {
+    build.pool = true;
+    reach(MESSAGE_HOST_ID, "dialable");
+    reach(AGENT_HOST_ID, "not-dialable");
+    const { result } = renderJumpOver([...AGENTS, MOVED_CARD], [event]);
+    expect(result.current[can](event)).toBe(false);
+
+    act(() => result.current[go](event));
+    expect(parked()).toEqual({});
+
+    tileNavigation.openTile.mockClear();
+    act(() => result.current.openAgent(MOVED_CARD));
+    expect(openedNode()).toMatchObject({ type: "chat", id: MOVED_ID });
+  });
+
+  it("goes to the computer that serves the copy a chat opens as", () => {
+    reach(MESSAGE_HOST_ID, "dialable");
+    reach(SESSION_HOST_ID, "dialable");
+    const { result } = renderJumpOver([...AGENTS, MOVED_CARD], [event]);
+    expect(result.current[can](event)).toBe(true);
+
+    act(() => result.current[go](event));
+
+    expect(openedNode()).toMatchObject({
+      type: "published-chat",
+      hostId: SESSION_HOST_ID,
+    });
+    expectParkedForOpenedTab(place);
+  });
+
+  it("parks nothing for an agent with no computer and no copy", () => {
+    reach(MESSAGE_HOST_ID, "dialable");
+    const { result } = renderJumpOver(
+      [...AGENTS, { ...MOVED_LISTED, hostId: null }],
+      [event],
+    );
+    expect(result.current[can](event)).toBe(false);
+
+    act(() => result.current[go](event));
+
+    expect(openedNode()).toMatchObject({ type: "chat", id: MOVED_ID });
+    expect(parked()).toEqual({});
   });
 });

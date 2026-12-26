@@ -44,12 +44,16 @@ import {
   type EpicArtifactRef,
   type PublishedChatTileRef,
 } from "@/stores/epics/canvas/types";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import {
+  useChatTranscriptJumpStore,
+  type ChatTranscriptJumpTarget,
+} from "@/stores/chats/chat-transcript-jump-store";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
 import {
   commGraphJumpAgentId,
   commGraphJumpTarget,
+  type CommGraphJumpTarget,
 } from "@/lib/comm-graph/comm-graph-jump";
 
 export interface CommGraphJump {
@@ -129,6 +133,20 @@ function openableRefForAgent(
   });
 }
 
+/** The place in its chat a target names, or `null` for the chat as it opens. */
+function placeOfTarget(
+  target: CommGraphJumpTarget,
+): ChatTranscriptJumpTarget | null {
+  switch (target.kind) {
+    case "chat-block":
+      return { kind: "block", blockId: target.blockId };
+    case "chat-message":
+      return { kind: "message", messageId: target.messageId };
+    case "agent":
+      return null;
+  }
+}
+
 export function useCommGraphJump(
   epicId: string,
   agents: ReadonlyArray<CommGraphAgentNode>,
@@ -152,11 +170,13 @@ export function useCommGraphJump(
   );
   const relevantHostIds = useMemo(() => {
     const hostIds = new Set(events.map((event) => event.hostId));
+    // It serves the copy a chat can open as.
+    hostIds.add(sessionHostId);
     for (const agent of agents) {
       if (agent.hostId !== null) hostIds.add(agent.hostId);
     }
     return Array.from(hostIds).sort();
-  }, [agents, events]);
+  }, [agents, events, sessionHostId]);
   // Dialability now depends on the pull-only session cache, so the directory
   // subscription alone cannot see a session dying or appearing under an
   // `offline` origin. This second subscription re-renders on a
@@ -193,72 +213,81 @@ export function useCommGraphJump(
     [availableHostIds],
   );
 
-  const openAgent = useCallback(
-    (agent: CommGraphAgentNode): void => {
-      const node = openableRefForAgent(agent, {
-        epicId,
-        sessionHostId,
-        directory,
-      });
+  const tabRefOf = useCallback(
+    (agent: CommGraphAgentNode) =>
+      openableRefForAgent(agent, { epicId, sessionHostId, directory }),
+    [directory, epicId, sessionHostId],
+  );
+  /**
+   * Whether an agent's tab can be sent to a place in its chat. A tab reads its
+   * jumps under its own computer, which need not be the one a message came
+   * from: the chat can have moved since, or open as its copy.
+   */
+  const canScrollTabOf = useCallback(
+    (agentId: string): boolean => {
+      const agent = agentById.get(agentId);
+      return (
+        agent !== undefined && availableHostIds.has(tabRefOf(agent).hostId)
+      );
+    },
+    [agentById, availableHostIds, tabRefOf],
+  );
+
+  /** Opens an agent, and with a `place` sends its tab there. */
+  const openAgentAt = useCallback(
+    (
+      agent: CommGraphAgentNode,
+      place: ChatTranscriptJumpTarget | null,
+    ): void => {
+      const node = tabRefOf(agent);
       const tabId = useEpicCanvasStore.getState().resolveTabIdForEpic(epicId);
       if (tabId !== null) tagTabsOpenedBeforeTheirCopy(epicId, tabId, node);
       // Every open here is a deliberate action, never a raw click gesture.
       openTile(tileIntent(node, { epicId }, "explicit", "direct_ui"), "user");
+      if (place === null || !availableHostIds.has(node.hostId)) return;
+      requestJump(node.hostId, agent.id, place);
     },
-    [directory, epicId, openTile, sessionHostId],
+    [availableHostIds, epicId, openTile, requestJump, tabRefOf],
+  );
+
+  const openAgent = useCallback(
+    (agent: CommGraphAgentNode): void => openAgentAt(agent, null),
+    [openAgentAt],
   );
 
   const canJump = useCallback(
     (event: CommGraphEvent): boolean => {
-      if (!isOriginAvailable(event)) return false;
       const target = commGraphJumpTarget(event);
-      if (target === null) return false;
-      return agentById.has(commGraphJumpAgentId(target));
+      return target !== null && canScrollTabOf(commGraphJumpAgentId(target));
     },
-    [agentById, isOriginAvailable],
+    [canScrollTabOf],
   );
 
   const jump = useCallback(
     (event: CommGraphEvent): void => {
-      if (!isOriginAvailable(event)) return;
       const target = commGraphJumpTarget(event);
       if (target === null) return;
       const agent = agentById.get(commGraphJumpAgentId(target));
       if (agent === undefined) return;
-      openAgent(agent);
-      if (target.kind === "chat-block") {
-        requestJump(event.hostId, target.chatId, {
-          kind: "block",
-          blockId: target.blockId,
-        });
-        return;
-      }
-      if (target.kind === "chat-message") {
-        requestJump(event.hostId, target.chatId, {
-          kind: "message",
-          messageId: target.messageId,
-        });
-      }
+      openAgentAt(agent, placeOfTarget(target));
     },
-    [agentById, isOriginAvailable, openAgent, requestJump],
+    [agentById, openAgentAt],
   );
 
   const canJumpToSender = useCallback(
     (event: CommGraphEvent): boolean => {
-      if (!isOriginAvailable(event)) return false;
       if (event.kind !== "a2a_message") return false;
       if (event.senderAgentId === null || event.receiverAgentId === null) {
         return false;
       }
       if (event.messageText === null) return false;
-      return agentById.has(event.senderAgentId);
+      return canScrollTabOf(event.senderAgentId);
     },
-    [agentById, isOriginAvailable],
+    [canScrollTabOf],
   );
 
   const jumpToSender = useCallback(
     (event: CommGraphEvent): void => {
-      if (!isOriginAvailable(event)) return;
       if (
         event.kind !== "a2a_message" ||
         event.senderAgentId === null ||
@@ -269,41 +298,35 @@ export function useCommGraphJump(
       }
       const sender = agentById.get(event.senderAgentId);
       if (sender === undefined) return;
-      openAgent(sender);
-      requestJump(event.hostId, event.senderAgentId, {
+      openAgentAt(sender, {
         kind: "sent-message",
         receiverAgentId: event.receiverAgentId,
         messageText: event.messageText,
         timestamp: event.timestamp,
       });
     },
-    [agentById, isOriginAvailable, openAgent, requestJump],
+    [agentById, openAgentAt],
   );
 
   const canJumpToCreated = useCallback(
     (event: CommGraphEvent): boolean => {
-      if (!isOriginAvailable(event)) return false;
       if (event.kind !== "agent_created") return false;
       if (event.receiverAgentId === null) return false;
-      return agentById.has(event.receiverAgentId);
+      return canScrollTabOf(event.receiverAgentId);
     },
-    [agentById, isOriginAvailable],
+    [canScrollTabOf],
   );
 
   const jumpToCreated = useCallback(
     (event: CommGraphEvent): void => {
-      if (!isOriginAvailable(event)) return;
       if (event.kind !== "agent_created" || event.receiverAgentId === null) {
         return;
       }
       const created = agentById.get(event.receiverAgentId);
       if (created === undefined) return;
-      openAgent(created);
-      requestJump(event.hostId, event.receiverAgentId, {
-        kind: "first-message",
-      });
+      openAgentAt(created, { kind: "first-message" });
     },
-    [agentById, isOriginAvailable, openAgent, requestJump],
+    [agentById, openAgentAt],
   );
 
   return {
