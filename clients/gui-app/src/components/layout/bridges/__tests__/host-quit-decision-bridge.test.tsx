@@ -55,18 +55,9 @@ vi.mock("@/lib/host", async (importOriginal) => {
   };
 });
 
-// A "busy" verdict renders `<HostRestartSessions>` (the session list under
-// the modal's Stop copy), which pulls in `useFocusModel` ->
-// `useMergedNotificationRows` -> `resolveSubtreeHostClient(binding, ...)` off
-// the SAME narrowly-mocked `@/lib/host` binding above, whose fixture carries
-// no `hostClient`. Same boundary `local-host-restart-flow.test.tsx` draws for
-// the identical reason: this suite is about the quit bridge's own branching,
-// not the notifications/focus stack a sessions list also reaches into.
-vi.mock("@/hooks/home-focus/use-focus-model", async () => {
-  const { EMPTY_FOCUS_MODEL } =
-    await import("@/lib/home-focus/build-focus-model");
-  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
-});
+vi.mock("@/hooks/host/use-running-agents", () => ({
+  useRunningAgents: () => [],
+}));
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";

@@ -16,6 +16,8 @@ export interface RendererBodyBasis {
   readonly previous: RendererBodyBasis | null;
   /** As {@link ArtifactBodyReplaySource.restored}, for the edit typed on it. */
   readonly restored?: true | undefined;
+  /** As {@link ArtifactBodyReplaySource.knownSeq}, for the edit typed on it. */
+  readonly knownSeq?: number | undefined;
 }
 
 export interface CapturedRendererBodyCut extends ArtifactBodyReplaySource {
@@ -59,6 +61,13 @@ export function cutDocument(cut: RendererBodyCutRef): string | undefined {
   return cut.archived
     ? cut.capture()?.sourceDocGuid
     : cut.readHeld?.()?.docGuid;
+}
+
+/** The {@link ArtifactBodyReplaySource.knownSeq} of a cut, while it is owed. */
+export function cutKnownSeq(cut: RendererBodyCutRef): number | undefined {
+  return cut.archived
+    ? cut.capture()?.knownSeq
+    : cut.readHeld?.()?.basis.knownSeq;
 }
 
 /** Keep an archive that cannot be reconstructed from the renderer edits after worker loss. */
@@ -163,6 +172,7 @@ export function compactRendererBodyBasis(
       authority: basis.authority,
       update: Y.encodeStateAsUpdate(scratch),
       previous: null,
+      knownSeq: basis.knownSeq,
     };
   } finally {
     scratch.destroy();
@@ -183,6 +193,7 @@ export function captureRendererBodyCut(
     baseUpdate,
     localUpdate: Y.mergeUpdates([baseUpdate, update]),
     restored: basis.restored,
+    knownSeq: basis.knownSeq,
   };
 }
 
@@ -191,6 +202,7 @@ export class SequentialRendererCut implements CapturedRendererBodyCut {
   readonly baseUpdate: Uint8Array;
   readonly localUpdate: Uint8Array;
   readonly restored?: true | undefined;
+  readonly knownSeq?: number | undefined;
 
   constructor(
     readonly sourceDocGuid: string,
@@ -198,12 +210,13 @@ export class SequentialRendererCut implements CapturedRendererBodyCut {
     readonly rawUpdate: Uint8Array,
     interval: Pick<
       ArtifactBodyReplaySource,
-      "baseUpdate" | "localUpdate" | "restored"
+      "baseUpdate" | "localUpdate" | "restored" | "knownSeq"
     >,
   ) {
     this.baseUpdate = interval.baseUpdate;
     this.localUpdate = interval.localUpdate;
     this.restored = interval.restored;
+    this.knownSeq = interval.knownSeq;
   }
 }
 
@@ -273,6 +286,7 @@ export class AcknowledgedBodyCutReader {
       baseUpdate,
       localUpdate: endpoint,
       restored: basis.restored,
+      knownSeq: basis.knownSeq,
     });
   }
 }

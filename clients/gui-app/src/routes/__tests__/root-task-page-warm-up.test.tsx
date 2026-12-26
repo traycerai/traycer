@@ -64,7 +64,6 @@ vi.mock("@/components/diff-worker-pool-provider", () => ({
 }));
 
 // Every warmed module, each recording that it ran.
-vi.mock("@/components/home-focus/home-focus-view", () => ({}));
 vi.mock("@/providers/draft-surface-provider", () => ({
   DraftSurfaceProvider: () => null,
 }));

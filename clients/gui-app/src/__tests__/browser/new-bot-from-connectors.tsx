@@ -275,11 +275,7 @@ const router = createRouter({
     createRoute({
       getParentRoute: () => rootRoute,
       path: "/",
-      component: () => (
-        <p className="p-4 text-foreground" data-fixture-home>
-          Home
-        </p>
-      ),
+      component: () => <p className="p-4 text-foreground">Start Page</p>,
     }),
     createRoute({
       getParentRoute: () => rootRoute,

@@ -209,7 +209,6 @@ export interface ModelValues {
 }
 
 export interface LayoutValues {
-  readonly homeTab: ShownValues;
   readonly tracyTab: ShownValues;
   readonly usageLimits: UsageLimitsValues;
   readonly resourceMonitor: ResourceMonitorValues;

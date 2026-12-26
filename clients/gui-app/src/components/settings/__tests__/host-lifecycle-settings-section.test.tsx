@@ -70,20 +70,9 @@ vi.mock(
   },
 );
 
-// `HostRestartSessions` (mounted inside `HostQuitDialogView`, reachable from
-// the confirm dialog's `sessionsHostId` slot) calls `useFocusModel()` ->
-// `useConnectableHostIds()` -> ... -> `resolveSubtreeHostClient(binding,
-// effectiveHostId)` against the SAME narrowly-mocked `@/lib/host` binding
-// above, whose fixture carries no `hostClient` (this suite only ever needs
-// `directory`). Mocked at its own leaf - same boundary as
-// `local-host-restart-flow.test.tsx` uses for the identical dependency chain
-// - rather than reconstructing the whole notification/auth/browser stack
-// `useFocusModel` also reaches into.
-vi.mock("@/hooks/home-focus/use-focus-model", async () => {
-  const { EMPTY_FOCUS_MODEL } =
-    await import("@/lib/home-focus/build-focus-model");
-  return { useFocusModel: () => EMPTY_FOCUS_MODEL };
-});
+vi.mock("@/hooks/host/use-running-agents", () => ({
+  useRunningAgents: () => [],
+}));
 
 vi.mock("sonner", () => ({
   toast: {

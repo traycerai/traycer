@@ -5,16 +5,16 @@ import {
   sessionInfo,
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
-import { useBrowserSessionsPlane } from "@/hooks/home-focus/use-browser-sessions-plane";
+import { useBrowserSessionsPlane } from "@/hooks/browser/use-browser-sessions-plane";
 
 /**
- * Home's read of the browser plane, and the one property the whole design rests
+ * the browser list's read of the browser plane, and the one property the whole design rests
  * on: it SUBSCRIBES to the coordinator registry and never acquires from it.
  *
  * The registry is mocked at the module seam rather than driven through a real
  * stream, because what is under test is which seams this hook touches - a
  * `acquireBrowserSessionsCoordinator` call here would open a
- * `browser.sessions` stream per task on every host in the fleet the moment Home
+ * `browser.sessions` stream per task on every host in the fleet the moment the browser list
  * was opened, and the assertion below is what stops that from being added
  * quietly.
  */
@@ -52,7 +52,8 @@ vi.mock("@/lib/browser-view/sessions/browser-sessions-coordinator", () => ({
  * quietly did should fail rather than pass on an `undefined`.
  */
 function unusedAction(name: string): () => Promise<never> {
-  return () => Promise.reject(new Error(`${name} is not callable from Home`));
+  return () =>
+    Promise.reject(new Error(`${name} is not callable from the browser list`));
 }
 
 function coordinatorState(args: {
@@ -74,7 +75,7 @@ function coordinatorState(args: {
     },
     connectionGeneration: 1,
     items: args.items,
-    // Viewport control is a tile concern; Home never draws a browser surface,
+    // Viewport control is a tile concern; the browser list never draws a browser surface,
     // so the plane it reads is inert here.
     viewports: {},
     setViewport: unusedAction("setViewport"),
@@ -83,7 +84,7 @@ function coordinatorState(args: {
     retry: () => undefined,
     openTab: unusedAction("openTab"),
     prepareOpenTab: () => {
-      throw new Error("prepareOpenTab is not callable from Home");
+      throw new Error("prepareOpenTab is not callable from the browser list");
     },
     closeTab: unusedAction("closeTab"),
     attachTab: unusedAction("attachTab"),
@@ -146,7 +147,7 @@ describe("useBrowserSessionsPlane", () => {
     const { result } = renderHook(() => useBrowserSessionsPlane());
 
     expect(result.current).toHaveLength(1);
-    // The whole point: Home lists browsers without opening a single
+    // The whole point: the browser list lists browsers without opening a single
     // `browser.sessions` stream of its own.
     expect(registryMock.acquire).not.toHaveBeenCalled();
   });

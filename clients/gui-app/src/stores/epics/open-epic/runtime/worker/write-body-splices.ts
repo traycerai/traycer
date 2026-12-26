@@ -141,6 +141,25 @@ function markChanges(
   return changed;
 }
 
+function applyAuthoredPrefix(
+  {
+    base,
+    local,
+    leaves,
+  }: Omit<Extract<ChildPlacement, { kind: "joined-run" }>, "kind" | "seed">,
+  original: string,
+  saved: string,
+): boolean {
+  const missing = original.length - saved.length;
+  if (missing <= 0 || !original.startsWith(saved)) return false;
+  const changes = bodyTextOperations(base, local);
+  const tail = changes.at(-1);
+  if (!tail || !("retain" in tail) || tail.retain < missing) return false;
+  tail.retain -= missing;
+  applyTextChanges(leaves, changes);
+  return true;
+}
+
 /** Text both changed: the seed's characters stay, with their identities, and
  * the writer's additions, deletions and marks are written among them. */
 function writeJoinedText(
@@ -150,6 +169,7 @@ function writeJoinedText(
     local,
     leaves: seed,
   }: Omit<Extract<ChildPlacement, { kind: "joined-run" }>, "kind" | "seed">,
+  keepAuthoredRanges: boolean,
 ): void {
   const noMarks: CharacterMarks = new Map();
   const ours = markedCharacters(schema, local);
@@ -162,6 +182,34 @@ function writeJoinedText(
     characters(ours),
     characters(theirs),
   );
+  // A text diff can reuse letters from a word that was replaced in full.
+  // Keep its authored ranges only when trimming an unchanged suffix produces
+  // exactly the same text as the normal join.
+  if (
+    keepAuthoredRanges &&
+    [base, local, seed].every((run) => run.length === 1) &&
+    [before, ours, theirs].every((list) => list.every((c) => !c.marks.size))
+  ) {
+    const joined = steps
+      .map((step) => {
+        if (step.kind === "remove") return "";
+        if (step.kind === "space") return " ";
+        return step.kind === "add"
+          ? ours[step.local].character
+          : theirs[step.saved].character;
+      })
+      .join("");
+    const original = characters(before).join("");
+    const saved = characters(theirs).join("");
+    if (
+      joined ===
+        characters(ours)
+          .join("")
+          .slice(0, saved.length - original.length) &&
+      applyAuthoredPrefix({ base, local, leaves: seed }, original, saved)
+    )
+      return;
+  }
   let place = { text: seed[0], offset: 0 };
   const writes: (() => void)[] = [];
   let added = { text: "", marks: noMarks };
@@ -276,7 +324,13 @@ export function writeBodyChildren(
   schema: Schema,
   parent: Y.XmlFragment,
   plan: readonly ChildPlacement[],
-  translated: Map<string, BodyBlockTarget> | undefined,
+  {
+    translated,
+    keepAuthoredRanges,
+  }: {
+    translated: Map<string, BodyBlockTarget> | undefined;
+    keepAuthoredRanges: boolean;
+  },
 ): void {
   const retained = new Set(
     plan.flatMap((part) => ("seed" in part ? [part.seed] : [])),
@@ -300,7 +354,10 @@ export function writeBodyChildren(
       }
       case "element": {
         writeAttributes(part.base, part.local, part.seed);
-        writeBodyChildren(schema, part.seed, part.children, translated);
+        writeBodyChildren(schema, part.seed, part.children, {
+          translated,
+          keepAuthoredRanges,
+        });
         translated?.set(bodyChildIdentity(part.local), {
           id: bodyChildIdentity(part.seed),
           kind: "write",
@@ -317,12 +374,13 @@ export function writeBodyChildren(
         writeText(schema, part.base, part.local, part.leaves);
         break;
       case "joined-run":
-        writeJoinedText(schema, part);
+        writeJoinedText(schema, part, keepAuthoredRanges);
         break;
       case "typed-run": {
         const leaf = new Y.XmlText();
         parent.insert(index, [leaf]);
-        writeJoinedText(schema, { ...part, leaves: [leaf] });
+        // A new leaf has no saved character identities to preserve.
+        writeJoinedText(schema, { ...part, leaves: [leaf] }, false);
         break;
       }
       case "keep":

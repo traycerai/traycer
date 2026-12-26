@@ -128,7 +128,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useProvidersAwaitLoginForClient } from "@/hooks/providers/use-providers-await-login-mutation";
 import { computerNeedsConnection } from "@/lib/environment/computer-needs-connection";
-import { compareAscending } from "@/lib/home-focus/focus-identity";
+import { compareAscending } from "@/lib/compare-ascending";
 import type { HostRpcRegistry } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { providerDisplayName } from "@/lib/provider-ordering";

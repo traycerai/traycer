@@ -747,7 +747,7 @@ const RAIL_VERBS =
 const EYE_VERBS = /^(Hide|Show) (?!all providers|other providers)/;
 
 /**
- * Every control a person can operate on the mounted Layout tab of Customization,
+ * Every control a person can operate on the mounted Layout tab of Appearance,
  * named as the plan names them: the driver's own inventory - each unchecked
  * option of each radio group, each switch, each checkbox, and the first movable
  * row of each ordered list moved down one and the second moved up one - plus
