@@ -1827,7 +1827,7 @@ function ComputerNewConversationModalBody(
     hasDraft: hasSubmittableContent,
     pin: composerPlacement.pin,
   });
-  const poolDefault = usePoolSandboxDefault({
+  usePoolSandboxDefault({
     hosts,
     surfaceKey: stagingSurfaceKey(sandboxStaging),
     landingDraftId: null,
@@ -2108,7 +2108,17 @@ function ComputerNewConversationModalBody(
     chooseAnotherHostLabel,
     onChooseModel: undefined,
   });
+  // §54 refusal copy, as on the landing composer. The G4 re-point used to
+  // share this slot; it narrates as a toast now, and only when it actually
+  // reset staged intent.
   const {
+    notice: hostNotice,
+    raise: raiseHostNotice,
+    raiseSendRefusal,
+    dismiss: dismissHostNotice,
+  } = useComposerHostNotice(resolvedHostId, sendRefusal);
+  const {
+    beforeSubmit: takeDraftStart,
     noteEdit: noteSandboxEdit,
     line: sandboxChoice,
     picker: sandboxPicker,
@@ -2116,10 +2126,13 @@ function ComputerNewConversationModalBody(
     surfaceKey: stagingSurfaceKey(sandboxStaging),
     ownerId: tabId,
     eligible: canPrepareDraftSandbox({
-      poolDefault,
-      isSubmitting,
+      active: surfaceActive,
       canMutate,
+      isSubmitting,
+      hostStarting: false,
     }),
+    signIn: stagedSignInCheck,
+    refused: raiseSendRefusal,
     hasDraft: hasSubmittableContent,
     preparation: stagedSend.preparation,
   });
@@ -2167,15 +2180,6 @@ function ComputerNewConversationModalBody(
       hostScope={workspaceHostScope}
     />
   );
-  // §54 refusal copy, as on the landing composer. The G4 re-point used to
-  // share this slot; it narrates as a toast now, and only when it actually
-  // reset staged intent.
-  const {
-    notice: hostNotice,
-    raise: raiseHostNotice,
-    raiseSendRefusal,
-    dismiss: dismissHostNotice,
-  } = useComposerHostNotice(resolvedHostId, sendRefusal);
   // The mirror line, once per task: the start host has another owner than a
   // host already working here. A refusal outranks it in the one slot; it is
   // marked seen when dismissed or when the agent starts.
@@ -2630,6 +2634,7 @@ function ComputerNewConversationModalBody(
       press: WritePress,
     ): Promise<void> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve();
+      takeDraftStart();
       const attempt = Symbol();
       const lifetime = captureAccountWriteLifetime();
       stagedSubmitAttempt.current = attempt;
@@ -2753,6 +2758,7 @@ function ComputerNewConversationModalBody(
       cleanupAfterSubmit,
       epicId,
       handStagedSandbox,
+      takeDraftStart,
       onSubmitted,
       parentId,
       pickerStore,

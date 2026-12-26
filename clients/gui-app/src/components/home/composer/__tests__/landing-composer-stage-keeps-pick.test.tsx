@@ -1,3 +1,9 @@
+import {
+  teamSubscription,
+  userSubscription,
+  userWith,
+} from "@/lib/sandboxes/__tests__/auth-user-fixture";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { readinessCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
@@ -83,6 +89,8 @@ interface RecordBinding extends SetupOriginBinding {
 // is shown.
 const host = vi.hoisted(() => ({
   poolOnly: false,
+  offersShapes: false,
+  member: null as AuthenticatedUser | null,
   harnessesUpdatedAt: 0,
   harnesses: {
     harnesses: [
@@ -572,7 +580,7 @@ vi.mock("@/hooks/composer/use-landing-image-fetcher", () => ({
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({
-    data: null,
+    data: host.member,
     refetch: host.readBalance,
   }),
 }));
@@ -583,7 +591,8 @@ vi.mock(
       typeof import("@/hooks/sandboxes/use-sandbox-catalogue-query")
     >()),
     useSandboxCatalogue: () => ({
-      data: host.poolOnly ? POOL_CATALOGUE : { providers: [] },
+      data:
+        host.poolOnly || host.offersShapes ? POOL_CATALOGUE : { providers: [] },
       isFetching: false,
       isError: false,
       refetch: vi.fn(),
@@ -894,6 +903,8 @@ const POOL_CATALOGUE = readinessCatalogue({
 
 beforeEach(() => {
   host.poolOnly = false;
+  host.offersShapes = false;
+  host.member = null;
   localStorage.clear();
   host.toolbar = null;
   host.editContent = null;
@@ -1402,6 +1413,57 @@ describe("a landing composer with a sandbox staged", () => {
       await waitFor(() => expect(host.startTask).toHaveBeenCalledTimes(1));
       expect(screen.queryByRole("alert")).toBeNull();
     });
+
+    it.each(["personal", "team", "former team"])(
+      "checks the %s offer on a hand-picked New sandbox with a computer available",
+      async (payer) => {
+        signInUserA();
+        host.offersShapes = true;
+        host.member = userWith(
+          userSubscription({
+            totalPlanCredits: 100,
+            consumedFromPlan: 0,
+            bonusCredits: 0,
+            consumedFromBonus: 0,
+            bundleRemaining: 100,
+          }),
+          [teamSubscription(100)],
+        );
+        await stageAndPressSend(["trc-a"], false);
+        if (payer !== "personal") {
+          act(() => {
+            useStagedSandboxStore.getState().stage(SURFACE, {
+              ...NEW_STAGE,
+              configuration: {
+                kind: "team",
+                teamId: payer === "team" ? "team-1" : "other",
+                teamName: "acme",
+              },
+            });
+          });
+        }
+        expect(screen.queryByRole("button", { name: "Start once" })).toBeNull();
+        act(() => host.authored());
+        if (payer === "former team") {
+          expect(
+            screen.queryByRole("button", { name: "Always start when I type" }),
+          ).toBeNull();
+          expect(
+            screen.queryByRole("button", { name: "Start once" }),
+          ).toBeNull();
+          return;
+        }
+        expect(
+          await screen.findByRole("button", { name: "Start once" }),
+        ).toBeTruthy();
+        expect(
+          screen.getByRole("button", { name: "Always start when I type" }),
+        ).toBeTruthy();
+        if (payer === "team")
+          expect(screen.getByText(/start .*acme's credits/i)).toBeTruthy();
+        expect(readStagedSandbox(SURFACE)?.clientRequestId).toBeNull();
+      },
+    );
 
     it.each(["progresses", "is replaced"])(
       "keeps the press bound to the draft start while it %s during the balance check",

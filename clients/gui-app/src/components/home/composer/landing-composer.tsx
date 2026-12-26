@@ -1421,7 +1421,7 @@ function ComputerLandingComposer(
     hosts: hostOptions,
     active: activityEnabled,
   });
-  const poolDefault = usePoolSandboxDefault({
+  usePoolSandboxDefault({
     hosts: hostOptions,
     surfaceKey: composerSurfaceKey,
     landingDraftId: stagedOwnerId,
@@ -1852,22 +1852,6 @@ function ComputerLandingComposer(
     chooseAnotherHostLabel,
     onChooseModel: startPage.onChooseModel,
   });
-  const {
-    noteEdit: noteSandboxEdit,
-    line: sandboxChoice,
-    picker: sandboxPicker,
-  } = useDraftSandboxStart({
-    surfaceKey: composerSurfaceKey,
-    ownerId: stagedOwnerId,
-    eligible: canPrepareDraftSandbox({
-      poolDefault,
-      isSubmitting,
-      canMutate: !actions.ownerReadPending,
-    }),
-    hasDraft: hasSubmittableContent,
-    preparation: stagedSend.preparation,
-  });
-
   // Submit-time refusal copy. The G4 re-point used to
   // share this slot; it narrates as a toast now, and only when it actually
   // reset staged intent — see the effect below.
@@ -1877,6 +1861,26 @@ function ComputerLandingComposer(
     raiseSendRefusal,
     dismiss: dismissHostNotice,
   } = hostNotice;
+  const {
+    beforeSubmit: takeDraftStart,
+    noteEdit: noteSandboxEdit,
+    line: sandboxChoice,
+    picker: sandboxPicker,
+  } = useDraftSandboxStart({
+    surfaceKey: composerSurfaceKey,
+    ownerId: stagedOwnerId,
+    eligible: canPrepareDraftSandbox({
+      active: activityEnabled,
+      canMutate: !actions.ownerReadPending,
+      isSubmitting,
+      hostStarting: readinessController.startPageAwaitingHost,
+    }),
+    signIn: stagedSignInCheck,
+    refused: raiseSendRefusal,
+    hasDraft: hasSubmittableContent,
+    preparation: stagedSend.preparation,
+  });
+
   const notice = useSendFailureNotice(
     actions,
     runtime,
@@ -2874,6 +2878,7 @@ function ComputerLandingComposer(
   /** Whether the submit went ahead. */
   const handleSubmit = useCallback((): boolean | Promise<boolean> => {
     if (!canSubmit || stagedHandoffRetryBusy(composerSurfaceKey)) return false;
+    takeDraftStart();
     const authority = captureManualAuthority(true);
     const stage = readStagedSandbox(composerSurfaceKey);
     if (stage === null && resolvedHostId !== null) {
@@ -2945,6 +2950,7 @@ function ComputerLandingComposer(
     admitThenSend,
     canSubmit,
     captureManualAuthority,
+    takeDraftStart,
     composerSurfaceKey,
     pickerStore,
     sendWithDeadline,

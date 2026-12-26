@@ -660,6 +660,7 @@ vi.mock(
             store.begin(input.surfaceKey, false, Date.now(), false);
             return true;
           },
+          preparation: null,
           line: null,
         };
       },
