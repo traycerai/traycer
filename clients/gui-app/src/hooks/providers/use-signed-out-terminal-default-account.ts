@@ -20,6 +20,7 @@ import {
 } from "@traycer-clients/shared/providers/provider-ambient-auth";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import type { HostRpcRegistry } from "@/lib/host";
 import {
   type ProfilePinResolution,
@@ -217,10 +218,7 @@ export function useSignedOutTerminalDefaultAccount(
   const enabled = active && shouldResolve;
   const { data, dataUpdatedAt: providerUpdatedAt } = useProvidersListForClient(
     client,
-    {
-      enabled,
-      subscribed: enabled,
-    },
+    useListActivity(enabled),
   );
   // The toolbar already reads this exact client's catalog. Observe that
   // cache entry so a newer sign-in report can supersede older catalog data.

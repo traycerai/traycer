@@ -10,6 +10,7 @@ import {
   type CourierReactionsValue,
 } from "@/components/courier/courier-reactions-context";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
@@ -376,55 +377,57 @@ function Conversation(): ReactNode {
     return () => setInstanceLive(INSTANCE_ID, false);
   }, []);
   return (
-    <CourierSkinContext value={!detailed}>
-      <CourierReactionsContext value={value}>
-        <div
-          className="flex min-h-0 flex-1 flex-col"
-          data-chat-keyboard-scroll-scope=""
-          data-active="true"
-          data-testid="chat-tile"
-        >
-          <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-            <CourierConversationScope
-              taskId={EPIC_ID}
-              chatId={CHAT_ID}
-              sessionHostId={HOST_ID}
-              messageInput
-              loaded
-              messages={rendered}
-              transcriptWindow={null}
-            >
-              <ChatMessages
-                taskTitle={BOT_NAME}
-                taskId={CHAT_ID}
-                epicId={EPIC_ID}
-                hostId={null}
-                payerHostId={null}
+    <CourierTeamChatContext value>
+      <CourierSkinContext value={!detailed}>
+        <CourierReactionsContext value={value}>
+          <div
+            className="flex min-h-0 flex-1 flex-col"
+            data-chat-keyboard-scroll-scope=""
+            data-active="true"
+            data-testid="chat-tile"
+          >
+            <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+              <CourierConversationScope
+                taskId={EPIC_ID}
+                chatId={CHAT_ID}
+                sessionHostId={HOST_ID}
+                messageInput
+                loaded
                 messages={rendered}
                 transcriptWindow={null}
-                onVisibleOrdinalRangeChange={() => undefined}
-                onFindReadOrdinalChange={() => undefined}
-                baselineEpoch={0}
-                hydrationSequence={0}
-                coldRewrittenMessageIds={new Set()}
-                backgroundItems={undefined}
-                getMessageActions={() => null}
-                nextStepActions={null}
-                instanceId={INSTANCE_ID}
-                visible
-                systemOverlayActive={false}
-                scrollRequest={null}
-                onScrollRequestSettled={null}
-                onReaderMoved={null}
-                layoutHandleRef={null}
-                composerOverlayHeight={0}
-                subagentDrillIn={subagentDrillIn}
-              />
-            </CourierConversationScope>
-          </TileMinimapScope>
-        </div>
-      </CourierReactionsContext>
-    </CourierSkinContext>
+              >
+                <ChatMessages
+                  taskTitle={BOT_NAME}
+                  taskId={CHAT_ID}
+                  epicId={EPIC_ID}
+                  hostId={null}
+                  payerHostId={null}
+                  messages={rendered}
+                  transcriptWindow={null}
+                  onVisibleOrdinalRangeChange={() => undefined}
+                  onFindReadOrdinalChange={() => undefined}
+                  baselineEpoch={0}
+                  hydrationSequence={0}
+                  coldRewrittenMessageIds={new Set()}
+                  backgroundItems={undefined}
+                  getMessageActions={() => null}
+                  nextStepActions={null}
+                  instanceId={INSTANCE_ID}
+                  visible
+                  systemOverlayActive={false}
+                  scrollRequest={null}
+                  onScrollRequestSettled={null}
+                  onReaderMoved={null}
+                  layoutHandleRef={null}
+                  composerOverlayHeight={0}
+                  subagentDrillIn={subagentDrillIn}
+                />
+              </CourierConversationScope>
+            </TileMinimapScope>
+          </div>
+        </CourierReactionsContext>
+      </CourierSkinContext>
+    </CourierTeamChatContext>
   );
 }
 

@@ -316,10 +316,7 @@ function EntryPointInSession(): ReactNode {
       />
       <DropdownMenu open>
         <DropdownMenuContent>
-          <EpicUsageMenuItem
-            epicId={EPIC_ID}
-            onSelect={() => setUsageOpen(true)}
-          />
+          <EpicUsageMenuItem onSelect={() => setUsageOpen(true)} />
         </DropdownMenuContent>
       </DropdownMenu>
       <EpicUsageMenuDialog

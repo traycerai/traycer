@@ -3879,6 +3879,49 @@ describe("the number Chromium is told a finger by", () => {
     },
   );
 
+  it("times its own move before a lift by the last move, not by the lift", async () => {
+    /** The two moves of a scrolled page, the second at 10.032 s, then a lift. */
+    const sentAtLift = async (liftSeconds: number) => {
+      const { harness } = await readyFingers();
+      const step = async (
+        type: TouchCommand["type"],
+        points: readonly Finger[],
+        timestamp: number,
+      ): Promise<void> => {
+        await expect(
+          harness.session.dispatch(ROOT_TARGET, {
+            ...touchCommand(type, points),
+            timestamp,
+          }),
+        ).resolves.toMatchObject({ ok: true });
+      };
+      await step("touchStart", [left], 10);
+      await step("touchStart", [left, right], 10.008);
+      harness.session.notifyTouchScrollStarted();
+      await step("touchMove", both, 10.016);
+      harness.session.notifyTouchScrollStepped();
+      await step("touchMove", [onPage(1, 48), onPage(2, 68)], 10.032);
+      const moved = harness.touchCommands().length;
+
+      await step("touchEnd", [onPage(1, 48)], liftSeconds);
+
+      return harness
+        .touchCommands()
+        .slice(moved)
+        .map(({ params }) => ({
+          type: params["type"],
+          seconds: params["timestamp"],
+        }));
+    };
+    const sentAt = (liftSeconds: number) => [
+      { type: "touchMove", seconds: 10.032 },
+      { type: "touchEnd", seconds: liftSeconds },
+    ];
+
+    expect(await sentAtLift(10.1)).toEqual(sentAt(10.1));
+    expect(await sentAtLift(10.032)).toEqual(sentAt(10.032));
+  });
+
   describe("on a tab's page that keeps the fingers", () => {
     async function keptFingers() {
       const fingers = await drawnFingers(1);
@@ -9442,18 +9485,26 @@ describe("two fingers on an embedded page", () => {
         session.dispatch(ROOT_TARGET, touchCommand(type, points)),
       ).resolves.toMatchObject({ ok: true });
     };
-    let seconds = 5;
-    /** As `step`, 16 ms on, from a host that sends both fingers in one step. */
-    const pairedStep = async (
+    /** As `step`, at `seconds`, from a host that sends both fingers in one step. */
+    const sendPaired = async (
       type: TouchCommand["type"],
       points: TouchCommand["touchPoints"],
+      seconds: number,
     ): Promise<void> => {
-      seconds += 0.016;
       const command = { ...touchCommand(type, points), timestamp: seconds };
       session.touchArrived(command, true);
       await expect(
         session.dispatch(ROOT_TARGET, command),
       ).resolves.toMatchObject({ ok: true });
+    };
+    let seconds = 5;
+    /** As `sendPaired`, 16 ms after the last one. */
+    const pairedStep = async (
+      type: TouchCommand["type"],
+      points: TouchCommand["touchPoints"],
+    ): Promise<void> => {
+      seconds += 0.016;
+      await sendPaired(type, points, seconds);
     };
     /** Touch steps sent to `sessionId`, without the count-balancing lifts. */
     const sentTo = (sessionId: string | undefined) =>
@@ -9470,8 +9521,88 @@ describe("two fingers on an embedded page", () => {
             ? []
             : [{ type: params["type"], touchPoints: points }];
         });
-    return { harness, page, embedSession, report, step, pairedStep, sentTo };
+    return {
+      harness,
+      page,
+      embedSession,
+      report,
+      step,
+      sendPaired,
+      pairedStep,
+      sentTo,
+    };
   }
+
+  it("cuts a step by time only when the fingers moved within 200 ms on a page that does not keep them", async () => {
+    /** Two fingers on the tab's own page: how many moves each step sends. */
+    const movesSent = async (isKept: boolean) => {
+      const tab = await embedTab();
+      tab.page.pinch = Promise.resolve({
+        ...ALLOWED,
+        allowed: !isKept,
+        isKept,
+      });
+      const at = (y: number) => [
+        { id: 1, x: 40, y },
+        { id: 2, x: 60, y },
+      ];
+      await tab.sendPaired("touchStart", at(100).slice(0, 1), 100);
+      await tab.sendPaired("touchStart", at(100), 100.01);
+      const counts: number[] = [];
+      for (const [y, seconds] of [
+        [92, 100.135],
+        // Did not move.
+        [92, 100.26],
+        // Rested first.
+        [84, 100.51],
+      ] as const) {
+        const before = tab.sentTo(undefined).length;
+        await tab.sendPaired("touchMove", at(y), seconds);
+        counts.push(tab.sentTo(undefined).length - before);
+      }
+      return counts;
+    };
+
+    expect(await movesSent(false)).toEqual([4, 1, 1]);
+    expect(await movesSent(true)).toEqual([1, 1, 1]);
+  });
+
+  it("keeps a late paired move on an embedded page whole, and times the app's own move before a lift by the lift", async () => {
+    const tab = await embedTab();
+    await tab.sendPaired("touchStart", [FIRST], 100);
+    await tab.sendPaired("touchStart", [FIRST, SECOND], 100.01);
+    tab.report(["landed", "joined", "taken", "scroll"]);
+    const up = (px: number) => [
+      { ...FIRST, y: FIRST.y - px },
+      { ...SECOND, y: SECOND.y - px },
+    ];
+    await tab.sendPaired("touchMove", up(20), 100.026);
+    /** What a step sends to the embedded page, and when. */
+    const sentBy = async (
+      type: TouchCommand["type"],
+      points: TouchCommand["touchPoints"],
+      seconds: number,
+    ) => {
+      const before = tab.harness.touchCommands().length;
+      await tab.sendPaired(type, points, seconds);
+      return tab.harness
+        .touchCommands()
+        .slice(before)
+        .filter(({ sessionId }) => sessionId === tab.embedSession())
+        .map(({ params }) => ({
+          type: params["type"],
+          seconds: params["timestamp"],
+        }));
+    };
+
+    expect(await sentBy("touchMove", up(40), 100.151)).toEqual([
+      { type: "touchMove", seconds: 100.151 },
+    ]);
+    expect(await sentBy("touchEnd", up(40).slice(0, 1), 100.3)).toEqual([
+      { type: "touchMove", seconds: 100.3 },
+      { type: "touchEnd", seconds: 100.3 },
+    ]);
+  });
 
   it("sends a long paired move on an embedded page as one command without splitting", async () => {
     const tab = await embedTab();

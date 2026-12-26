@@ -1,4 +1,7 @@
-import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import {
+  assistantRowId,
+  assistantRowTurnKey,
+} from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { isPersonReactionEntry } from "@/lib/chat/person-reaction-rows";
 import type { WorkerSkillChange } from "@/lib/skill-store/skill-store-answers";
@@ -26,7 +29,8 @@ import type {
  * or, past a message the person sent since, into the turn after that message.
  * Where another message stands there, or the person's first message follows, it
  * does get a row of its own, which the list seats after the row before it
- * ({@link rowBeforeRowBetweenTurns}).
+ * ({@link rowBeforeRowBetweenTurns}). The app can still hold such a turn, and
+ * that alone gives it no place ({@link rowsWithPlace}).
  */
 
 /**
@@ -164,7 +168,8 @@ function takesNoPlace(
  * The rows that take a place in the Focused view, in order. A message that
  * steered a turn has the turn's start in the index, as every piece of the turn
  * has: the loaded row says when it was sent, and the pieces after it began no
- * earlier. Turns the index does not name yet follow.
+ * earlier. The turns it does not name yet follow: one that runs, and those of
+ * a loaded block it has not come to.
  */
 function focusedPlaces(
   rows: readonly ChatMessage[],
@@ -189,15 +194,29 @@ function focusedPlaces(
       at = Math.max(at, loaded.get(entry.rowId)?.sentAt ?? start);
     places.push({ turnKey, rowId: entry.rowId, at });
   }
-  const unnamed = rows.filter((row) => !indexed.has(row.id));
-  for (const { turnKey, startedAt } of loadedTurns(unnamed))
-    places.push({ turnKey, rowId: "", at: startedAt });
+  const inBlocks = rowsInBlocks(window);
+  const unnamed = rows.filter(
+    ({ id, runState }) =>
+      !indexed.has(id) && (runState !== null || inBlocks.has(id)),
+  );
+  for (const { turnKey, startedAt } of loadedTurns(unnamed)) {
+    at = Math.max(at, startedAt);
+    places.push({ turnKey, rowId: "", at });
+  }
   return places;
+}
+
+/** The rows the loaded blocks of the index name, which it may not itself yet. */
+function rowsInBlocks({ spans }: TranscriptWindow): ReadonlySet<string> {
+  return new Set(spans.flatMap(({ rowIds }) => rowIds));
 }
 
 /**
  * `rows` without those that take no place in the Focused view. Loaded or not,
- * they cut no turn there, and a change put in one would not be drawn.
+ * they cut no turn there, and a change put in one would not be drawn, or would
+ * be drawn after every other row: the list has no place for a turn that ended
+ * and that neither the index nor a loaded block of it names. The index names a
+ * turn by one row until it knows of the message that cut it.
  */
 function rowsWithPlace(
   rows: readonly ChatMessage[],
@@ -206,11 +225,18 @@ function rowsWithPlace(
   const { skeleton, carriedSkeleton, exchangePeers } = window;
   const ordinals = skeletonOrdinalByRowId(skeleton);
   const carriedOrdinals = skeletonOrdinalByRowId(carriedSkeleton);
-  return rows.filter(({ id }) => {
+  const entryOf = (rowId: string): RowSkeletonEntry | undefined =>
+    skeleton[ordinals.get(rowId) ?? -1] ??
+    carriedSkeleton[carriedOrdinals.get(rowId) ?? -1];
+  const inBlocks = rowsInBlocks(window);
+  return rows.filter(({ id, runState }) => {
+    const turnKey = assistantRowTurnKey(id);
     const entry =
-      skeleton[ordinals.get(id) ?? -1] ??
-      carriedSkeleton[carriedOrdinals.get(id) ?? -1];
-    return entry === undefined || !takesNoPlace(entry, exchangePeers);
+      entryOf(id) ??
+      (turnKey === null ? undefined : entryOf(assistantRowId(turnKey)));
+    return entry === undefined
+      ? turnKey === null || runState !== null || inBlocks.has(id)
+      : !takesNoPlace(entry, exchangePeers);
   });
 }
 

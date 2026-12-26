@@ -118,7 +118,12 @@ import {
   type ChatProviderFallbackState,
 } from "@/components/chat/fallback/fallback-state";
 import { useComposerRateLimitAdvisory } from "@/components/chat/fallback/use-settled-routing-card-offers-switch";
-import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { useHeldPaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import {
+  SurfacePresenceContext,
+  useSurfacePresence,
+} from "@/components/epic-tabs/surface-presence";
+import { ListsAskedApartContext } from "@/components/home/composer/surface-activity-context-internal";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { chatTileCatalogActivity } from "@/components/epic-canvas/renderers/chat-tile-surface-activity";
 import type { ChatSendRestore } from "@/stores/chats/chat-session-store";
@@ -172,6 +177,7 @@ import {
   ComposerSendNoticeContext,
   type ComposerSendNotice,
 } from "@/components/home/composer/composer-send-notice-context";
+import { ChatComposerListReads } from "./chat-composer-list-reads";
 import { ChatComposerToolbarSlot } from "./chat-composer-toolbar-slot";
 import { ComposerTileIdProvider } from "@/components/home/composer/composer-tile-context";
 import {
@@ -989,24 +995,32 @@ function ChatComposerImpl(
     recordFocusedChat(currentEpicId, taskId);
   }, [currentEpicId, taskId]);
   const [pickerStore] = useState(() => createComposerPickerStore());
-  // The mention/slash menu renders through a body portal. It belongs to the
-  // one focused canvas tile, not merely every visible split member, so close
-  // its logical picker state whenever the exact focused owner changes. All
-  // three context signals default to `true` outside Epic surfaces.
-  const paneFocused = usePaneFocused();
+  // Held while the task is behind the screen, so the box is not drawn when it
+  // leaves or returns; what must stop there follows `presence`. All three
+  // context signals default to `true` outside Epic surfaces.
+  const paneFocused = useHeldPaneFocused();
   const tabSelected = useTabBodySelected();
   const focused = chatComposerFocused(isActive, paneFocused, tabSelected);
-  useEffect(() => {
-    if (focused) return;
-    editorRef.current?.dismissActiveSuggestion();
-    pickerStore.getState().close();
-  }, [focused, pickerStore]);
+  const presence = useSurfacePresence(focused);
+  // The mention/slash menu renders through a body portal. It belongs to the
+  // one focused canvas tile, not merely every visible split member, so close
+  // its logical picker state whenever the exact focused owner changes.
+  useEffect(
+    () =>
+      presence.whileAway(() => {
+        editorRef.current?.dismissActiveSuggestion();
+        pickerStore.getState().close();
+        return undefined;
+      }),
+    [pickerStore, presence],
+  );
   useEffect(() => {
     const editor = editorRef.current;
     // An editor torn down before this ran is rebuilt, and that one asks.
     if (editor === null || !editor.isReady()) return;
-    if (takeComposerFocusHandover(taskId) && focused) editor.focus();
-  }, [editorReadyTick, focused, taskId]);
+    if (takeComposerFocusHandover(taskId) && presence.isOnScreen())
+      editor.focus();
+  }, [editorReadyTick, presence, taskId]);
   const textOnlyBox = useTextOnlyBox(pickerStore, editorRef, focused, guideRef);
 
   // Display snapshots for the drafts list, recorded on this chat's draft row
@@ -1835,6 +1849,17 @@ function ChatComposerImpl(
         runsNext={steerConflict.runsNext}
         waiting={null}
       />
+      <ChatComposerListReads
+        toolbarStore={toolbarStore}
+        focused={focused}
+        hostId={tabHostId}
+        hostClient={hostClient}
+        resting={resting}
+        settingsUnknown={restoredSettingsPending(restoredDraft)}
+        settingsPending={settingsPending}
+        runWorkingDirectory={runWorkingDirectory}
+        mentionRoots={resolvedMentionRoots}
+      />
     </>
   );
 }
@@ -2069,6 +2094,8 @@ export const ChatComposer = memo(function ChatComposer(
   props: ChatComposerProps,
 ) {
   const tabHostId = useTabHostId();
+  // Only a chat kept behind the screen has two states to tell apart.
+  const listsAskedApart = use(SurfacePresenceContext) !== null;
   const { restingSandbox, onStartSandbox } = props;
   const hostId = restingSandbox?.sandbox.hostId ?? null;
   const name = restingSandbox?.sandbox.displayName ?? "";
@@ -2094,10 +2121,12 @@ export const ChatComposer = memo(function ChatComposer(
   );
   return (
     <AsleepSandboxContext value={asleep}>
-      <ChatComposerImpl
-        {...props}
-        sandboxSendRefusal={props.sandboxSendRefusal ?? null}
-      />
+      <ListsAskedApartContext value={listsAskedApart}>
+        <ChatComposerImpl
+          {...props}
+          sandboxSendRefusal={props.sandboxSendRefusal ?? null}
+        />
+      </ListsAskedApartContext>
     </AsleepSandboxContext>
   );
 });
