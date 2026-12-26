@@ -451,9 +451,9 @@ type TaskPanelDialog = "dashboard" | "usage" | "sweep" | "write-commands";
  * menu board's order: how its changes are syncing, first and read rather than
  * pressed, with outstanding changes and the paused export under it while
  * either applies; then, in the phone's drawer, the Detailed view of the chat
- * behind it; then Dashboard, Usage, the office and worktree cleanup; then the music. A
- * status that wants a person to look marks the button
- * ({@link useMenuMark}).
+ * behind it; then Dashboard, or Usage on a computer without one, the office
+ * and worktree cleanup; then the music. A status that wants a person to look
+ * marks the button ({@link useMenuMark}).
  *
  * In the column's title row (`titleRow`) the actions the person chose also
  * stand as buttons before the "…", each chosen by a pin on its row. The drawer
@@ -597,6 +597,7 @@ function TaskPanelMoreMenuBody(props: {
 }): ReactNode {
   const { epicId, tabId, titleRow, shown, status } = props;
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const assistantTask = useIsAssistantTask(epicId);
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useMoreMenuPlacement(titleRow);
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
@@ -703,13 +704,13 @@ function TaskPanelMoreMenuBody(props: {
               />
               {pinnableRow("dashboard")}
               <EpicUsageMenuItem
-                epicId={epicId}
                 onSelect={() => {
                   chosenDialog.current = "usage";
                 }}
               />
               {pinnableRow("workerOffice")}
-              {pinnableRow("cleanUpWorktrees")}
+              {/* The assistant's task has no folders, so no worktrees. */}
+              {assistantTask ? null : pinnableRow("cleanUpWorktrees")}
             </>
           ) : null}
           <SoundtrackMenuItems />

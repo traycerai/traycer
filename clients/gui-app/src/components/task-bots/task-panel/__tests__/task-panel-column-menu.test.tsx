@@ -28,6 +28,11 @@ import {
   TaskPanelDrawerFrontItemsContext,
 } from "../task-panel-drawer-context";
 import { TaskPanelMoreMenu } from "../task-panel";
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
+import { AssistantMenu } from "@/components/epic-canvas/assistant/assistant-menu";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { setTaskTitleAction } from "@/lib/layout/arrangement-gestures";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -45,7 +50,15 @@ import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-
 const state = vi.hoisted(() => ({
   severity: "steady" as "steady" | "warning" | "danger",
   paused: false,
+  /** The computer has a dashboard, which its Usage is a tab of. */
+  hasDashboard: true,
   exportMutate: vi.fn(),
+  openSkills: vi.fn(),
+}));
+
+// Finds the bot's environment on the server before it opens the page.
+vi.mock("@/hooks/skill-store/use-open-bot-skills", () => ({
+  useOpenBotSkills: () => ({ open: state.openSkills }),
 }));
 
 vi.mock("@/components/epic-canvas/panels/epic-connection-pill", async () => {
@@ -113,16 +126,17 @@ vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", async () => {
     TaskDashboardAction: (props: {
       readonly surface: TaskActionSurface;
       readonly onSelect: () => void;
-    }) => (
-      <TaskActionControl
-        id="dashboard"
-        surface={props.surface}
-        menuTestId="task-dashboard-menu-item"
-        disabled={false}
-        count={0}
-        onSelect={props.onSelect}
-      />
-    ),
+    }) =>
+      state.hasDashboard ? (
+        <TaskActionControl
+          id="dashboard"
+          surface={props.surface}
+          menuTestId="task-dashboard-menu-item"
+          disabled={false}
+          count={0}
+          onSelect={props.onSelect}
+        />
+      ) : null,
     TaskDashboardMenuDialog: (props: {
       readonly onOpenChange: (open: boolean) => void;
     }) => (
@@ -132,14 +146,15 @@ vi.mock("@/components/epic-canvas/panels/epic-usage-entry-point", async () => {
         </DialogContent>
       </Dialog>
     ),
-    EpicUsageMenuItem: (props: { readonly onSelect: () => void }) => (
-      <DropdownMenuItem
-        data-testid="epic-usage-menu-item"
-        onSelect={props.onSelect}
-      >
-        Usage
-      </DropdownMenuItem>
-    ),
+    EpicUsageMenuItem: (props: { readonly onSelect: () => void }) =>
+      state.hasDashboard ? null : (
+        <DropdownMenuItem
+          data-testid="epic-usage-menu-item"
+          onSelect={props.onSelect}
+        >
+          Usage
+        </DropdownMenuItem>
+      ),
     EpicUsageMenuDialog: (props: {
       readonly open: boolean;
       readonly onOpenChange: (open: boolean) => void;
@@ -266,7 +281,9 @@ async function openMenu(): Promise<HTMLElement> {
 beforeEach(() => {
   state.severity = "steady";
   state.paused = false;
+  state.hasDashboard = true;
   state.exportMutate.mockReset();
+  state.openSkills.mockReset();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
 
@@ -274,10 +291,12 @@ afterEach(() => {
   cleanup();
   sessionHandle?.dispose();
   sessionHandle = null;
+  useAuthStore.setState({ contextMetadata: null });
+  useBotSettingsDialogStore.setState({ target: null });
 });
 
 describe("the task menu in the desktop column's header", () => {
-  it("offers the status line, then Dashboard, Usage and Clean up worktrees, then the music, and none of the removed entries", async () => {
+  it("offers the status line, then Dashboard and Clean up worktrees, then the music, and none of the removed entries", async () => {
     renderMenu(false);
     const menu = await openMenu();
 
@@ -285,7 +304,6 @@ describe("the task menu in the desktop column's header", () => {
       "epic-connection-status",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",
@@ -313,7 +331,6 @@ describe("the task menu in the desktop column's header", () => {
       "epic-durability-export-menu-item",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",
@@ -370,6 +387,7 @@ describe("the task menu in the desktop column's header", () => {
   });
 
   it("opens Usage asynchronously and starts the cleanup flow from Clean up worktrees", async () => {
+    state.hasDashboard = false;
     renderMenu(false);
     await openMenu();
     const user = userEvent.setup();
@@ -412,6 +430,7 @@ describe("the task menu in the desktop column's header", () => {
   });
 
   it("returns focus to More after the Usage dialog closes", async () => {
+    state.hasDashboard = false;
     renderMenu(false);
     const user = userEvent.setup();
     await openMenu();
@@ -453,6 +472,79 @@ function makeWrite(
     resolution,
   };
 }
+
+describe("the assistant's menu", () => {
+  const assistantId = assistantTaskIdFor("user-1");
+
+  async function openAssistantMenu(): Promise<HTMLElement> {
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    const handle = ensureSessionHandle();
+    handle.store.setState({
+      chats: {
+        allIds: ["bot-1"],
+        byId: { "bot-1": chatProjection("bot-1", { hostId: "host-bot" }) },
+      },
+    });
+    render(
+      <TooltipProvider>
+        <EpicSessionContext value={handle}>
+          <AssistantMenu
+            epicId={assistantId}
+            tabId="tab-1"
+            botChatId="bot-1"
+            tileInstanceId={null}
+          />
+        </EpicSessionContext>
+      </TooltipProvider>,
+    );
+    return openMenu();
+  }
+
+  it("offers its bot's entries and no worktree clean-up", async () => {
+    const menu = await openAssistantMenu();
+
+    expect(
+      within(menu).getByRole("menuitem", { name: "Edit bot" }),
+    ).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Skills" })).toBeTruthy();
+    expect(within(menu).getByTestId("epic-usage-menu-item")).toBeTruthy();
+    expect(within(menu).queryByTestId("epic-sweep-menu-item")).toBeNull();
+  });
+
+  it("opens the bot's settings from Edit bot, to come back to the menu's button", async () => {
+    const menu = await openAssistantMenu();
+    const button = screen.getByTestId("task-panel-more");
+
+    await userEvent
+      .setup()
+      .click(within(menu).getByRole("menuitem", { name: "Edit bot" }));
+
+    const target = useBotSettingsDialogStore.getState().target;
+    expect(target).toMatchObject({
+      taskId: assistantId,
+      botChatId: "bot-1",
+      view: "settings",
+    });
+    // By identity: a subset match would walk the element's whole React tree.
+    expect(target?.opener).toBe(button);
+  });
+
+  it("opens the bot's own skills from Skills", async () => {
+    const menu = await openAssistantMenu();
+
+    await userEvent
+      .setup()
+      .click(within(menu).getByRole("menuitem", { name: "Skills" }));
+
+    expect(state.openSkills).toHaveBeenCalledExactlyOnceWith({
+      taskId: assistantId,
+      chatId: "bot-1",
+      hostId: "host-bot",
+    });
+  });
+});
 
 describe("the dot on the menu's button", () => {
   it("shows no dot when calm, amber on warning, red on danger, and clears again with matching accessible name", () => {
@@ -626,7 +718,7 @@ describe("the dot on the menu's button", () => {
 });
 
 describe("the phone drawer's menu", () => {
-  it("keeps its entries: the status line, the chat in front's item, then Dashboard, Usage, Clean up worktrees and the music", async () => {
+  it("keeps its entries: the status line, the chat in front's item, then Dashboard, Clean up worktrees and the music", async () => {
     holdWrites(makeWrite("write-1", "pending"));
     state.paused = true;
     renderMenu(true);
@@ -639,7 +731,6 @@ describe("the phone drawer's menu", () => {
       "front-item",
       "separator",
       "task-dashboard-menu-item",
-      "epic-usage-menu-item",
       "epic-sweep-menu-item",
       "soundtrack-menu-items",
       "separator",

@@ -12,6 +12,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatPrestartRuntimeRequest } from "@traycer/protocol/host/agent/gui/prestart-runtime";
 
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import { KeptSurface } from "@/components/epic-tabs/__tests__/kept-surface-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import type {
@@ -110,6 +111,7 @@ vi.mock("@/hooks/chats/use-chat-prestart-runtime", () => ({
 }));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostMethodSupport: () => captured.support,
+  useHostSupportsMethod: () => false,
   useHostMethodSchemaVersion: (_hostId: string | null, method: string) =>
     method === "epic.updateChatRunSettings" ? { major: 1, minor: 3 } : null,
 }));
@@ -182,9 +184,15 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => ["/repo"],
 }));
 vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({}));
-vi.mock("@/components/epic-tabs/pane-visibility-context", () => ({
-  usePaneFocused: () => captured.paneFocused,
-}));
+vi.mock(
+  "@/components/epic-tabs/pane-visibility-context",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-tabs/pane-visibility-context")
+    >()),
+    useHeldPaneFocused: () => captured.paneFocused,
+  }),
+);
 vi.mock("@/components/epic-canvas/canvas/tab-body-selected-context", () => ({
   useTabBodySelected: () => true,
 }));
@@ -584,6 +592,32 @@ describe("ChatComposer fires chat.prestartRuntime", () => {
       captured.toolbarStore?.setState({ pickDownloading: false });
     });
 
+    expect(captured.mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("not while its task is behind the screen, then once when the task returns", () => {
+    captured.toolbarStore?.setState({ pickDownloading: true });
+    const box = composerElement();
+    const task = (visible: boolean): ReactNode => (
+      <KeptSurface visible={visible} focused={visible}>
+        {box}
+      </KeptSurface>
+    );
+    const view = render(task(true));
+    userInput(true);
+    captured.draftHasText = true;
+
+    view.rerender(task(false));
+    act(() => {
+      captured.toolbarStore?.setState({ pickDownloading: false });
+    });
+    expect(captured.mutate).not.toHaveBeenCalled();
+
+    view.rerender(task(true));
+    expect(captured.mutate).toHaveBeenCalledTimes(1);
+
+    view.rerender(task(false));
+    view.rerender(task(true));
     expect(captured.mutate).toHaveBeenCalledTimes(1);
   });
 

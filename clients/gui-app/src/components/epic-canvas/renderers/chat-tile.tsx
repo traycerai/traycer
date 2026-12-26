@@ -463,7 +463,11 @@ import {
 } from "@/stores/chats/rendered-messages";
 import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
-import { useChatOwnerCopyFacts } from "@/hooks/environment/use-team-environment-ownership";
+import {
+  useChatOwnerCopyFacts,
+  useTeamEnvironmentOwnership,
+} from "@/hooks/environment/use-team-environment-ownership";
+import { CourierTeamChatContext } from "@/components/courier/courier-thread-context";
 import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
@@ -734,6 +738,7 @@ import {
   withSnapshotDiffChatHost,
 } from "@/lib/chat/snapshot-diff-tile";
 import {
+  useHeldPaneFocused,
   usePaneFocused,
   usePaneVisible,
 } from "@/components/epic-tabs/pane-visibility-context";
@@ -3281,6 +3286,18 @@ function chatTileOwnerUserId(props: ChatTileSessionViewProps): string | null {
   );
 }
 
+/** Whether a team environment owns the chat, by its session's owner where the tile names none. */
+function useIsTeamChat(
+  owner: TileChatOwner,
+  sessionOwnerUserId: string | null,
+): boolean {
+  const ownership = useTeamEnvironmentOwnership(
+    owner.userId ?? sessionOwnerUserId,
+    owner.hostId,
+  );
+  return ownership === "team";
+}
+
 /** Reads what a view of the chat opens on, as its list does when it mounts. */
 function useReadViewOpening(
   props: Pick<ChatTileSessionViewProps, "currentEpicId" | "node">,
@@ -3572,6 +3589,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
   const viewHandle = view.handle;
   // The header's thread path is drawn only for the owner the session names.
   const sessionOwnerUserId = useStore(viewHandle.store, sessionSnapshotOwner);
+  const teamChat = useIsTeamChat(tileChatOwner, sessionOwnerUserId);
   const readSessionOwnerUserId = useCallback(
     () => sessionSnapshotOwner(viewHandle.store.getState()),
     [viewHandle],
@@ -4488,6 +4506,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                                       <ChatSessionMessagesSurface
                                         readerSession={readerSession}
                                         oldHistory={oldHistory}
+                                        teamChat={teamChat}
                                         workerSkillChanges={
                                           view.workerSkillChanges
                                         }
@@ -4581,7 +4600,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                      * SurfaceActivityProvider narrows catalog/provider query subscriptions
                      * to the one focused pane+tab. A visible split partner keeps rendering
                      * its transcript and scroll state, but releases catalog/provider query
-                     * observers and cannot own palette/composer-global work.
+                     * observers and cannot own palette/composer-global work. A
+                     * task behind the screen keeps its value, so the message box is
+                     * not drawn at a switch; its reads and that work stop there by
+                     * `ChatComposerListReads` and `SurfacePresenceContext`.
                      *
                      * Absolutely overlays the transcript instead of
                      * pushing its height via flex, so streamed replies flow visually
@@ -4610,7 +4632,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewBodyProps) {
                         >
                           <div className="pointer-events-none">
                             <SurfaceActivityProvider
-                              active={view.surfaceFocused}
+                              active={view.composerFocused}
                             >
                               {/*
                                * Above the dock and outside the lower surfaces: this row
@@ -5624,6 +5646,12 @@ function useChatTileSessionViewModel(
   const surfaceVisible = paneVisible && tabSelected;
   const surfaceFocused = chatTileCatalogActivity(
     paneFocused,
+    tabSelected,
+    isActive,
+  );
+  // What the message box draws by: kept while the task is behind the screen.
+  const composerFocused = chatTileCatalogActivity(
+    useHeldPaneFocused(),
     tabSelected,
     isActive,
   );
@@ -6712,11 +6740,11 @@ function useChatTileSessionViewModel(
   const editSettings = nextStepSettings;
   // The tile's own send paths - next steps, inline edit - never touch
   // the composer, so they cannot read the catalog off its picker store. Subscribe
-  // to the same query under the SAME `surfaceFocused` predicate the composer uses
-  // (`chatComposerFocused` → `chatTileCatalogActivity`). Locked published copies
-  // cannot invoke those actions and stay detached. For live surfaces, identical
-  // gating means an off-screen tile adds no `agent.gui.listCommands` subscription,
-  // and when both are on, TanStack Query dedupes the subscribers into one fetch.
+  // to the same query under the predicate the composer's own read is asked by
+  // (`chatTileCatalogActivity` on the live pane, see `ChatComposerListReads`).
+  // Locked published copies cannot invoke those actions and stay detached. For
+  // live surfaces an off-screen tile adds no `agent.gui.listCommands` read, and
+  // when both are on, TanStack Query dedupes the subscribers into one fetch.
   const sandboxSend = useSandboxSendRefusal({
     epicId: currentEpicId,
     chatId: node.id,
@@ -8819,7 +8847,7 @@ function useChatTileSessionViewModel(
     transcriptWindow: windowedTranscript ? transcript.transcriptWindow : null,
     workerSkillChanges,
     surfaceVisible,
-    surfaceFocused,
+    composerFocused,
     surfaceAttention,
     getMessageActions: messageActionsFor,
     nextStepActions,
@@ -8925,6 +8953,8 @@ export interface ChatSessionMessagesSurfaceProps {
    * `null` when it draws none.
    */
   readonly oldHistory: ChatOldHistory | null;
+  /** Whether a team environment owns the chat (`CourierTeamChatContext`). */
+  readonly teamChat: boolean;
   /** What the chat's workers changed, which `messages` hold. */
   readonly workerSkillChanges: WorkerSkillChangesByTurn;
   /** Whether the chat's message box takes a person's message: the tile's answer. */
@@ -9106,7 +9136,9 @@ export function ChatSessionMessagesSurface(
   );
   const messagesView = (
     <TranscriptFadeTargetContext value={fadeTarget}>
-      {transcript}
+      <CourierTeamChatContext value={props.teamChat}>
+        {transcript}
+      </CourierTeamChatContext>
     </TranscriptFadeTargetContext>
   );
   return (
