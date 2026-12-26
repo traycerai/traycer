@@ -6,18 +6,12 @@ import {
 } from "react";
 import type { LaneArtifactIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
-import {
-  confirmedLevelArtifact,
-  confirmedLevelArtifacts,
-} from "@/stores/epics/artifact-index/artifact-index-store";
+import { readArtifactIdentity } from "@/lib/registries/artifact-record-port";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { useArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import { drawableIndexArtifact } from "@/stores/epics/artifact-index/pinned-artifact";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
-import {
-  sameLaneIdentity,
-  type LaneWriteBaseline,
-} from "@/stores/epics/open-epic/runtime/epic-write-command";
+import type { LaneWriteBaseline } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { useConfirmedArtifactRow } from "./use-confirmed-artifact-row";
 import { useIndexAuthorityEpoch } from "./use-drawn-index-answer";
 import { useEpicIndexConfirmation } from "./use-epic-index-question";
@@ -48,13 +42,11 @@ function openingOn(
   rowBaseline: LaneWriteBaseline | undefined,
 ): Opening {
   const state = session.store.getState();
-  const pin = readArtifactPin(session, artifactId, "row");
-  const pinned = pin.state === "live" ? pin.row.artifact : null;
-  const confirmed = session.pinAnswerConfirmed(artifactId) ? pinned : null;
-  const listed = confirmedLevelArtifact(state, artifactId);
-  const known = fromRow
-    ? (listed ?? confirmed)
-    : (drawableIndexArtifact(pin) ?? listed);
+  const drawn = fromRow
+    ? null
+    : drawableIndexArtifact(readArtifactPin(session, artifactId, "row"));
+  const answer = drawn ?? readArtifactIdentity(session, artifactId, null);
+  const known = answer === "refuted" ? null : answer;
   const openedOn =
     rowBaseline ?? (known === null ? null : renameBaselineOf(known));
   return {
@@ -71,15 +63,10 @@ export function artifactRenameRefused(
   artifactId: string | null,
   identity: LaneArtifactIdentity | null,
 ): boolean {
-  if (session === null || artifactId === null) return false;
-  if (session.pinAnswerConfirmed(artifactId)) {
-    const pin = readArtifactPin(session, artifactId, "row");
-    return (
-      pin.state !== "live" ||
-      (identity !== null && !sameLaneIdentity(identity, pin.row.artifact))
-    );
-  }
-  return listedAsAnother(session, artifactId, identity);
+  return (
+    artifactId !== null &&
+    readArtifactIdentity(session, artifactId, identity) === "refuted"
+  );
 }
 
 export function useArtifactRenameRefused(
@@ -89,37 +76,6 @@ export function useArtifactRenameRefused(
 ): boolean {
   const read = useCallback(
     () => artifactRenameRefused(session, artifactId, identity),
-    [session, artifactId, identity],
-  );
-  return useSyncExternalStore(
-    session?.store.subscribe ?? NO_SUBSCRIPTION,
-    read,
-  );
-}
-
-/** Whether every present level answer at the ID names another creation. */
-function listedAsAnother(
-  session: ArtifactIndexSession | null,
-  artifactId: string,
-  identity: LaneArtifactIdentity | null,
-): boolean {
-  if (session === null || identity === null) return false;
-  let listed = false;
-  for (const artifact of confirmedLevelArtifacts(session.store.getState())) {
-    if (artifact.id !== artifactId) continue;
-    if (sameLaneIdentity(identity, artifact)) return false;
-    listed = true;
-  }
-  return listed;
-}
-
-function useListedAsAnother(
-  session: ArtifactIndexSession | null,
-  artifactId: string,
-  identity: LaneArtifactIdentity | null,
-): boolean {
-  const read = useCallback(
-    () => listedAsAnother(session, artifactId, identity),
     [session, artifactId, identity],
   );
   return useSyncExternalStore(
@@ -142,17 +98,20 @@ function useOpeningRow(
   const active = useArtifactIndexSession() === session;
   const standing = useEpicIndexConfirmation(session) !== null && active;
   const epoch = useIndexAuthorityEpoch(session);
-  const { pin, confirmed } = useConfirmedArtifactRow(session, nodeId);
-  const listedAsAnother = useListedAsAnother(session, nodeId, identity);
-  const answered = active && confirmed;
-  const row = answered && pin?.state === "live" ? pin.row.artifact : null;
-  const matches =
-    row !== null && (identity === null || sameLaneIdentity(identity, row));
+  useConfirmedArtifactRow(session, nodeId);
+  const read = useCallback(
+    () => readArtifactIdentity(active ? session : null, nodeId, identity),
+    [active, session, nodeId, identity],
+  );
+  const answer = useSyncExternalStore(
+    session?.store.subscribe ?? NO_SUBSCRIPTION,
+    read,
+  );
   const replaced = session !== opening.session || epoch !== opening.epoch;
   return {
     standing,
-    ended: replaced || (answered ? !matches : standing && listedAsAnother),
-    confirmed: !replaced && matches ? row : null,
+    ended: replaced || answer === "refuted",
+    confirmed: replaced || answer === "refuted" ? null : answer,
   };
 }
 

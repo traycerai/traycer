@@ -45,8 +45,8 @@
  *   does not go out, nor one a current answer refutes: its artifact deleted,
  *   no artifact's id or another artifact under it, or for a move a link of its
  *   path gone, replaced or under another parent. Current means given under the
- *   index confirmation that holds now; an earlier answer decides nothing, for
- *   the write or against it, and neither does a listed row. No write waits
+ *   index confirmation that holds now. For Rename and Move, a present level
+ *   can refute the creation while its pin is silent. No write waits
  *   for an answer: the host judges it on what it holds. The request names only
  *   the artifact's id, so the host applies it to whatever artifact holds the
  *   id when it lands.
@@ -520,14 +520,8 @@ export function createLaneWriteEvidence(
 
   /** A present row for a move that has no sidebar path of its own. */
   function presentPathRow(artifactId: string): EpicIndexArtifact | null {
-    if (records.answerConfirmed(artifactId)) {
-      const record = records.read(artifactId);
-      if (record?.state === "deleted" || record?.state === "unknown")
-        return null;
-      const pinned = records.pinnedRow(artifactId);
-      if (pinned !== null) return pinned.artifact;
-    }
-    return records.confirmedListedArtifact(artifactId);
+    const answer = records.identityAnswer(artifactId, null);
+    return answer === "refuted" ? null : answer;
   }
 
   /** A present pin or level can disprove a drawn link. Silence does not. */
@@ -683,12 +677,9 @@ export function createLaneWriteEvidence(
     artifactId: string,
     identity: LaneArtifactIdentity | null,
   ): LiveAnswer | "pending" | "refuted" {
-    const pin = liveAnswerOf(artifactId, identity);
-    if (pin !== "pending" || identity === null) return pin;
-    const row = records.confirmedListedArtifact(artifactId);
-    if (row === null) return "pending";
-    if (!sameLaneIdentity(identity, row)) return "refuted";
-    return liveArtifactAnswer(row);
+    const answer = records.identityAnswer(artifactId, identity);
+    if (answer === null) return "pending";
+    return answer === "refuted" ? answer : liveArtifactAnswer(answer);
   }
 
   /**
@@ -752,14 +743,17 @@ export function createLaneWriteEvidence(
     lane: LaneWriteAdmission,
   ): boolean {
     if (records.authorityEpoch() !== lane.authorityEpoch) return true;
-    // Made on no known artifact, it has none to compare a live one with.
-    const comparesNothing =
-      lane.identity === null && answerOf(intent.artifactId).state === "live";
-    const answer =
-      intent.kind === "reparent-artifact"
-        ? liveMoveAnswerOf(intent.artifactId, lane.identity)
-        : liveAnswerOf(intent.artifactId, lane.identity);
-    if (!comparesNothing && answer === "refuted") return true;
+    const { artifactId } = intent;
+    if (intent.kind !== "update-artifact-status") {
+      if (records.identityAnswer(artifactId, lane.identity) === "refuted") {
+        return true;
+      }
+    } else if (liveAnswerOf(artifactId, lane.identity) === "refuted") {
+      // A live pin supplies no veto for a status write with no known creation.
+      if (lane.identity !== null || answerOf(artifactId).state !== "live") {
+        return true;
+      }
+    }
     return lane.destinationChain?.some(destinationRefuted) === true;
   }
 

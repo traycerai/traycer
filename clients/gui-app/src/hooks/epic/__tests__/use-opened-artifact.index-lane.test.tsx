@@ -9,7 +9,10 @@ import {
   entryOf,
   ROOT_LEVEL,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import { useOpenedArtifact } from "@/hooks/epic/use-opened-artifact";
+import {
+  renameBaselineOf,
+  useOpenedArtifact,
+} from "@/hooks/epic/use-opened-artifact";
 import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -30,10 +33,14 @@ function Editor(props: {
   readonly fromRow: boolean;
   readonly onEnded: () => void;
 }) {
+  const drawn = props.fromRow
+    ? listedArtifactsOf(props.session.store.getState(), "doc")[0]
+    : undefined;
   const { writable, openedOn } = useOpenedArtifact({
     session: props.session,
     nodeId: "doc",
     fromRow: props.fromRow,
+    ...(drawn === undefined ? {} : { rowBaseline: renameBaselineOf(drawn) }),
     open: true,
     onEnded: props.onEnded,
   });
@@ -166,9 +173,14 @@ describe("what an editor says it opened on", () => {
       );
       expect(session.pinAnswerConfirmed("doc")).toBe(true);
 
-      render(editorOn(session, fromRow, vi.fn()));
+      const onEnded = vi.fn();
+      render(editorOn(session, fromRow, onEnded));
 
       expect(openedOn()).toBe(fromRow ? "1" : "2");
+      expect(screen.getByRole("status").textContent).toBe(
+        fromRow ? "blocked" : "writable",
+      );
+      expect(onEnded).toHaveBeenCalledTimes(fromRow ? 1 : 0);
     },
   );
 

@@ -36,6 +36,7 @@ import type {
 } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import type { EpicIndexSubscribeServerFrameV10 } from "@traycer/protocol/host/epic/index-subscribe";
 import { identityOf } from "@/stores/epics/open-epic/lane-write-evidence";
+import { confirmedLevelArtifact } from "@/stores/epics/artifact-index/artifact-index-store";
 import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import { readArtifactPin } from "@/stores/epics/artifact-index/use-artifact-pin";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -95,6 +96,7 @@ import type {
 } from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
+  COMMITTED_AT_SEAM,
   openLaneSeam,
   openPoolSeam,
   type LaneSeam,
@@ -392,6 +394,87 @@ async function settled(seam: LaneSeam): Promise<void> {
 }
 
 describe("a sidebar move on a task read through the index lane", () => {
+  it.each([
+    {
+      state: "rejected",
+      outcome: {
+        ok: false,
+        failure: {
+          kind: "rejected",
+          resolution: {
+            kind: "rejected",
+            code: "RPC_ERROR",
+            reason: "Earlier move refused",
+            retryable: false,
+          },
+        },
+      },
+      sent: ["p2"],
+    },
+    {
+      state: "committed",
+      outcome: COMMITTED_AT_SEAM,
+      sent: ["p2", "s"],
+    },
+  ] as const)(
+    "waits for the earlier move on a drawn destination link, then acts on its $state result",
+    async ({ state, outcome, sent }) => {
+      const { seam, sidebar } = await openTask();
+      const { lane, session } = seam.records;
+      seam.records.pin("p2");
+      const first = await seam.handle.store.getState().enqueueWriteCommand({
+        kind: "reparent-artifact",
+        artifactId: "p2",
+        parentId: "k",
+      });
+      if (first === null) throw new Error("the first move was not recorded");
+      await vi.waitFor(() => expect(seam.requests).toHaveLength(1));
+
+      const subscription = lane.session;
+      const deliver = subscription.deliver.bind(subscription);
+      vi.spyOn(subscription, "deliver").mockImplementation((frame) => {
+        if (
+          frame.kind !== "pins" &&
+          frame.kind !== "range" &&
+          frame.kind !== "rangeUnchanged"
+        )
+          deliver(frame);
+      });
+      act(() => {
+        lane.setIndexConfirmed(false);
+        seam.records.settle();
+        lane.setIndexConfirmed(true);
+        seam.records.settle();
+      });
+      sidebar.draw(WHOLE);
+      expect(session.store.getState().indexConfirmed).toBe(true);
+      expect(session.pinAnswerConfirmed("p2")).toBe(false);
+      expect(confirmedLevelArtifact(session.store.getState(), "p2")).toBeNull();
+      expect(readArtifactPin(session, "p2", "row")).toMatchObject({
+        state: "live",
+        row: { artifact: { parentId: "p1" } },
+      });
+      expect(
+        readSidebarIndexRow({ tabId: TAB, session, artifactId: "p2" }),
+      ).toMatchObject({ artifact: { parentId: "k" } });
+
+      commitSidebarReparentDrop(dropOf("s", "b"));
+      await settled(seam);
+      expect(seam.enqueued).toHaveLength(1);
+
+      seam.requests[0].answer(outcome);
+      expect(
+        await seam.handle.store.getState().waitForWriteCommand(first),
+      ).toMatchObject({ state });
+      await settled(seam);
+
+      expect(seam.enqueued).toHaveLength(sent.length);
+      expect(reparentRequests(seam)).toMatchObject(
+        sent.map((artifactId) => ({ kind: "reparent-artifact", artifactId })),
+      );
+    },
+  );
+
   it("lights the row, records the drop and sends one reparent request, with the projection empty", async () => {
     const { seam } = await openTask();
     expect(seam.handle.store.getState().artifacts.byId).toEqual({});

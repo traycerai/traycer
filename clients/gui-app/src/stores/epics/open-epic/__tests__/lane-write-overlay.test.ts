@@ -1436,7 +1436,7 @@ describe("the child counts a move in flight shifts", () => {
         read: () => ({ state: "live", kind: "spec" }),
         pinnedRow: () => null,
         listedArtifact: (id) => (id === "q" ? destination : row),
-        confirmedListedArtifact: (id) => (id === "q" ? destination : row),
+        identityAnswer: (id) => (id === "q" ? destination : row),
         listedUnder: () => listed,
         authorityEpoch: () => "authority",
         indexConfirmed: () => true,

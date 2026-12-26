@@ -51,6 +51,7 @@ import {
   entryFrame,
   type FakeIndexExportStreamClient,
 } from "@/lib/host/test-support/fake-index-export-stream-client";
+import { confirmedLevelArtifact } from "@/stores/epics/artifact-index/artifact-index-store";
 import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { handleStreamClients } from "@/lib/registries/epic-session-registry";
@@ -213,6 +214,63 @@ afterEach(() => {
 });
 
 describe("an artifact row's inline rename across a loss of the index's standing", () => {
+  it("refuses a queued Rename after a present level names a replacement while the pin is silent", async () => {
+    const computer = holdRenames();
+    renderSection();
+    await screen.findByText("Spec one");
+    const lane = rig.lane.session;
+    const deliver = lane.deliver.bind(lane);
+    vi.spyOn(lane, "deliver").mockImplementation((frame) => {
+      if (frame.kind !== "pins") deliver(frame);
+    });
+
+    await pickRowMenuItem("Spec one", "epic-sidebar-rename-a-1");
+    const input = await screen.findByRole("textbox", {
+      name: "Rename Spec one",
+    });
+    fireEvent.change(input, { target: { value: "Local draft" } });
+    const session = indexSession();
+    expect(session.pinAnswerConfirmed("a-1")).toBe(false);
+    expect(
+      confirmedLevelArtifact(session.store.getState(), "a-1")?.createdAt,
+    ).toBe(1);
+
+    if (openTask === null)
+      throw new Error("the section did not mount its task");
+    const task = openTask;
+    const first = { epicId: EPIC_ID, artifactId: "a-2", title: "Other" };
+    act(() => {
+      void task.store.getState().enqueueWriteCommand({
+        kind: "rename-artifact",
+        artifactId: first.artifactId,
+        title: first.title,
+      });
+    });
+    await waitFor(() => expect(computer.sent).toEqual([first]));
+    pressEnter(input);
+    await waitFor(() => expect(writeStates()).toEqual(["pending", "pending"]));
+
+    act(() => {
+      rig.lane.remove([markerOf("a-1")]);
+      rig.lane.upsert([rowEntry("a-1", 2)]);
+    });
+    await waitFor(() =>
+      expect(
+        confirmedLevelArtifact(session.store.getState(), "a-1")?.createdAt,
+      ).toBe(2),
+    );
+    expect(session.pinAnswerConfirmed("a-1")).toBe(false);
+    expect(computer.sent).toEqual([first]);
+
+    act(() => computer.reply("updated"));
+    await waitFor(() =>
+      expect(writeStates()[1] !== "pending" || computer.sent.length > 1).toBe(
+        true,
+      ),
+    );
+    expect(computer.sent).toEqual([first]);
+  });
+
   it("does not rename a known replacement from the sidebar row retained after a hold", async () => {
     const computer = holdRenames();
     renderSection();

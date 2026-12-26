@@ -17,6 +17,7 @@ import {
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  SORT_BY_NAME,
   entryOf,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -47,6 +48,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { confirmedLevelArtifact } from "@/stores/epics/artifact-index/artifact-index-store";
 import { listedArtifactsOf } from "@/lib/registries/artifact-record-port";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
@@ -588,6 +590,71 @@ describe("the phone's Rename on an artifact row", () => {
   function save(): HTMLElement {
     return screen.getByTestId(`switcher-rename-save-${TARGET}`);
   }
+
+  it("opens a Search Rename on its present live pin before the other reader's level changes", async () => {
+    const computer = holdRenames();
+    await enabledRow();
+    const session = indexSession();
+    act(() => {
+      session
+        .holdLevel({
+          position: { kind: "artifact", artifactId: "p-1" },
+          sort: SORT_BY_NAME,
+        })
+        .setWindow({ start: 0, end: 10 });
+      session.acquirePin(TARGET, "row");
+    });
+    await waitFor(() => {
+      expect(
+        confirmedLevelArtifact(session.store.getState(), TARGET)?.createdAt,
+      ).toBe(1);
+      expect(session.pinAnswerConfirmed(TARGET)).toBe(true);
+    });
+    const lane = rig.lane.session;
+    const deliver = lane.deliver.bind(lane);
+    const levels: Parameters<typeof deliver>[0][] = [];
+    vi.spyOn(lane, "deliver").mockImplementation((frame) => {
+      if (frame.kind === "levelsChanged") levels.push(frame);
+      else deliver(frame);
+    });
+    act(() => {
+      rig.lane.remove([markerOf(TARGET)]);
+      rig.lane.upsert([
+        entryOf(TARGET, {
+          kind: "ticket",
+          title: "Replacement",
+          parentId: "p-1",
+          createdAt: 2,
+        }),
+      ]);
+    });
+    await waitFor(() => {
+      expect(session.pinAnswerConfirmed(TARGET)).toBe(true);
+      expect(session.store.getState().pins[TARGET]?.answer).toMatchObject({
+        state: "live",
+        row: { artifact: { createdAt: 2, title: "Replacement" } },
+      });
+    });
+    expect(levels.length).toBeGreaterThan(0);
+    expect(
+      confirmedLevelArtifact(session.store.getState(), TARGET)?.createdAt,
+    ).toBe(1);
+    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${TARGET}`), {
+      button: 0,
+    });
+    const rename = await screen.findByTestId(`switcher-rename-${TARGET}`);
+    expect(isDisabled(rename)).toBe(false);
+    fireEvent.click(rename);
+    const input = screen.getByTestId(`switcher-rename-input-${TARGET}`);
+    fireEvent.change(input, { target: { value: "Search draft" } });
+    await waitFor(() => expect(isDisabled(save())).toBe(false));
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(computer.sent).toEqual([
+        { epicId: EPIC_ID, artifactId: TARGET, title: "Search draft" },
+      ]),
+    );
+  });
 
   async function enabledRow(): Promise<void> {
     render(<TaskList />, { wrapper: rig.Wrapper });
