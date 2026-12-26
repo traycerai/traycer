@@ -279,6 +279,7 @@ import {
   landingGiveBackShape,
   returnMarkedPendingSandboxSend,
   stagedSandboxDestination,
+  returnedDestination,
   confirmExistingMarkedSend,
   dropSourcePresentMarkedSend,
   dropTakenSourceMarkedSend,
@@ -513,10 +514,7 @@ function returnStoppedMarkedSend(
   let destination: ReturnedSandbox | null = null;
   if (stage !== undefined && (here || rowState === "suspended")) {
     const pick = returnedSandboxPick(send, stage, rowState);
-    destination = {
-      target: pick.target,
-      clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
-    };
+    destination = returnedDestination(pick);
   }
   void returnMarkedPendingSandboxSend(
     send.id,
@@ -2629,10 +2627,7 @@ function returnMarkedWatchedSend(
   let destination: ReturnedSandbox | undefined;
   if (resting && stage !== null) {
     const pick = returnedSandboxPick(send, stage, rowState);
-    destination = {
-      target: pick.target,
-      clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
-    };
+    destination = returnedDestination(pick);
   }
   const accountId = send.userId;
   void returnMarkedPendingSandboxSend(
@@ -2675,13 +2670,7 @@ function returnedSandboxPick(
 ): ReturnedSandboxPick {
   const { createdSandboxId, createdHostId, target } = stage;
   if (createdSandboxId === null || createdHostId === null)
-    return {
-      kind: "stage",
-      target,
-      clientRequestId: stagedCreateNeedsFreshKey(stage)
-        ? null
-        : stage.clientRequestId,
-    };
+    return { kind: "stage", ...stagedSandboxDestination(stage) };
   const created: Extract<StagedSandboxTarget, { kind: "existing" }> = {
     kind: "existing",
     hostId: createdHostId,
@@ -5579,13 +5568,8 @@ function markedGiveBackActions(input: {
       giveBack(null, { kind: "host", hostId: namedHostId }, () => undefined),
     onChooseModel: () => {
       const pick = returnedSandboxPick(send, stage, rowState);
-      giveBack(
-        {
-          target: pick.target,
-          clientRequestId: pick.kind === "stage" ? pick.clientRequestId : null,
-        },
-        MODEL_CHOICE,
-        () => whenStartPagePicker(startPageKey, returnedDraftId),
+      giveBack(returnedDestination(pick), MODEL_CHOICE, () =>
+        whenStartPagePicker(startPageKey, returnedDraftId),
       );
     },
   };

@@ -95,7 +95,7 @@ function suggestionKey(surfaceKey: string, draftId: string | null): string {
     : surfaceKey;
 }
 
-/** Only offer a paid draft start while nothing can take the bot. */
+/** Suggest a target only while nothing can take the bot. */
 export function usePoolSandboxDefault(input: {
   readonly hosts: readonly HostScopeOption[];
   readonly surfaceKey: string | null;
@@ -107,7 +107,7 @@ export function usePoolSandboxDefault(input: {
   readonly hasDraft: boolean;
   /** This machine may take the bot, and then a typed suggestion's place. */
   readonly thisComputerAllowed: boolean;
-}): boolean {
+}): void {
   const { hasDraft } = input;
   const surfaceKey = input.active ? input.surfaceKey : null;
   const claimDraftId = hasDraft ? input.landingDraftId : null;
@@ -196,5 +196,4 @@ export function usePoolSandboxDefault(input: {
     teardowns,
     unavailable,
   ]);
-  return enabled;
 }

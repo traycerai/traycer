@@ -519,7 +519,11 @@ export interface EpicCanvasStore {
    * available for reopen. Use `discardTabState` when the tab record must be
    * permanently deleted.
    */
-  closeTab: (tabId: string) => void;
+  closeTab: (
+    request:
+      | string
+      | { readonly tabId: string; readonly nextActiveTabId: string | null },
+  ) => void;
   /**
    * Permanently remove all tabs for deleted or inaccessible epics, including
    * hidden preserved tabs that are no longer in `openTabOrder`.
@@ -2457,7 +2461,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               : [...state.openTabOrder, tab.tabId],
           }));
         },
-        closeTab: (tabId) => {
+        closeTab: (request) => {
+          const tabId = typeof request === "string" ? request : request.tabId;
           if (isTabCloseLocked({ kind: "epic", id: tabId })) return;
           const prior = get();
           const closing = prior.tabsById[tabId];
@@ -2490,10 +2495,16 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             const openTabOrder = state.openTabOrder.filter(
               (id) => id !== tabId,
             );
-            const activeTabId =
-              state.activeTabId === tabId
-                ? nextOpenTabAfterClose(state.openTabOrder, tabId)
-                : state.activeTabId;
+            let activeTabId = state.activeTabId;
+            if (activeTabId === tabId) {
+              if (typeof request === "string") {
+                activeTabId = nextOpenTabAfterClose(state.openTabOrder, tabId);
+              } else {
+                const next = request.nextActiveTabId;
+                activeTabId =
+                  next !== null && openTabOrder.includes(next) ? next : null;
+              }
+            }
             // The tab record stays untouched in `tabsById` (preserved for reopen);
             // hiding only updates order/active/recent pointers.
             return {
