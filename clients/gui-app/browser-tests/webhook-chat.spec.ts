@@ -320,13 +320,15 @@ test.describe("a webhook in the chat's own message list", () => {
     await open(page, "long-text");
     const column = page.getByTestId("webhook-scene");
     await expect(column.getByText(/disk 0: 2 warnings/)).toBeVisible();
-    await findInTile(page, "disk 3: 2 warnings");
+    const query = "disk 3: 2 warnings";
+    await findInTile(page, query);
+    await expect.poll(() => litWords(page)).toBe(query);
 
     await column.getByRole("button", { name: "Show all" }).click();
     await expect(column.locator("pre")).toBeVisible();
     await nextFrames(page, 2);
 
-    expect(await litWords(page)).toBe("disk 3: 2 warnings");
+    expect(await litWords(page)).toBe(query);
   });
 
   test("the Remove window stays while requests push its card off the list", async ({
