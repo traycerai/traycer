@@ -93,6 +93,7 @@ const HOOK_NAMES = new Set([
  * for why both families are legitimate.
  */
 const GATE_NAMES = new Set([
+  "readNegotiatedMethodVersion",
   "useHostSupportsMethod",
   "useHostMethodSupport",
   "useHostNegotiatedMethodVersion",
