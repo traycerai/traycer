@@ -306,9 +306,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/lib/browser-view/sessions/screencast-input-encoding.ts": 5,
   // Text typed while the window starts, before anything has focus, is kept
   // and typed into the restored chat's message box once its editor is ready:
-  // a key is read to tell typing from other keys and to replay the character
-  // it types. Not a registered chord.
-  "gui-app/src/lib/composer/startup-keys.ts": 6,
+  // the keeper reads the character to recognize typing, append the text and
+  // notify the editor when the first character arrives.
+  "gui-app/src/lib/composer/startup-keys.ts": 7,
   "gui-app/src/lib/keybindings/bare-key-owner.ts": 1,
   "gui-app/src/lib/keybindings/chord.ts": 4,
   // Cmd+Fn+Delete deletes to the end of the line in every text box: the named

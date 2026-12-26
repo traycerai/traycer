@@ -47,6 +47,8 @@ export function mentionAttachmentFromSuggestion(
     relPath: entry.relPath,
     absolutePath: entry.absolutePath,
     workspacePath: entry.workspacePath,
+    hostId: null,
+    hostName: null,
     label: entry.label,
     description: entry.description,
   };

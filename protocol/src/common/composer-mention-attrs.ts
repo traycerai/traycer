@@ -111,6 +111,12 @@ export type FileMentionAttachment = {
   relPath: string;
   absolutePath: string | null;
   workspacePath: string | null;
+  /**
+   * The computer the path is on, and its name then, for one dragged in from
+   * the app's own file views; `null` for every other mention.
+   */
+  hostId: string | null;
+  hostName: string | null;
   label: string;
   description: string;
 };
@@ -403,6 +409,8 @@ function pathMentionAttachmentFromAttrs(
     relPath: stringValue(attrs.relPath) ?? path,
     absolutePath: stringValue(attrs.absolutePath),
     workspacePath: stringValue(attrs.workspacePath),
+    hostId: stringValue(attrs.hostId),
+    hostName: stringValue(attrs.hostName),
     label: stringValue(attrs.label) ?? path,
     description:
       stringValue(attrs.description) ?? stringValue(attrs.absolutePath) ?? path,

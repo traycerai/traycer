@@ -61,6 +61,17 @@ import { VisibleScreenPublisher } from "@/components/layout/bridges/visible-scre
 import { standaloneScreenOf } from "@/lib/visible-screen";
 import { releaseTaskPageWarmUp } from "@/lib/warm-route-chunks";
 
+/** Keep one quit listener through startup, sign-in and host changes. A
+ * restored tab may have unsaved typing before any host has answered. */
+export function RootHostGate({ children }: { readonly children: ReactNode }) {
+  return (
+    <>
+      <QuitInterceptBridge />
+      <HostReadyGate>{children}</HostReadyGate>
+    </>
+  );
+}
+
 export function RootComponent() {
   const authStatus = useAuthStore((state) => state.status);
   const onboardingDue = useOnboardingDue();
@@ -181,7 +192,7 @@ export function RootComponent() {
           top-level host are always mounted, and host-dependent bridges opt
           into their declared default-host scope rather than each creating its
           own route gate. */}
-      <HostReadyGate>
+      <RootHostGate>
         <OrganizationProvider>
           <FirstTaskImportBridge />
           <HostScopeReady scope="default-host">
@@ -226,7 +237,7 @@ export function RootComponent() {
             )}
           </DiffWorkerPoolProvider>
         </OrganizationProvider>
-      </HostReadyGate>
+      </RootHostGate>
     </>
   );
 }
@@ -269,14 +280,8 @@ export function RootSurface(props: {
   // Here and not in the root, which is also drawn while `HostReadyGate` still
   // holds the tabs back.
   useEffect(releaseTaskPageWarmUp, []);
-  // One quit bridge for every shell, mounted above the split: sign-in and the
-  // tour render without `AppShell`, and keeping a single bridge mounted across
-  // shell transitions preserves its lifecycle readiness and snapshot state
-  // while answering from the live registry (empty when signed out, and
-  // reporting whatever a mixed window still holds). Inside `HostReadyGate`.
   return (
     <>
-      <QuitInterceptBridge />
       {props.isStandalone ? (
         // Sign-in and the onboarding tour render without AppShell, so they lose
         // the Windows/Linux title bar the app header provides. Give them the

@@ -20,6 +20,10 @@ const GIT_CONFIG = [
   "user.email=checkout-commit@example.invalid",
   "-c",
   "commit.gpgsign=false",
+  "-c",
+  "maintenance.auto=false",
+  "-c",
+  "gc.auto=0",
   // Git 2.38+ refuses a `file://` submodule clone unless the caller allows it.
   "-c",
   "protocol.file.allow=always",

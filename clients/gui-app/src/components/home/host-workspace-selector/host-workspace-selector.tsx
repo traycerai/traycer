@@ -59,7 +59,6 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useComposerSurfaceHostPin } from "@/hooks/host/use-composer-surface-host-pin";
-import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useWorktreeListByWorkspacePathsForClient } from "@/hooks/worktree/use-worktree-list-by-workspace-paths-query";
@@ -234,6 +233,8 @@ type BoundOwnerSurface = {
   // received). Lets the chip distinguish "still loading"
   // (spinner) from "resolved with no folders" (a folderless epic / degraded
   // host — a real terminal state, not an indefinite spinner).
+  /** Display only. An empty string means the inherited listing is pending. */
+  readonly inheritedFolder?: string | null;
   readonly bindingResolved: boolean;
   readonly onBindingCommitted:
     | ((changedWorkspacePaths: ReadonlyArray<string>) => void)
@@ -349,11 +350,8 @@ interface HostWorkspaceSelectorProps {
 
 export function HostWorkspaceSelector(props: HostWorkspaceSelectorProps) {
   const directoryList = useHostDirectoryList();
-  const activeHostId = useAddressableHostId();
   const directoryEntries = directoryList.data ?? [];
-  const activeEntry =
-    directoryEntries.find((entry) => entry.hostId === activeHostId) ?? null;
-  const hostLabel = activeEntry?.label ?? "Local";
+  const localHostId = useReactiveLocalHostId();
   const ownerHostId =
     props.surface.kind === "home" ? null : props.surface.hostId;
   const ownerHostEntry =
@@ -363,9 +361,12 @@ export function HostWorkspaceSelector(props: HostWorkspaceSelectorProps) {
         null);
   const ownerHostClient = useHostClientFor(ownerHostEntry);
   // In-epic operations stay on the bound host even when it disappears.
+  const unknown = directoryList.isLoading ? "Connecting…" : "Unavailable";
   const inEpicHostLabel =
     ownerHostEntry?.label ??
-    (directoryList.data === undefined ? hostLabel : "Unavailable");
+    (ownerHostId !== null && ownerHostId === localHostId
+      ? "This computer"
+      : unknown);
 
   if (props.surface.kind === "home") {
     return (
@@ -2849,6 +2850,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       const defaultNewBranchName = branchDefault.name;
       const branchPrefixWarning = branchDefault.warning;
       const currentBranch = branchForSummary(ws);
+      const savedBranch =
+        ws.resolvedAt === null
+          ? branchForSavedLocation(entry, currentMode, currentIntent)
+          : null;
       const otherWorktrees = ws.worktrees.filter((w) => !w.isMain);
       const liveResolvedAt =
         summariesByPath.get(ws.workspacePath)?.resolvedAt ?? ws.resolvedAt;
@@ -2866,6 +2871,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
       return {
         currentMode,
         modeLabel,
+        savedBranch,
         removePending,
         isPrimary,
         currentIntent,
@@ -2902,6 +2908,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
           const {
             currentMode,
             modeLabel,
+            savedBranch,
             removePending,
             isPrimary,
             currentIntent,
@@ -3030,9 +3037,10 @@ function InEpicSurface(props: InEpicSurfaceProps) {
             isGitRepo: rowIsGitRepo,
             mode: currentMode,
             branchLabel:
-              currentMode === "local"
+              savedBranch ??
+              (currentMode === "local"
                 ? (currentBranch ?? modeLabel)
-                : branchLabel,
+                : branchLabel),
             summary: ws,
             currentIntent,
             defaultNewBranchName,
@@ -3259,6 +3267,7 @@ function InEpicSurface(props: InEpicSurfaceProps) {
               items={recentAwareWorkspaceRunItems}
               readOnly={readOnly}
               readOnlyNote={readOnlyNote}
+              inheritedFolder={surface.inheritedFolder}
               bindingResolved={surface.bindingResolved}
               addFolderPending={
                 folderActions.isPreparing || addFolderMutation.isPending
@@ -3371,4 +3380,18 @@ function findBindingEntry(
     binding.entries.find((entry) => entry.workspacePath === workspacePath) ??
     null
   );
+}
+
+// An unresolved disk row is not evidence of a rename. This hint belongs
+// only to the bound path and must never become a branch picker default.
+function branchForSavedLocation(
+  entry: WorktreeBindingEntry | null,
+  mode: "local" | "worktree",
+  intent: WorktreeFolderIntent | null,
+): string | null {
+  if (!entry || mode !== entry.mode) return null;
+  if (mode === "local") return entry.branch;
+  return intent?.kind === "import" && intent.worktreePath === entry.worktreePath
+    ? entry.branch
+    : null;
 }
