@@ -2522,7 +2522,13 @@ export class TabCommandCoordinator {
   private removeSourceRef(ref: TabRef, reason: "close" | "detach"): void {
     if (ref.kind === "epic") {
       this.applyExpectedSourceMutation(() => {
-        useEpicCanvasStore.getState().closeTab(ref.id);
+        // Notification presence sees each canvas write synchronously. Publish
+        // the strip's choice with the close so a neighbour isn't marked read.
+        const selected = focusedRef(currentLayout());
+        useEpicCanvasStore.getState().closeTab({
+          tabId: ref.id,
+          nextActiveTabId: selected?.kind === "epic" ? selected.id : null,
+        });
       });
       // The session controller drains pending edits when the last tab leaves.
       if (reason === "detach") {

@@ -5,7 +5,15 @@
  */
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { draftTestWritePress } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
@@ -19,18 +27,30 @@ import { stampDraftKey } from "@traycer-clients/shared/draft-entry-operations";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   markReturnedSandboxRestored,
+  parseReturnedSandbox,
+  returnedSandboxToJson,
   type ReturnedSandbox,
   type StoredReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
+import {
+  handPendingSandboxSend,
+  returnPendingSandboxSendOnItsSandbox,
+  stagedSandboxDestination,
+} from "@/lib/sandboxes/pending-sandbox-send";
 import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
+import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
   created,
   deferredCreateHarness,
+  harness as sandboxRunHarness,
   PERSONAL_NEW,
+  SANDBOX_ID,
 } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import {
+  holdHandoffOwner,
   readStagedSandbox,
+  ownerGoneOnUnmount,
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
@@ -42,6 +62,12 @@ import {
   newConversationSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
+import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { budgetCatalogue } from "@/lib/sandboxes/__tests__/sandbox-catalogue-fixture";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   useLandingDraftStore,
@@ -134,6 +160,7 @@ afterEach(() => {
   cleanup();
   useNewConversationModalStore.getState().resetForTests();
   useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   useAuthStore.setState({ status: "signed-out", contextMetadata: null });
   localStorage.clear();
 });
@@ -440,6 +467,7 @@ describe("a restored stage a send has taken up", () => {
 
 describe("useLandingReturnedSandbox", () => {
   const WINDOW_SURFACE = "landing:window-test";
+  const STORED_CREATE_KEY = "returned-create-key";
 
   function installReturnedDraft(
     id: string,
@@ -467,6 +495,80 @@ describe("useLandingReturnedSandbox", () => {
 
   afterEach(() => {
     useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  });
+
+  async function handDraftToTask(
+    epicId: string,
+    epicConfirmed: boolean,
+  ): Promise<string> {
+    const { request, content, text, settings } = pendingSend({});
+    const id = handPendingSandboxSend({
+      fromSurfaceKey: WINDOW_SURFACE,
+      epicId,
+      request,
+      content,
+      text,
+      settings,
+      epicConfirmed,
+      landingMode: "browser",
+      now: 2_000,
+    });
+    if (id === null) throw new Error("Task did not take the staged create");
+    const owner = holdPendingSandboxSendOwnership(id);
+    onTestFinished(owner.release);
+    expect(await owner.ready).toBe(true);
+    return id;
+  }
+
+  it("reuses the pre-task key when an unconfirmed task returns the message to Drafts", async () => {
+    const previous = useAuthStore.getState();
+    onTestFinished(() => useAuthStore.setState(previous));
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-a", userName: "A", email: "a@example.com" },
+        { userId: "user-a", username: "A" },
+        [],
+      );
+    const store = useStagedSandboxStore.getState();
+    store.stage(WINDOW_SURFACE, PERSONAL_NEW);
+    store.report(WINDOW_SURFACE, {
+      draftStart: true,
+      ownerId: "landing-draft",
+    });
+    const requestId = store.begin(WINDOW_SURFACE, false, 1_000, false);
+    if (requestId === null) throw new Error("Pre-task create did not start");
+    const failedId = await handDraftToTask("failed-task", false);
+    const returned = returnPendingSandboxSendOnItsSandbox(failedId);
+    if (returned.kind !== "landing-draft")
+      throw new Error(`Failed task return was ${returned.kind}`);
+
+    renderHook(() =>
+      useLandingReturnedSandbox(WINDOW_SURFACE, returned.draftId, true),
+    );
+    const newEpicId = "epic-retry-new-task";
+    const id = await handDraftToTask(newEpicId, true);
+    const key = pendingSendSurfaceKey(id);
+    onTestFinished(holdHandoffOwner(key, null, ownerGoneOnUnmount));
+    const built = sandboxRunHarness({}, true, 1_000_000);
+    onTestFinished(() => built.directory.dispose());
+    vi.spyOn(built.auth, "getSandboxCatalogue").mockResolvedValue({
+      kind: "ok",
+      catalogue: budgetCatalogue(480_000),
+    });
+    await runStagedSandbox(
+      key,
+      false,
+      { taskId: newEpicId, resume: true },
+      { ...built.deps, windowSurfaceKey: () => WINDOW_SURFACE },
+    );
+    expect(built.auth.requests).toMatchObject([
+      { clientRequestId: requestId, createdByTaskId: null },
+    ]);
+    expect(readStagedSandbox(key)?.createdSandboxId).toBe(SANDBOX_ID);
+    expect(usePendingSandboxSendStore.getState().sends[id]?.epicId).toBe(
+      newEpicId,
+    );
   });
 
   it("takes a deleted draft's restored stage off the composer, so the next draft shown holds none", () => {
@@ -553,6 +655,35 @@ describe("useLandingReturnedSandbox", () => {
     expect(readStagedSandbox(WINDOW_SURFACE)?.target).toEqual(RETURNED.target);
     expect(useSurfaceHostSelectionStore.getState().selections).toBe(before);
   });
+
+  it.each([
+    { name: "legacy record", task: {} },
+    { name: "pre-task create", task: { createTaskId: null } },
+    { name: "New bot create", task: { createTaskId: EPIC_ID } },
+  ])(
+    "preserves the original task of a $name through local storage and restore",
+    ({ task }) => {
+      const destination = {
+        target: PERSONAL_NEW,
+        clientRequestId: STORED_CREATE_KEY,
+        ...task,
+      };
+      const json = returnedSandboxToJson({ ...destination, userId: "user-a" });
+      localStorage.setItem("returned-sandbox-test", JSON.stringify(json));
+      const restored = parseReturnedSandbox(
+        JSON.parse(localStorage.getItem("returned-sandbox-test") ?? "null"),
+      );
+      if (restored === null)
+        throw new Error("Returned sandbox JSON was rejected");
+      installReturnedDraft("draft-a", restored);
+      renderHook(() =>
+        useLandingReturnedSandbox(WINDOW_SURFACE, "draft-a", true),
+      );
+      const stage = readStagedSandbox(WINDOW_SURFACE);
+      if (stage === null) throw new Error("Returned sandbox was not staged");
+      expect(stagedSandboxDestination(stage)).toStrictEqual(destination);
+    },
+  );
 
   it("stages only the shown draft's sandbox when a hidden draft's composer is also mounted", () => {
     const shown: ReturnedSandbox = {

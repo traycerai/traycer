@@ -29,12 +29,18 @@ export function botStartsThreads(
   );
 }
 
-/** The same, followed: the host may be reached only after the row is drawn. */
+/**
+ * The same for a row of `taskId`, followed: the host may be reached only after
+ * the row is drawn. The assistant task starts no threads.
+ */
 export function useBotStartsThreads(
+  taskId: string,
   botHostId: string | null,
   sessionHostId: string,
 ): boolean {
-  return useSyncExternalStore(subscribeNegotiatedManifests, () =>
+  const assistantTask = useIsAssistantTask(taskId);
+  const hostStarts = useSyncExternalStore(subscribeNegotiatedManifests, () =>
     botStartsThreads(botHostId, sessionHostId),
   );
+  return hostStarts && !assistantTask;
 }

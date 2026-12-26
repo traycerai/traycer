@@ -253,9 +253,9 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     }
   });
 
-  it("installs epic.listChatRecords through parent-kind minor 16", () => {
+  it("installs epic.listChatRecords through by-id minor 17", () => {
     const majorLine = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(majorLine.latestMinor).toBe(16);
+    expect(majorLine.latestMinor).toBe(17);
     expect(Object.keys(majorLine.versions)).toEqual([
       "7",
       "8",
@@ -267,6 +267,7 @@ describe("registry shape: the epic lane surface installs at the versions the spl
       "14",
       "15",
       "16",
+      "17",
     ]);
     expect(majorLine.versions[7]?.contract.schemaVersion).toEqual({
       major: 1,
@@ -310,6 +311,11 @@ describe("registry shape: the epic lane surface installs at the versions the spl
     expect(majorLine.versions[16]?.contract.schemaVersion).toEqual({
       major: 1,
       minor: 16,
+    });
+    // @1.17 adds reading chats by id.
+    expect(majorLine.versions[17]?.contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 17,
     });
   });
 });

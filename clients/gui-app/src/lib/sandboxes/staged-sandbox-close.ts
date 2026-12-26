@@ -79,6 +79,9 @@ export function prepareLandingDraftSandboxMove(
   const destination = storeReturnedSandbox({
     target: stage.target,
     clientRequestId: stage.clientRequestId,
+    ...(stage.createTaskId === undefined
+      ? {}
+      : { createTaskId: stage.createTaskId }),
   });
   const destinationStillCurrent = (): boolean =>
     sameStoredReturnedSandbox(

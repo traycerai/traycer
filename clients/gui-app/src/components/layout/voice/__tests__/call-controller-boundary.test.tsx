@@ -708,7 +708,7 @@ describe("acknowledgements across engines and calls", () => {
     act(() => old.onClosed("connection"));
     await settle();
     expect(events()).not.toBe(old);
-    act(() => old.onOutputTranscriptDelta("kay."));
+    act(() => old.onOutputTranscriptDelta("kay.", null));
     await run([{ voice: "kay." }]);
     expect(sent()).toEqual([]);
     await run([{ voice: "Okay." }]);

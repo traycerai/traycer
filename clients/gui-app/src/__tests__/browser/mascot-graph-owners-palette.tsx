@@ -234,7 +234,7 @@ function nodeData(agentId: string, name: string): CommGraphLocalAgentNodeData {
 
 const STUB_DATA: CommGraphPeerTaskNodeData = {
   variant: "peer-task",
-  agentId: "gp-foreign-agent",
+  nodeId: "gp-foreign-agent",
   peerEpicId: "gp-peer-epic-123456789",
   name: "Task gp-peer-e",
   searchMatched: false,
@@ -247,7 +247,7 @@ function GraphNode(props: {
 }): ReactNode {
   const { data } = props;
   const flowProps: NodeProps<CommGraphAgentFlowNode> = {
-    id: data.agentId,
+    id: data.variant === "agent" ? data.agentId : data.nodeId,
     data,
     type: COMM_GRAPH_AGENT_NODE_TYPE,
     dragging: false,

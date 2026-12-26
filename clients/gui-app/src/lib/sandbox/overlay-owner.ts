@@ -86,16 +86,13 @@ export function holdTranscriptRow(key: string): () => void {
   };
 }
 
-/**
- * An open dialog that neither is in `surface` nor holds it: a surface in a
- * dialog's own content expands over that dialog. `contains` counts itself.
- */
+/** An open dialog that `surface` does not contain. `contains` counts itself. */
 function dialogOpenOutside(surface: HTMLElement | null): boolean {
   if (surface === null) {
     return document.querySelector(OPEN_DIALOG_SELECTOR) !== null;
   }
   return Array.from(document.querySelectorAll(OPEN_DIALOG_SELECTOR)).some(
-    (dialog) => !surface.contains(dialog) && !dialog.contains(surface),
+    (dialog) => !surface.contains(dialog),
   );
 }
 

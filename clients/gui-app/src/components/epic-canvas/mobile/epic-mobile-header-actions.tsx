@@ -234,15 +234,6 @@ export function MobileEpicHeaderTitle(props: {
 }
 
 /**
- * What the assistant's tab has in place of the switcher: the place its view
- * draws its menu in.
- */
-function AssistantMenuSlot(): ReactNode {
-  const setSlot = useMobileHeaderStore((state) => state.setTaskActionsSlot);
-  return <span ref={setSlot} className="contents" />;
-}
-
-/**
  * Registers this epic tab's header actions (the tab switcher trigger) while
  * the pane is mounted - focused or merely retained - self-gated on
  * `useIsMobileViewport()`. Whether they appear is the header's resolution from
@@ -257,11 +248,9 @@ function AssistantMenuSlot(): ReactNode {
  * avoids.
  */
 export function MobileEpicHeaderActionsBinder(props: {
-  readonly epicId: string;
   readonly tabId: string;
 }) {
-  const { epicId, tabId } = props;
-  const assistantTask = useIsAssistantTask(epicId);
+  const { tabId } = props;
   const isMobile = useIsMobileViewport();
   const registerRightActions = useMobileHeaderStore(
     (s) => s.registerRightActions,
@@ -273,22 +262,9 @@ export function MobileEpicHeaderActionsBinder(props: {
   useEffect(() => {
     if (!isMobile) return;
     const key = epicTabRightActionsKey(tabId);
-    registerRightActions(
-      key,
-      assistantTask ? (
-        <AssistantMenuSlot />
-      ) : (
-        <EpicMobileSwitcherTrigger tabId={tabId} />
-      ),
-    );
+    registerRightActions(key, <EpicMobileSwitcherTrigger tabId={tabId} />);
     return () => unregisterRightActions(key);
-  }, [
-    assistantTask,
-    isMobile,
-    registerRightActions,
-    tabId,
-    unregisterRightActions,
-  ]);
+  }, [isMobile, registerRightActions, tabId, unregisterRightActions]);
 
   return null;
 }

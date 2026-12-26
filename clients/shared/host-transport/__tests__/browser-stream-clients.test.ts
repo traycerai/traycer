@@ -919,7 +919,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 14 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 15 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
@@ -1115,7 +1115,7 @@ describe("browser.sessions epic scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 14 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 15 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -2040,6 +2040,40 @@ describe("browser.sessions@2.14 field gate", () => {
       expect(older).not.toHaveProperty(field);
     },
   );
+});
+
+describe("browser.sessions@2.15 typed addresses", () => {
+  it.each([
+    [15, ["electronTabSeedRequest"]],
+    [14, []],
+  ])("at 2.%i sends %j", (minor, kinds) => {
+    const { factory, sockets } = makeFactory();
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    expect(stream.supportsTypedAddressLogins()).toBe(false);
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+    expect(stream.supportsTypedAddressLogins()).toBe(minor >= 15);
+    const sentBefore = sockets[0].textSent.length;
+    stream.sendClientFrame({
+      kind: "electronTabSeedRequest",
+      hasBinaryPayload: false,
+      requestId: "seed-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      url: "https://example.com/",
+    });
+    expect(
+      sockets[0].textSent.slice(sentBefore).map((raw) => parseSent(raw).kind),
+    ).toEqual(kinds);
+    stream.close();
+  });
 });
 
 describe("a host offering the browser streams only at @1", () => {

@@ -88,6 +88,7 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
     toolbarStyle: "flat",
   },
   mic: { shown: "shown" },
+  call: { shown: "shown" },
   railBots: { shown: "shown" },
   railTerminals: { shown: "shown" },
   railBrowsers: { shown: "shown" },
@@ -112,10 +113,10 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
  * Default's chips and hides the Microphone, whose job has a full route
  * elsewhere: the dictation chord starts voice input.
  *
- * Attach stays shown, alone among the composer's buttons: paste and
- * drag-drop both need the file already in hand, so hiding the button would
- * remove the only way to attach a file from disk. Density shortens a reading;
- * it does not cost a gesture.
+ * Attach and Call stay shown: paste and drag-drop both need the file already in
+ * hand, so hiding Attach would remove the only way to attach a file from disk,
+ * and nothing but Call starts a call. Density shortens a reading; it does not
+ * cost a gesture.
  */
 const COMPACT_VALUES: LayoutValues = {
   ...SHIPPED_DEFAULT_VALUES,
@@ -237,6 +238,7 @@ export function effectiveLayoutValues(
     access: { ...base.access, ...overrides.access },
     model: { ...base.model, ...overrides.model },
     mic: { ...base.mic, ...overrides.mic },
+    call: { ...base.call, ...overrides.call },
     // Bots always stays shown: a layout saved with it hidden reads it as
     // shown, for every reader of the values (the rail, the editor's counts,
     // state words, order rows and frame preview).
