@@ -110,31 +110,42 @@ afterEach(() => {
 });
 
 describe("a drag on the transport bar", () => {
-  /** jsdom lays nothing out: a 400px track that holds the pointer. */
+  /**
+   * jsdom lays nothing out: a track that holds the pointer, and gives up 10px of
+   * the bar to each letter of the live button's longest label.
+   */
   beforeEach(() => {
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
-      x: 0,
-      y: 0,
-      top: 0,
-      left: 0,
-      right: 400,
-      bottom: 24,
-      width: 400,
-      height: 24,
-      toJSON: () => ({}),
-    });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, 510 - 10 * longestLiveLabel(), 24),
+    );
     vi.spyOn(Element.prototype, "hasPointerCapture").mockReturnValue(true);
   });
 
-  /** Just past tick `index` of ten. */
+  function longestLiveLabel(): number {
+    const texts = document.createTreeWalker(
+      screen.getByTestId("comm-graph-transport-follow-live"),
+      NodeFilter.SHOW_TEXT,
+    );
+    let longest = 0;
+    while (texts.nextNode() !== null) {
+      longest = Math.max(longest, texts.currentNode.textContent?.length ?? 0);
+    }
+    return longest;
+  }
+
+  /** Just past tick `index` of ten, on the 400px the track has once detached. */
   const pastTick = (index: number) => (index / 9) * 400 + 1;
 
   it("keeps the marks and places it began on while pages come and go", () => {
     const bar = mountBar(
       heldFeedOf({ events: messages(11, 20), older: "more", newer: "more" }),
     );
-    fireEvent.pointerDown(track(), { pointerId: 1, clientX: pastTick(5) });
-    expect(asked()).toEqual(at(16));
+    // Pressed while live, near the right edge, where a narrower track would put
+    // another message under the same pointer.
+    fireEvent.pointerDown(track(), { pointerId: 1, clientX: pastTick(7) });
+    expect(asked()).toEqual(at(18));
+    fireEvent.pointerMove(track(), { pointerId: 1, clientX: pastTick(7) });
+    expect(asked()).toEqual(at(18));
 
     // An older page lands and the newest one goes.
     bar.show(heldFeedOf({ events: messages(1, 15), newer: "more" }));

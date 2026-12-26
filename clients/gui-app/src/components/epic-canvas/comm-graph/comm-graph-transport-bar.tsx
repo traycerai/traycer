@@ -798,6 +798,8 @@ function cursorTimeText(timestamp: number): string {
  */
 const RESERVED_TIME_TEXT = cursorTimeText(0);
 
+const FOLLOW_LIVE_LABEL = "Follow live";
+
 /**
  * The Live badge. A TOGGLE, not a one-way door: pressed while detached it
  * re-attaches and remembers where you were; pressed again while live it takes
@@ -830,7 +832,19 @@ function CommGraphFollowLiveButton(props: {
         }
         className={undefined}
       />
-      {transport.following ? "Live" : "Follow live"}
+      {/*
+        THE ROOM OF THE LONGER LABEL, in both states, for the reason the time
+        beside it holds its own: a drag that leaves live must not narrow the
+        track under the pointer.
+      */}
+      <span className="grid text-left">
+        <span aria-hidden className="invisible col-start-1 row-start-1">
+          {FOLLOW_LIVE_LABEL}
+        </span>
+        <span className="col-start-1 row-start-1">
+          {transport.following ? "Live" : FOLLOW_LIVE_LABEL}
+        </span>
+      </span>
     </Button>
   );
   if (!canReturn) return button;
