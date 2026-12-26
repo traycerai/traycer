@@ -11,7 +11,6 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import {
   commGraphKnownPlace,
@@ -22,6 +21,10 @@ import {
   type CommGraphHeldFeed,
 } from "@/lib/comm-graph/held-feed";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import {
+  numberedMessage,
+  numberedMessages,
+} from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import { useCommGraphTransport } from "@/components/epic-canvas/comm-graph/use-comm-graph-transport";
 import {
   COMM_GRAPH_PLAYBACK_SPEEDS,
@@ -37,32 +40,7 @@ const EPIC = "epic-tick";
 const FASTEST =
   COMM_GRAPH_PLAYBACK_SPEEDS[COMM_GRAPH_PLAYBACK_SPEEDS.length - 1];
 
-function event(id: number): CommGraphEvent {
-  return {
-    hostId: "host-a",
-    id,
-    // A second apart, so nothing here depends on the wall clock: playback is
-    // event-paced and these intervals are never replayed.
-    timestamp: id * 1_000,
-    kind: "a2a_message",
-    senderAgentId: "a",
-    receiverAgentId: "b",
-    responseId: "r1",
-    inReplyTo: null,
-    expectReply: false,
-    messageText: "hi",
-    noticeReason: null,
-    originKind: null,
-    originChatId: null,
-    originRefId: null,
-    peerEpicId: null,
-  };
-}
-
-const EVENTS: ReadonlyArray<CommGraphEvent> = Array.from(
-  { length: 12 },
-  (_unused, index) => event(index + 1),
-);
+const EVENTS = numberedMessages(1, 12);
 
 const HELD = heldFeedOf({ events: EVENTS });
 
@@ -533,7 +511,7 @@ describe("the comm-graph first position", () => {
     const { result, rerender } = mountTransport(MIDDLE);
     act(() => result.current.goToFirst());
     rerender(START);
-    const late = { ...event(13), timestamp: 500 };
+    const late = { ...numberedMessage(13), timestamp: 500 };
 
     rerender({ ...START, events: [late, ...START.events] });
     expect(asked()).toEqual(at(1));

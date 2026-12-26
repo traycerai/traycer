@@ -329,7 +329,7 @@ describe("commGraphShownAgentIds", () => {
   });
 });
 
-function botNode(id: string): CommGraphAgentNode {
+function botNode(id: string, createdAt: number): CommGraphAgentNode {
   return {
     id,
     kind: "chat",
@@ -340,7 +340,7 @@ function botNode(id: string): CommGraphAgentNode {
     model: null,
     archived: false,
     archivedAt: null,
-    createdAt: 5_000,
+    createdAt,
   };
 }
 
@@ -353,7 +353,9 @@ describe("useCommGraphTimelineProjection", () => {
   // Nobody names either of the two silent ones, and both records are newer
   // than the newest message.
   const AGENTS = {
-    nodes: ["a", "b", "silent-bot", "silent-worker"].map(botNode),
+    nodes: ["a", "b", "silent-bot", "silent-worker"].map((id) =>
+      botNode(id, 5_000),
+    ),
     namedOnlyIds: new Set(["silent-worker"]),
   };
 
@@ -401,7 +403,10 @@ describe("useCommGraphTimelineProjection", () => {
         events: rest,
         position: commGraphCursorForEvent(deleted),
       }),
-      { nodes: senders.map(botNode), namedOnlyIds: new Set(senders) },
+      {
+        nodes: senders.map((id) => botNode(id, 5_000)),
+        namedOnlyIds: new Set(senders),
+      },
     );
 
     expect(projected.drawnEvents).toEqual([]);
@@ -457,17 +462,34 @@ describe("useCommGraphTimelineProjection", () => {
 
   describe("creating messages", () => {
     /** `a` creating `receiverAgentId` in row `index`. */
-    function creation(index: number, receiverAgentId: string) {
-      return row(index, HIGH, { kind: "agent_created", receiverAgentId });
+    function creation(index: number, receiverAgentId: string, part: string) {
+      return row(index, part, { kind: "agent_created", receiverAgentId });
     }
 
-    // Row 600's low random part makes it the picture's first message, at the
-    // position of row 2,500.
-    const LONG = rowsWithLow(2_501, [600]);
-    LONG[100] = creation(100, "created-before");
-    LONG[700] = creation(700, "created-inside");
-    const bots = {
-      nodes: ["created-before", "created-inside"].map(botNode),
+    // Rows 600 and 2,600 have the low random parts: at the position of row
+    // 2,500 they are the picture's START and END.
+    const LONG = rowsWithLow(3_000, [600, 2_600]);
+    LONG[100] = creation(100, "before-start", HIGH);
+    LONG[2_550] = creation(2_550, "after-position", HIGH);
+    LONG[2_600] = creation(2_600, "at-end", LOW);
+    LONG[2_601] = creation(2_601, "past-end", HIGH);
+    // Chats that no message drawn names, so only their record and their
+    // creating message can say whether they are there.
+    const chats = {
+      nodes: [
+        // Its record says after the position, and its creating message, which
+        // says before, is not read: it is left out.
+        botNode("before-start", 5_000),
+        // Its record says long before, and the creating message after the
+        // position outweighs that: left out.
+        botNode("after-position", 1),
+        // The same on the last row that is read: left out.
+        botNode("at-end", 1),
+        // Its creating message is not read, so its record counts: shown.
+        botNode("past-end", 1),
+        // The record alone does show a chat.
+        botNode("no-creating-message", 1),
+      ],
       namedOnlyIds: new Set<string>(),
     };
 
@@ -478,20 +500,22 @@ describe("useCommGraphTimelineProjection", () => {
         events: LONG.slice(400),
       },
     ])(
-      "count only from the picture's first message, with a range $range",
+      "count from the picture's START to its END, with a range $range",
       ({ events }) => {
-        const index = events.length - 1;
+        const index = events.indexOf(LONG[2_500]);
         const bounds = boundsAt(events, index);
         if (bounds === null) throw new Error("expected bounds");
         expect(events[bounds.start]).toBe(LONG[600]);
+        expect(events[bounds.end]).toBe(LONG[2_600]);
 
         const held = heldFeedOf({
           events,
           position: commGraphCursorForEvent(events[index]),
         });
 
-        expect([...project(held, bots).visibleAgentIds]).toEqual([
-          "created-inside",
+        expect([...project(held, chats).visibleAgentIds]).toEqual([
+          "past-end",
+          "no-creating-message",
         ]);
       },
     );

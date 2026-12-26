@@ -7,13 +7,16 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import {
   COMM_GRAPH_FIRST_POSITION,
   type CommGraphHeldFeed,
 } from "@/lib/comm-graph/held-feed";
 import { heldFeedOf } from "@/lib/comm-graph/__tests__/held-feed-fixture";
+import {
+  numberedMessage,
+  numberedMessages,
+} from "@/lib/comm-graph/__tests__/numbered-message-fixture";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
 import {
   readCommGraphTimelineEpicState,
@@ -22,36 +25,8 @@ import {
 
 const EPIC = "epic-bar-held";
 
-function event(id: number): CommGraphEvent {
-  return {
-    hostId: "host-a",
-    id,
-    // More than a playback step apart, so the ticks are evenly spaced.
-    timestamp: id * 1_000,
-    kind: "a2a_message",
-    senderAgentId: "a",
-    receiverAgentId: "b",
-    responseId: "r1",
-    inReplyTo: null,
-    expectReply: false,
-    messageText: "hi",
-    noticeReason: null,
-    originKind: null,
-    originChatId: null,
-    originRefId: null,
-    peerEpicId: null,
-  };
-}
-
-/** The messages with ids `from` to `to`. */
-function messages(from: number, to: number): CommGraphEvent[] {
-  return Array.from({ length: to - from + 1 }, (_unused, index) =>
-    event(from + index),
-  );
-}
-
 function at(id: number) {
-  return commGraphCursorForEvent(event(id));
+  return commGraphCursorForEvent(numberedMessage(id));
 }
 
 function asked() {
@@ -81,7 +56,7 @@ const markerIds = () =>
     .getAllByTestId(/^comm-graph-transport-marker-host-a:/u)
     .map((tick) => tick.dataset.testid);
 const testIdsOf = (from: number, to: number) =>
-  messages(from, to).map(
+  numberedMessages(from, to).map(
     ({ id }) => `comm-graph-transport-marker-host-a:${String(id)}`,
   );
 const earlier = () =>
@@ -138,7 +113,11 @@ describe("a drag on the transport bar", () => {
 
   it("keeps the marks and places it began on while pages come and go", () => {
     const bar = mountBar(
-      heldFeedOf({ events: messages(11, 20), older: "more", newer: "more" }),
+      heldFeedOf({
+        events: numberedMessages(11, 20),
+        older: "more",
+        newer: "more",
+      }),
     );
     // Pressed while live, near the right edge, where a narrower track would put
     // another message under the same pointer.
@@ -148,7 +127,7 @@ describe("a drag on the transport bar", () => {
     expect(asked()).toEqual(at(18));
 
     // An older page lands and the newest one goes.
-    bar.show(heldFeedOf({ events: messages(1, 15), newer: "more" }));
+    bar.show(heldFeedOf({ events: numberedMessages(1, 15), newer: "more" }));
 
     expect(markerIds()).toEqual(testIdsOf(11, 20));
     fireEvent.pointerMove(track(), { pointerId: 1, clientX: pastTick(3) });
@@ -169,7 +148,7 @@ describe("the ends of the held messages", () => {
   ])(
     "are marked only where more exist: older $older, newer $newer",
     ({ older, newer }) => {
-      mountBar(heldFeedOf({ events: messages(1, 3), older, newer }));
+      mountBar(heldFeedOf({ events: numberedMessages(1, 3), older, newer }));
 
       expect(earlier() !== null).toBe(older === "more");
       expect(later() !== null).toBe(newer === "more");
@@ -177,7 +156,7 @@ describe("the ends of the held messages", () => {
   );
 
   const middle = heldFeedOf({
-    events: messages(4, 6),
+    events: numberedMessages(4, 6),
     older: "more",
     newer: "more",
   });
@@ -207,7 +186,7 @@ describe("the ends of the held messages", () => {
 
 describe("an end mark that goes", () => {
   const BOTH_ENDS = heldFeedOf({
-    events: messages(4, 6),
+    events: numberedMessages(4, 6),
     older: "more",
     newer: "more",
   });
@@ -238,7 +217,7 @@ describe("the playhead and time while messages load", () => {
   it("follow the asked position, not the shown one", () => {
     mountBar(
       heldFeedOf({
-        events: messages(1, 5),
+        events: numberedMessages(1, 5),
         position: at(2),
         state: "loading",
       }),
@@ -252,12 +231,12 @@ describe("the playhead and time while messages load", () => {
 
   it("show no time for the first message until it is held", () => {
     const bar = mountBar(
-      heldFeedOf({ events: messages(10, 12), older: "more" }),
+      heldFeedOf({ events: numberedMessages(10, 12), older: "more" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Earlier messages" }));
     bar.show(
       heldFeedOf({
-        events: messages(10, 12),
+        events: numberedMessages(10, 12),
         older: "more",
         position: null,
         state: "loading",
@@ -265,7 +244,7 @@ describe("the playhead and time while messages load", () => {
     );
     expect(shownTime()).toBeNull();
 
-    bar.show(heldFeedOf({ events: messages(1, 3), position: at(1) }));
+    bar.show(heldFeedOf({ events: numberedMessages(1, 3), position: at(1) }));
 
     expect(shownTime()?.textContent).toBe(clock(1_000));
   });
