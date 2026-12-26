@@ -49,6 +49,7 @@ const LAYOUT = planFloor({
   occupancy: new Map(),
   needsCapacity: [],
   activityById: new Map(EPIC.agents.map((agent) => [agent.id, 0])),
+  isSeatTaken: () => false,
   viewport: VIEWPORT,
   previous: null,
 } satisfies OfficePlanInput);

@@ -98,6 +98,8 @@ export interface CommGraphTransportBarProps {
    * would shrink the track every time the user scrubbed back.
    */
   readonly events: ReadonlyArray<CommGraphEvent>;
+  /** No row is on its way that is not among `events` yet. */
+  readonly isWhole: boolean;
 }
 
 function markerTitle(event: CommGraphEvent): string {
@@ -121,8 +123,8 @@ function buildMarkerTitle(event: CommGraphEvent): string {
 }
 
 export function CommGraphTransportBar(props: CommGraphTransportBarProps) {
-  const { epicId, events } = props;
-  const transport = useCommGraphTransport(epicId, events);
+  const { epicId, events, isWhole } = props;
+  const transport = useCommGraphTransport(epicId, events, isWhole);
 
   // ONE MEMO FOR BOTH, from the same array: the markers index into the track's
   // own offsets, so a track built from a different log than the markers were

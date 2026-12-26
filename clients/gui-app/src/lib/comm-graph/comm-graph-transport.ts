@@ -365,6 +365,15 @@ export function commGraphCursorIndex(
   return commGraphUpperBoundIndex(events, cursor) - 1;
 }
 
+/** Whether the message `cursor` names is among `events`. */
+export function commGraphIsHeld(
+  events: ReadonlyArray<CommGraphEvent>,
+  cursor: CommGraphTimeCursor,
+): boolean {
+  const index = commGraphCursorIndex(events, cursor);
+  return index >= 0 && compareCommGraphSortKeys(events[index], cursor) === 0;
+}
+
 /**
  * The position a cursor stands for: its own row's place, or that of the last row
  * before it when its own is gone. The picture, the panels, the clocks and the

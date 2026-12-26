@@ -27,6 +27,7 @@ import {
 import {
   commGraphCursorAtEnd,
   commGraphCursorIndex,
+  commGraphIsHeld,
   commGraphPlaybackPace,
   commGraphPositionOf,
 } from "@/lib/comm-graph/comm-graph-transport";
@@ -84,9 +85,11 @@ export interface CommGraphTransport {
   readonly stepBackward: () => void;
 }
 
+/** `isWhole`: no row is on its way that is not among `events` yet. */
 export function useCommGraphTransport(
   epicId: string,
   events: ReadonlyArray<CommGraphEvent>,
+  isWhole: boolean,
 ): CommGraphTransport {
   const cursor = useCommGraphCursor(epicId);
   const playing = useCommGraphPlaying(epicId);
@@ -95,12 +98,16 @@ export function useCommGraphTransport(
 
   // The playback timer must not restart every time a live frame lands, so the
   // array it reads is reached through a ref and kept out of the effect's
-  // dependencies. Only the cursor moving, the speed changing, or play/pause
-  // reschedules a tick.
+  // dependencies. Only the cursor moving, a next row becoming known, the speed
+  // changing, or play/pause reschedules a tick.
   const eventsRef = useRef(events);
+  const isWholeRef = useRef(isWhole);
   useEffect(() => {
     eventsRef.current = events;
-  }, [events]);
+    isWholeRef.current = isWhole;
+  }, [events, isWhole]);
+  // Play that waits for rows goes on by itself once they are here.
+  const canPlayOn = isWhole || isNextKnown(events, cursor);
 
   // Held before every row while history loads: the track has no place there.
   const cursorIndex = useMemo(
@@ -115,7 +122,7 @@ export function useCommGraphTransport(
 
   const cursorKey = cursor === null ? "live" : commGraphCursorKey(cursor);
   useEffect(() => {
-    if (!playing) return;
+    if (!playing || !canPlayOn) return;
     // ONE TICK, HOWEVER MANY ROWS. Past the renderer's tick floor a shorter
     // timer buys nothing, so the fast end of the ladder advances several rows
     // on a tick of the same length instead - see `commGraphPlaybackPace`.
@@ -125,6 +132,8 @@ export function useCommGraphTransport(
       let landed = readCommGraphTimelineEpicState(epicId).cursor;
       for (let row = 0; row < pace.rowsPerTick; row += 1) {
         const next = nextCommGraphTimelineEvent(eventsRef.current, landed);
+        // The rows here end, but more are on their way.
+        if (next === null && !isWholeRef.current) break;
         if (next === null) {
           // Caught up: playback re-attaches to live rather than parking on the
           // last row, so the graph keeps evolving instead of freezing one event
@@ -147,7 +156,7 @@ export function useCommGraphTransport(
       clearTimeout(timer);
     };
     // `cursorKey` is the schedule trigger: each landed step queues the next one.
-  }, [cursorKey, epicId, playing, speed]);
+  }, [canPlayOn, cursorKey, epicId, playing, speed]);
 
   const followLive = useCallback(() => {
     const store = useCommGraphTimelineStore.getState();
@@ -190,11 +199,11 @@ export function useCommGraphTransport(
     (delta: number) => {
       const all = eventsRef.current;
       if (all.length === 0) return;
-      const current = commGraphCursorIndex(
-        all,
-        readCommGraphTimelineEpicState(epicId).cursor,
-      );
-      const nextIndex = current + delta;
+      const { cursor: from } = readCommGraphTimelineEpicState(epicId);
+      const isKnown =
+        from === null || isWholeRef.current || commGraphIsHeld(all, from);
+      if (delta > 0 && !isKnown) return;
+      const nextIndex = commGraphCursorIndex(all, from) + delta;
       if (nextIndex <= 0) {
         seekToEvent(all[0]);
         return;
@@ -243,6 +252,20 @@ export function useCommGraphTransport(
     stepForward,
     stepBackward,
   };
+}
+
+/**
+ * Whether the row after the cursor's own is known while more are on their way:
+ * both have to be here, or one still to come may belong between them.
+ */
+function isNextKnown(
+  events: ReadonlyArray<CommGraphEvent>,
+  cursor: CommGraphTimeCursor | null,
+): boolean {
+  if (cursor === null) return true;
+  return (
+    commGraphIsHeld(events, cursor) && !commGraphCursorAtEnd(events, cursor)
+  );
 }
 
 function commGraphCursorKey(cursor: CommGraphTimeCursor): string {

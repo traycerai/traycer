@@ -1,3 +1,4 @@
+import { shownFromTheStart } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
@@ -90,6 +91,7 @@ function inputFor(
     occupancy: new Map<string, string>(),
     needsCapacity: [],
     activityById,
+    isSeatTaken: () => false,
     viewport,
     previous: null,
   };
@@ -270,7 +272,8 @@ function sceneInputFor(
     pulse: null,
     pulseKey: null,
     stepMs: 800,
-    cursorMs: null,
+    position: null,
+    shownSince: shownFromTheStart(visibleAgentIds),
     clockMs: 0,
     // Idle wandering is a LIVE, PAUSED-PLAYBACK behaviour: `errandMustEnd`
     // and `updateErrandStarts` both refuse to run one while `playing` is
@@ -2007,6 +2010,7 @@ describe("planCity", () => {
       occupancy: new Map<string, string>(),
       needsCapacity: [],
       activityById: new Map<string, number>(),
+      isSeatTaken: () => false,
       viewport: VIEWPORT_1280,
       previous: null,
     };
@@ -3079,6 +3083,7 @@ describe("planCity's civic quarter", () => {
         occupancy: new Map<string, string>(),
         needsCapacity: [],
         activityById: new Map<string, number>(),
+        isSeatTaken: () => false,
         viewport: VIEWPORT_1280,
         previous,
       });

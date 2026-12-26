@@ -34,6 +34,7 @@ describe("floorPainter.seatProps: a desk with nobody at it", () => {
         occupancy: new Map(),
         needsCapacity: [],
         activityById: new Map(),
+        isSeatTaken: () => false,
         viewport: { width: 1280, height: 700 },
         previous: null,
       });

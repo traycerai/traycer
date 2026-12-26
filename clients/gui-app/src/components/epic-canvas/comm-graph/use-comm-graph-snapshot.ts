@@ -60,12 +60,22 @@ import { commGraphCursorIndex } from "@/lib/comm-graph/comm-graph-transport";
 import { withEnvironmentArmGraphEvents } from "@/lib/comm-graph/compose-comm-graph-events";
 import { useEnvironmentArmGraphEvents } from "@/hooks/environment/use-environment-arms";
 
+export interface CommGraphTaskSnapshot extends CommGraphSnapshot {
+  /** No row is on its way that is not among `events` yet. */
+  readonly isWhole: boolean;
+}
+
 export function useCommGraphSnapshot(
   epicId: string,
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
-): CommGraphSnapshot {
-  return useCommGraphComposition(epicId, hostIds, tabHostId).snapshot;
+): CommGraphTaskSnapshot {
+  const { isWhole, snapshot } = useCommGraphComposition(
+    epicId,
+    hostIds,
+    tabHostId,
+  );
+  return useMemo(() => ({ ...snapshot, isWhole }), [isWhole, snapshot]);
 }
 
 /**
@@ -163,6 +173,8 @@ export function useCommGraphComposition(
 ): {
   readonly snapshot: CommGraphSnapshot;
   readonly history: CommGraphHistoryState;
+  /** No row is on its way that is not among the snapshot's events yet. */
+  readonly isWhole: boolean;
 } {
   // Stable for this component's lifetime, and reads every host dependency live
   // on each dial - but only while this component is mounted to keep refreshing
@@ -318,7 +330,6 @@ export function useCommGraphComposition(
     [arm.events, cloudSnapshot],
   );
   const caughtUp = snapshot.initialHistoryCaughtUp && arm.historySettled;
-  // No row is on its way that is not here yet.
   const isWhole = caughtUp && !arm.pending;
   useEffect(() => {
     // Old persisted local cursors may still exist after upgrading. Reconcile
@@ -353,7 +364,10 @@ export function useCommGraphComposition(
     caughtUp,
     !cloudAuthorized || noRelay || UNDELIVERABLE_STATUSES.has(relayStatus),
   );
-  return useMemo(() => ({ snapshot, history }), [history, snapshot]);
+  return useMemo(
+    () => ({ snapshot, history, isWhole }),
+    [history, isWhole, snapshot],
+  );
 }
 
 /**

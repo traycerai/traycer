@@ -131,6 +131,7 @@ function realBoardPlanFor(viewId: OfficeViewId): RealBoardPlan {
     agents: epic.agents,
     partition,
     activityById: new Map(),
+    isSeatTaken: () => false,
     occupancy: new Map(),
     needsCapacity: [],
     viewport: { width: 1040, height: 700 },

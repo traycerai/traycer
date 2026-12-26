@@ -780,15 +780,20 @@ function copyPreviousEmptyHosts(
   }
 }
 
-/** Keeps free the console each team that is here has beside it for its next member. */
+/**
+ * Keeps free the console each team that is here has beside it for its next
+ * member. Once somebody has had it, it is a console like any other.
+ */
 function restoreTeamReserves(
   previous: MissionControlFrozen,
-  partition: OfficePopulation,
+  facts: OfficeFacts,
   fills: SlotFill[],
 ): Map<string, number> {
+  const { isSeatTaken, partition } = facts;
   const reserveByTeam = new Map<string, number>();
   for (const entry of previous.teamReserveSeatIds) {
     if (partition.teamOf(entry.teamId) === null) continue;
+    if (isSeatTaken(entry.seatId)) continue;
     const index = consoleIndexFromSeatId(entry.seatId);
     if (index === null || index >= fills.length) continue;
     reserveByTeam.set(entry.teamId, index);
@@ -1119,7 +1124,7 @@ function packFromPrevious(
   const fills = emptyFills(slots.length);
   const takenAgents = pinConsoles(input, hqId, fills);
   const arrivals = collectArrivals(input, takenAgents);
-  const reserveByTeam = restoreTeamReserves(previous, input.partition, fills);
+  const reserveByTeam = restoreTeamReserves(previous, input, fills);
   copyPreviousEmptyHosts(input.previous, fills);
   const established = establishedTeamIds(input, previous);
   seatArrivals({
@@ -1143,7 +1148,7 @@ function packFromPrevious(
     reserveByTeam,
   });
 
-  return finishPacking({
+  const packing = finishPacking({
     tierCounts: counts,
     centerCol,
     cols: colsFor(counts, centerCol),
@@ -1152,6 +1157,32 @@ function packFromPrevious(
     fills,
     hqId,
   });
+  return {
+    ...packing,
+    teamReserves: withPreviousReserves(
+      packing.teamReserves,
+      previous,
+      input.partition,
+    ),
+  };
+}
+
+/**
+ * A team's reserve stays on record once somebody has it, because at a position
+ * before they came it is the team's again.
+ */
+function withPreviousReserves(
+  current: ReadonlyArray<MissionControlTeamReserve>,
+  previous: MissionControlFrozen,
+  partition: OfficePopulation,
+): ReadonlyArray<MissionControlTeamReserve> {
+  const known = new Set(current.map((entry) => entry.teamId));
+  return [
+    ...current,
+    ...previous.teamReserveSeatIds.filter(
+      ({ teamId }) => !known.has(teamId) && partition.teamOf(teamId) !== null,
+    ),
+  ];
 }
 
 function finishPacking(request: {
@@ -2458,7 +2489,7 @@ export function redressMissionControl(
     const { hostId, teamId } = member;
     fills[index] = { agentId, teamId, hostId, reserveForTeamId: null };
   }
-  restoreTeamReserves(frozen, partition, fills);
+  restoreTeamReserves(frozen, facts, fills);
   const byId = agentsById(facts.agents);
   const hqId = podiumAgentId(partition, byId);
   const packing = finishPacking({

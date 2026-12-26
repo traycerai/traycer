@@ -55,6 +55,7 @@ function initialInput(
     occupancy: new Map(),
     needsCapacity: [],
     activityById: new Map(epic.agents.map((agent) => [agent.id, 0])),
+    isSeatTaken: () => false,
     viewport,
     previous: null,
   };

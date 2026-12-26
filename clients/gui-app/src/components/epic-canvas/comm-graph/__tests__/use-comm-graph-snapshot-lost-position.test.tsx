@@ -100,7 +100,7 @@ async function openFeedOf(
   const requests = captureSubscriptions();
   const view = renderHook(() => {
     const snapshot = useCommGraphSnapshot(EPIC, ["origin-a"], null);
-    return useCommGraphTransport(EPIC, snapshot.events);
+    return useCommGraphTransport(EPIC, snapshot.events, snapshot.isWhole);
   });
   await waitFor(() => expect(requests).toHaveLength(1));
   const { handlers } = requests[0];

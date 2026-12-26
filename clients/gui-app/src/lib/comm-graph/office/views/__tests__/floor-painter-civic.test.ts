@@ -38,6 +38,7 @@ function planInputFor(epic: OfficeTestEpic): OfficePlanInput {
     occupancy: new Map(),
     needsCapacity: [],
     activityById: new Map(epic.agents.map((agent) => [agent.id, 0])),
+    isSeatTaken: () => false,
     viewport: VIEWPORT,
     previous: null,
   };

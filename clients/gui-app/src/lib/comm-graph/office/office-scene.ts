@@ -39,15 +39,23 @@
  * moment that character is walking in or away at reception, so both endpoints
  * are the agents' DESKS and anyone an envelope touches is seated first.
  */
+import {
+  compareCommGraphSortKeys,
+  type CommGraphSortKey,
+} from "@/lib/comm-graph/comm-graph-events";
 import type {
   CommGraphPulse,
   CommGraphPulseKind,
+  CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
 import {
   officeSpriteOpaqueAt,
   officeSpriteSize,
 } from "@/lib/comm-graph/office/office-pixel-art";
-import { commGraphArchivedAsOf } from "@/lib/comm-graph/comm-graph-picture";
+import {
+  commGraphArchivedAsOf,
+  commGraphIsReached,
+} from "@/lib/comm-graph/comm-graph-picture";
 import { isOfficeHotStatus } from "@/lib/comm-graph/office/office-status";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
 import { OfficeSeatBook } from "@/lib/comm-graph/office/office-seat-book";
@@ -1197,6 +1205,14 @@ function seatedCharacter(agentId: string, seat: OfficeSeat): OfficeCharacter {
   };
 }
 
+/** What is known of a seat of the plan, whoever has it at the moment. */
+interface SeatRecord {
+  /** The plan that added it gave it to nobody. */
+  readonly isSpare: boolean;
+  /** Since when it has been somebody's, by the earliest of its holders. */
+  takenSince: CommGraphSortKey | null;
+}
+
 /** A seat the PAINTER is asked about; `null` where nobody is in it. */
 interface SeatedAgent {
   /** `null` for an empty desk, which is furniture with nobody at it. */
@@ -1600,12 +1616,12 @@ export class OfficeScene {
    */
   private readonly seats = new OfficeSeatBook();
   /**
-   * The seats that stand in the office whoever has them: every one somebody
-   * shown has had, and every one a plan had to spare. A plan also gives out
-   * desks to people still to come. Such a desk is not one of these until they
-   * are here, or an empty desk would announce them.
+   * Every seat of the plan in force and of the ones before it that it kept the
+   * places of. It is what a desk with nobody at it is drawn by: a plan also
+   * gives out desks to people still to come, and an empty one would announce
+   * them.
    */
-  private readonly standingSeatIds = new Set<string>();
+  private readonly seatRecords = new Map<string, SeatRecord>();
   private partition: OfficePopulation | null = null;
   private activityById: ReadonlyMap<string, number> = new Map<string, number>();
   private viewport: OfficeSize = { width: 0, height: 0 };
@@ -1678,7 +1694,7 @@ export class OfficeScene {
   private playing = false;
   private reducedMotion = false;
   private stepMs = 0;
-  private cursorMs: number | null = null;
+  private position: CommGraphTimeCursor | null = null;
   private clockMs = 0;
   private nowMs = 0;
   private synced = false;
@@ -1880,7 +1896,7 @@ export class OfficeScene {
     this.feedSettled = this.feedSettled || input.feedSettled;
     this.reducedMotion = input.reducedMotion;
     this.stepMs = input.stepMs;
-    this.cursorMs = input.cursorMs;
+    this.position = input.position;
     this.clockMs = input.clockMs;
     this.pulse = input.pulse;
     this.partition = input.partition;
@@ -1894,7 +1910,7 @@ export class OfficeScene {
 
     const arrived = this.hasArrival(input.agents);
     this.adoptLayout(input.agents, arrived, settling);
-    this.keepSeatsOfThoseHere();
+    this.recordHolders(input.shownSince);
     // A NEW history source that is still behind re-arms the settle latch, so
     // its catch-up re-plans the provisional floor it forced. Extracted so the
     // conditions do not push `sync` over its complexity ceiling.
@@ -2364,7 +2380,10 @@ export class OfficeScene {
    * so a record archived after the cursor is still at its desk in that view.
    */
   private isArchivedAsOf(agent: OfficeAgentInput): boolean {
-    return commGraphArchivedAsOf(agent.archivedAt, this.cursorMs);
+    return commGraphArchivedAsOf(
+      agent.archivedAt,
+      this.position?.timestamp ?? null,
+    );
   }
 
   /**
@@ -2575,7 +2594,7 @@ export class OfficeScene {
    * instantly". One condition, named once, so the three cannot drift apart.
    */
   private motionSuppressed(): boolean {
-    return this.playing || this.cursorMs !== null || this.reducedMotion;
+    return this.playing || this.position !== null || this.reducedMotion;
   }
 
   /**
@@ -3417,17 +3436,19 @@ export class OfficeScene {
    * must not keep flying over the earlier floor, let alone land there.
    *
    * Two rows can share a millisecond, and a step between them moves the cursor
-   * without moving `cursorMs`. The pulse key names the row, so a key change at
-   * an equal time is a move too - taken as a rewind either way, because
-   * dropping a flight the next row would restart costs nothing and keeping one
-   * from a later row costs the truth of the earlier prefix.
+   * without moving its time. The pulse key names the row, so a key change at an
+   * equal time is a move too - taken as a rewind either way, because dropping a
+   * flight the next row would restart costs nothing and keeping one from a later
+   * row costs the truth of the earlier prefix.
    */
   private cursorRewoundBy(input: OfficeSceneInput): boolean {
-    if (input.cursorMs === null) return false;
-    if (this.cursorMs === null) return true;
-    if (input.cursorMs < this.cursorMs) return true;
+    if (input.position === null) return false;
+    if (this.position === null) return true;
+    const { timestamp } = this.position;
+    if (input.position.timestamp < timestamp) return true;
     return (
-      input.cursorMs === this.cursorMs && input.pulseKey !== this.lastPulseKey
+      input.position.timestamp === timestamp &&
+      input.pulseKey !== this.lastPulseKey
     );
   }
 
@@ -3520,6 +3541,7 @@ export class OfficeScene {
       agents,
       partition: this.requirePartition(),
       activityById: this.activityById,
+      isSeatTaken: (seatId) => this.isSeatTaken(seatId),
     };
     const replan =
       inForce === null ||
@@ -3549,6 +3571,7 @@ export class OfficeScene {
     // cost is the camera - the settled office is the provisional one grown,
     // not moved (measured: same projected origin, taller extent), which is the
     // growth case the camera already handles.
+    if (settling) this.seatRecords.clear();
     const planned = this.view.plan({
       ...facts,
       viewport: this.viewport,
@@ -3583,7 +3606,7 @@ export class OfficeScene {
       agents.map((agent) => agent.id),
       settling ? "fresh" : "keep",
     );
-    this.takeUpSpareSeats(planned, settling);
+    this.recordSeats(planned);
     // Before reconciling, so a newly spawned walker is not immediately
     // re-pathed to the destination it was just given. On a STABLE layout the
     // moved set is empty by construction and this walks nobody.
@@ -3593,25 +3616,44 @@ export class OfficeScene {
   }
 
   /**
-   * The seats a new plan has to spare stand from now on, beside the ones that
-   * did before. A floor that is packed anew starts over: it uses their ids for
-   * other desks.
+   * Takes up the seats a new plan adds. A floor that is packed anew starts over:
+   * it uses the ids for other desks.
    */
-  private takeUpSpareSeats(planned: OfficeLayout, settling: boolean): void {
-    if (settling || !planned.stable) this.standingSeatIds.clear();
+  private recordSeats(planned: OfficeLayout): void {
+    if (!planned.stable) this.seatRecords.clear();
     const given = new Set<string>();
     for (const desk of planned.desks.values()) given.add(desk.seatId);
     for (const seatId of planned.seats.keys()) {
-      if (!given.has(seatId)) this.standingSeatIds.add(seatId);
+      if (this.seatRecords.has(seatId)) continue;
+      this.seatRecords.set(seatId, {
+        isSpare: !given.has(seatId),
+        takenSince: null,
+      });
     }
   }
 
-  /** The seats of whoever is here stand on after they have left. */
-  private keepSeatsOfThoseHere(): void {
-    for (const agentId of this.visibleAgentIds) {
+  /** The seats of whoever is here have been taken since they came. */
+  private recordHolders(
+    shownSince: ReadonlyMap<string, CommGraphSortKey>,
+  ): void {
+    for (const [agentId, since] of shownSince) {
       const seat = this.seats.assignedSeat(agentId);
-      if (seat !== null) this.standingSeatIds.add(seat.seatId);
+      if (seat === null) continue;
+      const record = this.seatRecords.get(seat.seatId);
+      if (record === undefined) continue;
+      if (
+        record.takenSince === null ||
+        compareCommGraphSortKeys(since, record.takenSince) < 0
+      ) {
+        record.takenSince = since;
+      }
     }
+  }
+
+  /** Whether a seat's first holder had come by the position. */
+  private isSeatTaken(seatId: string): boolean {
+    const since = this.seatRecords.get(seatId)?.takenSince ?? null;
+    return since !== null && commGraphIsReached(since, this.position);
   }
 
   /**
@@ -4012,7 +4054,7 @@ export class OfficeScene {
     // population - a floor under reduced motion or mid-playback must not walk a
     // thousand characters every sync to discover it was never going to
     // dispatch.
-    if (this.playing || this.cursorMs !== null || this.reducedMotion) return;
+    if (this.playing || this.position !== null || this.reducedMotion) return;
     if (this.lastLod === 0) return;
     const entered = this.enteredStatuses(outgoing);
     if (entered.length === 0) return;
@@ -4939,7 +4981,7 @@ export class OfficeScene {
     if (this.playing) return true;
     // A paused historical view is a still photograph of that moment; the
     // people in it do not wander off for coffee while it is looked at.
-    if (this.cursorMs !== null) return true;
+    if (this.position !== null) return true;
     if (!this.visibleAgentIds.has(agentId)) return true;
     if (this.archivedIds.has(agentId)) return true;
     return this.statusOf(agentId) !== "idle";
@@ -5821,11 +5863,10 @@ export class OfficeScene {
   /**
    * The seats the rect touches, with the agent in each.
    *
-   * One with nobody at it is furniture where it stands ({@link
-   * standingSeatIds}), and a view draws it faintly. Any other is the desk of
-   * somebody who is still to come, and drawing that would leak the future onto
-   * the floor. An empty CUBBY is only a free slot of the quiet stack, with no
-   * front to draw.
+   * One with nobody at it is furniture where it stands ({@link standsEmpty}),
+   * and a view draws it faintly. Any other is the desk of somebody who is still
+   * to come, and drawing that would leak the future onto the floor. An empty
+   * CUBBY is only a free slot of the quiet stack, with no front to draw.
    *
    * A chunk is indexed by the seat's projected box, and a box can straddle
    * several, so a seat reachable through two keys is still reported once.
@@ -5954,9 +5995,18 @@ export class OfficeScene {
     return assignee;
   }
 
-  /** Whether a seat is drawn with nobody at it. */
+  /**
+   * Whether a seat is drawn with nobody at it: one that was to spare from the
+   * start, and one that has had a holder by the position. It is not who was seen
+   * at it before that decides, so a desk is not there at a position before its
+   * first holder came, whether somebody went back to it or opened it there.
+   */
   private standsEmpty(seat: OfficeSeat): boolean {
-    return seat.kind !== "cubby" && this.standingSeatIds.has(seat.seatId);
+    if (seat.kind === "cubby") return false;
+    return (
+      this.seatRecords.get(seat.seatId)?.isSpare === true ||
+      this.isSeatTaken(seat.seatId)
+    );
   }
 
   /** A seat's projected box - what the rect test and the hit region both use. */

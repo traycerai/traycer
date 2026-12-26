@@ -15,6 +15,7 @@
 import {
   compareCommGraphSortKeys,
   type CommGraphEvent,
+  type CommGraphSortKey,
 } from "@/lib/comm-graph/comm-graph-events";
 import {
   commGraphEventKey,
@@ -110,35 +111,48 @@ interface CommGraphShownAgentsArgs {
 }
 
 /**
- * The agents the picture shows: whoever a message drawn names, and the bots and
- * the threads there are by then, which no message has to name. One is there from
- * the message that created it on. Older histories may have no such message, and
- * then its record's own date says since when. Live is now, so one that was just
- * made is there before any message names it.
+ * The agents the picture shows, each with since when: whoever a message drawn
+ * names, from the first such message on, and the bots and the threads there are
+ * by then, which no message has to name. One of those is there from the message
+ * that created it on. Older histories may have no such message, and then its
+ * record's own date says since when. Live is now, so one that was just made is
+ * there before any message names it.
  */
-export function commGraphShownAgentIds(
+export function commGraphShownSince(
   args: CommGraphShownAgentsArgs,
-): ReadonlySet<string> {
+): ReadonlyMap<string, CommGraphSortKey> {
   const { agents, creationCursorByAgentId, drawn, position, workerIds } = args;
-  const named = commGraphNamedAgentIds(drawn);
-  const isThere = (agent: {
-    readonly id: string;
-    readonly createdAt: number;
-  }) => {
-    if (position === null) return true;
-    const created = creationCursorByAgentId.get(agent.id);
-    return created === undefined
-      ? agent.createdAt <= position.timestamp
-      : compareCommGraphSortKeys(created, position) <= 0;
-  };
-  return new Set(
-    agents
-      .filter(
-        (agent) =>
-          named.has(agent.id) || (!workerIds.has(agent.id) && isThere(agent)),
-      )
-      .map((agent) => agent.id),
-  );
+  const firstNaming = new Map<string, CommGraphSortKey>();
+  for (const event of drawn) {
+    for (const id of [event.senderAgentId, event.receiverAgentId]) {
+      if (id !== null && !firstNaming.has(id)) firstNaming.set(id, event);
+    }
+  }
+  const shown = new Map<string, CommGraphSortKey>();
+  for (const { createdAt, id } of agents) {
+    const named = firstNaming.get(id);
+    if (named !== undefined) shown.set(id, named);
+    if (workerIds.has(id)) continue;
+    const created = creationCursorByAgentId.get(id) ?? startOf(createdAt);
+    if (!commGraphIsReached(created, position)) continue;
+    if (named === undefined || compareCommGraphSortKeys(created, named) < 0) {
+      shown.set(id, created);
+    }
+  }
+  return shown;
+}
+
+/** The place before every message of a millisecond. */
+function startOf(timestamp: number): CommGraphSortKey {
+  return { timestamp, hostId: "", id: 0 };
+}
+
+/** Whether `place` is at or before the position, `null` being live. */
+export function commGraphIsReached(
+  place: CommGraphSortKey,
+  position: CommGraphTimeCursor | null,
+): boolean {
+  return position === null || compareCommGraphSortKeys(place, position) <= 0;
 }
 
 /**

@@ -7,6 +7,7 @@
  * against `layoutOffice` directly before the view seam existed. Every case
  * folded from it is named in its own comment below.
  */
+import { shownFromTheStart } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
@@ -157,6 +158,7 @@ function planInputFor(args: {
     occupancy: new Map<string, string>(),
     needsCapacity: [],
     activityById: new Map<string, number>(),
+    isSeatTaken: () => false,
     viewport: { width: 1040, height: 700 },
     previous: null,
     ...overrides,
@@ -181,7 +183,8 @@ function sceneInputFor(args: {
     pulse: null,
     pulseKey: null,
     stepMs: 0,
-    cursorMs: null,
+    position: null,
+    shownSince: shownFromTheStart(agents.map((agent) => agent.id)),
     clockMs: 0,
     playing: false,
     reducedMotion: true,
@@ -1738,6 +1741,7 @@ describe.each(["floor", "towers", "building"] as const)(
         occupancy: new Map<string, string>(),
         needsCapacity: [],
         activityById: new Map<string, number>(),
+        isSeatTaken: () => false,
         viewport: { width: 1040, height: 700 },
         previous: null,
       });

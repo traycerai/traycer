@@ -624,7 +624,7 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
       (listener) => feed.manager.subscribe(listener),
       () => feed.manager.getSnapshot(),
     );
-    const transport = useCommGraphTransport(EPIC, snapshot.events);
+    const transport = useCommGraphTransport(EPIC, snapshot.events, true);
     const projection = useCommGraphTimelineProjection(
       EPIC,
       snapshot.events,
@@ -671,6 +671,7 @@ function openTile(feed: Feed, officeView: OfficeViewUnderTest): Tile {
           {...shared}
           view={{ ...view, mode: "office" }}
           officeView={OFFICE_VIEWS[officeView]}
+          shownSince={projection.shownSince}
           ready
           onRegisterFlush={() => undefined}
           viewPicker={null}

@@ -17,12 +17,14 @@
  * and never leaks screen pixels back into the scene.
  */
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/foundation";
+import type { CommGraphSortKey } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphAgentKind } from "@/lib/comm-graph/comm-graph-model";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-view-vocabulary";
 import type { MascotLook } from "@/lib/task-bots/mascot-mark";
 import type {
   CommGraphPulse,
   CommGraphPulseKind,
+  CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
 // Type-only, and erased: `office-population.ts` reads this module back, so a
 // value import here would close a real cycle.
@@ -1039,6 +1041,8 @@ export interface OfficeSceneInput {
   readonly recordedAgents: ReadonlyArray<OfficePlaceFacts>;
   /** The ones shown as of the cursor; only these have a character. */
   readonly visibleAgentIds: ReadonlySet<string>;
+  /** Since when each of those has been there, which their desk stands from. */
+  readonly shownSince: ReadonlyMap<string, CommGraphSortKey>;
   readonly statusById: ReadonlyMap<string, OfficeAgentStatus>;
   /**
    * HQ, teams and solos, computed once outside the scene and handed to every
@@ -1063,10 +1067,10 @@ export interface OfficeSceneInput {
   /** Milliseconds one playback step lasts at the current speed; envelopes fit inside it. */
   readonly stepMs: number;
   /**
-   * The cursor row's capture time, or `null` while live. Decides which agents
-   * count as archived AS OF the floor being shown; live compares against now.
+   * Where the picture is, `null` being live. Its time decides which agents count
+   * as archived AS OF the floor being shown; live compares against now.
    */
-  readonly cursorMs: number | null;
+  readonly position: CommGraphTimeCursor | null;
   /** What the wall clock shows: the cursor time during replay, local time while live. */
   readonly clockMs: number;
   /**

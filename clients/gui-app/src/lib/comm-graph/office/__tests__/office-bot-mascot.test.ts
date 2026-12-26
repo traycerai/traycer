@@ -1,3 +1,7 @@
+import {
+  positionAt,
+  shownFromTheStart,
+} from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
@@ -262,7 +266,8 @@ function buildSceneInput(options: SceneSyncOptions): OfficeSceneInput {
     pulse: null,
     pulseKey: null,
     stepMs: 600,
-    cursorMs: options.cursorMs,
+    position: options.cursorMs === null ? null : positionAt(options.cursorMs),
+    shownSince: shownFromTheStart(options.agents.map((entry) => entry.id)),
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,

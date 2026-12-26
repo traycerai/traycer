@@ -132,7 +132,10 @@ import {
   commGraphCursorForEvent,
   type CommGraphTimeCursor,
 } from "@/lib/comm-graph/comm-graph-timeline";
-import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  readCommGraphTimelineEpicState,
+  useCommGraphTimelineStore,
+} from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphOfficeCanvasProps } from "@/components/epic-canvas/comm-graph/office/comm-graph-office-canvas";
 import { OfficeScene } from "@/lib/comm-graph/office/office-scene";
 import { makeTestEpic } from "@/lib/comm-graph/office/office-test-epic";
@@ -2596,6 +2599,7 @@ describe("CommGraphTile", () => {
         occupancy: new Map<string, string>(),
         needsCapacity: [],
         activityById: last.activityById,
+        isSeatTaken: () => false,
         viewport: last.viewport,
         previous: null,
       });
@@ -2683,8 +2687,45 @@ describe("CommGraphTile", () => {
     expect(props.placedEvents).toHaveLength(2_149);
     expect(props.epicAgents.map((agent) => agent.id)).toContain(WORKER_ID);
     expect(props.agents.map((agent) => agent.id)).not.toContain(WORKER_ID);
+    expect([...props.shownSince.keys()]).toEqual([...props.agentIds]);
     // Its message can still be followed back to it.
     expect(props.canJumpToSender(events[0])).toBe(true);
+  });
+
+  it("does not step on from a message it does not hold while more are on their way", async () => {
+    await renderSeededOffice(DEFAULT_COMM_GRAPH_VIEW);
+    const rows = [10, 30, 50].map((timestamp, index) =>
+      toCloudEvent(HOST_A, {
+        id: index + 1,
+        timestamp,
+        kind: "a2a_message",
+        senderAgentId: ARCHIVED_CHAT_ID,
+        receiverAgentId: CHAT_ID,
+        responseId: null,
+        inReplyTo: null,
+        expectReply: false,
+        messageText: "hi",
+        noticeReason: null,
+        originKind: null,
+        originChatId: null,
+        originRefId: null,
+        peerEpicId: null,
+      }),
+    );
+    // A first page, with the history not yet said to be in.
+    act(() => {
+      relayHandlers.current?.onSnapshot(rows, rows[2].ingestVersion, null);
+    });
+    const between = { timestamp: 20, hostId: HOST_A, id: 99 };
+    act(() => {
+      useCommGraphTimelineStore.getState().setCursor(EPIC_ID, between);
+    });
+
+    fireEvent.keyDown(screen.getByTestId("comm-graph-transport-track"), {
+      key: "ArrowRight",
+    });
+
+    expect(readCommGraphTimelineEpicState(EPIC_ID).cursor).toEqual(between);
   });
 
   describe("an explicit view draws while the feed is behind (fixup 8, H1)", () => {

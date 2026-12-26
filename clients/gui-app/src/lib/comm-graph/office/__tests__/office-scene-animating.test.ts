@@ -1,3 +1,4 @@
+import { shownFromTheStart } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { layoutOffice } from "@/lib/comm-graph/office/office-layout";
@@ -78,7 +79,8 @@ function input(overrides: Partial<OfficeSceneInput>): OfficeSceneInput {
     pulse: null,
     pulseKey: null,
     stepMs: 800,
-    cursorMs: null,
+    position: null,
+    shownSince: shownFromTheStart(overrides.visibleAgentIds ?? BOTH),
     clockMs: 0,
     openRequestsByReceiver: new Map(),
     playing: false,

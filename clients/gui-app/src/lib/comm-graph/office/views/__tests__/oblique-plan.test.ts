@@ -1,3 +1,4 @@
+import { shownFromTheStart } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
@@ -125,6 +126,7 @@ function inputFor(
     occupancy: options.occupancy,
     needsCapacity: options.needsCapacity,
     activityById: new Map(epic.agents.map((agent) => [agent.id, 0])),
+    isSeatTaken: () => false,
     viewport,
     previous: options.previous,
   };
@@ -159,7 +161,8 @@ function sceneInputFor(args: {
     pulse: null,
     pulseKey: null,
     stepMs: 800,
-    cursorMs: null,
+    position: null,
+    shownSince: shownFromTheStart(args.agents.map((agent) => agent.id)),
     clockMs: 0,
     playing: false,
     reducedMotion: false,

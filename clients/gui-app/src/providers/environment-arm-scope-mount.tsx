@@ -54,10 +54,14 @@ function PoolEnvironmentArmScope(): null {
   );
   const environments = useEnvironmentListQuery(authorized);
   const environmentData = environments.data;
+  const teams = useMemo(
+    () =>
+      (environmentData?.environments ?? []).filter(
+        (environment) => environment.ownerKind === "organization",
+      ),
+    [environmentData],
+  );
   const scope = useMemo(() => {
-    const teams = (environmentData?.environments ?? []).filter(
-      (environment) => environment.ownerKind === "organization",
-    );
     const environmentIds = teams.map(
       (environment) => environment.environmentId,
     );
@@ -92,29 +96,22 @@ function PoolEnvironmentArmScope(): null {
       ),
       supported,
     };
-  }, [
-    authorized,
-    chats,
-    client,
-    environmentData,
-    graph,
-    pool,
-    terminals,
-    viewerId,
-  ]);
+  }, [authorized, chats, client, graph, pool, teams, terminals, viewerId]);
+  // A list that could not be read leaves it as unknown which arms there are as
+  // one still on its way.
+  const areTeamsUnknown = hasTeams && environmentData === undefined;
   const chatsPending =
     authorized &&
     viewerId !== null &&
-    ((hasTeams && environmentData === undefined && environments.isFetching) ||
+    ((areTeamsUnknown && environments.isFetching) ||
       (scope !== null && chats === "unknown"));
-  // A list that could not be read leaves it as unknown which arms the graph has
-  // as one still on its way.
+  // Without a team environment there is no arm to wait for, whatever becomes of
+  // the pool's connection. With one there is, until its stream can be opened;
+  // from then on each arm says itself whether it delivers or was refused.
   const graphPending =
     viewerId !== null &&
-    (!authorized ||
-      client === null ||
-      (hasTeams && environmentData === undefined) ||
-      (scope !== null && graph === "unknown"));
+    (areTeamsUnknown ||
+      (teams.length > 0 && (scope === null || graph === "unknown")));
   useEffect(() => {
     publishEnvironmentArmScope(scope, chatsPending, graphPending);
   }, [scope, chatsPending, graphPending]);

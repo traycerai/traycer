@@ -1,3 +1,7 @@
+import {
+  positionAt,
+  shownFromTheStart,
+} from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it, vi } from "vitest";
 import type { CommGraphPulse } from "@/lib/comm-graph/comm-graph-timeline";
@@ -241,11 +245,21 @@ const CREATED_PULSE: CommGraphPulse = {
 };
 
 function sceneInput(
-  overrides: Partial<OfficeSceneInput> & {
+  overrides: Partial<
+    OfficeSceneInput & {
+      /** The position as a time alone, `null` being live. */
+      readonly cursorMs: number | null;
+    }
+  > & {
     readonly agents: ReadonlyArray<OfficeAgentInput>;
     readonly visibleAgentIds: ReadonlySet<string>;
   },
 ): OfficeSceneInput {
+  const { cursorMs, ...parts } = overrides;
+  const position =
+    cursorMs === undefined || cursorMs === null ? null : positionAt(cursorMs);
+  const shownSince =
+    overrides.shownSince ?? shownFromTheStart(overrides.visibleAgentIds);
   const agents = overrides.agents;
   const statusById =
     overrides.statusById ?? new Map<string, OfficeAgentStatus>();
@@ -268,11 +282,12 @@ function sceneInput(
     pulseKey: null,
     // 800ms steps put the envelope's clamped flight at 600ms.
     stepMs: 800,
-    cursorMs: null,
+    position,
     clockMs: 0,
     playing: false,
     reducedMotion: false,
-    ...overrides,
+    ...parts,
+    shownSince,
     recordedAgents,
     feedSettled,
   };
@@ -849,7 +864,7 @@ describe("OfficeScene", () => {
     // Same pulse key, so nothing replays - only the cursor moves, from live
     // into a historical moment. Whatever was mid-flight has not happened on
     // this prefix, so it is dropped rather than delivered.
-    scene.sync({ ...withPulse, cursorMs: 5 });
+    scene.sync({ ...withPulse, position: positionAt(5) });
 
     const rewound = frameOf(scene);
     expect(envelopes(rewound)).toHaveLength(0);
@@ -876,7 +891,7 @@ describe("OfficeScene", () => {
     forwardScene.tick(50);
     expect(envelopes(frameOf(forwardScene))).toHaveLength(1);
 
-    forwardScene.sync({ ...forwardWithPulse, cursorMs: 10 });
+    forwardScene.sync({ ...forwardWithPulse, position: positionAt(10) });
     expect(envelopes(frameOf(forwardScene))).toHaveLength(1);
   });
 
@@ -13935,6 +13950,7 @@ describe("OfficeScene fixup 8c - the plan the settled feed owes (P2)", () => {
       occupancy: new Map<string, string>(),
       needsCapacity: [],
       activityById: new Map<string, number>(),
+      isSeatTaken: () => false,
       viewport: settled.viewport,
       previous: null,
     });
@@ -16467,6 +16483,7 @@ describe("towers: an archived agent leaves by its own building's records door", 
       occupancy: new Map<string, string>(),
       needsCapacity: [],
       activityById: new Map<string, number>(),
+      isSeatTaken: () => false,
       viewport: { width: 1040, height: 700 },
       previous: null,
     });

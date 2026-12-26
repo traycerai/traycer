@@ -53,6 +53,7 @@ import {
 } from "@/stores/notifications/notification-indicator-state";
 import { useCommGraphSpeed } from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphCanvasProps } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
+import type { CommGraphSortKey } from "@/lib/comm-graph/comm-graph-events";
 import {
   aggregateCommGraphEdges,
   commGraphPairRows,
@@ -2705,6 +2706,8 @@ export interface CommGraphOfficeCanvasProps extends CommGraphCanvasProps {
    * already the tile's camera and mode state, which both canvases share.
    */
   readonly officeView: OfficeView;
+  /** Since when each of `agentIds` has been there. */
+  readonly shownSince: ReadonlyMap<string, CommGraphSortKey>;
   /**
    * The view picker, owned by the tile (which owns the choice it writes) and
    * POSITIONED here, beside the mode toggle - the same bargain the toggle
@@ -2764,6 +2767,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     pulse,
     pulseKey,
     ready,
+    shownSince,
     tileInstanceId,
     view,
     viewPicker,
@@ -3097,6 +3101,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       agents: officeAgents,
       recordedAgents: epicAgents,
       visibleAgentIds: agentIds,
+      shownSince,
       statusById,
       activityById,
       partition,
@@ -3113,12 +3118,12 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       // rows on it, and a scene told the shorter number would time its motion
       // to a step the cursor is no longer taking.
       stepMs: commGraphPlaybackPace(speed).tickMs,
-      cursorMs,
+      position,
       // A PLACEHOLDER while live: reading a clock during render is impure, so
       // the sync effect below stamps the real time and the frame loop advances
       // it once a second. During replay the cursor's own time is the answer
       // and never ticks.
-      clockMs: cursorMs ?? 0,
+      clockMs: position?.timestamp ?? 0,
       openRequestsByReceiver,
       playing,
       reducedMotion,
@@ -3132,16 +3137,17 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     [
       activityById,
       agentIds,
-      cursorMs,
       epicAgents,
       initialHistoryCaughtUp,
       officeAgents,
       partition,
       playing,
+      position,
       pulse,
       openRequestsByReceiver,
       pulseKey,
       reducedMotion,
+      shownSince,
       speed,
       statusById,
     ],
@@ -3182,7 +3188,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     const viewport = runtime.getViewport();
     const stamped: OfficeSceneInput = {
       ...sceneInput,
-      clockMs: sceneInput.cursorMs ?? Date.now(),
+      clockMs: sceneInput.position?.timestamp ?? Date.now(),
       viewport: { width: viewport.width, height: viewport.height },
     };
     // HELD whether or not it is synced. An office that comes back finds the
@@ -3577,7 +3583,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     // so re-supplying a row replays nothing.
     const advanceLiveClock = (scene: OfficeScene): void => {
       const input = runtime.getSceneInput();
-      if (input === null || input.cursorMs !== null) return;
+      if (input === null || input.position !== null) return;
       const now = Date.now();
       const second = Math.floor(now / 1000);
       if (second === lastClockSecond) return;

@@ -604,6 +604,7 @@ export function CommGraphTile(props: CommGraphTileProps) {
             {...canvasProps}
             onCameraChange={handleOfficeCameraChange}
             officeView={OFFICE_VIEWS[resolvedViewId]}
+            shownSince={projection.shownSince}
             ready={drawReady}
             onRegisterFlush={registerOfficeFlush}
             viewPicker={
@@ -617,7 +618,11 @@ export function CommGraphTile(props: CommGraphTileProps) {
           <CommGraphCanvas {...canvasProps} />
         )}
       </div>
-      <CommGraphTransportBar epicId={node.epicId} events={snapshot.events} />
+      <CommGraphTransportBar
+        epicId={node.epicId}
+        events={snapshot.events}
+        isWhole={snapshot.isWhole}
+      />
     </div>
   );
 }

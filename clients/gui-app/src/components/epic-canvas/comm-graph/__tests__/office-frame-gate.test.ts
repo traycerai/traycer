@@ -1,3 +1,4 @@
+import { shownFromTheStart } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -415,7 +416,8 @@ function input(
     pulse: null,
     pulseKey: null,
     stepMs: 0,
-    cursorMs: null,
+    position: null,
+    shownSince: shownFromTheStart(agents.map((agent) => agent.id)),
     clockMs: 0,
     playing: false,
     reducedMotion,

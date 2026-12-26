@@ -73,7 +73,7 @@ function cycleTo(speed: number): void {
 }
 
 function playAt(speed: number) {
-  const rendered = renderHook(() => useCommGraphTransport(EPIC, EVENTS));
+  const rendered = renderHook(() => useCommGraphTransport(EPIC, EVENTS, true));
   act(() => {
     cycleTo(speed);
     rendered.result.current.togglePlay();
@@ -203,7 +203,7 @@ function jumps(): number {
 }
 
 function mountTransport() {
-  return renderHook(() => useCommGraphTransport(EPIC, EVENTS));
+  return renderHook(() => useCommGraphTransport(EPIC, EVENTS, true));
 }
 
 /** Runs `move` once and returns how far it raised the jump count. */
@@ -295,7 +295,9 @@ describe("stepping from before the first held row", () => {
   });
 
   it("goes forward to the first row", () => {
-    const { result } = renderHook(() => useCommGraphTransport(EPIC, EVENTS));
+    const { result } = renderHook(() =>
+      useCommGraphTransport(EPIC, EVENTS, true),
+    );
     act(() => {
       useCommGraphTimelineStore
         .getState()
@@ -306,5 +308,104 @@ describe("stepping from before the first held row", () => {
     act(() => result.current.stepForward());
 
     expect(cursorId()).toBe(1);
+  });
+});
+
+describe("play while more messages are on their way", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    useCommGraphTimelineStore.setState({ stateByEpicId: {} });
+  });
+
+  interface Held {
+    readonly events: ReadonlyArray<CommGraphEvent>;
+    readonly isWhole: boolean;
+  }
+
+  function mountHeld(initialProps: Held) {
+    return renderHook(
+      ({ events, isWhole }: Held) =>
+        useCommGraphTransport(EPIC, events, isWhole),
+      { initialProps },
+    );
+  }
+
+  function holdOn(row: CommGraphEvent): void {
+    useCommGraphTimelineStore.getState().setCursor(EPIC, row);
+  }
+
+  function playing(): boolean {
+    return readCommGraphTimelineEpicState(EPIC).playing;
+  }
+
+  it("waits on the last held row, goes to the next one, and goes live once that is all", () => {
+    const { result, rerender } = mountHeld({
+      events: EVENTS.slice(0, 3),
+      isWhole: false,
+    });
+    act(() => {
+      holdOn(EVENTS[2]);
+      result.current.togglePlay();
+    });
+
+    tick(1, 2);
+
+    expect(cursorId()).toBe(3);
+    expect(playing()).toBe(true);
+
+    rerender({ events: EVENTS.slice(0, 4), isWhole: false });
+    tick(1, 2);
+
+    expect(cursorId()).toBe(4);
+    expect(playing()).toBe(true);
+
+    rerender({ events: EVENTS.slice(0, 4), isWhole: true });
+    tick(1, 1);
+
+    expect(cursorId()).toBeNull();
+    expect(playing()).toBe(false);
+  });
+
+  it("stops a tick of several rows on the last held one", () => {
+    expect(commGraphPlaybackPace(FASTEST).rowsPerTick).toBeGreaterThan(2);
+    const { result } = mountHeld({ events: EVENTS, isWhole: false });
+    act(() => {
+      cycleTo(FASTEST);
+      holdOn(EVENTS[9]);
+      result.current.togglePlay();
+    });
+
+    tick(FASTEST, 1);
+
+    expect(cursorId()).toBe(12);
+    expect(playing()).toBe(true);
+  });
+
+  it("does not step forward from a row that is not held", () => {
+    const between = { ...EVENTS[1], timestamp: 2_500, id: 99 };
+    const { result } = mountHeld({ events: EVENTS, isWhole: false });
+    act(() => holdOn(between));
+
+    expect(jumpsRaisedBy(() => result.current.stepForward())).toBe(0);
+    expect(cursorId()).toBe(99);
+
+    act(() => result.current.stepBackward());
+
+    expect(cursorId()).toBe(1);
+  });
+
+  it("steps forward from a row that is held", () => {
+    const { result } = mountHeld({ events: EVENTS, isWhole: false });
+    act(() => holdOn(EVENTS[4]));
+
+    act(() => result.current.stepForward());
+
+    expect(cursorId()).toBe(6);
   });
 });

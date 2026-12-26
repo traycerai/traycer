@@ -2,6 +2,7 @@
  * Mission control plan: amphitheatre packing, growth, hosts, and the shared
  * layout invariants at the scales the fit estimates are quoted at.
  */
+import { shownFromTheStart } from "@/lib/comm-graph/office/__tests__/office-agent-fixtures";
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { findOfficePath } from "@/lib/comm-graph/office/office-path";
@@ -444,6 +445,7 @@ function planOffice(args: {
     occupancy: args.occupancy,
     needsCapacity: args.needsCapacity,
     activityById: EMPTY_ACTIVITY,
+    isSeatTaken: () => false,
     viewport: args.viewport,
     previous: args.previousLayout,
   };
@@ -982,7 +984,8 @@ function sceneInputFor(input: OfficePlanInput): OfficeSceneInput {
     pulse: null,
     pulseKey: null,
     stepMs: 800,
-    cursorMs: null,
+    position: null,
+    shownSince: shownFromTheStart(input.agents.map((agent) => agent.id)),
     clockMs: 0,
     playing: false,
     reducedMotion: false,
@@ -1078,6 +1081,7 @@ function grownFrom(
     occupancy,
     needsCapacity: [],
     activityById: input.activityById,
+    isSeatTaken: () => false,
     viewport: input.viewport,
     previous,
   };

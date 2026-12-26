@@ -95,6 +95,7 @@ describe("relettering a layout", () => {
         namedAgentIds: new Set(),
       }),
       activityById: new Map(),
+      isSeatTaken: () => false,
       occupancy: new Map(),
       needsCapacity: [],
       viewport: { width: 1040, height: 700 },

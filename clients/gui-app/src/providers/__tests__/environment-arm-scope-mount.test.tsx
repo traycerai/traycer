@@ -21,6 +21,7 @@ import { __setCommGraphDataCommitWindowMsForTests } from "@/lib/comm-graph/comm-
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
+import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
 import { EnvironmentArmScopeMount } from "@/providers/environment-arm-scope-mount";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -36,7 +37,7 @@ interface PoolEdge {
     | {
         readonly environments: ReadonlyArray<{
           readonly environmentId: string;
-          readonly ownerKind: "organization";
+          readonly ownerKind: "organization" | "user";
           readonly ownerId: string;
         }>;
       }
@@ -145,12 +146,18 @@ const CLOUD_ROW: HostCommunicationGraphCloudFeedEvent = {
   originHostId: "origin-a",
 };
 const TEAM_ROW = armEvent("team-1", 1);
-const ON_TEAM_ROW: CommGraphTimeCursor = {
-  timestamp: TEAM_ROW.capturedAt,
-  hostId: TEAM_ROW.originHostId,
-  id: TEAM_ROW.originSequence,
-  eventId: TEAM_ROW.eventId,
-};
+const ON_TEAM_ROW = cursorOn(TEAM_ROW);
+
+function cursorOn(
+  row: HostCommunicationGraphCloudFeedEvent,
+): CommGraphTimeCursor {
+  return {
+    timestamp: row.capturedAt,
+    hostId: row.originHostId,
+    id: row.originSequence,
+    eventId: row.eventId,
+  };
+}
 
 const ORDERS = [
   { order: "the mount first", mountFirst: true },
@@ -160,16 +167,21 @@ const ORDERS = [
 let requests: CommGraphCloudSubscriptionRequest[] = [];
 
 function openApp(mountFirst: boolean) {
-  const latest: { positionId: string | undefined; pending: boolean | null } = {
-    positionId: undefined,
-    pending: null,
-  };
+  const latest: {
+    positionId: string | undefined;
+    pending: boolean | null;
+    isWhole: boolean | null;
+  } = { positionId: undefined, pending: null, isWhole: null };
   const publish = (rendered: typeof latest) => Object.assign(latest, rendered);
   function Graph() {
-    const { snapshot } = useCommGraphComposition(EPIC, ["origin-a"], null);
-    const { position } = useCommGraphTransport(EPIC, snapshot.events);
+    const { snapshot, isWhole } = useCommGraphComposition(
+      EPIC,
+      ["origin-a"],
+      null,
+    );
+    const { position } = useCommGraphTransport(EPIC, snapshot.events, isWhole);
     const { pending } = useEnvironmentArmGraphEvents(EPIC);
-    publish({ positionId: position?.eventId, pending });
+    publish({ positionId: position?.eventId, pending, isWhole });
     return null;
   }
   const mount = <EnvironmentArmScopeMount key="mount" />;
@@ -196,13 +208,20 @@ async function catchUpCloud(): Promise<void> {
 
 /** The newest stream `client` was asked for hands over its whole history. */
 function bringTeamRow(client: PoolArmClient): void {
+  bringTeamRows(client, [TEAM_ROW]);
+}
+
+function bringTeamRows(
+  client: PoolArmClient,
+  events: ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
+): void {
   const session = client.armSessions[client.armSessions.length - 1];
   act(() => {
     session.emit(
       eventsFrame({
         epicId: EPIC,
         generation: 0,
-        events: [TEAM_ROW],
+        events: [...events],
         caughtUp: true,
       }),
       null,
@@ -258,6 +277,7 @@ describe("a position held on a team environment's message", () => {
 
   afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     edge.write({
       client: null,
       support: "unknown",
@@ -293,6 +313,68 @@ describe("a position held on a team environment's message", () => {
       expect(app.positionId).toBe(TEAM_ROW.eventId);
     },
   );
+
+  // The task's own message is at 200.
+  describe.each([
+    { own: "between the team's two", heldAt: 1 },
+    { own: "older than both of the team's", heldAt: 250 },
+  ])("playing, the task's own message $own", ({ heldAt }) => {
+    it.each(ORDERS)(
+      "waits for the team's messages while the pool's client is replaced, with $order",
+      async ({ mountFirst }) => {
+        const held = armEvent("team-held", heldAt);
+        const later = armEvent("team-later", 300);
+        const client = new PoolArmClient();
+        change({
+          client,
+          support: "supported",
+          environments: TEAM_ENVIRONMENTS,
+        });
+        openApp(mountFirst);
+        await catchUpCloud();
+        bringTeamRows(client, [held, later]);
+        // Fake from here on: `waitFor` above needs the real ones.
+        vi.useFakeTimers();
+        const tickMs = commGraphPlaybackPace(1).tickMs;
+        const passTick = () => {
+          act(() => {
+            vi.advanceTimersByTime(tickMs + 1);
+          });
+        };
+        const visited: Array<string | null> = [];
+        const unsubscribe = useCommGraphTimelineStore.subscribe(() => {
+          const now = cursor()?.eventId ?? null;
+          if (visited[visited.length - 1] !== now) visited.push(now);
+        });
+        act(() => {
+          const store = useCommGraphTimelineStore.getState();
+          store.setCursor(EPIC, cursorOn(held));
+          store.setPlaying(EPIC, true);
+        });
+        const next = new PoolArmClient();
+        change({ client: null, support: "unknown" });
+        change({ client: next });
+
+        passTick();
+        passTick();
+
+        expect(cursor()).toEqual(cursorOn(held));
+        expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(true);
+
+        change({ support: "supported" });
+        bringTeamRows(next, [held, later]);
+        passTick();
+        passTick();
+        passTick();
+        unsubscribe();
+
+        const own =
+          held.capturedAt < CLOUD_ROW.capturedAt ? [CLOUD_ROW.eventId] : [];
+        expect(visited).toEqual([held.eventId, ...own, later.eventId, null]);
+        expect(readCommGraphTimelineEpicState(EPIC).playing).toBe(false);
+      },
+    );
+  });
 
   it.each(ORDERS)(
     "stays while the sign-in lapses and returns, with $order",
@@ -350,4 +432,74 @@ describe("a position held on a team environment's message", () => {
       expect(app.pending).toBe(false);
     },
   );
+
+  it.each([
+    { list: "a personal environment alone", ownerKind: "user" as const },
+    { list: "no environment at all", ownerKind: null },
+  ])("waits for no arm and no connection with $list", async ({ ownerKind }) => {
+    change({
+      environments: {
+        environments:
+          ownerKind === null
+            ? []
+            : [{ environmentId: "mine", ownerKind, ownerId: "user-1" }],
+      },
+    });
+    const app = openApp(true);
+    await catchUpCloud();
+    expect(app.pending).toBe(false);
+
+    // Deleted, with the task's own message still before it.
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, cursorOn(armEvent("deleted-later", 300)));
+    });
+    expect(app.positionId).toBe(CLOUD_ROW.eventId);
+
+    // Deleted, with nothing held before it.
+    act(() => {
+      useCommGraphTimelineStore
+        .getState()
+        .setCursor(EPIC, cursorOn(armEvent("deleted-first", 50)));
+    });
+    await waitFor(() => expect(cursor()).toBeNull());
+  });
+
+  it("waits for no arm, without a list, for somebody with no team", () => {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId: "user-1", userName: "U", email: "u@example.com" },
+        { userId: "user-1", username: "U" },
+        [],
+      );
+
+    const app = openApp(true);
+
+    expect(app.pending).toBe(false);
+  });
+
+  it.each([
+    { outcome: "delivers", end: bringTeamRow },
+    {
+      outcome: "is refused",
+      end: (client: PoolArmClient) => act(() => client.armSessions[0].forbid()),
+    },
+  ])("waits for a team's arm until it $outcome", async ({ end }) => {
+    const client = new PoolArmClient();
+    change({ client, environments: TEAM_ENVIRONMENTS });
+    const app = openApp(true);
+    await catchUpCloud();
+    // The method is not read yet.
+    expect(app.isWhole).toBe(false);
+
+    change({ support: "supported" });
+    // The arm has delivered nothing.
+    expect(app.isWhole).toBe(false);
+
+    end(client);
+
+    await waitFor(() => expect(app.isWhole).toBe(true));
+  });
 });
