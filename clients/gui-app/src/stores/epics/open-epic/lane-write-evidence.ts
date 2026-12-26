@@ -54,6 +54,9 @@
  *   current listed row where the pin has not answered yet, showing each
  *   artifact it names as it was: the same id, kind and creation time. An
  *   artifact deleted and restored with those unchanged reads as the same one.
+ *   A write made on no known artifact has nothing to compare a row with, so it
+ *   waits for its pin's own live answer. An answer that the id is deleted, or
+ *   is no artifact's, refuses either write.
  * - **Carried writes.** A write carried unsent from a replaced pool session
  *   keeps the evidence it was made on, in its intent, and executes under the
  *   authority this session bound it to as it was adopted: its hold, marks
@@ -750,14 +753,30 @@ export function createLaneWriteEvidence(
     artifactId: string,
     lane: LaneWriteAdmission,
   ): boolean {
-    // A write made on no known artifact waits for no first answer and is
-    // judged on a deletion alone.
-    const waitsOnOwn = lane.identity !== null || !isUnanswered(artifactId);
+    const awaitsOwn =
+      lane.identity === null
+        ? !records.answerConfirmed(artifactId)
+        : awaitsAnswer(artifactId);
     return (
-      (waitsOnOwn && awaitsAnswer(artifactId)) ||
+      awaitsOwn ||
       lane.destinationChain?.some((link) => awaitsAnswer(link.artifactId)) ===
         true
     );
+  }
+
+  /**
+   * The verdict on a write made in this session once nothing it names is owed
+   * an answer. The last check alone reads an answer from before a reconnect as
+   * well, and an old `unknown` does not refute the write.
+   */
+  function verdictOnWitness(
+    intent: LaneWriteIntent,
+    lane: LaneWriteAdmission,
+  ): LaneWriteStanding {
+    return records.read(intent.artifactId)?.state !== "unknown" &&
+      passesLastCheck(intent, lane)
+      ? "send"
+      : "refuse";
   }
 
   function standingOf(
@@ -779,7 +798,7 @@ export function createLaneWriteEvidence(
     // The queue settles a write whose record mode is gone for good.
     if (sources.scope()?.authorityEpoch !== executesOn) return "hold";
     if (awaitsWriteWitness(intent.artifactId, lane)) return "hold";
-    if (!isCarried) return passesLastCheck(intent, lane) ? "send" : "refuse";
+    if (!isCarried) return verdictOnWitness(intent, lane);
     const proof = carriedVerdicts(commandId).get(commandId);
     if (proof === "pending") return "hold";
     return proof === "proven" ? "send" : "refuse";

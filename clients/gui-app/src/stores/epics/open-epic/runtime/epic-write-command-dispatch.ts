@@ -56,9 +56,14 @@ export interface EpicWriteCommandDispatchOptions {
   readonly owner: string | null;
   /**
    * A lane write's standing, read as its request leaves the host coordinator's
-   * queue and again as each transport attempt is about to write it, so one
-   * that waited on another request, a dial or a retry goes out only while it
-   * still may. Absent for every other write, which no index lane answers for.
+   * queue and again as each attempt is handed to the transport, so one that
+   * waited on another request, a dial or a retry goes out only while it still
+   * may. Absent for every other write, which no index lane answers for.
+   *
+   * Handed over is sent. A remote session seals the request asynchronously
+   * before the first socket write, and once a dropped connection resumes it
+   * redelivers that same frame from its ledger. Neither is a new dispatch, so
+   * neither reads the standing again: the host may already have the write.
    */
   readonly standing?: () => LaneWriteStanding;
 }

@@ -109,7 +109,7 @@ export interface LaneWriteAdmission {
    * The artifact the write is made on, decided once at enqueue for main and
    * the queue alike: the baseline's, else the one the latest earlier write
    * of the same field from this device, still held, was made on. `null`
-   * where neither: the write is then judged on a deletion alone.
+   * where neither: dispatch then waits for the pin to confirm a live row.
    */
   readonly identity: LaneArtifactIdentity | null;
   /**

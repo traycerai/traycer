@@ -2156,6 +2156,53 @@ describe("RemoteSession host-leg resume", () => {
       },
     );
 
+    function callOn(session: Session, signal: AbortSignal): Promise<unknown> {
+      return session.sendUnary(
+        STATUS_METHOD,
+        {},
+        null,
+        signal,
+        null,
+        undefined,
+        false,
+        null,
+      );
+    }
+
+    it("redelivers a call already handed over after its dispatch check has been withdrawn, and refuses one still queued", async () => {
+      const { host, session } = await readyFixture(LIVE);
+      const { signal } = new AbortController();
+      let authorized = true;
+      guardHostDispatch(signal, () => authorized);
+
+      const socket = host.live().socket;
+      const before = socket.binarySends;
+      host.live().dropInbound = true;
+      const handedOver = track(callOn(session, signal));
+      await advanceUntil(() => socket.binarySends > before, 20_000);
+      await step(1_000);
+
+      host.detach();
+      const queued = track(callOn(session, signal));
+      await step(0);
+      expect(queued.settled).toBe(false);
+      expect(handedOver.settled).toBe(false);
+      expect(host.requestMethods).toEqual([]);
+      authorized = false;
+
+      host.attach();
+      await until(() => host.resumes.length === 1);
+      await until(() => handedOver.settled && queued.settled);
+
+      expect(handedOver.error).toBeNull();
+      expect(handedOver.value).toEqual({ ready: true });
+      expect(queued.error).toBeInstanceOf(HostRequestAbortedError);
+      expect(mayHaveReachedHost(queued.error)).toBe(false);
+      expect(host.requestMethods).toEqual([STATUS_METHOD]);
+      expect(host.handshakes).toBe(1);
+      expect(host.connections).toHaveLength(1);
+    });
+
     it("keeps a sealed call's budget expiry ambiguous inside the hold, and its CLOSE reaches the host after the resume", async () => {
       const fixture = await readyFixture(LIVE);
       const { host, session } = fixture;
@@ -2313,6 +2360,25 @@ describe("RemoteSession host-leg resume", () => {
       expect(host.requestStreamIds).toEqual([]);
       return { calls, release: seal.release };
     }
+
+    it("delivers a call whose dispatch check is withdrawn while its frame is being sealed", async () => {
+      const { host, session } = await readyFixture(LIVE);
+      const { signal } = new AbortController();
+      let authorized = true;
+      guardHostDispatch(signal, () => authorized);
+      const seal = holdNextSeal();
+      const call = track(callOn(session, signal));
+      await until(() => seal.reached());
+      expect(host.requestMethods).toEqual([]);
+
+      authorized = false;
+      seal.release();
+      await until(() => call.settled);
+
+      expect(call.error).toBeNull();
+      expect(call.value).toEqual({ ready: true });
+      expect(host.requestMethods).toEqual([STATUS_METHOD]);
+    });
 
     it("rejects the calls queued behind a seal pre-send on a connection without resume, and the call being sealed as ever, when it drops", async () => {
       const fixture = await readyFixture({ ...LIVE, advertiseResume: false });

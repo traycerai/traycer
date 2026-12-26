@@ -431,6 +431,47 @@ describe("a lane write waiting in the host coordinator", () => {
     expect(keysOf(queued.calls)).toEqual([BLOCKER]);
   });
 
+  it.each([
+    ["rename", RENAME],
+    ["status change", STATUS_CHANGE],
+    ["move", MOVE],
+  ])(
+    "abandons a %s unsent once the index holds its artifact's id as no artifact's",
+    async (_, intent) => {
+      const queued = queueBehindBlocker(intent);
+
+      queued.records.lane.forget([ARTIFACT]);
+      queued.records.settle();
+      expect(queued.records.port.answerConfirmed(ARTIFACT)).toBe(true);
+      expect(queued.records.port.read(ARTIFACT)?.state).toBe("unknown");
+
+      expect(await queued.release()).toMatchObject(ABANDONED);
+      expect(keysOf(queued.calls)).toEqual([BLOCKER]);
+    },
+  );
+
+  it("holds a write made on no known artifact unsent, and sends it once after the pin's live answer", async () => {
+    const records = openUnpinnedRecords(entriesFor(RENAME));
+    records.lane.mode = "queued";
+    const host = openMessenger();
+    const requester = openRequester(host.messenger);
+    const write = openOverlay(records).admit(RENAME);
+    expect(write.lane.identity).toBeNull();
+    expect(write.standing()).toBe("hold");
+    const blocker = sendBlocker(requester, RENAME);
+    const held = dispatch(requester, write);
+    host.release();
+    await blocker;
+    expect(await held).toMatchObject(HELD);
+    expect(keysOf(host.messenger.calls)).toEqual([BLOCKER]);
+
+    records.lane.flush();
+    records.settle();
+
+    expect(await dispatch(requester, write)).toBeNull();
+    expect(keysOf(host.messenger.calls)).toEqual([BLOCKER, COMMAND]);
+  });
+
   it("sends it when the artifact is deleted and restored unchanged", async () => {
     const queued = queueBehindBlocker(RENAME);
     queued.records.lane.remove([markerOf(ARTIFACT)]);
@@ -651,22 +692,132 @@ describe("a lane write's standing", () => {
     expect(write.standing()).toBe("send");
   });
 
-  it("sends a write made on no known artifact before its first answer, and refuses it once deleted", () => {
+  it("holds a write made on no known artifact until its pin answers live, not for a listed row", () => {
     const records = openUnpinnedRecords([entryOf(ARTIFACT, { title: "base" })]);
     records.lane.mode = "queued";
+    records.session.holdLevel(ROOT_LEVEL).setWindow({ start: 0, end: 10 });
+    records.settle();
     const write = openOverlay(records).admit(RENAME);
     expect(write.lane.identity).toBeNull();
     expect(records.port.read(ARTIFACT)?.state).toBe("pending");
     expect(records.port.listedArtifact(ARTIFACT)).toBeNull();
+    expect(write.standing()).toBe("hold");
 
-    expect(write.standing()).toBe("send");
+    // The level, asked for first, is answered; the pin's frame stays queued.
+    const session = records.lane.session;
+    for (const frame of session.queued.splice(0)) {
+      if (frame.kind === "pin") session.queued.push(frame);
+      else records.lane.answer(session, frame);
+    }
+    records.settle();
+    expect(records.port.read(ARTIFACT)?.state).toBe("pending");
+    expect(records.port.listedArtifact(ARTIFACT)).not.toBeNull();
+    expect(write.standing()).toBe("hold");
 
-    records.lane.remove([markerOf(ARTIFACT)]);
     records.lane.flush();
     records.settle();
-    expect(write.standing()).toBe("refuse");
+
+    expect(write.standing()).toBe("send");
   });
+
+  it.each([
+    [
+      "an id the index does not hold",
+      (records: LaneRecords) => records.lane.forget([ARTIFACT]),
+      "unknown",
+    ],
+    [
+      "a deleted artifact",
+      (records: LaneRecords) => records.lane.remove([markerOf(ARTIFACT)]),
+      "deleted",
+    ],
+  ])(
+    "refuses a write made on no known artifact once its first answer is %s",
+    (_, change, state) => {
+      const records = openUnpinnedRecords([
+        entryOf(ARTIFACT, { title: "base" }),
+      ]);
+      records.lane.mode = "queued";
+      const write = openOverlay(records).admit(RENAME);
+      expect(write.lane.identity).toBeNull();
+      expect(write.standing()).toBe("hold");
+
+      change(records);
+      records.lane.flush();
+      records.settle();
+
+      expect(records.port.read(ARTIFACT)?.state).toBe(state);
+      expect(write.standing()).toBe("refuse");
+    },
+  );
+
+  it.each([
+    ["a known artifact", admitThenForget],
+    ["no known artifact", admitOnUnheldId],
+  ])(
+    "holds a write on %s while a stale unknownId answer is asked again, then refuses it",
+    (_, arrange) => {
+      const { records, write } = arrange();
+      expect(write.standing()).toBe("refuse");
+
+      reconfirmWithPinsQueued(records);
+      expect(records.port.answerConfirmed(ARTIFACT)).toBe(false);
+      expect(records.port.read(ARTIFACT)?.state).toBe("unknown");
+      expect(write.standing()).toBe("hold");
+
+      records.lane.flush();
+      records.settle();
+
+      expect(records.port.answerConfirmed(ARTIFACT)).toBe(true);
+      expect(write.standing()).toBe("refuse");
+    },
+  );
+
+  it.each([
+    ["a known artifact", admitThenForget],
+    ["no known artifact", admitOnUnheldId],
+  ])(
+    "sends a write on %s once the id is held, after its unknownId answer went stale",
+    (_, arrange) => {
+      const { records, write } = arrange();
+      reconfirmWithPinsQueued(records);
+      expect(write.standing()).toBe("hold");
+
+      records.lane.upsert([entryOf(ARTIFACT, { title: "base" })]);
+      records.lane.flush();
+      records.settle();
+
+      expect(write.standing()).toBe("send");
+    },
+  );
 });
+
+/** A rename of a shown artifact whose id the index then holds as no artifact's. */
+function admitThenForget() {
+  const records = openRecords([entryOf(ARTIFACT, { title: "base" })]);
+  const write = openOverlay(records).admit(RENAME);
+  expect(write.lane.identity).not.toBeNull();
+  records.lane.forget([ARTIFACT]);
+  records.settle();
+  return { records, write };
+}
+
+/** A rename of an id the index never held, so made on no known artifact. */
+function admitOnUnheldId() {
+  const records = openUnpinnedRecords([entryOf(OTHER_ARTIFACT, {})]);
+  const write = openOverlay(records).admit(RENAME);
+  expect(write.lane.identity).toBeNull();
+  return { records, write };
+}
+
+/** The confirmation is lost and restored, and each pin asked again waits. */
+function reconfirmWithPinsQueued(records: LaneRecords): void {
+  records.lane.setIndexConfirmed(false);
+  records.settle();
+  records.lane.mode = "queued";
+  records.lane.setIndexConfirmed(true);
+  records.settle();
+}
 
 /** A rename carried unsent from a replaced session, bound to the lane's authority. */
 function adoptCarriedRename(records: LaneRecords) {
