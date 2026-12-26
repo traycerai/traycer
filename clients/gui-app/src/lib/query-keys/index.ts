@@ -29,8 +29,11 @@ export {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
   isBotConnectorRead,
+  isConnectorServiceRead,
+  isDiscordServersRead,
   isGitlabProjectCount,
   isGitlabProjectRead,
+  isUnnamedBotRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys/bot-connector-query-keys";
 export { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
@@ -67,6 +70,7 @@ export {
   connectorProposalMutationKeys,
   connectorProposalQueryKeys,
 } from "@/lib/query-keys/connector-proposal-keys";
+export { connectorPostMutationKeys } from "@/lib/query-keys/connector-post-mutation-keys";
 export { draftsMutationKeys } from "@/lib/query-keys/drafts-mutation-keys";
 export { chatFallbackMutationKeys } from "@/lib/query-keys/chat-fallback-mutation-keys";
 export { managedCommandMutationKeys } from "@/lib/query-keys/managed-command-mutation-keys";

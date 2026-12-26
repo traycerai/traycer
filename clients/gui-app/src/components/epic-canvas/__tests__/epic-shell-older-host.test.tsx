@@ -229,6 +229,7 @@ const directory = vi.hoisted(() => ({
   getLocalEntry: (): null => null,
   onChange: (_listener: () => void) => ({ dispose: () => undefined }),
   hasConcludedDiscovery: () => true,
+  awaitsFirstListing: () => false,
   hasFailedDiscovery: () => false,
   getLocalHostId: (): string | null => null,
 }));

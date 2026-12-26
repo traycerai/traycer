@@ -61,6 +61,8 @@ import type { IStreamClient, StreamParamsProvider } from "./i-stream-client";
  * these directly into Zustand so raw stream envelopes do not leak into React.
  */
 export interface ChatStreamCallbacks {
+  /** Called for each wire subscribe, including retries without a status change. */
+  readonly onSubscribeAttempt?: () => void;
   /** Local observation only. The store decides which snapshot was accepted. */
   readonly onOpenStream?: ((stream: IStreamSession) => void) | undefined;
   readonly onSnapshot: (
@@ -532,15 +534,18 @@ export class ChatStreamClient {
     // request would strip the claim anyway, and reading would record an offer
     // no host will ever answer.
     const expectation = activeOpenExpectation(options);
-    const paramsProvider = (onWireVersion: SchemaVersion | null) => ({
-      epicId: options.epicId,
-      chatId: options.chatId,
-      resume: carriesSkeletonResume(onWireVersion)
-        ? this.callbacks.readSkeletonResume()
-        : null,
-      ...focusedIndexAsk(onWireVersion, this.callbacks),
-      expected: expectation.expected,
-    });
+    const paramsProvider = (onWireVersion: SchemaVersion | null) => {
+      this.callbacks.onSubscribeAttempt?.();
+      return {
+        epicId: options.epicId,
+        chatId: options.chatId,
+        resume: carriesSkeletonResume(onWireVersion)
+          ? this.callbacks.readSkeletonResume()
+          : null,
+        ...focusedIndexAsk(onWireVersion, this.callbacks),
+        expected: expectation.expected,
+      };
+    };
     const { pinned } = expectation;
     this.session = openChatSubscribeSession(
       options.wsStreamClient,

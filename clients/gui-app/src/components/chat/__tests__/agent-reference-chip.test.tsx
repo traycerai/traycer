@@ -16,6 +16,7 @@ import {
   answerWithPublicId,
   auxclick,
   chatInstancesOnCanvas,
+  closeChatTab,
   chipOfChatA,
   holdChatTile,
   holdReCheck,
@@ -172,21 +173,6 @@ function convertingRecord(): CompatibleChatRecordSummary {
 
 const BLOCKED_WITH_CLOSE_HINT =
   "A different agent with the same ID is already open in this task. Close it to open this one.";
-
-/** Closes `instanceId` in `tabId` as closing its tab does. */
-function closeChatTab(tabId: string, instanceId: string): void {
-  const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
-  const pane =
-    canvas === undefined
-      ? undefined
-      : collectPanes(canvas.root).find((candidate) =>
-          candidate.tabInstanceIds.includes(instanceId),
-        );
-  if (pane === undefined) throw new Error(`no open tile ${instanceId}`);
-  act(() => {
-    useEpicCanvasStore.getState().closeCanvasTab(tabId, pane.id, instanceId);
-  });
-}
 
 describe("a click with the open's tab holding a tile at the chip's address", () => {
   function listedByPublicId(): OpenEpicStoreHandle {
@@ -657,6 +643,7 @@ describe("an open that states no expectation of its own, with an expectation hel
 
     it("does not reuse an ordinary tile when the public id changes during the re-check", async () => {
       seedBTileUnderAnotherTile();
+      mountTileSurface("inst-b", OWNER_B, undefined);
       answerAsB();
       const handle = listedAsB();
       renderMarkdown(handle, `Ask ${CHAT_A_ID} now.`);
@@ -688,6 +675,7 @@ describe("an open that states no expectation of its own, with an expectation hel
 
     it("reads the held expectation when it opens, not when the click began: one filed while the re-check was in flight refuses the focus", async () => {
       seedBTileUnderAnotherTile();
+      mountTileSurface("inst-b", OWNER_B, undefined);
       answerAsB();
       renderMarkdown(listedAsB(), `Ask ${PUBLIC_B} now.`);
       const chip = await chipOfChatA();

@@ -241,6 +241,26 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: isAgentFeedbackRowAvailable,
     keywords: ["feedback", "suggestions", "telemetry", "privacy", "sentry"],
   },
+  askBeforeArchivingBot: {
+    kind: "row",
+    group: "agents",
+    search: { anchor: "general-ask-before-archiving-bot" },
+    label: "Ask before archiving a bot",
+    description:
+      "When off, one press archives the bot and removes its triggers and channels.",
+    availableWhen: alwaysAvailable,
+    keywords: ["archive", "confirm", "don't ask again"],
+  },
+  askBeforeDeletingBot: {
+    kind: "row",
+    group: "agents",
+    search: { anchor: "general-ask-before-deleting-bot" },
+    label: "Ask before deleting a bot",
+    description:
+      "When off, one press deletes the bot for good and removes its triggers and channels.",
+    availableWhen: alwaysAvailable,
+    keywords: ["delete", "remove", "confirm", "don't ask again"],
+  },
   beta: {
     kind: "group",
     search: { anchor: "general-beta" },

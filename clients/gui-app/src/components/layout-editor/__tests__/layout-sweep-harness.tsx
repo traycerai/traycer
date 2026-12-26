@@ -31,6 +31,7 @@ import {
   openEpicSession,
   seedResourceStreams,
   resetToShippedLayout,
+  sweepAct,
   tick,
   normalisedMintedIds,
   type SweepMount,
@@ -151,7 +152,7 @@ async function mountSweepTree(
   });
 
   const view: RenderResult = render(<RouterProvider router={router} />);
-  await act(async () => {
+  await sweepAct(async () => {
     await router.load();
   });
   if (windowKind === "panel") {

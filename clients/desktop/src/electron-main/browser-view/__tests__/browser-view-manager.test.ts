@@ -35,6 +35,7 @@ import {
   BrowserViewDownloads,
   type BrowserDownloadItem,
 } from "../browser-download";
+import * as pictures from "../manager/native-picture";
 import { BrowserViewManager } from "../browser-view-manager";
 import { BrowserDebugSession } from "../debug/browser-debug-session";
 import { observeNativeTabClosed } from "../native-tab-close-observer";
@@ -2136,6 +2137,80 @@ describe("BrowserViewManager native tab lifecycle", () => {
       return { harness, capability, view, takeovers, source, window };
     }
 
+    it("refuses a matched touch when a child swaps documents before dispatch", async () => {
+      const { harness, capability, view, source } =
+        await nativeTabWithTakeovers();
+      const comparison = vi
+        .spyOn(pictures, "compareNativePicture")
+        .mockResolvedValueOnce(true);
+      try {
+        Object.defineProperty(view, "mainFrame", {
+          value: { detached: false },
+        });
+        view.emit(
+          "did-frame-navigate",
+          {},
+          "https://example.com/first",
+          200,
+          "OK",
+          false,
+          1,
+          2,
+        );
+        const current = await harness.manager.checkNativePicture(
+          capability,
+          {
+            kind: "touch",
+            bytes: "AAAA",
+            stripBytes: 1,
+            displayHeight: 647,
+            x: 0.5,
+            y: 0.5,
+            seq: 1,
+          },
+          new AbortController().signal,
+        );
+        if (!current) throw new Error("expected a matching first child");
+        expect(current()).toBe(true);
+        view.emit(
+          "did-frame-navigate",
+          {},
+          "https://example.com/second",
+          200,
+          "OK",
+          false,
+          1,
+          2,
+        );
+        await expect(
+          harness.manager.dispatchElectronTabCdp({
+            ...capability,
+            target: { kind: "root" },
+            sendsFingerPairs: false,
+            command: {
+              kind: "cdpDispatchTouchEvent",
+              type: "touchStart",
+              touchPoints: [{ x: 12, y: 34, id: 1 }],
+              modifiers: null,
+              timestamp: null,
+              frameDocument: null,
+            },
+            refusal: () =>
+              current() ? null : NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+          }),
+        ).resolves.toMatchObject({
+          ok: false,
+          error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+        });
+        expect(view.debugger.commands).not.toContainEqual(
+          expect.objectContaining({ method: "Input.dispatchTouchEvent" }),
+        );
+      } finally {
+        comparison.mockRestore();
+        source.stop();
+      }
+    });
+
     it("takes the tab over, and reports the interaction, for a press the viewport drops", async () => {
       const configure = vi.spyOn(
         BrowserViewViewport.prototype,
@@ -2876,6 +2951,212 @@ describe("BrowserViewManager native tab lifecycle", () => {
     expect(view.debugger.commands).not.toContainEqual(
       expect.objectContaining({ method: "Input.dispatchTouchEvent" }),
     );
+  });
+
+  async function openReadyTouchHarness() {
+    const harness = createHarnessWithOptions({ focusGuardWindow: true });
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const frame = {
+      processId: 1,
+      frameToken: "main",
+      isDestroyed: () => false,
+      executeJavaScript: () => Promise.resolve(0),
+    };
+    Object.assign(view, { mainFrame: { ...frame, framesInSubtree: [frame] } });
+    const sendTouch = (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      touchPoints: {
+        readonly id: number;
+        readonly x: number;
+        readonly y: number;
+      }[],
+    ) =>
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        sendsFingerPairs: false,
+        command: {
+          kind: "cdpDispatchTouchEvent",
+          type,
+          touchPoints,
+          modifiers: null,
+          timestamp: performance.now() / 1_000,
+          frameDocument: null,
+        },
+        refusal: noRefusal,
+      });
+    const sentTypes = (): unknown[] =>
+      view.debugger.commands
+        .filter(({ method }) => method === "Input.dispatchTouchEvent")
+        .map(({ params }) => params["type"]);
+    const start = (url: string): void => {
+      view.emit("did-start-navigation", {}, url, false, true, 1, 2);
+    };
+    const ready = (
+      url: string,
+      isSameDocument: boolean,
+      isMainFrame: boolean,
+    ): void => {
+      view.emit(
+        "-ready-to-commit-navigation",
+        {},
+        url,
+        isSameDocument,
+        isMainFrame,
+        1,
+        2,
+      );
+    };
+    const commit = (url: string): void => {
+      view.emit("did-frame-navigate", {}, url, 200, "OK", true, 1, 2);
+    };
+    return { harness, view, sendTouch, sentTypes, start, ready, commit };
+  }
+
+  it("guards top-frame contacts from ready to commit and settles only the current navigation", async () => {
+    const h = await openReadyTouchHarness();
+    const first = { id: 1, x: 12, y: 34 };
+    const second = { id: 2, x: 56, y: 78 };
+
+    h.ready("https://example.com/child", false, false);
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+    h.ready("https://example.com/next#section", true, true);
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+    expect(h.sentTypes()).toEqual([
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+    ]);
+
+    h.start("https://example.com/slow");
+    await expect(h.sendTouch("touchStart", [first])).resolves.toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: true,
+    });
+    await h.sendTouch("touchMove", [{ ...first, x: 13 }]);
+    expect(h.sentTypes()).toEqual([
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchMove",
+    ]);
+    h.ready("https://example.com/slow", false, true);
+    const sentBeforeReady = h.sentTypes();
+    await expect(
+      h.sendTouch("touchStart", [first, second]),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+    });
+    await h.sendTouch("touchEnd", []);
+    await expect(h.sendTouch("touchStart", [first])).resolves.toMatchObject({
+      ok: false,
+      error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+    });
+    h.commit("https://example.com/slow");
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+
+    h.start("https://example.com/a");
+    h.ready("https://example.com/a", false, true);
+    h.start("https://example.com/b");
+    h.ready("https://example.com/b", false, true);
+    h.view.emit(
+      "did-fail-load",
+      {},
+      -3,
+      "aborted",
+      "https://example.com/a",
+      true,
+    );
+    await expect(h.sendTouch("touchStart", [first])).resolves.toMatchObject({
+      ok: false,
+      error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+    });
+    expect(h.sentTypes()).toEqual([
+      ...sentBeforeReady,
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+    ]);
+
+    h.view.emit(
+      "did-fail-provisional-load",
+      {},
+      -105,
+      "name not resolved",
+      "https://example.com/b",
+      true,
+      1,
+      2,
+    );
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+
+    h.start("https://example.com/download");
+    h.harness.emitDownload({
+      webContentsId: h.view.id,
+      downloadId: "download-1",
+      url: "https://example.com/file",
+      filename: "file",
+      mimeType: "application/octet-stream",
+      totalBytes: 1,
+      receivedBytes: 0,
+      state: "progressing",
+      savePath: null,
+      dangerType: null,
+      canCancel: true,
+    });
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+
+    h.start("https://example.com/stopped");
+    h.ready("https://example.com/stopped", false, true);
+    h.view.emit("did-stop-loading");
+    await h.sendTouch("touchStart", [first]);
+    await h.sendTouch("touchEnd", []);
+    expect(h.sentTypes()).toEqual([
+      ...sentBeforeReady,
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+      "touchStart",
+      "touchEnd",
+    ]);
+  });
+
+  it("keeps the retiring-document stamp through ready and stop while debugger readiness is pending", async () => {
+    const h = await openReadyTouchHarness();
+    h.view.debugger.deferMethod("Page.enable");
+    const dispatch = h.sendTouch("touchStart", [{ id: 1, x: 12, y: 34 }]);
+    await h.view.debugger.until(() =>
+      h.view.debugger.commands.some(({ method }) => method === "Page.enable"),
+    );
+
+    h.start("https://example.com/next");
+    h.ready("https://example.com/next", false, true);
+    h.view.emit("did-stop-loading");
+    h.view.debugger.resolveDeferredMethod("Page.enable", {});
+
+    await expect(dispatch).resolves.toMatchObject({
+      ok: false,
+      error: { message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE },
+    });
+    expect(h.sentTypes()).toEqual([]);
   });
 
   describe("a finger on a page that answers late", () => {
@@ -4032,6 +4313,111 @@ describe("BrowserViewManager native tab lifecycle", () => {
 
     expect(source.newestViewGeneration()).toBeNull();
     source.stop();
+  });
+
+  it("reports only the newest embed resize after child width settles", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const childWidthSettles = [
+      Promise.withResolvers<unknown>(),
+      Promise.withResolvers<unknown>(),
+    ];
+    let geometry = { width: 600, height: 400, dpr: 1 };
+    let childRuns = 0;
+    const child = {
+      processId: 2,
+      detached: false,
+      isDestroyed: () => false,
+      executeJavaScript: vi.fn(() => {
+        const pending = childWidthSettles[childRuns];
+        if (pending === undefined) throw new Error("unexpected child wait");
+        childRuns += 1;
+        return pending.promise;
+      }),
+    };
+    Object.assign(view, {
+      mainFrame: {
+        processId: 1,
+        detached: false,
+        frames: [child],
+        executeJavaScript: () => Promise.resolve(geometry),
+      },
+    });
+    const boxes = [100, 120, 120, 160].map((width) => [
+      {
+        index: 0,
+        width,
+        height: 60,
+        left: 0,
+        right: 0.5,
+        top: 0,
+        bottom: 0.5,
+      },
+    ]);
+    Object.assign(view, {
+      executeJavaScriptInIsolatedWorld: (
+        _world: number,
+        scripts: { code: string }[],
+      ) =>
+        Promise.resolve(
+          scripts[0].code.includes("getBoundingClientRect")
+            ? (boxes.shift() ?? [])
+            : true,
+        ),
+    });
+    const notices: Array<{
+      readonly revision: number;
+      readonly regions: readonly { readonly ready: boolean }[];
+    }> = [];
+    const noticeStates = () =>
+      notices.map(({ revision, regions }) => ({
+        revision,
+        ready: regions.map(({ ready }) => ready),
+      }));
+    const resize = (revision: number, width: number) => {
+      geometry = { width, height: 400, dpr: 1 };
+      return harness.manager.applyElectronTabViewport({
+        ...capability,
+        connectionId: "connection-1",
+        revision,
+        intent: { mode: "fit" },
+        geometry,
+        touch: false,
+        remoteHolder: true,
+        reportResize: (notice) => notices.push(notice),
+      });
+    };
+
+    await resize(1, 600);
+    expect(noticeStates()).toEqual([{ revision: 1, ready: [false] }]);
+    expect(child.executeJavaScript).toHaveBeenCalledTimes(1);
+    await resize(2, 700);
+    expect(noticeStates()).toEqual([
+      { revision: 1, ready: [false] },
+      { revision: 2, ready: [false] },
+    ]);
+
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      childWidthSettles[0].resolve(false);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(notices).toHaveLength(2);
+      expect(child.executeJavaScript).toHaveBeenCalledTimes(2);
+      childWidthSettles[1].resolve(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(noticeStates()).toEqual([
+        { revision: 1, ready: [false] },
+        { revision: 2, ready: [false] },
+        { revision: 2, ready: [true] },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // 375 px at a zoom of 0.9 is 337.5: the box is 338 whole pixels.

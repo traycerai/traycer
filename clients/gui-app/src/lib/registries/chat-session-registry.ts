@@ -587,7 +587,8 @@ function retryRefusedChats(epicId: string): void {
     const state = handle.store.getState();
     if (
       state.snapshotLoaded ||
-      (state.preSnapshotRetries?.code ?? null) === null ||
+      state.connectionStatus !== "reconnecting" ||
+      !handle.awaitingRetryAfterRefusal?.() ||
       state.fatalClose !== null
     )
       continue;

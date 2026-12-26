@@ -362,6 +362,11 @@ export function createTeamEnvironmentCloudHandlers(
         });
       },
     ],
+    // A server without bots' own Teams apps: Teams is the shared app's.
+    [
+      "connector-installs/teams/connection",
+      () => Promise.resolve({ status: 404, text: "{}" }),
+    ],
     [
       "members/seats",
       async (environmentId) => {

@@ -153,6 +153,7 @@ export const RunnerHostInvoke = {
   getTeamEnvironment: "runnerHost:environments:team",
   replaceEnvironmentApiKey: "runnerHost:environments:replaceApiKey",
   getEnvironmentProviders: "runnerHost:environments:providers",
+  remoteMcpLogin: "runnerHost:remoteMcpLogin",
   openExternalLink: "runnerHost:openExternalLink",
   getRegisteredUrlSchemes: "runnerHost:getRegisteredUrlSchemes",
   requestMicrophoneAccess: "runnerHost:requestMicrophoneAccess",
@@ -160,6 +161,9 @@ export const RunnerHostInvoke = {
   openFullDiskAccessSettings: "runnerHost:openFullDiskAccessSettings",
   notificationOpenSystemSettings: "runnerHost:notifications:openSystemSettings",
   notificationShow: "runnerHost:notifications:show",
+  // PRELOAD-INTERNAL: whether this window's GUI hears `notificationClick`, so
+  // main can hold a chat link until a window it started or reopened does.
+  notificationClickListening: "runnerHost:notifications:clickListening",
   traySetEpics: "runnerHost:tray:setEpics",
   traySetIndicator: "runnerHost:tray:setIndicator",
   workspaceFoldersPick: "runnerHost:workspaceFolders:pick",
@@ -550,6 +554,9 @@ export const RunnerHostEvent = {
   sandboxArtifactRequest: "runnerHost:event:sandboxArtifact:request",
   authCallback: "runnerHost:event:authCallback",
   connectorReturnAvailable: "runnerHost:event:connectorReturnAvailable",
+  connectorAppLinkAvailable: "runnerHost:event:connectorAppLinkAvailable",
+  connectorLinkAvailable: "runnerHost:event:connectorLinkAvailable",
+  webhookLinkAvailable: "runnerHost:event:webhookLinkAvailable",
   // Credentials-file change broadcast (tech plan §3/§4). Fired by the main
   // `FileTokenStore`'s owned watcher on every observed change (external writes
   // AND self-writes) so each renderer's reconcile worker re-reads the file. The
@@ -745,6 +752,9 @@ export const RunnerHostSync = {
   connectorReturnScheme: "runnerHost:sync:connectorReturnScheme",
   connectorReturnOwners: "runnerHost:sync:connectorReturnOwners",
   takeConnectorReturn: "runnerHost:sync:takeConnectorReturn",
+  takeConnectorAppLink: "runnerHost:sync:takeConnectorAppLink",
+  takeConnectorLink: "runnerHost:sync:takeConnectorLink",
+  takeWebhookLink: "runnerHost:sync:takeWebhookLink",
   windowId: "runnerHost:sync:windowId",
   initialRoute: "runnerHost:sync:initialRoute",
   sentryRendererDsn: "runnerHost:sync:sentryRendererDsn",

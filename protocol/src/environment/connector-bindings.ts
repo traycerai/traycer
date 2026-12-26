@@ -21,6 +21,18 @@ export const connectorProviderIdSchema = lazySchema(() =>
 );
 export type ConnectorProviderId = z.infer<typeof connectorProviderIdSchema>;
 
+/** Opt in to per-service failures on bot settings reads. */
+export const CONNECTOR_FAILED_SERVICES_CAPABILITY = "connector-failed-services";
+
+export function failedServicesReader<T extends string>(known: readonly T[]) {
+  return z
+    .array(z.string())
+    .transform((ids) =>
+      ids.filter((id): id is T => known.some((provider) => provider === id)),
+    )
+    .optional();
+}
+
 const identifier = lazySchema(() => z.string().min(1).max(255));
 const triggerScalar = lazySchema(() =>
   z.union([z.string().max(2_048), z.number().finite(), z.boolean(), z.null()]),
@@ -145,6 +157,8 @@ export const connectorBindingDefinitionSchema = lazySchema(() =>
                 key: identifier,
                 type: z.enum(CONNECTOR_TRIGGER_PARAMETER_TYPES),
                 required: z.boolean(),
+                /** The server fills it; a form draws no field for it. */
+                filled: z.literal(true).optional(),
               }),
             )
             .max(64),
@@ -167,16 +181,86 @@ export type ConnectorBindingSchema = z.infer<
 export const CONNECTOR_USAGE_APPEARANCE_CAPABILITY =
   "connector-usage-appearance";
 
-/** GET /api/connector-bindings/usage. A missing install has no known count. */
-const usageInstall = lazySchema(() => {
-  const identity = {
-    provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
-    installKey: identifier,
-    // A new account can reuse the same direct install key. Managed GitHub
-    // accounts and older replies do not carry an ownership generation.
-    ownershipGeneration: identifier.optional(),
-  };
-  const bot = connectorBindingSchema
+/** Sent on the usage read by a caller that reads `more`, for the same reason. */
+export const CONNECTOR_USAGE_MORE_CAPABILITY = "connector-usage-more";
+
+/** Only callers that opt in can read the number of triggers Disconnect ends in Jira. */
+export const CONNECTOR_USAGE_JIRA_DISCONNECT_TRIGGERS_CAPABILITY =
+  "connector-usage-jira-disconnect-triggers";
+
+/** Sent on a bot's channels read by a caller that reads `mayChange`. */
+export const CONNECTOR_CHANNELS_MAY_CHANGE_CAPABILITY =
+  "connector-channels-may-change";
+
+/**
+ * Sent on the usage read by a caller that reads `webhooks`. Any other caller
+ * would refuse an answer that holds it.
+ */
+export const CONNECTOR_USAGE_WEBHOOKS_CAPABILITY = "connector-usage-webhooks";
+
+/**
+ * Sent on the usage read by a caller that reads what each bot listens to:
+ * `triggers`, `lastEvent`, `canEdit`, `connectedBy` and `moreBots`. The
+ * answer is strict, so the server leaves them out for any other caller.
+ */
+export const CONNECTOR_USAGE_TRIGGERS_CAPABILITY = "connector-usage-triggers";
+
+/**
+ * Sent on the usage read and on the read of a bot's triggers by a caller that
+ * reads the bot's `computer`.
+ */
+export const CONNECTOR_USAGE_COMPUTER_CAPABILITY = "connector-usage-computer";
+
+/**
+ * Sent on the usage read and on the read of a bot's triggers by a caller that
+ * reads a trigger's `answers`.
+ */
+export const CONNECTOR_TRIGGER_ANSWERS_CAPABILITY = "connector-trigger-answers";
+
+/**
+ * Sent on the usage read, with the one for `triggers`, by a caller that reads a
+ * bot's `paused`. Any other caller would take a paused bot for one that
+ * listens, so the server leaves such a bot out for it.
+ */
+export const CONNECTOR_USAGE_PAUSED_CAPABILITY = "connector-usage-paused";
+
+/** The computer a bot runs on. */
+export const connectorBotComputerSchema = lazySchema(() =>
+  z.strictObject({
+    name: z.string().min(1).max(1_000),
+    /**
+     * When it was last heard of, while the bot can't answer because its
+     * computer is off. Null otherwise, and for a sandbox: an event wakes it.
+     */
+    offSince: z.string().datetime({ offset: true }).nullable(),
+  }),
+);
+export type ConnectorBotComputer = z.infer<typeof connectorBotComputerSchema>;
+
+/** The longest line a bot may write about where its answers go. */
+export const CONNECTOR_TRIGGER_ANSWERS_MAX = 255;
+/**
+ * Where a trigger's answers go, in the bot's own words: "a note on the
+ * incident, and #oncall if it's high". Null when it wrote none.
+ */
+export const connectorTriggerAnswersSchema = lazySchema(() =>
+  z.string().min(1).max(CONNECTOR_TRIGGER_ANSWERS_MAX).nullable(),
+);
+
+/**
+ * A trigger in one line, such as "All projects · Issue created · All levels".
+ * The server writes it, for every place that shows the trigger.
+ */
+export const connectorTriggerLineSchema = lazySchema(() =>
+  z.strictObject({
+    bindingId: identifier,
+    line: z.string().min(1).max(1_000),
+  }),
+);
+export type ConnectorTriggerLine = z.infer<typeof connectorTriggerLineSchema>;
+
+const usageBot = lazySchema(() =>
+  connectorBindingSchema
     .pick({ taskId: true, botOwnerKey: true, botChatId: true })
     .extend({
       title: z.string().min(1).max(1_000),
@@ -186,22 +270,92 @@ const usageInstall = lazySchema(() => {
        * whole answer.
        */
       appearance: chatAppearanceSchema.optional().catch(undefined),
-    });
-  return z.discriminatedUnion("complete", [
-    z
-      .strictObject({
-        ...identity,
-        complete: z.literal(true),
-        bots: z.array(bot).max(1_000),
-        total: z.number().int().nonnegative(),
-      })
-      .refine((row) => row.total === row.bots.length),
-    z.strictObject({
-      ...identity,
-      complete: z.literal(false),
-      bots: z.tuple([]),
-      total: z.null(),
+      triggers: z
+        .array(
+          connectorTriggerLineSchema.extend({
+            answers: connectorTriggerAnswersSchema.optional(),
+          }),
+        )
+        .max(1_000)
+        .optional(),
+      /**
+       * All its triggers for this service are paused: no event reaches it until
+       * one is resumed. A bot with one that runs isn't paused, and `triggers`
+       * leaves out its paused ones.
+       */
+      paused: z.literal(true).optional(),
+      /** The last event that reached the bot. Null before the first one. */
+      lastEvent: z
+        .strictObject({
+          at: z.string().datetime({ offset: true }),
+          /** The chat it went to. Absent when this reader can't open it. */
+          chatId: identifier.optional(),
+          /** The same id is on the message the computer stored for it. */
+          deliveryId: identifier,
+        })
+        .nullable()
+        .optional(),
+      /** Whether this reader may change the bot. */
+      canEdit: z.boolean().optional(),
+      /**
+       * The computer it runs on. Absent when that couldn't be read. One this
+       * build cannot read counts as absent, like `appearance`.
+       */
+      computer: connectorBotComputerSchema.optional().catch(undefined),
     }),
+);
+
+const knownBots = lazySchema(() =>
+  z.strictObject({
+    complete: z.literal(true),
+    bots: z.array(usageBot).max(1_000),
+    total: z.number().int().nonnegative(),
+  }),
+);
+const unknownBots = lazySchema(() =>
+  z.strictObject({
+    complete: z.literal(false),
+    bots: z.tuple([]),
+    total: z.null(),
+  }),
+);
+
+function countsItsBots(row: {
+  readonly bots: readonly unknown[];
+  readonly total: number;
+}): boolean {
+  return row.total === row.bots.length;
+}
+
+/** GET /api/connector-bindings/usage. A missing install has no known count. */
+const usageInstall = lazySchema(() => {
+  const identity = {
+    provider: connectorProviderIdSchema.exclude(["telegram", "webhook"]),
+    installKey: identifier,
+    // A new account can reuse the same direct install key. Managed GitHub
+    // accounts and older replies do not carry an ownership generation.
+    ownershipGeneration: identifier.optional(),
+    /**
+     * The account ID of who connected it, which the app turns into a name.
+     * Null when it is no longer known.
+     */
+    connectedBy: identifier.nullable().optional(),
+    /** There are bots here that this reader may not see. */
+    moreBots: z.literal(true).optional(),
+  };
+  return z.discriminatedUnion("complete", [
+    knownBots
+      .extend({
+        ...identity,
+        /**
+         * On the row of bots' own Teams apps: how many more bots a Disconnect
+         * ends. This person can't see them, or their app isn't in Teams: it is
+         * being made, waits for a Teams administrator, or was turned down.
+         */
+        more: z.number().int().nonnegative().optional(),
+      })
+      .refine(countsItsBots),
+    unknownBots.extend(identity),
   ]);
 });
 
@@ -209,6 +363,15 @@ export const connectorUsageResponseSchema = lazySchema(() =>
   z.strictObject({
     environmentId: identifier,
     installs: z.array(usageInstall),
+    /** Running triggers that Disconnect ends in Jira. Absent when unknown. */
+    jiraDisconnectTriggers: z.number().int().nonnegative().optional(),
+    /** The bots that have a webhook here. A webhook is a bot's, with no install. */
+    webhooks: z
+      .discriminatedUnion("complete", [
+        knownBots.refine(countsItsBots),
+        unknownBots,
+      ])
+      .optional(),
   }),
 );
 export type ConnectorUsageResponse = z.infer<

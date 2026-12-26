@@ -5,10 +5,8 @@ import {
   useTaskMoveQuery,
   type TaskMoveRead,
 } from "@/hooks/task-move/use-task-move-calls";
-import {
-  displayPersonName,
-  taskMoveRequestRefusalSentence,
-} from "@/lib/task-move/task-move-overview";
+import { displayPersonName } from "@/lib/identity/person-name";
+import { taskMoveRequestRefusalSentence } from "@/lib/task-move/task-move-overview";
 import {
   readGaveUp,
   taskMoveEndedLine,

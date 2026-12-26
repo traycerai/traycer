@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import {
+  isValidElement,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
+import { render, within } from "@testing-library/react";
 import type { ExternalToast } from "sonner";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -11,6 +16,10 @@ import type {
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import {
+  RESTORE_REASON_PATH_MOVED,
+  type RestoreResultEntry,
+} from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import type { ChatTranscriptDerived } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -660,7 +669,84 @@ describe("showRestoreResultToast", () => {
     expectToastAction(options.action, "Show details");
     expect(options).not.toHaveProperty("cancel");
   });
+
+  it("warns about a moved path with its sentence and file, and offers no report", () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+
+    showRestoreResultToast([
+      movedResult("/repo/src/moved.ts"),
+      {
+        filePath: "/repo/src/restored.ts",
+        status: "restored",
+        operation: "edit",
+        reason: null,
+      },
+    ]);
+
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(toastWarning.mock.lastCall?.[0]).toBe(
+      "1 restored, 1 skipped, 0 failed",
+    );
+    const options = readWarningOptions();
+    expect(options).not.toHaveProperty("cancel");
+    const description = renderDescription(options);
+    description.getByText(
+      "Not undone: this path now leads to a different file than the one that was edited.",
+    );
+    description.getByText("/repo/src/moved.ts");
+    expect(description.queryByText("/repo/src/restored.ts")).toBeNull();
+    clickToastAction(options.action, "Show details");
+    expect(toastInfo).toHaveBeenCalledWith("Restore details", {
+      description:
+        "skipped: /repo/src/moved.ts (this path now leads to a different file than the one that was edited)",
+    });
+  });
+
+  it("names the first three of five moved paths and counts the rest", () => {
+    showRestoreResultToast(
+      [1, 2, 3, 4, 5].map((n) => movedResult(`/repo/src/moved-${n}.ts`)),
+    );
+
+    const description = renderDescription(readWarningOptions());
+    description.getByText(
+      "Not undone: these paths now lead to different files than the ones that were edited.",
+    );
+    description.getByText("/repo/src/moved-1.ts");
+    description.getByText("/repo/src/moved-2.ts");
+    description.getByText("/repo/src/moved-3.ts");
+    description.getByText("and 2 more");
+    expect(description.queryByText("/repo/src/moved-4.ts")).toBeNull();
+  });
+
+  it("keeps the report action and the moved-path sentence when another file failed", () => {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+
+    showRestoreResultToast([movedResult("/repo/src/moved.ts"), FAILED_RESULT]);
+
+    const options = readWarningOptions();
+    expect(toastWarning).toHaveBeenCalledTimes(1);
+    expectToastAction(options.cancel, "Report issue");
+    renderDescription(options).getByText(
+      "Not undone: this path now leads to a different file than the one that was edited.",
+    );
+  });
 });
+
+function movedResult(filePath: string): RestoreResultEntry {
+  return {
+    filePath,
+    status: "skipped",
+    operation: "edit",
+    reason: RESTORE_REASON_PATH_MOVED,
+  };
+}
+
+function renderDescription(options: ExternalToast) {
+  if (!isValidElement(options.description)) {
+    throw new Error("Expected a rendered toast description.");
+  }
+  return within(render(options.description).container);
+}
 
 function readWarningOptions(): ExternalToast {
   const options = toastWarning.mock.lastCall?.[1];

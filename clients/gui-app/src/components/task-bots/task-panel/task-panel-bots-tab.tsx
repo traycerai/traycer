@@ -120,6 +120,8 @@ import {
   requestPanelChatReveal,
   useSidebarNodeRevealRequest,
 } from "@/stores/epics/sidebar-node-reveal-store";
+import { useListensIn } from "@/stores/task-bots/listening-agents-store";
+import { usePausedService } from "@/stores/task-bots/paused-services-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   useTaskPanelStore,
@@ -148,10 +150,13 @@ import {
   type ThreadLine,
 } from "./thread-display-rows";
 import {
+  OpeningList,
+  PanelListFailure,
   PanelEmpty,
   PanelGroupHeading,
   PanelIconButton,
   PanelListHeading,
+  PanelLoadingRows,
   PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
@@ -185,6 +190,8 @@ import {
   type ChatIdentity,
 } from "@/components/task-bots/chat-authority";
 import {
+  BotListStatusContext,
+  useBotListPresentation,
   TaskBotsSearchDraftContext,
   TaskBotsSearchingContext,
 } from "./task-rail-context";
@@ -269,6 +276,42 @@ interface TaskPanelBotsTabProps {
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }
 
+// Keep search mounted in its normal place even before the session exists.
+export function WaitingBots(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+}) {
+  const [query, setQuery] = useSearchText(props.epicId);
+  return (
+    <>
+      <TaskBotsSearchField
+        epicId={props.epicId}
+        value={query}
+        onValueChange={setQuery}
+      />
+      {query.trim() ? null : (
+        <TaskBotsHeading
+          epicId={props.epicId}
+          tabId={props.tabId}
+          count={null}
+        />
+      )}
+      <OpeningList list="bots">
+        <PanelLoadingRows />
+      </OpeningList>
+    </>
+  );
+}
+
+function BotListNotice(props: { readonly failed: boolean }) {
+  if (props.failed) return <PanelListFailure list="bots" />;
+  return (
+    <p role="status" className="px-2 py-1 text-ui-xs text-muted-foreground">
+      Loading bots…
+    </p>
+  );
+}
+
 function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const [query, setQuery] = useSearchText(props.epicId);
   useReportSearching(query.trim().length > 0);
@@ -293,31 +336,53 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   }
   const searching = query.trim().length > 0;
   const drafts = useDraftTaskBots(props.epicId, props.tabId, props.bots);
+  const total =
+    props.bots.length + drafts.length + use(TeammateTaskBotsContext).length;
+  const showArchived =
+    useChatArchiveVisibility(props.epicId) !==
+      CHAT_ARCHIVE_VISIBILITY.Unarchived &&
+    use(AttentionContext).filter.length === 0;
+  const archived = useArchivedTaskBots(showArchived && !searching);
+  const { count, pending, notice } = useBotListPresentation({
+    epicId: props.epicId,
+    tabId: props.tabId,
+    first: props.bots.at(0)?.chat.id,
+    rowCount: total,
+    hasContent: searching || archived.length > 0,
+  });
+  const rows = searching ? (
+    <TaskBotsSearchList
+      epicId={props.epicId}
+      sessionHostId={props.sessionHostId}
+      query={query}
+      bots={props.bots}
+    />
+  ) : (
+    <TaskBotsList
+      {...props}
+      drafts={drafts}
+      archived={archived}
+      showArchived={showArchived}
+      revealActive={activePanel === "bots"}
+    />
+  );
   return (
     <>
-      <TaskBotsSearchField value={query} onValueChange={setQuery} />
+      <TaskBotsSearchField
+        epicId={props.epicId}
+        value={query}
+        onValueChange={setQuery}
+      />
       {searching ? null : (
         <TaskBotsHeading
           epicId={props.epicId}
           tabId={props.tabId}
-          count={props.bots.length + drafts.length}
+          count={count}
         />
       )}
       {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
-      {searching ? (
-        <TaskBotsSearchList
-          epicId={props.epicId}
-          sessionHostId={props.sessionHostId}
-          query={query}
-          bots={props.bots}
-        />
-      ) : (
-        <TaskBotsList
-          {...props}
-          drafts={drafts}
-          revealActive={activePanel === "bots"}
-        />
-      )}
+      {pending ? <PanelLoadingRows /> : rows}
+      {notice === null ? null : <BotListNotice failed={notice === "failed"} />}
     </>
   );
 }
@@ -369,6 +434,8 @@ function TaskBotsList(
   props: TaskPanelBotsTabProps & {
     readonly drafts: ReadonlyArray<DraftTaskBot>;
     readonly revealActive: boolean;
+    readonly archived: ReadonlyArray<ArchivedTaskBot>;
+    readonly showArchived: boolean;
   },
 ): ReactNode {
   const { epicId, tabId, drafts } = props;
@@ -380,16 +447,14 @@ function TaskBotsList(
   const { chats, filter } = use(AttentionContext);
   const filtered = filter.length > 0;
   useRevealAddedDraft(tabId, drafts, !filtered);
-  const showArchived =
-    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
-    !filtered;
-  const archived = useArchivedTaskBots(showArchived);
+  const { showArchived, archived } = props;
   const teammateBots = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
   const taskShown = useEpicShown();
+  const complete = use(BotListStatusContext) === "complete";
   // While one of the list's bots is dragged, the list stays as the drag found
   // it: an order that arrives meanwhile is drawn once the drag ends, and a
   // drop is saved against the order shown when it began.
@@ -429,15 +494,16 @@ function TaskBotsList(
     showArchived,
     levels,
   });
-  const removed = showArchived
-    ? archivedBotSection({
-        epicId,
-        tabId,
-        sessionHostId: props.sessionHostId,
-        archived,
-      })
-    : NO_SECTION;
-  const empty = props.bots.length === 0 && !taskShown;
+  const removed =
+    showArchived && (complete || archived.length > 0)
+      ? archivedBotSection({
+          epicId,
+          tabId,
+          sessionHostId: props.sessionHostId,
+          archived,
+        })
+      : NO_SECTION;
+  const empty = complete && props.bots.length === 0 && !taskShown;
   // A teammate's threads are listed under All threads only: the person
   // started none of them. The person's own under a teammate's bot, which only
   // a team's computer has, are listed either way. Each of their bots is its
@@ -568,8 +634,8 @@ function TaskBotsList(
         content: <HiddenChatLink item={item} />,
       })),
     ];
-    return matches.length === 0 ? [NO_FILTER_MATCH_ROW] : matches;
-  }, [bots, empty, removed, hidden, filtered]);
+    return complete && matches.length === 0 ? [NO_FILTER_MATCH_ROW] : matches;
+  }, [bots, empty, removed, hidden, filtered, complete]);
   const rowKeys = useMemo(() => rows.map((row) => row.key), [rows]);
   // A bot being moved to another computer, or set aside, is not moved here.
   const blocks = useMemo(() => {
@@ -1228,21 +1294,22 @@ function archivedBotSection(
 function TaskBotsHeading(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly count: number;
+  readonly count: number | null;
 }): ReactNode {
-  const teammates = use(TeammateTaskBotsContext);
+  const ready = useMaybeOpenEpicHandle() !== null;
   const closeDrawer = useTaskPanelDrawerClose();
   const addBot = useAddBotAction(props.epicId);
   return (
     <PanelListHeading
       label="Bots"
-      count={props.count + teammates.length}
+      count={props.count}
       add={
         <>
           <BotsListFilter epicId={props.epicId} tabId={props.tabId} />
           {addBot === null ? null : (
             <PanelIconButton
               label="Add a bot"
+              disabled={!ready}
               onClick={() => {
                 addBot(props.epicId);
                 closeDrawer?.();
@@ -1895,10 +1962,10 @@ function TaskThreadRow(props: {
       ? (state.chats.byId[thread.chat.id].external ?? null)
       : null,
   );
+  const listensIn = useListensIn(thread.chat.id);
+  const service = external?.provider ?? listensIn;
   const externalMark =
-    external === null ? null : (
-      <ExternalProviderMark provider={external.provider} />
-    );
+    service === null ? null : <ExternalProviderMark provider={service} />;
   const {
     setNodeRef: dragRef,
     onPointerDown,
@@ -2364,8 +2431,8 @@ function useBotRowState(epicId: string, bot: TaskBotSummary): TaskBotState {
 /**
  * A bot row's second line: why it is read-only or set aside while the task's
  * chats are updated, which a bot still working says too, else its marks:
- * what it is doing, then Needs you and Failed where they hold. Plain text,
- * so a press anywhere on it opens the bot as the row does.
+ * what it is doing, then Needs you, a paused service and Failed where they
+ * hold. Plain text, so a press anywhere on it opens the bot as the row does.
  */
 function TaskBotRowLine(props: {
   readonly unread: boolean;
@@ -2375,6 +2442,7 @@ function TaskBotRowLine(props: {
 }): ReactNode {
   const { bot, powers } = props;
   const state = useBotRowState(props.epicId, bot);
+  const pausedService = usePausedService(props.epicId, bot.chat.id);
   const now = useSampledNow();
 
   if (
@@ -2387,6 +2455,7 @@ function TaskBotRowLine(props: {
     <BotStateMarks
       state={state}
       activity={botActivityParts(state, bot.chat, props.unread, now)}
+      pausedService={pausedService}
       // The marks are laid out above the name's overlay, which covers the
       // row; they let every press and hover through to it, so a press on
       // the state opens the bot and the row's own tooltip says what it asks.

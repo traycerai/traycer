@@ -1269,7 +1269,7 @@ function RateLimitHostUnavailableNotice({
         data-testid="rate-limit-host-connecting"
       >
         <MutedAgentSpinner />
-        Finding {scope.hostLabel}…
+        {scope.hostId === null ? "Connecting…" : `Finding ${scope.hostLabel}…`}
       </span>
     );
   }

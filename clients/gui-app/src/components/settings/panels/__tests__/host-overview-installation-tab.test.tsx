@@ -882,6 +882,7 @@ describe("Overview of a host the list shows offline", () => {
       hasRequestAuthority: true,
       listsResolved: true,
       listedOffline: hostReadsAway(host, lease),
+      awaitsFirstListing: false,
     });
     // The page can reach the host through the binding whatever the list says.
     hostBindingMock.current = bindingWith(fixture);

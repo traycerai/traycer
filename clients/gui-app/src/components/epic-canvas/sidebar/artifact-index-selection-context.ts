@@ -52,3 +52,8 @@ export function useArtifactIndexSelection(): LaneSelection | null {
 export function useSidebarArtifactIndexTree(): SidebarIndexTree | null {
   return useContext(SidebarIndexTreeContext);
 }
+
+/** A total can precede the first visible page. Keep measuring the covered list. */
+export const FirstArtifactPageContext = createContext<
+  ((session: ArtifactIndexSession) => void) | null
+>(null);

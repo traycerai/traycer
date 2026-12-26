@@ -152,3 +152,10 @@ export function readComposerPlacementSnapshot(draftId: string | null): {
   );
   return { hostId, byRule: tier !== null && tier !== "effective" };
 }
+
+/** Picks `hostId` in this window's composer, as its own host picker does. */
+export function pickComposerHost(hostId: string): void {
+  useSurfaceHostSelectionStore
+    .getState()
+    .setSelection(windowSurfaceKey(), hostId);
+}

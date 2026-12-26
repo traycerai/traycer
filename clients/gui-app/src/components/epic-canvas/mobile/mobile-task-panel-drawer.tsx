@@ -12,6 +12,7 @@ import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-present
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
+import { TaskBotsSearchDraftScope } from "@/components/task-bots/task-panel/task-bots-search-draft-scope";
 import {
   TaskPanel,
   TaskPanelLoading,
@@ -200,15 +201,17 @@ function PresentedTaskPanelDrawer(
               >
                 <MobileTileOpenTargetContext value={pickTarget}>
                   <TaskPanelDrawerCloseThenContext value={closeThen}>
-                    {sessionReady || handoff !== null ? (
-                      <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
-                    ) : (
-                      <TaskPanelLoading
-                        key={epicId}
-                        epicId={epicId}
-                        tabId={tabId}
-                      />
-                    )}
+                    <TaskBotsSearchDraftScope>
+                      {sessionReady || handoff !== null ? (
+                        <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
+                      ) : (
+                        <TaskPanelLoading
+                          key={epicId}
+                          epicId={epicId}
+                          tabId={tabId}
+                        />
+                      )}
+                    </TaskBotsSearchDraftScope>
                   </TaskPanelDrawerCloseThenContext>
                 </MobileTileOpenTargetContext>
               </SidebarProvider>

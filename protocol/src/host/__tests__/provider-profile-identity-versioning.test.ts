@@ -12,6 +12,8 @@ import {
   providersListResponseSchemaV1019Preimage,
   providersListResponseSchemaV1020Preimage,
   providersListResponseSchemaV1021Preimage,
+  providersListResponseSchemaV1022Preimage,
+  providersListResponseSchemaV1023Preimage,
 } from "@traycer/protocol/host/provider-schemas";
 
 const providersList = hostRpcRegistry["providers.list"][10];
@@ -443,7 +445,7 @@ describe("providers.list@10.9 additive response projection", () => {
   });
 
   it("carries optional usage reporting in 10.9 and strips it for 10.8", () => {
-    expect(providersList.latestMinor).toBe(22);
+    expect(providersList.latestMinor).toBe(24);
     expect(providersList.versions[12].contract.responseSchema).toBe(
       providersListResponseSchemaV1012Preimage,
     );
@@ -475,6 +477,12 @@ describe("providers.list@10.9 additive response projection", () => {
       providersListResponseSchemaV1021Preimage,
     );
     expect(providersList.versions[22].contract.responseSchema).toBe(
+      providersListResponseSchemaV1022Preimage,
+    );
+    expect(providersList.versions[23].contract.responseSchema).toBe(
+      providersListResponseSchemaV1023Preimage,
+    );
+    expect(providersList.versions[24].contract.responseSchema).toBe(
       liveProvidersListResponseSchema,
     );
     const usageReporting = { ...provider, usageReporting: true };

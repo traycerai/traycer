@@ -94,7 +94,16 @@ function connect(minor: number) {
       onConnectionStatus: () => {},
     },
   });
-  return { client, handlers, sent, answers, refusals };
+  return {
+    client,
+    handlers,
+    sent,
+    answers,
+    refusals,
+    downgrade: () => {
+      minor = 7;
+    },
+  };
 }
 
 describe("ArtifactStreamClient - session records", () => {
@@ -102,9 +111,9 @@ describe("ArtifactStreamClient - session records", () => {
     const { client, handlers, sent } = connect(7);
     handlers.status("open", null, null, null);
 
-    expect(client.needSessionRecords("served", "question-1", ["typed"])).toBe(
-      true,
-    );
+    expect(
+      client.needSessionRecords("served", "question-1", ["typed"], 4),
+    ).toBe(true);
     expect(sent).toHaveLength(1);
     expect(artifactSubscribeClientFrameSchemaV17.parse(sent[0])).toEqual({
       kind: "needSessionRecords",
@@ -116,15 +125,33 @@ describe("ArtifactStreamClient - session records", () => {
     });
   });
 
+  it.each([4, undefined])(
+    "names the version from before the held edits, where there is one (%s)",
+    (heldSince) => {
+      const { client, handlers, sent } = connect(8);
+      handlers.status("open", null, null, null);
+      client.needSessionRecords("served", "question-1", ["typed"], heldSince);
+      expect(artifactSubscribeClientFrameSchemaV18.parse(sent[0])).toEqual({
+        kind: "needSessionRecords",
+        artifactId: ARTIFACT_ID,
+        docGuid: "served",
+        requestId: "question-1",
+        sessions: ["typed"],
+        ...(heldSince === undefined ? {} : { heldSince }),
+        hasBinaryPayload: false,
+      });
+    },
+  );
+
   it("sends nothing to a host that does not know the question, or before the connection is open", () => {
     const older = connect(6);
     older.handlers.status("open", null, null, null);
     const opening = connect(7);
 
     for (const { client, sent } of [older, opening]) {
-      expect(client.needSessionRecords("served", "question-1", ["typed"])).toBe(
-        false,
-      );
+      expect(
+        client.needSessionRecords("served", "question-1", ["typed"], 4),
+      ).toBe(false);
       expect(sent).toEqual([]);
     }
   });
@@ -164,6 +191,38 @@ describe("ArtifactStreamClient - placed edits", () => {
     onPublishedSeq: 4,
     sessions: [{ docGuid: "typed", snapshotBase64: "AAA=" }],
   };
+  it("refuses to send a required statement on a downgraded connection", () => {
+    const { client, handlers, sent, downgrade } = connect(8);
+    handlers.status("open", null, null, null);
+    handlers.frame(
+      {
+        kind: "doc",
+        artifactId: ARTIFACT_ID,
+        authorityEpoch: "epoch-1",
+        docGuid: "served",
+        stateVectorBase64: "AA==",
+        hasBinaryPayload: true,
+      },
+      new Uint8Array([0, 0]),
+    );
+    client.applyUpdate(
+      "served",
+      new Uint8Array([0, 0]),
+      PLACED,
+      Date.now() + 60000,
+    );
+    expect(sent).toHaveLength(1);
+    downgrade();
+    expect(
+      client.applyUpdate(
+        "served",
+        new Uint8Array([0, 0]),
+        PLACED,
+        Date.now() + 60000,
+      ),
+    ).toBe(false);
+    expect(sent).toHaveLength(1);
+  });
   const REFUSAL = {
     kind: "placedRefused",
     authorityEpoch: "epoch-1",
@@ -179,8 +238,8 @@ describe("ArtifactStreamClient - placed edits", () => {
   ])("states them to a host that knows the field (1.%i)", (minor, stated) => {
     const { client, handlers, sent } = connect(minor);
     handlers.status("open", null, null, null);
-    client.applyUpdate("served", new Uint8Array([0, 0]), PLACED);
-    client.applyUpdate("served", new Uint8Array([0, 0]), null);
+    client.applyUpdate("served", new Uint8Array([0, 0]), PLACED, null);
+    client.applyUpdate("served", new Uint8Array([0, 0]), null, null);
 
     const frames = sent.map((frame) =>
       artifactSubscribeClientFrameSchemaV18.parse(frame),

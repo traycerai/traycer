@@ -1,5 +1,5 @@
 import type { GithubChoice } from "@/hooks/environment/use-github-connect";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { connectorCatalogueName } from "@traycer/protocol/environment/connector-catalogue";
 import { BotEditorOverlay } from "@/components/task-bots/bot-editor-overlay";
 import { Button } from "@/components/ui/button";
@@ -11,10 +11,6 @@ import type { ConnectorSettingsIntent } from "@/stores/tabs/settings-open-intent
 import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { ConfigurationSourceBoundary } from "./configuration-source-boundary";
 import { EnvironmentMcpServersPage } from "./environment-mcp-servers";
-import {
-  useConnectorReconnect,
-  type ConnectorReconnect,
-} from "./use-connector-reconnect";
 
 interface VisitProps {
   readonly intent: ConnectorSettingsIntent;
@@ -25,17 +21,21 @@ interface VisitProps {
   ) => void;
 }
 
-interface TargetProps extends VisitProps {
-  readonly reconnect: ConnectorReconnect | undefined;
+/** What the window hands its page, which can come down and back in one visit. */
+interface VisitPageProps extends VisitProps {
+  readonly claimStart: () => boolean;
 }
 
-export default function ConnectorSettingsVisit(
-  props: VisitProps & { readonly reconnect?: boolean },
-): ReactNode {
+export default function ConnectorSettingsVisit(props: VisitProps): ReactNode {
   const { intent, onReturn } = props;
-  const reconnect = useConnectorReconnect(props.reconnect === true);
   const { returnTo } = intent;
   const name = connectorCatalogueName(intent.catalogueId);
+  const started = useRef(false);
+  const claimStart = () => {
+    if (started.current) return false;
+    started.current = true;
+    return true;
+  };
   return (
     <BotEditorOverlay
       wide
@@ -59,13 +59,13 @@ export default function ConnectorSettingsVisit(
         {returnTo.kind === "bot" ? (
           <BotConnectorTarget
             {...props}
-            reconnect={reconnect}
+            claimStart={claimStart}
             hostId={returnTo.hostId}
           />
         ) : (
           <VisitEnvironment
             {...props}
-            reconnect={reconnect}
+            claimStart={claimStart}
             environmentId={returnTo.environmentId}
           />
         )}
@@ -75,7 +75,7 @@ export default function ConnectorSettingsVisit(
 }
 
 function BotConnectorTarget(
-  props: TargetProps & { readonly hostId: string },
+  props: VisitPageProps & { readonly hostId: string },
 ): ReactNode {
   const client = useHostClientForHostId(props.hostId);
   const placement = useHostOwnEnvironment(client, props.hostId, true);
@@ -101,7 +101,7 @@ function BotConnectorTarget(
 }
 
 function VisitEnvironment(
-  props: TargetProps & { readonly environmentId: string },
+  props: VisitPageProps & { readonly environmentId: string },
 ): ReactNode {
   const list = useEnvironmentListQuery(true);
   const entry = list.data?.environments.find(
@@ -132,9 +132,7 @@ function VisitEnvironment(
           visit={{
             catalogueId: props.intent.catalogueId,
             environmentId: entry.environmentId,
-            ...(props.reconnect === undefined
-              ? {}
-              : { reconnect: props.reconnect }),
+            claimStart: props.claimStart,
             onReturn: props.onReturn,
             ...(props.onConnected === undefined
               ? {}

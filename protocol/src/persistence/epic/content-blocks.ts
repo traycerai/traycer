@@ -6,6 +6,7 @@ import { getRecordSchema } from "@traycer/protocol/framework/index";
 import { managedCommandStatusSchema } from "@traycer/protocol/host/managed-command/unary-schemas";
 import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
 import { sandboxSetupRepositorySchema } from "@traycer/protocol/host/sandbox-setup";
+import { webhookStampSchema } from "@traycer/protocol/environment/connector-webhooks";
 import {
   userMessageSenderSchema,
   userMessageSenderSchemaPreReasonix,
@@ -30,6 +31,15 @@ import {
   canCarryDeferredTrigger,
   deferredTriggerProposalStampSchema,
 } from "./connector-proposal";
+import {
+  answersEventSchema,
+  chatRequestChangeSchema,
+  chatRequestListeningSchema,
+  connectorLineSchema,
+  connectorPostStampSchema,
+  outsideIdSchema,
+  outsideTextSchema,
+} from "./outside-conversation";
 
 /**
  * Discriminated union of content blocks rendered inside an assistant
@@ -435,9 +445,16 @@ export const textBlockSchemaPreExternalReply = lazySchema(() =>
     browserSession: browserSessionReferenceSchema.optional(),
   }),
 );
-export const textBlockSchema = lazySchema(() =>
+/** The text shape `chat.subscribe@1.55` through `@1.70` ship. */
+export const textBlockSchemaPreOutsideConversations = lazySchema(() =>
   textBlockSchemaPreExternalReply.extend({
     externalReply: externalReplyStampSchema.optional(),
+  }),
+);
+export const textBlockSchema = lazySchema(() =>
+  textBlockSchemaPreOutsideConversations.extend({
+    /** The outside message this text answers (`chat.subscribe@1.74`). */
+    answersEvent: answersEventSchema.optional().catch(undefined),
   }),
 );
 export type TextBlock = z.infer<typeof textBlockSchema>;
@@ -1345,9 +1362,9 @@ export type ChatRequestOutcome = z.infer<typeof chatRequestOutcomeSchema>;
 
 /**
  * A request's settlement. Written once, the first settlement wins, and never
- * changed after. `by` names a role, never an account: the block that carries
- * it is published. `answers` is empty except for an input request; `note` is
- * the person's note on a denied permission, `null` otherwise.
+ * changed after. `by` names a role; `byName` and `byUserId` say which person,
+ * where the host knows. `answers` is empty except for an input request; `note`
+ * is the person's note on a denied permission, `null` otherwise.
  */
 export const chatRequestSettlementSchema = lazySchema(() =>
   z.object({
@@ -1361,6 +1378,10 @@ export const chatRequestSettlementSchema = lazySchema(() =>
       }),
     ),
     note: z.string().nullable(),
+    /** The name of who answered, as the card shows it. Never an account id. */
+    byName: outsideTextSchema.optional().catch(undefined),
+    /** Their account id, which tells a reader's own answer from another's. */
+    byUserId: outsideIdSchema.optional().catch(undefined),
   }),
 );
 export type ChatRequestSettlement = z.infer<typeof chatRequestSettlementSchema>;
@@ -1430,6 +1451,11 @@ export const chatRequestStampSchema = lazySchema(() =>
     input: chatRequestInputSchema.nullable(),
     secret: chatRequestSecretSchema.nullable().default(null),
     settlement: chatRequestSettlementSchema.nullable(),
+    /** A permission request's own card, kept for when the request is gone. */
+    change: chatRequestChangeSchema.optional().catch(undefined),
+    listening: chatRequestListeningSchema.optional().catch(undefined),
+    /** The outside message the asking block answers. */
+    answersEvent: answersEventSchema.optional().catch(undefined),
   }),
 );
 export type ChatRequestStamp = z.infer<typeof chatRequestStampSchema>;
@@ -1557,10 +1583,37 @@ export const toolCallBlockSchemaPreDeferredTriggerProposal = lazySchema(() =>
   }),
 );
 
+/** The tool block `chat.subscribe@1.68` through `@1.70` ship: no webhook card, and nothing of a conversation outside Traycer beyond the reply stamp. */
+export const toolCallBlockSchemaPreOutsideConversations = lazySchema(() =>
+  toolCallBlockSchemaPreDeferredTriggerProposal
+    .extend({
+      deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+    })
+    .refine(
+      (value) =>
+        value.deferredTriggerProposal === undefined ||
+        (value.status === "completed" &&
+          value.error === null &&
+          canCarryDeferredTrigger(value)),
+      "Expected a standalone deferred trigger proposal",
+    ),
+);
+
 export const toolCallBlockSchema = lazySchema(() =>
   toolCallBlockSchemaPreDeferredTriggerProposal
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
+      /** The message this call posted into a service (`chat.subscribe@1.74`). */
+      connectorPost: connectorPostStampSchema.optional().catch(undefined),
+      /** The quiet line this call leaves (`chat.subscribe@1.74`). */
+      connectorLine: connectorLineSchema.optional().catch(undefined),
+      /**
+       * The outside message this call answers (`chat.subscribe@1.74`). Absent
+       * when the turn held several and the call named none.
+       */
+      answersEvent: answersEventSchema.optional().catch(undefined),
+      /** The webhook this host-written card is about (`chat.subscribe@1.74`). */
+      webhook: webhookStampSchema.optional(),
     })
     .refine(
       (value) =>
@@ -1946,13 +1999,21 @@ export const approvalBlockSchemaPreRequest = lazySchema(() =>
   }),
 );
 
-export const approvalBlockSchema = lazySchema(() =>
+/** The approval block `chat.subscribe@1.54` through `@1.70` ship: no `connectorLine`. */
+export const approvalBlockSchemaPreOutsideConversations = lazySchema(() =>
   approvalBlockSchemaPreRequest.extend({
     /**
      * The permission request this prompt became (`chatRequestStampSchema`).
      * Null for a prompt that was decided while it waited.
      */
     request: chatRequestStampSchema.nullable().default(null),
+  }),
+);
+
+export const approvalBlockSchema = lazySchema(() =>
+  approvalBlockSchemaPreOutsideConversations.extend({
+    /** How the change this prompt asked about ended (`chat.subscribe@1.74`). */
+    connectorLine: connectorLineSchema.optional().catch(undefined),
   }),
 );
 export type ApprovalBlock = z.infer<typeof approvalBlockSchema>;
@@ -3365,7 +3426,8 @@ export type InterviewDeliveryProjection = z.infer<
   typeof interviewDeliveryProjectionSchema
 >;
 
-export const interviewBlockSchema = lazySchema(() =>
+/** The question shape `chat.subscribe@1.7` through `@1.70` ship. */
+export const interviewBlockSchemaPreOutsideConversations = lazySchema(() =>
   z.object({
     ...baseBlockFields,
     type: z.literal("interview"),
@@ -3447,6 +3509,12 @@ export const interviewBlockSchema = lazySchema(() =>
       .record(z.string(), z.unknown())
       .default({})
       .catch({}),
+  }),
+);
+export const interviewBlockSchema = lazySchema(() =>
+  interviewBlockSchemaPreOutsideConversations.extend({
+    /** The outside message this question is about (`chat.subscribe@1.74`). */
+    answersEvent: answersEventSchema.optional().catch(undefined),
   }),
 );
 export type InterviewBlock = z.infer<typeof interviewBlockSchema>;
@@ -3555,7 +3623,7 @@ export const contentBlockSchemaPreHtml = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreConversationMessage,
     steerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );
@@ -3575,7 +3643,7 @@ export const contentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     compactionBlockSchema,
     autonomousResumeBlockSchemaPreCodexGoal,
     steerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchema,
   ]),
 );
@@ -3705,7 +3773,7 @@ export const contentBlockSchemaPreReasonix = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreConversationMessage,
     steerBlockSchemaPreReasonix,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );
@@ -3836,7 +3904,7 @@ export const contentBlockSchemaPreFallback = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreShellHost,
     steerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );
@@ -3864,7 +3932,7 @@ export const contentBlockSchemaPreShellHost = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreShellHost,
     steerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );
@@ -3888,7 +3956,7 @@ export const contentBlockSchemaPreBrowser = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreConversationMessage,
     steerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );
@@ -3915,7 +3983,7 @@ export const contentBlockSchemaPreReceipt = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreConversationMessage,
     steerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );
@@ -3942,7 +4010,7 @@ export const contentBlockSchemaPreMcpApp = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaPreConversationMessage,
     steerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );
@@ -3986,7 +4054,7 @@ export const contentBlockSchemaV18 = lazySchema(() =>
     compactionBlockSchemaPreNotApplied,
     autonomousResumeBlockSchemaV18,
     steerBlockSchema,
-    interviewBlockSchema,
+    interviewBlockSchemaPreOutsideConversations,
     artifactOperationBlockSchemaPreHtml,
   ]),
 );

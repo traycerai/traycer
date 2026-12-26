@@ -15,6 +15,7 @@ import {
   rowFromHostEntry,
   type MergedNotificationRow,
 } from "@/stores/notifications/merged-notifications";
+import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
 
 interface RowState {
   row: MergedNotificationRow | null;
@@ -133,6 +134,35 @@ describe("<NotificationRow /> chat mark", () => {
         .getAttribute("data-tone"),
     ).toBe("failed");
   });
+
+  it.each([
+    { state: "open", resolvedAt: null, tone: "failed" },
+    { state: "settled", resolvedAt: 2_000, tone: null },
+  ])(
+    "marks the chat of an $state failed post: $tone",
+    ({ resolvedAt, tone }) => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow({
+        ...rowFromHostEntry({
+          ...botServiceEntry({
+            epicId: EPIC_ID,
+            chatId: "bot",
+            updatedAt: 1_000,
+            stop: { cause: "post_failed", account: null },
+          }),
+          readAt: 1_000,
+        }),
+        resolvedAt,
+      });
+
+      const mark = within(entry).getByTestId("notification-chat-mark");
+      expect(
+        within(mark)
+          .queryByTestId("notification-mark-dot")
+          ?.getAttribute("data-tone") ?? null,
+      ).toBe(tone);
+    },
+  );
 
   it("omits the dot when an approval has been resolved", () => {
     warmEpic(EPIC_ID, CHATS);

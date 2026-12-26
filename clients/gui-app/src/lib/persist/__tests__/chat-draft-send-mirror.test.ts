@@ -1,3 +1,4 @@
+import type { DraftDocument } from "@traycer/protocol/host";
 import { expect, it, vi } from "vitest";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { nodeDesktopStateFs } from "../../../../../desktop/src/electron-main/desktop-state/desktop-state-service";
@@ -30,6 +31,62 @@ import { NO_FILES } from "@/lib/composer/message-files";
 
 const harness = createMirroredDraftDeliveryHarness();
 const { openRenderer } = harness;
+
+function staleEcho(draftId: string): DraftDocument {
+  return {
+    draftId,
+    kind: "chat-composer",
+    target: { ...address, blockId: null },
+    revision: 1,
+    lastTouchedAt: 1,
+    workspace: null,
+    supersedes: null,
+    ownerHostId: "host-a",
+    origin: "own",
+    adoption: { state: "adopted", hostId: "host-a" },
+    publication: {
+      status: "unpublished",
+      lastPublishedAt: null,
+      publishedRevision: null,
+      halted: null,
+    },
+    portable: {
+      content: composerDoc("old host echo"),
+      selection: null,
+      runSettings: null,
+      composerMode: "chat",
+      blobHashes: [],
+      closed: false,
+    },
+  };
+}
+
+it("does not credit a stale host revision to an unsaved edit inherited from another window", async () => {
+  const { main, ledger, renderer } = await harness.start();
+  renderer.composer.useComposerDraftStore
+    .getState()
+    .replaceDraft(address, MESSAGE_CONTENT, null);
+  renderer.composer.recordComposerAuthoredEdit(address);
+  const { draftId } = renderer.composer.readComposerDraftSnapshot(address);
+  if (draftId === null) throw new Error("expected the authored draft");
+  const sibling = await openRenderer(main, ledger, "w2");
+  const before = sibling.composer.readComposerDraftSnapshot(address);
+  expect(before.generation).toBeGreaterThan(before.syncedGeneration);
+  expect(before).toMatchObject({
+    draftId,
+    content: MESSAGE_CONTENT,
+    hostRevision: 0,
+  });
+
+  await sibling.mirror.applyIncomingDraftDocument(staleEcho(draftId));
+  expect(sibling.composer.readComposerDraftSnapshot(address)).toMatchObject({
+    draftId,
+    content: MESSAGE_CONTENT,
+    hostRevision: 0,
+    generation: before.generation,
+    syncedGeneration: before.syncedGeneration,
+  });
+});
 
 it.each([
   ["retire", "save", "mirror"],
@@ -74,6 +131,9 @@ it.each([
       return bridge;
     });
 
+    // A window opened after typing inherits the dirty draft and rejects
+    // the stale echo. Start with a clean mirror so both writes can race.
+    const sibling = await openRenderer(main, ledger, "w2");
     const sender = await openRenderer(main, ledger, "w1");
     const composing = sender.composer.useComposerDraftStore.getState();
     composing.replaceDraft(
@@ -95,42 +155,11 @@ it.each([
     const { draftId } = sender.composer.readComposerDraftSnapshot(address);
     if (draftId === null) throw new Error("expected the submitted draft");
     sender.composer.recordComposerAuthoredEdit(address);
-    const sibling = await openRenderer(main, ledger, "w2");
-    await sibling.mirror.applyIncomingDraftDocument({
-      draftId,
-      kind: "chat-composer",
-      target: { ...address, blockId: null },
-      revision: 1,
-      lastTouchedAt: 1,
-      workspace: null,
-      supersedes: null,
-      ownerHostId: "host-a",
-      origin: "own",
-      adoption: { state: "adopted", hostId: "host-a" },
-      publication: {
-        status: "unpublished",
-        lastPublishedAt: null,
-        publishedRevision: null,
-        halted: null,
-      },
-      portable: {
-        content: {
-          type: "doc",
-          content: [
-            {
-              type: "paragraph",
-              content: [{ type: "text", text: "old host echo" }],
-            },
-          ],
-        },
-        selection: null,
-        runSettings: null,
-        composerMode: "chat",
-        blobHashes: [],
-        closed: false,
-      },
-    });
+    await sibling.mirror.applyIncomingDraftDocument(staleEcho(draftId));
     expect([...parked]).toEqual(["w1", "w2"]);
+    expect(sibling.composer.readComposerDraftSnapshot(address).content).toEqual(
+      composerDoc("old host echo"),
+    );
     const messageId = dispatchCaptured(sender);
     sender.composer.detachComposerDraftAfterDispatch(address);
     for (const step of order) {

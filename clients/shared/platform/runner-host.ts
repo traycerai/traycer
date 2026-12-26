@@ -1,3 +1,7 @@
+import type {
+  RemoteMcpLoginRequest,
+  RemoteMcpLoginResult,
+} from "@traycer/protocol/host/mcp-remote-login";
 import { loggableIpcError } from "./desktop-state-fault";
 import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
@@ -29,6 +33,8 @@ import type {
   NotificationFeedOccurrence,
   NotificationSenderMark,
 } from "../notifications/feed-delivery";
+import type { ConnectorLink } from "./connector-link";
+import type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 import type {
   ConnectorReturnDelivery,
   ConnectorReturnStore,
@@ -296,6 +302,9 @@ export type VisibleScreen =
  * register it through module-level globals.
  */
 export interface IRunnerHost extends SandboxSetupBuildCalls {
+  readonly remoteMcpLogin?: (
+    request: RemoteMcpLoginRequest,
+  ) => Promise<RemoteMcpLoginResult>;
   /**
    * Durable renderer-crash sink. Desktop forwards directly to its main-process
    * file logger so a dying renderer cannot lose the boundary's component stack.
@@ -500,6 +509,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * solvable — see `ILinkLoginDeepLinkSource`.
    */
   readonly linkLoginDeepLinks: ILinkLoginDeepLinkSource | null;
+
+  /** Null where the OS never opens this app at an address. */
+  readonly webhookLinks: IWebhookLinkSource | null;
 
   /**
    * Verifies a step-up OTP and retains the short-TTL bearer credential inside
@@ -765,8 +777,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * is by scheme only: it never matches an application name or bundle path, so a
    * renamed or relocated install is still detected as long as it still registers
    * its scheme. Used to hide "Open in <editor>" options that would fail to
-   * launch. Shells with no native scheme registry (mobile, web, tests) resolve
-   * an empty list; callers treat that as "offer nothing native".
+   * launch. A phone answers only for `tg`, the one scheme its app declares.
+   * Shells with no native scheme registry (web, tests) resolve an empty list;
+   * callers treat that as "offer nothing native".
    */
   getRegisteredUrlSchemes(
     schemes: readonly string[],
@@ -837,6 +850,18 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * including an empty set on sign-out. Never include verifiers or receipts.
    */
   setConnectorReturnOwners?(attemptIds: readonly string[]): void;
+
+  /**
+   * Links from the OS that open a connector in Settings. The shell keeps the
+   * last one until somebody subscribes, so subscribe once Settings can open.
+   */
+  onConnectorLink(handler: (link: ConnectorLink) => void): Disposable;
+
+  /**
+   * The places in the app that the website opened. One that arrived while
+   * nobody listened, as at launch, is handed over on subscribe.
+   */
+  onConnectorAppLink(handler: (link: ConnectorAppLink) => void): Disposable;
 
   /**
    * OAuth 2.0 Device Authorization Grant (RFC 8628) controller, owned by the
@@ -2046,6 +2071,19 @@ export interface ILinkLoginDeepLinkSource {
   onLinkLoginCode(
     handler: (delivery: LinkLoginDeepLinkDelivery) => void,
   ): Disposable;
+}
+
+/** The environment an opened address of Webhook names, or null. */
+export interface OpenedWebhookLink {
+  readonly environmentId: string | null;
+}
+
+/**
+ * Openings of the address that shows Settings at Webhook. The shell keeps one
+ * that arrives before `handler` does, and hands each over once.
+ */
+export interface IWebhookLinkSource {
+  onOpened(handler: (link: OpenedWebhookLink) => void): Disposable;
 }
 
 /**

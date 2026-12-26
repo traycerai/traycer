@@ -675,6 +675,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly linkCodeScanner = null;
   readonly deviceDescriber = null;
   readonly linkLoginDeepLinks = null;
+  readonly webhookLinks = null;
 
   async verifyStepUpChallenge(
     bearerToken: string,
@@ -1225,6 +1226,14 @@ export class MockRunnerHost implements IRunnerHost {
   readonly connectorReturnStore = null;
 
   onConnectorReturn(): Disposable {
+    return { dispose: () => undefined };
+  }
+
+  onConnectorLink(): Disposable {
+    return { dispose: () => undefined };
+  }
+
+  onConnectorAppLink(): Disposable {
     return { dispose: () => undefined };
   }
 

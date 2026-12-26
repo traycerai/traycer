@@ -13,6 +13,7 @@ export interface GuestFrames {
   readonly isFrameAt: (x: number, y: number) => boolean;
 }
 
+export const GUEST_READING_PLACE_KEY = "traycerReadingPlace";
 export const GUEST_FRAMES_KEY = "traycerGuestFrames";
 
 /** Electron runs a preload with context isolation in this world. */

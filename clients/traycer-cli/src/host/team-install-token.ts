@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
+import type { Output } from "../runner/output";
 import type { Environment } from "../runner/environment";
 import {
   CLI_ERROR_CODES,
@@ -162,10 +163,22 @@ export interface PreparedTeamTokenInstall {
   readonly tokenHash: string;
 }
 
+class TeamInstallMayContinue extends CommandCancelled {}
+
+export function rethrowTeamInstallError(error: unknown, output: Output): never {
+  if (error instanceof TeamInstallMayContinue) {
+    output.humanRequired(
+      "This computer may still join the team. Check the team's Computers list in Traycer before trying again.",
+    );
+  }
+  throw error;
+}
+
+/** True only when this command withdrew its unclaimed token under the lock. */
 async function clearMatchingTeamInstallToken(
   environment: Environment,
   tokenHash: string,
-): Promise<void> {
+): Promise<boolean> {
   const path = hostTeamInstallTokenPath(environment);
   const lock = await acquireInstallLock(
     `${path}.lock`,
@@ -177,7 +190,7 @@ async function clearMatchingTeamInstallToken(
     try {
       staged = JSON.parse(await readFile(path, "utf8"));
     } catch {
-      return;
+      return false;
     }
     if (
       staged !== null &&
@@ -196,9 +209,11 @@ async function clearMatchingTeamInstallToken(
         record === "unknown" ||
         record === attemptKey(tokenHash, staged.environmentId)
       )
-        return;
+        return false;
       await rm(path, { force: true });
+      return true;
     }
+    return false;
   } finally {
     await lock.release();
   }
@@ -262,9 +277,10 @@ const CANCEL_SIGNALS: readonly CancelSignal[] = ["SIGINT", "SIGTERM", "SIGHUP"];
  * any run that fails, and the runner then ends the process by that signal.
  * A signal that lands before the stage is published ends the stage where it
  * is, its lock wait included, and there is then no stage to clear.
- * From then on a signal ends the process as it always did, and the stage
- * stays for the host that is starting. A run cancelled before that step never
- * begins it: `beginCommit` throws, so the abandoned install starts nothing.
+ * During the commit a signal leaves the stage for the starting host. The
+ * receipt wait takes signals again once service changes are complete.
+ * A run cancelled before the commit cannot start the host because
+ * `beginCommit` throws.
  */
 export async function withStagedTeamToken<T>(
   environment: Environment,
@@ -325,10 +341,20 @@ export async function withStagedTeamToken<T>(
       stopListening();
     });
     const result = await Promise.race([running, cancelled]).catch(
-      (error: unknown) => {
+      async (error: unknown) => {
         // A cancelled run goes on until the process ends or `beginCommit`
         // refuses it; either way its end is nobody's answer.
         if (cancel.by !== null) running.catch(() => undefined);
+        else if (error instanceof CommandCancelled) {
+          // The service change finished and the receipt wait was interrupted.
+          // A host holding the lock may already have redeemed the token.
+          staged = false;
+          const withdrawn = await clearMatchingTeamInstallToken(
+            environment,
+            tokenHash,
+          ).catch(() => false);
+          if (!withdrawn) throw new TeamInstallMayContinue(error.signal);
+        }
         throw error;
       },
     );
@@ -370,7 +396,14 @@ const refusedInstallSchema = completedInstallSchema
  */
 export const TEAM_INSTALL_RECEIPT_WAIT_MS = 60_000 + 45_000 + 15_000;
 
-/** Only the host's receipt for this exact attempt settles the wait early. */
+export function teamUseCommand(teamSelector: string): string {
+  const selector = /^[A-Za-z0-9_/-]+$/.test(teamSelector)
+    ? teamSelector
+    : `'${teamSelector.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")}'`;
+  return `traycer host use ${selector}`;
+}
+
+/** Only the host's receipt for this exact attempt confirms enrollment. */
 export async function waitForTeamTokenInstall(
   environment: Environment,
   prepared: PreparedTeamTokenInstall,
@@ -383,6 +416,11 @@ export async function waitForTeamTokenInstall(
   const deadline = Date.now() + timeoutMs;
   const abort = new AbortController();
   const timeout = setTimeout(() => abort.abort(), Math.max(0, timeoutMs));
+  const listeners = CANCEL_SIGNALS.map((signal) => {
+    const onSignal = (): void => abort.abort(new CommandCancelled(signal));
+    process.on(signal, onSignal);
+    return () => process.off(signal, onSignal);
+  });
   try {
     for (;;) {
       try {
@@ -417,15 +455,15 @@ export async function waitForTeamTokenInstall(
         refusal.data.tokenHash === prepared.tokenHash &&
         refusal.data.environmentId === prepared.environmentId
       ) {
-        const selector = /^[A-Za-z0-9_/-]+$/.test(teamSelector)
-          ? teamSelector
-          : `'${teamSelector.replaceAll("'", process.platform === "win32" ? "''" : "'\\''")}'`;
         throw cliError({
           code: CLI_ERROR_CODES.AUTH_REJECTED,
-          message: `This computer is already registered. To give it to the team, run \`traycer host use ${selector}\` on this computer.`,
+          message: `This computer is already registered. To give it to the team, run \`${teamUseCommand(teamSelector)}\` on this computer.`,
           details: null,
           exitCode: 1,
         });
+      }
+      if (abort.signal.reason instanceof CommandCancelled) {
+        throw abort.signal.reason;
       }
       const remaining = deadline - Date.now();
       if (abort.signal.aborted || remaining <= 0) {
@@ -442,6 +480,7 @@ export async function waitForTeamTokenInstall(
       );
     }
   } finally {
+    for (const remove of listeners) remove();
     clearTimeout(timeout);
   }
 }

@@ -16,8 +16,10 @@ import type {
   ChatRequestSettlement,
   ChatRequestStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   requestAnswerMessageId,
@@ -88,9 +90,23 @@ function withScope(children: ReactNode): ReactNode {
   );
 }
 
+/** On a team's computer every member settles as the owner. */
+const BY_MIA = {
+  by: "owner",
+  byName: "Mia Chen",
+  byUserId: "user-mia",
+} as const;
+
 let session: RequestSession;
 
 beforeEach(() => {
+  useAuthStore.setState({
+    profile: {
+      userId: REQUEST_IDS.userId,
+      userName: "Priya",
+      email: "priya@example.com",
+    },
+  });
   vi.useFakeTimers({ now: NOW });
   session = openRequestSession(true);
   mockSession.handle = session.handle;
@@ -100,6 +116,7 @@ afterEach(() => {
   cleanup();
   session.handle.dispose();
   mockSession.handle = null;
+  useAuthStore.setState({ profile: null });
   vi.useRealTimers();
 });
 
@@ -451,6 +468,43 @@ describe("RequestQuestionCard settled", () => {
     },
   );
 
+  it.each([
+    [
+      "the owner answered under a name",
+      { ...answeredUsd, byName: "Mia Chen" },
+      "Answered",
+      " · answered by Mia Chen",
+    ],
+    ["the owner answered under no name", answeredUsd, "You answered", ""],
+    [
+      "was skipped under a name",
+      settlement({ outcome: "skipped", byName: "Mia Chen" }),
+      "Skipped",
+      "",
+    ],
+  ] as const)(
+    "names on the closed line of a bot's conversation who answered: a question %s",
+    (_case, settled, verdict, named) => {
+      seatRequests(session, OWNER_ACCESS, []);
+      render(
+        withScope(
+          <CourierSkinContext value>
+            <RequestQuestionCard
+              askedAt={null}
+              stamp={stampOf("named", CURRENCY, settled)}
+            />
+          </CourierSkinContext>,
+        ),
+      );
+
+      const line = screen.getByRole("button", { expanded: false });
+      expect(within(line).getByText(verdict)).toBeDefined();
+      expect(/ · answered by \D+/.exec(line.textContent)?.[0] ?? "").toBe(
+        named,
+      );
+    },
+  );
+
   it("opens to the frozen card: every option disabled with the answer pressed, 'Answer sent' marked, who gave it, and no way to change it", () => {
     render(
       withScope(
@@ -484,11 +538,17 @@ describe("RequestQuestionCard settled", () => {
   });
 
   it.each([
-    ["owner", "You skipped it."],
-    ["member", "A teammate skipped it."],
+    ["the owner", { by: "owner" }, "You skipped it."],
+    ["a member", { by: "member" }, "A teammate skipped it."],
+    ["a colleague it names", BY_MIA, "Mia Chen skipped it."],
+    [
+      "the viewer, whom it names",
+      { ...BY_MIA, byUserId: REQUEST_IDS.userId },
+      "You skipped it.",
+    ],
   ] as const)(
     "says who skipped a question settled by %s, shows nothing chosen and marks Skipped",
-    (by, sentence) => {
+    (_case, settledBy, sentence) => {
       seatRequests(session, OWNER_ACCESS, []);
       render(
         withScope(
@@ -497,7 +557,7 @@ describe("RequestQuestionCard settled", () => {
             stamp={stampOf(
               "opened",
               CURRENCY,
-              settlement({ outcome: "skipped", by }),
+              settlement({ outcome: "skipped", ...settledBy }),
             )}
           />,
         ),
@@ -514,6 +574,47 @@ describe("RequestQuestionCard settled", () => {
           .getByRole("button", { name: "Skipped" })
           .querySelector(".lucide-check"),
       ).not.toBeNull();
+    },
+  );
+
+  it.each([
+    ["the owner, by role", { by: "owner" }, "Priya skipped it."],
+    [
+      "the owner, by role and id",
+      { by: "owner", byUserId: REQUEST_IDS.userId },
+      "Priya skipped it.",
+    ],
+    [
+      "the reader, by role and id",
+      { by: "member", byUserId: "user-dana" },
+      "You skipped it.",
+    ],
+  ] as const)(
+    "names %s to a member reading another person's chat",
+    (_case, settledBy, sentence) => {
+      useAuthStore.setState({
+        profile: {
+          userId: "user-dana",
+          userName: "Dana",
+          email: "dana@example.com",
+        },
+      });
+      seatRequests(session, VIEWER_ACCESS, []);
+      render(
+        withScope(
+          <RequestQuestionCard
+            askedAt={null}
+            stamp={stampOf(
+              "opened",
+              CURRENCY,
+              settlement({ outcome: "skipped", ...settledBy }),
+            )}
+          />,
+        ),
+      );
+      fireEvent.click(screen.getByRole("button", { expanded: false }));
+
+      expect(screen.getByText(/skipped it\.$/).textContent).toBe(sentence);
     },
   );
 
@@ -609,6 +710,29 @@ describe("RequestQuestionCard settled", () => {
       expect(
         session.sent.filter((frame) => frame.kind === "requestInterruptNow"),
       ).toEqual([expect.objectContaining({ requestId: "queued-owner" })]);
+    });
+
+    it("does not call a colleague's answer the viewer's", () => {
+      const settled = { ...answeredUsd, ...BY_MIA };
+      seatRequests(session, OWNER_ACCESS, [
+        inputRequest("queued-other", CURRENCY, { settlement: settled }),
+      ]);
+      session.handle.store.setState({ runStatus: "running" });
+      render(
+        withScope(
+          <RequestQuestionCard
+            askedAt={null}
+            stamp={stampOf("queued-other", CURRENCY, settled)}
+          />,
+        ),
+      );
+
+      expect(
+        screen.getByText(
+          "The agent gets this when it finishes its current step.",
+        ),
+      ).toBeDefined();
+      expect(screen.queryByText(/Your answer/)).toBeNull();
     });
 
     it("offers a viewer no interrupt", () => {
@@ -784,42 +908,48 @@ describe("RequestQuestionCard settled", () => {
     ).toBeDefined();
   });
 
-  it("tells the person their draft was not sent when a teammate settled first", () => {
-    const request = inputRequest("preempted", CURRENCY, {
-      responders: "members",
-    });
-    seatRequests(session, OWNER_ACCESS, [request]);
-    const { rerender } = render(
-      withScope(
-        <RequestQuestionCard
-          askedAt={null}
-          stamp={stampOf(request.id, CURRENCY, null)}
-        />,
-      ),
-    );
-    fireEvent.click(press("US dollars"));
+  it.each([
+    ["a teammate", { by: "member" }, "A teammate"],
+    ["a colleague it names", BY_MIA, "Mia Chen"],
+  ] as const)(
+    "tells the person their draft was not sent when %s settled first",
+    (_case, settledBy, who) => {
+      const request = inputRequest("preempted", CURRENCY, {
+        responders: "members",
+      });
+      seatRequests(session, OWNER_ACCESS, [request]);
+      const { rerender } = render(
+        withScope(
+          <RequestQuestionCard
+            askedAt={null}
+            stamp={stampOf(request.id, CURRENCY, null)}
+          />,
+        ),
+      );
+      fireEvent.click(press("US dollars"));
 
-    const byTeammate: ChatRequestStamp = stampOf(
-      request.id,
-      CURRENCY,
-      settlement({ by: "member", answers: [] }),
-    );
-    session.callbacks().onRequestFrame({
-      kind: "requestClosed",
-      hasBinaryPayload: false,
-      ...REQUEST_IDS,
-      requestId: request.id,
-    });
-    rerender(
-      withScope(<RequestQuestionCard askedAt={null} stamp={byTeammate} />),
-    );
+      const byTeammate: ChatRequestStamp = stampOf(
+        request.id,
+        CURRENCY,
+        settlement({ ...settledBy, answers: [] }),
+      );
+      session.callbacks().onRequestFrame({
+        kind: "requestClosed",
+        hasBinaryPayload: false,
+        ...REQUEST_IDS,
+        requestId: request.id,
+      });
+      rerender(
+        withScope(<RequestQuestionCard askedAt={null} stamp={byTeammate} />),
+      );
 
-    expect(
-      screen.getByText(
-        "A teammate answered this a moment ago. Your answer was not sent.",
-      ),
-    ).toBeDefined();
-  });
+      expect(
+        screen.getByText(
+          `${who} answered this a moment ago. Your answer was not sent.`,
+        ),
+      ).toBeDefined();
+    },
+  );
 });
 
 const TYPED_NAME = questionInput("Name", [

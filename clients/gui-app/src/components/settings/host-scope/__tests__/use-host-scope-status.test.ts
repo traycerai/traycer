@@ -74,6 +74,7 @@ interface DeriveOverrides {
   readonly overrideClient: HostClient<HostRpcRegistry> | null | undefined;
   readonly hasRequestAuthority: boolean | undefined;
   readonly listsResolved: boolean | undefined;
+  readonly awaitsFirstListing: boolean | undefined;
 }
 
 function derive(overrides: Partial<DeriveOverrides>): HostScopeStatus {
@@ -88,6 +89,7 @@ function derive(overrides: Partial<DeriveOverrides>): HostScopeStatus {
     hasRequestAuthority: overrides.hasRequestAuthority ?? true,
     listsResolved: overrides.listsResolved ?? true,
     listedOffline: false,
+    awaitsFirstListing: overrides.awaitsFirstListing ?? false,
   });
 }
 
@@ -194,6 +196,21 @@ describe("deriveHostScopeStatus", () => {
     // Both have no host. Only one of them is an answer.
     expect(derive({ host: null, listsResolved: false })).toBe("connecting");
     expect(derive({ host: null, listsResolved: true })).toBe("unreachable");
+  });
+
+  it("keeps an absent or unroutable host connecting until the first registry answer", () => {
+    expect(
+      derive({ host: null, listsResolved: true, awaitsFirstListing: true }),
+    ).toBe("connecting");
+    expect(derive({ host: UNROUTABLE, awaitsFirstListing: true })).toBe(
+      "connecting",
+    );
+    expect(
+      derive({ host: null, listsResolved: true, awaitsFirstListing: false }),
+    ).toBe("unreachable");
+    expect(derive({ host: UNROUTABLE, awaitsFirstListing: false })).toBe(
+      "unreachable",
+    );
   });
 
   it("calls an unroutable host unreachable, never connecting", () => {
