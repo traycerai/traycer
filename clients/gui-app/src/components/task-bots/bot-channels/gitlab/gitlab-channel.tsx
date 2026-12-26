@@ -76,15 +76,7 @@ export function GitlabRow(props: GitlabRowProps): ReactNode {
         <PlainRow
           tone="attention"
           text={BOT_CHANNELS_COPY.loadFailed}
-          actions={
-            <ServiceRowButton
-              quiet={false}
-              disabled={channel.reading}
-              onClick={channel.retryRead}
-            >
-              {BOT_CHANNELS_COPY.retry}
-            </ServiceRowButton>
-          }
+          actions={<RetryRead channel={channel} />}
           end={null}
           below={null}
         />
@@ -94,15 +86,13 @@ export function GitlabRow(props: GitlabRowProps): ReactNode {
         <PlainRow tone="plain" text="" actions={null} end={null} below={null} />
       );
     case "attempt":
-      return (
-        <AttemptRow view={view.attempt} environment={channel.environment} />
-      );
+      return <AttemptRow view={view.attempt} channel={channel} />;
     case "refused":
       return (
         <PlainRow
           tone="attention"
           text={view.line}
-          actions={<TryAgain onPress={channel.add} />}
+          actions={<TryAgain channel={channel} onPress={channel.add} />}
           end={
             <CloseButton
               label={COPY.dismiss}
@@ -131,15 +121,22 @@ export function GitlabRow(props: GitlabRowProps): ReactNode {
           text={gitlabFailureLine(view.failure)}
           actions={
             url === null ? (
-              <TryAgain onPress={channel.add} />
+              <TryAgain channel={channel} onPress={channel.add} />
             ) : (
-              <OpenGitlab url={url} />
+              <>
+                <OpenGitlab url={url} />
+                {channel.descriptorUnread ? (
+                  <RetryRead channel={channel} />
+                ) : null}
+              </>
             )
           }
           end={
             <CloseButton
               label={COPY.dismiss}
-              disabled={!removable || writes.holder !== null}
+              disabled={
+                channel.descriptorUnread || !removable || writes.holder !== null
+              }
               onPress={() => void writes.write({ op: "remove" })}
             />
           }
@@ -188,8 +185,28 @@ function PlainRow(
   );
 }
 
-function TryAgain(props: { readonly onPress: (() => void) | null }): ReactNode {
-  const { onPress } = props;
+function RetryRead({
+  channel,
+}: {
+  readonly channel: GitlabChannel;
+}): ReactNode {
+  return (
+    <ServiceRowButton
+      quiet={false}
+      disabled={channel.reading}
+      onClick={channel.retryRead}
+    >
+      {BOT_CHANNELS_COPY.retry}
+    </ServiceRowButton>
+  );
+}
+
+function TryAgain(props: {
+  readonly channel: GitlabChannel;
+  readonly onPress: (() => void) | null;
+}): ReactNode {
+  const { channel, onPress } = props;
+  if (channel.descriptorUnread) return <RetryRead channel={channel} />;
   return (
     <ServiceRowButton
       quiet={false}
@@ -236,13 +253,13 @@ function CloseButton(props: {
 
 function FailedAttemptRow(props: {
   readonly view: ReturnView;
-  readonly environment: string | null;
+  readonly channel: GitlabChannel;
 }): ReactNode {
   const { view } = props;
   const failure = attemptFailure(view, {
     catalogueId: "gitlab",
     name: GITLAB,
-    environment: props.environment,
+    environment: props.channel.environment,
     connectorsUrl: null,
   });
   return (
@@ -262,7 +279,10 @@ function FailedAttemptRow(props: {
               />
             )}
             {failure.retry ? (
-              <TryAgain onPress={returnActions(view).again} />
+              <TryAgain
+                channel={props.channel}
+                onPress={returnActions(view).again}
+              />
             ) : null}
           </>
         )
@@ -304,7 +324,7 @@ function attemptBelow(
 
 function AttemptRow(props: {
   readonly view: ReturnView;
-  readonly environment: string | null;
+  readonly channel: GitlabChannel;
 }): ReactNode {
   const { view } = props;
   const code = useCodeEntry(view);

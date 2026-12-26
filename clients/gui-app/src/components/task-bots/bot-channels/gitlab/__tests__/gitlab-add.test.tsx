@@ -208,6 +208,33 @@ describe("adding a bot to GitLab", () => {
     await waitFor(() => expect(opened).toHaveBeenCalledWith(url));
   });
 
+  it("keeps the failed Add but retries the missing read before offering Add or removal", async () => {
+    const gitlab = server(
+      onGitlab(gitlabBot({ state: "failed", names: [], failure: null })),
+    );
+    gitlab.state.descriptors = [];
+    gitlab.state.descriptorsFailed = ["gitlab"];
+    const user = userEvent.setup();
+    mount(gitlab, EDITABLE);
+    await screen.findByText("GitLab wouldn't add it");
+
+    const dismiss = () =>
+      screen.getByRole("button", { name: CONNECTOR_LIST_COPY.dismiss });
+    const again = { name: CONNECTOR_LIST_COPY.tryAgain };
+    expect(dismiss()).toHaveProperty("disabled", true);
+    expect(screen.queryByRole("button", again)).toBeNull();
+    const reads = opsOf(gitlab, "gitlab.get").length;
+    gitlab.state.descriptors = [GITLAB_EVENTS];
+    gitlab.state.descriptorsFailed = [];
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+
+    await screen.findByRole("button", again);
+    expect(dismiss()).toHaveProperty("disabled", false);
+    expect(opsOf(gitlab, "gitlab.get")).toHaveLength(reads);
+    expect(adds(gitlab)).toEqual([]);
+    expect(opsOf(gitlab, "gitlab.remove")).toEqual([]);
+  });
+
   it("takes a bot that failed off GitLab when dismissed", async () => {
     const gitlab = server(
       onGitlab(gitlabBot({ state: "failed", names: [], failure: null })),
