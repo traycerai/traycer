@@ -2,7 +2,7 @@ import {
   chatViewPersistenceIdentity,
   type ChatTabPersistenceIdentity,
 } from "./chat-tab-persistence-key";
-import type { TranscriptListRow } from "./transcript-list-rows";
+import type { HeldRowStart, TranscriptListRow } from "./transcript-list-rows";
 import type { TranscriptWindow } from "./transcript-window";
 
 interface Seat {
@@ -160,6 +160,7 @@ export function displayedIds(
 }
 
 interface Capture {
+  rowStart?: ((key: string) => HeldRowStart) | null;
   pinned?: readonly string[];
   stream?: object | undefined;
   owner: object;
@@ -224,6 +225,12 @@ export function rememberDrawnScreen(input: Capture): void {
   const captured = captureRows(input, begin, end);
   if (!captured) return;
   const { picture, seats } = captured;
+  // Cutting off earlier messages does not start a new day or a new run.
+  // Save only this edge, never the marks for the entire conversation.
+  if (input.rowStart) {
+    const first = picture[0];
+    picture[0] = { ...first, heldStart: input.rowStart(first.key) };
+  }
   const ids = new Set(picture.map((row) => row.model.id));
   const tailModel = tail ?? picture.at(-1)?.model;
   const key = identity.tileInstanceId;

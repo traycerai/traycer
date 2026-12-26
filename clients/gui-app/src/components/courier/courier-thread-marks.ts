@@ -298,6 +298,9 @@ function rowsAfter(
   keys: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const after = new Set<string>();
+  const first = rows.at(0);
+  if (first?.kind === "hydrated" && first.heldStart?.afterRunEnd)
+    after.add(first.key);
   for (let at = 1; at < rows.length; at += 1) {
     if (keys.has(rows[at - 1].key)) after.add(rows[at].key);
   }
@@ -680,6 +683,15 @@ function walkMessage(
   }
 }
 
+// Keep the break, but let the label age and advance the day walk even
+// when the first row continues the day of a message outside the picture.
+function dayAbove(days: CourierDayWalk, row: HydratedRow, index: number) {
+  const edge = index === 0 ? row.heldStart : undefined;
+  if (edge?.opensDay) days.day = null;
+  const opened = courierDayOpened(days, row.model);
+  return edge?.opensDay === false ? null : opened;
+}
+
 /**
  * Runs and day separators over the rows as the list draws them, in render
  * order. A system row or a placeholder closes a run, and a system row is a run
@@ -746,7 +758,7 @@ export function courierThreadMarks(
     }
     previousMessageId = message.id;
     const floor = walk.days.floor;
-    const opened = courierDayOpened(walk.days, message);
+    const opened = dayAbove(walk.days, row, index);
     if (opened !== null) {
       marks.dayBefore.set(row.key, courierDayLabel(opened, now));
       endRun(walk, marks);

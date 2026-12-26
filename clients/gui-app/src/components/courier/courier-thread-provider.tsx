@@ -3,6 +3,8 @@ import {
   use,
   useEffect,
   useLayoutEffect,
+  useImperativeHandle,
+  type Ref,
   useState,
   useMemo,
   type ReactNode,
@@ -40,7 +42,10 @@ import {
   useCourierGroupChatStore,
 } from "@/stores/courier/courier-group-chat-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
-import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import type {
+  HeldRowStart,
+  TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
 import { DrawnGreetingAtContext } from "@/components/task-bots/drawn-greeting-context";
 
 /** The first known new reply in this showing. */
@@ -109,6 +114,7 @@ export function ChatUnreadScope(props: {
 }
 
 interface ThreadProps {
+  readonly rowStartRef?: Ref<(key: string) => HeldRowStart>;
   readonly rows: readonly TranscriptListRow[];
   readonly closedOver?: ReadonlyMap<string, string>;
   readonly chatId: string;
@@ -178,6 +184,14 @@ function ThreadMarks(props: ThreadProps) {
     [answer, builtMarks, rows, closedOver],
   );
   const marks = useStableValue(withUnread, sameCourierThreadMarks);
+  useImperativeHandle(
+    props.rowStartRef,
+    () => (key: string) => ({
+      opensDay: marks.dayBefore.has(key),
+      afterRunEnd: marks.afterRunEnd.has(key),
+    }),
+    [marks],
+  );
   useReportUnreadLine(
     unseen,
     marks,

@@ -152,7 +152,22 @@ function draw(
       streamed.add(id);
     } else updated.push(row);
   }
+  restoreRowStart(screen, updated);
   return [...updated, ...asRows(appended)];
+}
+
+// A live send or running reply gets a fresh model even while the screen
+// is held. Its replacement can inherit the edge only under the same key.
+function restoreRowStart(screen: DrawnScreen, updated: TranscriptListRow[]) {
+  const saved = screen.rows[0];
+  const first = updated.at(0);
+  if (
+    saved.heldStart &&
+    first?.kind === "hydrated" &&
+    first !== saved &&
+    first.key === saved.key
+  )
+    updated[0] = { ...first, heldStart: saved.heldStart };
 }
 
 function asRows(
