@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
 // A task's bots in 3D, beside the Bots panel it mirrors, over the Bots panel
 // fixture's task: two live bots with workers under them and under a thread,
@@ -73,12 +73,17 @@ test("a selected bot's lanes grow and its workers are listed, archived ones behi
   const all = await workers.getByTestId("bots-depth-worker").count();
   expect(all).toBeGreaterThan(0);
 
-  await lane(page, RELEASE_BOT).getByTestId("bots-depth-archived").click();
+  // By coordinates: the block must take the press where it is drawn.
+  const block = await centreOf(
+    lane(page, RELEASE_BOT).getByTestId("bots-depth-archived"),
+  );
+  await page.mouse.click(block.x, block.y);
   await expect(
     workers.getByRole("button", { name: /^Archived/ }),
   ).toHaveAttribute("aria-pressed", "true");
-  await expect
-    .poll(() => workers.getByTestId("bots-depth-worker").count())
-    .toBeLessThan(all);
+  // The bot's one archived worker, and none of its live ones.
+  await expect(workers.getByTestId("bots-depth-worker")).toHaveText([
+    /Release notes first draft/,
+  ]);
   await page.screenshot({ path: testInfo.outputPath("c-archived.png") });
 });

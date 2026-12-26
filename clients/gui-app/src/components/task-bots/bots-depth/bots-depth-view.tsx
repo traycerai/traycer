@@ -44,6 +44,7 @@ import {
   rowTree,
   sideFaceMatrix,
   SLAB_DEPTH,
+  THREAD_INDENT_LEVELS,
   THREAD_LEVEL_INDENT,
   topFaceMatrix,
   workerStateOf,
@@ -342,7 +343,8 @@ function FrontRow(props: {
   readonly onSelect: () => void;
 }): ReactNode {
   const { row } = props;
-  const elbowLeft = 19 + (row.level - 1) * THREAD_LEVEL_INDENT;
+  const elbowLeft =
+    19 + (Math.min(row.level, THREAD_INDENT_LEVELS) - 1) * THREAD_LEVEL_INDENT;
   return (
     <>
       {row.elbowFrom === null ? null : (

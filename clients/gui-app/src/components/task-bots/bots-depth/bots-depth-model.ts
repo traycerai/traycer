@@ -28,6 +28,12 @@ const THREAD_ROW_HEIGHT = 28;
 const FRONT_FOOT = 8;
 /** One level of a bot's thread tree, as the panel indents it. */
 export const THREAD_LEVEL_INDENT = 27;
+/**
+ * The deepest level a thread is indented to, as the desktop panel stops at:
+ * a thread started further down stands at this level, so its name keeps its
+ * room on the front face.
+ */
+export const THREAD_INDENT_LEVELS = 4;
 
 /** How thick the list itself is, before any worker. */
 export const SLAB_DEPTH = 10;
