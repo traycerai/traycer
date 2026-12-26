@@ -6,7 +6,8 @@ import type {
 } from "@traycer-clients/shared/host-client/skills-request";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import { ActivityTab } from "@/components/settings/skill-store/activity-tab";
+import { HistoryTab } from "@/components/settings/skill-store/history-tab";
+import type { DeletedSkillsView } from "@/components/settings/skill-store/skill-list-model";
 import { useHostBinding } from "@/lib/host";
 import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import { TestRouterProvider } from "../with-test-router";
@@ -20,27 +21,28 @@ import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
- * THE ACTIVITY TABLE AT A WIDE AND A NARROW WIDTH, in real Chrome.
+ * THE HISTORY TABLE AT A WIDE AND A NARROW WIDTH, in real Chrome.
  *
- * The real `ActivityTab` over two changes and two pull requests, some by a bot
- * with a very long name, a repository's own update, whose words are long, and a
- * declined removal, which opens nothing, and an accepted change from someone
- * other than the admin, whose name follows the decision. The newest change came
- * after the seen moment, so both headings show. Whether the columns sit under
- * their heads, a row stacks and nothing runs over, or a heading stays over its
- * rows, is layout, which jsdom does not do.
- * `?width=<px>` is the tab's width, `?seen=all` has nothing new to the person,
- * `?extra=<n>` adds n changes on each side of the seen moment, and
- * `?height=<px>` puts the tab in a pane of that height, which scrolls as the
- * Settings window's does, and `?window` puts it on that window's surface.
+ * The real `HistoryTab` over changes and two pull requests, some by a bot with a
+ * very long name, a repository's own update, whose words are long, a declined
+ * deletion, which opens nothing, an accepted change from someone other than the
+ * admin, whose name follows the decision, and a deleted skill, with its Restore.
+ * The newest change came after the seen moment, so it has a dot. Whether the
+ * columns sit under their heads, a row stacks and nothing runs over, or a
+ * heading stays over its rows, is layout, which jsdom does not do.
+ * `?width=<px>` is the tab's width, `?extra=<n>` adds n changes to today and as
+ * many to yesterday, and `?height=<px>` puts the tab in a pane of that height,
+ * which scrolls as the Settings window's does.
  *
  * SIGN-IN IS FAKED, because this page is about layout: the window's real
  * `AuthService` is signed in with a token the fixture's runner host accepts,
- * and the runner host answers the Activity read itself.
+ * and the runner host answers the read of what happened itself.
  */
 
-const NOW = Date.now();
+// Noon, so that what happened minutes ago is still of today.
+const NOW = new Date().setHours(12, 0, 0, 0);
 const MINUTE = 60_000;
+const DAY = 24 * 60;
 const SIGN_IN_TOKEN = "skill-activity-narrow-token";
 const VIEWER_ID = "user-viewer";
 const LONG_BOT_NAME =
@@ -55,8 +57,14 @@ const PARAMS = new URLSearchParams(window.location.search);
 const WIDTH_PX = Number(PARAMS.get("width"));
 const HEIGHT_PX = Number(PARAMS.get("height"));
 const EXTRA = Number(PARAMS.get("extra"));
-const IN_WINDOW = PARAMS.has("window");
-const SEEN_UP_TO = NOW - (PARAMS.has("seen") ? 0 : 30 * MINUTE);
+
+const DANA = {
+  person: "Dana",
+  avatarUrl: null,
+  bot: null,
+  source: null,
+  agent: null,
+};
 
 const BOT = {
   person: null,
@@ -89,13 +97,13 @@ function edited(skillId: string, minutes: number) {
 
 const EXTRA_SKILLS = Array.from({ length: EXTRA }, (_, index) => [
   edited(`new-skill-${String(index)}`, 6 + index / 4),
-  edited(`earlier-skill-${String(index)}`, 150 + index),
+  edited(`earlier-skill-${String(index)}`, DAY + index),
 ]).flat();
 
 /** The `activity` answer, as the server sends it. */
 const ACTIVITY = {
   readAt: NOW,
-  seenUpTo: SEEN_UP_TO,
+  seenUpTo: NOW - 30 * MINUTE,
   skills: [
     ...EXTRA_SKILLS,
     {
@@ -119,13 +127,7 @@ const ACTIVITY = {
           before: null,
           at: NOW - 120 * MINUTE,
           change: { kind: "created" },
-          by: {
-            person: "Dana",
-            avatarUrl: null,
-            bot: null,
-            source: null,
-            agent: null,
-          },
+          by: DANA,
           mine: false,
           told: false,
         },
@@ -154,6 +156,24 @@ const ACTIVITY = {
         },
       ],
     },
+    {
+      skillId: "retired-checklist",
+      name: "retired-checklist",
+      owner: { kind: "team", name: "Acme" },
+      now: null,
+      places: [{ kind: "environment" }],
+      changes: [
+        {
+          version: null,
+          before: "retired-v1",
+          at: NOW - 140 * MINUTE,
+          change: { kind: "removed" },
+          by: DANA,
+          mine: false,
+          told: false,
+        },
+      ],
+    },
   ],
   decisions: [
     {
@@ -166,13 +186,7 @@ const ACTIVITY = {
       owner: { kind: "team", name: "Acme" },
       before: "old-runbook-v1",
       version: null,
-      by: {
-        person: "Dana",
-        avatarUrl: null,
-        bot: null,
-        source: null,
-        agent: null,
-      },
+      by: DANA,
       askedBy: BOT,
       mine: false,
     },
@@ -186,13 +200,7 @@ const ACTIVITY = {
       owner: { kind: "team", name: "Acme" },
       before: "on-call-guide-v1",
       version: "on-call-guide-v2",
-      by: {
-        person: "Dana",
-        avatarUrl: null,
-        bot: null,
-        source: null,
-        agent: null,
-      },
+      by: DANA,
       askedBy: {
         person: "Mo Member",
         avatarUrl: null,
@@ -232,6 +240,23 @@ const ACTIVITY = {
   ],
 };
 
+/** The deleted skill, which can be restored. */
+const DELETED: DeletedSkillsView = {
+  rows: [
+    {
+      skill: {
+        skillId: "retired-checklist",
+        name: "retired-checklist",
+        deleted: { version: "retired-gone", by: DANA, at: NOW - 140 * MINUTE },
+        restore: "retired-v1",
+      },
+      restore: "retired-v1",
+      waiting: false,
+    },
+  ],
+  failed: false,
+};
+
 const baseUser = createAuthenticatedUserFixture(undefined);
 const fixtureUser = createAuthenticatedUserFixture({
   user: { ...baseUser.user, id: VIEWER_ID },
@@ -245,8 +270,8 @@ function answered(body: object): Promise<SkillsRequestResult> {
   });
 }
 
-/** A runner host that accepts the fixture's sign-in and serves Activity. */
-class ActivityRunnerHost extends MockRunnerHost {
+/** A runner host that accepts the fixture's sign-in and serves what happened. */
+class HistoryRunnerHost extends MockRunnerHost {
   override validateAuthTokenIdentity(bearer: string) {
     return Promise.resolve(
       bearer === SIGN_IN_TOKEN
@@ -266,7 +291,7 @@ class ActivityRunnerHost extends MockRunnerHost {
   }
 }
 
-const runnerHost = new ActivityRunnerHost({
+const runnerHost = new HistoryRunnerHost({
   signInUrl: "http://127.0.0.1:9/sign-in",
   authnBaseUrl: "http://127.0.0.1:9",
   localHost: null,
@@ -285,7 +310,7 @@ function noop(): void {
   // The table is only looked at.
 }
 
-function SignedInActivity(): ReactNode {
+function SignedInHistory(): ReactNode {
   const auth = useHostBinding()?.auth ?? null;
   const started = useRef(false);
   useEffect(() => {
@@ -307,9 +332,6 @@ function SignedInActivity(): ReactNode {
   const scrolls = HEIGHT_PX > 0;
   return (
     <div
-      // As the Settings window's frame: the app's stylesheet paints it with the
-      // surface every dialog has, over its own `bg-background`.
-      data-slot={IN_WINDOW ? "dialog-content" : undefined}
       data-settings-panel-pane={scrolls ? "" : undefined}
       style={{
         width: WIDTH_PX,
@@ -318,7 +340,13 @@ function SignedInActivity(): ReactNode {
       }}
       className="bg-background text-foreground"
     >
-      <ActivityTab environment={ENVIRONMENT} rows={[]} onOpen={noop} />
+      <HistoryTab
+        environment={ENVIRONMENT}
+        rows={[]}
+        deleted={DELETED}
+        onRetryDeleted={noop}
+        onOpen={noop}
+      />
     </div>
   );
 }
@@ -341,7 +369,7 @@ export function Page(): ReactNode {
         runnerHost={runnerHost}
         messengerFactory={messengerFactory}
       >
-        <SignedInActivity />
+        <SignedInHistory />
       </FixtureProviders>
     </TestRouterProvider>
   );

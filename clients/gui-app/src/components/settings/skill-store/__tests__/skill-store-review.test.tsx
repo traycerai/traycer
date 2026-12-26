@@ -9,12 +9,16 @@ import {
   byBot,
   bySource,
   byPerson,
+  cellsOf,
   diffLines,
+  findListRow,
   findNotice,
   listedSkill,
   minutesAgo,
   mountSkillsPage,
+  needsApprovalRowButton,
   needsApprovalRowButtons,
+  needsApprovalRowOf,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -201,7 +205,7 @@ describe("the review of a change", () => {
     expect(within(review).queryByTestId("diff-patch")).toBeNull();
   });
 
-  it("says in one line that a waiting removal removes the skill, and shows its files as removed", async () => {
+  it("says in one line that a waiting deletion deletes the skill, and shows its files as removed", async () => {
     const shell = shellWaiting(
       [waitingChange({ version: "w1", name: "notes", gone: true })],
       {},
@@ -216,8 +220,8 @@ describe("the review of a change", () => {
 
     const review = await openReview(user);
 
-    expect(within(review).getByText("Removal from Scribe")).toBeTruthy();
-    expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
+    expect(within(review).getByText("Deletion from Scribe")).toBeTruthy();
+    expect(await within(review).findByText("Deletes this skill.")).toBeTruthy();
     await waitFor(() => {
       expect(diffLines().removed).toContain("old line");
     });
@@ -345,7 +349,7 @@ describe("the review of a change", () => {
         expect(await within(header).findByText("Only Scribe")).toBeTruthy();
         expect(within(header).queryByText("All of Acme")).toBeNull();
         expect(
-          await within(review).findByText("Removes this skill."),
+          await within(review).findByText("Deletes this skill."),
         ).toBeTruthy();
       });
     });
@@ -416,18 +420,18 @@ describe("the notes before a decision", () => {
   it.each([
     {
       made: { kind: "team", name: "Acme" } as const,
-      line: "Removed on Acme's computers. Declining restores it there.",
+      line: "Deleted on Acme's computers. Declining restores it there.",
     },
     {
       made: { kind: "user", name: "Dana" } as const,
-      line: "Removed on Dana's own computers. Declining restores it there.",
+      line: "Deleted on Dana's own computers. Declining restores it there.",
     },
     {
       made: { kind: "team", name: null } as const,
-      line: "Removed on other computers. Declining restores it there.",
+      line: "Deleted on other computers. Declining restores it there.",
     },
   ])(
-    "says where a removal not held back already took the skill away: $line",
+    "says where a deletion not held back already took the skill away: $line",
     async ({ made, line }) => {
       const shell = shellWaiting(
         [
@@ -450,7 +454,7 @@ describe("the notes before a decision", () => {
     },
   );
 
-  it("says nothing of a removal or of use where a supervised skill's removal waits", async () => {
+  it("says nothing of a deletion or of use where a supervised skill's deletion waits", async () => {
     const shell = shellWaiting(
       [waitingChange({ version: "w1", name: "notes", gone: true })],
       { mode: "supervised" },
@@ -460,8 +464,8 @@ describe("the notes before a decision", () => {
 
     const review = await openReview(user);
 
-    expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
-    expect(within(review).queryByText(/Removed on/)).toBeNull();
+    expect(await within(review).findByText("Deletes this skill.")).toBeTruthy();
+    expect(within(review).queryByText(/Deleted on/)).toBeNull();
     expect(within(review).queryByText(/Already in use/)).toBeNull();
   });
 
@@ -562,15 +566,15 @@ describe("deciding", () => {
       expect(screen.getByText("Nothing waits.")).toBeTruthy();
     });
     expect(screen.queryByRole("dialog")).toBeNull();
-    await openPageTab("Skills");
-    const row = await screen.findByRole("button", { name: /^notes/ });
-    expect(within(row).getByText("now")).toBeTruthy();
+    await openPageTab("Shared");
+    const row = await findListRow("notes");
+    expect(within(row).queryByText("A change is waiting.")).toBeNull();
     expect(
       screen.queryByText("This changed while you were looking."),
     ).toBeNull();
   });
 
-  it("declines both by naming the shared version, and leaves the row's age as it was", async () => {
+  it("declines both by naming the shared version, and leaves nothing waiting on the row", async () => {
     const shell = shellWaiting(twoChanges(), { mode: "supervised" });
     shell.onWrite = () => {
       shell.skills = [skillWith([], { mode: "supervised" })];
@@ -604,9 +608,9 @@ describe("deciding", () => {
     await waitFor(() => {
       expect(screen.getByText("Nothing waits.")).toBeTruthy();
     });
-    await openPageTab("Skills");
-    const row = await screen.findByRole("button", { name: /^notes/ });
-    expect(within(row).getByText("10m")).toBeTruthy();
+    await openPageTab("Shared");
+    const row = await findListRow("notes");
+    expect(within(row).queryByText("A change is waiting.")).toBeNull();
   });
 
   it("declines a new skill that was never shared by saying it is gone", async () => {
@@ -1037,7 +1041,7 @@ describe("deciding", () => {
 });
 
 describe("an update from the repository a skill was imported from", () => {
-  it("reads the repository as who asked in the strip and review, without saying the change is in use", async () => {
+  it("reads the repository as who asked in its row and review, without saying the change is in use", async () => {
     const shell = shellWaiting(
       [
         waitingChange({
@@ -1050,10 +1054,17 @@ describe("an update from the repository a skill was imported from", () => {
     );
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
-    const strip = await openNeedsApproval();
-    expect(strip.textContent).toMatch(/acme\/skills\s·\s/);
+    const table = await openNeedsApproval();
+    expect(cellsOf(needsApprovalRowOf(table, "notes"))).toEqual([
+      "",
+      "notes",
+      "Update",
+      "acme/skills",
+      "All of Acme",
+      "30m",
+    ]);
 
-    await user.click(needsApprovalRowButtons(strip, false)[0]);
+    await user.click(needsApprovalRowButton(table, "notes", false));
 
     await screen.findByText(/^Update from acme\/skills/);
     expect(screen.queryByText(/Already in use/)).toBeNull();

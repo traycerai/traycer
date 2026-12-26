@@ -21,7 +21,7 @@ export interface SkillSeenMove {
 /**
  * The control that moves the seen moment: the bell's line, a waiting row's
  * tick or the row itself, its header's Mark all read or Clear, or the
- * Activity tab.
+ * History tab.
  * Each shows only its own moves as on their way.
  */
 export type SkillSeenFrom =
@@ -33,7 +33,7 @@ export type SkillSeenFrom =
 
 /**
  * Moves the person's seen moment, then reads again what is new after it, so
- * the bell's line and the Activity tab's dot go wherever this window shows
+ * the bell's line and the History tab's dot go wherever this window shows
  * them, and on the person's other devices at their next read. A failed move
  * says so, and what was new stays new until the person looks again.
  */

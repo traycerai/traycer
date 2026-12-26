@@ -6,18 +6,21 @@ import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import { writableRepository } from "./skill-repository-world";
 import {
   ADMINS_ONLY,
+  FROM_FOLLOWED,
+  NEW_SKILL,
   NO_ANSWER,
-  PROPOSING_OPTION,
+  PROPOSING,
+  agentsBlock,
+  builtInSwitch,
   button,
   changesAsked,
   choose,
   drawn,
   isDisabled,
   isOn,
-  newSkillsBlock,
   onHover,
   openFolderField,
-  openSettings,
+  openSources,
   queryChangeFolder,
   querySelect,
   select,
@@ -35,7 +38,7 @@ import {
   needsApprovalRowButton,
   openNeedsApproval,
   openPageTab,
-  openSettingsTab,
+  openSourcesTab,
   traycerSkill,
   unmountSkillsPage,
   waitingChange,
@@ -43,8 +46,9 @@ import {
 
 afterEach(unmountSkillsPage);
 
-const WHAT_OFF_DOES = "Off: agents get no skill tools, only Traycer's skills.";
-const SKILLS_ARE_OFF = "Skills are off. Agents get only Traycer's skills.";
+const WHAT_OFF_DOES =
+  "Off: agents get only Traycer's skills, and can't add or change any.";
+const SKILLS_ARE_OFF = "Agents get only Traycer's skills right now.";
 const SKILLS_UNREAD = "Couldn't read Acme's skills.";
 const REPOSITORIES_UNREAD = "Couldn't read Acme's repositories.";
 
@@ -61,34 +65,31 @@ async function pressSwitch(user: UserEvent, on: boolean): Promise<void> {
   });
 }
 
-describe("the Skills switch", () => {
-  it("locks everything under it while off, says so on every other tab, and turns skills on again as they were", async () => {
+describe("the switch for the environment's skills", () => {
+  it("takes how a new skill starts away and locks GitHub's part while off, but not Traycer's, whose skills agents still use, says so on the tabs it bears on, and turns skills on again as they were", async () => {
     const shell = shellRaisingIn("team/skills");
     shell.followedSkillsPropose = true;
-    await openSettings(shell, "admin");
+    await openSources(shell, "admin");
     const user = userEvent.setup();
-    const underTheSwitch = (): HTMLElement[] => [
-      select("Made here"),
-      button("Change the folder"),
-      select("From a followed repository"),
-      button("Show Traycer's skills"),
-      button("Leave it off"),
+    const gitHubs = (): HTMLElement[] => [
+      select(FROM_FOLLOWED),
       button("More actions for acme/skills"),
     ];
+    const traycers = (): HTMLElement[] => [button("0 skills"), builtInSwitch()];
     expect(isOn(skillsSwitch())).toBe(true);
     expect(screen.getByText(WHAT_OFF_DOES)).toBeTruthy();
-    expect(underTheSwitch().filter(isLocked)).toEqual([]);
+    expect(gitHubs().filter(isLocked)).toEqual([]);
     expect(document.body.textContent).not.toMatch(/environment/i);
 
     await pressSwitch(user, false);
 
     expect(shell.skillsOn).toBe(false);
-    expect(underTheSwitch().filter((control) => !isLocked(control))).toEqual(
-      [],
-    );
-    expect(isLocked(skillsSwitch())).toBe(false);
+    expect(gitHubs().map(isLocked)).toEqual([true, true]);
+    expect([skillsSwitch(), ...traycers()].filter(isLocked)).toEqual([]);
+    expect(querySelect(NEW_SKILL)).toBeNull();
+    expect(queryChangeFolder()).toBeNull();
     expect(screen.queryByText(SKILLS_ARE_OFF)).toBeNull();
-    for (const tab of [/^Skills/, /^Needs approval/, /^Activity/, /^Deleted/]) {
+    for (const tab of [/^Shared/, /^Needs approval/, /^History/]) {
       await user.click(screen.getByRole("tab", { name: tab }));
       expect(screen.getByText(SKILLS_ARE_OFF)).toBeTruthy();
       expect(button("Turn on")).toBeTruthy();
@@ -98,12 +99,12 @@ describe("the Skills switch", () => {
     await waitFor(() => {
       expect(screen.queryByText(SKILLS_ARE_OFF)).toBeNull();
     });
-    await openSettingsTab();
+    await openSourcesTab();
     expect(isOn(skillsSwitch())).toBe(true);
-    expect(underTheSwitch().filter(isLocked)).toEqual([]);
-    expect(modeValue(select("Made here"))).toBe("Pull request in acme/skills");
-    expect(within(newSkillsBlock()).getByText("team/skills/")).toBeTruthy();
-    expect(modeValue(select("From a followed repository"))).toBe(
+    expect(gitHubs().filter(isLocked)).toEqual([]);
+    expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
+    expect(within(agentsBlock()).getByText("team/skills/")).toBeTruthy();
+    expect(modeValue(select(FROM_FOLLOWED))).toBe(
       "Auto-update, agents propose",
     );
 
@@ -174,15 +175,15 @@ describe("the Skills switch", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await screen.findByText(SKILLS_ARE_OFF);
-    const deleted = screen.getByRole("tab", { name: /^Deleted/ });
-    await user.click(deleted);
+    const history = screen.getByRole("tab", { name: /^History/ });
+    await user.click(history);
 
     await user.click(button("Turn on"));
 
     await waitFor(() => {
       expect(screen.queryByText(SKILLS_ARE_OFF)).toBeNull();
     });
-    expect(document.activeElement).toBe(deleted);
+    expect(document.activeElement).toBe(history);
   });
 
   it.each([
@@ -199,7 +200,7 @@ describe("the Skills switch", () => {
       expect(screen.queryByText(SKILLS_ARE_OFF) === null).toBe(on);
       expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
 
-      await openSettingsTab();
+      await openSourcesTab();
 
       expect(isOn(skillsSwitch())).toBe(on);
       expect(isDisabled(skillsSwitch())).toBe(true);
@@ -208,14 +209,14 @@ describe("the Skills switch", () => {
   );
 });
 
-describe("a read that failed on the Settings tab", () => {
+describe("a read that failed on the Sources tab", () => {
   /** The line stays with its Retry, marked as busy, and the keyboard is where it will not go with them. */
   function expectRepositoriesReadAgain(): void {
     const line = screen.getByText(REPOSITORIES_UNREAD);
     expect(line.closest("[aria-busy=true]")).toBeTruthy();
     expect(isDisabled(button("Retry"))).toBe(false);
     expect(document.activeElement).toBe(
-      screen.getByRole("tab", { name: "Settings" }),
+      screen.getByRole("tab", { name: "Sources" }),
     );
   }
 
@@ -223,20 +224,20 @@ describe("a read that failed on the Settings tab", () => {
     const shell = shellRaisingIn(null);
     shell.failing.set("list", NO_ANSWER);
     mountSkillsPage(shell, "team", "admin");
-    await openPageTab("Settings");
+    await openPageTab("Sources");
     const user = userEvent.setup();
 
     expect(await screen.findByText(SKILLS_UNREAD)).toBeTruthy();
-    expect(screen.queryByRole("switch", { name: "Skills" })).toBeNull();
-    expect(querySelect("Made here")).toBeNull();
+    expect(
+      screen.queryByRole("switch", { name: "Agents use these skills" }),
+    ).toBeNull();
+    expect(querySelect(NEW_SKILL)).toBeNull();
 
     shell.failing.delete("list");
     await user.click(button("Retry"));
 
     await waitFor(() => {
-      expect(modeValue(select("Made here"))).toBe(
-        "Pull request in acme/skills",
-      );
+      expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
     });
   });
 
@@ -244,19 +245,19 @@ describe("a read that failed on the Settings tab", () => {
     const shell = shellRaisingIn(null);
     shell.failing.set("repository/list", NO_ANSWER);
     mountSkillsPage(shell, "team", "admin");
-    await openPageTab("Settings");
+    await openPageTab("Sources");
     const user = userEvent.setup();
 
     expect(await screen.findByText(REPOSITORIES_UNREAD)).toBeTruthy();
     expect(screen.queryByText(SKILLS_UNREAD)).toBeNull();
     expect(skillsSwitch()).toBeTruthy();
-    expect(button("Leave it off")).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "New skills" })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Repositories" })).toBeNull();
+    expect(builtInSwitch()).toBeTruthy();
+    expect(querySelect(NEW_SKILL)).toBeNull();
+    expect(screen.queryByRole("heading", { name: "GitHub" })).toBeNull();
     // Both work without them.
     await pressSwitch(user, false);
     await pressSwitch(user, true);
-    await user.click(button("Leave it off"));
+    await user.click(builtInSwitch());
     await waitFor(() => {
       expect(shell.laterTraycerSkillsOn).toBe(false);
     });
@@ -274,15 +275,12 @@ describe("a read that failed on the Settings tab", () => {
     release();
 
     await waitFor(() => {
-      expect(modeValue(select("Made here"))).toBe(
-        "Pull request in acme/skills",
-      );
+      expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
     });
-    expect(screen.getByRole("heading", { name: "New skills" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "GitHub" })).toBeTruthy();
     expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
     expect(document.activeElement).toBe(
-      screen.getByRole("tab", { name: "Settings" }),
+      screen.getByRole("tab", { name: "Sources" }),
     );
   });
 
@@ -291,16 +289,14 @@ describe("a read that failed on the Settings tab", () => {
     shell.failing.set("list", NO_ANSWER);
     shell.failing.set("repository/list", NO_ANSWER);
     const { harness } = mountSkillsPage(shell, "team", "admin");
-    await openPageTab("Settings");
+    await openPageTab("Sources");
     const user = userEvent.setup();
     expect(await screen.findByText(SKILLS_UNREAD)).toBeTruthy();
 
     shell.failing.clear();
     await user.click(button("Retry"));
     await waitFor(() => {
-      expect(modeValue(select("Made here"))).toBe(
-        "Pull request in acme/skills",
-      );
+      expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
     });
 
     // Both fail again, now with the tab drawn.
@@ -322,7 +318,7 @@ describe("a read that failed on the Settings tab", () => {
 
   it("keeps everything drawn under the new line when the repositories fail later", async () => {
     const shell = shellRaisingIn(null);
-    const { harness } = await openSettings(shell, "admin");
+    const { harness } = await openSources(shell, "admin");
     const user = userEvent.setup();
 
     shell.failing.set("repository/list", NO_ANSWER);
@@ -334,9 +330,8 @@ describe("a read that failed on the Settings tab", () => {
       line.compareDocumentPosition(skillsSwitch()) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    expect(modeValue(select("Made here"))).toBe("Pull request in acme/skills");
-    expect(screen.getByRole("heading", { name: "New skills" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
+    expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
+    expect(screen.getByRole("heading", { name: "GitHub" })).toBeTruthy();
 
     shell.failing.clear();
     const release = shell.hold("repository/list");
@@ -346,7 +341,7 @@ describe("a read that failed on the Settings tab", () => {
       expect(shell.callsTo("repository/list").length).toBeGreaterThan(reads);
     });
     expectRepositoriesReadAgain();
-    expect(screen.getByRole("heading", { name: "Repositories" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "GitHub" })).toBeTruthy();
     release();
     await waitFor(() => {
       expect(screen.queryByText(REPOSITORIES_UNREAD)).toBeNull();
@@ -354,7 +349,7 @@ describe("a read that failed on the Settings tab", () => {
   });
 });
 
-describe("the keyboard on the Settings tab", () => {
+describe("the keyboard on the Sources tab", () => {
   it.each([
     {
       control: "the switch",
@@ -363,23 +358,22 @@ describe("the keyboard on the Settings tab", () => {
       at: skillsSwitch,
     },
     {
-      control: "what happens when Traycer adds a skill",
+      control: "new built-in skills",
       route: "later-traycer-skills" as const,
-      use: (user: UserEvent) => user.click(button("Leave it off")),
-      at: () => button("Leave it off"),
+      use: (user: UserEvent) => user.click(builtInSwitch()),
+      at: builtInSwitch,
     },
     {
-      control: "Made here",
+      control: NEW_SKILL,
       route: "new-skills" as const,
-      use: (user: UserEvent) => choose(user, "Made here", "Wait for approval"),
-      at: () => select("Made here"),
+      use: (user: UserEvent) => choose(user, NEW_SKILL, "Supervised"),
+      at: () => select(NEW_SKILL),
     },
     {
-      control: "From a followed repository",
+      control: FROM_FOLLOWED,
       route: "new-skills" as const,
-      use: (user: UserEvent) =>
-        choose(user, "From a followed repository", PROPOSING_OPTION),
-      at: () => select("From a followed repository"),
+      use: (user: UserEvent) => choose(user, FROM_FOLLOWED, PROPOSING),
+      at: () => select(FROM_FOLLOWED),
     },
   ])(
     "stays on $control while it saves and after, with no setting off meanwhile",
@@ -387,7 +381,7 @@ describe("the keyboard on the Settings tab", () => {
       const shell = new SkillStoreShell();
       shell.repositories = [writableRepository()];
       const release = shell.hold(route);
-      const { harness } = await openSettings(shell, "admin");
+      const { harness } = await openSources(shell, "admin");
       const user = userEvent.setup();
 
       await use(user);
@@ -399,10 +393,9 @@ describe("the keyboard on the Settings tab", () => {
       expect(
         [
           skillsSwitch(),
-          select("Made here"),
-          select("From a followed repository"),
-          button("Turn it on"),
-          button("Leave it off"),
+          select(NEW_SKILL),
+          select(FROM_FOLLOWED),
+          builtInSwitch(),
         ].filter(isDisabled),
       ).toEqual([]);
 
@@ -418,7 +411,7 @@ describe("the keyboard on the Settings tab", () => {
   it("stays in the folder field while it saves, then goes back to Change", async () => {
     const shell = shellRaisingIn(null);
     const release = shell.hold("new-skills");
-    await openSettings(shell, "admin");
+    await openSources(shell, "admin");
     const user = userEvent.setup();
     const field = await openFolderField(user);
     await typeFolder(user, "ops");
@@ -438,7 +431,7 @@ describe("the keyboard on the Settings tab", () => {
   it("leaves the keyboard where the person went while the folder was saved", async () => {
     const shell = shellRaisingIn(null);
     const release = shell.hold("new-skills");
-    await openSettings(shell, "admin");
+    await openSources(shell, "admin");
     const user = userEvent.setup();
     await openFolderField(user);
     await typeFolder(user, "ops");
@@ -448,19 +441,20 @@ describe("the keyboard on the Settings tab", () => {
     });
 
     await user.tab();
-    expect(document.activeElement).toBe(select("From a followed repository"));
+    const next = button("More actions for acme/skills");
+    expect(document.activeElement).toBe(next);
     release();
 
     await waitFor(() => {
       expect(queryChangeFolder()).toBeTruthy();
     });
     await drawn();
-    expect(document.activeElement).toBe(select("From a followed repository"));
+    expect(document.activeElement).toBe(next);
   });
 });
 
-describe("Traycer's skills on the Settings tab", () => {
-  it("say how many are on here, and Show lists them alone", async () => {
+describe("Traycer's skills on the Sources tab", () => {
+  it("say how many there are and are on, and the count lists them alone, also those that are off", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [listedSkill({ skillId: "notes" })];
     shell.traycerSkills = [
@@ -471,21 +465,30 @@ describe("Traycer's skills on the Settings tab", () => {
         off: { by: "Dana", at: minutesAgo(5) },
       }),
     ];
-    await openSettings(shell, "admin");
+    await openSources(shell, "admin");
     const user = userEvent.setup();
+    const block = within(screen.getByTestId("skill-sources-traycer"));
     expect(
-      screen.getByRole("heading", { name: /^Traycer's skills/ }).textContent,
-    ).toMatch(/^Traycer's skills2 on ·\s*Show$/);
+      block.getByText(
+        /· 2 on · Agents use a new one as soon as the app brings it\./,
+      ),
+    ).toBeTruthy();
 
-    await user.click(button("Show Traycer's skills"));
+    await user.click(builtInSwitch());
+    expect(
+      await block.findByText(
+        /· 2 on · A new one is listed in Shared, off, until you turn it on\./,
+      ),
+    ).toBeTruthy();
+    await user.click(block.getByRole("button", { name: "3 skills" }));
 
     expect(
       screen
-        .getByRole("tab", { name: /^Skills/ })
+        .getByRole("tab", { name: /^Shared/ })
         .getAttribute("aria-selected"),
     ).toBe("true");
-    expect(await findListRow("plan")).toBeTruthy();
-    expect(await findListRow("review")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^notes/ })).toBeNull();
+    for (const name of ["plan", "review", "debug"])
+      expect(await findListRow(name)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "notes" })).toBeNull();
   });
 });

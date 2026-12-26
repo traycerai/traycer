@@ -19,58 +19,104 @@ import {
 } from "@/hooks/skill-store/use-skill-settings-mutations";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import type {
+  ListedSkill,
   SkillList,
   SkillRepository,
 } from "@/lib/skill-store/skill-store-answers";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import { FollowedStartSelect } from "./new-skills-start";
+import { listRows, sourceKey } from "./skill-list-model";
 import {
   isFollowed,
-  repositoryLink,
   repositoryNameAmong,
   repositoryNameWithFolder,
   repositoryRead,
   repositoryRef,
+  takesPullRequests,
 } from "./skill-repository";
 import { StopFollowingDialog } from "./stop-following-dialog";
 
-/** The repositories the environment's skills come from, followed and imported. */
-export function SkillRepositoriesSettings(props: {
-  readonly environmentId: string;
+/** The GitHub repositories the environment's skills come from, followed and imported, and how a skill that a followed one adds starts. */
+export function RepositorySources(props: {
+  readonly environment: SkillsPickEnvironment;
   readonly list: SkillList;
   readonly repositories: readonly SkillRepository[];
-  /** Null while the person may not add a skill. */
-  readonly onImportMore: ((repositoryLink: string) => void) | null;
+  /** Shows the skills from these sources in Shared, by the keys of `sourceKey`. */
+  readonly onShowSkills: (sources: readonly string[]) => void;
 }): ReactNode {
-  const { list, onImportMore } = props;
+  const { environment, list, repositories } = props;
+  const { environmentId } = environment;
+  // The one new skills go to counts too, also once Traycer can no longer write there.
+  const choosesStart = repositories.some(
+    (repository) =>
+      takesPullRequests(repository) ||
+      repository.sourceId === list.newSkillsIn?.sourceId,
+  );
   return (
     <SettingsGroup
-      group={SKILLS.definitions.repositories}
+      group={SKILLS.definitions.github}
       showTitle
       tone="default"
-      dataTestId="skills-settings-repositories"
+      dataTestId="skill-sources-github"
       fill={false}
     >
-      {props.repositories.map((repository) => (
-        <RepositoryRow
-          key={repository.sourceId}
-          environmentId={props.environmentId}
-          repository={repository}
-          name={repositoryNameAmong(props.repositories, repository)}
-          reviewer={list.reviewer}
-          followed={isFollowed(repository, props.repositories)}
-          takesNewSkills={list.newSkillsIn?.sourceId === repository.sourceId}
-          onImportMore={
-            onImportMore === null
-              ? null
-              : () => onImportMore(repositoryLink(repository))
+      {repositories.length === 0 ? (
+        <SettingsRow
+          row={{
+            ...SKILLS.definitions.repository,
+            label: "No repository yet",
+            description:
+              "Use Add skill to follow one, or to import some of its skills.",
+          }}
+          control={null}
+        />
+      ) : null}
+      {repositories.map((repository) => {
+        const listed = listRows(environment, list).filter(
+          ({ skill }) => skill !== null && isFrom(repository, skill),
+        );
+        const sources = [
+          ...new Set(listed.map((row) => sourceKey(environment, row))),
+        ];
+        return (
+          <RepositoryRow
+            key={repository.sourceId}
+            environment={environment}
+            repository={repository}
+            name={repositoryNameAmong(repositories, repository)}
+            reviewer={list.reviewer}
+            followed={isFollowed(repository, repositories)}
+            takesNewSkills={list.newSkillsIn?.sourceId === repository.sourceId}
+            skills={list.skills.filter((skill) => isFrom(repository, skill))}
+            onShow={
+              sources.length === 0 ? null : () => props.onShowSkills(sources)
+            }
+          />
+        );
+      })}
+      {choosesStart ? (
+        <SettingsRow
+          row={SKILLS.definitions.followedStart}
+          controlSpansLine
+          control={
+            <FollowedStartSelect
+              environmentId={environmentId}
+              reviewer={list.reviewer}
+              propose={list.followedSkillsPropose}
+            />
           }
         />
-      ))}
+      ) : null}
     </SettingsGroup>
   );
 }
 
+function isFrom({ skills }: SkillRepository, skill: ListedSkill): boolean {
+  return skills.some(({ skillId }) => skillId === skill.skillId);
+}
+
 function RepositoryRow(props: {
-  readonly environmentId: string;
+  readonly environment: SkillsPickEnvironment;
   readonly repository: SkillRepository;
   /** What tells it apart from the other rows. */
   readonly name: string;
@@ -78,7 +124,10 @@ function RepositoryRow(props: {
   /** By this row, or by another one beside an earlier import. */
   readonly followed: boolean;
   readonly takesNewSkills: boolean;
-  readonly onImportMore: (() => void) | null;
+  /** Its skills as the environment has them. */
+  readonly skills: readonly ListedSkill[];
+  /** Shows its skills in Shared; null while none is listed there. */
+  readonly onShow: (() => void) | null;
 }): ReactNode {
   const { repository } = props;
   // A tag or a commit never changes, so there is nothing to ask of it.
@@ -94,21 +143,29 @@ function RepositoryRow(props: {
           <GitBranch aria-hidden className="size-3.5 shrink-0" />
           <span className="wrap-anywhere">{repositoryRef(repository)}</span>·
           <span>{repository.follow === null ? "Imported" : "Followed"}</span>·
-          <SkillCount
-            repository={repository}
-            followed={props.followed}
-            onImportMore={props.onImportMore}
-          />
+          {props.onShow === null ? (
+            <span>{countWords(repository, props.followed)}</span>
+          ) : (
+            <Button
+              type="button"
+              variant="underlined"
+              size="inline"
+              onClick={props.onShow}
+            >
+              {countWords(repository, props.followed)}
+            </Button>
+          )}
           <LastRead repository={repository} />
         </span>
       }
       control={
         actionable ? (
           <RepositoryActions
-            environmentId={props.environmentId}
+            environment={props.environment}
             repository={repository}
             name={props.name}
             takesNewSkills={props.takesNewSkills}
+            skills={props.skills}
           />
         ) : null
       }
@@ -116,30 +173,16 @@ function RepositoryRow(props: {
   );
 }
 
-/** How many of its skills are here and, for an import that took only some, the way to the rest, unless following brings them. */
-function SkillCount(props: {
-  readonly repository: SkillRepository;
-  readonly followed: boolean;
-  readonly onImportMore: (() => void) | null;
-}): ReactNode {
-  const { skills, skillsHeld } = props.repository;
+/** How many of its skills are here, and of how many for an import that took only some, unless following brings the rest. */
+function countWords(
+  { skills, skillsHeld }: SkillRepository,
+  followed: boolean,
+): string {
   const here = skills.length;
-  if (here === 0 && skillsHeld === 0) return <span>No skills yet</span>;
-  if (props.followed || skillsHeld === null || skillsHeld <= here)
-    return <span>{here === 1 ? "1 skill" : `${String(here)} skills`}</span>;
-  const some = `${String(here)} of ${String(skillsHeld)} skills`;
-  return props.onImportMore === null ? (
-    <span>{some}</span>
-  ) : (
-    <Button
-      type="button"
-      variant="link"
-      size="inline"
-      onClick={props.onImportMore}
-    >
-      {some}
-    </Button>
-  );
+  if (here === 0 && skillsHeld === 0) return "No skills yet";
+  if (followed || skillsHeld === null || skillsHeld <= here)
+    return here === 1 ? "1 skill" : `${String(here)} skills`;
+  return `${String(here)} of ${String(skillsHeld)} skills`;
 }
 
 /** When it was last checked, or why that failed, and what Traycer may not do there. */
@@ -211,14 +254,18 @@ function RepositoryMark(props: {
 }
 
 function RepositoryActions(props: {
-  readonly environmentId: string;
+  readonly environment: SkillsPickEnvironment;
   readonly repository: SkillRepository;
   readonly name: string;
   readonly takesNewSkills: boolean;
+  readonly skills: readonly ListedSkill[];
 }): ReactNode {
-  const { environmentId, repository, name } = props;
+  const { environment, repository, name } = props;
   const { sourceId, follow } = repository;
-  const check = useSkillRepositoryCheck(environmentId, { sourceId, name });
+  const check = useSkillRepositoryCheck(environment.environmentId, {
+    sourceId,
+    name,
+  });
   const busy = useSkillRepositoryBusy(sourceId);
   const [stopping, setStopping] = useState(false);
   const [menuButton, setMenuButton] = useState<HTMLButtonElement | null>(null);
@@ -246,17 +293,18 @@ function RepositoryActions(props: {
               disabled={busy}
               onSelect={() => setStopping(true)}
             >
-              Stop following
+              Stop following…
             </DropdownMenuItem>
           )}
         </DropdownMenuContent>
       </DropdownMenu>
       {stopping ? (
         <StopFollowingDialog
-          environmentId={environmentId}
+          environment={environment}
           repository={repository}
           name={name}
           takesNewSkills={props.takesNewSkills}
+          skills={props.skills}
           openedBy={menuButton}
           onClose={() => setStopping(false)}
         />

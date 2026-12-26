@@ -436,10 +436,10 @@ describe("Review with an agent and Merge with an agent", () => {
     });
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await openNeedsApproval();
+    await openNeedsApproval();
 
     await user.click(
-      within(strip).getByRole("button", { name: "Review with an agent" }),
+      screen.getByRole("button", { name: "Review with an agent" }),
     );
 
     await waitFor(() =>
@@ -465,7 +465,7 @@ describe("Review with an agent and Merge with an agent", () => {
     await tickSkill(user, strip, "triage");
     await tickSkill(user, strip, "review-rules");
     await user.click(
-      within(strip).getByRole("button", { name: "Review with an agent" }),
+      screen.getByRole("button", { name: "Review with an agent" }),
     );
 
     await waitFor(() =>
@@ -525,10 +525,10 @@ describe("Review with an agent and Merge with an agent", () => {
       rememberFolderOn(hostId);
       mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
       const user = userEvent.setup();
-      const strip = await openNeedsApproval();
+      await openNeedsApproval();
 
       await user.click(
-        within(strip).getByRole("button", { name: "Review with an agent" }),
+        screen.getByRole("button", { name: "Review with an agent" }),
       );
 
       await waitFor(() =>
@@ -708,7 +708,7 @@ describe("Review with an agent and Merge with an agent", () => {
     const strip = await openNeedsApproval();
 
     // Header button: aria-disabled="true", tooltip shown, clicking starts no draft.
-    const headerReview = within(strip).getByRole("button", {
+    const headerReview = screen.getByRole("button", {
       name: "Review with an agent",
     });
     expect(headerReview.getAttribute("aria-disabled")).toBe("true");
@@ -761,7 +761,7 @@ describe("Review with an agent and Merge with an agent", () => {
     const strip = await openNeedsApproval();
 
     expect(
-      within(strip).queryByRole("button", { name: "Review with an agent" }),
+      screen.queryByRole("button", { name: "Review with an agent" }),
     ).toBeNull();
 
     // Bulk confirmation dialog hides it too.
@@ -868,9 +868,9 @@ describe("Review with an agent and Merge with an agent", () => {
 
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await openNeedsApproval();
+    await openNeedsApproval();
 
-    const reviewButton = within(strip).getByRole("button", {
+    const reviewButton = screen.getByRole("button", {
       name: "Review with an agent",
     });
     expect(reviewButton.getAttribute("aria-disabled")).toBe("true");
@@ -898,9 +898,9 @@ describe("Review with an agent and Merge with an agent", () => {
     );
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await openNeedsApproval();
+    await openNeedsApproval();
 
-    const reviewButton = within(strip).getByRole("button", {
+    const reviewButton = screen.getByRole("button", {
       name: "Review with an agent",
     });
     expect(reviewButton.getAttribute("aria-disabled")).toBe("true");
@@ -982,9 +982,9 @@ describe("Review with an agent and Merge with an agent", () => {
     seed();
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await openNeedsApproval();
+    await openNeedsApproval();
 
-    const reviewButton = within(strip).getByRole("button", {
+    const reviewButton = screen.getByRole("button", {
       name: "Review with an agent",
     });
     expect(reviewButton.getAttribute("aria-disabled")).toBe("true");
@@ -1096,9 +1096,9 @@ describe("Review with an agent and Merge with an agent", () => {
     seedUnavailablePersonalFleet(false);
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await openNeedsApproval();
+    await openNeedsApproval();
 
-    const disabledButton = within(strip).getByRole("button", {
+    const disabledButton = screen.getByRole("button", {
       name: "Review with an agent",
     });
     expect(disabledButton.getAttribute("aria-disabled")).toBe("true");
@@ -1112,9 +1112,9 @@ describe("Review with an agent and Merge with an agent", () => {
     seedUnavailablePersonalFleet(true);
     mountSkillsPage(buildShell(waitingSkillsSet()), "team", "admin");
     const user = userEvent.setup();
-    const strip = await openNeedsApproval();
+    await openNeedsApproval();
 
-    const enabledButton = within(strip).getByRole("button", {
+    const enabledButton = screen.getByRole("button", {
       name: "Review with an agent",
     });
     expect(enabledButton.getAttribute("aria-disabled")).toBeNull();

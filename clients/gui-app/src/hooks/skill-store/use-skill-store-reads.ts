@@ -445,7 +445,7 @@ export function useConfirmedSkillList(
   };
 }
 
-/** The Deleted tab, newest deletion first. A refusal replaces the cached rows. */
+/** What History offers to restore, newest deletion first. A refusal replaces the cached rows. */
 export function useDeletedSkillsQuery(
   environmentId: string,
 ): UseQueryResult<readonly DeletedSkill[] | null> {
@@ -474,22 +474,44 @@ export function useDeletedSkillsQuery(
 export function useSkillRepositoriesQuery(
   environmentId: string | null,
 ): UseQueryResult<readonly SkillRepository[]> {
-  return useSkillStoreRead(
-    (userId) => skillStoreQueryKeys.repositories(userId, environmentId),
-    environmentId === null
-      ? null
-      : async (auth, userId) => {
-          const answer = await readSkillStore(
-            { auth, environmentId, userId },
-            "repository/list",
-            {},
-            skillRepositoriesSchema,
-          );
-          return answer.repositories;
-        },
-    "changing",
-    null,
+  return useQuery(
+    skillRepositoriesQueryOptions(useSkillStoreViewer(), environmentId),
   );
+}
+
+/** Those of several environments, as {@link useSkillRepositoriesQuery} reads one's, as far as they have answered. */
+export function useSkillRepositoriesOf(
+  environmentIds: readonly string[],
+): readonly SkillRepository[] {
+  const viewer = useSkillStoreViewer();
+  return useQueries({
+    queries: environmentIds.map((environmentId) =>
+      skillRepositoriesQueryOptions(viewer, environmentId),
+    ),
+  }).flatMap(({ data }) => data ?? []);
+}
+
+function skillRepositoriesQueryOptions(
+  viewer: SkillStoreViewer,
+  environmentId: string | null,
+) {
+  return skillStoreReadOptions<readonly SkillRepository[]>(viewer, {
+    keyFor: (userId) => skillStoreQueryKeys.repositories(userId, environmentId),
+    read:
+      environmentId === null
+        ? null
+        : async (auth, userId) => {
+            const answer = await readSkillStore(
+              { auth, environmentId, userId },
+              "repository/list",
+              {},
+              skillRepositoriesSchema,
+            );
+            return answer.repositories;
+          },
+    freshness: "changing",
+    failedAnswer: null,
+  });
 }
 
 /**

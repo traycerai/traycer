@@ -6,7 +6,7 @@ import type {
 } from "@traycer-clients/shared/host-client/skills-request";
 import { credentialsIdentityFromAuthenticatedUser } from "@traycer-clients/shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import { ActivityChangeDialog } from "@/components/settings/skill-store/activity-change-dialog";
+import { HistoryChangeDialog } from "@/components/settings/skill-store/history-change-dialog";
 import { HISTORY_DIFF_HEADINGS } from "@/components/settings/skill-store/skill-dialog-words";
 import { useHostBinding } from "@/lib/host";
 import { ThemeProvider } from "@/providers/theme-provider";
@@ -21,10 +21,10 @@ import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
 
 /**
- * THE BOX A ROW OF ACTIVITY OPENS, while what it shows is read, in real Chrome.
+ * THE BOX A ROW OF HISTORY OPENS, while what it shows is read, in real Chrome.
  *
- * The real `ActivityChangeDialog` on an edit of three files: `SKILL.md`, a much
- * longer one and a one-line one. `?view=removed` is a removed skill instead,
+ * The real `HistoryChangeDialog` on an edit of three files: `SKILL.md`, a much
+ * longer one and a one-line one. `?view=deleted` is a deleted skill instead,
  * which has only the text before. Whether the box keeps its place and size as
  * the text arrives is layout, which jsdom does not do.
  *
@@ -41,7 +41,7 @@ const MINUTE = 60_000;
 const SIGN_IN_TOKEN = "skill-activity-box-token";
 const VIEWER_ID = "user-viewer";
 const ENVIRONMENT_ID = "env-skill-activity-box";
-const REMOVED = new URLSearchParams(window.location.search).has("view");
+const DELETED = new URLSearchParams(window.location.search).has("view");
 
 function lines(count: number, line: (index: number) => string): string {
   return Array.from({ length: count }, (_, index) => line(index + 1)).join(
@@ -170,7 +170,7 @@ function SignedInBox(): ReactNode {
     });
   }, [auth]);
   return (
-    <ActivityChangeDialog
+    <HistoryChangeDialog
       environmentId={ENVIRONMENT_ID}
       viewed={{
         skill: {
@@ -178,13 +178,15 @@ function SignedInBox(): ReactNode {
           name: "release-notes",
           owner: { kind: "team", name: "Acme", environmentId: null },
         },
-        said: REMOVED ? "Removed · Scribe" : "Edited · Scribe",
+        said: DELETED ? "Deleted · Scribe" : "Edited · Scribe",
         at: NOW - 5 * MINUTE,
-        view: REMOVED
+        view: DELETED
           ? { before: "before", after: null }
           : { before: "before", after: "after" },
         headings: HISTORY_DIFF_HEADINGS,
+        deletes: DELETED,
       }}
+      stillDeleted={null}
       opens={{ kind: "skill", skillId: "release-notes" }}
       onOpen={noop}
       onClose={noop}

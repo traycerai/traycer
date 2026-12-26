@@ -1,15 +1,17 @@
 import type { QueryState } from "@tanstack/react-query";
 import { collapseToSingleLine } from "@/lib/text/format-single-line";
 import {
+  skillSettingOf,
   type Author,
   type DeletedSkill,
   type ListedSkill,
   type ListedSkillSource,
   type SkillInUse,
   type SkillList,
-  type SkillMode,
   type SkillOwner,
   type SkillPlace,
+  type SkillSetting,
+  type SkillWithCopy,
   type TraycerSkill,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -29,16 +31,8 @@ export interface DeletedRow {
   readonly waiting: boolean;
 }
 
-/** One of Traycer's skills under Deleted: who removed it here (null for an account that is gone) and when, or `at` null for one that arrived off. */
-export interface RemovedTraycerSkill {
-  readonly name: string;
-  readonly by: string | null;
-  readonly at: number | null;
-}
-
 export interface DeletedSkillsView {
   readonly rows: readonly DeletedRow[] | undefined;
-  readonly traycerSkills: readonly RemovedTraycerSkill[];
   readonly failed: boolean;
 }
 
@@ -59,7 +53,7 @@ export function skillListsForActions(
     return {
       status: "failed",
       deletedRead: true,
-      deletedView: { rows: undefined, traycerSkills: [], failed: true },
+      deletedView: { rows: undefined, failed: true },
     };
 
   const knownSkills = new Map(
@@ -84,10 +78,6 @@ export function skillListsForActions(
         restore: skill.restore,
         waiting: (knownSkills.get(skill.skillId)?.waiting.length ?? 0) > 0,
       })),
-      traycerSkills:
-        listData?.traycerSkills.flatMap(({ name, off }) =>
-          off === null ? [] : [{ name, ...off }],
-        ) ?? [],
     },
   };
 }
@@ -107,10 +97,10 @@ function currentSkillRead(read: QueryState | undefined): boolean {
   );
 }
 
-/** One row of the list: a skill with a copy in use here, or one of Traycer's skills (`skill` null) that is on here. */
+/** One row of the list: a skill with a copy in use here, or one of Traycer's skills (`skill` null). */
 export interface ListRow {
   readonly key: string;
-  readonly skill: ListedSkill | null;
+  readonly skill: SkillWithCopy | null;
   readonly name: string;
   /** The description as one line: what the row draws and what search matches. */
   readonly descriptionLine: string;
@@ -119,7 +109,9 @@ export interface ListRow {
   /** The repository it was imported from, pinned ones included, or null. */
   readonly source: ListedSkillSource | null;
   /** Null for Traycer's skills, which only follow Traycer. */
-  readonly mode: SkillMode | null;
+  readonly setting: SkillSetting | null;
+  /** Who turned it off, and when; null while agents use it. Only one of Traycer's skills can be off. */
+  readonly off: TraycerSkill["off"];
   readonly waiting: readonly WaitingChange[];
   /** Who made the text in use, and when; null for Traycer's. */
   readonly lastChange: {
@@ -138,27 +130,27 @@ export interface ListRow {
 /** Where every one of Traycer's skills applies: they are never narrowed. */
 const WHOLE_ENVIRONMENT: SkillInUse["places"] = [{ kind: "all_environments" }];
 
-/** Every row of the environment's list: its skills with a copy in use, and Traycer's skills that are on. */
+/** Every row of the environment's list: its skills with a copy in use, and Traycer's skills, also those that are off. */
 export function listRows(
   environment: SkillsPickEnvironment,
   list: SkillList,
 ): readonly ListRow[] {
   const owner = environmentOwner(environment);
   return [
-    ...list.skills.flatMap((skill) =>
-      skill.inUse === null ? [] : [rowInUse(skill, skill.inUse, list.skills)],
-    ),
-    ...list.traycerSkills.flatMap((skill) =>
-      skill.off === null ? [traycerRow(skill, owner)] : [],
-    ),
+    ...list.skills.filter(hasCopy).map((skill) => rowInUse(skill, list.skills)),
+    ...list.traycerSkills.map((skill) => traycerRow(skill, owner)),
   ];
 }
 
+function hasCopy(skill: ListedSkill): skill is SkillWithCopy {
+  return skill.inUse !== null;
+}
+
 function rowInUse(
-  skill: ListedSkill,
-  inUse: SkillInUse,
+  skill: SkillWithCopy,
   skills: readonly ListedSkill[],
 ): ListRow {
+  const { inUse } = skill;
   return {
     key: skill.skillId,
     skill,
@@ -168,7 +160,8 @@ function rowInUse(
     places: inUse.places,
     owner: skill.owner,
     source: skill.source,
-    mode: skill.mode,
+    setting: skillSettingOf(skill),
+    off: null,
     waiting: skill.waiting,
     lastChange: { by: inUse.by, at: inUse.changedAt },
     notInUse: notInUse(skill, skills),
@@ -196,7 +189,8 @@ function traycerRow(skill: TraycerSkill, owner: SkillOwner): ListRow {
     places: WHOLE_ENVIRONMENT,
     owner,
     source: null,
-    mode: null,
+    setting: null,
+    off: skill.off,
     waiting: [],
     lastChange: null,
     notInUse: null,

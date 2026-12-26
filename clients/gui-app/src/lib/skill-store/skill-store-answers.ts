@@ -468,7 +468,7 @@ const deletedSkillSchema = z.object({
 });
 export type DeletedSkill = z.infer<typeof deletedSkillSchema>;
 
-/** `deleted`: the Deleted tab, newest deletion first. */
+/** `deleted`: the skills that can be restored, newest deletion first. */
 export const deletedSkillsSchema = z.object({
   skills: z.array(deletedSkillSchema),
 });

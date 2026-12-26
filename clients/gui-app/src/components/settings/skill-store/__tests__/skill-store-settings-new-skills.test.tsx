@@ -12,18 +12,21 @@ import {
 } from "./skill-repository-world";
 import {
   ADMINS_ONLY,
+  FROM_FOLLOWED,
+  NEW_SKILL,
   NO_ANSWER,
-  PROPOSING_OPTION,
+  PROPOSING,
+  agentsBlock,
+  builtInSwitch,
   button,
   changesAsked,
   choose,
   drawn,
   isDisabled,
   isOn,
-  newSkillsBlock,
   onHover,
   openFolderField,
-  openSettings,
+  openSources,
   queryChangeFolder,
   querySelect,
   select,
@@ -37,7 +40,7 @@ import {
   listedSkill,
   modeValue,
   mountSkillsPage,
-  openSettingsTab,
+  openSourcesTab,
   optionsOf,
   traycerSkill,
   unmountSkillsPage,
@@ -47,8 +50,14 @@ import {
 afterEach(unmountSkillsPage);
 
 const UNREACHABLE = "Couldn't reach Traycer. Try again in a moment.";
-/** The first option of "From a followed repository", with its line. */
-const AUTO_UPDATE_OPTION = "Auto-updateAgents can't change it here.";
+const AUTO_UPDATE = "Auto-update";
+/** What each way to start says of itself, as the list has it after its name. */
+const SUPERVISED_OPTION =
+  "SupervisedNo agent uses it until an admin accepts it. Later changes wait too.";
+const SELF_EVOLVING_OPTION =
+  "Self-evolvingAgents use it at once, and change it at once.";
+const RAISED_MEANS =
+  "Agents open a pull request there. Once it merges, the skill arrives here on Auto-update, agents propose.";
 
 /** What each change of the settings for new skills asked of the store, in order. */
 function newSkillsSent(shell: SkillStoreShell) {
@@ -88,24 +97,26 @@ describe("how new skills start", () => {
       ],
     },
   ])(
-    "offers two starts for a skill made here and no second line, following $followed",
+    "offers two starts for a new skill and none for one of a followed repository, following $followed",
     async ({ environment, role, repositories }) => {
       const shell = new SkillStoreShell();
       shell.repositories = repositories();
       mountSkillsPage(shell, environment, role);
-      await openSettingsTab();
+      await openSourcesTab();
       const user = userEvent.setup();
 
-      expect(await optionsOf(user, select("Made here"))).toEqual([
-        "Used at once",
-        "Wait for approval",
+      expect(await optionsOf(user, select(NEW_SKILL))).toEqual([
+        environment === "personal"
+          ? SUPERVISED_OPTION.replace("an admin accepts", "you accept")
+          : SUPERVISED_OPTION,
+        SELF_EVOLVING_OPTION,
       ]);
-      expect(querySelect("From a followed repository")).toBeNull();
+      expect(querySelect(FROM_FOLLOWED)).toBeNull();
       expect(queryChangeFolder()).toBeNull();
     },
   );
 
-  it("offers a pull request only in a followed repository Traycer may write to, and then a second line", async () => {
+  it("offers a pull request only in a followed repository Traycer may write to, and then a start for the skills of one", async () => {
     const shell = new SkillStoreShell();
     const teamFolder = (team: string): RepositoryRow => ({
       ...folderRepository(),
@@ -135,20 +146,21 @@ describe("how new skills start", () => {
         failure: BRANCH_GONE,
       },
     ];
-    await openSettings(shell, "admin");
+    await openSources(shell, "admin");
     const user = userEvent.setup();
 
-    expect(await optionsOf(user, select("Made here"))).toEqual([
-      "Used at once",
-      "Wait for approval",
-      "Pull request in acme/skills",
-      "Pull request in acme/playbooks",
-      "Pull request in acme/monorepo/teams/search",
-      "Pull request in acme/monorepo/teams/billing",
+    expect(await optionsOf(user, select(NEW_SKILL))).toEqual([
+      SUPERVISED_OPTION,
+      SELF_EVOLVING_OPTION,
+      `Pull request in acme/skills${RAISED_MEANS}`,
+      `Pull request in acme/playbooks${RAISED_MEANS}`,
+      `Pull request in acme/monorepo/teams/search${RAISED_MEANS}`,
+      `Pull request in acme/monorepo/teams/billing${RAISED_MEANS}`,
     ]);
-    expect(await optionsOf(user, select("From a followed repository"))).toEqual(
-      [AUTO_UPDATE_OPTION, PROPOSING_OPTION],
-    );
+    expect(await optionsOf(user, select(FROM_FOLLOWED))).toEqual([
+      "Auto-updateAgents can't change it here.",
+      "Auto-update, agents proposeAn agent's change becomes a pull request.",
+    ]);
     expect(queryChangeFolder()).toBeNull();
   });
 
@@ -159,15 +171,13 @@ describe("how new skills start", () => {
       { ...writableRepository(), sourceId: "repo-next", ref: "next" },
       { ...writableRepository(), sourceId: "repo-docs", subpath: "docs" },
     ];
-    await openSettings(shell, "admin");
+    await openSources(shell, "admin");
     const user = userEvent.setup();
 
-    expect(await optionsOf(user, select("Made here"))).toEqual([
-      "Used at once",
-      "Wait for approval",
-      "Pull request in acme/skills · main",
-      "Pull request in acme/skills · next",
-      "Pull request in acme/skills/docs",
+    expect((await optionsOf(user, select(NEW_SKILL))).slice(2)).toEqual([
+      `Pull request in acme/skills · main${RAISED_MEANS}`,
+      `Pull request in acme/skills · next${RAISED_MEANS}`,
+      `Pull request in acme/skills/docs${RAISED_MEANS}`,
     ]);
   });
 
@@ -176,7 +186,7 @@ describe("how new skills start", () => {
     shell.skills = [listedSkill({ skillId: "notes" })];
     shell.traycerSkills = [traycerSkill({ name: "plan" })];
     shell.repositories = [writableRepository()];
-    await openSettings(shell, "admin");
+    await openSources(shell, "admin");
     const user = userEvent.setup();
     const held = () => ({
       mode: shell.newSkillsMode,
@@ -186,10 +196,10 @@ describe("how new skills start", () => {
     const raised = { sourceId: "repo-writable", folder: null };
 
     // Picking what is set already asks nothing.
-    await choose(user, "Made here", "Used at once");
+    await choose(user, NEW_SKILL, "Self-evolving");
 
-    await choose(user, "Made here", "Wait for approval");
-    await findNotice("New skills: Wait for approval");
+    await choose(user, NEW_SKILL, "Supervised");
+    await findNotice("A new skill starts as: Supervised");
     expect(held()).toEqual({
       mode: "supervised",
       createdIn: null,
@@ -197,28 +207,32 @@ describe("how new skills start", () => {
     });
     expect(queryChangeFolder()).toBeNull();
 
-    // There is a second line whatever the first is set to.
-    await choose(user, "From a followed repository", PROPOSING_OPTION);
-    await findNotice("From a followed repository: Auto-update, agents propose");
+    // It can be set whatever a new skill starts as.
+    await choose(user, FROM_FOLLOWED, PROPOSING);
+    await findNotice(
+      "A new skill from a followed repository starts as: Auto-update, agents propose",
+    );
     expect(held()).toEqual({
       mode: "supervised",
       createdIn: null,
       propose: true,
     });
 
-    await choose(user, "Made here", "Pull request in acme/skills");
-    await findNotice("New skills: Pull request in acme/skills");
+    await choose(user, NEW_SKILL, "Pull request in acme/skills");
+    await findNotice("A new skill starts as: Pull request in acme/skills");
     expect(held()).toEqual({
       mode: "supervised",
       createdIn: raised,
       propose: true,
     });
     // Beside the skills already there until another folder is typed.
-    expect(within(newSkillsBlock()).getByText("skills/")).toBeTruthy();
+    expect(within(agentsBlock()).getByText("skills/")).toBeTruthy();
     expect(screen.queryByText(/Traycer can't write to/)).toBeNull();
 
-    await choose(user, "From a followed repository", AUTO_UPDATE_OPTION);
-    await findNotice("From a followed repository: Auto-update");
+    await choose(user, FROM_FOLLOWED, AUTO_UPDATE);
+    await findNotice(
+      "A new skill from a followed repository starts as: Auto-update",
+    );
     expect(held()).toEqual({
       mode: "supervised",
       createdIn: raised,
@@ -231,26 +245,24 @@ describe("how new skills start", () => {
     await findNotice("Folder: team/skills/");
     expect(held().createdIn).toEqual({ ...raised, folder: "team/skills" });
 
-    await user.click(button("Leave it off"));
+    await user.click(builtInSwitch());
     await waitFor(() => {
-      expect(button("Leave it off").getAttribute("aria-pressed")).toBe("true");
+      expect(shell.laterTraycerSkillsOn).toBe(false);
     });
-    expect(shell.laterTraycerSkillsOn).toBe(false);
-    await user.click(button("Turn it on"));
+    await user.click(builtInSwitch());
     await waitFor(() => {
-      expect(button("Turn it on").getAttribute("aria-pressed")).toBe("true");
+      expect(shell.laterTraycerSkillsOn).toBe(true);
     });
-    expect(shell.laterTraycerSkillsOn).toBe(true);
 
-    await choose(user, "Made here", "Used at once");
-    await findNotice("New skills: Used at once");
+    await choose(user, NEW_SKILL, "Self-evolving");
+    await findNotice("A new skill starts as: Self-evolving");
     expect(held()).toEqual({
       mode: "self_evolving",
       createdIn: null,
       propose: false,
     });
     expect(queryChangeFolder()).toBeNull();
-    expect(querySelect("From a followed repository")).toBeTruthy();
+    expect(querySelect(FROM_FOLLOWED)).toBeTruthy();
 
     expect(changesAsked(shell)).toEqual([
       "new-skills",
@@ -303,31 +315,29 @@ describe("how new skills start", () => {
     async ({ repository }) => {
       const shell = shellRaisingIn(null);
       shell.repositories = [repository()];
-      await openSettings(shell, "admin");
+      await openSources(shell, "admin");
       const user = userEvent.setup();
 
-      expect(modeValue(select("Made here"))).toBe(
-        "Pull request in acme/skills",
-      );
+      expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
       expect(
         screen.getByText(
           "Traycer can't write to acme/skills. New skills can't be saved.",
         ),
       ).toBeTruthy();
-      expect(screen.queryByText(/which is public/)).toBeNull();
+      expect(screen.queryByText(/is public/)).toBeNull();
       expect(queryChangeFolder()).toBeTruthy();
-      expect(querySelect("From a followed repository")).toBeTruthy();
+      expect(querySelect(FROM_FOLLOWED)).toBeTruthy();
 
-      await choose(user, "Made here", "Wait for approval");
+      await choose(user, NEW_SKILL, "Supervised");
 
       await waitFor(() => {
-        expect(querySelect("From a followed repository")).toBeNull();
+        expect(querySelect(FROM_FOLLOWED)).toBeNull();
       });
       expect(queryChangeFolder()).toBeNull();
       expect(screen.queryByText(/Traycer can't write to/)).toBeNull();
-      expect(await optionsOf(user, select("Made here"))).toEqual([
-        "Used at once",
-        "Wait for approval",
+      expect(await optionsOf(user, select(NEW_SKILL))).toEqual([
+        SUPERVISED_OPTION,
+        SELF_EVOLVING_OPTION,
       ]);
     },
   );
@@ -337,7 +347,7 @@ describe("how new skills start", () => {
       goTo: "a public repository",
       isPublic: true,
       chosen: true,
-      says: ["New skills go to acme/skills, which is public."],
+      says: [`${RAISED_MEANS} acme/skills is public.`],
     },
     { goTo: "a private one", isPublic: false, chosen: true, says: [] },
     {
@@ -359,45 +369,35 @@ describe("how new skills start", () => {
       shell.repositories = [{ ...writableRepository(), isPublic }];
       shell.newSkillsIn = chosen ? { sourceId: "repo-writable" } : null;
 
-      await openSettings(shell, "admin");
+      await openSources(shell, "admin");
 
       expect(
-        within(newSkillsBlock())
-          .queryAllByText(/which is public/)
+        within(agentsBlock())
+          .queryAllByText(/is public/)
           .map((line) => line.textContent),
       ).toEqual(says);
     },
   );
 
-  const RAISED_START =
-    "A new skill raised from here as a pull request starts on Auto-update, agents propose.";
-
-  it("says under From a followed repository how a skill raised from here starts, only while new skills become pull requests", async () => {
+  it("says beside the name what the start that is set means", async () => {
     const shell = new SkillStoreShell();
     shell.repositories = [writableRepository()];
-    await openSettings(shell, "admin");
+    await openSources(shell, "admin");
     const user = userEvent.setup();
-    expect(screen.queryByText(RAISED_START)).toBeNull();
-
-    await choose(user, "Made here", "Pull request in acme/skills");
+    const block = within(agentsBlock());
     expect(
-      await within(newSkillsBlock()).findByText(RAISED_START),
+      block.getByText("Agents use it at once, and change it at once."),
     ).toBeTruthy();
 
-    await choose(user, "Made here", "Wait for approval");
-    await waitFor(() => {
-      expect(screen.queryByText(RAISED_START)).toBeNull();
-    });
-  });
+    await choose(user, NEW_SKILL, "Supervised");
+    expect(
+      await block.findByText(
+        "No agent uses it until an admin accepts it. Later changes wait too.",
+      ),
+    ).toBeTruthy();
 
-  it("does not say it where Traycer can no longer write where new skills go", async () => {
-    const shell = shellRaisingIn(null);
-    shell.repositories = [{ ...writableRepository(), mayPropose: false }];
-
-    await openSettings(shell, "admin");
-
-    expect(querySelect("From a followed repository")).toBeTruthy();
-    expect(screen.queryByText(RAISED_START)).toBeNull();
+    await choose(user, NEW_SKILL, "Pull request in acme/skills");
+    expect(await block.findByText(RAISED_MEANS)).toBeTruthy();
   });
 
   it("shows a member every setting with its value, off to them", async () => {
@@ -405,28 +405,22 @@ describe("how new skills start", () => {
     shell.reviewer = false;
     shell.followedSkillsPropose = true;
     shell.laterTraycerSkillsOn = false;
-    await openSettings(shell, "editor");
+    await openSources(shell, "editor");
 
-    expect(modeValue(select("Made here"))).toBe("Pull request in acme/skills");
-    expect(within(newSkillsBlock()).getByText("team/skills/")).toBeTruthy();
-    expect(modeValue(select("From a followed repository"))).toBe(
+    expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
+    expect(within(agentsBlock()).getByText("team/skills/")).toBeTruthy();
+    expect(modeValue(select(FROM_FOLLOWED))).toBe(
       "Auto-update, agents propose",
     );
-    expect(button("Leave it off").getAttribute("aria-pressed")).toBe("true");
+    expect(isOn(builtInSwitch())).toBe(false);
     const off = [
-      select("Made here"),
+      select(NEW_SKILL),
       button("Change the folder"),
-      select("From a followed repository"),
-      button("Turn it on"),
-      button("Leave it off"),
+      select(FROM_FOLLOWED),
+      builtInSwitch(),
     ];
     expect(off.filter((control) => !isDisabled(control))).toEqual([]);
-    for (const control of [
-      select("Made here"),
-      button("Change the folder"),
-      select("From a followed repository"),
-      screen.getByRole("group", { name: "When Traycer adds a skill" }),
-    ]) {
+    for (const control of off) {
       expect(await onHover(control)).toBe(ADMINS_ONLY);
     }
   });
@@ -435,11 +429,11 @@ describe("how new skills start", () => {
     const shell = new SkillStoreShell();
     shell.repositories = [writableRepository()];
     const release = shell.hold("new-skills");
-    const { harness } = await openSettings(shell, "admin");
+    const { harness } = await openSources(shell, "admin");
     const user = userEvent.setup();
 
-    await choose(user, "Made here", "Wait for approval");
-    await choose(user, "Made here", "Pull request in acme/skills");
+    await choose(user, NEW_SKILL, "Supervised");
+    await choose(user, NEW_SKILL, "Pull request in acme/skills");
     // The second waits for the first.
     expect(newSkillsSent(shell)).toEqual([
       { mode: "supervised", createdIn: null },
@@ -453,48 +447,42 @@ describe("how new skills start", () => {
       { mode: "supervised", createdIn: null },
       { createdIn: { sourceId: "repo-writable", folder: null } },
     ]);
-    expect(modeValue(select("Made here"))).toBe("Pull request in acme/skills");
+    expect(modeValue(select(NEW_SKILL))).toBe("Pull request in acme/skills");
   });
 
   it.each([
     {
-      setting: "what happens when Traycer adds a skill",
+      setting: "new built-in skills",
       route: "later-traycer-skills" as const,
-      there: (user: UserEvent) => user.click(button("Leave it off")),
-      back: (user: UserEvent) => user.click(button("Turn it on")),
-      shows: () =>
-        button("Leave it off").getAttribute("aria-pressed") === "true"
-          ? "Leave it off"
-          : "Turn it on",
-      before: "Turn it on",
-      pressed: "Leave it off",
+      there: (user: UserEvent) => user.click(builtInSwitch()),
+      back: (user: UserEvent) => user.click(builtInSwitch()),
+      shows: () => (isOn(builtInSwitch()) ? "on" : "off"),
+      before: "on",
+      pressed: "off",
       sent: [{ enabled: false }, { enabled: true }],
     },
     {
-      setting: "Made here",
+      setting: NEW_SKILL,
       route: "new-skills" as const,
-      there: (user: UserEvent) =>
-        choose(user, "Made here", "Wait for approval"),
-      back: (user: UserEvent) => choose(user, "Made here", "Used at once"),
-      shows: () => modeValue(select("Made here")),
-      before: "Used at once",
-      pressed: "Wait for approval",
+      there: (user: UserEvent) => choose(user, NEW_SKILL, "Supervised"),
+      back: (user: UserEvent) => choose(user, NEW_SKILL, "Self-evolving"),
+      shows: () => modeValue(select(NEW_SKILL)),
+      before: "Self-evolving",
+      pressed: "Supervised",
       sent: [{ mode: "supervised" }, { mode: "self_evolving" }],
     },
     {
-      setting: "From a followed repository",
+      setting: FROM_FOLLOWED,
       route: "new-skills" as const,
-      there: (user: UserEvent) =>
-        choose(user, "From a followed repository", PROPOSING_OPTION),
-      back: (user: UserEvent) =>
-        choose(user, "From a followed repository", AUTO_UPDATE_OPTION),
-      shows: () => modeValue(select("From a followed repository")),
+      there: (user: UserEvent) => choose(user, FROM_FOLLOWED, PROPOSING),
+      back: (user: UserEvent) => choose(user, FROM_FOLLOWED, AUTO_UPDATE),
+      shows: () => modeValue(select(FROM_FOLLOWED)),
       before: "Auto-update",
       pressed: "Auto-update, agents propose",
       sent: [{ followedSkillsPropose: true }, { followedSkillsPropose: false }],
     },
     {
-      setting: "the Skills switch",
+      setting: "whether agents use the skills",
       route: "switch" as const,
       there: (user: UserEvent) => user.click(skillsSwitch()),
       back: (user: UserEvent) => user.click(skillsSwitch()),
@@ -508,7 +496,7 @@ describe("how new skills start", () => {
     async ({ route, there, back, shows, before, pressed, sent }) => {
       const shell = new SkillStoreShell();
       shell.repositories = [writableRepository()];
-      const { harness } = await openSettings(shell, "admin");
+      const { harness } = await openSources(shell, "admin");
       const user = userEvent.setup();
       const release = shell.hold(route);
 
@@ -577,17 +565,16 @@ describe("how new skills start", () => {
       cause: "Only an admin can do this.",
     },
     {
-      change: "what happens when Traycer adds a skill",
+      change: "new built-in skills",
       startsOn: true,
       route: "later-traycer-skills" as const,
       answer: NO_ANSWER,
-      act: (user: UserEvent) => user.click(button("Leave it off")),
+      act: (user: UserEvent) => user.click(builtInSwitch()),
       holds: (shell: SkillStoreShell) => {
         shell.laterTraycerSkillsOn = false;
       },
-      shows: () =>
-        button("Leave it off").getAttribute("aria-pressed") === "true",
-      notice: "Couldn't change what happens when Traycer adds a skill.",
+      shows: () => !isOn(builtInSwitch()),
+      notice: "Couldn't turn new built-in skills off.",
       cause: UNREACHABLE,
     },
     {
@@ -595,11 +582,11 @@ describe("how new skills start", () => {
       startsOn: true,
       route: "new-skills" as const,
       answer: NO_ANSWER,
-      act: (user: UserEvent) => choose(user, "Made here", "Wait for approval"),
+      act: (user: UserEvent) => choose(user, NEW_SKILL, "Supervised"),
       holds: (shell: SkillStoreShell) => {
         shell.newSkillsMode = "supervised";
       },
-      shows: () => modeValue(select("Made here")) === "Wait for approval",
+      shows: () => modeValue(select(NEW_SKILL)) === "Supervised",
       notice: "Couldn't change how new skills start.",
       cause: UNREACHABLE,
     },
@@ -609,7 +596,7 @@ describe("how new skills start", () => {
       const shell = new SkillStoreShell();
       shell.skillsOn = failed.startsOn;
       shell.failing.set(failed.route, failed.answer);
-      await openSettings(shell, "admin");
+      await openSources(shell, "admin");
       const user = userEvent.setup();
       // What the store holds by the time the change has failed, which only
       // another read of it can show.

@@ -15,7 +15,7 @@ import { useHeadingFocusOnRemoval } from "./use-heading-focus-on-removal";
  * activity's rows: drawn as an unread notification is, in the same words as
  * the line. Only changes after the person's seen moment make a line, so it is
  * always unread, and reading it removes it: pressing it opens that
- * environment's Activity tab, which reads every change there, and its tick
+ * environment's History tab, which reads every change there, and its tick
  * reads the changes the line counts. Removed while it holds focus, it hands
  * focus to the center's heading.
  *

@@ -133,7 +133,7 @@ describe("while a write is on its way", () => {
     const release = shell.hold("write");
     await user.click(within(review).getByRole("button", { name: "Accept" }));
     await user.click(within(review).getByRole("button", { name: "Close" }));
-    await openPageTab("Skills");
+    await openPageTab("Shared");
     await user.click(await findListRow("other"));
     await screen.findByRole("dialog", { name: "other" });
 
@@ -159,7 +159,7 @@ describe("while a write is on its way", () => {
     await user.click(within(review).getByRole("button", { name: "Decline" }));
     await user.click(within(review).getByRole("button", { name: "Close" }));
 
-    await openPageTab("Skills");
+    await openPageTab("Shared");
     await user.click(await findListRow("notes"));
     const dialog = await screen.findByRole("dialog");
 
@@ -228,7 +228,7 @@ describe("the page keeps itself true", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await openSkill(user);
-    // Another window removed it.
+    // Another window deleted it.
     shell.skills = [];
 
     refocus();
@@ -252,8 +252,8 @@ describe("the page keeps itself true", () => {
       shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
-      await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-      const panel = within(screen.getByRole("tabpanel", { name: /^Deleted/ }));
+      await user.click(await screen.findByRole("tab", { name: /^History/ }));
+      const panel = within(screen.getByRole("tabpanel", { name: /^History/ }));
       expect(await panel.findByText("notes")).toBeTruthy();
 
       shell.failing.set(route, {
@@ -283,7 +283,7 @@ describe("the page keeps itself true", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const panel = within(
-      await screen.findByRole("tabpanel", { name: /^Skills/ }),
+      await screen.findByRole("tabpanel", { name: /^Shared/ }),
     );
     expect(await panel.findByText("Couldn't read Acme's skills.")).toBeTruthy();
 
@@ -412,7 +412,7 @@ describe("the page keeps itself true", () => {
     const open = screen.getByRole("dialog");
     expect(screen.getByText("Couldn't read Acme's skills.")).toBeTruthy();
     await user.click(within(open).getByRole("button", { name: "Close" }));
-    await openPageTab("Skills");
+    await openPageTab("Shared");
     expect(searchBoxText()).toBe("not");
   });
 });

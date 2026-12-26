@@ -286,7 +286,7 @@ describe("a repository's update to a skill edited here", () => {
         ]);
       });
       await waitFor(() => {
-        const strip = screen.getByRole("region", { name: "Needs approval" });
+        const strip = screen.getByRole("table", { name: "Needs approval" });
         expect(
           queryNeedsApprovalRowButton(strip, "review-rules", false),
         ).toBeNull();
@@ -863,7 +863,7 @@ describe("accepting an agent or member change on a skill that follows its source
       role: "admin",
     },
     {
-      label: "a removal",
+      label: "a deletion",
       change: waitingChange({
         version: "remove-v1",
         name: "review-rules",
@@ -890,7 +890,7 @@ describe("accepting an agent or member change on a skill that follows its source
     async ({ change, reviewer, role }) => {
       mountSkillsPage(following(change, { reviewer }), "team", role);
       const review = await openReview(userEvent.setup(), "review-rules");
-      await within(review).findByText(/(Change|Removal) from Scribe/);
+      await within(review).findByText(/(Change|Deletion) from Scribe/);
 
       expect(within(review).queryByText(TEAM_NOTICE)).toBeNull();
       expect(within(review).queryByText(PERSONAL_NOTICE)).toBeNull();

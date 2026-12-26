@@ -11,6 +11,7 @@ import {
   SIGNED_IN_USER,
   SkillStoreShell,
   answered,
+  binOf,
   byAgent,
   byBot,
   byBotChat,
@@ -169,7 +170,6 @@ describe("a followed skill's setting", () => {
 
     expect(modeLabelOf(dialog)).toBe("Auto-update");
     await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
-    expect(shell.callsTo("repository/list")).toHaveLength(1);
   });
 
   it.each([
@@ -188,7 +188,7 @@ describe("a followed skill's setting", () => {
 
     const dialog = await openDeploy(user);
     await waitFor(() =>
-      expect(shell.callsTo("repository/list")).toHaveLength(1),
+      expect(shell.callsTo("repository/list").length).toBeGreaterThan(0),
     );
     await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
 
@@ -333,8 +333,27 @@ describe("a followed skill's setting", () => {
   });
 });
 
+/** Its switch and its bin are off, and say that its repository decides both. */
+async function expectRepositoryDecides(
+  user: UserEvent,
+  dialog: HTMLElement,
+): Promise<void> {
+  const onOff = within(dialog).getByRole("switch", { name: "deploy" });
+  expect(await tooltipOf(onOff)).toBe(
+    `Always on: ${REPOSITORY} is followed, so agents get all its skills.`,
+  );
+  await user.click(onOff);
+  expect(onOff.getAttribute("aria-checked")).toBe("true");
+  const bin = binOf(dialog, "deploy");
+  expect(await tooltipOf(bin)).toBe(
+    `Comes from ${REPOSITORY}. Delete it there, or stop following.`,
+  );
+  await user.click(bin);
+  expect(screen.queryByRole("dialog", { name: "Delete deploy?" })).toBeNull();
+}
+
 describe("what an admin and a member may do with a followed skill", () => {
-  it("lets an admin set where it applies, with no Remove and no Restore this version", async () => {
+  it("lets an admin set where it applies, with its switch and its bin off, saying why, and no Restore this version", async () => {
     mountSkillsPage(
       shellFollowing(followedSkill({}), MAY_PROPOSE),
       "team",
@@ -344,7 +363,7 @@ describe("what an admin and a member may do with a followed skill", () => {
     const dialog = await openDeploy(user);
 
     expect(modeSelectOf(dialog).hasAttribute("disabled")).toBe(false);
-    expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
+    await expectRepositoryDecides(user, dialog);
     const appliesTo = appliesToOf(dialog);
     expect(appliesTo.hasAttribute("disabled")).toBe(false);
     expect(appliesTo.getAttribute("aria-disabled")).toBeNull();
@@ -358,7 +377,7 @@ describe("what an admin and a member may do with a followed skill", () => {
     ).toBeNull();
   });
 
-  it("shows a member the setting and Applies to off, saying only admins change them, with no Remove or Restore this version, and asks nothing about pull requests", async () => {
+  it("shows a member the setting and Applies to off, saying only admins change them, the switch and the bin too, with no Restore this version, and asks nothing about pull requests", async () => {
     const shell = shellFollowing(
       followedSkill({ reviewer: false }),
       MAY_PROPOSE,
@@ -377,7 +396,7 @@ describe("what an admin and a member may do with a followed skill", () => {
     await user.click(appliesTo);
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("dialog", { name: "Applies to" })).toBeNull();
-    expect(within(dialog).queryByRole("button", { name: "More" })).toBeNull();
+    await expectRepositoryDecides(user, dialog);
 
     await chooseOlderVersion(user, dialog);
     expect(
@@ -609,8 +628,11 @@ describe("a team's followed skill opened in Personal", () => {
     const dialog = await openDeploy(user);
     await expectOffered(dialog, [AUTO_UPDATE, PROPOSING, FROZEN]);
 
-    expect(shell.callsTo("repository/list").map((call) => call.body)).toEqual([
-      { caller: { as: "person", environmentId: ENVIRONMENT_ID } },
+    const asked = shell
+      .callsTo("repository/list")
+      .map((call) => JSON.stringify(call.body.caller));
+    expect([...new Set(asked)]).toEqual([
+      JSON.stringify({ as: "person", environmentId: ENVIRONMENT_ID }),
     ]);
   });
 

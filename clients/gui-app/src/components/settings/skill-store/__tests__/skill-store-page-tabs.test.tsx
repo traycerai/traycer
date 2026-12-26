@@ -53,7 +53,7 @@ afterEach(() => {
   resetNegotiatedManifests();
 });
 
-const TABS = ["Skills", "Needs approval", "Activity", "Deleted", "Settings"];
+const TABS = ["Shared", "Needs approval", "History", "Sources", "Installed"];
 
 /** Each tab with its number, in the order drawn. */
 function tabTexts(): (string | null)[] {
@@ -118,7 +118,7 @@ describe("the Skills page as Settings mounts it", () => {
 });
 
 describe("the page's frame", () => {
-  it("has its title, its line and Add skill over the tabs, with no picker and no New skills control above them", async () => {
+  it("has its title, its line and Add skill over the tabs, with no picker and no control for new skills above them", async () => {
     mountSkillsPage(new SkillStoreShell(), "team", "admin");
     const user = userEvent.setup();
 
@@ -129,7 +129,7 @@ describe("the page's frame", () => {
     await user.click(screen.getByRole("tab", { name: "Needs approval" }));
     expect(await screen.findByText("Nothing waits.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Acme" })).toBeNull();
-    expect(screen.queryByText(/New skills in/)).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
   });
 
   it.each([
@@ -162,16 +162,16 @@ describe("the page's frame", () => {
       await findListRow("quiet");
 
       expect(tabTexts()).toEqual([
-        "Skills",
+        "Shared",
         "Needs approval2",
-        "Activity",
-        "Deleted",
-        "Settings",
+        "History",
+        "Sources",
+        "Installed",
       ]);
     },
   );
 
-  it("keeps the search over a visit to another tab, and starts another environment on Skills with nothing searched", async () => {
+  it("keeps the search over a visit to another tab, and starts another environment on Shared with nothing searched", async () => {
     const shell = new SkillStoreShell();
     shell.skillsIn.set(ENVIRONMENT_ID, [
       listedSkill({ skillId: "acme-deploy" }),
@@ -188,8 +188,8 @@ describe("the page's frame", () => {
     await findListRow("acme-notes");
     await search(user, "deploy");
 
-    await user.click(screen.getByRole("tab", { name: "Settings" }));
-    await user.click(screen.getByRole("tab", { name: "Skills" }));
+    await user.click(screen.getByRole("tab", { name: "Sources" }));
+    await user.click(screen.getByRole("tab", { name: "Shared" }));
 
     expect(searchBoxText()).toBe("deploy");
     expect(await findListRow("acme-deploy")).toBeTruthy();
@@ -201,11 +201,11 @@ describe("the page's frame", () => {
     });
 
     expect(await findListRow("own-notes")).toBeTruthy();
-    expect(tabIsSelected(/^Skills$/)).toBe(true);
+    expect(tabIsSelected(/^Shared$/)).toBe(true);
     expect(searchBoxText()).toBe("");
 
     await search(user, "own");
-    await user.click(screen.getByRole("tab", { name: "Deleted" }));
+    await user.click(screen.getByRole("tab", { name: "History" }));
     act(() => {
       useSettingsEnvironmentPickStore
         .getState()
@@ -213,7 +213,7 @@ describe("the page's frame", () => {
     });
 
     expect(await findListRow("acme-notes")).toBeTruthy();
-    expect(tabIsSelected(/^Skills$/)).toBe(true);
+    expect(tabIsSelected(/^Shared$/)).toBe(true);
     expect(searchBoxText()).toBe("");
   });
 });

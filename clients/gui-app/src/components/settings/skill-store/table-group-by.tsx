@@ -10,30 +10,28 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  ALL_FOLDED,
-  ALL_OPEN,
-  type Folding,
-  type ValueColumn,
-} from "./skill-list-view";
-import { COLUMN_NAMES } from "./skill-table-model";
+import { ALL_FOLDED, ALL_OPEN, type Folding } from "./table-values";
 
 /** "Group by" and its value; with headings on the table, also folds or opens them all. */
-export function SkillGroupByMenu(props: {
-  /** The columns the table can be grouped by. */
-  readonly columns: readonly ValueColumn[];
-  readonly groupBy: ValueColumn | null;
-  readonly onGroupBy: (column: ValueColumn | null) => void;
+export function TableGroupBy<Column extends string>(props: {
+  /** The columns the table can be grouped by, as they are called. */
+  readonly columns: readonly {
+    readonly id: Column;
+    readonly label: string;
+  }[];
+  readonly groupBy: Column | null;
+  readonly onGroupBy: (column: Column | null) => void;
   readonly onFold: (folding: Folding) => void;
 }): ReactNode {
-  const { groupBy } = props;
+  const { columns, groupBy } = props;
+  const on = columns.find(({ id }) => id === groupBy);
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button type="button" variant="outline" size="sm">
           <Rows3 aria-hidden />
           <span className="font-normal text-muted-foreground">Group by</span>
-          {groupingName(groupBy)}
+          {on === undefined ? "None" : on.label}
           <ChevronDown
             aria-hidden
             data-icon="inline-end"
@@ -46,17 +44,18 @@ export function SkillGroupByMenu(props: {
           value={groupBy ?? "none"}
           onValueChange={(picked) => {
             props.onGroupBy(
-              props.columns.find((column) => column === picked) ?? null,
+              columns.find(({ id }) => id === picked)?.id ?? null,
             );
           }}
         >
-          {[null, ...props.columns].map((column) => (
-            <DropdownMenuRadioItem key={column} value={column ?? "none"}>
-              {groupingName(column)}
+          <DropdownMenuRadioItem value="none">None</DropdownMenuRadioItem>
+          {columns.map(({ id, label }) => (
+            <DropdownMenuRadioItem key={id} value={id}>
+              {label}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
-        {groupBy === null ? null : (
+        {on === undefined ? null : (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => props.onFold(ALL_FOLDED)}>
@@ -70,8 +69,4 @@ export function SkillGroupByMenu(props: {
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
-
-function groupingName(column: ValueColumn | null): string {
-  return column === null ? "None" : COLUMN_NAMES[column];
 }

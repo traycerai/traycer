@@ -12,8 +12,10 @@ import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads"
 import { useCompactRelativeTime } from "@/lib/relative-time";
 import type { ChangeView } from "@/lib/skill-store/skill-activity";
 import type { ActivitySkill } from "@/lib/skill-store/skill-store-answers";
+import { RestoreSkill } from "./restore-skill";
 import { READ_CHANGE_FAILED, type DiffHeadings } from "./skill-dialog-words";
 import { SkillFilesTab } from "./skill-files-tab";
+import type { DeletedRow } from "./skill-list-model";
 import type { OpenOverList } from "./skill-open-selection";
 import { useComparedChange } from "./skill-version-change";
 import { MovedChips, SkillVersionComparison } from "./skill-version-comparison";
@@ -28,21 +30,26 @@ export interface ViewedChange {
   readonly at: number;
   readonly view: ChangeView;
   readonly headings: DiffHeadings;
+  /** It deleted the skill, which was still deleted when it was pressed. */
+  readonly deletes: boolean;
 }
 
 /**
  * One row: the skill just before it beside the skill as it left it, or only
  * the skill before one that left nothing of it here. Nothing waits, so there is
- * nothing to decide; Open skill opens it while the Skills tab lists it.
+ * nothing to decide; Open skill opens it while Shared lists it, and Restore
+ * brings it back while it is deleted.
  */
-export function ActivityChangeDialog(props: {
+export function HistoryChangeDialog(props: {
   readonly environmentId: string;
   readonly viewed: ViewedChange;
+  /** The skill, while what is viewed is why it is not here; else null. */
+  readonly stillDeleted: DeletedRow | null;
   readonly opens: OpenOverList | null;
   readonly onOpen: (selection: OpenOverList) => void;
   readonly onClose: () => void;
 }): ReactNode {
-  const { opens } = props;
+  const { opens, stillDeleted } = props;
   const { skill, view, headings } = props.viewed;
   const age = useCompactRelativeTime(props.viewed.at);
   return (
@@ -100,6 +107,12 @@ export function ActivityChangeDialog(props: {
           )}
         </div>
         <DialogFooter className="flex-row items-center justify-end">
+          {stillDeleted === null ? null : (
+            <RestoreSkill
+              environmentId={props.environmentId}
+              row={stillDeleted}
+            />
+          )}
           {opens === null ? null : (
             <Button
               type="button"

@@ -1344,15 +1344,6 @@ export async function tooltipOf(trigger: HTMLElement): Promise<string> {
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
-/** The row of `name` on the Deleted tab, its Restore with it. */
-export function rowUnderDeleted(name: string): HTMLElement {
-  const row = within(screen.getByLabelText("Deleted skills"))
-    .getByText(name)
-    .closest("div.grid");
-  if (!(row instanceof HTMLElement)) throw new Error(`no row for ${name}`);
-  return row;
-}
-
 /** The "Applies to" button of an opened skill, by the reach it says. */
 export function appliesToButton(
   container: HTMLElement,
@@ -1364,32 +1355,20 @@ export function appliesToButton(
   });
 }
 
-/** The ⋯ menu of an opened skill, opened with its button. */
-export async function openMoreMenu(
-  user: UserEvent,
-  dialog: HTMLElement,
-): Promise<HTMLElement> {
-  await user.click(within(dialog).getByRole("button", { name: "More" }));
-  return screen.findByRole("menu");
+/** The bin of `name`, in its row or over the skill when it is open. */
+export function binOf(container: HTMLElement, name: string): HTMLElement {
+  return within(container).getByRole("button", { name: `Delete ${name}` });
 }
 
 /**
- * An item of an open ⋯ menu as a waiting change draws it: still named as it
- * was and still in the menu's path, off, and described by the reason. The
- * reason is its `aria-description` and nothing else: no element of its own to
- * name, as the control's name stays what it was. jsdom does not compute
- * `aria-description`, so it is read off the attribute, at rest. Returns it.
+ * The bin as a waiting change draws it: in the keyboard's path, off, and
+ * described by the reason, which is its `aria-description` and nothing else.
+ * jsdom does not compute that, so it is read off the attribute, at rest.
  */
-function expectItemOffForWaiting(menu: HTMLElement, name: string): HTMLElement {
-  const item = within(menu).getByRole("menuitem", { name });
-  expect(item.getAttribute("aria-disabled")).toBe("true");
-  expect(item.getAttribute("aria-description")).toBe(UNAVAILABLE_WHILE_WAITING);
-  expect(item.hasAttribute("aria-describedby")).toBe(false);
-  return item;
-}
-
-export function expectRemoveOffForWaiting(menu: HTMLElement): HTMLElement {
-  return expectItemOffForWaiting(menu, "Remove");
+export function expectBinOffForWaiting(bin: HTMLElement): void {
+  expect(bin.getAttribute("aria-disabled")).toBe("true");
+  expect(bin.getAttribute("aria-description")).toBe(UNAVAILABLE_WHILE_WAITING);
+  expect(bin.hasAttribute("aria-describedby")).toBe(false);
 }
 
 /**
@@ -1487,22 +1466,24 @@ export function diffLines(): {
   };
 }
 
-/**
- * A skill's row in the list: its button, not the name on a strip line above
- * it. A row with a change waiting starts with its dot's words.
- */
+/** A skill's row in Shared. A press anywhere on it but on its controls opens the skill. */
 export async function findListRow(name: string): Promise<HTMLElement> {
   // An open dialog hides the page behind it from assistive tech, not from the person.
-  const buttons = await screen.findAllByRole("button", {
-    name: new RegExp(
-      `^(?:(?:A change is waiting|[^.]+ has an update)\\.\\s*)?${name}`,
-    ),
+  const table = await screen.findByRole("table", {
+    name: "Skills",
     hidden: true,
   });
-  const row = buttons.find(
-    (button) => button.closest('[aria-label="Needs approval"]') === null,
-  );
-  if (row === undefined) throw new Error(`no row for ${name}`);
+  const opener = await within(table).findByRole("button", {
+    name,
+    hidden: true,
+  });
+  return rowAround(opener);
+}
+
+/** The table row something stands in. */
+export function rowAround(inside: HTMLElement): HTMLElement {
+  const row = inside.closest<HTMLElement>("[role=row]");
+  if (row === null) throw new Error("not in a table's row");
   return row;
 }
 
@@ -1519,22 +1500,22 @@ export function drawnIn(row: HTMLElement, text: string): HTMLElement {
  * a press closes what is open over the page.
  */
 export async function openPageTab(
-  name: "Skills" | "Needs approval" | "Settings",
+  name: "Shared" | "Needs approval" | "History" | "Sources" | "Installed",
 ): Promise<void> {
   const tab = await screen.findByRole("tab", { name: new RegExp(`^${name}`) });
   if (tab.getAttribute("aria-selected") !== "true") fireEvent.mouseDown(tab);
 }
 
-/** The Needs approval tab's list of what waits. */
+/** The Needs approval tab's table of what waits. */
 export async function openNeedsApproval(): Promise<HTMLElement> {
   await openPageTab("Needs approval");
-  return screen.findByRole("region", { name: "Needs approval" });
+  return screen.findByRole("table", { name: "Needs approval" });
 }
 
-/** The Settings tab, once it has drawn what the store holds. */
-export async function openSettingsTab(): Promise<void> {
-  await openPageTab("Settings");
-  await screen.findByRole("switch", { name: "Skills" });
+/** The Sources tab, once it has drawn what the store holds. */
+export async function openSourcesTab(): Promise<void> {
+  await openPageTab("Sources");
+  await screen.findByRole("switch", { name: "Agents use these skills" });
 }
 
 /** What a select offers, top to bottom, closed again. */
@@ -1550,59 +1531,59 @@ export async function optionsOf(
   return options;
 }
 
-const NEEDS_APPROVAL_HEADER_BUTTONS: ReadonlySet<string> = new Set([
-  "Decline",
-  "Accept",
-  "Review with an agent",
-  "Change",
-]);
-
-/** Every row-body button in Needs approval, top to bottom, excluding header actions. */
+/** Every skill's name in Needs approval, top to bottom: the button that opens its review. */
 export function needsApprovalRowButtons(
-  strip: HTMLElement,
+  table: HTMLElement,
   hidden: boolean,
 ): HTMLElement[] {
-  return within(strip)
+  return within(table)
     .queryAllByRole("button", { hidden })
-    .filter(
-      (button) => !NEEDS_APPROVAL_HEADER_BUTTONS.has(button.textContent.trim()),
-    );
+    .filter((button) => button.dataset.slot === "row-opener");
 }
 
-/** The row-body button in Needs approval for `skillName`, or null when absent. */
+/** What opens the review of `skillName` in Needs approval, or null when it is not there. */
 export function queryNeedsApprovalRowButton(
-  strip: HTMLElement,
+  table: HTMLElement,
   skillName: string,
   hidden: boolean,
 ): HTMLElement | null {
   return (
-    needsApprovalRowButtons(strip, hidden).find(
-      (button) => within(button).queryAllByText(skillName).length > 0,
+    needsApprovalRowButtons(table, hidden).find(
+      (button) => button.textContent === skillName,
     ) ?? null
   );
 }
 
-/** The row-body button in Needs approval for `skillName`; throws when absent. */
+/** What opens the review of `skillName` in Needs approval. */
 export function needsApprovalRowButton(
-  strip: HTMLElement,
+  table: HTMLElement,
   skillName: string,
   hidden: boolean,
 ): HTMLElement {
-  const button = queryNeedsApprovalRowButton(strip, skillName, hidden);
+  const button = queryNeedsApprovalRowButton(table, skillName, hidden);
   if (button === null)
     throw new Error(`No Needs approval row for ${skillName}`);
   return button;
 }
 
-/** The full row container in Needs approval (checkbox + row body) for `skillName`. */
+/** The whole row of `skillName` in Needs approval, its box with it. */
 export function needsApprovalRowOf(
-  strip: HTMLElement,
+  table: HTMLElement,
   skillName: string,
 ): HTMLElement {
-  const row = needsApprovalRowButton(strip, skillName, false).parentElement;
-  if (row === null)
-    throw new Error(`No Needs approval row container for ${skillName}`);
-  return row;
+  return rowAround(needsApprovalRowButton(table, skillName, false));
+}
+
+/** What each cell of a table's row says, left to right, without what is only drawn. */
+export function cellsOf(row: HTMLElement): string[] {
+  return within(row)
+    .getAllByRole("cell")
+    .map((cell) => {
+      const words = cell.cloneNode(true) as HTMLElement;
+      for (const drawn of words.querySelectorAll('[aria-hidden="true"]'))
+        drawn.remove();
+      return said(words);
+    });
 }
 
 function noticeShowing(title: string): HTMLElement | null {
@@ -1704,9 +1685,9 @@ export function spriteIn(
     .querySelector('svg[data-slot="bot-mascot"]')?.innerHTML;
 }
 
-/** The opened skill's setting dropdown trigger (`Skill setting`). */
+/** The opened skill's "Mode". */
 export function modeSelectOf(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByRole("combobox", { name: "Skill setting" });
+  return within(dialog).getByRole("combobox", { name: "Mode" });
 }
 
 /** The setting label currently shown on the opened skill's dropdown trigger. */
@@ -1735,7 +1716,7 @@ export function chooseSkillMode(dialog: HTMLElement, mode: SkillSetting): void {
   fireEvent.keyDown(option, { key: "Enter" });
 }
 
-/** A mode dropdown (`Changes`, `Once accepted`, or `Skill setting`) by its accessible name. */
+/** A mode dropdown (`Mode`, `Once accepted`) by its accessible name. */
 export function labeledModeSelectOf(
   container: HTMLElement,
   ariaLabel: string,

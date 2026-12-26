@@ -389,7 +389,7 @@ function skillAt(
 }
 
 describe("the search", () => {
-  it("is kept through Deleted", async () => {
+  it("is kept through History", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       skillAt("notes", [WHOLE_ENVIRONMENT], "Team notes"),
@@ -405,10 +405,10 @@ describe("the search", () => {
     );
     expect(screen.queryByRole("button", { name: /^notes/ })).toBeNull();
 
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(screen.getByRole("tab", { name: /^History/ }));
     expect(await screen.findByText("retired")).toBeTruthy();
 
-    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
+    await user.click(screen.getByRole("tab", { name: /^Shared/ }));
 
     expect(searchBoxText()).toBe("scribe");
     expect(await findListRow("scribe-skill")).toBeTruthy();
@@ -462,7 +462,7 @@ function restoringProposal(fields: Partial<ListedSkill>): SkillStoreShell {
       ...fields,
     }),
   ];
-  // A removal keeps the files it removed, and a review still shows all of a
+  // A deletion keeps the files it deleted, and a review still shows all of a
   // bring-back as added.
   shell.addVersion(
     "v-gone",
@@ -488,7 +488,7 @@ async function openDecision(user: UserEvent): Promise<HTMLElement> {
 }
 
 describe("Accepting restores this skill", () => {
-  it("shows it to the reviewer, after the other notes, when a removed skill's proposal brings it back", async () => {
+  it("shows it to the reviewer, after the other notes, when a deleted skill's proposal brings it back", async () => {
     mountSkillsPage(restoringProposal({}), "team", "admin");
     const user = userEvent.setup();
 
@@ -580,10 +580,10 @@ describe("Accepting restores this skill", () => {
     const review = await openDecision(user);
 
     expect(within(review).queryByText(RESTORES)).toBeNull();
-    expect(within(review).queryByText("Removes this skill.")).toBeNull();
+    expect(within(review).queryByText("Deletes this skill.")).toBeNull();
   });
 
-  it("does not show it for a waiting removal", async () => {
+  it("does not show it for a waiting deletion", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       listedSkill({
@@ -610,7 +610,7 @@ describe("Accepting restores this skill", () => {
     await user.click(needsApprovalRowButtons(strip, false)[0]);
     const review = await screen.findByRole("dialog");
 
-    expect(await within(review).findByText("Removes this skill.")).toBeTruthy();
+    expect(await within(review).findByText("Deletes this skill.")).toBeTruthy();
     expect(within(review).queryByText(RESTORES)).toBeNull();
   });
 

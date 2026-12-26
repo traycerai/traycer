@@ -632,11 +632,7 @@ describe("Applies to in an opened skill", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = setupUser();
 
-    await user.click(
-      await screen.findByRole("button", {
-        name: /A change is waiting\.\s*notes/,
-      }),
-    );
+    await user.click(await findListRow("notes"));
     const dialog = await screen.findByRole("dialog", { name: "notes" });
     const trigger = appliesToButton(dialog, "All of Acme");
 

@@ -15,38 +15,22 @@ import {
   personKey,
 } from "./skill-store-words";
 
-/** Activity's periods as its list offers them. */
-export const ACTIVITY_PERIODS = [
-  { hours: 1, label: "Last hour" },
-  { hours: 12, label: "Last 12 hours" },
-  { hours: 24, label: "Last day" },
-  { hours: 168, label: "Last 7 days" },
-  { hours: 720, label: "Last 30 days" },
-] as const;
-
-export type ActivityPeriod = (typeof ACTIVITY_PERIODS)[number];
-
-/** Activity opens on the last 7 days. */
-export const OPENING_PERIOD: ActivityPeriod = ACTIVITY_PERIODS[3];
-
 /**
  * Where an activity read starts: after the person's seen moment in the
- * environment (the bell's line and the tab's dot), or one of the tab's periods
- * back from now.
+ * environment (the bell's line and the tab's dot), or this many hours back from
+ * now.
  */
 export type SkillActivitySince =
   | { readonly kind: "seen" }
-  | { readonly kind: "hours"; readonly hours: ActivityPeriod["hours"] };
+  | { readonly kind: "hours"; readonly hours: number };
 
 export const SINCE_SEEN: SkillActivitySince = { kind: "seen" };
 
-/** Activity's line when the period holds no change, in the period's own words. */
-export function noChangesIn(period: ActivityPeriod): string {
-  return `No changes in the ${period.label.toLowerCase()}.`;
-}
+/** All that History reads, which is the furthest back the server goes. */
+export const LAST_30_DAYS: SkillActivitySince = { kind: "hours", hours: 720 };
 
 /**
- * The period ends with the skill removed: its newest change removed it and
+ * What was read ends with the skill removed: its newest change removed it and
  * nothing is in use here now. A skill that only stopped applying here has
  * nothing in use either, but its newest change was not a removal.
  */
@@ -54,7 +38,7 @@ export function endsRemoved(skill: ActivitySkill): boolean {
   return skill.changes[0].change.kind === "removed" && skill.now === null;
 }
 
-/** One thing that happened in an environment's skills: a row of Activity. */
+/** One thing that happened in an environment's skills: a row of History. */
 export type Happened = {
   readonly at: number;
   readonly isNew: boolean;
@@ -130,7 +114,7 @@ function isNewSince(
 type ChangeRun = ActivitySkill["changes"];
 
 /**
- * A skill's changes as Activity's rows, newest first. Saves one bot or person
+ * A skill's changes as History's rows, newest first. Saves one bot or person
  * made of the skill in a row on one day are one run, which its creation can
  * start and an admin's decision on the skill ends. A change an admin accepted
  * has its decision's row instead; one that a decline alone came with keeps its
@@ -197,7 +181,7 @@ function isPlainEdit({ change }: ActivityChange): boolean {
 const DECIDED_KINDS = {
   new: "New skill",
   change: "Change",
-  removal: "Removal",
+  removal: "Deletion",
   restore: "Restore",
   update: "Update",
 } as const;
@@ -243,6 +227,9 @@ export function decisionSaid(decision: SkillDecision): string {
   return `${asked} · ${decided} by ${authorNameInLine(decidedBy(decision))}`;
 }
 
+/** What happened to a skill that was deleted. */
+export const DELETED = "Deleted";
+
 /** What a run of changes did to the skill. A save that edited it and moved it did both. */
 export function runWords(run: ChangeRun): string {
   const [{ change, by }] = run;
@@ -254,7 +241,7 @@ export function runWords(run: ChangeRun): string {
     case "created":
       return "Created";
     case "removed":
-      return "Removed";
+      return DELETED;
     case "restored":
       return "Restored";
     case "changed":

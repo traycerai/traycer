@@ -8,15 +8,12 @@ import {
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
 import { listRows, type ListRow } from "../skill-list-model";
 import {
-  ALL_FOLDED,
-  ALL_OPEN,
-  AS_GROUPED,
-  type Folding,
   NEAREST_FIRST,
   NEWEST_FIRST,
   NO_TICKS,
   OPENING_BOT_VIEW,
   OPENING_VIEW,
+  type SkillListView,
   type SkillSort,
   type SkillTicks,
   type ValueColumn,
@@ -25,23 +22,27 @@ import {
   botTableContents,
   fromValue,
   groupedRows,
+  filterColumns,
   isFolded,
   matchingRows,
-  nextSort,
-  offersSearch,
+  openingSort,
   placeValue,
-  rowsWith,
-  searchedValues,
   sortedRows,
-  SORT_WORDS,
   tableContents,
-  tickedNames,
-  tickState,
   ticksInTable,
-  withToggled,
   type TableContents,
-  type TableValue,
 } from "../skill-table-model";
+import { sortAfterPress } from "../table-sort";
+import {
+  ALL_FOLDED,
+  ALL_OPEN,
+  AS_GROUPED,
+  tickState,
+  tickedValues,
+  withToggled,
+  type Folding,
+  type TableValue,
+} from "../table-values";
 import {
   EVERYWHERE,
   HOTFIX_BOT,
@@ -124,6 +125,13 @@ function ticking(
     (ticked, label) => withToggled(valueOf(table, column, label), ticked),
     new Set(),
   );
+}
+
+function tickedNames(
+  values: readonly TableValue[],
+  ticked: ReadonlySet<string>,
+): readonly string[] {
+  return tickedValues(values, ticked).map(({ label }) => label);
 }
 
 function namesLeft(
@@ -253,13 +261,12 @@ describe("ticking", () => {
       who: ticking(table, "who", "All of traycerai"),
       source: ticking(table, "source", "acme/skills"),
     };
+    const countIn = (view: SkillListView, column: ValueColumn, label: string) =>
+      filterColumns(table, view, () => undefined)
+        .find(({ id }) => id === column)
+        ?.countOf(valueOf(table, column, label));
     const count = (column: ValueColumn, label: string, search: string) =>
-      rowsWith(
-        table,
-        column,
-        valueOf(table, column, label),
-        matchingRows(table, search, ticks, column),
-      ).length;
+      countIn({ ...OPENING_VIEW, search, ticks }, column, label);
 
     // Under the repository tick alone, then under the environment tick alone.
     expect(count("who", "All of traycerai", "")).toBe(1);
@@ -268,9 +275,7 @@ describe("ticking", () => {
     expect(count("source", "acme/skills", "")).toBe(1);
     expect(count("source", "acme/skills", "whole")).toBe(0);
     // A skill on two bots of a task is one skill of that task.
-    expect(
-      rowsWith(table, "who", valueOf(table, "who", "Release 2.1"), table.rows),
-    ).toHaveLength(4);
+    expect(countIn(OPENING_VIEW, "who", "Release 2.1")).toBe(4);
   });
 
   it("lets a tick whose value has left the list hide nothing, and keeps it for when a skill brings the value back", () => {
@@ -296,31 +301,20 @@ describe("sorting", () => {
   it("starts newest first, and takes a head through its own order, that order turned round, and newest first again", () => {
     expect(OPENING_VIEW.sort).toEqual({ column: "changed", reversed: false });
     const table = tableOf(teamWorld());
-    const columns = ["name", "who", "source"] as const;
-    for (const column of columns) {
-      const first = nextSort(table, NEWEST_FIRST, column);
-      const second = nextSort(table, first, column);
-      expect([first, second, nextSort(table, second, column)]).toEqual([
-        { column, reversed: false },
-        { column, reversed: true },
-        NEWEST_FIRST,
-      ]);
-    }
-    // Last changed is already in its own order, so its first click turns it round.
-    const oldest = nextSort(table, NEWEST_FIRST, "changed");
-    expect(oldest).toEqual({ column: "changed", reversed: true });
-    expect(nextSort(table, oldest, "changed")).toEqual(NEWEST_FIRST);
+    const press = (sort: SkillSort, column: SkillSort["column"]) =>
+      sortAfterPress(sort, column, openingSort(table));
+    const first = press(NEWEST_FIRST, "name");
+    const second = press(first, "name");
+    expect([first, second, press(second, "name")]).toEqual([
+      { column: "name", reversed: false },
+      { column: "name", reversed: true },
+      NEWEST_FIRST,
+    ]);
     // Another head starts on its own order, whatever the last one was on.
-    expect(nextSort(table, { column: "name", reversed: true }, "who")).toEqual({
+    expect(press({ column: "name", reversed: true }, "who")).toEqual({
       column: "who",
       reversed: false,
     });
-    expect([
-      SORT_WORDS.name[0],
-      SORT_WORDS.who[0],
-      SORT_WORDS.source[0],
-      SORT_WORDS.changed[1],
-    ]).toEqual(["A → Z", "Widest first", "A → Z", "Oldest first"]);
   });
 
   function sorted(
@@ -464,27 +458,7 @@ describe("a task or bot the person may not open", () => {
     expect(placeValue(TEAM_ENVIRONMENT, bot)).toMatchObject({
       label: "A bot",
       title: "A bot",
-      mark: { kind: "hidden-bot" },
-    });
-  });
-
-  it("marks a named bot with its chat, its saved look and the task its sheet icon is read from", () => {
-    const look: SkillPlace = {
-      kind: "bot",
-      taskId: RELEASE_TASK_ID,
-      chatId: "chat-docs",
-      name: "Docs bot",
-      appearance: { mark: { kind: "mascot", shape: "cat" }, color: "#e5484d" },
-      taskName: "Release 2.1",
-      taskKind: "task",
-      taskAppearance: null,
-    };
-
-    expect(placeValue(TEAM_ENVIRONMENT, look).mark).toEqual({
-      kind: "bot",
-      chatId: "chat-docs",
-      appearance: look.appearance,
-      taskId: RELEASE_TASK_ID,
+      mark: { kind: "bot" },
     });
   });
 
@@ -879,20 +853,16 @@ describe("one bot's table", () => {
 
   it("takes Inherited from to farthest first and back, and ends any other head's third click on nearest first", () => {
     const table = botTable(levels(), []);
-    const farthest = nextSort(table, OPENING_BOT_VIEW.sort, "from");
+    const press = (sort: SkillSort, column: SkillSort["column"]) =>
+      sortAfterPress(sort, column, openingSort(table));
+    const farthest = press(OPENING_BOT_VIEW.sort, "from");
 
-    expect([farthest, nextSort(table, farthest, "from")]).toEqual([
+    expect([farthest, press(farthest, "from")]).toEqual([
       { column: "from", reversed: true },
       NEAREST_FIRST,
     ]);
-    for (const column of ["name", "source", "changed"] as const) {
-      const first = nextSort(table, OPENING_BOT_VIEW.sort, column);
-      const second = nextSort(table, first, column);
-      expect([first.column, nextSort(table, second, column)]).toEqual([
-        column,
-        NEAREST_FIRST,
-      ]);
-    }
+    const byName = press(OPENING_BOT_VIEW.sort, "name");
+    expect(press(press(byName, "name"), "name")).toEqual(NEAREST_FIRST);
   });
 
   it("starts the environment's and Everywhere's headings folded, unless ticked, and its own and its task's open", () => {
@@ -909,45 +879,5 @@ describe("one bot's table", () => {
     expect(
       folded({ ...NO_TICKS, from: ticking(table, "from", "Everywhere") }),
     ).toEqual(["traycerai"]);
-  });
-});
-
-describe("the search of the who gets it list", () => {
-  function withTasksAndBots(count: number): TableContents {
-    return tableOf(
-      Array.from({ length: count }, (_, index) =>
-        skillOn(TEAM_OWNER, `skill-${index}`, [
-          {
-            kind: "factory",
-            taskId: `task-${index}`,
-            name: `Task ${index}`,
-          },
-        ]),
-      ),
-    );
-  }
-
-  it("is offered only past ten tasks and bots together", () => {
-    expect(offersSearch(withTasksAndBots(10).values.who)).toBe(false);
-    expect(offersSearch(withTasksAndBots(11).values.who)).toBe(true);
-  });
-
-  it("keeps a task open for a bot of it that matches, and finds nothing for words nothing has", () => {
-    const { values } = tableOf([
-      skillOn(TEAM_OWNER, "steps", [releaseBot, docsBot, hotfixBot]),
-    ]);
-    const found = (search: string) =>
-      searchedValues(values.who, search).map(({ value, bots, opened }) => [
-        value.label,
-        bots.map((bot) => bot.label),
-        opened,
-      ]);
-
-    expect(found("DOCS")).toEqual([["Release 2.1", ["Docs bot"], true]]);
-    expect(found("hotfix")).toEqual([["Hotfix", ["Hotfix bot"], true]]);
-    expect(found("release 2")).toEqual([
-      ["Release 2.1", ["Docs bot", "Release bot"], false],
-    ]);
-    expect(found("no such")).toEqual([]);
   });
 });

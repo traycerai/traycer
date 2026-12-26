@@ -15,14 +15,16 @@ import {
   PERSONAL_ENVIRONMENT_ID,
   PERSONAL_PLACE,
   findListRow,
+  rowAround,
   searchBoxText,
   tooltipOf,
+  traycerSkill,
   unmountSkillsPage,
 } from "./skill-store-test-support";
 import {
   box,
+  chips,
   columnHead,
-  funnel,
   groupBy,
   heading,
   openFilter,
@@ -47,8 +49,11 @@ afterEach(() => {
   resetSettingsOpenIntentForTests();
 });
 
-function checkboxes(filter: HTMLElement): readonly string[] {
-  return within(filter)
+/** What "Filter" offers of where a skill comes from, with how many have it. */
+function inheritedFrom(filter: HTMLElement): readonly string[] {
+  const section = within(filter).getByText("Inherited from").closest("section");
+  if (section === null) throw new Error("no such column in Filter");
+  return within(section)
     .getAllByRole("checkbox")
     .map((checkbox) => checkbox.textContent);
 }
@@ -59,7 +64,7 @@ function checkboxes(filter: HTMLElement): readonly string[] {
  */
 function paneScrolledDown(): HTMLElement {
   const pane = screen
-    .getByRole("tab", { name: "Skills" })
+    .getByRole("tab", { name: "Shared" })
     .closest<HTMLElement>("body > div");
   if (pane === null) throw new Error("the page is drawn in nothing");
   pane.setAttribute("data-settings-panel-pane", "");
@@ -108,7 +113,14 @@ describe("a bot's table", () => {
       within(table())
         .getAllByRole("columnheader")
         .map((head) => head.textContent),
-    ).toEqual(["Name", "Inherited from", "Source", "Last changed"]);
+    ).toEqual([
+      "",
+      "Skill",
+      "Inherited from",
+      "Source",
+      "Mode",
+      "On or off, and delete",
+    ]);
     expect(sortOf("Inherited from")).toBe("ascending");
     expect(screen.getByText("4 skills")).toBeTruthy();
 
@@ -141,7 +153,7 @@ describe("a bot's table", () => {
     await findListRow("epsilon");
     await browseReleaseBot(user, "Acme");
 
-    expect(checkboxes(await openFilter(user, "Inherited from"))).toEqual([
+    expect(inheritedFrom(await openFilter(user))).toEqual([
       "Own1",
       "Release 2.11",
       "Acme1",
@@ -162,9 +174,7 @@ describe("a bot's table", () => {
       "Release 2.1Task",
     );
 
-    await user.click(
-      box(await openFilter(user, "Inherited from"), "Everywhere"),
-    );
+    await user.click(box(await openFilter(user), "Everywhere"));
     await user.keyboard("{Escape}");
 
     await showsRows("beta");
@@ -183,24 +193,24 @@ describe("a bot's table", () => {
     expect(wholeListLink("Acme")).toBeTruthy();
   });
 
-  it("leaves the whole list as it was for the way back, keeps its own through a visit to Activity, and opens clean the next time", async () => {
+  it("leaves the whole list as it was for the way back, keeps its own through a visit to History, and opens clean the next time", async () => {
     const shell = shellWithReleaseBot();
     shell.skills = world();
     const user = mountBesideReleaseBot(shell, "admin");
     await findListRow("epsilon");
     await user.type(searchBox(), "eps");
     await groupBy(user, "Source");
-    await user.click(box(await openFilter(user, "Source"), "Made here"));
+    await user.click(box(await openFilter(user), "Made here"));
     await user.keyboard("{Escape}");
 
     await browseReleaseBot(user, "Acme");
 
     expect(searchBoxText()).toBe("");
-    expect(funnel("Source").textContent).toBe("");
+    expect(chips()).toEqual([]);
     await showsRows("delta", "alpha", "gamma", "beta");
     await user.type(searchBox(), "delta");
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
-    await user.click(screen.getByRole("tab", { name: "Skills" }));
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    await user.click(screen.getByRole("tab", { name: "Shared" }));
     expect(wholeListLink("Acme")).toBeTruthy();
     expect(searchBoxText()).toBe("delta");
 
@@ -208,8 +218,8 @@ describe("a bot's table", () => {
 
     expect(wholeListLink("Acme")).toBeNull();
     expect(searchBoxText()).toBe("eps");
-    expect(funnel("Who gets it")).toBeTruthy();
-    expect(funnel("Source").textContent).toBe("1");
+    expect(columnHead("Who gets it")).toBeTruthy();
+    expect(chips()).toEqual(["Made here"]);
     expect(heading("Made here")).toBeTruthy();
 
     await browseReleaseBot(user, "Acme");
@@ -219,6 +229,27 @@ describe("a bot's table", () => {
     expect(
       within(table()).queryByRole("button", { name: /^Made here/ }),
     ).toBeNull();
+  });
+
+  it("keeps one of Traycer's in place when it is turned off there, so that the same switch turns it on", async () => {
+    const shell = shellWithReleaseBot();
+    shell.traycerSkills = [traycerSkill({ name: "traycer-review" })];
+    const user = mountBesideReleaseBot(shell, "admin");
+    await findListRow("traycer-review");
+    await browseReleaseBot(user, "Acme");
+    const onOff = within(await findListRow("traycer-review")).getByRole(
+      "switch",
+    );
+
+    await user.click(onOff);
+
+    await waitFor(() => {
+      expect(shell.traycerSkills[0].off).not.toBeNull();
+      expect(onOff.getAttribute("aria-checked")).toBe("false");
+    });
+    expect(
+      within(await findListRow("traycer-review")).getByRole("switch"),
+    ).toBe(onOff);
   });
 
   it("marks a skill the bot does not use, having a nearer one of its name, and counts it", async () => {
@@ -240,7 +271,7 @@ describe("a bot's table", () => {
     await browseReleaseBot(user, "Acme");
 
     const marked = await screen.findByText("not in use");
-    expect(marked.closest("button")?.textContent).toContain("All of Acme");
+    expect(rowAround(marked).textContent).toContain("All of Acme");
     expect(await tooltipOf(marked)).toBe(
       "Another skill with this name is used instead.",
     );
@@ -267,9 +298,7 @@ describe("a bot's table", () => {
     expect(await tooltipOf(within(row).getByText("Personal"))).toBe(
       "All of Personal",
     );
-    expect(checkboxes(await openFilter(user, "Inherited from"))).toEqual([
-      "Personal1",
-    ]);
+    expect(inheritedFrom(await openFilter(user))).toEqual(["Personal1"]);
   });
 
   it("gives way to the whole list of an environment picked in the sidebar, and does not come back with the first one", async () => {
@@ -288,7 +317,7 @@ describe("a bot's table", () => {
 
     await findListRow("personal-one");
     expect(wholeListLink("Personal")).toBeNull();
-    expect(funnel("Who gets it")).toBeTruthy();
+    expect(columnHead("Who gets it")).toBeTruthy();
 
     act(() => {
       useSettingsEnvironmentPickStore

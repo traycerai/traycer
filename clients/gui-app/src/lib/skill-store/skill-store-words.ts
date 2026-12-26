@@ -32,11 +32,6 @@ export function frozenDescription(source: SkillSource | null): string {
     : `Agents can't change it, and no update from ${source.label} arrives.`;
 }
 
-/** The lock on a frozen skill's row, on hover. */
-export function frozenLockTooltip(source: SkillSource | null): string {
-  return `Frozen. ${frozenDescription(source)}`;
-}
-
 /** What the page calls each setting: the one place that names them. */
 export function skillModeLabel(setting: SkillSetting): string {
   switch (setting) {
@@ -205,7 +200,7 @@ export function authorWhere(author: Author): string | null {
  * with the one task or bot it applies to when it applies to only one.
  */
 interface RequestWords {
-  /** New skill, Change, Where it applies, Removal, Restore, or a repository's Update. */
+  /** New skill, Change, Where it applies, Deletion, Restore, or a repository's Update. */
   readonly action: string;
   /**
    * Who asked, then "in <task>" or "for <bot>": "Release bot · for Docs bot".
@@ -232,10 +227,14 @@ function requestWords(skill: ListedSkill, change: WaitingChange): RequestWords {
   };
 }
 
-function requestAction(skill: ListedSkill, change: WaitingChange): string {
+/** What a waiting change is, in a word or two. */
+export function requestAction(
+  skill: ListedSkill,
+  change: WaitingChange,
+): string {
   if (sourceUpdateName(change) !== null) return "Update";
   if (isNewSkill(skill)) return "New skill";
-  if (change.gone) return "Removal";
+  if (change.gone) return "Deletion";
   if (isRestore(skill, change)) return "Restore";
   // Where it applies only when that is all it changes: a change of both, or
   // of neither, reads as a Change.
@@ -268,22 +267,6 @@ export function formatNaturalList(items: readonly string[]): string {
 }
 
 /**
- * The kind column label on a Needs approval row: `2 changes` (or `<N> changes`)
- * when competing changes wait on the same skill, `Update · <source>` for an
- * upstream update, or the single change's kind.
- */
-export function waitingRowKindLabel(
-  skill: ListedSkill,
-  changes: readonly [WaitingChange, ...WaitingChange[]],
-): string {
-  if (changes.length > 1) return `${String(changes.length)} changes`;
-  const [change] = changes;
-  const source = sourceUpdateName(change);
-  if (source !== null) return `Update · ${source}`;
-  return requestAction(skill, change);
-}
-
-/**
  * Lowercase kind wording used in `Review with an agent` prompts and bulk
  * confirmation summaries (`<name> (<kind>)`).
  */
@@ -296,7 +279,7 @@ function waitingRowPromptKind(
   const source = sourceUpdateName(change);
   if (source !== null) return `update from ${source}`;
   if (isNewSkill(skill)) return "new skill";
-  if (change.gone) return "removal";
+  if (change.gone) return "deletion";
   if (isRestore(skill, change)) return "restore";
   return change.changes.places && !change.changes.text
     ? "where it applies"
@@ -320,7 +303,7 @@ export function competingChangePhrase(
   if (source !== null) return `${possessive(source)} update`;
   const who = possessive(authorNameInLine(change.by));
   if (isNewSkill(skill)) return `${who} new skill`;
-  if (change.gone) return `${who} removal`;
+  if (change.gone) return `${who} deletion`;
   if (isRestore(skill, change)) return `${who} restore`;
   return `${who} change`;
 }

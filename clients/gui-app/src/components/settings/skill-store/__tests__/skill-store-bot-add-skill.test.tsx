@@ -20,7 +20,7 @@ import {
 } from "./skill-store-test-support";
 import {
   box,
-  funnel,
+  chips,
   groupBy,
   heading,
   openFilter,
@@ -118,9 +118,7 @@ describe("Add skill from a bot's table", () => {
     addsDeployNotesOn(shell, releaseBot);
     const user = await openBotTable(shell, "admin");
     await groupBy(user, "Inherited from");
-    await user.click(
-      box(await openFilter(user, "Inherited from"), "Everywhere"),
-    );
+    await user.click(box(await openFilter(user), "Everywhere"));
     await user.keyboard("{Escape}");
     await user.type(searchBox(), "gam");
 
@@ -132,7 +130,7 @@ describe("Add skill from a bot's table", () => {
     const row = await findListRow("deploy-notes");
     expect(row.className).toContain("skill-row-added");
     expect(searchBoxText()).toBe("");
-    expect(funnel("Inherited from").textContent).toBe("");
+    expect(chips()).toEqual([]);
     expect(wholeListLink("Acme")).toBeTruthy();
     expect(heading("Acme").getAttribute("aria-expanded")).toBe("true");
     expect(shell.writes()).toMatchObject([
@@ -231,7 +229,7 @@ describe("Add skill from a bot's table", () => {
     const shell = new SkillStoreShell();
     addsDeployNotesOn(shell, WHOLE_ENVIRONMENT);
     const user = await openBotTable(shell, "admin");
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
+    await user.click(screen.getByRole("tab", { name: "History" }));
 
     const dialog = await openAddSkillDialog(user);
     await giveDeployNotes(dialog);

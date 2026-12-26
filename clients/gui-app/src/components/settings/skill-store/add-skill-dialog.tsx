@@ -7,7 +7,6 @@ import { useGithubConnect } from "@/hooks/environment/use-github-connect";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import {
   useEffect,
-  useEffectEvent,
   useId,
   useRef,
   useState,
@@ -107,8 +106,8 @@ function unreadableRepositoryMessage(
   return "Traycer can't see this repository. If it is private, ask an admin to connect it.";
 }
 
-/** The list for a skill in use, Activity for one that is a pull request, and Settings for a repository that brought none yet. */
-type AddedShownOn = "skills" | "activity" | "settings";
+/** The list for a skill in use, History for one that is a pull request, and Sources for a repository that brought none yet. */
+type AddedShownOn = "shared" | "history" | "sources";
 
 /**
  * Add skill: a skill folder, a .zip or a SKILL.md dropped or chosen, or the
@@ -118,11 +117,6 @@ export function AddSkillDialog(props: {
   readonly environment: SkillsPickEnvironment;
   /** The bot whose table it was opened from, which a skill starts on; null from anywhere else. */
   readonly bot: BotPlace | null;
-  /**
-   * A repository imported already, as a link or `owner/repo`, which the dialog
-   * looks up at once to import more of; null to start with nothing given.
-   */
-  readonly repository: string | null;
   /** What was added shows on this tab. */
   readonly onAdded: (shownOn: AddedShownOn) => void;
   readonly onClose: () => void;
@@ -148,7 +142,6 @@ export function AddSkillDialog(props: {
   const { busy } = writes;
   const search = useRepositorySearch({
     environmentId,
-    startsAt: props.repository,
     latestReadRef,
   });
   const { github, handleConnectGithub } = useSkillGithub({
@@ -231,7 +224,6 @@ export function AddSkillDialog(props: {
             list={list}
             settings={settings}
             repositories={repositories}
-            importsMore={search.link === props.repository}
             writes={writes}
             onChangeSource={() => {
               search.clear();
@@ -300,7 +292,6 @@ function RepositoryForm(props: {
   readonly list: SkillList | null;
   readonly settings: AddSettings;
   readonly repositories: readonly SkillRepository[];
-  readonly importsMore: boolean;
   readonly writes: AddWrites;
   readonly onChangeSource: () => void;
   readonly onCancel: () => void;
@@ -336,7 +327,6 @@ function RepositoryForm(props: {
       found={found}
       bot={bot}
       reviewer={settings.reviewer}
-      importsMore={props.importsMore}
       onForgetRefusal={writes.forgetRefusal}
       onImport={(choice) =>
         writes.importSkills({
@@ -401,7 +391,7 @@ function useAddWrites(props: {
   const forgetRefusal = (): void => setRefusal(null);
   const showAdded = (skillIds: readonly string[]): void => {
     mark(skillIds);
-    props.onAdded("skills");
+    props.onAdded("shared");
   };
   return {
     busy: add.isPending || repoImport.isPending || follow.isPending,
@@ -416,7 +406,7 @@ function useAddWrites(props: {
           const { answer } = result;
           if (answer.outcome === "live" || answer.outcome === "live_here")
             showAdded([answer.skillId]);
-          else if (answer.outcome === "raised") props.onAdded("activity");
+          else if (answer.outcome === "raised") props.onAdded("history");
           props.onClose();
         },
       });
@@ -440,7 +430,7 @@ function useAddWrites(props: {
           const { sourceId } = result;
           if (input.bringsSkills)
             showAdded(sourceId === null ? [] : skillsOfRepository(sourceId));
-          else props.onAdded("settings");
+          else props.onAdded("sources");
           props.onClose();
         },
       });
@@ -456,10 +446,9 @@ function refusalWords(error: Error, said: string): string | null {
   return cause === null || cause === said ? said : `${said} ${cause}`;
 }
 
-/** The repository a link names, looked up when asked, and at once for the one the dialog `startsAt`. */
+/** The repository a link names, looked up when asked. */
 function useRepositorySearch(props: {
   readonly environmentId: string;
-  readonly startsAt: string | null;
   readonly latestReadRef: RefObject<number>;
 }): {
   readonly link: string;
@@ -471,8 +460,8 @@ function useRepositorySearch(props: {
   /** Drops what was found, or is still being looked up; the link stays. */
   readonly clear: () => void;
 } {
-  const { startsAt, latestReadRef } = props;
-  const [link, setLink] = useState(startsAt ?? "");
+  const { latestReadRef } = props;
+  const [link, setLink] = useState("");
   const [result, setResult] = useState<SkillRepositoryScanAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
   const scan = useSkillRepositoryScan(props.environmentId);
@@ -482,7 +471,10 @@ function useRepositorySearch(props: {
     setResult(null);
     setError(null);
   };
-  const lookUp = (repository: string): void => {
+  const find = (): void => {
+    const repository = link.trim();
+    if (repository.length === 0 || scan.isPending) return;
+    setError(null);
     latestReadRef.current += 1;
     const read = latestReadRef.current;
     scan.mutate(repository, {
@@ -500,18 +492,6 @@ function useRepositorySearch(props: {
       },
     });
   };
-  const find = (): void => {
-    const repository = link.trim();
-    if (repository.length === 0 || scan.isPending) return;
-    setError(null);
-    lookUp(repository);
-  };
-  const lookUpAtStart = useEffectEvent(() => {
-    if (startsAt !== null) lookUp(startsAt);
-  });
-  useEffect(() => {
-    lookUpAtStart();
-  }, []);
 
   return {
     link,
@@ -869,6 +849,7 @@ function ReadSkillForm(props: {
             />
             {proposes ? null : (
               <SkillModeSelect
+                look="boxed"
                 value={mode}
                 options={skillModeOptions(null, props.environment.personal)}
                 disabled={pending}

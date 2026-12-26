@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
@@ -10,7 +10,6 @@ import {
   WHOLE_ENVIRONMENT,
   answered,
   byBot,
-  bySource,
   chooseMode,
   findListRow,
   findNotice,
@@ -76,138 +75,53 @@ function shellWithNewSkillWaiting(reviewer: boolean): SkillStoreShell {
   return shell;
 }
 
-describe("the Needs approval explanation for new skills", () => {
-  const WHY_NEW_ONES_WAIT = "New skills in Acme wait for approval.";
+describe("Needs approval with nothing in it", () => {
+  const NEW_ONES_WAIT = /So do new skills from agents\.$/;
 
-  it("shows an admin why new skills wait, opens the Settings tab on Change, hides the line on Self-evolving, and brings it back on Supervised", async () => {
-    const shell = shellWithNewSkillWaiting(true);
-    shell.newSkillsMode = "supervised";
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const strip = await openNeedsApproval();
-    expect(within(strip).getByText(WHY_NEW_ONES_WAIT)).toBeTruthy();
-
-    await user.click(within(strip).getByRole("button", { name: "Change" }));
-
-    expect(
-      screen
-        .getByRole("tab", { name: "Settings" })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-    expect(screen.queryByRole("menu")).toBeNull();
-
-    shell.newSkillsMode = "self_evolving";
-    fireEvent.focus(window);
-    const reread = await openNeedsApproval();
-    await waitFor(() => {
-      expect(within(reread).queryByText(WHY_NEW_ONES_WAIT)).toBeNull();
-    });
-    expect(within(reread).queryByRole("button", { name: "Change" })).toBeNull();
-
-    shell.newSkillsMode = "supervised";
-    fireEvent.focus(window);
-    expect(await within(reread).findByText(WHY_NEW_ONES_WAIT)).toBeTruthy();
-    expect(within(reread).getByRole("button", { name: "Change" })).toBeTruthy();
-  });
-
-  it("leaves a keyboard press on Change at the Settings tab's button", async () => {
-    const shell = shellWithNewSkillWaiting(true);
-    shell.newSkillsMode = "supervised";
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const strip = await openNeedsApproval();
-
-    within(strip).getByRole("button", { name: "Change" }).focus();
-    await user.keyboard("{Enter}");
-
-    const settings = screen.getByRole("tab", { name: "Settings" });
-    expect(settings.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(settings);
-  });
-
-  it("shows a member why new skills wait without a Change button", async () => {
-    const shell = shellWithNewSkillWaiting(false);
-    shell.newSkillsMode = "supervised";
-    mountSkillsPage(shell, "team", "editor");
-
-    const strip = await openNeedsApproval();
-
-    expect(within(strip).getByText(WHY_NEW_ONES_WAIT)).toBeTruthy();
-    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
-  });
-
-  it("does not say new skills wait while they become pull requests in a repository", async () => {
-    const shell = shellWithNewSkillWaiting(true);
-    shell.newSkillsMode = "supervised";
-    shell.newSkillsIn = { sourceId: "source-1" };
-    mountSkillsPage(shell, "team", "admin");
-
-    const strip = await openNeedsApproval();
-
-    expect(needsApprovalRowButtons(strip, false)).toHaveLength(1);
-    expect(within(strip).queryByText(WHY_NEW_ONES_WAIT)).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
-  });
-
-  it("hides the new-skills explanation when new skills start Supervised and Needs approval holds only edits, removals, restores, or updates", async () => {
+  function mountEmpty(
+    set: Pick<SkillStoreShell, "newSkillsMode" | "newSkillsIn">,
+  ): void {
     const shell = new SkillStoreShell();
-    shell.newSkillsMode = "supervised";
-    shell.skills = [
-      listedSkill({
-        skillId: "edited",
-        waiting: [
-          waitingChange({
-            version: "w-edit",
-            name: "edited",
-            at: minutesAgo(40),
-          }),
-        ],
-      }),
-      listedSkill({
-        skillId: "removing",
-        waiting: [
-          waitingChange({
-            version: "w-remove",
-            name: "removing",
-            gone: true,
-            at: minutesAgo(30),
-          }),
-        ],
-      }),
-      listedSkill({
-        skillId: "restoring",
-        shared: "restoring-v1",
-        inUse: null,
-        waiting: [
-          waitingChange({
-            version: "w-restore",
-            name: "restoring",
-            places: [WHOLE_ENVIRONMENT],
-            at: minutesAgo(20),
-          }),
-        ],
-      }),
-      listedSkill({
-        skillId: "imported-one",
-        source: { kind: "repo", label: "acme/skills" },
-        waiting: [
-          waitingChange({
-            version: "w-update",
-            name: "imported-one",
-            by: bySource("acme/skills"),
-            places: [WHOLE_ENVIRONMENT],
-            at: minutesAgo(10),
-          }),
-        ],
-      }),
-    ];
+    shell.newSkillsMode = set.newSkillsMode;
+    shell.newSkillsIn = set.newSkillsIn;
     mountSkillsPage(shell, "team", "admin");
+  }
 
-    const strip = await openNeedsApproval();
-    expect(needsApprovalRowButtons(strip, false)).toHaveLength(4);
-    expect(within(strip).queryByText(WHY_NEW_ONES_WAIT)).toBeNull();
-    expect(within(strip).queryByRole("button", { name: "Change" })).toBeNull();
+  it("says what waits here, new skills too while they start Supervised, and takes the keyboard to Sources, where that is set", async () => {
+    mountEmpty({ newSkillsMode: "supervised", newSkillsIn: null });
+    await openPageTab("Needs approval");
+    expect(await screen.findByText(NEW_ONES_WAIT)).toBeTruthy();
+
+    screen.getByRole("button", { name: "What new skills start as" }).focus();
+    await userEvent.setup().keyboard("{Enter}");
+
+    const sources = screen.getByRole("tab", { name: "Sources" });
+    expect(sources.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(sources);
   });
+
+  it.each([
+    {
+      how: "start Self-evolving",
+      set: { newSkillsMode: "self_evolving", newSkillsIn: null },
+    },
+    {
+      how: "become pull requests",
+      set: {
+        newSkillsMode: "supervised",
+        newSkillsIn: { sourceId: "source-1" },
+      },
+    },
+  ] as const)(
+    "does not say that new skills wait while they $how",
+    async ({ set }) => {
+      mountEmpty(set);
+      await openPageTab("Needs approval");
+
+      expect(await screen.findByText("Nothing waits.")).toBeTruthy();
+      expect(screen.queryByText(NEW_ONES_WAIT)).toBeNull();
+    },
+  );
 });
 
 async function openReview(user: UserEvent): Promise<HTMLElement> {
@@ -315,7 +229,7 @@ describe("the review of a new skill waiting for approval", () => {
     },
   );
 
-  it("says agents can use the skill now when an admin accepts it Frozen, and the page then lists it with the lock", async () => {
+  it("says agents can use the skill now when an admin accepts it Frozen, and the page then lists it so", async () => {
     const shell = shellWithNewSkillWaiting(true);
     shell.onWrite = () => {
       shell.skills = [
@@ -358,9 +272,12 @@ describe("the review of a new skill waiting for approval", () => {
         mode: "frozen",
       },
     ]);
-    await openPageTab("Skills");
+    await openPageTab("Shared");
     const row = await findListRow("pr-review");
-    expect(within(row).getByLabelText("Frozen")).toBeTruthy();
+    expect(
+      within(row).getByRole("combobox", { name: "Mode of pr-review" })
+        .textContent,
+    ).toBe("Frozen");
   });
 
   it("sends Self-evolving when the reviewer chooses it before Accept", async () => {

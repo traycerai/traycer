@@ -73,7 +73,7 @@ function postedSeen(shell: SkillStoreShell, environmentId: string): boolean {
 
 /**
  * One answer for every read until this environment's seen moment moves, and
- * none after it for the bell. The tab's period keeps the rows, now seen.
+ * none after it for the bell. The tab keeps the rows, now seen.
  */
 function showChanges(
   shell: SkillStoreShell,
@@ -90,10 +90,10 @@ function showChanges(
   };
 }
 
-function activityList(): HTMLElement {
-  const list = document.querySelector('[aria-label="Activity"]');
-  if (!(list instanceof HTMLElement)) throw new Error("Activity has no rows");
-  return list;
+function historyTable(): HTMLElement {
+  const table = document.querySelector('[role="table"][aria-label="History"]');
+  if (!(table instanceof HTMLElement)) throw new Error("History has no rows");
+  return table;
 }
 
 /** One line in each of two environments, each counting a change of its own. */
@@ -447,7 +447,7 @@ describe("the bell's Changed without approval line", () => {
     expect(screen.queryByTestId("mobile-notifications-quiet-dot")).toBeNull();
   });
 
-  it("names one skill, gives the bell its quiet dot and no number while Info is on, opens Activity, and then the line is gone", async () => {
+  it("names one skill, gives the bell its quiet dot and no number while Info is on, opens History, and then the line is gone", async () => {
     useSettingsStore.setState({
       notificationNotify: { ...DEFAULT_NOTIFICATION_NOTIFY, info: true },
     });
@@ -499,7 +499,7 @@ describe("the bell's Changed without approval line", () => {
     await user.click(line);
 
     expect(
-      await screen.findByRole("tab", { name: /^Activity/, selected: true }),
+      await screen.findByRole("tab", { name: /^History/, selected: true }),
     ).toBeTruthy();
     await waitFor(() => {
       expect(
@@ -507,7 +507,7 @@ describe("the bell's Changed without approval line", () => {
           name: "Integration head updated migrations",
         }),
       ).toBeNull();
-      expect(rowsOf(activityList()).map(readRow)).toEqual([
+      expect(rowsOf(historyTable()).map(readRow)).toEqual([
         {
           name: "migrations",
           happened: "Edited",
@@ -805,7 +805,7 @@ describe("the bell's Changed without approval line", () => {
     expect(screen.queryByTestId("skill-change-line")).toBeNull();
   });
 
-  it("reads Activity again when its line is pressed while Activity is open, and closes the skill open over it", async () => {
+  it("reads History again when its line is pressed while History is open, and closes the skill open over it", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     const migrations = activitySkill({
@@ -816,7 +816,7 @@ describe("the bell's Changed without approval line", () => {
       skillId: "checks",
       changes: [activityChange({ at: at(1), kind: "created", before: null })],
     });
-    // The open tab keeps its first period answer until a press mounts it again.
+    // The open tab keeps its first answer until a press mounts it again.
     let revealChecks = false;
     shell.activityAnswer = (environmentId, since) => {
       if (environmentId !== ENVIRONMENT_ID) {
@@ -848,17 +848,19 @@ describe("the bell's Changed without approval line", () => {
         name: "Integration head updated migrations",
       }),
     );
-    await screen.findByRole("tab", { name: /^Activity/, selected: true });
+    await screen.findByRole("tab", { name: /^History/, selected: true });
     await screen.findByRole("button", { name: /^migrations/ });
     await screen.findByRole("button", {
       name: "Integration head created checks",
     });
-    expect(activityList().textContent).toContain("migrations");
-    expect(activityList().textContent).not.toContain("checks");
+    expect(historyTable().textContent).toContain("migrations");
+    expect(historyTable().textContent).not.toContain("checks");
 
-    const box = await openRow(user, rowsOf(activityList())[0]);
+    const box = await openRow(user, rowsOf(historyTable())[0]);
     await user.click(within(box).getByRole("button", { name: "Open skill" }));
-    expect(await screen.findByRole("tab", { name: "History" })).toBeTruthy();
+    expect(
+      await screen.findByRole("dialog", { name: "migrations" }),
+    ).toBeTruthy();
 
     revealChecks = true;
     await user.click(
@@ -868,8 +870,8 @@ describe("the bell's Changed without approval line", () => {
       }),
     );
     await waitFor(() => {
-      expect(screen.queryByRole("tab", { name: "History" })).toBeNull();
-      expect(activityList().textContent).toContain("checks");
+      expect(screen.queryByRole("dialog", { name: "migrations" })).toBeNull();
+      expect(historyTable().textContent).toContain("checks");
     });
   });
 });

@@ -5,7 +5,7 @@ import { useSkillsSwitch } from "@/hooks/skill-store/use-skill-settings-mutation
 import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import { focusOpenTab } from "./focus-open-tab";
 
-/** Says that skills are off here, with the way back for an admin; nothing while they are on, or not read yet. */
+/** Says that agents do not use the skills here, with the way back for an admin; nothing while they do, or while that is not read yet. */
 export function SkillsOffNote(props: {
   readonly environmentId: string;
 }): ReactNode {
@@ -18,7 +18,7 @@ export function SkillsOffNote(props: {
       role="status"
       className="flex flex-wrap items-center gap-x-3 gap-y-2 text-ui-sm text-muted-foreground"
     >
-      <span>Skills are off. Agents get only Traycer's skills.</span>
+      <span>Agents get only Traycer's skills right now.</span>
       {list.reviewer ? (
         <Button
           type="button"
@@ -27,7 +27,7 @@ export function SkillsOffNote(props: {
           disabled={turn.isPending}
           onClick={(event) => {
             turn.mutate(true);
-            // This line goes once skills are on.
+            // This line goes once they do.
             focusOpenTab(event.currentTarget);
           }}
         >

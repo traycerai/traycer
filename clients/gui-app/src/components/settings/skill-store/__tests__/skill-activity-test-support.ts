@@ -7,9 +7,6 @@ import {
   type ShellCall,
 } from "./skill-store-test-support";
 
-export const NEW_WORDS = "New since you last looked";
-export const EARLIER_WORDS = "Earlier";
-
 function environmentOf(call: ShellCall): string {
   const caller = call.body.caller;
   if (typeof caller !== "object" || caller === null) return "";
@@ -32,10 +29,10 @@ export function clock(): {
 }
 
 /**
- * The period keeps everything. After seen is posted, the bell's read is empty
+ * The 30 days keep everything. After seen is posted, the bell's read is empty
  * and the rows are no longer new.
  */
-export function answerPeriod(
+export function answerActivity(
   shell: SkillStoreShell,
   answer: {
     readonly readAt: number;
@@ -55,9 +52,9 @@ export function answerPeriod(
   };
 }
 
-export async function openActivity(user: UserEvent): Promise<HTMLElement> {
-  await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-  return screen.findByRole("table", { name: "Activity" });
+export async function openHistory(user: UserEvent): Promise<HTMLElement> {
+  await user.click(await screen.findByRole("tab", { name: /^History/ }));
+  return screen.findByRole("table", { name: "History" });
 }
 
 /** What a screen reader says of part of a row: its pictures are hidden from it. */
@@ -75,35 +72,56 @@ function underHeads(table: HTMLElement): HTMLElement[] {
   return within(table).getAllByRole("row").slice(1);
 }
 
-function headingOf(row: HTMLElement): string | null {
-  const words = said(row).trim();
-  return words === NEW_WORDS || words === EARLIER_WORDS ? words : null;
+/** A row's name, what happened, who, when and what brings the skill back. A heading has one cell. */
+export function partsOf(row: HTMLElement): HTMLElement[] {
+  return within(row).getAllByRole("cell");
+}
+
+function isHeading(row: HTMLElement): boolean {
+  return partsOf(row).length === 1;
 }
 
 /** The rows that tell what happened, without the headings over them. */
 export function rowsOf(table: HTMLElement): HTMLElement[] {
-  return underHeads(table).filter((row) => headingOf(row) === null);
+  return underHeads(table).filter((row) => !isHeading(row));
 }
 
-/** Each heading's words and each row's name, top to bottom. */
+/** Each heading's words with its count, as "Today 3", and each row's name, top to bottom. */
 export function outlineOf(table: HTMLElement): string[] {
-  return underHeads(table).map((row) => headingOf(row) ?? readRow(row).name);
+  return underHeads(table).map((row) =>
+    isHeading(row)
+      ? [...within(row).getByRole("button").children]
+          .map((part) => part.textContent)
+          .filter((words) => words !== "")
+          .join(" ")
+      : readRow(row).name,
+  );
 }
 
 export function happenedIn(table: HTMLElement): string[] {
   return rowsOf(table).map((each) => readRow(each).happened);
 }
 
-/** A row's name, what happened, who and when: the spans of its one cell. */
-export function partsOf(row: HTMLElement): HTMLElement[] {
-  const line = within(row).getByRole("cell").firstElementChild;
-  if (line === null) throw new Error("the row's cell is empty");
-  return [...line.children].filter((part) => part instanceof HTMLElement);
+/** What says that the person has not seen a row yet. */
+function newMark(row: HTMLElement): HTMLElement | null {
+  return within(partsOf(row)[0]).queryByText("New", { selector: ".sr-only" });
 }
 
 export function readRow(row: HTMLElement) {
   const [name, happened, who, when] = partsOf(row).map(spoken);
-  return { name, happened, who, when };
+  return {
+    name: newMark(row) === null ? name : name.replace(/^New\s*/, ""),
+    happened,
+    who,
+    when,
+  };
+}
+
+/** The names of the rows marked as new, top to bottom. */
+export function newIn(table: HTMLElement): string[] {
+  return rowsOf(table)
+    .filter((row) => newMark(row) !== null)
+    .map((row) => readRow(row).name);
 }
 
 export function rowSaying(table: HTMLElement, happened: string): HTMLElement {
@@ -112,16 +130,29 @@ export function rowSaying(table: HTMLElement, happened: string): HTMLElement {
   return row;
 }
 
-/** Presses the row, which is one button. */
+/** What opens a row; null for one that opens nothing. */
+export function openerOf(row: HTMLElement): HTMLElement | null {
+  return within(partsOf(row)[0]).queryByRole("button");
+}
+
+/** Presses the row, on what happened: anywhere on it opens it. */
 export async function openRow(
   user: UserEvent,
   row: HTMLElement,
 ): Promise<HTMLElement> {
-  await user.click(within(row).getByRole("button"));
+  await user.click(partsOf(row)[1]);
   return screen.findByRole("dialog");
 }
 
 export async function closeDialog(user: UserEvent, dialog: HTMLElement) {
   await user.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+}
+
+export async function groupHistoryBy(
+  user: UserEvent,
+  choice: "Day" | "Skill" | "Who" | "None",
+): Promise<void> {
+  await user.click(screen.getByRole("button", { name: /^Group by/ }));
+  await user.click(await screen.findByRole("menuitemradio", { name: choice }));
 }

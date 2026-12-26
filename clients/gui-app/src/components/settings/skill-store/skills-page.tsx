@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Laptop } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   useConfirmedSkillList,
@@ -32,19 +33,19 @@ import {
   type SkillReviewIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 import { PANEL_PANE_SELECTOR } from "@/components/settings/use-settings-anchor-reveal";
-import { ActivityTab, ActivityTabDot } from "./activity-tab";
 import { AddSkillButton } from "./add-skill-button";
 import { AddSkillDialog } from "./add-skill-dialog";
 import { ReviewHistoryEntry } from "./review-history-entry";
-import { DeletedSkillsTab } from "./deleted-skills-tab";
+import { HistoryTab, HistoryTabDot } from "./history-tab";
+import { InstalledTab } from "./installed-tab";
 import { NeedsApproval } from "./needs-approval";
 import { SkillListRead } from "./skill-list-read";
 import { SkillListTab, type TableBot } from "./skill-list-tab";
 import {
-  ALL_OPEN,
   NO_TICKS,
   OPENING_BOT_VIEW,
   OPENING_VIEW,
+  showingAll,
   type ChangeSkillListView,
   type SkillListView,
   type SkillTicks,
@@ -69,7 +70,7 @@ import { RemovedSkillDialog, SkillDialog } from "./skill-dialog";
 import { LOCK_TOOLTIP_VIEWER } from "./skill-dialog-words";
 import { SkillsOffNote } from "./skills-off-note";
 import { SkillsPageShell } from "./skills-page-shell";
-import { SkillsSettingsTab } from "./skills-settings-tab";
+import { SourcesTab } from "./sources-tab";
 import { TraycerSkillDialog } from "./traycer-skill-dialog";
 import { ViewerLock } from "./viewer-lock";
 import { useAskedPage } from "./use-asked-page";
@@ -87,7 +88,6 @@ import type {
 import {
   listRows,
   skillListsForActions,
-  TRAYCER_SOURCE,
   waitingRows,
   type DeletedRow,
   type ListRow,
@@ -96,11 +96,11 @@ import {
 } from "./skill-list-model";
 
 const TABS = [
-  "skills",
+  "shared",
   "needs-approval",
-  "activity",
-  "deleted",
-  "settings",
+  "history",
+  "sources",
+  "installed",
 ] as const;
 type SkillsPageTab = (typeof TABS)[number];
 
@@ -133,7 +133,7 @@ export function SkillsPage(props: {
   const lists = useSkillLists(environment);
   const { read } = lists;
   const failed = lists.status === "failed";
-  const [tab, setTab] = useState<SkillsPageTab>("skills");
+  const [tab, setTab] = useState<SkillsPageTab>("shared");
   const tables = useSkillTables();
   const selection = usePageSelection({
     environmentId,
@@ -154,7 +154,7 @@ export function SkillsPage(props: {
   const addSkill = useAddSkillOpen(canAdd);
   const pageOpen = useAskedPage(environmentId, ({ opens }) => {
     if (typeof opens === "string") {
-      showTab(opens === "activity" ? "activity" : "needs-approval");
+      showTab(opens === "activity" ? "history" : "needs-approval");
       return;
     }
     const { skillsOf, hostId } = opens;
@@ -163,7 +163,7 @@ export function SkillsPage(props: {
       taskId: skillsOf.taskId,
       hostId,
     });
-    showTab("skills");
+    showTab("shared");
   });
   const page = usePageFromTop(pageOpen);
   /**
@@ -180,7 +180,7 @@ export function SkillsPage(props: {
   /** Opens the whole list from elsewhere on the page, with these ticks. */
   const showList = (ticks: SkillTicks) => {
     tables.showAll(null, ticks);
-    moveToTab("skills");
+    moveToTab("shared");
   };
   return (
     <ViewerLock.Provider value={props.viewsOnly ? LOCK_TOOLTIP_VIEWER : null}>
@@ -191,10 +191,7 @@ export function SkillsPage(props: {
             onAdd={
               canAdd
                 ? () =>
-                    addSkill.openAddSkill({
-                      repository: null,
-                      bot: tab === "skills" ? tables.bot : null,
-                    })
+                    addSkill.openAddSkill(tab === "shared" ? tables.bot : null)
                 : null
             }
           />
@@ -210,25 +207,33 @@ export function SkillsPage(props: {
           className="gap-4"
         >
           <TabsList variant="line" size="wrap" className="w-full">
-            <TabsTrigger value="skills">Skills</TabsTrigger>
+            <TabsTrigger value="shared">Shared</TabsTrigger>
             <TabsTrigger value="needs-approval">
               Needs approval
               <WaitingCount count={read?.waiting.length ?? 0} />
             </TabsTrigger>
-            <TabsTrigger value="activity">
-              Activity
-              <ActivityTabDot
+            <TabsTrigger value="history">
+              History
+              <HistoryTabDot
                 environmentId={environmentId}
-                activityOpen={tab === "activity"}
+                historyOpen={tab === "history"}
               />
             </TabsTrigger>
-            <TabsTrigger value="deleted">Deleted</TabsTrigger>
-            <TabsTrigger value="settings">Settings</TabsTrigger>
+            <TabsTrigger value="sources">Sources</TabsTrigger>
+            {/* The tabs before this one are the environment's, and it a computer's. */}
+            <span
+              aria-hidden
+              className="mx-1 h-4 w-px shrink-0 self-center bg-border max-sm:hidden"
+            />
+            <TabsTrigger value="installed">
+              <Laptop aria-hidden />
+              Installed
+            </TabsTrigger>
           </TabsList>
-          {tab === "settings" ? null : (
+          {tab === "sources" || tab === "installed" ? null : (
             <SkillsOffNote environmentId={environmentId} />
           )}
-          <TabsContent value="skills">
+          <TabsContent value="shared">
             <SkillListTab
               environment={environment}
               rows={read?.rows}
@@ -237,7 +242,7 @@ export function SkillsPage(props: {
               bot={tables.bot}
               onWholeList={() => {
                 tables.closeBots();
-                moveToTab("skills");
+                moveToTab("shared");
               }}
               view={tables.view}
               onView={tables.onView}
@@ -247,6 +252,14 @@ export function SkillsPage(props: {
                 lists.reread();
                 openManually(opened);
               }}
+              onReview={(skill, change) =>
+                openManually({
+                  kind: "review",
+                  skillId: skill.skillId,
+                  version: change.version,
+                  fromSkill: false,
+                })
+              }
             />
           </TabsContent>
           <TabsContent value="needs-approval">
@@ -261,7 +274,7 @@ export function SkillsPage(props: {
                   rows={read.waiting}
                   newSkillsMode={read.list.newSkillsMode}
                   newSkillsIn={read.list.newSkillsIn}
-                  onChangeNewSkills={() => moveToTab("settings")}
+                  onSources={() => moveToTab("sources")}
                   onOpenReview={(row) =>
                     openManually({
                       kind: "review",
@@ -274,37 +287,29 @@ export function SkillsPage(props: {
               )}
             </SkillListRead>
           </TabsContent>
-          <TabsContent value="activity">
-            <ActivityTab
+          <TabsContent value="history">
+            <HistoryTab
               key={pageOpen?.opens === "activity" ? pageOpen.id : null}
               environment={environment}
               rows={read?.rows}
+              deleted={lists.deletedView}
+              onRetryDeleted={lists.reread}
               onOpen={openManually}
             />
           </TabsContent>
-          <TabsContent value="deleted">
-            <DeletedSkillsTab
-              environmentId={environmentId}
-              view={lists.deletedView}
-              onRetry={lists.reread}
-            />
-          </TabsContent>
           {/* Its controls are the stops for Tab. The panel itself would be one that nothing shows. */}
-          <TabsContent value="settings" tabIndex={-1}>
-            <SkillsSettingsTab
+          <TabsContent value="sources" tabIndex={-1}>
+            <SourcesTab
               environment={environment}
               failed={failed}
               onRetry={lists.reread}
-              onShowTraycerSkills={() =>
-                showList({ ...NO_TICKS, source: new Set([TRAYCER_SOURCE]) })
-              }
-              onImportMore={
-                canAdd
-                  ? (repository) =>
-                      addSkill.openAddSkill({ repository, bot: null })
-                  : null
+              onShowSkills={(sources) =>
+                showList({ ...NO_TICKS, source: new Set(sources) })
               }
             />
+          </TabsContent>
+          <TabsContent value="installed">
+            <InstalledTab />
           </TabsContent>
         </Tabs>
         {read === null ? null : (
@@ -317,9 +322,9 @@ export function SkillsPage(props: {
         {addSkill.open === null ? null : (
           <AddSkillDialog
             environment={environment}
-            {...addSkill.open}
+            bot={addSkill.open.bot}
             onAdded={(shownOn) => {
-              if (shownOn === "skills")
+              if (shownOn === "shared")
                 tables.showAll(addSkill.open?.bot ?? null, NO_TICKS);
               moveToTab(shownOn);
             }}
@@ -332,7 +337,7 @@ export function SkillsPage(props: {
 }
 
 /**
- * The Skills tab's two tables: the whole list, and one bot's while the person
+ * The Shared tab's two tables: the whole list, and one bot's while the person
  * came for it, over the list as they left it.
  */
 function useSkillTables(): {
@@ -362,44 +367,33 @@ function useSkillTables(): {
     openBots: (bot) => setBots({ bot, view: OPENING_BOT_VIEW }),
     closeBots: () => setBots(null),
     showAll: (bot, ticks) => {
-      const all = (view: SkillListView): SkillListView => ({
-        ...view,
-        search: "",
-        ticks,
-        folding: ALL_OPEN,
-      });
       if (bot !== null) {
         setBots((shown) => ({
           bot,
-          view: all(shown?.view ?? OPENING_BOT_VIEW),
+          view: showingAll(shown?.view ?? OPENING_BOT_VIEW, ticks),
         }));
         return;
       }
       setBots(null);
-      setList(all);
+      setList((view) => showingAll(view, ticks));
     },
   };
 }
 
-/** What Add skill opens on. */
-interface AddSkillStart {
-  /** A repository to import more of; null with nothing given yet. */
-  readonly repository: string | null;
-  /** The bot whose table it was pressed on; null anywhere else. */
-  readonly bot: TableBot | null;
-}
-
 /** Add skill, null while it is closed. It closes when the person may no longer add. */
 function useAddSkillOpen(canAdd: boolean): {
-  readonly open: AddSkillStart | null;
-  readonly openAddSkill: (start: AddSkillStart) => void;
+  /** `bot`: the one whose table it was pressed on; null anywhere else. */
+  readonly open: { readonly bot: TableBot | null } | null;
+  readonly openAddSkill: (bot: TableBot | null) => void;
   readonly closeAddSkill: () => void;
 } {
-  const [open, setOpen] = useState<AddSkillStart | null>(null);
+  const [open, setOpen] = useState<{ readonly bot: TableBot | null } | null>(
+    null,
+  );
   if (open !== null && !canAdd) setOpen(null);
   return {
     open,
-    openAddSkill: setOpen,
+    openAddSkill: (bot) => setOpen({ bot }),
     closeAddSkill: () => setOpen(null),
   };
 }
@@ -811,7 +805,7 @@ function useBellReview(
   const [review, setReview] = useState<SkillReviewIntent | null>(null);
   if (asked !== null && asked.id !== review?.id) {
     setReview(asked);
-    setTab(asked.review.opens.kind === "review" ? "needs-approval" : "skills");
+    setTab(asked.review.opens.kind === "review" ? "needs-approval" : "shared");
   }
   const askedId = asked?.id ?? null;
   useEffect(() => {

@@ -1008,16 +1008,16 @@ describe("the bell row's line for a waiting change", () => {
       line: "Change · Scribe",
     },
     {
-      what: "a removal already in use here",
+      what: "a deletion already in use here",
       change: { gone: true, changes: { text: true, places: true } },
       skill: { inUse: null },
-      line: "Removal · Scribe",
+      line: "Deletion · Scribe",
     },
     {
-      what: "a removal that reads as a change of where it applies",
+      what: "a deletion that reads as a change of where it applies",
       change: { gone: true, changes: { text: false, places: true } },
       skill: {},
-      line: "Removal · Scribe",
+      line: "Deletion · Scribe",
     },
     {
       what: "an update from the repository it was imported from",

@@ -6,12 +6,6 @@ import {
   mountTeamPage,
   poolSource,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import {
-  NO_MARK,
-  OWN_LOOK,
-  markCounts,
-  mascotMarkup,
-} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { useSkillHistoryQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   entriesOf,
@@ -38,7 +32,6 @@ import {
   mountSkillsPage,
   noticeIsShown,
   signInAsPerson,
-  spriteIn,
   unmountSkillsPage,
   type Place,
   type SkillDerivation,
@@ -165,7 +158,7 @@ function entryNamed(dialog: HTMLElement, reason: string): HTMLElement {
 describe("who made each entry", () => {
   function shellWithEntriesBy(): SkillStoreShell {
     const shell = new SkillStoreShell();
-    shell.skills = [skillInUse("v7", { shared: "v7" })];
+    shell.skills = [skillInUse("v6", { shared: "v6" })];
     shell.histories.set("notes", [
       historyVersion({
         version: "v1",
@@ -182,7 +175,7 @@ describe("who made each entry", () => {
       historyVersion({
         version: "v3",
         reason: "A worker's save",
-        by: byWorkerOf(byBotChat("chat-release", "Release bot", OWN_LOOK), {}),
+        by: byWorkerOf(byBotChat("chat-release", "Release bot", null), {}),
         at: minutesAgo(5),
       }),
       historyVersion({
@@ -197,15 +190,9 @@ describe("who made each entry", () => {
         by: byBot("Scribe"),
         at: minutesAgo(60),
       }),
-      historyVersion({
-        version: "v6",
-        reason: "A styled bot's save",
-        by: byBotChat("chat-styled", "Styled bot", OWN_LOOK),
-        at: minutesAgo(30),
-      }),
       // As is an older save whose bot was never recorded.
       historyVersion({
-        version: "v7",
+        version: "v6",
         reason: "A save by a worker with no known bot",
         by: byAgent({
           botChatId: null,
@@ -215,49 +202,39 @@ describe("who made each entry", () => {
         at: minutesAgo(20),
       }),
     ]);
-    for (const version of ["v1", "v2", "v3", "v4", "v5", "v6", "v7"])
+    for (const version of ["v1", "v2", "v3", "v4", "v5", "v6"])
       shell.addVersion(version, { "SKILL.md": `# ${version}\n` }, {});
     return shell;
   }
 
-  it("starts each entry with the picture and name of who made it: a bot's mascot for its own and its worker's, the task's sign where no bot is known, a person's initials, the Git mark for a repository, and the bot mark for a bot with no chat to draw", async () => {
+  it("starts each entry with the picture and name of who made it: the bot mark for a bot's own and its worker's, the task's sign where no bot is known, a person's initials, and the Git mark for a repository", async () => {
     mountSkillsPage(shellWithEntriesBy(), "team", "admin");
     const user = userEvent.setup();
 
     const dialog = await openHistory(user);
 
-    const styled = entryNamed(dialog, "A styled bot's save");
-    expect(spriteIn(styled, "chat-styled")).toBe(
-      mascotMarkup("chat-styled", OWN_LOOK, "xs"),
-    );
     const worker = entryNamed(dialog, "A worker's save");
     expect(within(worker).getByText("Release bot")).toBeTruthy();
     expect(worker.textContent).toContain("5m");
-    expect(spriteIn(worker, "chat-release")).toBe(
-      mascotMarkup("chat-release", OWN_LOOK, "xs"),
-    );
+    expect(worker.querySelector("svg.lucide-bot")).not.toBeNull();
     const loose = entryNamed(dialog, "A save by a worker with no known bot");
     expect(within(loose).getByText("Release 2.1")).toBeTruthy();
     expect(loose.querySelector("svg.lucide-layers")).not.toBeNull();
-    expect(markCounts(loose)).toEqual(NO_MARK);
+    expect(loose.querySelector("svg.lucide-bot")).toBeNull();
     const unopenable = entryNamed(dialog, "A save the viewer cannot trace");
     expect(within(unopenable).getByText("A bot")).toBeTruthy();
     expect(unopenable.querySelector("svg.lucide-bot")).not.toBeNull();
-    expect(markCounts(unopenable)).toEqual(NO_MARK);
     const older = entryNamed(dialog, "A save before agents were recorded");
     expect(within(older).getByText("Scribe")).toBeTruthy();
     expect(older.querySelector("svg.lucide-bot")).not.toBeNull();
     const person = entryNamed(dialog, "A person's draft");
     expect(within(person).getByText("Dana")).toBeTruthy();
-    expect(within(person).getByTestId("person-avatar").textContent).toBe("D");
+    expect(person.querySelector("svg.lucide-user")).not.toBeNull();
     const repository = entryNamed(dialog, "The repository's text");
     expect(within(repository).getByText("acme/skills")).toBeTruthy();
     expect(repository.querySelector("svg.lucide-git-branch")).not.toBeNull();
-    expect(within(repository).queryByTestId("person-avatar")).toBeNull();
-    for (const notAnAgent of [person, repository]) {
-      expect(markCounts(notAnAgent)).toEqual(NO_MARK);
+    for (const notAnAgent of [person, repository])
       expect(notAnAgent.querySelector("svg.lucide-bot")).toBeNull();
-    }
   });
 
   it("offers Open in chat on an entry saved by an agent the viewer can open, and on no other", async () => {
@@ -280,7 +257,7 @@ describe("who made each entry", () => {
       ).toBeTruthy();
   });
 
-  it("says Approved by the admin on a worker's change they accepted, beside its bot's name and mascot", async () => {
+  it("says Approved by the admin on a worker's change they accepted, beside its bot's name and mark", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [skillInUse("v2", { shared: "v2" })];
     shell.histories.set("notes", [
@@ -305,9 +282,7 @@ describe("who made each entry", () => {
 
     const accepted = entryNamed(dialog, "Tightened the steps.");
     expect(within(accepted).getByText("Scribe")).toBeTruthy();
-    expect(spriteIn(accepted, "chat-scribe")).toBe(
-      mascotMarkup("chat-scribe", null, "xs"),
-    );
+    expect(accepted.querySelector("svg.lucide-bot")).not.toBeNull();
     expect(accepted.textContent).toContain("Approved by Dana");
     expect(
       within(accepted).getByRole("button", { name: "Open in chat" }),

@@ -16,9 +16,13 @@ import {
   authorNameInLine,
   authorNames,
   DECIDE_FIRST,
+  formatNaturalList,
   frozenDescription,
+  ownerEnvironmentName,
   sourceUpdateName,
 } from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import { ownedHere } from "./skill-list-model";
 
 /**
  * The sentences the skill and review dialogs build from values. Several were
@@ -310,7 +314,7 @@ export const DERIVED_FROM_TOOLTIP = "Started as a copy of this skill.";
 
 export const READ_SKILL_FAILED = "Couldn't read this skill.";
 
-/** The tooltip on each control of an opened skill that a waiting change turns off: Applies to, Remove and Restore this version. */
+/** The tooltip on each control of a skill that a waiting change turns off: Applies to, Delete and Restore this version. */
 export const UNAVAILABLE_WHILE_WAITING =
   "Unavailable while a change waits for approval.";
 
@@ -319,21 +323,17 @@ export const UNAVAILABLE_WHILE_FROZEN = "Unavailable while it is Frozen.";
 
 export const READ_CHANGE_FAILED = "Couldn't read this change.";
 
-export function removeTitle(name: string): string {
-  return `Remove ${name}?`;
-}
+const DELETE_DESCRIPTION =
+  "Agents stop using it. You can restore it from History.";
 
-export const REMOVE_DESCRIPTION =
-  "Agents stop using it. It stays under Deleted.";
-
-/** What Remove asks, and the line under it; null where nothing said of the removal would come true. */
-export interface RemovalQuestion {
+/** What Delete asks, and the line under it; null where nothing said of the deletion would come true. */
+export interface DeletionQuestion {
   readonly title: string;
   readonly description: string | null;
 }
 
 /**
- * What Remove asks, from the skill as the row shows it: a member's removal of
+ * What Delete asks, from the skill as the row shows it: a member's deletion of
  * a skill that holds changes waits whole, and one of an Everywhere skill stops
  * here and waits for the rest. The notice afterwards says what the store did.
  *
@@ -342,67 +342,134 @@ export interface RemovalQuestion {
  * applies Everywhere, so an admin takes it from everyone in the team. The
  * store refuses a `viewer` of the team.
  */
-export function removalQuestion(
+export function deletionQuestion(
   skill: SkillWithCopy,
   team: string | null,
   viewer: boolean,
-): RemovalQuestion {
-  const title = removeTitle(skill.inUse.name);
+): DeletionQuestion {
+  const title = `Delete ${skill.inUse.name}?`;
   if (viewer) return { title, description: null };
   if (skill.reviewer)
     return team === null
-      ? { title, description: REMOVE_DESCRIPTION }
+      ? { title, description: DELETE_DESCRIPTION }
       : {
-          title: `Remove ${skill.inUse.name} from ${team}?`,
-          description: `Agents stop using it for everyone in ${team}. It stays under Deleted in ${team}.`,
+          title: `Delete ${skill.inUse.name} from ${team}?`,
+          description: `Agents stop using it for everyone in ${team}. You can restore it from ${team}'s History.`,
         };
   const ofTeam = team === null ? "" : ` of ${team}`;
   if (skill.mode !== "self_evolving")
     return {
       title,
-      description: `Sends the removal to an admin${ofTeam} for approval.`,
+      description: `Asks an admin${ofTeam}. Agents use it until one accepts.`,
     };
   return {
     title,
     description: skill.inUse.places.some((place) => place.kind === "all_users")
       ? `Stops on these computers. An admin${ofTeam} decides for the rest.`
-      : REMOVE_DESCRIPTION,
+      : DELETE_DESCRIPTION,
   };
 }
 
-/** The line under a removed skill's name, opened from a chat's card. */
-export function removedLine(who: string, age: string): string {
-  return `Removed by ${who} · ${age}. Agents no longer use it.`;
+/** How many skills a question names before it counts the rest. */
+const MOST_NAMED = 5;
+
+/**
+ * What Delete asks of several skills at once, on the page of `environment`. A
+ * member's waits for an admin where a skill's own mode makes it, or it is
+ * everyone's. A team's that the person decides on goes for everyone in the
+ * team, which Personal has to say.
+ */
+export function deletionQuestionOf(
+  environment: SkillsPickEnvironment,
+  skills: readonly SkillWithCopy[],
+): DeletionQuestion {
+  const asksAdmin = skills.some(
+    ({ reviewer, mode, inUse }) =>
+      !reviewer &&
+      (mode !== "self_evolving" ||
+        inUse.places.some((place) => place.kind === "all_users")),
+  );
+  const names = skills.map(({ inUse }) => inUse.name);
+  // Not all that were ticked can be deleted, so it says which.
+  const which = formatNaturalList(
+    names.length > MOST_NAMED
+      ? [
+          ...names.slice(0, MOST_NAMED),
+          `${String(names.length - MOST_NAMED)} more`,
+        ]
+      : names,
+  );
+  return {
+    title:
+      names.length === 1
+        ? `Delete ${names[0]}?`
+        : `Delete ${String(names.length)} skills?`,
+    description: `Agents stop using ${which}.${forTeams(environment, skills)} ${
+      asksAdmin
+        ? "Where an admin has to accept first, one is asked."
+        : "You can restore from History."
+    }`,
+  };
+}
+
+function forTeams(
+  environment: SkillsPickEnvironment,
+  skills: readonly SkillWithCopy[],
+): string {
+  const ofTeams = skills.filter(
+    ({ owner, reviewer }) => reviewer && !ownedHere(environment, owner),
+  );
+  if (ofTeams.length === 0) return "";
+  const teams = new Set(
+    ofTeams.map(({ owner }) => ownerEnvironmentName(owner)),
+  );
+  const names = ofTeams.map(({ inUse }) => inUse.name);
+  return ` ${formatNaturalList(names)} ${names.length === 1 ? "goes" : "go"} for everyone in ${formatNaturalList([...teams])}.`;
+}
+
+/** Why a followed skill's switch and bin are off: its repository decides both. */
+export function alwaysOnWhileFollowed({ label }: SkillSource): string {
+  return `Always on: ${label} is followed, so agents get all its skills.`;
+}
+
+export function deletedInRepository({ label }: SkillSource): string {
+  return `Comes from ${label}. Delete it there, or stop following.`;
+}
+
+export const TRAYCER_SKILLS_STAY = "Comes with Traycer. Turn it off instead.";
+
+/** The line under a deleted skill's name, opened from a chat's card. */
+export function deletedLine(who: string, age: string): string {
+  return `Deleted by ${who} · ${age}. Agents no longer use it.`;
 }
 
 /**
- * A removal and a restore, each an entry of History's own: the word its line
- * begins with, and what History says of it on top of the comparison.
+ * A deletion and a restore, each an entry of a skill's own History: the word
+ * its line begins with, and what History says of it on top of the comparison.
  */
 export const HISTORY_EVENTS = {
-  removed: {
-    word: "Removed",
-    said: "Removed. Agents stopped using it, and it went under Deleted.",
-  },
-  restored: { word: "Restored", said: "Brought back from Deleted." },
+  removed: { word: "Deleted", said: "Deleted. Agents stopped using it." },
+  restored: { word: "Restored", said: "Brought back after it was deleted." },
 } as const;
 
 /**
- * A removal's or a restore's line in History: which it was, then the reason
+ * A deletion's or a restore's line in History: which it was, then the reason
  * given for it. The app's own reason, and a repository's, already begin with
- * the word.
+ * the word; the store has "Removed" in some.
  */
 export function historyEventLine(
   event: keyof typeof HISTORY_EVENTS,
   reason: string,
 ): string {
   const { word } = HISTORY_EVENTS[event];
-  return reason.startsWith(word) ? reason : `${word}. ${reason}`;
+  const said =
+    event === "removed" ? reason.replace(/^Removed\b/, word) : reason;
+  return said.startsWith(word) ? said : `${word}. ${said}`;
 }
 
 export function waitingLine(who: string, removes: boolean): string {
   return removes
-    ? `${who} wants to remove this.`
+    ? `${who} wants to delete this.`
     : `${who} wants to change this.`;
 }
 
@@ -420,7 +487,7 @@ export function pullRequestLine({
 export function changeFrom(skill: ListedSkill, change: WaitingChange): string {
   const who = authorNameInLine(change.by);
   if (isNewSkill(skill)) return `New skill from ${who}`;
-  if (change.gone) return `Removal from ${who}`;
+  if (change.gone) return `Deletion from ${who}`;
   if (isRestore(skill, change)) return `Restore from ${who}`;
   return `Change from ${who}`;
 }
@@ -434,7 +501,7 @@ export function whyLine(reason: string): string {
 }
 
 /** What a version does besides its files, against the one before it. */
-export const REMOVES_SKILL = "Removes this skill.";
+export const REMOVES_SKILL = "Deletes this skill.";
 
 export function renamesTo(name: string): string {
   return `Renames it to ${name}.`;
@@ -461,7 +528,7 @@ export function alreadyInUseLine(madeIn: WaitingChange["environment"]): string {
 export function alreadyRemovedLine(
   madeIn: WaitingChange["environment"],
 ): string {
-  return `Removed on ${computersOf(madeIn)}. Declining restores it there.`;
+  return `Deleted on ${computersOf(madeIn)}. Declining restores it there.`;
 }
 
 export const ACCEPTING_RESTORES = "Accepting restores this skill.";

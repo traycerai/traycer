@@ -7,12 +7,12 @@ import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import {
   SkillStoreShell,
   UNAVAILABLE_WHILE_WAITING,
+  binOf,
   chooseSkillMode,
-  expectRemoveOffForWaiting,
+  expectBinOffForWaiting,
   historyVersion,
   minutesAgo,
   mountSkillsPage,
-  openMoreMenu,
   tooltipOf,
   unmountSkillsPage,
   type ListedSkill,
@@ -23,7 +23,6 @@ import {
   shellOf,
   openNotes,
   serverMovesOnTo,
-  openMenuOnWaitingNotes,
 } from "./skill-store-waiting-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -38,10 +37,6 @@ afterEach(unmountSkillsPage);
 
 function appliesToOf(dialog: HTMLElement): HTMLElement {
   return within(dialog).getByRole("button", { name: /^Applies to/ });
-}
-
-function moreOf(dialog: HTMLElement): HTMLElement {
-  return within(dialog).getByRole("button", { name: "More" });
 }
 
 /** Whether a control is drawn off the way a waiting change draws it: pressable for its tooltip, not natively disabled, and describing the reason at rest. */
@@ -105,7 +100,7 @@ describe("a change that waits on an opened skill", () => {
   );
 
   it.each(WHO)(
-    "keeps the ⋯ button a menu trigger for $who, with Remove in its menu off, saying why",
+    "draws Delete off for $who, saying why by focus and by hover, and a press asks nothing",
     async ({ reviewer, role }) => {
       const shell = shellOf(
         notes("v2", { reviewer, waiting: aChangeWaiting() }),
@@ -113,61 +108,28 @@ describe("a change that waits on an opened skill", () => {
       shell.reviewer = reviewer;
       mountSkillsPage(shell, "team", role);
       const user = userEvent.setup();
-      const dialog = await openNotes(user);
-      const more = moreOf(dialog);
-      expect(more.hasAttribute("aria-disabled")).toBe(false);
-      expect(more.getAttribute("aria-haspopup")).toBe("menu");
-      expect(more.getAttribute("aria-expanded")).toBe("false");
+      const bin = binOf(await openNotes(user), "notes");
 
-      const menu = await openMoreMenu(user, dialog);
-
-      expect(more.getAttribute("aria-expanded")).toBe("true");
-      expect(within(menu).getAllByRole("menuitem")).toEqual([
-        expectRemoveOffForWaiting(menu),
-      ]);
-      // The reason is the item's description and no text of its own.
-      expect(screen.queryByText(UNAVAILABLE_WHILE_WAITING)).toBeNull();
+      expectBinOffForWaiting(bin);
+      expect(await tooltipOf(bin)).toBe(UNAVAILABLE_WHILE_WAITING);
+      await user.hover(bin);
+      expect((await screen.findByRole("tooltip")).textContent).toBe(
+        UNAVAILABLE_WHILE_WAITING,
+      );
+      await user.click(bin);
+      await user.keyboard("{Enter}");
+      await user.keyboard(" ");
+      expect(
+        screen.queryByRole("dialog", { name: "Delete notes?" }),
+      ).toBeNull();
       expect(shell.writes()).toEqual([]);
     },
   );
-
-  describe("Remove in the ⋯ menu", () => {
-    it("shows its tooltip when it is focused by arrow key, and a click, Enter or Space sends nothing and leaves the menu open", async () => {
-      const user = userEvent.setup();
-      const { shell, menu } = await openMenuOnWaitingNotes(user);
-      const remove = expectRemoveOffForWaiting(menu);
-
-      await user.keyboard("{ArrowDown}");
-
-      expect((await screen.findByRole("tooltip")).textContent).toBe(
-        UNAVAILABLE_WHILE_WAITING,
-      );
-      await user.keyboard("{Enter}");
-      await user.keyboard(" ");
-      await user.click(remove);
-      expect(screen.getByRole("menu")).toBe(menu);
-      expect(
-        screen.queryByRole("dialog", { name: "Remove notes?" }),
-      ).toBeNull();
-      expect(shell.writes()).toEqual([]);
-    });
-
-    it("shows its tooltip by hover", async () => {
-      const user = userEvent.setup();
-      const { menu } = await openMenuOnWaitingNotes(user);
-
-      await user.hover(expectRemoveOffForWaiting(menu));
-
-      expect((await screen.findByRole("tooltip")).textContent).toBe(
-        UNAVAILABLE_WHILE_WAITING,
-      );
-    });
-  });
 });
 
 describe("History while a change waits on the skill", () => {
-  /** The skill was removed at v2, brought back at v3 and edited at v4. */
-  function removedThenRestored(skill: ListedSkill): SkillStoreShell {
+  /** The skill was deleted at v2, brought back at v3 and edited at v4. */
+  function deletedThenRestored(skill: ListedSkill): SkillStoreShell {
     const shell = shellOf(skill);
     shell.histories.set("notes", [
       historyVersion({
@@ -205,8 +167,8 @@ describe("History while a change waits on the skill", () => {
   const restoreThisVersion = (dialog: HTMLElement): HTMLElement | null =>
     within(dialog).queryByRole("button", { name: "Restore this version" });
 
-  it("draws Restore this version off on an older version, saying why, and a press sends no restore; the current version and the removal have none", async () => {
-    const shell = removedThenRestored(
+  it("draws Restore this version off on an older version, saying why, and a press sends no restore; the current version and the deletion have none", async () => {
+    const shell = deletedThenRestored(
       notes("v4", { waiting: aChangeWaiting() }),
     );
     mountSkillsPage(shell, "team", "admin");
@@ -225,7 +187,7 @@ describe("History while a change waits on the skill", () => {
     await user.keyboard("{Enter}");
     expect(shell.writes()).toEqual([]);
 
-    await user.click(within(dialog).getByRole("button", { name: /Removed/ }));
+    await user.click(within(dialog).getByRole("button", { name: /Deleted/ }));
     await within(dialog).findByText(/Agents stopped using it/);
     expect(restoreThisVersion(dialog)).toBeNull();
 
@@ -263,7 +225,7 @@ describe("what a waiting change leaves out of a skill because it does not apply"
 });
 
 describe("a control that is off for a reason other than a waiting change", () => {
-  it("is off with no tooltip while a write is on its way: Applies to, Restore this version and Remove in the ⋯ menu", async () => {
+  it("is off without a reason while a write is on its way: Applies to, Restore this version and Delete", async () => {
     const shell = shellOf(notes("v3", {}));
     shell.histories.set("notes", [
       historyVersion({
@@ -295,14 +257,12 @@ describe("a control that is off for a reason other than a waiting change", () =>
     await waitFor(() => expect(shell.callsTo("write")).toHaveLength(1));
     expect(isAppliesToOffInSilence(appliesToOf(dialog))).toBe(true);
     expect(isOffInSilence(restore)).toBe(true);
-    const remove = within(await openMoreMenu(user, dialog)).getByRole(
-      "menuitem",
-      { name: "Remove" },
-    );
-    expect(remove.hasAttribute("data-disabled")).toBe(true);
-    expect(remove.hasAttribute("aria-description")).toBe(false);
-    expect(remove.hasAttribute("aria-describedby")).toBe(false);
-    expect(tooltipTextNear(remove)).toBeNull();
+    const bin = binOf(dialog, "notes");
+    expect(bin.getAttribute("aria-disabled")).toBe("true");
+    expect(bin.hasAttribute("aria-description")).toBe(false);
+    expect(await tooltipOf(bin)).toBe("Delete");
+    await user.click(bin);
+    expect(screen.queryByRole("dialog", { name: "Delete notes?" })).toBeNull();
     finishWrite();
   });
 });
@@ -358,46 +318,23 @@ describe("a change that starts waiting while the person is answering something",
     expect(shell.writes()).toEqual([]);
   });
 
-  it("closes the question Remove notes? and sends nothing", async () => {
+  it("closes the question Delete notes? and sends nothing", async () => {
     const shell = shellOf(notes("v2", {}));
     const { harness } = mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openNotes(user);
-    await user.click(moreOf(dialog));
-    await user.click(await screen.findByRole("menuitem", { name: "Remove" }));
-    await screen.findByRole("dialog", { name: "Remove notes?" });
+    await user.click(binOf(dialog, "notes"));
+    await screen.findByRole("dialog", { name: "Delete notes?" });
 
     await serverMovesOnTo(shell, harness, waitingNotes());
 
     await waitFor(() => {
       expect(
-        screen.queryByRole("dialog", { name: "Remove notes?" }),
+        screen.queryByRole("dialog", { name: "Delete notes?" }),
       ).toBeNull();
     });
     expect(shell.writes()).toEqual([]);
-    expectRemoveOffForWaiting(await openMoreMenu(user, dialog));
-  });
-
-  it("keeps the ⋯ menu open, and turns Remove in it off, saying why", async () => {
-    const shell = shellOf(notes("v2", {}));
-    const { harness } = mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-    const menu = await openMoreMenu(user, await openNotes(user));
-    const remove = within(menu).getByRole("menuitem", { name: "Remove" });
-    expect(remove.hasAttribute("aria-disabled")).toBe(false);
-    expect(remove.hasAttribute("data-disabled")).toBe(false);
-
-    await serverMovesOnTo(shell, harness, waitingNotes());
-
-    await waitFor(() => {
-      expect(
-        within(menu)
-          .getByRole("menuitem", { name: "Remove" })
-          .getAttribute("aria-disabled"),
-      ).toBe("true");
-    });
-    expect(screen.getByRole("menu")).toBe(menu);
-    expectRemoveOffForWaiting(menu);
-    expect(shell.writes()).toEqual([]);
+    // The bin has the keyboard again, and with it its tooltip open.
+    expect(isOffForWaiting(binOf(dialog, "notes"))).toBe(true);
   });
 });

@@ -1,0 +1,55 @@
+import { useState, type ReactNode } from "react";
+import { ArrowDown, ArrowUp } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { cn } from "@/lib/utils";
+import type { SortWords, TableSort } from "./table-sort";
+
+/** A column's name, which sorts by it. */
+export function TableSortHead<Column extends string>(props: {
+  readonly column: Column;
+  readonly label: string;
+  readonly words: SortWords;
+  /** Its own order runs down, as newest first does; every other column's runs up. */
+  readonly runsDown: boolean;
+  readonly sort: TableSort<Column>;
+  readonly onSort: (column: Column) => void;
+  readonly className: string;
+}): ReactNode {
+  const { column, sort, words } = props;
+  const sorted = sort.column === column;
+  const reversed = sorted && sort.reversed;
+  const direction = props.runsDown === reversed ? "ascending" : "descending";
+  const Arrow = direction === "ascending" ? ArrowUp : ArrowDown;
+  // Held here, because a head that is not sorted has no order to name. Without
+  // its tooltip the button would be another element, and lose the keyboard.
+  const [hovered, setHovered] = useState(false);
+  const saysOrder = sorted && hovered;
+  return (
+    <div
+      role="columnheader"
+      aria-sort={sorted ? direction : "none"}
+      className={cn("flex min-w-0 items-center", props.className)}
+    >
+      <TooltipWrapper
+        label={words[reversed ? 1 : 0]}
+        side="top"
+        sideOffset={undefined}
+        align="start"
+        open={saysOrder}
+        onOpenChange={setHovered}
+      >
+        <Button
+          type="button"
+          variant="muted"
+          size="xs"
+          className="-ms-2"
+          onClick={() => props.onSort(column)}
+        >
+          {props.label}
+          {sorted ? <Arrow aria-hidden data-icon="inline-end" /> : null}
+        </Button>
+      </TooltipWrapper>
+    </div>
+  );
+}

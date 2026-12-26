@@ -66,7 +66,7 @@ async function openPullRequestButton(
 
 describe("Add skill while new skills become pull requests", () => {
   it.each(["admin", "editor"] as const)(
-    "tells an %s it becomes a pull request, waits for the repository's name, and after opening it says its number and shows Activity with nothing added",
+    "tells an %s it becomes a pull request, waits for the repository's name, and after opening it says its number and shows History with nothing added",
     async (role) => {
       const shell = shellRaisingNewSkills();
       shell.reviewer = role === "admin";
@@ -123,7 +123,7 @@ describe("Add skill while new skills become pull requests", () => {
       });
       expect(
         screen
-          .getByRole("tab", { name: /^Activity/ })
+          .getByRole("tab", { name: /^History/ })
           .getAttribute("aria-selected"),
       ).toBe("true");
       expect(useJustAddedSkillStore.getState().skillIds.size).toBe(0);

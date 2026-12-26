@@ -226,7 +226,7 @@ describe("Add skill, a repository that has no skills yet", () => {
     );
   });
 
-  it("ends on Settings, which lists the repository, as there is no skill to show yet", async () => {
+  it("ends on Sources, which lists the repository, as there is no skill to show yet", async () => {
     const shell = shellFindingNone({});
     takingTheFollow(shell);
     mountSkillsPage(shell, "team", "admin");
@@ -238,7 +238,7 @@ describe("Add skill, a repository that has no skills yet", () => {
 
     expect(
       screen
-        .getByRole("tab", { name: "Settings" })
+        .getByRole("tab", { name: "Sources" })
         .getAttribute("aria-selected"),
     ).toBe("true");
   });
@@ -247,7 +247,7 @@ describe("Add skill, a repository that has no skills yet", () => {
     { may: "may propose in", mayPropose: true, proposes: true },
     { may: "can only read", mayPropose: false, proposes: false },
   ])(
-    "where Settings has agents propose, has its skills do so for a repository Traycer $may: $proposes",
+    "where Sources has agents propose, has its skills do so for a repository Traycer $may: $proposes",
     async ({ mayPropose, proposes }) => {
       const shell = shellFindingNone({ mayPropose });
       shell.followedSkillsPropose = true;

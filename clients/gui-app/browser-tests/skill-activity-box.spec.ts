@@ -2,10 +2,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, fixture } from "./support/fixtures.ts";
 
-// The box a row of Activity opens has one height, so that neither it nor its
+// The box a row of History opens has one height, so that neither it nor its
 // buttons move from under the pointer as texts are read and files chosen, and
 // nothing in it is drawn in a place it does not keep. The `skill-activity-box`
-// fixture mounts the real `ActivityChangeDialog` and holds every answer until
+// fixture mounts the real `HistoryChangeDialog` and holds every answer until
 // this spec lets it go.
 
 const WIDE = { width: 1280, height: 800 };
@@ -23,10 +23,10 @@ const CASES = [
     window: { width: 390, height: 560 },
     shown: "after",
   },
-  // A removed skill has its own layout: a tree of files beside their text.
+  // A deleted skill has its own layout: a tree of files beside their text.
   {
-    what: "a removed skill, in a wide window",
-    query: "?view=removed",
+    what: "a deleted skill, in a wide window",
+    query: "?view=deleted",
     window: WIDE,
     shown: "before",
   },

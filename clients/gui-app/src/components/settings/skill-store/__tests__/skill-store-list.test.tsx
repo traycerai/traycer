@@ -1,5 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SKILL_STORE_ROUND_MS } from "@/hooks/skill-store/use-skill-store-reads";
@@ -15,29 +15,26 @@ import {
 } from "./skill-list-world";
 import {
   SkillStoreShell,
-  byPerson,
-  deletedSkill,
   findListRow,
-  minutesAgo,
   mountSkillsPage,
   searchBoxText,
   tooltipOf,
   unmountSkillsPage,
 } from "./skill-store-test-support";
 import {
+  WORLD_NAMES,
   box,
+  chips,
   columnHead,
-  funnel,
+  filterButton,
   mountWorld,
   openFilter,
   releaseBot,
-  rowNames,
   searchBox,
   showsRows,
   showsRowsInOrder,
   skill,
   sortOf,
-  table,
   ticked,
 } from "./skill-store-list-test-support";
 
@@ -47,44 +44,35 @@ afterEach(() => {
 });
 
 describe("sorting", () => {
-  it("starts newest first, marked on Last changed, and takes a head through its own order, that turned round, and newest first again, saying the order on hover", async () => {
+  it("starts newest first, marked on no head, and takes a head through its own order, that turned round, and newest first again, saying the order on hover", async () => {
     const user = mountWorld();
     await findListRow("gamma");
 
     await showsRowsInOrder("gamma", "alpha", "delta", "beta", "epsilon");
-    expect(sortOf("Last changed")).toBe("descending");
-    expect(sortOf("Name")).toBe("none");
+    for (const head of ["Skill", "Who gets it", "Source", "Mode"])
+      expect(sortOf(head)).toBe("none");
 
-    await user.click(columnHead("Name"));
+    await user.click(columnHead("Skill"));
     await showsRowsInOrder("alpha", "beta", "delta", "epsilon", "gamma");
-    expect([sortOf("Name"), sortOf("Last changed")]).toEqual([
-      "ascending",
-      "none",
-    ]);
-    expect(await tooltipOf(columnHead("Name"))).toBe("A → Z");
+    expect([sortOf("Skill"), sortOf("Source")]).toEqual(["ascending", "none"]);
+    expect(await tooltipOf(columnHead("Skill"))).toBe("A → Z");
 
-    await user.click(columnHead("Name"));
+    await user.click(columnHead("Skill"));
     await showsRowsInOrder("gamma", "epsilon", "delta", "beta", "alpha");
-    expect(await tooltipOf(columnHead("Name"))).toBe("Z → A");
+    expect(await tooltipOf(columnHead("Skill"))).toBe("Z → A");
 
-    await user.click(columnHead("Name"));
+    await user.click(columnHead("Skill"));
     await showsRowsInOrder("gamma", "alpha", "delta", "beta", "epsilon");
 
     await user.click(columnHead("Who gets it"));
     await showsRowsInOrder("beta", "gamma", "alpha", "epsilon", "delta");
     expect(await tooltipOf(columnHead("Who gets it"))).toBe("Widest first");
-
-    await user.click(columnHead("Last changed"));
-    await user.click(columnHead("Last changed"));
-    await showsRowsInOrder("epsilon", "beta", "delta", "alpha", "gamma");
-    expect(await tooltipOf(columnHead("Last changed"))).toBe("Oldest first");
-    expect(sortOf("Last changed")).toBe("ascending");
   });
 
   it("keeps the keyboard on the head that was pressed", async () => {
     const user = mountWorld();
     await findListRow("gamma");
-    const head = columnHead("Name");
+    const head = columnHead("Skill");
 
     head.focus();
     await user.keyboard("{Enter}");
@@ -98,19 +86,19 @@ describe("sorting", () => {
     await findListRow("gamma");
 
     act(() => {
-      columnHead("Name").click();
-      columnHead("Name").click();
+      columnHead("Skill").click();
+      columnHead("Skill").click();
     });
 
     await showsRowsInOrder("gamma", "epsilon", "delta", "beta", "alpha");
   });
 });
 
-describe("the columns' filters", () => {
+describe("the filter", () => {
   it("offer each value with its count, and ticking a task ticks its bots, of which one can be unticked again", async () => {
     const user = mountWorld();
     await findListRow("gamma");
-    const filter = await openFilter(user, "Who gets it");
+    const filter = await openFilter(user);
 
     expect(box(filter, "All of Acme").textContent).toBe("All of Acme1");
     expect(box(filter, "Release 2.1").textContent).toBe("Release 2.12");
@@ -132,42 +120,57 @@ describe("the columns' filters", () => {
     expect(ticked(filter, "Release 2.1")).toBe("mixed");
   });
 
-  it("count what ticking would show, say on the funnel how many values are ticked and which, and clear their own column", async () => {
+  it("counts what ticking would show, and shows each tick as a chip that takes it off", async () => {
     const user = mountWorld();
     await findListRow("gamma");
-    expect(await tooltipOf(funnel("Who gets it"))).toBe("Filter");
+    expect(chips()).toEqual([]);
 
-    const who = await openFilter(user, "Who gets it");
-    await user.click(box(who, "Release 2.1"));
-    await user.click(box(who, "All of Acme"));
+    const filter = await openFilter(user);
+    await user.click(box(filter, "Release 2.1"));
+    await user.click(box(filter, "All of Acme"));
+    expect(box(filter, "Made here").textContent).toBe("Made here2");
+    expect(box(filter, "acme/skills").textContent).toBe("acme/skills1");
+    await user.click(box(filter, "acme/skills"));
+    await showsRows("alpha");
+    expect(box(filter, "All of Acme").textContent).toBe("All of Acme0");
     await user.keyboard("{Escape}");
 
     // A task ticked with its bot is one.
-    expect(funnel("Who gets it").textContent).toBe("2");
-    expect(await tooltipOf(funnel("Who gets it"))).toBe(
-      "Who gets it: All of Acme, Release 2.1",
-    );
-    const source = await openFilter(user, "Source");
-    expect(box(source, "Made here").textContent).toBe("Made here2");
-    expect(box(source, "acme/skills").textContent).toBe("acme/skills1");
-    await user.click(box(source, "acme/skills"));
-    await showsRows("alpha");
-    await user.keyboard("{Escape}");
+    expect(chips()).toEqual(["acme/skills", "All of Acme", "Release 2.1"]);
+    expect(filterButton().getAttribute("aria-label")).toBe("Filter, 3 on");
 
-    const again = await openFilter(user, "Who gets it");
-    expect(box(again, "All of Acme").textContent).toBe("All of Acme0");
-    await user.click(within(again).getByRole("button", { name: "Clear" }));
-    await showsRows("alpha");
-    expect(ticked(again, "Release 2.1")).toBe("false");
-    // The button is gone, and the keyboard goes on in the filter.
-    expect(again.contains(document.activeElement)).toBe(true);
-    expect(funnel("Source").textContent).toBe("1");
+    await user.click(
+      screen.getByRole("button", { name: "Remove acme/skills" }),
+    );
+    await showsRows("gamma", "alpha", "delta");
+    await user.type(searchBox(), "a");
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+
+    // "epsilon" is the one name with no "a".
+    await showsRows("gamma", "alpha", "delta", "beta");
+    expect(chips()).toEqual([]);
+    expect(searchBoxText()).toBe("a");
+  });
+
+  it("gives the keyboard to the search when its last chip is taken off by a key", async () => {
+    const user = mountWorld();
+    await findListRow("gamma");
+    const filter = await openFilter(user);
+    await user.click(box(filter, "Everywhere"));
+    await user.keyboard("{Escape}");
+    await showsRows("beta");
+
+    screen.getByRole("button", { name: "Remove Everywhere" }).focus();
+    await user.keyboard("{Enter}");
+
+    await showsRows(...WORLD_NAMES);
+    expect(document.activeElement).toBe(searchBox());
   });
 
   it("keep both of two boxes that were ticked before the table has caught up", async () => {
     const user = mountWorld();
     await findListRow("gamma");
-    const filter = await openFilter(user, "Who gets it");
+    const filter = await openFilter(user);
 
     act(() => {
       box(filter, "All of Acme").click();
@@ -196,29 +199,32 @@ describe("the columns' filters", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await findListRow("gamma");
-    const filter = await openFilter(user, "Who gets it");
+    const filter = await openFilter(user);
     const search = within(filter).getByRole("searchbox", {
-      name: "Search tasks and bots",
+      name: "Search Who gets it",
     });
+
+    const listed = search.closest("section");
+    if (listed === null) throw new Error("the search is over no list");
 
     await user.type(search, "release b");
 
-    expect(box(filter, "Release 2.1")).toBeTruthy();
-    expect(box(filter, "Release bot")).toBeTruthy();
-    expect(within(filter).getAllByRole("checkbox")).toHaveLength(2);
+    expect(box(listed, "Release 2.1")).toBeTruthy();
+    expect(box(listed, "Release bot")).toBeTruthy();
+    expect(within(listed).getAllByRole("checkbox")).toHaveLength(2);
 
     await user.clear(search);
     await user.type(search, "no such task");
 
-    expect(within(filter).getByText("No matches")).toBeTruthy();
-    expect(within(filter).queryAllByRole("checkbox")).toEqual([]);
+    expect(within(listed).getByText("No matches")).toBeTruthy();
+    expect(within(listed).queryAllByRole("checkbox")).toEqual([]);
   });
 
   it("offer no search for a short list", async () => {
     const user = mountWorld();
     await findListRow("gamma");
 
-    const filter = await openFilter(user, "Who gets it");
+    const filter = await openFilter(user);
 
     expect(within(filter).queryByRole("searchbox")).toBeNull();
   });
@@ -254,20 +260,18 @@ describe("the search", () => {
     await user.type(searchBox(), "urgency. then");
     await showsRows("alpha");
 
-    const filter = await openFilter(user, "Who gets it");
+    const filter = await openFilter(user);
     await user.click(box(filter, "All of Acme"));
     await user.keyboard("{Escape}");
 
     expect(await screen.findByText("No skills match.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^alpha/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "alpha" })).toBeNull();
 
-    // Under the line, after the one beside Group by.
-    const clears = screen.getAllByRole("button", { name: "Clear" });
-    await user.click(clears[clears.length - 1]);
+    await user.click(screen.getByRole("button", { name: "Clear" }));
 
     await showsRows("alpha", "beta", "gamma");
     expect(searchBoxText()).toBe("");
-    expect(funnel("Who gets it").textContent).toBe("");
+    expect(chips()).toEqual([]);
     expect(document.activeElement).toBe(searchBox());
   });
 
@@ -305,7 +309,7 @@ describe("the number beside the search", () => {
     await user.type(searchBox(), "eps");
     expect(await screen.findByText("1 of 5")).toBeTruthy();
 
-    const filter = await openFilter(user, "Who gets it");
+    const filter = await openFilter(user);
     await user.click(box(filter, "All of Acme"));
     await user.keyboard("{Escape}");
     expect(await screen.findByText("0 of 5")).toBeTruthy();
@@ -329,7 +333,7 @@ describe("a task opened in the filter", () => {
     const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
     const user = mountWorld();
     await findListRow("gamma");
-    const filter = await openFilter(user, "Who gets it");
+    const filter = await openFilter(user);
     const [, releaseBots] = within(filter).getAllByRole("button", {
       name: "Its bots",
     });
@@ -354,16 +358,13 @@ describe("while the page is on screen", () => {
       const shell = new SkillStoreShell();
       shell.skills = [skill("gamma", [WHOLE_ENVIRONMENT], 60)];
       mountSkillsPage(shell, "team", "admin");
-      expect(within(await findListRow("gamma")).getByText("1h")).toBeTruthy();
+      await findListRow("gamma");
       // A push to a repository it follows.
-      shell.skills = [skill("gamma", [WHOLE_ENVIRONMENT], 0)];
+      shell.skills = [skill("alpha", [WHOLE_ENVIRONMENT], 0)];
 
       await act(() => vi.advanceTimersByTimeAsync(SKILL_STORE_ROUND_MS));
 
-      await waitFor(() => {
-        expect(rowNames()).toEqual(["gamma"]);
-        expect(within(table()).queryByText("1h")).toBeNull();
-      });
+      await showsRows("alpha");
 
       visibility.mockReturnValue("hidden");
       act(() => {
@@ -377,33 +378,5 @@ describe("while the page is on screen", () => {
       visibility.mockRestore();
       vi.useRealTimers();
     }
-  });
-});
-
-describe("Deleted", () => {
-  it("lists a removed skill with who removed it and how long ago, and Restore", async () => {
-    const shell = new SkillStoreShell();
-    shell.deleted = [
-      deletedSkill({
-        skillId: "old-rule",
-        deleted: {
-          version: "old-rule-gone",
-          by: byPerson("Dana"),
-          at: minutesAgo(2 * 60),
-        },
-      }),
-    ];
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-
-    await user.click(await screen.findByRole("tab", { name: /^Deleted/ }));
-    const panel = await screen.findByRole("tabpanel", { name: /^Deleted/ });
-
-    expect(within(panel).getByText("old-rule")).toBeTruthy();
-    expect(within(panel).getByRole("button", { name: "Restore" })).toBeTruthy();
-    expect(await tooltipOf(within(panel).getByText("Dana"))).toBe(
-      "Removed by Dana, 2h ago.",
-    );
-    expect(within(panel).getByText(/2h$/)).toBeTruthy();
   });
 });

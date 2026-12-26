@@ -18,6 +18,7 @@ import {
   byBot,
   byPerson,
   bySource,
+  cellsOf,
   chooseMode,
   diffLines,
   findListRow,
@@ -27,6 +28,7 @@ import {
   mountSkillsPage,
   needsApprovalRowButton,
   needsApprovalRowButtons,
+  needsApprovalRowOf,
   tooltipOf,
   unmountSkillsPage,
   waitingChange,
@@ -143,7 +145,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
     const customDialog = await screen.findByRole("dialog", {
       name: "custom-deploy",
     });
-    await chooseMode(user, customDialog, "Skill setting", "Auto-update");
+    await chooseMode(user, customDialog, "Mode", "Auto-update");
 
     const confirmDialog = await screen.findByRole("dialog", {
       name: "Take acme/skills's version again?",
@@ -158,7 +160,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
     );
     expect(shell.writes()).toEqual([]);
 
-    await chooseMode(user, customDialog, "Skill setting", "Auto-update");
+    await chooseMode(user, customDialog, "Mode", "Auto-update");
     const confirmAgain = await screen.findByRole("dialog", {
       name: "Take acme/skills's version again?",
     });
@@ -185,7 +187,7 @@ describe("imported skill mode transitions and history restore confirmations", ()
     const cleanDialog = await screen.findByRole("dialog", {
       name: "clean-deploy",
     });
-    await chooseMode(user, cleanDialog, "Skill setting", "Auto-update");
+    await chooseMode(user, cleanDialog, "Mode", "Auto-update");
 
     expect(
       screen.queryByRole("dialog", {
@@ -642,8 +644,8 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     const user = userEvent.setup();
 
     const strip = await openNeedsApproval();
-    const updateRow = needsApprovalRowButton(strip, "deploy-checks", false);
-    expect(within(updateRow).getByText("Update · acme/skills")).toBeTruthy();
+    const updateRow = needsApprovalRowOf(strip, "deploy-checks");
+    expect(cellsOf(updateRow)).toContain("acme/skills");
     await user.click(
       within(strip).getByRole("checkbox", { name: "Select deploy-checks" }),
     );
@@ -812,7 +814,7 @@ describe("SkillChangeReviewDialog for repository updates and competing changes",
     const user = userEvent.setup();
 
     const strip = await openNeedsApproval();
-    const row = needsApprovalRowButton(strip, "deploy-checks", false);
+    const row = needsApprovalRowOf(strip, "deploy-checks");
     expect(await tooltipOf(within(row).getByText("Customized"))).toBe(
       "Edited here.",
     );

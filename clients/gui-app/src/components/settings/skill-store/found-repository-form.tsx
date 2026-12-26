@@ -83,8 +83,6 @@ export function FoundRepositoryForm(props: {
   readonly starts: StartSettings;
   /** The environment follows this branch and folder already. */
   readonly followedAlready: boolean;
-  /** Opened to import more of it, which leaves nothing to choose between. */
-  readonly importsMore: boolean;
   readonly pending: boolean;
   readonly refusal: AddRefusal | null;
   readonly onForgetRefusal: () => void;
@@ -104,7 +102,7 @@ export function FoundRepositoryForm(props: {
   const [ticked, setTicked] = useState(() => tickedAtFirst(skills));
   const [newSkillsHere, setNewSkillsHere] = useState(false);
 
-  const choosesHow = source.refKind === "branch" && !props.importsMore;
+  const choosesHow = source.refKind === "branch";
   const mayFollow = choosesHow && reviewer && !followedAlready;
   const follows = mayFollow && pickedHow === "follow";
   const appliesTo = pickedPlaces ?? appliesAtFirst(follows, props.bot);
@@ -170,6 +168,7 @@ export function FoundRepositoryForm(props: {
           onApply={setPickedPlaces}
         >
           <SkillModeSelect<SkillSetting>
+            look="boxed"
             value={setting}
             options={settingOptions(found, follows, environment.personal)}
             disabled={pending}
@@ -493,7 +492,7 @@ function whyNoneComes(
   if (!skills.every(({ alreadyHere }) => alreadyHere))
     return "None of its skills can be added.";
   return follows
-    ? "All its skills are here already. Remove them first to follow it."
+    ? "All its skills are here already. Delete them first to follow it."
     : "All its skills are here already.";
 }
 

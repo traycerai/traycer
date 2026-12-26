@@ -3,12 +3,6 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { requireViewingHostClient } from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import {
-  NO_MARK,
-  OWN_LOOK,
-  markCounts,
-  mascotMarkup,
-} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -18,7 +12,6 @@ import {
   ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
-  WHOLE_ENVIRONMENT,
   answered,
   byAgent,
   byBotChat,
@@ -30,7 +23,6 @@ import {
   needsApprovalRowButton,
   noticeIsShown,
   queryNeedsApprovalRowButton,
-  spriteIn,
   unmountSkillsPage,
   waitingChange,
   openNeedsApproval,
@@ -535,8 +527,8 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       expect(
         within(strip)
           .getByRole("checkbox", { name: "Select all waiting changes" })
-          .hasAttribute("disabled"),
-      ).toBe(true);
+          .getAttribute("aria-disabled"),
+      ).toBe("true");
       expect(
         within(strip)
           .getByRole("checkbox", { name: "Select alpha" })
@@ -545,11 +537,6 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
       expect(
         within(strip)
           .getByRole("checkbox", { name: "Select beta" })
-          .hasAttribute("disabled"),
-      ).toBe(true);
-      expect(
-        within(strip)
-          .getByRole("button", { name: "Review with an agent" })
           .hasAttribute("disabled"),
       ).toBe(true);
     } finally {
@@ -568,20 +555,15 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     expect(
       within(strip)
         .getByRole("checkbox", { name: "Select all waiting changes" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
-    expect(
-      within(strip)
-        .getByRole("button", { name: "Review with an agent" })
-        .hasAttribute("disabled"),
-    ).toBe(false);
+        .getAttribute("aria-disabled"),
+    ).toBeNull();
 
     await user.click(selectBeta);
     await user.click(within(strip).getByRole("button", { name: "Accept" }));
     await waitFor(() => expect(shell.writes()).toHaveLength(2));
     await waitFor(() =>
       expect(
-        screen.queryByRole("region", { name: "Needs approval" }),
+        screen.queryByRole("table", { name: "Needs approval" }),
       ).toBeNull(),
     );
   });
@@ -886,69 +868,6 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     }
   });
 
-  it("draws a known bot's mascot sprite on competing review tabs and falls back to the bot icon for A bot", async () => {
-    const knownBot = byBotChat("chat-release", "Release bot", OWN_LOOK);
-    const closedBot = byBotChat("chat-closed", null, null);
-    const competing = listedSkill({
-      skillId: "notes",
-      mode: "supervised",
-      shared: "notes-v1",
-      inUse: {
-        version: "notes-v1",
-        name: "notes",
-        description: "Team notes.",
-        places: [WHOLE_ENVIRONMENT],
-        changedAt: minutesAgo(120),
-      },
-      waiting: [
-        waitingChange({
-          version: "notes-known-w1",
-          name: "notes",
-          by: knownBot,
-          at: minutesAgo(20),
-        }),
-        waitingChange({
-          version: "notes-closed-w2",
-          name: "notes",
-          by: closedBot,
-          at: minutesAgo(35),
-        }),
-      ],
-    });
-    const shell = shellWithSettlement([competing]);
-    shell.addVersion(
-      "notes-v1",
-      { "SKILL.md": "Current\n" },
-      { name: "notes" },
-    );
-    shell.addVersion(
-      "notes-known-w1",
-      { "SKILL.md": "Known bot edit\n" },
-      { name: "notes" },
-    );
-    shell.addVersion(
-      "notes-closed-w2",
-      { "SKILL.md": "Closed bot edit\n" },
-      { name: "notes" },
-    );
-    mountSkillsPage(shell, "team", "admin");
-    const user = userEvent.setup();
-
-    const strip = await openNeedsApproval();
-    await user.click(needsApprovalRowButton(strip, "notes", false));
-    const dialog = await screen.findByRole("dialog", { name: "notes" });
-
-    const knownTab = within(dialog).getByRole("tab", { name: /Release bot/ });
-    expect(spriteIn(knownTab, "chat-release")).toBe(
-      mascotMarkup("chat-release", OWN_LOOK, 12),
-    );
-    expect(knownTab.querySelector(".lucide-bot")).toBeNull();
-
-    const closedTab = within(dialog).getByRole("tab", { name: /A bot/ });
-    expect(closedTab.querySelector(".lucide-bot")).not.toBeNull();
-    expect(markCounts(closedTab)).toEqual(NO_MARK);
-  });
-
   it("names a worker's bot, and its task where no bot is known, on competing review tabs, over the comparison and on Accept", async () => {
     const competing = listedSkill({
       skillId: "notes",
@@ -958,10 +877,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
         waitingChange({
           version: "notes-bot-w1",
           name: "notes",
-          by: byWorkerOf(
-            byBotChat("chat-release", "Release bot", OWN_LOOK),
-            {},
-          ),
+          by: byWorkerOf(byBotChat("chat-release", "Release bot", null), {}),
           at: minutesAgo(20),
         }),
         waitingChange({
@@ -991,7 +907,7 @@ describe("Needs approval selection lifecycle and bulk settlement outcomes", () =
     const dialog = await screen.findByRole("dialog", { name: "notes" });
 
     for (const [who, sign] of [
-      ["Release bot", '[data-testid="bot-mascot-chat-release"]'],
+      ["Release bot", ".lucide-bot"],
       ["Release 2.1", ".lucide-layers"],
     ]) {
       const tab = within(dialog).getByRole("tab", {

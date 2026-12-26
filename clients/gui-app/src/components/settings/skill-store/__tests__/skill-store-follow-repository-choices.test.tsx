@@ -1,14 +1,8 @@
 import "../../../../../__tests__/test-browser-apis";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { toast, Toaster } from "sonner";
+import { toast } from "sonner";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  mountTeamPage,
-  poolSource,
-} from "@/components/settings/environment/__tests__/team-configuration-test-support";
-import { AddSkillDialog } from "@/components/settings/skill-store/add-skill-dialog";
-import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   BRANCH_SCAN_SOURCE,
@@ -26,7 +20,6 @@ import {
   findNotice,
   mountSkillsPage,
   noticeIsShown,
-  signInAsPerson,
   unmountSkillsPage,
 } from "./skill-store-test-support";
 import {
@@ -343,7 +336,7 @@ describe("New skills become pull requests here", () => {
     expect(noticeIsShown(COULD_NOT_SET_NEW_SKILLS)).toBe(false);
   });
 
-  it("closes as after following and says to set it in Settings when setting it fails", async () => {
+  it("closes as after following and says to set it in Sources when setting it fails", async () => {
     const shell = shellFinding([scanned("deploy", {})], true);
     shell.failing.set("new-skills", {
       kind: "answered",
@@ -365,98 +358,5 @@ describe("New skills become pull requests here", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Add skill" })).toBeNull();
     });
-  });
-});
-
-describe("Add skill opened to import more of a repository", () => {
-  const LINK = "https://github.com/acme/skills/tree/main/skills";
-  const HERE = 12;
-  const NAMES = Array.from(
-    { length: 40 },
-    (_, index) => `skill-${String(index + 1).padStart(2, "0")}`,
-  );
-
-  /** The dialog on its own, as Settings opens it on a repository's row. */
-  function mountOnRepository(shell: SkillStoreShell): void {
-    const harness = mountTeamPage(poolSource("admin"), {});
-    shell.environmentId = ENVIRONMENT_ID;
-    signInAsPerson(harness, shell);
-    render(
-      <harness.Wrapper>
-        <RunnerHostProvider runnerHost={harness.runnerHost}>
-          <AddSkillDialog
-            environment={ACME_PLACE}
-            bot={null}
-            repository={LINK}
-            onAdded={() => undefined}
-            onClose={() => undefined}
-          />
-          <Toaster />
-        </RunnerHostProvider>
-      </harness.Wrapper>,
-    );
-  }
-
-  it("looks the repository up itself and starts on it, Import with no choice, the rest ticked", async () => {
-    const shell = shellFinding(
-      NAMES.map((name, index) => scanned(name, { alreadyHere: index < HERE })),
-      true,
-    );
-    const releaseScan = shell.hold("repository/scan");
-    mountOnRepository(shell);
-    const user = userEvent.setup();
-    const dialog = await screen.findByRole("dialog", { name: "Add skill" });
-
-    const link = within(dialog).getByLabelText("From a repository");
-    await waitFor(() => {
-      expect(link.hasAttribute("disabled")).toBe(true);
-    });
-    expect(link).toHaveProperty("value", LINK);
-    expect(
-      within(
-        within(dialog).getByRole("button", { name: "Find skills" }),
-      ).getByTestId("pending-spinner"),
-    ).toBeTruthy();
-    releaseScan();
-
-    const found = await within(dialog).findByLabelText("Skills found");
-    expect(
-      within(dialog).queryByRole("radiogroup", { name: "Follow or import" }),
-    ).toBeNull();
-    // The header's box comes first.
-    const boxes = within(found).getAllByRole("checkbox").slice(1);
-    expect(boxes.map(checked)).toEqual(NAMES.map((_, index) => index >= HERE));
-    expect(within(found).getAllByText("Already here")).toHaveLength(HERE);
-    expect(shell.callsTo("repository/scan").map((call) => call.body)).toEqual([
-      {
-        caller: { as: "person", environmentId: ENVIRONMENT_ID },
-        input: LINK,
-      },
-    ]);
-
-    await user.click(addButton(dialog, 28));
-    await waitFor(() => {
-      expect(
-        shell.callsTo("repository/import").map((call) => call.body),
-      ).toMatchObject([{ skillNames: NAMES.slice(HERE), mode: "auto_update" }]);
-    });
-    expect(shell.callsTo("repository/follow")).toEqual([]);
-  });
-
-  it("says what a search says when the repository cannot be read", async () => {
-    const shell = new SkillStoreShell();
-    shell.onRepositoryScan = () =>
-      answered({
-        outcome: "unreadable",
-        owner: "acme",
-        repo: "skills",
-        canConnect: false,
-      });
-    mountOnRepository(shell);
-    const dialog = await screen.findByRole("dialog", { name: "Add skill" });
-
-    expect((await within(dialog).findByRole("alert")).textContent).toBe(
-      "Traycer can't see this repository. If it is private, ask an admin to connect it.",
-    );
   });
 });

@@ -2,17 +2,18 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
 
-// SETTINGS > SKILLS, IN REAL CHROME: where Tab goes on the page's Settings tab.
+// SETTINGS > SKILLS, IN REAL CHROME: where Tab goes on the page's Sources tab.
 //
-// With skills off, everything after the switch is `inert`, so the switch is
-// the window's last stop. The folder field goes away as Tab leaves it. Only a
-// real browser moves the keyboard by itself, so the fixture is the real
-// Settings modal (`settings-modal-only`) on its real Skills page.
+// With the environment's skills off, GitHub's part after the switch is `inert`,
+// so Tab goes on to Traycer's skills under it. The folder field goes away as
+// Tab leaves it. Only a real browser moves the keyboard by itself, so the
+// fixture is the real Settings modal (`settings-modal-only`) on its real Skills
+// page.
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
-/** Opens the page's Settings tab in Personal, which holds `list` and `repositories`. */
-async function openSkillsSettings(
+/** Opens the page's Sources tab in Personal, which holds `list` and `repositories`. */
+async function openSkillSources(
   page: Page,
   held: { readonly list: object; readonly repositories: readonly object[] },
 ): Promise<void> {
@@ -50,42 +51,53 @@ async function openSkillsSettings(
   })()`);
   await page
     .getByRole("dialog")
-    .getByRole("tab", { name: "Settings", exact: true })
+    .getByRole("tab", { name: "Sources", exact: true })
     .click();
 }
 
 test("Tab goes round the Settings window past what is locked while skills are off", async ({
   page,
 }) => {
-  await openSkillsSettings(page, {
+  await openSkillSources(page, {
     list: { skillsOn: false },
     repositories: [],
   });
   const dialog = page.getByRole("dialog");
-  const skills = dialog.getByRole("switch", { name: "Skills" });
+  const skills = dialog.getByRole("switch", {
+    name: "Agents use these skills",
+  });
   const firstControl = page
     .locator('[data-slot="dialog-content"] > header button:visible')
     .first();
   await skills.focus();
   await expect(skills).toBeFocused();
 
-  await page.keyboard.press("Tab");
-  await expect(firstControl).toBeFocused();
+  // Traycer's skills stay in use, so what is under theirs is not locked.
+  const traycers = [
+    dialog.getByRole("button", { name: "0 skills", exact: true }),
+    dialog.getByRole("switch", { name: "Get new built-in skills" }),
+  ];
+  for (const next of [...traycers, firstControl]) {
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+  }
 
-  await page.keyboard.press("Shift+Tab");
-  await expect(skills).toBeFocused();
+  for (const before of [...traycers].reverse().concat(skills)) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(before).toBeFocused();
+  }
 
   // The open tab comes before the switch: the panel between them is no stop.
   await page.keyboard.press("Shift+Tab");
   await expect(
-    dialog.getByRole("tab", { name: "Settings", exact: true }),
+    dialog.getByRole("tab", { name: "Sources", exact: true }),
   ).toBeFocused();
 });
 
 test("Tab goes on from the folder field, both ways, also when nothing was typed in it", async ({
   page,
 }) => {
-  await openSkillsSettings(page, {
+  await openSkillSources(page, {
     list: { newSkillsIn: { sourceId: "repo-skills", folder: null } },
     repositories: [
       {
@@ -112,7 +124,7 @@ test("Tab goes on from the folder field, both ways, also when nothing was typed 
   await page.keyboard.press("Tab");
   await expect(field).toHaveCount(0);
   await expect(
-    dialog.getByRole("combobox", { name: "From a followed repository" }),
+    dialog.getByRole("button", { name: "More actions for acme/skills" }),
   ).toBeFocused();
 
   await change.click();
@@ -120,6 +132,6 @@ test("Tab goes on from the folder field, both ways, also when nothing was typed 
   await page.keyboard.press("Shift+Tab");
   await expect(field).toHaveCount(0);
   await expect(
-    dialog.getByRole("combobox", { name: "Made here" }),
+    dialog.getByRole("combobox", { name: "A new skill starts as" }),
   ).toBeFocused();
 });

@@ -191,8 +191,8 @@ describe("the bell's row for several skills waiting in one environment", () => {
     mountWaitingInTeamAndPersonal();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     // Away from Skills first, so the press has to bring the page back to it.
-    await user.click(await screen.findByRole("tab", { name: /^Activity/ }));
-    await screen.findByRole("tab", { name: /^Activity/, selected: true });
+    await user.click(await screen.findByRole("tab", { name: "History" }));
+    await screen.findByRole("tab", { name: "History", selected: true });
 
     const group = await screen.findByTestId("skill-review-environment-item");
     await user.click(group);
@@ -212,7 +212,7 @@ describe("the bell's row for several skills waiting in one environment", () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     const pane = await screen.findByTestId("settings-pane");
     // jsdom's scrollTop holds no value, so give the pane one: a tab left
-    // scrolled down the Skills tab.
+    // scrolled down the Shared tab.
     let offset = 400;
     Object.defineProperty(pane, "scrollTop", {
       configurable: true,
@@ -309,10 +309,10 @@ describe("the bell's row for several skills waiting in one environment", () => {
     await user.click(group);
 
     await waitFor(() => {
-      const list = screen.getByRole("region", { name: "Needs approval" });
+      const list = screen.getByRole("table", { name: "Needs approval" });
       expect(within(list).getByText("gamma")).toBeTruthy();
     });
-    const teamList = screen.getByRole("region", { name: "Needs approval" });
+    const teamList = screen.getByRole("table", { name: "Needs approval" });
     // alpha has two waiting versions folded into one competing row.
     expect(within(teamList).getAllByText("alpha")).toHaveLength(1);
     expect(within(teamList).getByText("2 changes")).toBeTruthy();
@@ -420,7 +420,7 @@ describe("the bell's waiting rows, read by the person's seen moment", () => {
     await user.click(await waitingRowIn("unread", ENVIRONMENT_ROW));
 
     expect(
-      await screen.findByRole("region", { name: "Needs approval" }),
+      await screen.findByRole("table", { name: "Needs approval" }),
     ).toBeTruthy();
     await waitFor(() =>
       expect(seenUpTo(world.shell, ENVIRONMENT_ID)).toEqual([world.at(10)]),

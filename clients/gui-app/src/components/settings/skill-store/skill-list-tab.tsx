@@ -1,29 +1,25 @@
-import { useRef, type ReactNode, type Ref } from "react";
+import { useRef, type ReactNode } from "react";
 import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { ChevronRight, Search } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useEnvironmentOverrideHosts } from "@/components/settings/environment/environment-host-controls-model";
-import { ClearFiltersButton } from "@/components/home/toolbar/clear-filters-button";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-} from "@/components/ui/input-group";
 import { useHostOverridesSummaryReadQuery } from "@/hooks/environment/use-host-overrides-summary-query";
 import { useIsTeamTask } from "@/hooks/epic/use-is-team-task";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import type {
+  SkillWithCopy,
+  WaitingChange,
+} from "@/lib/skill-store/skill-store-answers";
 import {
   runsOnYourOwn,
   type BotPlace,
 } from "@/lib/skill-store/skill-store-words";
 import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
-import { SkillGroupByMenu } from "./skill-group-by-menu";
 import type { ListRow } from "./skill-list-model";
 import { SkillListRead } from "./skill-list-read";
 import {
-  AS_GROUPED,
   NO_TICKS,
   type ChangeSkillListView,
   type SkillListView,
@@ -32,12 +28,17 @@ import type { OpenOverList } from "./skill-open-selection";
 import { SkillTable } from "./skill-table";
 import {
   botTableContents,
+  filterColumns,
   matchingRows,
   placeValue,
-  secondColumn,
   tableContents,
   ticksInTable,
 } from "./skill-table-model";
+import { TableFilter, TableFilterChips } from "./table-filter";
+import { TableGroupBy } from "./table-group-by";
+import { TableSearch, TableTally, TableToolbar } from "./table-tools";
+import { AS_GROUPED } from "./table-values";
+import { useHeldRows } from "./use-held-rows";
 
 /** A bot whose table shows. */
 export interface TableBot extends BotPlace {
@@ -61,9 +62,11 @@ interface SkillListTabProps {
   readonly view: SkillListView;
   readonly onView: ChangeSkillListView;
   readonly onOpen: (selection: OpenOverList) => void;
+  /** Opens a change that has to be decided on before the skill's mode can be set. */
+  readonly onReview: (skill: SkillWithCopy, change: WaitingChange) => void;
 }
 
-/** The Skills tab: the skills of the environment, or of one bot, in one table, with its search and its grouping over it. */
+/** The Shared tab: the skills of the environment, or of one bot, in one table, with its search, its filter and its grouping over it. */
 export function SkillListTab(props: SkillListTabProps): ReactNode {
   const { environment, bot, rows } = props;
   const list = (
@@ -155,97 +158,67 @@ function SkillList(
       ? tableContents(environment, props.rows)
       : botTableContents(environment, bot, props.rows);
   const view = { ...props.view, ticks: ticksInTable(table, props.view.ticks) };
-  const matching = matchingRows(table, view.search, view.ticks, null);
+  const listed = useHeldRows(
+    table.rows,
+    matchingRows(table, view.search, view.ticks, null),
+    props.view,
+  );
   const searchField = useRef<HTMLInputElement>(null);
-  // "Clear" goes with what it cleared, so the keyboard goes on from the
-  // search. On a touch screen that would open the keyboard over the list.
-  const clear: ChangeSkillListView = (change) => {
-    onView(change);
-    if (!isCoarsePointer()) searchField.current?.focus();
-  };
   const hosts = useEnvironmentOverrideHosts();
   const summary = useHostOverridesSummaryReadQuery({
     environmentId: environment.environmentId,
     enabled: true,
   });
-  const narrowed =
-    view.groupBy !== null ||
-    Object.values(view.ticks).some((ticked) => ticked.size > 0);
+  const filters = filterColumns(table, view, onView);
+  const clear = () =>
+    onView((set) => ({ ...set, search: "", ticks: NO_TICKS }));
+  // What was pressed goes with what it cleared, so the keyboard goes on from
+  // the search. On a touch screen that would open the keyboard over the list.
+  const focusSearch = () => {
+    if (!isCoarsePointer()) searchField.current?.focus();
+  };
   return (
     <>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <SkillSearch
+      <TableToolbar>
+        <TableSearch
           field={searchField}
+          label="Search skills"
           value={view.search}
           onChange={(search) => onView((set) => ({ ...set, search }))}
         />
-        <SkillGroupByMenu
-          columns={[secondColumn(table), "source"]}
+        <TableFilter columns={filters} />
+        <TableGroupBy
+          columns={filters.map(({ id, label }) => ({ id, label }))}
           groupBy={view.groupBy}
           onGroupBy={(groupBy) =>
             onView((set) => ({ ...set, groupBy, folding: AS_GROUPED }))
           }
           onFold={(folding) => onView((set) => ({ ...set, folding }))}
         />
-        {narrowed ? (
-          <ClearFiltersButton
-            onClick={() =>
-              clear((set) => ({
-                ...set,
-                ticks: NO_TICKS,
-                groupBy: null,
-                folding: AS_GROUPED,
-              }))
-            }
-          />
-        ) : null}
-        <span className="ms-auto shrink-0 text-ui-xs whitespace-nowrap text-muted-foreground tabular-nums">
-          {countWords(matching.length, table.rows.length)}
-        </span>
-      </div>
+        <TableTally
+          shown={listed.length}
+          all={table.rows.length}
+          as={{ one: "skill", many: "skills" }}
+        />
+      </TableToolbar>
+      <TableFilterChips
+        columns={filters}
+        onClear={() => onView((set) => ({ ...set, ticks: NO_TICKS }))}
+        onFocusSearch={focusSearch}
+      />
       <SkillTable
         table={table}
-        matching={matching}
+        listed={listed}
         view={view}
         onView={onView}
-        onClear={() =>
-          clear((set) => ({ ...set, search: "", ticks: NO_TICKS }))
-        }
+        onClear={() => {
+          clear();
+          focusSearch();
+        }}
         rowOverrides={{ hosts, summary: summary.data }}
-        onOpen={props.onOpen}
+        onOpen={(row) => props.onOpen(row.opens)}
+        onReview={props.onReview}
       />
     </>
-  );
-}
-
-/** "168 skills", or "3 of 168" while a search or a tick leaves some out. */
-function countWords(shown: number, all: number): string {
-  if (shown < all)
-    return `${shown.toLocaleString()} of ${all.toLocaleString()}`;
-  return all === 1 ? "1 skill" : `${all.toLocaleString()} skills`;
-}
-
-function SkillSearch(props: {
-  readonly field: Ref<HTMLInputElement>;
-  readonly value: string;
-  readonly onChange: (value: string) => void;
-}): ReactNode {
-  const { field, value, onChange } = props;
-  return (
-    <InputGroup className="h-8 w-full sm:max-w-60">
-      <InputGroupAddon align="inline-start">
-        <Search className="size-3.5" aria-hidden />
-      </InputGroupAddon>
-      <InputGroupInput
-        ref={field}
-        type="search"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        placeholder="Search skills"
-        aria-label="Search skills"
-        autoComplete="off"
-        spellCheck={false}
-      />
-    </InputGroup>
   );
 }

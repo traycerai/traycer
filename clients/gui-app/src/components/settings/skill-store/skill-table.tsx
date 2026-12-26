@@ -1,46 +1,49 @@
-import { useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import type { ReactNode } from "react";
+import type {
+  SkillWithCopy,
+  WaitingChange,
+} from "@/lib/skill-store/skill-store-answers";
 import { A_CHANGE_IS_WAITING } from "@/lib/skill-store/skill-store-words";
 import { useJustAddedSkillStore } from "@/stores/settings/just-added-skill-store";
 import { RowsNearScreen } from "./rows-near-screen";
-import { SkillColumnFilter } from "./skill-column-filter";
 import type { ListRow } from "./skill-list-model";
 import type {
   ChangeSkillListView,
-  Folding,
   SkillListView,
-  SkillSort,
   ValueColumn,
 } from "./skill-list-view";
-import type { OpenOverList } from "./skill-open-selection";
+import { SkillSelectionActions } from "./skill-selection-actions";
 import {
   COLUMN_NAMES,
   SORT_WORDS,
   groupedRows,
   isFolded,
-  matchingRows,
-  nextSort,
+  openingSort,
   secondColumn,
   sortedRows,
   type RowGroup,
+  type SortedColumn,
   type TableContents,
 } from "./skill-table-model";
 import {
   TableBox,
   TableGroupHeading,
-  TableHeads,
   TableSpan,
+  TickableTableHeads,
   type TableColumns,
 } from "./skill-table-parts";
 import { SkillTableRow, type SkillRowOverrides } from "./skill-table-row";
 import { SkillValueMark } from "./skill-value-mark";
 import { SkillWaitingDot } from "./skill-waiting-dot";
+import { sortAfterPress } from "./table-sort";
+import { TableSortHead } from "./table-sort-head";
+import { NothingMatches } from "./table-tools";
+import { withFold } from "./table-values";
+import { useSkillTicks } from "./use-skill-ticks";
 
 const COLUMNS: TableColumns = {
-  grid: "@xl/skills:grid-cols-[minmax(0,1.8fr)_minmax(0,1.35fr)_minmax(0,1fr)_minmax(6.5rem,0.5fr)]",
-  count: 4,
+  grid: "@xl/skills:grid-cols-[1rem_minmax(0,1.9fr)_minmax(0,1.1fr)_minmax(0,1fr)_minmax(8.5rem,0.7fr)_4.25rem]",
+  count: 6,
 };
 
 /** The first row under the column heads, which are the table's first. */
@@ -49,20 +52,22 @@ const FIRST_INDEX = 2;
 /** The skills of the environment, or of one bot, one row each, as the search, the ticks, the sort and the grouping leave them. */
 export function SkillTable(props: {
   readonly table: TableContents;
-  /** The rows the search and the ticks leave. */
-  readonly matching: readonly ListRow[];
+  /** The rows the search and the ticks leave, and the held ones (`useHeldRows`). */
+  readonly listed: readonly ListRow[];
   /** Its ticks are ones the table has (`ticksInTable`). */
   readonly view: SkillListView;
   readonly onView: ChangeSkillListView;
   /** Empties the search and the ticks. */
   readonly onClear: () => void;
   readonly rowOverrides: SkillRowOverrides;
-  readonly onOpen: (selection: OpenOverList) => void;
+  readonly onOpen: (row: ListRow) => void;
+  readonly onReview: (skill: SkillWithCopy, change: WaitingChange) => void;
 }): ReactNode {
   const { table, view, onView } = props;
-  const { search, ticks, sort, groupBy } = view;
+  const { ticks, sort, groupBy } = view;
+  const { environment } = table;
   const second = secondColumn(table);
-  const rows = sortedRows(table, props.matching, sort);
+  const rows = sortedRows(table, props.listed, sort);
   const justAdded = useJustAddedSkillStore((state) => state.skillIds);
   const firstAdded = rows.find(
     ({ skill }) => skill !== null && justAdded.has(skill.skillId),
@@ -71,6 +76,12 @@ export function SkillTable(props: {
     groupBy === null
       ? null
       : listedGroups(groupedRows(table, rows, groupBy, ticks), groupBy, view);
+  const selection = useSkillTicks(
+    rows,
+    groups === null
+      ? rows
+      : groups.flatMap(({ group, folded }) => (folded ? [] : group.rows)),
+  );
   const lastGroup = groups?.at(-1);
   const drawn = (
     listed: readonly ListRow[],
@@ -83,7 +94,7 @@ export function SkillTable(props: {
         <SkillTableRow
           key={row.key}
           columns={COLUMNS}
-          environment={table.environment}
+          environment={environment}
           bot={table.bot}
           row={row}
           rowIndex={firstIndex + position}
@@ -94,27 +105,29 @@ export function SkillTable(props: {
           }
           added={row === firstAdded}
           overrides={props.rowOverrides}
-          onOpen={() => props.onOpen(row.opens)}
+          tick={selection.tickOf(row)}
+          onOpen={() => props.onOpen(row)}
+          onReview={props.onReview}
         />
       ))}
     />
   );
-  const filter = (column: ValueColumn) => (
-    <SkillColumnFilter
-      table={table}
+  const head = (column: SortedColumn, label: string, className: string) => (
+    <TableSortHead
       column={column}
-      ticked={ticks[column]}
-      counted={matchingRows(table, search, ticks, column)}
-      onTicks={(change) =>
+      label={label}
+      words={SORT_WORDS[column]}
+      runsDown={false}
+      sort={sort}
+      className={className}
+      onSort={(pressed) =>
         onView((set) => ({
           ...set,
-          ticks: { ...set.ticks, [column]: change(set.ticks[column]) },
+          sort: sortAfterPress(set.sort, pressed, openingSort(table)),
         }))
       }
     />
   );
-  const onSort = (column: SkillSort["column"]) =>
-    onView((set) => ({ ...set, sort: nextSort(table, set.sort, column) }));
   return (
     <TableBox
       label="Skills"
@@ -124,34 +137,38 @@ export function SkillTable(props: {
           : lastIndexOf(lastGroup)
       }
     >
-      <TableHeads columns={COLUMNS}>
-        <ColumnHead column="name" sort={sort} onSort={onSort} filter={null} />
-        <ColumnHead
-          column={second}
-          sort={sort}
-          onSort={onSort}
-          filter={filter(second)}
-        />
-        <ColumnHead
-          column="source"
-          sort={sort}
-          onSort={onSort}
-          filter={filter("source")}
-        />
-        <ColumnHead
-          column="changed"
-          sort={sort}
-          onSort={onSort}
-          filter={null}
-        />
-      </TableHeads>
+      <TickableTableHeads
+        columns={COLUMNS}
+        tickAll={selection.tickAll}
+        actions={
+          <SkillSelectionActions
+            environment={environment}
+            chosen={selection.chosen}
+            onChanged={selection.keepOnly}
+          />
+        }
+      >
+        {head("name", "Skill", "")}
+        {head(second, COLUMN_NAMES[second], "")}
+        {head("source", COLUMN_NAMES.source, "")}
+        {head("mode", COLUMN_NAMES.mode, "@xl/skills:ps-2.5")}
+        <span role="columnheader" className="sr-only">
+          On or off, and delete
+        </span>
+      </TickableTableHeads>
       {rows.length === 0 ? (
         <TableSpan
           columns={COLUMNS}
           rowIndex={FIRST_INDEX}
           className="px-3 py-6"
         >
-          <NoRows anySkill={table.rows.length > 0} onClear={props.onClear} />
+          {table.rows.length === 0 ? (
+            <p className="text-ui-sm text-muted-foreground">
+              Nothing here yet.
+            </p>
+          ) : (
+            <NothingMatches words="No skills match." onClear={props.onClear} />
+          )}
         </TableSpan>
       ) : null}
       {groups === null
@@ -165,7 +182,7 @@ export function SkillTable(props: {
                 onToggle={() =>
                   onView((set) => ({
                     ...set,
-                    folding: withFold(set.folding, group, !folded),
+                    folding: withFold(set.folding, group.value.key, !folded),
                   }))
                 }
               />
@@ -200,64 +217,6 @@ function lastIndexOf({ group, folded, rowIndex }: ListedGroup): number {
   return folded ? rowIndex : rowIndex + group.rows.length;
 }
 
-function withFold(
-  folding: Folding,
-  { value }: RowGroup,
-  folded: boolean,
-): Folding {
-  const pressed = new Map(folding.pressed);
-  pressed.set(value.key, folded ? "folded" : "open");
-  return { ...folding, pressed };
-}
-
-/** A column's name, which sorts by it, and its filter. */
-function ColumnHead(props: {
-  readonly column: SkillSort["column"];
-  readonly sort: SkillSort;
-  readonly onSort: (column: SkillSort["column"]) => void;
-  readonly filter: ReactNode;
-}): ReactNode {
-  const { column, sort } = props;
-  const sorted = sort.column === column;
-  const reversed = sorted && sort.reversed;
-  // Newest first runs down the calendar; every other column's own order runs up.
-  const direction =
-    (column === "changed") === reversed ? "ascending" : "descending";
-  const Arrow = direction === "ascending" ? ArrowUp : ArrowDown;
-  // Held here, because a head that is not sorted has no order to name. Without
-  // its tooltip the button would be another element, and lose the keyboard.
-  const [hovered, setHovered] = useState(false);
-  const saysOrder = sorted && hovered;
-  return (
-    <div
-      role="columnheader"
-      aria-sort={sorted ? direction : "none"}
-      className="flex min-w-0 items-center"
-    >
-      <TooltipWrapper
-        label={SORT_WORDS[column][reversed ? 1 : 0]}
-        side="top"
-        sideOffset={undefined}
-        align="start"
-        open={saysOrder}
-        onOpenChange={setHovered}
-      >
-        <Button
-          type="button"
-          variant="muted"
-          size="xs"
-          className="-ms-2"
-          onClick={() => props.onSort(column)}
-        >
-          {COLUMN_NAMES[column]}
-          {sorted ? <Arrow aria-hidden data-icon="inline-end" /> : null}
-        </Button>
-      </TooltipWrapper>
-      {props.filter}
-    </div>
-  );
-}
-
 /** A heading over the rows with one value, which it folds. */
 function GroupHeading(props: {
   readonly group: RowGroup;
@@ -270,7 +229,6 @@ function GroupHeading(props: {
     <TableGroupHeading
       columns={COLUMNS}
       rowIndex={props.rowIndex}
-      className=""
       fold={{ folded: props.folded, onToggle: props.onToggle }}
       mark={value.mark === null ? null : <SkillValueMark mark={value.mark} />}
       label={value.label}
@@ -288,26 +246,5 @@ function GroupHeading(props: {
         </>
       }
     />
-  );
-}
-
-/** In place of rows: the search and the ticks leave none, or there is no skill at all. */
-function NoRows(props: {
-  readonly anySkill: boolean;
-  readonly onClear: () => void;
-}): ReactNode {
-  if (!props.anySkill)
-    return (
-      <p className="text-ui-sm text-muted-foreground">Nothing here yet.</p>
-    );
-  return (
-    <div className="flex flex-col items-center gap-2.5">
-      <p role="status" className="text-ui-sm text-muted-foreground">
-        No skills match.
-      </p>
-      <Button type="button" variant="outline" size="sm" onClick={props.onClear}>
-        Clear
-      </Button>
-    </div>
   );
 }

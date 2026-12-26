@@ -111,7 +111,7 @@ function explainedRefusal(body: unknown): string | undefined {
   if (taken.success) {
     const { name, repository } = taken.data.details;
     return repository === undefined
-      ? `${name} is already here. Remove it first to restore this one.`
+      ? `${name} is already here. Delete it first to restore this one.`
       : `${name} already comes from ${repository}.`;
   }
   const code = errorBodyCode(body);
@@ -463,8 +463,8 @@ export async function checkSkillRepository(
     throw new SkillRepositoryUnreadableError(failures[0].message);
 }
 
-/** What becomes of a repository's skills here once it is no longer followed: they stay as skills made here, or go to Deleted. */
-export type SkillsOfStopped = "keep" | "remove";
+/** What becomes of a repository's skills here once it is no longer followed: they stay as skills made here, or are deleted. */
+type SkillsOfStopped = "keep" | "remove";
 
 export async function stopFollowingSkillRepository(
   caller: SkillStoreCaller,

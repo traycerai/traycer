@@ -11,7 +11,7 @@ import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 export interface SkillChangeLine {
   /** Personal, or the team's configuration. */
   readonly configurationId: ConfigurationId;
-  /** The environment whose Activity tab the line opens. */
+  /** The environment whose History tab the line opens. */
   readonly environmentId: string;
   /** "Personal", or the team's name. */
   readonly environmentName: string;

@@ -3,37 +3,31 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { underItsHeading } from "./support/table-headings.ts";
 
-// Activity is a table with four columns under their heads, and each row is one
-// line. Under its 36rem breakpoint the heads hide and each row stacks, as the
-// app's other tables in Settings do. Two headings part what is new since the
-// person last looked from the rest, and stay over their rows. The real
-// `ActivityTab` is mounted by the `skill-activity-narrow` fixture over two
-// changes and two pull requests, one of each by a bot with a very long name, a
-// repository's update, a declined removal and an accepted change; `?width=` is
-// the tab's width in px, and the fixture says what its other switches do.
+// History is a table with four columns under their heads and Restore after them,
+// and each row is one line. Under its 36rem breakpoint the heads hide and each
+// row stacks, as the app's other tables in Settings do. It opens grouped by day,
+// and a day's heading stays over its rows. The real `HistoryTab` is mounted by
+// the `skill-activity-narrow` fixture over changes and two pull requests, one of
+// each by a bot with a very long name, a repository's update, a declined
+// deletion, an accepted change and a deleted skill; `?width=` is the tab's width
+// in px, and the fixture says what its other switches do.
 
 const HEADS = ["Skill", "What happened", "Who", "When"] as const;
 const LONG_BOT_NAME =
   "Quarterly release notes and compliance documentation coordinator";
 const NARROW_WIDTHS = [276, 360] as const;
-const NEW_HEADING = "New since you last looked";
-const EARLIER_HEADING = "Earlier";
 
-async function openActivity(page: Page, query: string): Promise<Locator> {
+async function openHistory(page: Page, query: string): Promise<Locator> {
   await page.goto(`${fixture("skill-activity-narrow")}?${query}`);
-  const table = page.getByRole("table", { name: "Activity" });
-  // The row under the heads: a heading, or what happened last.
+  const table = page.getByRole("table", { name: "History" });
+  // The row under the heads: a day.
   await expect(table.getByRole("row").nth(1)).toBeVisible();
   return table;
 }
 
-/** The row saying `happened`: its name, what happened, who and when. */
+/** The row saying `happened`: its name, what happened, who, when and Restore. */
 function partsOf(table: Locator, happened: string): Locator {
-  return table
-    .getByRole("row")
-    .filter({ hasText: happened })
-    .getByRole("cell")
-    .locator(":scope > * > *");
+  return table.getByRole("row").filter({ hasText: happened }).getByRole("cell");
 }
 
 const ROWS = [
@@ -42,14 +36,15 @@ const ROWS = [
   "Created",
   "Pull request #7 raised",
   "Updated from tinyforge/agent-skills",
-  "Removal declined",
+  "Deletion declined",
   "Change accepted",
+  "Deleted",
 ] as const;
 
 test("puts every row's parts under their heads in a wide table", async ({
   page,
 }) => {
-  const table = await openActivity(page, "width=900");
+  const table = await openHistory(page, "width=900");
 
   for (const [column, head] of HEADS.entries()) {
     const headBox = await boxOf(table.getByText(head, { exact: true }));
@@ -64,7 +59,7 @@ for (const width of NARROW_WIDTHS) {
   test(`hides the heads and stacks each row in a ${String(width)}px table, the name beside when, with nothing running over`, async ({
     page,
   }) => {
-    const table = await openActivity(page, `width=${String(width)}`);
+    const table = await openHistory(page, `width=${String(width)}`);
 
     // The heads take no room on the screen, and a screen reader still has them.
     for (const head of HEADS) {
@@ -105,98 +100,80 @@ for (const width of NARROW_WIDTHS) {
   });
 }
 
-// With the heads hidden, what comes first would double the box's own edge.
-for (const { first, query, says } of [
-  { first: "a heading", query: "width=360", says: NEW_HEADING },
-  { first: "a row", query: "width=360&seen=all", says: "release-notes" },
-]) {
+test("puts a deleted skill's Restore under when in a narrow table, beside what happened", async ({
+  page,
+}) => {
+  const table = await openHistory(page, "width=360");
+  const parts = partsOf(table, "Deleted");
+  const [what, who, when, restore] = await Promise.all([
+    boxOf(parts.nth(1)),
+    boxOf(parts.nth(2)),
+    boxOf(parts.nth(3)),
+    boxOf(parts.getByRole("button", { name: "Restore" })),
+  ]);
+
+  expect(restore.y).toBeGreaterThanOrEqual(when.y + when.height - 1);
+  for (const part of [what, who])
+    expect(restore.x).toBeGreaterThanOrEqual(part.x + part.width - 1);
+  const tableBox = await boxOf(table);
+  expect(restore.x + restore.width).toBeLessThanOrEqual(
+    tableBox.x + tableBox.width,
+  );
+});
+
+// With the heads hidden, the line over what comes first would double the box's
+// own edge, so it lies under that.
+for (const first of ["a heading", "a row"]) {
   test(`draws no second edge under the box's own where ${first} comes first in a narrow table`, async ({
     page,
   }) => {
-    const table = await openActivity(page, query);
+    const table = await openHistory(page, "width=360");
+    if (first === "a row") {
+      await page.getByRole("button", { name: /^Group by/ }).click();
+      await page.getByRole("menuitemradio", { name: "None" }).click();
+    }
     const underHeads = table
       .getByRole("row")
       .filter({ has: page.getByRole("cell") });
 
-    await expect(underHeads.first()).toContainText(says);
-    await expect(underHeads.first()).toHaveCSS("border-top-width", "0px");
-    await expect(underHeads.nth(1)).toHaveCSS("border-top-width", "1px");
+    await expect(underHeads.first()).toContainText(
+      first === "a row" ? "release-notes" : "Today",
+    );
+    const [tableBox, firstBox] = await Promise.all([
+      boxOf(table),
+      boxOf(underHeads.first()),
+    ]);
+    expect(Math.abs(firstBox.y - tableBox.y)).toBeLessThanOrEqual(0.5);
   });
 }
 
-/** How a heading is drawn: its band and the words on it. */
-function lookOf(label: Locator) {
-  return label.evaluate((element) => {
-    const band = element.parentElement ?? element;
-    return {
-      height: band.getBoundingClientRect().height,
-      background: getComputedStyle(band).backgroundColor,
-      padding: getComputedStyle(band).padding,
-      font: getComputedStyle(element).font,
-      color: getComputedStyle(element).color,
-    };
-  });
-}
-
-test("draws both headings alike, and keeps each over its own rows as they scroll", async ({
+test("keeps each day's heading over its own rows as they scroll", async ({
   page,
 }) => {
-  const table = await openActivity(page, "width=900&height=400&extra=30");
+  const table = await openHistory(page, "width=900&height=400&extra=30");
   const pane = page.locator("[data-settings-panel-pane]");
-  const newer = table.getByText(NEW_HEADING, { exact: true });
-  const earlier = table.getByText(EARLIER_HEADING, { exact: true });
-  const fromPaneTop = async (label: Locator) =>
-    (await boxOf(label.locator(".."))).y - (await boxOf(pane)).y;
+  const today = table.getByRole("button", { name: /^Today/ });
+  const yesterday = table.getByRole("button", { name: /^Yesterday/ });
+  const fromPaneTop = async (heading: Locator) =>
+    (await boxOf(heading)).y - (await boxOf(pane)).y;
 
-  expect(await lookOf(earlier)).toEqual(await lookOf(newer));
-
-  // Into the middle of the newer rows, then of the earlier ones.
+  // Into the middle of today's rows, then of yesterday's.
   await pane.evaluate((element) => {
     element.scrollTop = 600;
   });
-  await expect.poll(() => fromPaneTop(newer)).toBeCloseTo(0, -1);
+  await expect.poll(() => fromPaneTop(today)).toBeCloseTo(0, -1);
 
   await pane.evaluate((element) => {
     element.scrollTop = 2000;
   });
-  await expect.poll(() => fromPaneTop(earlier)).toBeCloseTo(0, -1);
-  await expect(newer).not.toBeInViewport();
-});
-
-function backgroundOf(element: Locator): Promise<string> {
-  return element.evaluate((node) => getComputedStyle(node).backgroundColor);
-}
-
-// A dark theme's Settings window is lighter than the page's background. A
-// heading covers the rows under it, so its own fill has to be the window's.
-test("tints a heading over the window's own surface in a dark Settings window", async ({
-  page,
-}) => {
-  await page.emulateMedia({ colorScheme: "dark" });
-  const table = await openActivity(page, "width=900&window");
-  const label = table.getByText(EARLIER_HEADING, { exact: true });
-  const heading = table
-    .getByRole("row")
-    .filter({ has: page.getByText(EARLIER_HEADING, { exact: true }) });
-  const row = partsOf(table, "Removal declined").nth(0).locator("..");
-
-  const surface = await backgroundOf(
-    page.locator('[data-slot="dialog-content"]'),
-  );
-  // Else the page's background would do as well, and this would show nothing.
-  expect(surface).not.toBe(await backgroundOf(page.locator("body")));
-
-  expect(await backgroundOf(heading)).toBe(surface);
-  // The tint on it, which no row has.
-  expect(await backgroundOf(label.locator(".."))).not.toBe(
-    await backgroundOf(row),
-  );
+  await expect.poll(() => fromPaneTop(yesterday)).toBeCloseTo(0, -1);
+  await expect(today).not.toBeInViewport();
 });
 
 test("never leaves the row Shift+Tab goes up to under a heading", async ({
   page,
 }) => {
-  const table = await openActivity(page, "width=400&height=400&extra=30");
+  const table = await openHistory(page, "width=400&height=400&extra=30");
   const pane = page.locator("[data-settings-panel-pane]");
   await pane.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
@@ -204,16 +181,18 @@ test("never leaves the row Shift+Tab goes up to under a heading", async ({
   const oldest = table.getByRole("button", { name: /^earlier-skill-29/ });
   await oldest.focus();
 
-  // Past the Earlier rows and on into the newer ones.
+  // Past yesterday's rows and its heading, and on into today's.
+  const focused = page.locator(":focus");
   for (let press = 1; press <= 45; press += 1) {
     await page.keyboard.press("Shift+Tab");
     await nextFrames(page, 2);
+    if ((await focused.getAttribute("aria-expanded")) !== null) continue;
     expect(
       await underItsHeading(page),
       `press ${String(press)}`,
     ).toBeLessThanOrEqual(1);
   }
-  await expect(page.locator(":focus")).toContainText("new-skill-");
+  await expect(focused).toContainText("new-skill-");
 });
 
 /** Whether `part` is inside what `clip` shows, rather than above or below it. */
@@ -229,7 +208,7 @@ async function isShownIn(part: Locator, clip: Locator): Promise<boolean> {
 test('keeps every row on one line and one height in a 553px table, where "Proposed by" gives way on a raised pull request and stays on a merged one', async ({
   page,
 }) => {
-  const table = await openActivity(page, "width=553");
+  const table = await openHistory(page, "width=553");
   await expect(table.getByText("Skill", { exact: true })).toBeVisible();
 
   for (const happened of ROWS) {
@@ -245,13 +224,13 @@ test('keeps every row on one line and one height in a 553px table, where "Propos
     }
   }
 
-  // Also the declined removal, which opens nothing and so is no button.
   const heights: number[] = [];
   for (const happened of ROWS) {
     const row = table.getByRole("row").filter({ hasText: happened });
     heights.push((await boxOf(row)).height);
   }
-  expect(heights).toEqual(ROWS.map(() => heights[0]));
+  // Restore is a button, which stands a little higher than a line of words.
+  expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(1);
 
   // Who did it has one line's room, which hides what wraps out of it. A short
   // name that does not fit beside "Proposed by" stands alone on the row that
@@ -310,7 +289,7 @@ test('keeps every row on one line and one height in a 553px table, where "Propos
 });
 
 test('shows "Proposed by" beside a name it fits with', async ({ page }) => {
-  const table = await openActivity(page, "width=900");
+  const table = await openHistory(page, "width=900");
 
   const who = partsOf(table, "Pull request #7 raised").nth(2);
   const name = who.getByText("Scribe", { exact: true });
@@ -334,7 +313,7 @@ test('shows "Proposed by" beside a name it fits with', async ({ page }) => {
 test("says whose change was accepted where there is room, and keeps the decision whole where there is not", async ({
   page,
 }) => {
-  const wide = await openActivity(page, "width=900");
+  const wide = await openHistory(page, "width=1000");
   const asker = partsOf(wide, "Change accepted")
     .nth(1)
     .getByText("from Mo Member", { exact: true });
@@ -346,7 +325,7 @@ test("says whose change was accepted where there is room, and keeps the decision
     ),
   ).toBe(true);
 
-  const narrow = await openActivity(page, "width=553");
+  const narrow = await openHistory(page, "width=553");
   const decided = partsOf(narrow, "Change accepted")
     .nth(1)
     .getByText("Change accepted", { exact: true });
@@ -360,7 +339,7 @@ test("says whose change was accepted where there is room, and keeps the decision
 });
 
 test("shows what happened whole on hover where it is cut", async ({ page }) => {
-  const table = await openActivity(page, "width=600");
+  const table = await openHistory(page, "width=600");
   const words = table.getByText("Updated from tinyforge/agent-skills", {
     exact: true,
   });
@@ -383,7 +362,7 @@ test("says a skill's name whole on hover where it is cut, and nothing over one t
 }) => {
   // A label opens after a wait, so the wait is run rather than slept through.
   await page.clock.install();
-  const table = await openActivity(page, "width=553");
+  const table = await openHistory(page, "width=553");
   const tooltip = page.getByRole("tooltip");
 
   await partsOf(table, "Updated from tinyforge/agent-skills").nth(0).hover();

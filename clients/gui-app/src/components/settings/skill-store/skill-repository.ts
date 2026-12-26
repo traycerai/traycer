@@ -86,20 +86,6 @@ export function isFollowed(
   );
 }
 
-/** The repository on GitHub, at the branch, tag or commit and the folder its skills come from. */
-export function repositoryLink({
-  owner,
-  repo,
-  ref,
-  subpath,
-}: SkillRepository): string {
-  const path = [...ref.split("/"), ...subpath.split("/")]
-    .filter((segment) => segment !== "")
-    .map(encodeURIComponent)
-    .join("/");
-  return `https://github.com/${owner}/${repo}/tree/${path}`;
-}
-
 /** Its branch or its tag; the commit it was taken at in short. */
 export function repositoryRef({ refKind, ref }: SkillRepositoryPlace): string {
   return refKind === "pinned" && /^[0-9a-f]{40}$/i.test(ref)

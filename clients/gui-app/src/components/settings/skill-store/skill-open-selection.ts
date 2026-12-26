@@ -71,9 +71,7 @@ export function shownOverList(
 ): ShownOverList | null {
   if (open === null || open.kind === "gone") return null;
   if (open.kind === "traycer-skill") {
-    const traycerSkill = traycerSkills.find(
-      (entry) => entry.name === open.name && entry.off === null,
-    );
+    const traycerSkill = traycerSkills.find(({ name }) => name === open.name);
     return traycerSkill === undefined
       ? null
       : { kind: "traycer-skill", skill: traycerSkill };

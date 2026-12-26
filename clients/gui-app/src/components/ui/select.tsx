@@ -92,10 +92,13 @@ const SELECT_TRIGGERS = {
 function SelectTrigger({
   className,
   size = "default",
+  variant = "outline",
   popup = "listbox",
   children,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Trigger> & {
+  /** `quiet`, for one in every row of a table: a box only while it is pointed at, focused or open. Its value can take two lines. */
+  variant?: "outline" | "quiet";
   // `xs` is the toolbar-chip step: three call sites were writing `text-ui-xs`
   // back on a `sm` trigger to get it.
   size?: "xs" | "sm" | "default";
@@ -112,6 +115,8 @@ function SelectTrigger({
       data-size={size}
       className={cn(
         "flex w-fit items-center justify-between gap-1.5 rounded-md border border-input bg-transparent py-2 pr-2 pl-2.5 text-ui-sm whitespace-nowrap transition-colors outline-none select-none active:press-scrim focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:active:bg-none aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 data-placeholder:text-muted-foreground data-[size=default]:h-8 data-[size=sm]:h-7 data-[size=sm]:rounded-sm data-[size=xs]:h-7 data-[size=xs]:rounded-sm data-[size=xs]:text-ui-xs *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5 dark:bg-input/30 dark:hover:bg-input/50 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        variant === "quiet" &&
+          "h-auto! min-h-7 max-w-full min-w-0 py-0.5 not-hover:not-focus-visible:not-data-[state=open]:border-transparent not-hover:not-focus-visible:not-data-[state=open]:bg-transparent",
         className,
       )}
       {...props}

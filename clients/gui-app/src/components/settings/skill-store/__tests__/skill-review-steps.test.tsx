@@ -30,6 +30,7 @@ import {
   needsApprovalRowButtons,
   noticeIsShown,
   queryNeedsApprovalRowButton,
+  said,
   unmountSkillsPage,
   waitingChange,
   type ListedSkill,
@@ -182,19 +183,10 @@ async function reviewShowing(
 
 /** The skills on Needs approval's rows, in order, also while a review hides the page behind it. */
 function needsApprovalNames(): string[] {
-  const strip = screen.getByRole("region", {
-    name: "Needs approval",
-    hidden: true,
-  });
-  return within(strip)
-    .queryAllByRole("checkbox", { hidden: true })
-    .flatMap((box) => {
-      const label = box.getAttribute("aria-label") ?? "";
-      return label.startsWith("Select ") &&
-        label !== "Select all waiting changes"
-        ? [label.slice("Select ".length)]
-        : [];
-    });
+  return needsApprovalRowButtons(
+    screen.getByRole("table", { name: "Needs approval", hidden: true }),
+    true,
+  ).map(said);
 }
 
 async function decide(

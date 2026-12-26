@@ -1,9 +1,11 @@
 import type { ReactNode } from "react";
 import { Bot, GitBranch, Globe, Layers, User, Users } from "lucide-react";
 import { taskBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
-import type { ValueMark } from "./skill-table-model";
+import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import { TraycerIcon } from "@/components/home/pickers/harness-icons";
+import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
+import type { ValueMark } from "./table-values";
 
 /**
  * The picture before who gets a skill or where it is from. Every kind takes
@@ -29,6 +31,8 @@ function Drawn({ mark }: { readonly mark: ValueMark }): ReactNode {
       ) : (
         <Users className="size-3.5" />
       );
+    case "person":
+      return <User className="size-3.5" />;
     case "team":
       return <Users className="size-3.5" />;
     case "everywhere":
@@ -43,17 +47,17 @@ function Drawn({ mark }: { readonly mark: ValueMark }): ReactNode {
         />
       );
     case "bot":
-      return (
-        <BotMascot
-          chatId={mark.chatId}
-          appearance={mark.appearance}
-          taskId={mark.taskId}
-          size="xs"
-        />
-      );
-    case "hidden-bot":
       return <Bot className="size-3.5" />;
     case "repository":
       return <GitBranch className="size-3.5" />;
+    case "traycer":
+      return <TraycerIcon className="size-3.5" />;
+    case "provider":
+      return (
+        <HarnessIcon
+          harnessId={providerIdToGuiHarnessId(mark.providerId)}
+          className="size-3.5"
+        />
+      );
   }
 }

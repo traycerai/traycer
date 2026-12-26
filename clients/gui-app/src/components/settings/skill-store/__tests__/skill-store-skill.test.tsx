@@ -342,7 +342,7 @@ describe("one skill", () => {
     ).toBeTruthy();
   });
 
-  it("says a waiting removal wants to remove it", async () => {
+  it("says a waiting deletion wants to delete it", async () => {
     const shell = shellWithFiles({ "SKILL.md": SKILL_MD });
     shell.skills = [
       {
@@ -365,7 +365,7 @@ describe("one skill", () => {
     const dialog = await screen.findByRole("dialog");
 
     expect(
-      within(dialog).getByText("Scribe wants to remove this."),
+      within(dialog).getByText("Scribe wants to delete this."),
     ).toBeTruthy();
   });
 

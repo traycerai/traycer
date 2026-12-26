@@ -1,7 +1,16 @@
-import type { MouseEvent, ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  type MouseEvent,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { flushSync } from "react-dom";
 import { ChevronRight } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
+import { headerCheckboxState } from "./header-checkbox-state";
 
 /**
  * A table of the Skills page. Its heads and rows share `columns.grid`, which
@@ -12,9 +21,6 @@ export interface TableColumns {
   readonly grid: string;
   readonly count: number;
 }
-
-const HEADING_LINE =
-  "flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left text-ui-sm";
 
 const ROW_LINE =
   "grid w-full items-center gap-x-4 gap-y-1 px-3 py-1.5 text-left text-ui-sm";
@@ -48,12 +54,121 @@ export function TableHeads(props: {
       role="row"
       aria-rowindex={1}
       className={cn(
-        "flex flex-wrap items-center gap-x-4 px-3 py-1 text-ui-xs text-muted-foreground @xl/skills:grid",
+        "flex min-h-10 flex-wrap items-center gap-x-4 px-3 py-1 text-ui-xs text-muted-foreground @xl/skills:grid",
         props.columns.grid,
       )}
     >
       {props.children}
     </div>
+  );
+}
+
+/** The box over the boxes of a table's rows. */
+interface TickAll {
+  /** How many rows can be ticked. */
+  readonly of: number;
+  readonly ticked: number;
+  /** "Select all skills shown". */
+  readonly words: string;
+  readonly disabled: boolean;
+  /** Ticks them all, or none while any is ticked. */
+  readonly onPress: () => void;
+}
+
+/**
+ * The heads of a table whose rows can be ticked, and in their place, once some
+ * are, how many and what can be done with them.
+ */
+export function TickableTableHeads(props: {
+  readonly columns: TableColumns;
+  /** Null where the person can tick nothing. */
+  readonly tickAll: TickAll | null;
+  readonly actions: ReactNode;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { tickAll } = props;
+  const ticked = tickAll !== null && tickAll.ticked > 0;
+  return (
+    <div
+      role="row"
+      aria-rowindex={1}
+      className={cn(
+        "flex min-h-10 flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-1",
+        !ticked && "text-ui-xs text-muted-foreground @xl/skills:grid",
+        !ticked && props.columns.grid,
+      )}
+    >
+      {/* The same element either way, so that the keyboard stays on the box. */}
+      <span role="columnheader" className="flex">
+        {tickAll === null ? null : <TickAllBox {...tickAll} />}
+      </span>
+      {ticked ? (
+        <>
+          <span className="text-ui-sm font-semibold tabular-nums">
+            {tickAll.ticked} selected
+          </span>
+          <TickedActions>{props.actions}</TickedActions>
+        </>
+      ) : (
+        props.children
+      )}
+    </div>
+  );
+}
+
+/**
+ * They go with the last tick, and the button that has the keyboard with them.
+ * Nothing has it just after a menu of theirs closed.
+ */
+function TickedActions(props: { readonly children: ReactNode }): ReactNode {
+  const actions = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const node = actions.current;
+    return () => {
+      const { activeElement } = document;
+      if (
+        activeElement === document.body ||
+        node?.contains(activeElement) === true
+      )
+        node
+          ?.closest("[role=row]")
+          ?.querySelector<HTMLElement>("[role=checkbox]")
+          ?.focus({ preventScroll: true });
+    };
+  }, []);
+  return (
+    <span ref={actions} className="ms-auto flex flex-wrap items-center gap-1.5">
+      {props.children}
+    </span>
+  );
+}
+
+function TickAllBox(props: TickAll): ReactNode {
+  const words = props.ticked > 0 ? "Clear selection" : props.words;
+  return (
+    <TooltipWrapper
+      // Never null: a label that comes and goes makes the box anew, and the
+      // keyboard loses its place on it.
+      label={words}
+      side="top"
+      sideOffset={undefined}
+      align="start"
+    >
+      {/* The tooltip sets a `data-state` of its own, which on the box itself
+          would replace the one its fill is drawn by. */}
+      <span className={cn("flex", props.disabled && "opacity-50")}>
+        <Checkbox
+          checked={headerCheckboxState(props.of, props.ticked)}
+          disabled={props.of === 0}
+          // Not `disabled`: the keyboard comes to it from an action that is on its way.
+          aria-disabled={props.disabled || undefined}
+          aria-label={words}
+          onCheckedChange={() => {
+            if (!props.disabled) props.onPress();
+          }}
+        />
+      </span>
+    </TooltipWrapper>
   );
 }
 
@@ -78,96 +193,118 @@ export function TableSpan(props: {
   );
 }
 
-/** Folds a heading's rows away; null for rows that always show. */
+/** Folds a heading's rows away. */
 interface TableFold {
   readonly folded: boolean;
   readonly onToggle: () => void;
 }
 
-/**
- * A heading over some of a table's rows. It stays in view over them. One that
- * folds nothing has no arrow to tell it from a row, so it is tinted: over the
- * surface its rows lie on, since in a dark theme the tint over the page's own
- * background comes out as the Settings window's colour.
- */
+/** A heading over some of a table's rows, which folds them. It stays in view over them. */
 export function TableGroupHeading(props: {
   readonly columns: TableColumns;
   readonly rowIndex: number;
-  readonly className: string;
-  readonly fold: TableFold | null;
+  readonly fold: TableFold;
   /** The picture before the label; null for none. */
   readonly mark: ReactNode;
   readonly label: string;
-  /** What stands after the label; null for none. */
   readonly aside: ReactNode;
 }): ReactNode {
   const { fold } = props;
-  const words = (
-    <>
-      {props.mark}
-      <span className="min-w-0 truncate font-medium">{props.label}</span>
-      {props.aside}
-    </>
-  );
   return (
     <TableSpan
       columns={props.columns}
       rowIndex={props.rowIndex}
-      className={cn(
-        "sticky top-0 z-10 bg-background",
-        fold === null && "in-data-[slot=dialog-content]:bg-popover",
-        props.className,
-      )}
+      className="sticky top-0 z-10 bg-background in-data-[slot=dialog-content]:bg-popover"
     >
-      {fold === null ? (
-        <div className={cn(HEADING_LINE, "bg-foreground/8")}>{words}</div>
-      ) : (
-        <button
-          type="button"
-          aria-expanded={!fold.folded}
-          onClick={({ currentTarget }) => {
-            flushSync(fold.onToggle);
-            // A long group folded from its middle ends above the view, and its
-            // heading with it.
-            currentTarget.scrollIntoView({ block: "nearest" });
-          }}
+      <button
+        type="button"
+        aria-expanded={!fold.folded}
+        onClick={({ currentTarget }) => {
+          flushSync(fold.onToggle);
+          // A long group folded from its middle ends above the view, and its
+          // heading with it.
+          currentTarget.scrollIntoView({ block: "nearest" });
+        }}
+        className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 bg-foreground/3 text-left text-ui-sm outline-none hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+      >
+        <ChevronRight
+          aria-hidden
           className={cn(
-            HEADING_LINE,
-            "outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
+            "size-3.5 shrink-0 text-muted-foreground transition-transform",
+            !fold.folded && "rotate-90",
           )}
-        >
-          <ChevronRight
-            aria-hidden
-            className={cn(
-              "size-3.5 shrink-0 text-muted-foreground transition-transform",
-              !fold.folded && "rotate-90",
-            )}
-          />
-          {words}
-        </button>
-      )}
+        />
+        {props.mark}
+        <span className="min-w-0 truncate font-medium">{props.label}</span>
+        {props.aside}
+      </button>
     </TableSpan>
   );
 }
 
-/** A row that opens what it lists. It is one button, so its cells are spans in it. */
-export function TableRowButton(props: {
+/** What a table does with a press on one of its rows. */
+export type OpenRow = (press: MouseEvent<HTMLElement>) => void;
+
+/**
+ * A row with a cell for each column. A press anywhere on it opens it, but for
+ * one in a `RowControls` cell or in something a control there has opened. The
+ * keyboard opens it with its `RowOpener`.
+ */
+export function TableRow({
+  ref,
+  ...props
+}: {
   readonly columns: TableColumns;
+  readonly rowIndex: number;
+  /** Null for a row with nothing to open. */
+  readonly onOpen: OpenRow | null;
+  readonly ticked: boolean;
   readonly className: string;
-  readonly onOpen: (press: MouseEvent<HTMLButtonElement>) => void;
+  readonly children: ReactNode;
+  readonly ref?: Ref<HTMLDivElement>;
+}): ReactNode {
+  const { onOpen } = props;
+  return (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events -- its `RowOpener` is the keyboard's way to the same.
+    <div
+      ref={ref}
+      role="row"
+      aria-rowindex={props.rowIndex}
+      className={cn(
+        ROW_LINE,
+        "border-t border-border/60",
+        onOpen !== null &&
+          "hover:bg-foreground/5 has-[[data-slot=row-opener]:focus-visible]:bg-foreground/5 has-[[data-slot=row-opener]:focus-visible]:ring-2 has-[[data-slot=row-opener]:focus-visible]:ring-ring/50 has-[[data-slot=row-opener]:focus-visible]:ring-inset",
+        props.ticked && "bg-foreground/5",
+        props.className,
+        props.columns.grid,
+      )}
+      onClick={(press) => {
+        if (onOpen === null || !(press.target instanceof Element)) return;
+        // A list or a dialog that a control opened is this row's in React, not on the page.
+        if (!press.currentTarget.contains(press.target)) return;
+        if (press.target.closest("[data-slot=row-controls]") === null)
+          onOpen(press);
+      }}
+    >
+      {props.children}
+    </div>
+  );
+}
+
+/** What the row opens, by name: the keyboard's way to it. Its press is the row's (`TableRow`). */
+export function RowOpener(props: {
+  readonly className: string;
   readonly children: ReactNode;
 }): ReactNode {
   return (
     <button
       type="button"
-      onClick={props.onOpen}
+      data-slot="row-opener"
       className={cn(
-        ROW_LINE,
         // Room for a heading in view, or the row the keyboard goes up to ends under it.
-        "scroll-mt-12",
-        "outline-none hover:bg-foreground/5 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset",
+        "min-w-0 scroll-mt-14 truncate text-left outline-none",
         props.className,
-        props.columns.grid,
       )}
     >
       {props.children}
@@ -175,15 +312,14 @@ export function TableRowButton(props: {
   );
 }
 
-/** A row among those that open, with nothing of its own to open. */
-export function TableRowPlain(props: {
-  readonly columns: TableColumns;
+/** A cell whose controls are pressed on their own, without opening the row. */
+export function RowControls(props: {
   readonly className: string;
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className={cn(ROW_LINE, props.className, props.columns.grid)}>
+    <span role="cell" data-slot="row-controls" className={props.className}>
       {props.children}
-    </div>
+    </span>
   );
 }

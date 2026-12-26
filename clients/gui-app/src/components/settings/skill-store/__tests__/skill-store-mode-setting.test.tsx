@@ -64,7 +64,7 @@ function expectModeOptions(
 }
 
 describe("skills with no source to update from offer three setting choices", () => {
-  it("offers Self-evolving, Supervised and Frozen on a skill made here in a team, and locks the row only while Frozen", async () => {
+  it("offers Self-evolving, Supervised and Frozen on a skill made here in a team, and the row says which it is on", async () => {
     const skill = listedSkill({
       skillId: "style-guide",
       mode: "self_evolving",
@@ -99,7 +99,7 @@ describe("skills with no source to update from offer three setting choices", () 
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const rowBefore = await findListRow("style-guide");
-    expect(within(rowBefore).queryByLabelText("Frozen")).toBeNull();
+    expect(within(rowBefore).getByText("Self-evolving")).toBeTruthy();
 
     await user.click(rowBefore);
     const dialog = await screen.findByRole("dialog", { name: "style-guide" });
@@ -129,22 +129,22 @@ describe("skills with no source to update from offer three setting choices", () 
     await findNotice("Set to Supervised.");
     await waitFor(() => expect(modeLabelOf(dialog)).toBe("Supervised"));
     expect(
-      within(await findListRow("style-guide")).queryByLabelText("Frozen"),
-    ).toBeNull();
+      within(await findListRow("style-guide")).getByText("Supervised"),
+    ).toBeTruthy();
 
     chooseSkillMode(dialog, "frozen");
     await findNotice("Set to Frozen.");
     await waitFor(() => expect(modeLabelOf(dialog)).toBe("Frozen"));
     expect(
-      within(await findListRow("style-guide")).getByLabelText("Frozen"),
+      within(await findListRow("style-guide")).getByText("Frozen"),
     ).toBeTruthy();
 
     chooseSkillMode(dialog, "self_evolving");
     await findNotice("Set to Self-evolving.");
     await waitFor(() => expect(modeLabelOf(dialog)).toBe("Self-evolving"));
     expect(
-      within(await findListRow("style-guide")).queryByLabelText("Frozen"),
-    ).toBeNull();
+      within(await findListRow("style-guide")).getByText("Self-evolving"),
+    ).toBeTruthy();
   });
 
   it("uses Personal wording on a skill made here", async () => {

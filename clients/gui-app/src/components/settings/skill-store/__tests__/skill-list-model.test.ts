@@ -67,7 +67,7 @@ describe("what the list's rows are", () => {
     expect(rows.map((row) => row.name)).toEqual(["on-two-bots"]);
   });
 
-  it("lists only those that are on, each opening as Traycer's", () => {
+  it("lists Traycer's skills, those that are off too, each opening as Traycer's", () => {
     const rows = listRows(
       TEAM_ENVIRONMENT,
       answered(
@@ -78,13 +78,21 @@ describe("what the list's rows are", () => {
             name: "traycer-execute",
             off: { by: "Dana", at: minutesAgo(10) },
           }),
-          traycerSkill({ name: "traycer-review", off: { by: null, at: null } }),
         ],
       ),
     );
 
-    expect(rows.map((row) => [row.name, row.opens])).toEqual([
-      ["traycer-debate", { kind: "traycer-skill", name: "traycer-debate" }],
+    expect(rows.map((row) => [row.name, row.off?.by, row.opens])).toEqual([
+      [
+        "traycer-debate",
+        undefined,
+        { kind: "traycer-skill", name: "traycer-debate" },
+      ],
+      [
+        "traycer-execute",
+        "Dana",
+        { kind: "traycer-skill", name: "traycer-execute" },
+      ],
     ]);
   });
 });

@@ -206,7 +206,7 @@ export function Page(): ReactNode {
             rows={WAITING}
             newSkillsMode={SKILLS.newSkillsMode}
             newSkillsIn={SKILLS.newSkillsIn}
-            onChangeNewSkills={noop}
+            onSources={noop}
             onOpenReview={noop}
           />
         </div>

@@ -6,10 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { skillStoreQueryKeys } from "@/lib/query-keys";
 import { SINCE_SEEN } from "@/lib/skill-store/skill-activity";
-import {
-  OWN_LOOK,
-  mascotMarkup,
-} from "@/components/task-bots/__tests__/chat-mark-fixture";
 import { TEAM_PICK } from "./skill-list-world";
 import {
   ENVIRONMENT_ID,
@@ -27,18 +23,16 @@ import {
   mountSkillsPageForPick,
   pullRequestEvent,
   skillDecision,
-  spriteIn,
   unmountSkillsPage,
   whenQueryState,
 } from "./skill-store-test-support";
 import {
-  EARLIER_WORDS,
-  NEW_WORDS,
   clock,
-  answerPeriod,
-  openActivity,
+  answerActivity,
+  openHistory,
   rowsOf,
-  outlineOf,
+  newIn,
+  openerOf,
   happenedIn,
   partsOf,
   readRow,
@@ -72,30 +66,30 @@ function today(hours: number, minutes: number): number {
   return new Date().setHours(hours, minutes, 0, 0);
 }
 
-/** Opens Activity on an answer that has all been seen, for an admin. */
-async function openSeenActivity(
+/** Opens History on an answer that has all been seen, for an admin. */
+async function openSeenHistory(
   shell: SkillStoreShell,
   answer: {
     readonly skills: readonly unknown[];
     readonly decisions: readonly unknown[];
   },
 ): Promise<HTMLElement> {
-  answerPeriod(shell, {
+  answerActivity(shell, {
     ...answer,
     readAt: Date.now(),
     seenUpTo: Date.now(),
     pullRequests: [],
   });
   mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
-  return openActivity(userEvent.setup());
+  return openHistory(userEvent.setup());
 }
 
-describe("Activity's runs of saves", () => {
+describe("History's runs of saves", () => {
   const scribe = byBotChat("chat-scribe", "Scribe", null);
 
   it("joins the saves one bot or person made of a skill in a day into one row at the newest one's time, which a creation can start", async () => {
     const dana = byPerson("Dana");
-    const table = await openSeenActivity(new SkillStoreShell(), {
+    const table = await openSeenHistory(new SkillStoreShell(), {
       skills: [
         activitySkill({
           skillId: "notes",
@@ -148,7 +142,7 @@ describe("Activity's runs of saves", () => {
         taskId,
         chatId,
       });
-    const table = await openSeenActivity(new SkillStoreShell(), {
+    const table = await openSeenHistory(new SkillStoreShell(), {
       skills: [
         activitySkill({
           skillId: "notes",
@@ -202,7 +196,7 @@ describe("Activity's runs of saves", () => {
 
   it("calls a run new when any of its saves is new to the reader", async () => {
     const shell = new SkillStoreShell();
-    answerPeriod(shell, {
+    answerActivity(shell, {
       readAt: Date.now(),
       seenUpTo: today(10, 0),
       skills: [
@@ -222,16 +216,11 @@ describe("Activity's runs of saves", () => {
     });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
 
-    const table = await openActivity(userEvent.setup());
+    const table = await openHistory(userEvent.setup());
 
-    // Only the older save of `half` is new, which is enough for the headings.
     expect(happenedIn(table)).toEqual(["Edited 2 times", "Edited"]);
-    expect(outlineOf(table)).toEqual([
-      NEW_WORDS,
-      "half",
-      EARLIER_WORDS,
-      "seen",
-    ]);
+    // Only the older save of `half` is new, which is enough.
+    expect(newIn(table)).toEqual(["half"]);
   });
 
   it("compares the skill before a run's first save with what its last one made, also when part of the run was seen", async () => {
@@ -247,7 +236,7 @@ describe("Activity's runs of saves", () => {
         before: `v${String(to - 1)}`,
         version: `v${String(to)}`,
       });
-    answerPeriod(shell, {
+    answerActivity(shell, {
       readAt: Date.now(),
       seenUpTo: today(11, 15),
       skills: [
@@ -260,7 +249,7 @@ describe("Activity's runs of saves", () => {
     });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
-    const table = await openActivity(user);
+    const table = await openHistory(user);
 
     const dialog = await openRow(user, rowSaying(table, "Edited 3 times"));
 
@@ -290,9 +279,9 @@ describe("Activity's runs of saves", () => {
       says: "Edited · Applies to changed",
     },
     {
-      what: "a removal",
+      what: "a deletion",
       between: { by: scribe, kind: "removed" as const },
-      says: "Removed",
+      says: "Deleted",
     },
     {
       what: "a restore",
@@ -300,7 +289,7 @@ describe("Activity's runs of saves", () => {
       says: "Restored",
     },
   ])("ends a run at $what", async ({ between, says }) => {
-    const table = await openSeenActivity(new SkillStoreShell(), {
+    const table = await openSeenHistory(new SkillStoreShell(), {
       skills: [
         activitySkill({
           skillId: "notes",
@@ -320,7 +309,7 @@ describe("Activity's runs of saves", () => {
   it("ends a run at a new day in the reader's own time", async () => {
     // Away from UTC, where the two saves fall on one day.
     vi.stubEnv("TZ", "Asia/Kolkata");
-    const table = await openSeenActivity(new SkillStoreShell(), {
+    const table = await openSeenHistory(new SkillStoreShell(), {
       skills: [
         activitySkill({
           skillId: "notes",
@@ -352,7 +341,7 @@ describe("Activity's runs of saves", () => {
     "joins the saves under one name only where the picture is the same: $whose",
     async ({ later, says }) => {
       const alex = (avatarUrl: string) => ({ ...byPerson("Alex"), avatarUrl });
-      const table = await openSeenActivity(new SkillStoreShell(), {
+      const table = await openSeenHistory(new SkillStoreShell(), {
         skills: [
           activitySkill({
             skillId: "notes",
@@ -394,7 +383,7 @@ describe("Activity's runs of saves", () => {
       says: "Edited",
     },
   ])("never joins $what", async ({ by, says }) => {
-    const table = await openSeenActivity(new SkillStoreShell(), {
+    const table = await openSeenHistory(new SkillStoreShell(), {
       skills: [
         activitySkill({
           skillId: "notes",
@@ -418,7 +407,7 @@ describe("Activity's runs of saves", () => {
     },
     { on: "another skill", skillId: "guide", saves: ["Edited 3 times"] },
   ])("ends a run at a decision on $on only", async ({ skillId, saves }) => {
-    const table = await openSeenActivity(new SkillStoreShell(), {
+    const table = await openSeenHistory(new SkillStoreShell(), {
       skills: [
         activitySkill({
           skillId: "notes",
@@ -447,12 +436,12 @@ describe("Activity's runs of saves", () => {
   });
 });
 
-describe("who Activity says made a thread's or a worker's change", () => {
+describe("who History says made a thread's or a worker's change", () => {
   it("names its bot, or its task where no bot is known, in Who with that sign, after what an admin decided, and on a pull request", async () => {
-    const releaseBot = byBotChat("chat-release", "Release bot", OWN_LOOK);
+    const releaseBot = byBotChat("chat-release", "Release bot", null);
     const scribeWorker = byAgent({});
     const shell = new SkillStoreShell();
-    answerPeriod(shell, {
+    answerActivity(shell, {
       readAt: Date.now(),
       seenUpTo: Date.now(),
       skills: [
@@ -501,7 +490,7 @@ describe("who Activity says made a thread's or a worker's change", () => {
     });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
 
-    const table = await openActivity(userEvent.setup());
+    const table = await openHistory(userEvent.setup());
 
     const rows = rowsOf(table);
     expect(
@@ -513,20 +502,18 @@ describe("who Activity says made a thread's or a worker's change", () => {
       ["proposed", "Pull request #7 raised", "Proposed by Scribe"],
     ]);
     const [worker, loose] = rows.map((each) => partsOf(each)[2]);
-    expect(spriteIn(worker, "chat-release")).toBe(
-      mascotMarkup("chat-release", OWN_LOOK, "xs"),
-    );
+    expect(worker.querySelector(".lucide-bot")).not.toBeNull();
     expect(loose.querySelector(".lucide-layers")).not.toBeNull();
     expect(loose.querySelector(".lucide-bot")).toBeNull();
   });
 });
 
-describe("Activity's rows for what admins decided", () => {
+describe("History's rows for what admins decided", () => {
   const scout = byBotChat("chat-scout", "Scout", null);
 
   it("shows an accepted change once, under the admin, and keeps the row of one that was in use already", async () => {
     const acceptance = { kind: "change", outcome: "accepted" } as const;
-    const table = await openSeenActivity(new SkillStoreShell(), {
+    const table = await openSeenHistory(new SkillStoreShell(), {
       skills: [
         activitySkill({
           skillId: "notes",
@@ -570,15 +557,15 @@ describe("Activity's rows for what admins decided", () => {
       ["new", "declined", "New skill declined from Scout"],
       ["change", "accepted", "Change accepted from Scout"],
       ["change", "declined", "Change declined from Scout"],
-      ["removal", "accepted", "Removal accepted from Scout"],
-      ["removal", "declined", "Removal declined from Scout"],
+      ["removal", "accepted", "Deletion accepted from Scout"],
+      ["removal", "declined", "Deletion declined from Scout"],
       ["restore", "accepted", "Restore accepted from Scout"],
       ["restore", "declined", "Restore declined from Scout"],
       ["update", "accepted", "Updated from acme/skills"],
       ["update", "declined", "Update declined from acme/skills"],
     ] as const;
 
-    const table = await openSeenActivity(new SkillStoreShell(), {
+    const table = await openSeenHistory(new SkillStoreShell(), {
       skills: [],
       decisions: decided.map(([kind, outcome], index) =>
         skillDecision({
@@ -605,7 +592,7 @@ describe("Activity's rows for what admins decided", () => {
   ])(
     "names the admin even when their agent carried the decision, and says on hover whose change it was: $from",
     async ({ askedBy, asked }) => {
-      const table = await openSeenActivity(new SkillStoreShell(), {
+      const table = await openSeenHistory(new SkillStoreShell(), {
         skills: [],
         decisions: [
           skillDecision({
@@ -648,7 +635,7 @@ describe("Activity's rows for what admins decided", () => {
   ])(
     "says after what an admin decided whose change it was: $whose",
     async ({ askedBy, says }) => {
-      const table = await openSeenActivity(new SkillStoreShell(), {
+      const table = await openSeenHistory(new SkillStoreShell(), {
         skills: [],
         decisions: [
           skillDecision({
@@ -666,7 +653,7 @@ describe("Activity's rows for what admins decided", () => {
     },
   );
 
-  it("shows an accepted change before and after, a declined one before beside declined, an accepted removal as the skill was, and nothing for a declined one", async () => {
+  it("shows an accepted change before and after, a declined one before beside declined, an accepted deletion as the skill was, and nothing for a declined one", async () => {
     const shell = new SkillStoreShell();
     const { readAt, at } = clock();
     for (const [version, text] of [
@@ -678,7 +665,7 @@ describe("Activity's rows for what admins decided", () => {
     ]) {
       shell.addVersion(version, { "SKILL.md": `${text}\n` }, {});
     }
-    answerPeriod(shell, {
+    answerActivity(shell, {
       readAt,
       seenUpTo: readAt,
       skills: [],
@@ -719,7 +706,7 @@ describe("Activity's rows for what admins decided", () => {
     });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
-    const table = await openActivity(user);
+    const table = await openHistory(user);
     const [accepted, declined, removed, kept] = rowsOf(table);
 
     const change = await openRow(user, accepted);
@@ -753,18 +740,18 @@ describe("Activity's rows for what admins decided", () => {
     expect(within(gone).queryByTestId("diff-patch")).toBeNull();
     await closeDialog(user, gone);
 
-    expect(within(kept).queryByRole("button")).toBeNull();
+    expect(openerOf(kept)).toBeNull();
   });
 
   it.each([
-    { whose: "their own", mine: true, outline: ["notes"] },
-    { whose: "somebody else's", mine: false, outline: [NEW_WORDS, "notes"] },
+    { whose: "their own", mine: true, marked: [] },
+    { whose: "somebody else's", mine: false, marked: ["notes"] },
   ])(
-    "calls a decision new only when it is not the reader's: $whose, on the label and over its row",
-    async ({ mine, outline }) => {
+    "calls a decision new only when it is not the reader's: $whose, on the label and on its row",
+    async ({ mine, marked }) => {
       const shell = new SkillStoreShell();
       const { readAt, at } = clock();
-      answerPeriod(shell, {
+      answerActivity(shell, {
         readAt,
         seenUpTo: at(60),
         // The reader made the change by hand, so it is not new to them.
@@ -794,7 +781,7 @@ describe("Activity's rows for what admins decided", () => {
         ENVIRONMENT_ID,
         SINCE_SEEN,
       );
-      await screen.findByRole("tab", { name: /^Activity/ });
+      await screen.findByRole("tab", { name: /^History/ });
       await act(async () => {
         release();
         await whenQueryState(harness, labelRead, () => {
@@ -807,10 +794,10 @@ describe("Activity's rows for what admins decided", () => {
         screen.queryByText("New changes since you last looked") !== null,
       ).toBe(!mine);
 
-      const table = await openActivity(userEvent.setup());
+      const table = await openHistory(userEvent.setup());
 
       expect(happenedIn(table)).toEqual(["Change accepted from Scout"]);
-      expect(outlineOf(table)).toEqual(outline);
+      expect(newIn(table)).toEqual(marked);
     },
   );
 
@@ -823,7 +810,7 @@ describe("Activity's rows for what admins decided", () => {
       skillId: "notes",
     } as const;
 
-    const table = await openSeenActivity(new SkillStoreShell(), {
+    const table = await openSeenHistory(new SkillStoreShell(), {
       skills: [
         activitySkill({
           skillId: "notes",
@@ -857,7 +844,7 @@ describe("Activity's rows for what admins decided", () => {
       skillId: "notes",
       before: "n0",
     } as const;
-    answerPeriod(shell, {
+    answerActivity(shell, {
       readAt: Date.now(),
       seenUpTo: Date.now(),
       skills: [
@@ -884,7 +871,7 @@ describe("Activity's rows for what admins decided", () => {
     });
     mountSkillsPageForPick(shell, TEAM_PICK, "admin", {});
     const user = userEvent.setup();
-    const table = await openActivity(user);
+    const table = await openHistory(user);
 
     expect(happenedIn(table)).toEqual([
       "Change accepted from Scout",

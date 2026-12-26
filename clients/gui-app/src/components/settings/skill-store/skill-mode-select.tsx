@@ -28,6 +28,27 @@ import {
  */
 const REVIEW = "review";
 
+/** A setting's name on the closed picker. In a table's row what follows a comma takes a line of its own. */
+function PickedSetting(props: {
+  readonly setting: SkillSetting;
+  readonly look: "boxed" | "quiet";
+}): ReactNode {
+  const label = skillModeLabel(props.setting);
+  const comma = label.indexOf(", ");
+  if (props.look === "boxed" || comma === -1) return label;
+  return (
+    <span className="flex min-w-0 flex-col text-left leading-tight">
+      <span>
+        {label.slice(0, comma)}
+        <span className="sr-only">, </span>
+      </span>
+      <span className="text-ui-xs text-muted-foreground">
+        {label.slice(comma + 2)}
+      </span>
+    </span>
+  );
+}
+
 /**
  * Dropdown for a skill's setting. `disabled`, while a write is on its way, is
  * `aria-disabled` and stays shut: the trigger gets the focus back from the list
@@ -43,6 +64,8 @@ export function SkillModeSelect<Setting extends SkillSetting>({
   readonly memberReadOnly: boolean;
   readonly pending: boolean;
   readonly ariaLabel: string;
+  /** `quiet` in a table's row: a box only while it is pointed at. */
+  readonly look: "boxed" | "quiet";
   readonly onChange: (setting: Setting) => void;
   /** The trigger, for a question its choice opens to hand the focus back to. */
   readonly ref?: RefObject<HTMLButtonElement | null>;
@@ -112,15 +135,18 @@ export function SkillModeSelect<Setting extends SkillSetting>({
           align="end"
         >
           {/* A span keeps hover active for the tooltip while the trigger is disabled. */}
-          <span className="inline-flex">
+          <span className="inline-flex min-w-0">
             <SelectTrigger
               ref={ref}
               size="sm"
+              variant={props.look === "quiet" ? "quiet" : "outline"}
               aria-label={props.ariaLabel}
               aria-disabled={props.disabled || undefined}
               data-testid="skill-mode-select"
             >
-              <SelectValue>{skillModeLabel(props.value)}</SelectValue>
+              <SelectValue>
+                <PickedSetting setting={props.value} look={props.look} />
+              </SelectValue>
             </SelectTrigger>
           </span>
         </TooltipWrapper>

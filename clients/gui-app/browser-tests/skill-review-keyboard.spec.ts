@@ -12,14 +12,14 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 async function openNeedsApproval(page: Page): Promise<Locator> {
   await page.goto(fixture("skill-review-keyboard"));
   await page.getByRole("tab", { name: /^Needs approval/ }).click();
-  const waiting = page.getByRole("region", { name: "Needs approval" });
+  const waiting = page.getByRole("table", { name: "Needs approval" });
   await expect(waiting.getByRole("checkbox")).toHaveCount(4);
   return waiting;
 }
 
-/** The button of `name`'s row, which opens its review. */
-function rowOf(waiting: Locator, name: string): Locator {
-  return waiting.getByRole("button", { name: new RegExp(`\\b${name}\\b`) });
+/** The button in `name`'s row that opens its review. */
+function openerOf(waiting: Locator, name: string): Locator {
+  return waiting.getByRole("button", { name, exact: true });
 }
 
 async function press(page: Page, control: Locator): Promise<void> {
@@ -33,13 +33,15 @@ async function openReview(
   waiting: Locator,
   name: string,
 ): Promise<Locator> {
-  await press(page, rowOf(waiting, name));
+  await press(page, openerOf(waiting, name));
   const review = page.getByRole("dialog", { name });
   await expect(review).toBeVisible();
   return review;
 }
 
-test('is on Accept after "Replace & accept"', async ({ page }) => {
+test('is on the Needs approval tab after "Replace & accept", as Accept goes with the last tick', async ({
+  page,
+}) => {
   const waiting = await openNeedsApproval(page);
   const accept = waiting.getByRole("button", { name: "Accept", exact: true });
   await waiting
@@ -52,8 +54,11 @@ test('is on Accept after "Replace & accept"', async ({ page }) => {
     page.getByRole("button", { name: "Replace & accept", exact: true }),
   );
 
-  await expect(rowOf(waiting, "imported-notes")).toHaveCount(0);
-  await expect(accept).toBeFocused();
+  await expect(openerOf(waiting, "imported-notes")).toHaveCount(0);
+  await expect(accept).toHaveCount(0);
+  await expect(
+    page.getByRole("tab", { name: /^Needs approval/ }),
+  ).toBeFocused();
 });
 
 test("is on the row that opened a review closed without a decision", async ({
@@ -65,7 +70,7 @@ test("is on the row that opened a review closed without a decision", async ({
   await page.keyboard.press("Escape");
 
   await expect(review).toHaveCount(0);
-  await expect(rowOf(waiting, "bravo")).toBeFocused();
+  await expect(openerOf(waiting, "bravo")).toBeFocused();
 });
 
 test("is on the review itself once it steps to the next change, and on the Needs approval tab when it closes after its first row is gone", async ({
@@ -83,16 +88,16 @@ test("is on the review itself once it steps to the next change, and on the Needs
   await page.keyboard.press("Escape");
 
   await expect(next).toHaveCount(0);
-  await expect(rowOf(waiting, "alpha")).toHaveCount(0);
+  await expect(openerOf(waiting, "alpha")).toHaveCount(0);
   await expect(
     page.getByRole("tab", { name: /^Needs approval/ }),
   ).toBeFocused();
 });
 
-/** Opens `runbook` from the Skills tab; the "Applies to" button of its dialog. */
+/** Opens `runbook` from the Shared tab; the "Applies to" button of its dialog. */
 async function openAppliesTo(page: Page): Promise<Locator> {
   await page.goto(fixture("skill-review-keyboard"));
-  await page.getByRole("button", { name: /^runbook/ }).click();
+  await page.getByRole("button", { name: "runbook", exact: true }).click();
   return page
     .getByRole("dialog", { name: "runbook" })
     .getByRole("button", { name: /^Applies to/ });

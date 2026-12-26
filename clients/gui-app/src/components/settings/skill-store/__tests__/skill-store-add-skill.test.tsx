@@ -39,6 +39,7 @@ import {
   tooltipOf,
   unmountSkillsPage,
 } from "./skill-store-test-support";
+import { chips, openFilter } from "./skill-store-list-test-support";
 import { openAddSkillDialog } from "./skill-repository-import-test-support";
 import { encoder, makeFile, skillMarkdown } from "./add-skill-test-support";
 
@@ -347,12 +348,7 @@ describe("Add skill dialog", () => {
     await user.click(
       await screen.findByRole("menuitemradio", { name: "Who gets it" }),
     );
-    await user.click(
-      screen.getByRole("button", { name: "Filter Who gets it" }),
-    );
-    const filter = await screen.findByRole("dialog", {
-      name: "Filter Who gets it",
-    });
+    const filter = await openFilter(user);
     await user.click(within(filter).getByRole("button", { name: "Its bots" }));
     await user.click(
       within(filter).getByRole("checkbox", { name: /^Release bot/ }),
@@ -373,9 +369,7 @@ describe("Add skill dialog", () => {
 
     const row = await findListRow("deploy-notes");
     expect(searchBoxText()).toBe("");
-    expect(
-      screen.getByRole("button", { name: "Filter Who gets it" }).textContent,
-    ).toBe("");
+    expect(chips()).toEqual([]);
     const table = screen.getByRole("table", { name: "Skills" });
     for (const heading of [/^All of Acme/, /^Release 2\.1/])
       expect(

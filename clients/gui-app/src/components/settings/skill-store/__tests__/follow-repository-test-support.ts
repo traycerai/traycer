@@ -18,7 +18,7 @@ import {
 export const FOLLOWED_ALREADY =
   "acme/skills is followed already. Its new skills come by themselves.";
 export const COULD_NOT_SET_NEW_SKILLS =
-  "Couldn't set where new skills go. Set it in Settings.";
+  "Couldn't set where new skills go. Set it in Sources.";
 export const TICK = "New skills become pull requests here";
 export const NO_SKILLS_YET =
   "No skills here yet. They come by themselves once the repository has some.";

@@ -659,6 +659,7 @@ function CompetingNewSkillReview(props: {
             <span className="flex items-center gap-1.5">
               <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
               <SkillModeSelect
+                look="boxed"
                 value={mode}
                 options={skillModeOptions(
                   skillSourceOf(props.skill),
@@ -1138,6 +1139,7 @@ function NewSkillReviewSummary(props: {
         <span className="flex items-center gap-1.5">
           <span className="text-muted-foreground">{ONCE_ACCEPTED}</span>
           <SkillModeSelect
+            look="boxed"
             value={props.mode}
             options={skillModeOptions(
               skillSourceOf(props.skill),

@@ -99,7 +99,7 @@ describe("Follow or Import", () => {
       await screen.findByRole("searchbox", { name: "Search skills" }),
       "zzz",
     );
-    await user.click(screen.getByRole("tab", { name: "Deleted" }));
+    await user.click(screen.getByRole("tab", { name: "Sources" }));
 
     const dialog = await findAcmeSkills(user);
 
@@ -146,7 +146,7 @@ describe("Follow or Import", () => {
     expect(shell.callsTo("repository/import")).toEqual([]);
     expect(
       screen
-        .getByRole("tab", { name: /^Skills/ })
+        .getByRole("tab", { name: /^Shared/ })
         .getAttribute("aria-selected"),
     ).toBe("true");
     expect(searchBoxText()).toBe("");
@@ -238,7 +238,7 @@ describe("Follow or Import", () => {
 
     expect(
       within(dialog).getByText(
-        "All its skills are here already. Remove them first to follow it.",
+        "All its skills are here already. Delete them first to follow it.",
       ),
     ).toBeTruthy();
     expect(addButton(dialog, 0).hasAttribute("disabled")).toBe(true);

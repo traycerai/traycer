@@ -1601,7 +1601,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
     });
   });
 
-  it("opens a card's skill over the Skills tab, though the page was left on another", async () => {
+  it("opens a card's skill over Shared, though the page was left on another", async () => {
     const user = userEvent.setup();
     mountSkillsPageBesideChat(
       shellOfNotes(),
@@ -1614,7 +1614,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
         .getState()
         .setPick({ kind: "team", environmentId: ENVIRONMENT_ID });
     });
-    await user.click(await screen.findByRole("tab", { name: "Settings" }));
+    await user.click(await screen.findByRole("tab", { name: "Sources" }));
 
     await user.click(
       await within(region("edit")).findByRole("button", { name: /^Open / }),
@@ -1623,7 +1623,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
 
     expect(
       screen
-        .getByRole("tab", { name: "Skills", hidden: true })
+        .getByRole("tab", { name: "Shared", hidden: true })
         .getAttribute("aria-selected"),
     ).toBe("true");
   });
@@ -1662,7 +1662,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
   });
 
   describe("a card whose skill was removed since", () => {
-    /** Dana removed `notes` (n4-gone) after n3, and it sits under Deleted. */
+    /** Dana removed `notes` (n4-gone) after n3, which History lists. */
     function shellRemoved(): SkillStoreShell {
       const shell = shellOfNotes();
       shell.skills = [listedSkill({ skillId: "other-skill" })];
@@ -1708,14 +1708,12 @@ describe("a card opens the change it stands for on the Skills page", () => {
 
       expect(
         await within(dialog).findByText(
-          "Removed by Dana · 30m. Agents no longer use it.",
+          "Deleted by Dana · 30m. Agents no longer use it.",
         ),
       ).toBeTruthy();
-      await waitFor(() => expect(chosenEntry(dialog)).toContain("Removed"));
+      await waitFor(() => expect(chosenEntry(dialog)).toContain("Deleted"));
       expect(
-        within(dialog).getByText(
-          "Removed. Agents stopped using it, and it went under Deleted.",
-        ),
+        within(dialog).getByText("Deleted. Agents stopped using it."),
       ).toBeTruthy();
     });
 
@@ -1734,7 +1732,7 @@ describe("a card opens the change it stands for on the Skills page", () => {
 
       expect(
         await within(dialog).findByText(
-          "Removed by Dana · 30m. Agents no longer use it.",
+          "Deleted by Dana · 30m. Agents no longer use it.",
         ),
       ).toBeTruthy();
       await waitFor(() => expect(chosenEntry(dialog)).toContain("First draft"));

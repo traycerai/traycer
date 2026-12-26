@@ -22,6 +22,7 @@ import {
   waitingChange,
   type ListedSkill,
   openNeedsApproval,
+  openSourcesTab,
 } from "./skill-store-test-support";
 
 vi.mock("@/components/diff/diff-content-primitive", async () => {
@@ -158,7 +159,7 @@ describe("every word on the page", () => {
     return needsApprovalRowButton(strip, name, false);
   }
 
-  it("never says environment, binding, placeholder, or the action verbs Freeze/Unfreeze/Unfrozen, in the list, a skill, its setting menu, its history, a review, Deleted or a failure", async () => {
+  it("never says environment, binding, placeholder, or the action verbs Freeze/Unfreeze/Unfrozen, in the list, a skill, its modes, its history, a review, a failure, History or Sources", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
       listedSkill({
@@ -219,8 +220,10 @@ describe("every word on the page", () => {
     await within(dialog).findByText("Once accepted");
     seen.push(wordsOnScreen());
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
+    await user.click(screen.getByRole("tab", { name: /^History/ }));
     await screen.findByText("gone");
+    seen.push(wordsOnScreen());
+    await openSourcesTab();
     seen.push(wordsOnScreen());
 
     for (const words of seen) {

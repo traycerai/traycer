@@ -42,13 +42,14 @@ import {
   authorName,
   ownerEnvironmentName,
 } from "@/lib/skill-store/skill-store-words";
-import { AuthorPicture } from "./author-picture";
+import { authorValue } from "./author-value";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
 import {
   shiftLine,
   useComparedChange,
   useComparedChangesReadAhead,
 } from "./skill-version-change";
+import { SkillValueMark } from "./skill-value-mark";
 import { SkillVersionComparison } from "./skill-version-comparison";
 import { unavailableAria } from "./unavailable-aria";
 import { useViewerLock } from "./viewer-lock";
@@ -238,6 +239,7 @@ function HistoryEntryButton(props: {
   readonly onChoose: () => void;
 }): ReactNode {
   const age = useCompactRelativeTime(props.entry.at);
+  const { mark } = authorValue(props.entry.by);
   return (
     <button
       type="button"
@@ -250,7 +252,7 @@ function HistoryEntryButton(props: {
     >
       <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-medium">
         <span className="flex min-w-0 items-center gap-1">
-          <AuthorPicture author={props.entry.by} />
+          {mark === null ? null : <SkillValueMark mark={mark} />}
           <span className="truncate">{authorName(props.entry.by)}</span>
           <span className="shrink-0"> · {age}</span>
         </span>

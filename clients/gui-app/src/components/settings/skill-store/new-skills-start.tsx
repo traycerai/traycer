@@ -9,8 +9,7 @@ import {
 } from "react";
 import { SKILLS } from "@/components/settings/panels/skills.definitions";
 import { registerSettingsEscapeConsumer } from "@/components/settings/settings-escape-consumers";
-import { SettingsGroup } from "@/components/settings/settings-group";
-import { SettingsRow } from "@/components/settings/settings-row";
+import { SETTINGS_ROW_STACK } from "@/components/settings/settings-row-layout";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -36,6 +35,8 @@ import {
   type NewSkillsChange,
 } from "@/lib/skill-store/skill-store-call";
 import { skillModeLabel } from "@/lib/skill-store/skill-store-words";
+import type { SkillsPickEnvironment } from "@/lib/skill-store/skills-pick";
+import { cn } from "@/lib/utils";
 import { AdminOnly } from "./admin-only";
 import { NEW_FOLLOWED_SKILL_OPTIONS } from "./skill-dialog-words";
 import { SkillModeSelect } from "./skill-mode-select";
@@ -45,72 +46,82 @@ import {
   takesPullRequests,
 } from "./skill-repository";
 
-/** One way for a skill made here to start, and what picking it asks of the store. */
-interface MadeHereOption {
+/** One way for a new skill to start, what that means, and what picking it asks of the store. */
+interface StartOption {
   readonly value: string;
   readonly label: string;
+  readonly description: string;
   readonly change: NewSkillsChange;
 }
 
 /**
- * How new skills start: one made here, and one that a followed repository
- * adds. Where Traycer may raise pull requests in no followed repository there
- * is nothing to choose for the second, nor a repository to make the first in,
- * so neither is offered.
+ * How a skill that an agent makes starts: used once it is accepted, used at
+ * once, or raised as a pull request in a followed repository, and then in
+ * which folder there. It stands under the switch it depends on.
  */
-export function NewSkillsSettings(props: {
-  readonly environmentId: string;
+export function NewSkillsStart(props: {
+  readonly environment: SkillsPickEnvironment;
   readonly list: SkillList;
   readonly repositories: readonly SkillRepository[];
 }): ReactNode {
-  const { environmentId, list } = props;
+  const { environment, list } = props;
+  const { environmentId } = environment;
   const { newSkillsIn, reviewer } = list;
+  const change = useNewSkillsChange(environmentId);
   // The one new skills go to stays, also once Traycer can no longer write there.
   const offered = props.repositories.filter(
     (repository) =>
       takesPullRequests(repository) ||
       repository.sourceId === newSkillsIn?.sourceId,
   );
+  const options = startOptions(environment, offered);
+  const saving = change.isPending ? change.variables : null;
+  const value =
+    options.find(({ label }) => label === saving?.value)?.value ??
+    newSkillsIn?.sourceId ??
+    list.newSkillsMode;
+  const picked = options.find((option) => option.value === value);
   const target =
     newSkillsIn === null
       ? null
       : (offered.find(({ sourceId }) => sourceId === newSkillsIn.sourceId) ??
         null);
-  const writable = target !== null && takesPullRequests(target);
+  const cannotWrite = target !== null && !takesPullRequests(target);
   return (
-    <SettingsGroup
-      group={SKILLS.definitions.newSkills}
-      showTitle
-      tone="default"
-      dataTestId="skills-settings-new"
-      fill={false}
-    >
-      <SettingsRow
-        row={SKILLS.definitions.madeHere}
-        status={
-          writable && target.isPublic === true
-            ? `New skills go to ${repositoryName(target)}, which is public.`
-            : undefined
-        }
-        hint={
-          target === null || writable
-            ? null
-            : `Traycer can't write to ${repositoryName(target)}. New skills can't be saved.`
-        }
-        controlSpansLine
+    <div className="flex flex-col gap-3 border-s border-border ps-3.5">
+      <NestedSetting
+        label={SKILLS.definitions.agentStart.label}
         control={
-          <MadeHereSelect
-            environmentId={environmentId}
-            reviewer={reviewer}
-            value={newSkillsIn?.sourceId ?? list.newSkillsMode}
-            options={[
-              madeInTraycer("self_evolving", "Used at once"),
-              madeInTraycer("supervised", "Wait for approval"),
-              ...offered.map((repository) => raisedIn(repository, offered)),
-            ]}
-          />
+          <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
+            {change.isPending ? <MutedAgentSpinner /> : null}
+            <StartSelect
+              reviewer={reviewer}
+              value={value}
+              options={options}
+              onPick={({ change: asked, label }) =>
+                change.mutate({
+                  change: asked,
+                  setting: SKILLS.definitions.agentStart.label,
+                  value: label,
+                })
+              }
+            />
+          </span>
         }
-      />
+      >
+        {cannotWrite ? (
+          <p className="font-medium text-warning-foreground">
+            {`Traycer can't write to ${repositoryName(target)}. New skills can't be saved.`}
+          </p>
+        ) : (
+          <p>
+            {picked?.description}
+            {target !== null && target.isPublic === true
+              ? ` ${repositoryName(target)} is public.`
+              : null}
+          </p>
+        )}
+      </NestedSetting>
       {newSkillsIn === null || target === null ? null : (
         <NewSkillsFolder
           key={target.sourceId}
@@ -120,33 +131,69 @@ export function NewSkillsSettings(props: {
           chosenFolder={newSkillsIn.folder}
         />
       )}
-      {offered.length === 0 ? null : (
-        <SettingsRow
-          row={SKILLS.definitions.fromFollowed}
-          // One raised from here arrives from there too, and does not go by this.
-          status={
-            writable
-              ? "A new skill raised from here as a pull request starts on Auto-update, agents propose."
-              : undefined
-          }
-          controlSpansLine
-          control={
-            <FromFollowedSelect
-              environmentId={environmentId}
-              reviewer={reviewer}
-              propose={list.followedSkillsPropose}
-            />
-          }
-        />
-      )}
-    </SettingsGroup>
+    </div>
   );
 }
 
-function madeInTraycer(mode: NewSkillsMode, label: string): MadeHereOption {
+/** A setting under the row it depends on, laid out as a settings row is. */
+function NestedSetting(props: {
+  readonly label: string;
+  readonly control: ReactNode;
+  /** What it means as it is set; null for nothing to say. */
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-start justify-between gap-x-6 gap-y-2",
+        SETTINGS_ROW_STACK.container,
+      )}
+    >
+      <div
+        className={cn("min-w-[45%] flex-1 space-y-1", SETTINGS_ROW_STACK.label)}
+      >
+        <div className="font-medium text-foreground">{props.label}</div>
+        {props.children === null ? null : (
+          <div className="max-w-[72ch] text-ui-sm text-pretty wrap-anywhere text-muted-foreground">
+            {props.children}
+          </div>
+        )}
+      </div>
+      <div
+        className={cn(
+          "ml-auto flex max-w-full shrink-0 justify-end",
+          SETTINGS_ROW_STACK.control,
+          SETTINGS_ROW_STACK.controlLine,
+        )}
+      >
+        {props.control}
+      </div>
+    </div>
+  );
+}
+
+function startOptions(
+  { personal }: SkillsPickEnvironment,
+  offered: readonly SkillRepository[],
+): readonly StartOption[] {
+  return [
+    madeInTraycer(
+      "supervised",
+      `No agent uses it until ${personal ? "you accept" : "an admin accepts"} it. Later changes wait too.`,
+    ),
+    madeInTraycer(
+      "self_evolving",
+      "Agents use it at once, and change it at once.",
+    ),
+    ...offered.map((repository) => raisedIn(repository, offered)),
+  ];
+}
+
+function madeInTraycer(mode: NewSkillsMode, description: string): StartOption {
   return {
     value: mode,
-    label,
+    label: skillModeLabel(mode),
+    description,
     change: { mode, createdIn: null, followedSkillsPropose: undefined },
   };
 }
@@ -154,11 +201,12 @@ function madeInTraycer(mode: NewSkillsMode, label: string): MadeHereOption {
 function raisedIn(
   repository: SkillRepository,
   offered: readonly SkillRepository[],
-): MadeHereOption {
+): StartOption {
   const { sourceId } = repository;
   return {
     value: sourceId,
     label: `Pull request in ${followedRepositoryName(offered, repository)}`,
+    description: `Agents open a pull request there. Once it merges, the skill arrives here on ${skillModeLabel("auto_update_proposing")}.`,
     change: {
       mode: undefined,
       createdIn: { sourceId, folder: null },
@@ -167,72 +215,76 @@ function raisedIn(
   };
 }
 
-function MadeHereSelect(props: {
-  readonly environmentId: string;
+function StartSelect(props: {
   readonly reviewer: boolean;
   readonly value: string;
-  readonly options: readonly MadeHereOption[];
+  readonly options: readonly StartOption[];
+  readonly onPick: (option: StartOption) => void;
 }): ReactNode {
-  const change = useNewSkillsChange(props.environmentId);
-  const saving = change.isPending ? change.variables : null;
-  const pressed = props.options.find(({ label }) => label === saving?.value);
+  const { options, value } = props;
   return (
-    <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
-      {change.isPending ? <MutedAgentSpinner /> : null}
-      <AdminOnly reviewer={props.reviewer}>
-        <Select
-          value={pressed?.value ?? props.value}
-          disabled={!props.reviewer}
-          onValueChange={(value) => {
-            const picked = props.options.find(
-              (option) => option.value === value,
-            );
-            if (picked !== undefined)
-              change.mutate({
-                change: picked.change,
-                setting: SKILLS.definitions.newSkills.label,
-                value: picked.label,
-              });
-          }}
+    <AdminOnly reviewer={props.reviewer}>
+      <Select
+        value={value}
+        disabled={!props.reviewer}
+        onValueChange={(next) => {
+          const picked = options.find((option) => option.value === next);
+          if (picked !== undefined) props.onPick(picked);
+        }}
+      >
+        <SelectTrigger
+          size="sm"
+          aria-label={SKILLS.definitions.agentStart.label}
+          className="max-w-full"
         >
-          <SelectTrigger
-            size="sm"
-            aria-label={SKILLS.definitions.madeHere.label}
-            className="max-w-full"
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent align="end">
-            {props.options.map(({ value, label }) => (
-              <SelectItem key={value} value={value}>
-                {label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </AdminOnly>
-    </span>
+          <SelectValue>
+            {options.find((option) => option.value === value)?.label}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent align="end" className="w-[min(90vw,24rem)]">
+          {options.map((option) => (
+            <SelectItem
+              key={option.value}
+              value={option.value}
+              textValue={option.label}
+            >
+              <span className="flex min-w-0 flex-col gap-0.5 py-1">
+                <span className="font-medium wrap-anywhere">
+                  {option.label}
+                </span>
+                <span className="text-ui-xs whitespace-normal text-muted-foreground">
+                  {option.description}
+                </span>
+              </span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </AdminOnly>
   );
 }
 
-function FromFollowedSelect(props: {
+/** What a skill that a followed repository adds starts on. */
+export function FollowedStartSelect(props: {
   readonly environmentId: string;
   readonly reviewer: boolean;
   readonly propose: boolean;
 }): ReactNode {
   const change = useNewSkillsChange(props.environmentId);
+  const { label } = SKILLS.definitions.followedStart;
   const saving = change.isPending ? change.variables.change : null;
   const propose = saving?.followedSkillsPropose ?? props.propose;
   return (
     <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
       {change.isPending ? <MutedAgentSpinner /> : null}
       <SkillModeSelect
+        look="boxed"
         value={propose ? "auto_update_proposing" : "auto_update"}
         options={NEW_FOLLOWED_SKILL_OPTIONS}
         disabled={false}
         memberReadOnly={!props.reviewer}
         pending={false}
-        ariaLabel={SKILLS.definitions.fromFollowed.label}
+        ariaLabel={label}
         onChange={(setting) =>
           change.mutate({
             change: {
@@ -240,7 +292,7 @@ function FromFollowedSelect(props: {
               createdIn: undefined,
               followedSkillsPropose: setting === "auto_update_proposing",
             },
-            setting: SKILLS.definitions.fromFollowed.label,
+            setting: label,
             value: skillModeLabel(setting),
           })
         }
@@ -321,16 +373,8 @@ function NewSkillsFolder(props: {
   };
 
   return (
-    <SettingsRow
-      row={SKILLS.definitions.newSkillsFolder}
-      status={
-        refused === null ? null : (
-          <p id={errorId} role="alert" className="text-destructive">
-            {refused}
-          </p>
-        )
-      }
-      controlSpansLine
+    <NestedSetting
+      label={SKILLS.definitions.newSkillsFolder.label}
       control={
         <span className="inline-flex max-w-full items-center gap-2 max-md:flex">
           {change.isPending ? <MutedAgentSpinner /> : null}
@@ -373,7 +417,13 @@ function NewSkillsFolder(props: {
           )}
         </span>
       }
-    />
+    >
+      {refused === null ? null : (
+        <p id={errorId} role="alert" className="text-destructive">
+          {refused}
+        </p>
+      )}
+    </NestedSetting>
   );
 }
 

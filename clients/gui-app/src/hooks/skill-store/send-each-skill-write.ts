@@ -1,0 +1,58 @@
+import {
+  pressEndedError,
+  sendOnPress,
+  writePressEnded,
+  type WritePress,
+} from "@/hooks/use-write-press";
+import { SupersededAuthEraError } from "@/lib/auth/auth-service";
+import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
+import { mapWithConcurrency } from "@/lib/map-with-concurrency";
+
+/**
+ * How many skills are written side by side. Each write locks its own skill,
+ * and they take turns only at raising the environment's revision, so more at
+ * once would mostly wait there.
+ */
+const WRITTEN_AT_ONCE = 6;
+
+/** What came of several writes sent with one press. `stale`: how many came too late, so that nothing was written. */
+export interface SentEach<Item> {
+  readonly done: readonly Item[];
+  readonly stale: number;
+  readonly failed: number;
+  readonly firstError: Error | null;
+}
+
+/** Sends a write for each item, so one that is refused leaves the others made. */
+export async function sendEachSkillWrite<Item>(
+  write: WritePress,
+  items: readonly Item[],
+  send: (item: Item) => Promise<"done" | "stale" | "failed">,
+): Promise<SentEach<Item>> {
+  const done: Item[] = [];
+  let stale = 0;
+  let failed = 0;
+  let firstError: Error | null = null;
+  await mapWithConcurrency(items, WRITTEN_AT_ONCE, async (item) => {
+    try {
+      const sent = await sendOnPress(write, "skills.write", null, () =>
+        send(item),
+      );
+      if (sent === "done") done.push(item);
+      else if (sent === "stale") stale += 1;
+      else failed += 1;
+    } catch (error) {
+      if (
+        error instanceof SupersededAuthEraError ||
+        error instanceof SettingsSaveSignInEndedError
+      )
+        throw error;
+      if (writePressEnded(write))
+        throw pressEndedError(write, "skills.write", null, error);
+      failed += 1;
+      if (firstError === null)
+        firstError = error instanceof Error ? error : new Error(String(error));
+    }
+  });
+  return { done, stale, failed, firstError };
+}

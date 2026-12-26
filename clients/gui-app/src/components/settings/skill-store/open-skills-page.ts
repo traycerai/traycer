@@ -92,7 +92,7 @@ export function openSkill(
 }
 
 /**
- * Opens an environment's Skills page on its Activity tab, as the bell's
+ * Opens an environment's Skills page on its History tab, as the bell's
  * changed-without-approval line does. The tab's opening marks it read.
  */
 export function openSkillActivity(environment: SkillsPickEnvironment): void {
