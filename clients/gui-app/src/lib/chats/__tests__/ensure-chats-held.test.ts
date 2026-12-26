@@ -17,6 +17,8 @@ import {
   type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
+import { queryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -64,6 +66,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   detach();
   session.dispose();
+  queryClient.clear();
   resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
   vi.useRealTimers();
@@ -331,6 +334,36 @@ describe("when a chat is read by id", () => {
     await ask("chat-1");
 
     expect(computer.asked()).toEqual([["chat-1"]]);
+  });
+});
+
+describe("a request of a read in the app's query client", () => {
+  const inComputerScope = { queryKey: hostQueryKeys.scope(LOOKUP_HOST_ID) };
+  const held = () => queryClient.getQueryCache().findAll(inComputerScope);
+
+  it("is one query while it is out, and is not kept", async () => {
+    const release = holdAnswers();
+    answerList();
+    await ask("chat-1");
+    expect(held()).toHaveLength(1);
+
+    await release(rowsAnswer({ absent: ["chat-1"] }));
+    await flush();
+
+    expect(held()).toEqual([]);
+  });
+
+  it("is aborted when its query is cancelled, and is asked again", async () => {
+    const sent = spyOnReads();
+    holdAnswers();
+    answerList();
+    await ask("chat-1");
+
+    await queryClient.cancelQueries(inComputerScope);
+
+    expect(sent.mock.calls[0][3]?.aborted).toBe(true);
+    await pastRetries();
+    expect(computer.asked()).toEqual([["chat-1"], ["chat-1"]]);
   });
 });
 

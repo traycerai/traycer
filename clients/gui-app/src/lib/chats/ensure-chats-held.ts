@@ -1,5 +1,8 @@
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { RequiredHostMethodVersion } from "@traycer-clients/shared/host-transport/host-messenger";
+import type {
+  RequiredHostMethodVersion,
+  ResponseOfMethod,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { jitteredBackoffFor } from "@traycer/protocol/host-transport/backoff";
 import {
@@ -15,6 +18,8 @@ import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import type { HostRpcRegistry } from "@/lib/host";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
+import { queryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
@@ -125,6 +130,7 @@ interface ChatLookupReader {
 }
 
 let settlementSeq = 0;
+let requestSeq = 0;
 
 const readersByStore = new WeakMap<
   OpenEpicStoreHandle["store"],
@@ -556,7 +562,7 @@ function pump(reader: ChatLookupReader): void {
     connections: reader.connections,
   };
   reader.inFlight = sent;
-  void readRows(state.epicId, sent).then((answer) => {
+  void readRows(reader.session, sent).then((answer) => {
     syncAuthority(reader, reader.session.store.getState());
     // Dropped meanwhile, for another viewer or with its sender.
     if (reader.inFlight !== sent) return;
@@ -591,9 +597,46 @@ function sendsForViewer(sender: ChatLookupSender): boolean {
   );
 }
 
+/**
+ * One request of a read. Its key is its own and its answer is not kept, since
+ * a later read of the same ids must ask again.
+ */
+function requestRows(
+  { store, hostId }: ChatLookupSession,
+  { ids, sender, abort }: SentBatch,
+): Promise<ResponseOfMethod<HostRpcRegistry, typeof METHOD>> {
+  requestSeq += 1;
+  const params = {
+    epicId: store.getState().epicId,
+    hasDocReplica: false,
+    knownRevision: null,
+    select: { kind: "ids" as const, ids: [...ids] },
+  };
+  const request = ({ signal }: { readonly signal: AbortSignal }) =>
+    sender.client.requestWithSignalRequiringHostMethodVersion(
+      METHOD,
+      params,
+      AbortSignal.any([signal, abort.signal]),
+      LOOKUP_FLOOR,
+    );
+  return queryClient.fetchQuery({
+    queryKey: [
+      ...hostQueryKeys.scope(hostId),
+      "operation",
+      "chat-lookup",
+      requestSeq,
+      METHOD,
+      params,
+    ],
+    queryFn: request,
+    retry: false,
+    gcTime: 0,
+  });
+}
+
 /** `null` for a read that failed or was dropped. */
 async function readRows(
-  epicId: string,
+  session: ChatLookupSession,
   sent: SentBatch,
 ): Promise<ChatRecordRowsAnswer | null> {
   const { signal } = sent.abort;
@@ -603,19 +646,10 @@ async function readRows(
     }
     if (signal.aborted) return null;
     try {
-      const response =
-        await sent.sender.client.requestWithSignalRequiringHostMethodVersion(
-          METHOD,
-          {
-            epicId,
-            hasDocReplica: false,
-            knownRevision: null,
-            select: { kind: "ids", ids: [...sent.ids] },
-          },
-          signal,
-          LOOKUP_FLOOR,
-        );
-      const answer = rowsAnswerForIds(sent.ids, response);
+      const answer = rowsAnswerForIds(
+        sent.ids,
+        await requestRows(session, sent),
+      );
       if (answer !== null) return answer;
     } catch (error) {
       if (lastingHostRefusal(error) !== null) return null;
