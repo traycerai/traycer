@@ -228,6 +228,23 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+/**
+ * Runs `run` once no surface is raised: at once, or when the one up now
+ * lowers, unless the returned stop ran first.
+ */
+export function onceNothingRaised(run: () => void): () => void {
+  if (current === null) {
+    run();
+    return () => undefined;
+  }
+  const stop = subscribe(() => {
+    if (current !== null) return;
+    stop();
+    run();
+  });
+  return stop;
+}
+
 function getPinnedRowKeys(): readonly string[] {
   return pinnedRowKeys;
 }

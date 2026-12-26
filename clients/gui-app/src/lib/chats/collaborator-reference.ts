@@ -6,8 +6,3 @@
 export function collaboratorReference(name: string | null): string {
   return name ?? "another collaborator";
 }
-
-/** That collaborator's machine: "<name>'s computer". */
-export function collaboratorComputer(name: string | null): string {
-  return `${collaboratorReference(name)}'s computer`;
-}

@@ -468,6 +468,16 @@ onBothLists("ending the call ($list)", ({ focused }) => {
     expect(order).toEqual(["mic.stop", "send", "end-route"]);
   });
 
+  it("stops the microphone at once when the app gives way to its no-computer screen", async () => {
+    await dialLive(CALL);
+
+    act(() => driver().end("unreachable"));
+
+    expect(order).toContain("mic.stop");
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
+  });
+
   it("does not send an open span that is only an end phrase", async () => {
     await dialLive(CALL);
     speak("Goodbye");
@@ -802,7 +812,7 @@ describe("the call's controls and lifetime", () => {
       close: (push: (event: Record<string, unknown>) => void) =>
         act(() => push({ type: "session.closed" })),
     },
-    { how: "End is pressed", close: () => act(() => driver().end()) },
+    { how: "End is pressed", close: () => act(() => driver().end("ended")) },
   ])(
     "stops the microphone and is over when $how while the answer is still being installed",
     async ({ close }) => {

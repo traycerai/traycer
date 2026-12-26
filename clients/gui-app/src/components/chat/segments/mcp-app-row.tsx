@@ -32,6 +32,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { quotedHostReference } from "@/lib/host/host-name";
 import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
+import { RaisedSurfaceCallControl } from "@/components/layout/voice/header-call-control";
 import { SandboxFrame } from "@/components/sandbox/sandbox-frame";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -577,17 +578,19 @@ function LiveMcpApp(props: LiveMcpAppProps) {
             {fullscreen ? (
               <div className="flex shrink-0 items-center gap-2 border-b border-canvas-border/70 px-3 py-1.5">
                 {label}
-                <Button
-                  ref={exitRef}
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="ms-auto"
-                  onClick={leaveFullscreen}
-                >
-                  <Minimize2 aria-hidden />
-                  Exit full screen
-                </Button>
+                <div className="ms-auto flex min-w-0 items-center gap-2">
+                  <RaisedSurfaceCallControl />
+                  <Button
+                    ref={exitRef}
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={leaveFullscreen}
+                  >
+                    <Minimize2 aria-hidden />
+                    Exit full screen
+                  </Button>
+                </div>
               </div>
             ) : (
               <>
@@ -731,9 +734,11 @@ function useFullscreenSurface(
         (surface.compareDocumentPosition(target) &
           Node.DOCUMENT_POSITION_PRECEDING) !==
         0;
+      // The title row's first control, which is a running call's when one is.
+      const first = surface.querySelector<HTMLElement>("button:enabled");
       (cameBack
         ? (surface.querySelector("iframe") ?? exitRef.current)
-        : exitRef.current
+        : (first ?? exitRef.current)
       )?.focus({ preventScroll: true });
     };
     document.addEventListener("focusin", onFocusIn);

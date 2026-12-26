@@ -108,6 +108,8 @@ export interface MobileLayoutReading extends MobileLayoutForm {
   readonly sidebarFits: boolean;
   /** Whether this screen starts with the sidebar open and keeps the choice. */
   readonly sidebarStartsOpen: boolean;
+  /** The shell's box after the safe-area insets, the width all of it is read from. */
+  readonly contentWidth: number;
 }
 
 /**
@@ -161,6 +163,7 @@ export function useMobileLayoutFormWhen(
     enabled ? readInitialCollapsed : readPhonePortraitServerSnapshot,
   );
   const docked = useDockedSidebarStore((state) => state.docked);
+  const sidebarWidth = useSideTabStripStore((state) => state.mobileWidthPx);
   const sidebarStartsOpen = mobileSidebarStartsOpen({ contentWidth, portrait });
   const form = resolveMobileLayoutForm({
     contentWidth,
@@ -168,11 +171,13 @@ export function useMobileLayoutFormWhen(
     portrait,
     sidebarOpen: sidebarStartsOpen ? !collapsed : docked,
     openTiles,
+    sidebarWidth,
   });
   return {
     ...form,
     sidebarFits: mobileSidebarFits({ contentWidth, portrait, openTiles }),
     sidebarStartsOpen,
+    contentWidth,
   };
 }
 
@@ -191,6 +196,7 @@ export function readMobileTwoTilesFit(): boolean {
       // An open sidebar that does not fit beside two tiles makes way for them.
       sidebarOpen: false,
       openTiles: 2,
+      sidebarWidth: useSideTabStripStore.getState().mobileWidthPx,
     }).tiles === 2
   );
 }

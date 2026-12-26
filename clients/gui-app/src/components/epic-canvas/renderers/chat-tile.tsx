@@ -92,6 +92,7 @@ import { RestoredComposerContext } from "@/components/chat/composer/restored-cha
 import type { BoundRestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
   boxSandboxOf,
+  sandboxLineTakesMove,
   UNREACHABLE_SANDBOX_COPY_NOTICE,
   footerReplacesBox,
   resolveChatSandbox,
@@ -126,6 +127,7 @@ import {
   useLiveChatSandboxState,
   type HostCopyOnScreen,
 } from "@/hooks/sandboxes/use-live-chat-sandbox-state";
+import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import { TaskSandboxEndDetails } from "@/components/hosts/task-sandbox-end-details";
 import { Button } from "@/components/ui/button";
 import { useBoundSandboxSend } from "@/hooks/sandboxes/use-bound-sandbox-send";
@@ -453,6 +455,7 @@ import {
 } from "@/stores/chats/rendered-messages";
 import { setupCardWindowsWithOwnedEvents } from "@/stores/chats/setup-card-rows";
 import { useAuthStore, type AuthProfile } from "@/stores/auth/auth-store";
+import { useKnownOwnedByViewer } from "@/hooks/chats/use-owned-by-viewer";
 import {
   useChatOwnerCopyFacts,
   useTeamEnvironmentOwnership,
@@ -818,7 +821,12 @@ import {
   publishedChatLockReason,
 } from "./published-chat-lock-reason";
 import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
-import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import { useEpicChatRecordHead } from "@/hooks/chats/use-epic-chat-record-head";
+import {
+  isUnlabelledCloudChat,
+  useListedChatTitleKind,
+  useListedCloudChat,
+} from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
@@ -858,7 +866,10 @@ import {
 } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
-import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  statedChatTitleKind,
+  type ChatTitleKind,
+} from "@/lib/bots-in-tasks/chat-title-kind";
 import { ThreadStartTileScope } from "@/components/courier/thread-start-tile-scope";
 
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
@@ -2186,18 +2197,16 @@ function LiveChatTile(props: ChatTileProps) {
 
   // The one line a sandbox's state says, in the composer's place once the
   // transcript is in and as the body before it.
+  const offerSource: ChatOfferSource = {
+    epicId,
+    tabId: viewTabId,
+    chatId: node.id,
+    sourceHostId: tabHostId,
+    sourceOwnerUserId: liveCloneOwner,
+  };
   const stateLine = chatSandboxStateLine(
     sandbox.line,
-    <SandboxEndActions
-      chat={{
-        epicId,
-        tabId: viewTabId,
-        chatId: node.id,
-        sourceHostId: tabHostId,
-        sourceOwnerUserId: liveCloneOwner,
-      }}
-      sandbox={sandboxState}
-    />,
+    <SandboxLineActions chat={offerSource} sandbox={sandboxState} />,
   );
 
   const hideCatchingUp = sandbox.line !== null || liveMoveActiveHere;
@@ -2234,7 +2243,11 @@ function LiveChatTile(props: ChatTileProps) {
             calmWait={drawnOpening ? "transcript" : "body"}
           />
         </ChatStateLineContext>
-        <ChatSandboxFooter line={sandbox.line} typingStarts={false} />
+        <ChatSandboxFooter
+          line={sandbox.line}
+          typingStarts={false}
+          changeHost={<ChatFooterChangeHost chat={offerSource} />}
+        />
       </div>
     );
   }
@@ -2449,6 +2462,7 @@ function useChatTileSandboxPresentation(input: {
     startAsked: start.asked,
   });
   const poolReadOnlyNotice = usePoolChatReadOnlyNotice({
+    handle,
     epicId,
     chatId: node.id,
     ownerUserId: clickedPoolOwner,
@@ -2525,7 +2539,57 @@ function useHostCopyOnScreen(
   return snapshotLoaded ? "dropped" : "none";
 }
 
+/** The kind the open stream states for its chat, `chat` until it states one. */
+function useStreamedChatTitleKind(
+  handle: ChatSessionStoreHandle | null,
+): ChatTitleKind {
+  return useSyncExternalStore(
+    useCallback(
+      (listener: () => void) =>
+        handle === null ? () => undefined : handle.store.subscribe(listener),
+      [handle],
+    ),
+    () => {
+      if (handle === null) return "chat";
+      const { kind } = effectiveChatRole(handle.store.getState());
+      return kind === "bot" || kind === "thread" || kind === "agent"
+        ? kind
+        : "chat";
+    },
+  );
+}
+
+/** The kind the notice names the chat by: as listed, else as its stream states. */
+function useNoticeChatTitleKind(
+  chat: {
+    readonly handle: ChatSessionStoreHandle | null;
+    readonly chatId: string;
+    readonly ownerUserId: string | undefined;
+    readonly ownerHostId: string;
+  },
+  listed: CloudChatSummaryV13 | null,
+): ChatTitleKind {
+  const listedKind = useListedChatTitleKind(
+    { ...chat, ownerUserId: chat.ownerUserId ?? null },
+    listed === null ? "chat" : statedChatTitleKind(listed),
+  );
+  const streamedKind = useStreamedChatTitleKind(chat.handle);
+  return listedKind === "chat" ? streamedKind : listedKind;
+}
+
+/**
+ * Whether the notice speaks even with no computer connected. The message box
+ * offers one by itself then, but a teammate's chat has no box.
+ */
+function speaksWithNoComputer(copyFacts: {
+  readonly ownedByViewer: boolean;
+  readonly environmentOwned: boolean;
+}): boolean {
+  return !copyFacts.ownedByViewer && !copyFacts.environmentOwned;
+}
+
 function usePoolChatReadOnlyNotice(input: {
+  readonly handle: ChatSessionStoreHandle | null;
   readonly epicId: string;
   readonly chatId: string;
   readonly ownerUserId: string | undefined;
@@ -2539,7 +2603,18 @@ function usePoolChatReadOnlyNotice(input: {
 }): string | null {
   const { epicId, ownerUserId, ownerHostId, ownerReachability, copyFacts } =
     input;
-  const chatKind = useChatTitleKind(input.chatId);
+  const listed = useListedCloudChat({
+    epicId,
+    ownerUserId: ownerUserId ?? null,
+    chatId: input.chatId,
+  });
+  const chatKind = useNoticeChatTitleKind(input, listed);
+  const recordHead = useEpicChatRecordHead(
+    epicId,
+    ownerUserId ?? null,
+    ownerHostId,
+    input.chatId,
+  );
   const appHostId = useServingPeerHostId();
   const ownerName = useCollaboratorDisplayName(
     ownerUserId === undefined ? "" : epicId,
@@ -2550,11 +2625,6 @@ function usePoolChatReadOnlyNotice(input: {
     ownerUserId === undefined ? null : ownerHostId,
     epicId,
   );
-  const unlabelled = useUnlabelledCloudChat({
-    epicId,
-    ownerUserId: ownerUserId ?? null,
-    chatId: input.chatId,
-  });
   const ownerReportsCurrent = useHostReportsCurrentTraycer(ownerHostId);
   if (ownerUserId === undefined) return null;
   if (input.ownerCannotOpen)
@@ -2563,11 +2633,12 @@ function usePoolChatReadOnlyNotice(input: {
       hostLabel: ownerLabel ?? "The host",
       chatKind,
     });
-  if (appHostId === POOL_HOST_ID) return null;
+  if (appHostId === POOL_HOST_ID && !speaksWithNoComputer(copyFacts))
+    return null;
   return publishedChatLockReason({
     ...copyFacts,
     ownerName,
-    unlabelled,
+    unlabelled: listed !== null && isUnlabelledCloudChat(listed),
     ownerReportsCurrent,
     ownerLabel: ownerLabel ?? "the host",
     ownerIsReachable: ownerReachability.status === "reachable",
@@ -2575,10 +2646,24 @@ function usePoolChatReadOnlyNotice(input: {
     ownerIsThisHost: appHostId === ownerHostId,
     unreadableCount: 0,
     fidelityNotice: null,
-    publishedAt: null,
+    // Each source can be ahead: the record is pushed, the list is re-read.
+    publishedAt: latestPublication(
+      recordHead?.publishedAt,
+      listed?.publishedAt,
+    ),
     refresh: { kind: "idle" },
     chatKind,
   });
+}
+
+/** The later of two publication times, or `null` when neither is known. */
+function latestPublication(
+  left: number | null | undefined,
+  right: number | null | undefined,
+): number | null {
+  if (left === null || left === undefined) return right ?? null;
+  if (right === null || right === undefined) return left;
+  return Math.max(left, right);
 }
 
 interface ChatDeadTileBannerContainerProps extends ChatOfferSource {
@@ -2687,7 +2772,7 @@ export function ChatDeadTileBannerContainer(
   }
   const stateLine = chatSandboxStateLine(
     sandbox.line,
-    <SandboxEndActions chat={props} sandbox={sandboxState} />,
+    <SandboxLineActions chat={props} sandbox={sandboxState} />,
   );
   // A copy says the same line, with these same actions, in its own place;
   // keep any recovery action or probe mounted standalone.
@@ -2732,19 +2817,70 @@ export function ChatDeadTileBannerContainer(
 }
 
 /**
- * What the line of a sandbox that ended or failed offers for the chat: Change
- * host. An ended one also has Details, and Clone for someone who cannot move
- * the chat, but in the assistant task, which holds one bot.
+ * Whether the viewer is known to be one who may move the chat: it is theirs,
+ * or a team's of theirs. The clone offer's own facts read as the viewer's
+ * until the owner is told apart.
  */
-export function SandboxEndActions(props: {
+function useMayMoveChat(
+  chat: ChatOfferSource,
+  ownerUserId: string | null,
+): boolean {
+  const owned = useKnownOwnedByViewer(ownerUserId, chat.chatId);
+  const ownership = useTeamEnvironmentOwnership(ownerUserId, chat.sourceHostId);
+  return owned || ownership === "team";
+}
+
+/** Change host in the footer line, for whoever may move the chat. */
+function ChatFooterChangeHost(props: {
+  readonly chat: ChatOfferSource;
+}): ReactNode {
+  const { sourceTitle, sourceOwnerUserId } = useChatCloneOffer(props.chat);
+  const moves = useMayMoveChat(props.chat, sourceOwnerUserId);
+  const openChangeHost = useOpenChangeHost();
+  if (!moves) return null;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={() =>
+        openChangeHost({
+          chat: props.chat,
+          name: sourceTitle,
+          pickedHostId: null,
+        })
+      }
+    >
+      Change host
+    </Button>
+  );
+}
+
+/**
+ * What a sandbox's line in the message box's place offers for the chat: Change
+ * host. A resting or ended one also has Details, and an ended one Clone for
+ * someone who cannot move the chat, but in the assistant task, which holds one
+ * bot.
+ */
+export function SandboxLineActions(props: {
   readonly chat: ChatOfferSource;
   readonly sandbox: ChatSandboxState;
 }): ReactNode {
   const ended = props.sandbox.kind === "destroyed" ? props.sandbox.ended : null;
-  const { offer, sourceTitle, ownedByViewer, environmentOwned } =
-    useChatCloneOffer(props.chat);
+  const resting =
+    props.sandbox.kind === "resting" ? props.sandbox.sandbox : null;
+  const {
+    offer,
+    sourceTitle,
+    sourceOwnerUserId,
+    ownedByViewer,
+    environmentOwned,
+  } = useChatCloneOffer(props.chat);
+  const mayMove = useMayMoveChat(props.chat, sourceOwnerUserId);
   const openChangeHost = useOpenChangeHost();
-  const moves = ownedByViewer || environmentOwned;
+  // An ended one offers Clone to everyone else, so an owner not yet told
+  // apart keeps the move there.
+  const moves = ended === null ? mayMove : ownedByViewer || environmentOwned;
   const clones = !useIsAssistantTask(props.chat.epicId);
   return (
     <>
@@ -2769,6 +2905,16 @@ export function SandboxEndActions(props: {
         </Button>
       ) : null}
       {ended === null ? null : <TaskSandboxEndDetails ended={ended} />}
+      {resting === null ? null : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => requestSandboxPage(resting.id, null)}
+        >
+          Details
+        </Button>
+      )}
     </>
   );
 }
@@ -3281,6 +3427,23 @@ function useIsTeamChat(
     owner.hostId,
   );
   return ownership === "team";
+}
+
+/** The chat this view shows, for a move or a clone from `sourceHostId`. */
+function sessionOfferSource(
+  props: ChatTileSessionViewProps,
+  sourceHostId: string,
+  sessionOwnerUserId: string | null,
+): ChatOfferSource {
+  return {
+    epicId: props.currentEpicId,
+    tabId: props.viewTabId,
+    chatId: props.node.id,
+    sourceHostId,
+    sourceOwnerUserId:
+      chatTileOwnerUserId(props) ?? sessionOwnerUserId ?? undefined,
+    publishedSourceListing: props.cloudChat ?? null,
+  };
 }
 
 /** Reads what a view of the chat opens on, as its list does when it mounts. */
@@ -4739,6 +4902,15 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
                     subagentView: subagentDockView,
                     access: view.lower.access,
                   })}
+                  changeHost={
+                    <ChatFooterChangeHost
+                      chat={sessionOfferSource(
+                        props,
+                        view.chatHostId,
+                        sessionOwnerUserId,
+                      )}
+                    />
+                  }
                 />
                 <ChatTileErrorNoticeToasts handle={view.handle} />
                 <ChatTileRestoreResultToasts handle={view.handle} />
@@ -8107,10 +8279,18 @@ function useChatTileSessionViewModel(
     epicId: currentEpicId,
     tabId: viewTabId,
     chatId: node.id,
-    sourceHostId: activeHostId,
+    sourceHostId: chatHostId,
     ownerUserId: sourceOwnerUserId,
     name: projectedChatTitle ?? state.chat?.title ?? node.name,
   });
+  // A sandbox's own session cannot allow the move while it sleeps or is out of
+  // reach: whoever may send there may move the chat. While it is on its way up
+  // or down nobody does, though its session may already be back.
+  const lineTakesMove = sandboxLineTakesMove(props.sandboxLine);
+  const movesPastSandbox =
+    lineTakesMove && (canParkMessage || ownerAnswer === true);
+  const movesLiveChat = canAct && (props.sandboxLine === null || lineTakesMove);
+  const picksHost = !inputClosed && (movesLiveChat || movesPastSandbox);
   const hostWorkspaceSelector = useMemo(
     () => (
       <HostWorkspaceSelector
@@ -8142,7 +8322,7 @@ function useChatTileSessionViewModel(
           missingWorktreePaths: effectiveMissingPaths,
           bindingResolved: state.snapshotLoaded || openingBinding !== null,
           onBindingCommitted: clearMissingPathsAfterBindingCommit,
-          onMoveToHost: canAct && !inputClosed ? moveToPickedHost : null,
+          onMoveToHost: picksHost ? moveToPickedHost : null,
           readOnly: inputClosed,
           folderless: assistantTask,
         }}
@@ -8167,7 +8347,7 @@ function useChatTileSessionViewModel(
       composerActiveTurnStatus,
       hasTurnActivity,
       clearMissingPathsAfterBindingCommit,
-      canAct,
+      picksHost,
       inputClosed,
       moveToPickedHost,
       viewTabId,
@@ -8188,6 +8368,7 @@ function useChatTileSessionViewModel(
     chat: { epicId: currentEpicId, chatId: node.id, hostId: chatHostId },
     overCopy,
     notVisible: chatRefusedToReader(state.fatalClose, accessVerdict),
+    onMoveToHost: canParkMessage && movesPastSandbox ? moveToPickedHost : null,
   });
   // Composer v3 cluster: host select + Workspace rail picker on the left, with
   // the context-usage leaf owning its trailing chip and optional full-width
