@@ -168,7 +168,7 @@ function PanelRows(props: GitlabPanelProps): ReactNode {
           </PanelRow>
         ))}
       </div>
-      <People bot={channel.bot} />
+      <People bot={channel.bot} locked={!editable} />
     </>
   );
 }
@@ -197,11 +197,15 @@ function Names(props: { readonly names: GitlabBot["names"] }): ReactNode {
 }
 
 /** Both parts draw nothing for someone who may not read them. */
-function People(props: { readonly bot: ConnectorBotKey }): ReactNode {
+function People(props: {
+  readonly bot: ConnectorBotKey;
+  readonly locked: boolean;
+}): ReactNode {
+  const { bot, locked } = props;
   return (
     <div className="flex min-w-0 flex-col border-t px-3.5 empty:hidden">
-      <BotServiceAudience bot={props.bot} provider="gitlab" />
-      <BotKnownPeople bot={props.bot} provider="gitlab" />
+      <BotServiceAudience bot={bot} provider="gitlab" locked={locked} />
+      <BotKnownPeople bot={bot} provider="gitlab" locked={locked} />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import type { ConnectorInUseItem } from "@traycer/protocol/environment/connector-in-use";
 
 /** What a service keeps in a bot, as far as its count goes. */
 interface CountedRule {
@@ -25,6 +26,17 @@ export function countBotRules(rules: readonly CountedRule[]): string {
 /** "1 thread", "2 threads". */
 export function countOf(n: number, noun: string): string {
   return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+/** What an archive or a delete of the bot leaves in Telegram. */
+export function staysInTelegram(
+  rules: readonly Pick<ConnectorInUseItem, "stays">[],
+): readonly string[] {
+  return rules.flatMap(({ stays }) =>
+    stays === undefined
+      ? []
+      : [`@${stays} stays in your Telegram until you delete it there.`],
+  );
 }
 
 const ruleNames = new Intl.ListFormat("en", { type: "conjunction" });

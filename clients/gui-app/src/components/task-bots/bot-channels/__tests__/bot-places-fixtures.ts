@@ -55,6 +55,8 @@ export interface PlacesState {
   places: ConnectorPlacesResponse | null;
   /** The "all" view's pages by cursor; the first is "root". */
   allPlaces: Readonly<Record<string, ConnectorPlacesResponse>>;
+  /** Holds the "all" view until it settles. */
+  allPlacesGate: Promise<void> | null;
   /** Fails each places.list with this. */
   placesFailure: BotConnectorSettingsFailure | null;
   /** Fails each places.update with this, storing nothing. */
@@ -66,6 +68,7 @@ export interface PlacesState {
 export const NO_PLACES: PlacesState = {
   places: null,
   allPlaces: {},
+  allPlacesGate: null,
   placesFailure: null,
   placeUpdateFailure: null,
   placeUpdateGate: null,
@@ -80,6 +83,14 @@ export function isPlacesRequest(
   request: BotConnectorSettingsRequest,
 ): request is PlacesRequest {
   return request.op === "places.list" || request.op === "places.update";
+}
+
+export function placesGateFor(
+  state: PlacesState,
+  request: PlacesRequest,
+): Promise<void> | null {
+  if (request.op === "places.update") return state.placeUpdateGate;
+  return request.query.view === "all" ? state.allPlacesGate : null;
 }
 
 export function answerPlaces(

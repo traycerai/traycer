@@ -138,6 +138,79 @@ describe("URL reduction", () => {
   it("cuts a relative request target at its query", () => {
     expect(reduceRequestTargetToPath("/v1/pay?token=abc")).toBe("/v1/pay");
   });
+
+  it("redacts a Telegram attach ticket segment while stripping the query string", () => {
+    expect(
+      reduceUrlToOriginAndPath(
+        "https://api.traycer.test/api/connector-bindings/telegram/ticket/ticket_0123456789-abcdef?retry=1",
+      ),
+    ).toBe(
+      "https://api.traycer.test/api/connector-bindings/telegram/ticket/<redacted>",
+    );
+  });
+});
+
+describe("Telegram attach ticket paths", () => {
+  it("redacts 16-64 character tickets under /telegram/ticket/, including trailing - or _, and is idempotent", () => {
+    const sixteen = "0123456789abcdef";
+    const sixtyFour = `${"a".repeat(62)}-_`;
+    const trailingHyphen =
+      "https://api.traycer.test/api/connector-bindings/telegram/ticket/ticket_0123456789-";
+    const trailingUnderscore =
+      "https://api.traycer.test/api/connector-bindings/telegram/ticket/ticket_0123456789_";
+
+    expect(redactSensitiveText(`/telegram/ticket/${sixteen}`)).toBe(
+      "/telegram/ticket/<redacted>",
+    );
+    expect(redactSensitiveText(`/telegram/ticket/${sixtyFour}`)).toBe(
+      "/telegram/ticket/<redacted>",
+    );
+    const once = redactSensitiveText(trailingHyphen);
+    expect(once).toBe(
+      "https://api.traycer.test/api/connector-bindings/telegram/ticket/<redacted>",
+    );
+    expect(redactSensitiveText(once)).toBe(once);
+    expect(redactSensitiveText(trailingUnderscore)).toBe(
+      "https://api.traycer.test/api/connector-bindings/telegram/ticket/<redacted>",
+    );
+  });
+
+  it("redacts /connect/telegram/ tickets in https:// and traycer:// URLs", () => {
+    expect(
+      redactSensitiveText(
+        "https://app.traycer.test/connect/telegram/ticket_0123456789-abcdef",
+      ),
+    ).toBe("https://app.traycer.test/connect/telegram/<redacted>");
+    expect(
+      redactSensitiveText(
+        "traycer://connect/telegram/ticket_0123456789_abcdef",
+      ),
+    ).toBe("traycer://connect/telegram/<redacted>");
+  });
+
+  it("redacts the ticket of a traycer:// address reduced to its null origin", () => {
+    const reduced = "null/telegram/<redacted>";
+    expect(
+      reduceUrlToOriginAndPath(
+        "traycer://connect/telegram/ticket_0123456789-abcdef",
+      ),
+    ).toBe(reduced);
+    expect(
+      redactSensitiveText("GET null/telegram/ticket_0123456789-abcdef failed"),
+    ).toBe(`GET ${reduced} failed`);
+  });
+
+  it("leaves segments shorter than 16 characters after /telegram/ticket/ untouched", () => {
+    const fifteen = "short_ticket_15";
+    expect(fifteen).toHaveLength(15);
+    expect(
+      redactSensitiveText(
+        `https://api.traycer.test/api/connector-bindings/telegram/ticket/${fifteen}`,
+      ),
+    ).toBe(
+      `https://api.traycer.test/api/connector-bindings/telegram/ticket/${fifteen}`,
+    );
+  });
 });
 
 describe("arbitrary-key stem classifier", () => {

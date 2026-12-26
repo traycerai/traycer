@@ -245,6 +245,24 @@ describe("a bot whose sandbox was removed", () => {
     expect(buttonNames(triggers)).toEqual([]);
   });
 
+  it("offers no Telegram tile for a bot that isn't there yet", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = createServer({
+      channels: [{ provider: "telegram", state: "not_connected" }],
+      descriptors: [],
+    });
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    await waitFor(() => {
+      expect(opsOf(server, "telegram.get")).toHaveLength(1);
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    expect(channels.textContent).toBe(REMOVED);
+    expect(buttonNames(channels)).toEqual([]);
+  });
+
   it("keeps the line once the last connection is removed, without writing to the bot's computer", async () => {
     taskHosts.view = listed(REMOVED_SANDBOX);
     host.methods.add("epic.setChatAppearance");
@@ -286,16 +304,12 @@ describe("a bot whose sandbox was removed", () => {
     expect(buttonNames(channels)).toEqual([
       "Slack",
       "Copy @triage-bot",
-      "Telegram",
-      "Copy @triage_bot",
+      "More for Telegram",
       "GitHub",
     ]);
 
     await user.click(
-      within(channels).getByRole("button", { name: "Telegram" }),
-    );
-    await user.click(
-      await screen.findByRole("switch", { name: "Direct messages" }),
+      within(channels).getByRole("switch", { name: "Telegram" }),
     );
     await waitFor(() =>
       expect(opsOf(server, "channels.update")).toHaveLength(1),
@@ -429,12 +443,14 @@ describe("a bot whose sandbox was removed", () => {
     openDialogAtTab(server, OWNER_ID, false, "channels");
 
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    await within(channels).findByRole("button", { name: "Telegram" });
+    await within(channels).findByRole("button", { name: "More for Telegram" });
     await waitFor(() =>
       expect(within(channels).queryByText("Slack")).toBeNull(),
     );
     expect(opsOf(server, "slack-app.get")).not.toHaveLength(0);
-    expect(within(channels).queryByRole("switch")).toBeNull();
+    expect(
+      within(channels).queryByRole("switch", { name: "Slack" }),
+    ).toBeNull();
   });
 
   it("leaves out a service that is off", async () => {
@@ -447,13 +463,13 @@ describe("a bot whose sandbox was removed", () => {
     openDialogAtTab(server, OWNER_ID, false, "channels");
 
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    await within(channels).findByRole("button", { name: "Telegram" });
+    await within(channels).findByRole("button", { name: "More for Telegram" });
     await waitFor(() => expect(dialogState.queryClient.isFetching()).toBe(0));
-    expect(buttonNames(channels)).toEqual(["Telegram", "Copy @triage_bot"]);
-    expect(within(channels).queryByRole("switch")).toBeNull();
+    expect(buttonNames(channels)).toEqual(["More for Telegram"]);
+    expect(within(channels).getAllByRole("switch")).toHaveLength(1);
   });
 
-  it("leaves out Telegram when it is off", async () => {
+  it("keeps Telegram that is off, to be removed, with no switch", async () => {
     taskHosts.view = listed(REMOVED_SANDBOX);
     openDialogAtTab(
       createServer({
@@ -465,10 +481,10 @@ describe("a bot whose sandbox was removed", () => {
     );
 
     const channels = screen.getByRole("tabpanel", { name: "Channels" });
-    await within(channels).findByRole("button", { name: "Slack" });
-    expect(within(channels).queryByRole("button", { name: "Telegram" })).toBe(
-      null,
-    );
+    await within(channels).findByRole("button", { name: "More for Telegram" });
+    expect(
+      within(channels).queryByRole("switch", { name: "Telegram" }),
+    ).toBeNull();
   });
 
   it("removes a webhook, and offers no new one", async () => {
@@ -538,15 +554,16 @@ describe("a bot whose sandbox was removed", () => {
     ],
   ])("changes nothing when %s", async (_name, view) => {
     taskHosts.view = view;
-    openDialogAtTab(
-      serverOf(NOT_FOUND, NOT_FOUND),
-      OWNER_ID,
-      false,
-      "channels",
-    );
+    const server = serverOf(NOT_FOUND, NOT_FOUND);
+    openDialogAtTab(server, OWNER_ID, false, "channels");
 
-    await screen.findByText("Couldn't load Channels.");
-    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    await waitFor(() => {
+      expect(opsOf(server, "channels.list")).not.toHaveLength(0);
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+    expect(channels.textContent).toBe("");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(showTriggers().textContent).toBe("Event triggers");
     expect(screen.queryByText(REMOVED)).toBeNull();
   });
@@ -577,6 +594,34 @@ describe("a bot whose sandbox was removed", () => {
     },
   );
 
+  it("shows Telegram's load failure and Retry when mentions fail with not_found", async () => {
+    taskHosts.view = listed(REMOVED_SANDBOX);
+    const server = createServer({
+      channels: [{ provider: "telegram", state: "not_connected" }],
+      descriptors: [GITHUB_DESCRIPTOR],
+      mentionsFailure: NOT_FOUND,
+      telegramReadFailure: UNAVAILABLE,
+    });
+    openDialogAtTab(server, OWNER_ID, false, "channels");
+
+    const channels = screen.getByRole("tabpanel", { name: "Channels" });
+    const retry = await within(channels).findByRole("button", {
+      name: "Retry",
+    });
+    expect(channels.textContent).toContain(REMOVED);
+    expect(channels.textContent).toContain("Couldn't load Channels.");
+
+    const user = userEvent.setup();
+    const readsBefore = opsOf(server, "telegram.get").length;
+    server.state.telegramReadFailure = null;
+    await user.click(retry);
+
+    await waitFor(() => {
+      expect(opsOf(server, "telegram.get").length).toBeGreaterThan(readsBefore);
+      expect(channels.textContent).not.toContain("Couldn't load Channels.");
+    });
+  });
+
   it("keeps the line and offers nothing when a refresh fails", async () => {
     taskHosts.view = listed(REMOVED_SANDBOX);
     const server = connectedServer();
@@ -593,8 +638,7 @@ describe("a bot whose sandbox was removed", () => {
       "Retry",
       "Slack",
       "Copy @triage-bot",
-      "Telegram",
-      "Copy @triage_bot",
+      "More for Telegram",
     ]);
     const triggers = showTriggers();
     expect(triggers.textContent).toContain(REMOVED);

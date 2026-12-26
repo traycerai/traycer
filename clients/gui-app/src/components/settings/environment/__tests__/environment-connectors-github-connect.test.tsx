@@ -61,6 +61,7 @@ import {
   githubAccount,
   githubRow,
   githubSelection,
+  pageReadsUnderWay,
 } from "./environment-connectors-support";
 import {
   LAUNCH_PATH,
@@ -650,7 +651,7 @@ describe("an account line's Reconnect", () => {
 
     await settled(harness);
     fireEvent.focus(window);
-    expect(harness.queryClient.isFetching()).toBe(0);
+    expect(pageReadsUnderWay(harness)).toBe(0);
   });
 
   it.each([
@@ -691,7 +692,7 @@ describe("an account line's Reconnect", () => {
       expectReady();
 
       fireEvent.focus(window);
-      expect(harness.queryClient.isFetching()).toBe(0);
+      expect(pageReadsUnderWay(harness)).toBe(0);
     },
   );
 

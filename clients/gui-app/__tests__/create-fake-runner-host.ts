@@ -401,6 +401,7 @@ export function createFakeRunnerHost(
     connectorReturnStore: null,
     onConnectorReturn: () => ({ dispose: () => undefined }),
     onConnectorLink: () => ({ dispose: () => undefined }),
+    onConnectorAppLink: () => ({ dispose: () => undefined }),
     deviceFlow: { start: () => Promise.resolve(null) },
     secureStorage: {
       get: () => Promise.resolve(null),

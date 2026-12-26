@@ -120,7 +120,7 @@ function BindingWords(props: {
 }
 
 function TelegramWords({ bot, item }: ItemProps): ReactNode {
-  const channels = useBotChannelsQuery(bot, false);
+  const channels = useBotChannelsQuery(bot);
   if (awaitsBotRules(channels)) return <AwaitedLine />;
   const handle = channels.data
     ?.flatMap((channel) =>

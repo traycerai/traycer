@@ -318,6 +318,7 @@ function DiscordRowEnd(props: DiscordRowProps): ReactNode {
               ? `@${row.name}`
               : `@${row.name} · ${row.server}`
           }
+          setButton={undefined}
           actions={[
             {
               icon: null,
@@ -360,7 +361,7 @@ function DiscordRowEnd(props: DiscordRowProps): ReactNode {
         title={`Remove ${botName} from Discord?`}
         description={`It stops answering in ${row.server ?? "Discord"}. Its messages there stay. Where people wrote its name, Discord shows @unknown-role.`}
         cascadeSummary={null}
-        blockedReason={null}
+        blockedReason={removeLocked ? "" : null}
         actionLabel="Remove"
         isPending={row.busy}
         onConfirm={() => void row.remove().then(() => setAsking(false))}

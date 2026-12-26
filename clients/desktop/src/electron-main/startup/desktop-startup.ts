@@ -40,12 +40,14 @@ import {
   findJumplistCommandInArgv,
   registerJumplistCommandHandling,
 } from "../app/jumplist-commands";
+import { ConnectorAppLinkInbox } from "../ipc/connector-app-link-ipc";
 import { ConnectorLinkInbox } from "../ipc/connector-link-ipc";
 import { ConnectorReturnInbox } from "../ipc/connector-return-ipc";
 import { WebhookLinkInbox } from "../ipc/webhook-link-ipc";
 import { webhookLinkPressStorage } from "../app/webhook-link-presses";
+import type { WindowLink } from "@traycer-clients/shared/platform/app-link";
 import { WebhookLinkPresses } from "@traycer-clients/shared/platform/webhook-link";
-import { registerDeepLinkHandling, type AppLink } from "../auth/deep-link";
+import { registerDeepLinkHandling } from "../auth/deep-link";
 import { createMainWindow, loadMainWindow } from "../windows/window-factory";
 import {
   DesktopTrayController,
@@ -406,6 +408,7 @@ export async function runDesktopStartup(): Promise<void> {
 
 interface BootState {
   readonly connectorReturns: ConnectorReturnInbox;
+  readonly connectorAppLinks: ConnectorAppLinkInbox;
   readonly connectorLinks: ConnectorLinkInbox;
   readonly webhookLinks: WebhookLinkInbox;
   readonly sandboxArtifacts: SandboxArtifactServer;
@@ -415,8 +418,8 @@ interface BootState {
   // a payload-free nudge, so repeated cold-start arrivals collapse.
   pendingAuthReturnSignal: boolean;
   /** The newest link that arrived before `openAppLink` was set. */
-  pendingAppLink: AppLink | null;
-  openAppLink: ((link: AppLink) => void) | null;
+  pendingAppLink: WindowLink | null;
+  openAppLink: ((link: WindowLink) => void) | null;
   bridge: RunnerIpcBridge | null;
 }
 
@@ -501,6 +504,7 @@ async function runTestStartupPhases(
     ),
     config: testHooks.config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorAppLinks: new ConnectorAppLinkInbox(),
     connectorLinks: new ConnectorLinkInbox(),
     webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
@@ -529,6 +533,7 @@ async function runProductionStartupPhases(): Promise<DeferredStartupPlan> {
     ),
     config,
     connectorReturns: new ConnectorReturnInbox(),
+    connectorAppLinks: new ConnectorAppLinkInbox(),
     connectorLinks: new ConnectorLinkInbox(),
     webhookLinks: new WebhookLinkInbox(),
     pendingAuthReturnSignal: false,
@@ -704,7 +709,9 @@ export function runPreReady(state: BootState): void {
     (delivery) => state.connectorReturns.receive(delivery),
     (link) => state.connectorLinks.receive(link),
     (link) => {
-      if (state.openAppLink === null) state.pendingAppLink = link;
+      if (link.kind !== "chatLink" && link.kind !== "connectorLink")
+        state.connectorAppLinks.receive(link);
+      else if (state.openAppLink === null) state.pendingAppLink = link;
       else state.openAppLink(link);
     },
     (link, live) => state.webhookLinks.receive(link, live),
@@ -2034,15 +2041,19 @@ function wireAppLifecycle(
     }
   };
   const { bridge, windowRegistry } = services;
-  state.connectorReturns.install(bridge, windowRegistry, reopenWindow);
-  state.connectorLinks.install(bridge, windowRegistry, reopenWindow);
+  for (const inbox of [
+    state.connectorReturns,
+    state.connectorAppLinks,
+    state.connectorLinks,
+  ])
+    inbox.install(bridge, windowRegistry, reopenWindow);
   state.webhookLinks.install(
     bridge,
     windowRegistry,
     reopenWindow,
     new WebhookLinkPresses(webhookLinkPressStorage()),
   );
-  const openAppLink = (link: AppLink): void => {
+  const openAppLink = (link: WindowLink): void => {
     bridge.deliverAppLink(link);
     if (windowRegistry.windowIdsByRecency().length === 0) {
       reopenWindow();

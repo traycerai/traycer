@@ -10,7 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LinkLoginDeepLinkDelivery } from "@traycer-clients/shared/platform/runner-host";
-import { MobileChatLinks } from "../src/chat-links";
+import { MobileAppLinks } from "../src/app-links";
 import { MobileConnectorLinks } from "../src/connector-links";
 import { MobileConnectorReturns } from "../src/connector-returns";
 import { MobileWebhookLinks } from "../src/webhook-links";
@@ -113,6 +113,53 @@ afterEach(() => {
 });
 
 describe("MobileLinkLoginDeepLinks", () => {
+  it("hands a place the website opens to its own listener, not to the sign-in input", async () => {
+    window.localStorage.clear();
+    const url = `${CONNECTOR_RETURN_SCHEME}://connect/telegram/ticket_0123456789-abcdef`;
+    const app = fakeApp(url);
+    const appLinks = new MobileAppLinks(CONNECTOR_RETURN_SCHEME, vi.fn());
+    const offer = vi.spyOn(appLinks, "offer");
+    const receiveLink = vi.fn();
+    appLinks.onConnectorAppLink(receiveLink);
+    const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+    const receiveCode = vi.fn();
+    deepLinks.onLinkLoginCode(receiveCode);
+
+    deepLinks.start([appLinks]);
+    await app.launchRead;
+    app.open(url);
+
+    // The launch read is marked as one; a press while running is not.
+    expect(offer.mock.calls).toEqual([
+      [url, "launch"],
+      [url, "open"],
+    ]);
+    expect(receiveLink).toHaveBeenCalledWith({
+      kind: "telegram-ticket",
+      ticket: "ticket_0123456789-abcdef",
+    });
+    expect(receiveCode).not.toHaveBeenCalled();
+  });
+
+  it("keeps a connector return away from the places the website opens", async () => {
+    const app = fakeApp(undefined);
+    const returns = new MobileConnectorReturns(CONNECTOR_RETURN_CONFIG);
+    const offer = vi.spyOn(returns, "offer");
+    const openLink = vi.fn();
+    const receiveLink = vi.fn();
+    const appLinks = new MobileAppLinks(CONNECTOR_RETURN_SCHEME, openLink);
+    appLinks.onConnectorAppLink(receiveLink);
+    const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
+    deepLinks.start([appLinks, returns]);
+    await app.launchRead;
+
+    app.open(connectorReturnUrl(0x35));
+
+    expect(offer).toHaveReturnedWith(true);
+    expect(openLink).not.toHaveBeenCalled();
+    expect(receiveLink).not.toHaveBeenCalled();
+  });
+
   it("replays a cold-start launch URL to a subscriber that arrives later", async () => {
     const app = fakeApp(PAYLOAD);
     const deepLinks = new MobileLinkLoginDeepLinks(app.plugin);
@@ -663,7 +710,7 @@ describe("MobileLinkLoginDeepLinks", () => {
         returns,
         links,
         webhookLinks,
-        new MobileChatLinks(CONNECTOR_RETURN_SCHEME, chatHandler),
+        new MobileAppLinks(CONNECTOR_RETURN_SCHEME, chatHandler),
       ]);
       await app.launchRead;
       app.open(`${CONNECTOR_RETURN_SCHEME}://settings/connectors/slack`);

@@ -1039,8 +1039,9 @@ and whether it arrived), `connectorLine` (a quiet line, such as a changed
 listening level) and `answersEvent` (the outside message the call answers); a
 text or question block may carry `answersEvent` too. An external message may
 carry its `place`, a `note` of what happened there, the `event` a trigger
-brought, `ended`, and its `writer` (what the server and the bot's team say
-about the person who wrote it). A request stamp may carry `change`,
+brought, `ended`, its `writer` (what the server and the bot's team say about
+the person who wrote it), and `before` (what was written there before it, which
+the bot reads and no row draws). A request stamp may carry `change`,
 `listening` and `answersEvent`, a settlement `byName` and `byUserId`, a
 connector proposal `channel` (with the Discord `server` it asks for) or
 `place`, and a trigger proposal `to` and `heldBecause`.

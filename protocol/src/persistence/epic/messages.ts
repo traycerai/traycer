@@ -391,6 +391,12 @@ export const externalUserMessageSchema = lazySchema(() =>
   z.object({
     kind: z.literal("external"),
     content: jsonContentSchema,
+    /**
+     * What was written in the place before this message, oldest first and each
+     * under its writer's name. The bot reads it with the message; no row draws
+     * it. Absent: nothing came with it.
+     */
+    before: z.string().min(1).max(65_536).optional().catch(undefined),
     sender: z.object({
       displayName: z.string().nullable(),
       provider: z.string().min(1),

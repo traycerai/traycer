@@ -1,13 +1,6 @@
 import type { ReactNode } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import {
-  BotConnectorSettingsClientContext,
-  type BotConnectorSettingsClient,
-} from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import type {
   EnvironmentConnectorsResponse,
@@ -16,6 +9,9 @@ import type {
 import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
+import type { RenderProposalRequest } from "@/components/chat/segments/request-shell";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   recordNegotiatedHostMethods,
@@ -134,13 +130,6 @@ interface LiveHarness {
     environmentId: string,
     nth: number,
   ) => Response | Promise<Response> | undefined;
-  /** The bot whose chat holds the card, and its settings server; null is a worker chat. */
-  botChat: {
-    readonly bot: ConnectorBotKey;
-    readonly client: BotConnectorSettingsClient;
-  } | null;
-  /** The open task around the card. */
-  task: OpenEpicStoreHandle | null;
 }
 
 /** The state a test file assigns, one object so importers can write it. */
@@ -150,8 +139,6 @@ export const harness: LiveHarness = {
   transport: null,
   servicesCalls: [],
   servicesRoute: () => undefined,
-  botChat: null,
-  task: null,
 };
 
 let previousAuth: AuthSnapshot | null = null;
@@ -167,8 +154,6 @@ export function installLiveHarness(): void {
     releaseRegistration();
     harness.servicesCalls = [];
     harness.servicesRoute = () => undefined;
-    harness.botChat = null;
-    harness.task = null;
     const state = useAuthStore.getState();
     previousAuth = {
       status: state.status,
@@ -338,6 +323,14 @@ export function renderLive(props: {
   readonly focusedSegment?: ToolSegment;
   /** Mounts the signed-in app's own Connect runtime over this runner. */
   readonly runner?: IRunnerHost;
+  /** The bot whose conversation this is; absent is a chat without one. */
+  readonly bot?: ConnectorBotKey;
+  readonly dismissed?: boolean;
+  readonly place?: ConnectorProposalStamp["place"];
+  /** Draws the card as a bot's conversation does. */
+  readonly renderRequest?: RenderProposalRequest;
+  /** Providers a card needs beyond the harness's own. */
+  readonly around?: (tree: ReactNode) => ReactNode;
 }): LiveRender {
   if (harness.runtime === null) throw new Error("auth runtime was not started");
   const client = new QueryClient({
@@ -360,7 +353,7 @@ export function renderLive(props: {
   const shown = {
     primary: true,
     primaryBlockId: props.blockId ?? BLOCK_ID,
-    primaryDismissed: false,
+    primaryDismissed: props.dismissed ?? false,
     viewer: props.viewer ?? false,
     canEdit: props.canEdit ?? true,
   };
@@ -377,9 +370,11 @@ export function renderLive(props: {
       blockId={blockId}
       catalogueId={catalogueId ?? CATALOGUE_ID}
       dismissed={dismissed}
+      place={props.place}
       environmentResolver={props.environmentResolver}
       connect={props.connect}
       dismiss={props.dismiss}
+      renderRequest={props.renderRequest}
     />
   );
   const primaryProposal = (): ReactNode =>
@@ -419,78 +414,74 @@ export function renderLive(props: {
     <QueryClientProvider client={client}>
       <RunnerHostScope runner={props.runner}>
         <OwnEnvironmentAuthProvider binding={holder.binding}>
-          <BotConnectorSettingsClientContext
-            value={harness.botChat?.client ?? null}
+          <TriggerProposalProvider
+            bot={props.bot ?? null}
+            hostId={HOST_ID}
+            canEdit={shown.canEdit}
+            canWrite={props.canWrite ?? shown.canEdit}
+            canDismissConnect={props.canDismissConnect ?? shown.canEdit}
           >
-            <TriggerProposalProvider
-              bot={harness.botChat?.bot ?? null}
-              hostId={HOST_ID}
-              canEdit={shown.canEdit}
-              canWrite={props.canWrite ?? shown.canEdit}
-              canDismissConnect={props.canDismissConnect ?? shown.canEdit}
-            >
-              <EpicSessionContext value={harness.task}>
-                <ChatViewerContext value={shown.viewer}>
-                  <ChatTileSessionContext value={chatSession}>
-                    <TranscriptHost chatId={CHAT_ID} hostId={hostHolder.hostId}>
-                      {props.runner === undefined ? null : (
-                        <UnifiedConnectorConnectMount />
+            <ChatViewerContext value={shown.viewer}>
+              <ChatTileSessionContext value={chatSession}>
+                <TranscriptHost chatId={CHAT_ID} hostId={hostHolder.hostId}>
+                  {props.runner === undefined ? null : (
+                    <UnifiedConnectorConnectMount />
+                  )}
+                  {shown.primary ? primaryProposal() : null}
+                  {props.peerBlockId === undefined
+                    ? null
+                    : proposal(
+                        props.peerBlockId,
+                        props.peerCatalogueId ?? props.catalogueId,
+                        false,
                       )}
-                      {shown.primary ? primaryProposal() : null}
-                      {props.peerBlockId === undefined
-                        ? null
-                        : proposal(
-                            props.peerBlockId,
-                            props.peerCatalogueId ?? props.catalogueId,
-                            false,
-                          )}
-                    </TranscriptHost>
-                  </ChatTileSessionContext>
-                </ChatViewerContext>
-              </EpicSessionContext>
-            </TriggerProposalProvider>
-          </BotConnectorSettingsClientContext>
+                </TranscriptHost>
+              </ChatTileSessionContext>
+            </ChatViewerContext>
+          </TriggerProposalProvider>
         </OwnEnvironmentAuthProvider>
       </RunnerHostScope>
     </QueryClientProvider>
   );
-  const rendered = render(tree());
+  const whole = (): ReactNode =>
+    props.around === undefined ? tree() : props.around(tree());
+  const rendered = render(whole());
   return {
     queryClient: client,
     rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void {
       holder.binding = binding;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     moveHost(hostId: string): void {
       hostHolder.hostId = hostId;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     dismissPrimary(): void {
       shown.primaryDismissed = true;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     makeViewer(): void {
       shown.viewer = true;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     makeNonEditor(): void {
       shown.canEdit = false;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     replacePrimaryBlock(blockId: string): void {
       shown.primaryBlockId = blockId;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     unmount(): void {
       rendered.unmount();
     },
     unmountPrimary(): void {
       shown.primary = false;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
     mountPrimary(): void {
       shown.primary = true;
-      rendered.rerender(tree());
+      rendered.rerender(whole());
     },
   };
 }

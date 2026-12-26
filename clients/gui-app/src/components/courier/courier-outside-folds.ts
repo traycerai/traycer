@@ -1,4 +1,5 @@
 import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
+import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import {
   drawsExternalEvent,
@@ -678,8 +679,16 @@ function waitsForPerson(segment: MessageSegment): boolean {
     (webhook !== undefined && webhookAsksPerson(webhook)) ||
     triggerProposal?.dismissed === false ||
     deferredTriggerProposal?.state === "waiting" ||
-    (connectorProposal?.dismissed === false &&
-      connectorProposal.channel?.state !== "added")
+    (connectorProposal !== undefined && connectorAsksPerson(connectorProposal))
+  );
+}
+
+/** Whether a service, or a place in one, is still to be added by the person. */
+function connectorAsksPerson(proposal: ConnectorProposalStamp): boolean {
+  return (
+    !proposal.dismissed &&
+    proposal.channel?.state !== "added" &&
+    proposal.place?.state !== "added"
   );
 }
 

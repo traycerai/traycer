@@ -72,6 +72,9 @@ vi.mock("@/components/layout/bridges/visible-screen-publisher", () => ({
 vi.mock("@/components/layout/bridges/connector-link-bridge", () => ({
   ConnectorLinkBridge: () => null,
 }));
+vi.mock("@/components/connector-app-link-host", () => ({
+  ConnectorAppLinkHost: () => null,
+}));
 vi.mock("@/hooks/notifications/use-app-icon-badge", () => ({
   useAppIconBadge: () => undefined,
 }));

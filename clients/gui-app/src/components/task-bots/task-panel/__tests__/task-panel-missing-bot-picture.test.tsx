@@ -5,6 +5,7 @@ import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-pict
 import {
   DISABLED_SLACK,
   ENABLED_SLACK,
+  ENABLED_TELEGRAM,
   NOT_CONNECTED_SLACK,
   STAMP,
   createServer,
@@ -119,6 +120,7 @@ describe("the picture of a bot that has none stored", () => {
     });
     expect(opsSent(server)).toEqual([
       "picture.get",
+      "channels.list",
       "picture.stage",
       "picture.update",
     ]);
@@ -135,7 +137,7 @@ describe("the picture of a bot that has none stored", () => {
     ]);
     showAgain(mounted);
     await settle();
-    expect(opsSent(server)).toHaveLength(3);
+    expect(opsSent(server)).toHaveLength(4);
   });
 
   it("is sent where the shell has no Web Locks", async () => {
@@ -212,6 +214,17 @@ describe("the picture of a bot that has none stored", () => {
     expect(server.state.picture.source).toBe(await botPictureSourceOf(LOOK));
   });
 
+  it.each([
+    ["only in Telegram", NOT_CONNECTED_SLACK],
+    ["in Telegram too", ENABLED_SLACK],
+  ])("is not sent for a bot that is %s", async (_name, slack) => {
+    const server = createServer({ channels: [slack, ENABLED_TELEGRAM] });
+    mountPanel(server);
+
+    await settle();
+    expect(opsSent(server)).toEqual(["picture.get", "channels.list"]);
+  });
+
   it("asks a server without the picture routes once", async () => {
     const server = createServer({ channels: [ENABLED_SLACK] });
     withoutPictureRoutes(server);
@@ -235,7 +248,11 @@ describe("the picture of a bot that has none stored", () => {
     showAgain(mounted);
 
     await settle();
-    expect(opsSent(server)).toEqual(["picture.get", "picture.stage"]);
+    expect(opsSent(server)).toEqual([
+      "picture.get",
+      "channels.list",
+      "picture.stage",
+    ]);
   });
 
   it("asks nothing while the person's role on the task is not known", async () => {
@@ -279,6 +296,7 @@ describe("the picture of a bot that has none stored", () => {
     });
     await settle();
     expect(opsSent(server).filter((op) => op !== "picture.get")).toEqual([
+      "channels.list",
       "picture.stage",
       "picture.update",
     ]);

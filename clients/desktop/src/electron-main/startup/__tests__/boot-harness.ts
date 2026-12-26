@@ -1,9 +1,9 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import type { AppLink } from "@traycer-clients/shared/platform/app-link";
 import type { ConnectorLink } from "@traycer-clients/shared/platform/connector-link";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
-import type { AppLink } from "../../auth/deep-link";
 import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-lifecycle-types";
 import type { DesktopStateAdmission } from "../../../ipc-contracts/desktop-state-types";
 import { FakeRenderer, type BootWindow } from "./boot-fixtures";

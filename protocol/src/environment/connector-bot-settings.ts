@@ -505,22 +505,6 @@ export const CONNECTOR_NOT_CONNECTED = "CONNECTOR_NOT_CONNECTED";
 export const CONNECTOR_BOT_SETTINGS_STALE = "CONNECTOR_BOT_SETTINGS_STALE";
 export const CONNECTOR_BINDING_STALE = "CONNECTOR_BINDING_STALE";
 
-/**
- * `POST /api/connector-bindings/channels/telegram/claim` answers the link
- * that asks Telegram to make this bot its own Telegram bot; the person
- * confirms in Telegram. Only a Telegram link is followed.
- */
-export const botTelegramClaimAnswerSchema = lazySchema(() =>
-  z.strictObject({
-    url: z.url({ protocol: /^https$/, hostname: /^t\.me$/ }).max(2_048),
-  }),
-);
-export const botTelegramClaimAnswerReaderSchema = lazySchema(() =>
-  z.object({
-    url: botTelegramClaimAnswerSchema.shape.url,
-  }),
-);
-
 /** The value at which a count stops: this many or more. */
 export const CONNECTOR_COUNT_LIMIT = 1_000;
 /** The most scopes one read may ask about. */

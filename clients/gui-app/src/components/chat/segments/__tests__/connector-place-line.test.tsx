@@ -70,6 +70,15 @@ describe("ConnectorPlaceLine", () => {
       words: "#sentry-alerts → Untitled worker",
     },
     {
+      what: "a Telegram group",
+      line: {
+        ...LINE,
+        provider: "telegram",
+        place: { id: "-1001", name: "Launch team", kind: "group" as const },
+      },
+      words: "Launch team › Sentry triage",
+    },
+    {
       what: "a channel the bot reads all of itself",
       line: { ...LINE, provider: "discord", receiver: null },
       words: "Mentions, all of #sentry-alerts",
