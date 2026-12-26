@@ -11,8 +11,8 @@ import {
   courierItemTime,
   courierLineOpensRun,
   courierLocalDay,
+  courierReplyTime,
   courierRowTime,
-  courierSegmentTime,
   laterTime,
   type CourierDayWalk,
 } from "@/components/courier/courier-transcript-projection";
@@ -515,11 +515,8 @@ function walkTurn(
       courierSegmentKey(message.id, segment.id),
       at,
     );
-    markUnread(
-      walk.unseen,
-      { rowKey, at: courierSegmentTime(segment) ?? at },
-      marks,
-    );
+    const sentAt = courierReplyTime(segment, message);
+    if (sentAt !== null) markUnread(walk.unseen, { rowKey, at: sentAt }, marks);
   }
   run.messageId = message.id;
   run.running = message.runState !== null;

@@ -1,5 +1,6 @@
 import {
   isRecoveryReply,
+  isReplyBubble,
   isReplySend,
 } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { replaceEqualDeep } from "@tanstack/react-query";
@@ -1585,6 +1586,19 @@ const personSends = new WeakSet<MessageSegment>();
  */
 export function isCourierPersonSend(segment: MessageSegment): boolean {
   return personSends.has(segment);
+}
+
+/**
+ * A reply to the person uses its send time even when the displayed clock
+ * has moved on. Posts and unsent words are visible but carry no unread mark.
+ */
+export function courierReplyTime(
+  segment: MessageSegment,
+  row: ChatMessage,
+): number | null {
+  if (segment.kind !== "text" || !isReplyBubble(segment)) return null;
+  if (!isCourierPersonSend(segment) && !isRecoveryReply(segment)) return null;
+  return courierSegmentTime(segment) ?? courierRowTime(row);
 }
 
 function sameData<T>(a: T, b: T): boolean {

@@ -45,7 +45,13 @@ function answered(): ChatMessage {
   return {
     ...makeMessageAt(1, "assistant", ANSWERED_AT),
     segments: [
-      { id: "reply", kind: "text", markdown: "Done.", isStreaming: false },
+      {
+        id: "reply",
+        kind: "text",
+        markdown: "Done.",
+        isStreaming: false,
+        externalReply: { sendId: "reply", status: "posted" },
+      },
     ],
   };
 }

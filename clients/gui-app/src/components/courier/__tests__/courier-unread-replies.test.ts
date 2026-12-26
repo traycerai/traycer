@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { UnreadReplyWalk } from "@traycer/protocol/persistence/chat-transcript/unread-replies";
+import {
+  DAY_ONE,
+  DAY_TWO,
+  asListed,
+  drawRun,
+  issueRow,
+  outsideRow,
+  ownerRow,
+  posted,
+  priya,
+  reply,
+  turn,
+  unreadSince,
+  words,
+  type ContentBlock,
+} from "@/components/courier/__tests__/courier-outside-folds-support";
+import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
+
+const at = DAY_ONE + 20;
+const recovered: ContentBlock = {
+  type: "text",
+  blockId: "send",
+  status: "completed",
+  timestamp: at,
+  text: "Recovered",
+  providerNotice: null,
+  externalReply: { sendId: "recovery", status: "posted" },
+};
+
+describe("unread replies in the loaded conversation and chat.unreadReplies", () => {
+  it.each([
+    {
+      name: "a reply to the person",
+      outside: null,
+      block: reply("send", at, null),
+      count: 1,
+    },
+    {
+      name: "a Slack post",
+      outside: null,
+      block: posted("send", at, null),
+      count: 0,
+    },
+    { name: "a recovered reply", outside: null, block: recovered, count: 1 },
+    {
+      name: "a reply to the person about an outside message",
+      outside: issueRow("ask", DAY_ONE, "CHECKOUT-1"),
+      block: reply("send", at, "ask"),
+      count: 1,
+    },
+    {
+      name: "a post answering an outside message",
+      outside: outsideRow(priya("ask", DAY_ONE)),
+      block: posted("send", at, "ask"),
+      count: 0,
+    },
+    {
+      name: "words never posted",
+      outside: outsideRow(priya("ask", DAY_ONE)),
+      block: words("send", at, "ask"),
+      count: 0,
+    },
+  ])("agrees about $name", ({ outside, block, count }) => {
+    const messages = [
+      ...(outside === null ? [] : [outside]),
+      turn("t1", DAY_ONE + 10, [block]),
+      ownerRow("later", DAY_ONE + 100),
+    ];
+    const events = [
+      event("turn.started", "t1", null, DAY_ONE + 10),
+      event("turn.completed", "t1", null, DAY_ONE + 30),
+    ];
+    const rows = projectTranscriptRows({
+      messages,
+      events,
+      activeTurnId: null,
+      chatId: "chat",
+    });
+    const walk = new UnreadReplyWalk({ after: DAY_ONE, upTo: DAY_TWO });
+    walk.add({ messages, events, rows, reduced: false });
+    const result = walk.finish();
+    expect(result).toEqual({
+      count,
+      firstRowId: count === 1 ? "assistant:t1" : null,
+      firstBlockId: count === 1 ? "send" : null,
+    });
+    if (result === null) throw new Error("Expected a complete turn");
+    for (const open of outside ? [[], ["ask"]] : [[]]) {
+      const drawn = drawRun(
+        messages,
+        { events, activeTurn: null },
+        open,
+        asListed,
+      );
+      const first = result.firstRowId;
+      expect(unreadSince(drawn.rows, DAY_ONE)).toEqual({
+        count: result.count,
+        from: first === null ? null : (drawn.closedOver.get(first) ?? first),
+      });
+      if (!outside || open.length > 0) {
+        expect(drawn.rows.some((row) => row.key === "assistant:t1")).toBe(true);
+      } else {
+        expect(drawn.closedOver.get("assistant:t1")).toBe("ask");
+      }
+    }
+  });
+});
