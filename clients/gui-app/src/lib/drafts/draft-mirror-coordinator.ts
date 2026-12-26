@@ -882,7 +882,7 @@ const sink: DraftMirrorSink = {
     draftId,
     document,
     hostId,
-    { stillCurrent, settled },
+    { stillCurrent, settled, deletedRevision },
   ) {
     const address = findComposerDraftAddressByDraftId(draftId);
     if (!address) return "rejected";
@@ -901,7 +901,14 @@ const sink: DraftMirrorSink = {
       return "rejected";
     const install = () => {
       if (stillCurrent() && composerBoundHostId(address) === hostId)
-        reconcileComposerDraft(address, draftId, document);
+        reconcileComposerDraft(
+          address,
+          draftId,
+          document ??
+            (deletedRevision === undefined
+              ? null
+              : { deletedRevision, hostId }),
+        );
     };
     const holder = document && holdDocumentBlobs(document);
     const release = () => {

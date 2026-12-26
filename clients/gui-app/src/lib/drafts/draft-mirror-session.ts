@@ -190,6 +190,7 @@ export interface DraftMirrorSink {
     document: DraftDocument | null,
     hostId: string,
     install: {
+      readonly deletedRevision?: number;
       readonly stillCurrent: () => boolean;
       readonly settled: () => void;
     },
@@ -2286,6 +2287,7 @@ export class DraftMirrorSession {
       "kind" in waiting ? waiting : null,
       this.hostId,
       {
+        ...(!("kind" in waiting) && { deletedRevision: waiting.revision }),
         stillCurrent: () =>
           current() && this.waitingComposers.get(draftId) === waiting,
         settled: () => {

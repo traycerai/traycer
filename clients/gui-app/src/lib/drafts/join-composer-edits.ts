@@ -15,6 +15,7 @@ import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 
 interface Unit {
   readonly letter: string;
+  readonly run?: string;
   readonly node: JsonContent;
   readonly position: number;
 }
@@ -22,9 +23,38 @@ interface Unit {
 // The editor counts UTF-16 positions, a chip as one and paragraph boundaries
 // as two. The text join counts Unicode characters. Keep the source node with
 // each character so marks and attachments survive in either direction.
-function units(doc: JsonContent, atoms: Map<string, string>): Unit[] {
+function units(
+  doc: JsonContent,
+  atoms: Map<string, string>,
+  cuts: number[],
+): Unit[] {
+  let at = 0;
+  let split = 0;
   const result: Unit[] = [];
   let position = 1;
+  function addText(node: JsonContent) {
+    const text = node.text ?? "";
+    const start = at;
+    const end = start + text.length;
+    while (at < end) {
+      while (split < cuts.length && cuts[split] <= at) split++;
+      const next = Math.min(cuts.at(split) ?? end, end);
+      const run = text.slice(at - start, next - start);
+      if (run.length > 32 && cuts.length) {
+        const letter =
+          atoms.get(run) ?? String.fromCodePoint(0xf0000 + atoms.size);
+        atoms.set(run, letter);
+        result.push({ letter, run, node, position });
+        position += run.length;
+      } else {
+        for (const letter of run) {
+          result.push({ letter, node, position });
+          position += letter.length;
+        }
+      }
+      at = next;
+    }
+  }
   for (const [index, block] of (doc.content ?? []).entries()) {
     if (index > 0) {
       result.push({ letter: "\n", node: block, position });
@@ -32,12 +62,9 @@ function units(doc: JsonContent, atoms: Map<string, string>): Unit[] {
     }
     for (const node of block.content ?? []) {
       if (node.type === "text") {
-        for (const letter of node.text ?? "") {
-          result.push({ letter, node, position });
-          position += letter.length;
-        }
+        addText(node);
       } else {
-        const key = JSON.stringify(node);
+        const key = "node:" + JSON.stringify(node);
         const letter =
           atoms.get(key) ?? String.fromCodePoint(0xf0000 + atoms.size);
         atoms.set(key, letter);
@@ -49,7 +76,8 @@ function units(doc: JsonContent, atoms: Map<string, string>): Unit[] {
   return result;
 }
 
-function width({ node, letter }: Unit): number {
+function width({ node, letter, run }: Unit): number {
+  if (run) return run.length;
   if (node.type === "paragraph") return 2;
   return node.type === "text" ? letter.length : 1;
 }
@@ -293,23 +321,6 @@ function joinAlignedBlocks(
   };
 }
 
-// A long plain paste has no marks or atom boundaries to map. Find the
-// replacement in UTF-16 directly, without allocating a Unit per character.
-function plain(doc: JsonContent) {
-  if (!contentHasInput(doc)) return "";
-  const paragraph = doc.content?.[0];
-  const node = paragraph?.content?.[0];
-  if (
-    doc.content?.length === 1 &&
-    paragraph?.type === "paragraph" &&
-    paragraph.content?.length === 1 &&
-    node?.type === "text" &&
-    !node.marks?.length
-  )
-    return node.text ?? "";
-  return null;
-}
-
 function changedSpan(before: string, after: string) {
   let left = 0;
   const limit = Math.min(before.length, after.length);
@@ -333,47 +344,111 @@ function changedSpan(before: string, after: string) {
   };
 }
 
-function joinLongText(
-  before: string,
-  ours: string,
-  theirs: string,
-  selection: DraftSelection | null,
+// A long matching run can occupy a single position in the diff. Keep its
+// actual UTF-16 range for the editor. Split it wherever either side edited
+// it or changed marks, so a run never hides an edit from the other side.
+interface Match {
+  readonly base: number;
+  readonly side: number;
+  readonly size: number;
+}
+
+function matchingRuns(base: string, side: string): Match[] {
+  const runs: Match[] = [];
+  const middle = changedSpan(base, side);
+  const { from, to, inserted } = middle;
+  if (from) runs.push({ base: 0, side: 0, size: from });
+  if (base.length > to)
+    runs.push({
+      base: to,
+      side: from + inserted.length,
+      size: base.length - to,
+    });
+  if (from < to && inserted) {
+    const original = base.slice(from, to);
+    const at = inserted.indexOf(original);
+    if (at >= 0)
+      runs.push({ base: from, side: from + at, size: original.length });
+    else matchMiddle(original, inserted, from, runs);
+  }
+  return runs;
+}
+
+// Bound the frontier for unrelated pastes. First align words, then lines
+// if the word budget is exhausted. Unmatched text is kept verbatim.
+function matchMiddle(
+  original: string,
+  inserted: string,
+  offset: number,
+  runs: Match[],
 ) {
-  const mine = changedSpan(before, ours);
-  const other = changedSpan(before, theirs);
-  const shift = theirs.length - before.length;
-  const ahead = mine.to <= other.from && mine.from !== other.from;
-  const behind = mine.from >= other.to;
-  // Ambiguous overlap retains both insertions. A remote delete leaves only
-  // the local replacement, never the unchanged draft around it.
-  let at = other.from + other.inserted.length;
-  if (ahead) at = mine.from;
-  else if (behind) at = mine.from + shift;
-  const cut = ahead || behind ? mine.to - mine.from : 0;
-  const text = theirs.slice(0, at) + mine.inserted + theirs.slice(at + cut);
-  const map = (pos: number) => {
-    const offset = pos - 1;
-    if (offset >= mine.from && offset <= mine.from + mine.inserted.length)
-      return 1 + at + offset - mine.from;
-    return Math.max(
-      1,
-      Math.min(text.length + 1, pos + (offset >= other.to ? shift : 0)),
-    );
-  };
-  return {
-    content: {
-      type: "doc",
-      content: [
-        text
-          ? { type: "paragraph", content: [{ type: "text", text }] }
-          : { type: "paragraph" },
-      ],
-    },
-    selection: selection && {
-      from: map(selection.from),
-      to: map(selection.to),
-    },
-  };
+  const words = /[\p{L}\p{M}\p{N}\p{Pc}]+|[^\S\n]+|[\s\S]/gu;
+  const lines = /[^\n]*\n|[^\n]+$/gu;
+  for (const pattern of [words, lines]) {
+    const before = pieces(original, pattern);
+    if (!before) continue;
+    const after = pieces(inserted, pattern);
+    if (!after) continue;
+    const start = runs.length;
+    let base = offset;
+    let side = offset;
+    let at = 0;
+    for (const edit of textChanges(before, after)) {
+      const size = before.slice(at, edit.baseFrom).join("").length;
+      if (size) runs.push({ base, side, size });
+      base += size + before.slice(edit.baseFrom, edit.baseTo).join("").length;
+      side += size + after.slice(edit.from, edit.to).join("").length;
+      at = edit.baseTo;
+    }
+    const size = offset + original.length - base;
+    if (size) runs.push({ base, side, size });
+    if (runs.length > start) return;
+  }
+}
+
+function pieces(text: string, pattern: RegExp): string[] | null {
+  const parts: string[] = [];
+  for (const match of text.matchAll(pattern)) {
+    if (parts.length === 2048) return null;
+    parts.push(match[0]);
+  }
+  return parts;
+}
+
+function textLayout(doc: JsonContent) {
+  const parts: string[] = [];
+  const cuts = new Set<number>();
+  let at = 0;
+  for (const block of doc.content ?? [])
+    for (const node of block.content ?? []) {
+      if (!node.text) continue;
+      parts.push(node.text);
+      at += node.text.length;
+      cuts.add(at);
+    }
+  return { text: parts.join(""), cuts };
+}
+
+function splitRuns(documents: JsonContent[]): number[][] {
+  if (documents.every((doc) => editorNodeSize(doc) <= 1024))
+    return [[], [], []];
+  const [base, ...sides] = documents.map(textLayout);
+  const matches = sides.map((side) => matchingRuns(base.text, side.text));
+  for (const [index, runs] of matches.entries()) {
+    for (const { base: from, side, size } of runs) {
+      base.cuts.add(from);
+      base.cuts.add(from + size);
+      for (const cut of sides[index].cuts)
+        if (cut > side && cut < side + size) base.cuts.add(from + cut - side);
+    }
+  }
+  for (const [index, runs] of matches.entries()) {
+    for (const { base: from, side, size } of runs)
+      for (const cut of base.cuts)
+        if (cut >= from && cut <= from + size)
+          sides[index].cuts.add(side + cut - from);
+  }
+  return [base, ...sides].map(({ cuts }) => [...cuts].sort((a, b) => a - b));
 }
 
 export function joinComposerEdits(
@@ -387,14 +462,7 @@ export function joinComposerEdits(
   if (jsonValuesEqual(local, base)) return { content: saved, selection: null };
   if (!base) return draftWithBoxBelow(saved, local, selection);
   const documents = [base, local, saved];
-  const large = documents.some((doc) => editorNodeSize(doc) > 1024);
-  if (large) {
-    const [before, ours, theirs] = documents.map(plain);
-    if (before !== null && ours !== null && theirs !== null)
-      return joinLongText(before, ours, theirs, selection);
-  }
   if (
-    large ||
     documents.some((doc) =>
       doc.content?.some((block) => block.type !== "paragraph"),
     )
@@ -406,9 +474,9 @@ export function joinComposerEdits(
     return joinBlocks(base, local, selection, saved);
   }
   const atoms = new Map<string, string>();
-  const original = units(base, atoms);
-  const ours = units(local, atoms);
-  const theirs = units(saved, atoms);
+  const [original, ours, theirs] = splitRuns(documents).map((cuts, index) =>
+    units(documents[index], atoms, cuts),
+  );
   const before = contentHasInput(saved)
     ? withSharedEdits(original, ours, theirs)
     : original;
@@ -432,6 +500,16 @@ function assemble(
   const blocks = [paragraph];
   let position = 1;
   const positions = new Map<number, number>();
+  function mapPosition(own: Unit, part: Unit) {
+    if (!positions.has(own.position)) positions.set(own.position, position);
+    positions.set(own.position + width(own), position + width(part));
+    if (own.run && selection) {
+      for (const offset of [selection.from, selection.to]) {
+        if (offset > own.position && offset < own.position + own.run.length)
+          positions.set(offset, position + offset - own.position);
+      }
+    }
+  }
   for (const step of steps) {
     if (step.kind === "remove") continue;
     const own =
@@ -451,10 +529,7 @@ function assemble(
       )
         part = own;
     }
-    if (own) {
-      if (!positions.has(own.position)) positions.set(own.position, position);
-      positions.set(own.position + width(own), position + width(part));
-    }
+    if (own) mapPosition(own, part);
     position += width(part);
     const { node, letter } = part;
     if (node.type === "paragraph") {
@@ -462,7 +537,7 @@ function assemble(
       blocks.push(paragraph);
       continue;
     }
-    appendInline(paragraph, node, letter);
+    appendInline(paragraph, node, part.run ?? letter);
   }
   const at = (offset: number) => {
     const exact = positions.get(offset);

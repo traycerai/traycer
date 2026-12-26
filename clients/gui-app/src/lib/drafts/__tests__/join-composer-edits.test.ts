@@ -271,3 +271,38 @@ it("never splices matching letters across words after a send", () => {
   );
   expect(plainText(joined.content)).toBe("d04 c05");
 });
+
+it("keeps distant changes on either side of a long marked passage separate", () => {
+  const passage =
+    "<strong>start</strong> " + "note ".repeat(220) + "Monday end";
+  const before = doc(passage);
+  const mine = doc("please " + passage + " thanks");
+  const joined = joinComposerEdits(
+    before,
+    mine,
+    caret(64),
+    doc(passage.replace("Monday", "Tuesday")),
+  );
+  expect(joined.content).toEqual(
+    doc("please " + passage.replace("Monday", "Tuesday") + " thanks"),
+  );
+  expect(joined.selection).toEqual(caret(64));
+  expect(
+    plainText(joinComposerEdits(before, mine, null, doc("")).content),
+  ).toBe("please  thanks");
+});
+
+it.each([
+  ["say ", "say the", "say then", "say then the"],
+  ["a b", "one two", "three four", "three four one two"],
+])("keeps separate phrases typed over %s", (base, local, saved, expected) => {
+  const text = (value: string) => ({
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: value }] }],
+  });
+  expect(
+    plainText(
+      joinComposerEdits(text(base), text(local), null, text(saved)).content,
+    ),
+  ).toBe(expected);
+});

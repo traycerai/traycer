@@ -4546,14 +4546,19 @@ export class DesktopStateService {
     );
   }
 
-  pendingComposerEdit(
+  matchingComposerEdit(
     address: DraftTakeAddress,
     draftId: string,
     editId: string | null,
+    acknowledgedRevision: number | undefined,
   ): Readonly<Record<string, unknown>> | null {
     const slot = this.draftTakeSlot(address);
     if (slot?.draftId !== draftId || slot.editId !== editId) return null;
     const row = parseMirroredDraftRow(slot.row);
+    // A delayed tombstone may now apply to a clean row. A newer host
+    // revision can share the same edit stamp, so also check the revision.
+    if (acknowledgedRevision !== undefined)
+      return row?.hostRevision === acknowledgedRevision ? row : null;
     return typeof row?.generation === "number" &&
       typeof row.syncedGeneration === "number" &&
       row.generation > row.syncedGeneration

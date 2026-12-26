@@ -253,6 +253,7 @@ export const landingSendsRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("release-draft-slot"),
     expectedEditId: idSchema.optional(),
+    expectedHostRevision: z.number().int().nonnegative().optional(),
     address: draftTakeAddressSchema,
     draftId: idSchema,
     clearRevision: z.number().int().nonnegative(),

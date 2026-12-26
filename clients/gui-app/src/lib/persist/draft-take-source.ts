@@ -133,8 +133,12 @@ export function staleOwnDraftProjection(
 export function releaseDeletedDraftSlot(
   {
     expectedEditId,
+    expectedHostRevision,
     ...address
-  }: DraftTakeAddress & { readonly expectedEditId?: string | undefined },
+  }: DraftTakeAddress & {
+    readonly expectedEditId?: string | undefined;
+    readonly expectedHostRevision?: number;
+  },
   draftId: string,
 ): boolean {
   const accountId = takeOwnerId();
@@ -145,7 +149,7 @@ export function releaseDeletedDraftSlot(
       draftId,
       clearRevision: preferenceStorage.editClearRevision(),
       accountId,
-      ...(expectedEditId && { expectedEditId }),
+      ...(expectedEditId && { expectedEditId, expectedHostRevision }),
     })
   );
 }

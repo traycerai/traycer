@@ -278,10 +278,11 @@ export interface LandingSendsLedger {
     save: PendingComposerSave,
     revision: number,
   ): void;
-  pendingComposerEdit?(
+  matchingComposerEdit?(
     address: DraftTakeAddress,
     draftId: string,
     editId: string | null,
+    acknowledgedRevision: number | undefined,
   ): Readonly<Record<string, unknown>> | null;
   sealRetiredDraftSlot?(address: DraftTakeAddress, draftId: string): void;
   reinstallDraftRestore?(
@@ -1246,10 +1247,11 @@ export class LandingSendStore {
       !this.isCurrentDraftAccount(request.accountId) ||
       this.isRetiredAccount(request.accountId) ||
       (request.expectedEditId &&
-        !this.options.ledger.pendingComposerEdit?.(
+        !this.options.ledger.matchingComposerEdit?.(
           address,
           request.draftId,
           request.expectedEditId,
+          request.expectedHostRevision,
         ))
     )
       return unchanged({ kind: "unavailable", reason: "draft slot changed" });
@@ -1299,10 +1301,11 @@ export class LandingSendStore {
       return "stale";
     }
     if (!this.isCurrentDraftAccount(accountId)) return "stale";
-    const row = this.options.ledger.pendingComposerEdit?.(
+    const row = this.options.ledger.matchingComposerEdit?.(
       address,
       draftId,
       editId,
+      undefined,
     );
     if (!row) return "stale";
     if (

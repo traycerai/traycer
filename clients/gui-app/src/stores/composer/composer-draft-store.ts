@@ -1554,6 +1554,14 @@ export function recordComposerTransaction(
   useComposerDraftStore.setState((state) => ({
     drafts: { ...state.drafts, [key]: next },
   }));
+  // After Send, main can admit the edit under the successor's id. The
+  // original notification scheduled a save for the provisional id.
+  if (
+    next.draftId &&
+    next.draftId !== draft.draftId &&
+    next.generation > next.syncedGeneration
+  )
+    notifyDraftLocalEdit(next.draftId);
 }
 
 /**
@@ -2510,7 +2518,7 @@ const delayedJoins = new Map<string, () => void>();
 function deferComposerJoin(
   address: ChatDraftAddress,
   draftId: string,
-  saved: SavedComposer | null,
+  candidate: ComposerCandidate,
   revision: number,
 ) {
   let queued = false;
@@ -2520,7 +2528,7 @@ function deferComposerJoin(
     queueMicrotask(() => {
       if (delayedJoins.get(draftId) !== cancel) return;
       cancel();
-      reconcileComposerDraft(address, draftId, saved);
+      applyComposerCandidate(address, draftId, candidate, true);
     });
   };
   const unsubscribe = useComposerDraftStore.subscribe(() => {
@@ -2538,6 +2546,11 @@ function deferComposerJoin(
 }
 type SavedComposer = Extract<DraftDocument, { kind: "chat-composer" }> &
   DraftNumbering;
+
+type ComposerCandidate =
+  | SavedComposer
+  | { readonly deletedRevision: number; readonly hostId: string }
+  | null;
 
 function rowForReconciliation(
   key: string,
@@ -2595,30 +2608,42 @@ function pendingJoin(
     : "ready";
 }
 
+function outdatedCandidate(
+  row: DraftState,
+  candidate: ComposerCandidate,
+): boolean {
+  if (!candidate) return false;
+  if ("deletedRevision" in candidate)
+    return (
+      (row.ownerHostId !== null && row.ownerHostId !== candidate.hostId) ||
+      row.hostRevision >= candidate.deletedRevision
+    );
+  return (
+    sameDraftNumbering(row, candidate) &&
+    row.ownerHostId === candidate.ownerHostId &&
+    row.hostRevision >= candidate.revision
+  );
+}
+
 function reconcileWithSaves(
   key: string,
   address: ChatDraftAddress,
   visible: DraftState,
-  saved: SavedComposer | null,
+  candidate: ComposerCandidate,
 ) {
   const draftId = visible.draftId;
+  const saved = candidate && "deletedRevision" in candidate ? null : candidate;
   if (!draftId) return null;
   const owner = desktopLandingSends() ? currentDraftOwner() : null;
   const status = owner
     ? pendingDesktopComposerSaves(owner, key, draftId)
     : null;
   const row = rowForReconciliation(key, visible, status?.row ?? null);
-  if (
-    saved &&
-    sameDraftNumbering(row, saved) &&
-    row.ownerHostId === saved.ownerHostId &&
-    row.hostRevision >= saved.revision
-  )
-    return null;
+  if (outdatedCandidate(row, candidate)) return null;
   delayedJoins.get(draftId)?.();
   const outcome = pendingJoin(row, saved, status?.saves ?? []);
   if (outcome === "wait") {
-    deferComposerJoin(address, draftId, saved, row.hostRevision);
+    deferComposerJoin(address, draftId, candidate, row.hostRevision);
     return null;
   }
   const joined = joinedComposerRow(row, saved, outcome === "echo");
@@ -2628,9 +2653,16 @@ function reconcileWithSaves(
 export function reconcileComposerDraft(
   address: ChatDraftAddress,
   draftId: string,
-  saved:
-    | (Extract<DraftDocument, { kind: "chat-composer" }> & DraftNumbering)
-    | null,
+  candidate: ComposerCandidate,
+): void {
+  applyComposerCandidate(address, draftId, candidate, false);
+}
+
+function applyComposerCandidate(
+  address: ChatDraftAddress,
+  draftId: string,
+  candidate: ComposerCandidate,
+  deferred: boolean,
 ): void {
   const key = writableChatDraftKey(address);
   if (key === null || composerDraftWriteIsRetired(draftId)) return;
@@ -2638,10 +2670,12 @@ export function reconcileComposerDraft(
   const visible = drafts[key];
   if (
     visible?.draftId !== draftId ||
-    visible.generation <= visible.syncedGeneration
+    (!deferred && visible.generation <= visible.syncedGeneration)
   )
     return;
-  const result = reconcileWithSaves(key, address, visible, saved);
+  // An acknowledgement can make the row clean while a newer update is
+  // queued. Its confirmed content is the base for that update.
+  const result = reconcileWithSaves(key, address, visible, candidate);
   if (!result) return;
   const { row, joined } = result;
   const next =
@@ -2667,7 +2701,12 @@ function shareJoinedComposer(
     // An empty join can release only the row it read. A sibling could
     // already have added more text under the same draft id.
     return releaseDeletedDraftSlot(
-      { kind: "chat-composer", key, expectedEditId: row.draftEditId },
+      {
+        kind: "chat-composer",
+        key,
+        expectedEditId: row.draftEditId,
+        expectedHostRevision: row.hostRevision,
+      },
       draftId,
     )
       ? { ...joined, draftEditId: undefined }
@@ -2738,8 +2777,9 @@ function joinedComposerRow(
           (row.hostRevision + 1 === saved.revision &&
             continuesComposerLine(row, saved))) &&
         sameDraftHostContent(start, incoming)));
+  const base = startedOnSaved ? incoming : row[EDIT_BASE];
   const joined = joinComposerEdits(
-    startedOnSaved ? incoming : row[EDIT_BASE],
+    row.generation === row.syncedGeneration ? row.content : base,
     row.content,
     row.selection,
     incoming,

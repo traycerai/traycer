@@ -234,3 +234,46 @@ it("applies a remote replacement to the accepted save even if the answer follows
   await saveTwo();
   expect(saved()).toEqual([lines("new remote local")]);
 });
+
+it.each(["delete", "upsert"] as const)(
+  "installs a waiting %s after a late answer even without another keystroke",
+  async (kind) => {
+    const { main, one, two, second, computer, saveOneUnanswered } =
+      await openTwoWindows(lines("base"));
+    typeInWindow(one, lines("new base"));
+    const answer = await saveOneUnanswered();
+    try {
+      const [row] = computer.rows.values();
+      if (row.kind !== "chat-composer") throw new Error("missing shared draft");
+      const frame = {
+        draftId: row.draftId,
+        revision: 3,
+        storeSeq: 101,
+        hasBinaryPayload: false,
+      };
+      if (kind === "delete") {
+        computer.rows.delete(row.draftId);
+        second.emitFrame({ ...frame, kind });
+      } else {
+        const draft = {
+          ...row,
+          revision: 3,
+          portable: { ...row.portable, content: lines("remote base") },
+        };
+        computer.rows.set(row.draftId, draft);
+        second.emitFrame({ ...frame, kind, draft });
+      }
+      await main.flush();
+      expect(shownIn(two)).toEqual(lines("new base"));
+    } finally {
+      await answer();
+    }
+    await main.flush();
+    if (kind === "upsert") expectSavedIn([one, two], 3, "remote base");
+    else
+      for (const window of [one, two])
+        expect(
+          window.composer.readComposerDraftSnapshot(address).draftId,
+        ).toBeNull();
+  },
+);

@@ -215,7 +215,11 @@ class Join {
       this.additions(
         { from: savedAt, to: savedAt + peer },
         { from: localAt, to: localAt + own },
-        { previous: at === 0 ? null : before[at - 1], next: before[at] },
+        {
+          previous:
+            at === 0 ? (this.base[base.from - 1] ?? null) : before[at - 1],
+          next: before[at],
+        },
       );
       savedAt += peer;
       localAt += own;
@@ -447,6 +451,33 @@ export function joinTypedText(
   return joinWords(base, local, saved, wordsOf);
 }
 
+// Spaces between unrelated replacements are not evidence of shared
+// wording. Keep each replacement intact instead of alternating its words.
+function wordEdits(
+  before: string[],
+  after: string[],
+  composer: boolean,
+): Hunk[] {
+  const changes = textChanges(before, after);
+  if (!composer) return changes;
+  const result: Hunk[] = [];
+  for (const change of changes) {
+    const previous = result.at(-1);
+    if (
+      previous &&
+      (removes(previous) || removes(change)) &&
+      before.slice(previous.baseTo, change.baseFrom).every(isSpace)
+    ) {
+      result[result.length - 1] = {
+        ...previous,
+        baseTo: change.baseTo,
+        to: change.to,
+      };
+    } else result.push(change);
+  }
+  return result;
+}
+
 function canJoinLetters(
   tokenize: (text: string) => string[],
   base: number,
@@ -470,8 +501,16 @@ export function joinWords(
   const before = readWords(base, tokenize);
   const current = readWords(local, tokenize);
   const published = readWords(saved, tokenize);
-  const ours = textChanges(before.words, current.words);
-  const theirs = textChanges(before.words, published.words);
+  const ours = wordEdits(
+    before.words,
+    current.words,
+    tokenize === composerWords,
+  );
+  const theirs = wordEdits(
+    before.words,
+    published.words,
+    tokenize === composerWords,
+  );
   let i = 0;
   let j = 0;
   let at = 0;
